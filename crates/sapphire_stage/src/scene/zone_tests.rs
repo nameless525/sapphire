@@ -467,6 +467,8 @@ struct RoomLook {
     weather_plan: Option<CookedWeatherPlan>,
     /// Its atmosphere volumes (M6 V1).
     atmosphere: sapphire_zone::CookedAtmosphere,
+    /// Its wind volumes (M6 Y1b).
+    wind_volumes: Vec<sapphire_zone::CookedWindVolume>,
 }
 
 /// The look-dev day, which a room may name as its own.
@@ -513,6 +515,7 @@ impl RoomLook {
             presentation.fog = look.fog;
             presentation.weather_plan.clone_from(&look.weather_plan);
             presentation.atmosphere.clone_from(&look.atmosphere);
+            presentation.wind_volumes.clone_from(&look.wind_volumes);
         };
         (assets, dress)
     }
@@ -552,6 +555,25 @@ fn atmosphere(count: usize) -> sapphire_zone::CookedAtmosphere {
         r#"(type: "sapphire::world::TodTimeline", version: 1, data: (keys: [(time: 0.0, exposure: 3.0)]))"#;
     let geometry = sapphire_zone::ZoneGeometry { volume_looks: vec![lift.to_owned()], ..Default::default() };
     document.cook(geometry).expect("cooks").presentation.atmosphere
+}
+
+/// `count` draughts, spheres of 4 m 8 m apart along +X from the room's middle, each blowing at its own speed
+/// along +Z, cooked (M6 Y1b).
+fn draughts(count: usize) -> Vec<sapphire_zone::CookedWindVolume> {
+    let volumes: Vec<String> = (0..count)
+        .map(|at| {
+            let (x, speed) = (16.0 + 8.0 * at as f32, 1.0 + at as f32);
+            format!(
+                r#"(name: "draught_{at}", position: ({x:?}, 0.0, 16.0), shape: Sphere(radius: 4.0), kind: Directional(velocity: (0.0, 0.0, {speed:?})))"#
+            )
+        })
+        .collect();
+    let document = sapphire_zone::ZoneDocument::from_ron(&format!(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 32.0), wind_volumes: [{}]))"#,
+        volumes.join(", ")
+    ))
+    .expect("a zone");
+    document.cook(sapphire_zone::ZoneGeometry::default()).expect("cooks").presentation.wind_volumes
 }
 
 /// A one-brick probe grid baked under `hours`, every probe open, its light all the same.
@@ -1284,26 +1306,32 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     assert_eq!(built, 0, "the override's wet surfaces built as the zone came");
 }
 
-/// A trip keeps the volumes of the zone it arrives in. An arrival takes the next zone's look before it closes the
-/// last, so the close mustn't take them again: V1 left that in every trip, so a trip into a zone with atmosphere
-/// volumes arrived with none.
+/// A trip keeps the volumes of the zone it arrives in, atmosphere and wind (M6 Y1b). An arrival takes the next
+/// zone's look before it closes the last, so the close mustn't take them again: V1 left that in every trip, so a
+/// trip into a zone with atmosphere volumes arrived with none.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_keeps_the_volumes_of_the_zone_it_arrives_in() {
     let settings = small_settings();
     let looks = [
-        RoomLook { atmosphere: atmosphere(2), ..RoomLook::default() },
-        RoomLook { atmosphere: atmosphere(1), ..RoomLook::default() },
+        RoomLook { atmosphere: atmosphere(2), wind_volumes: draughts(3), ..RoomLook::default() },
+        RoomLook { atmosphere: atmosphere(1), wind_volumes: draughts(1), ..RoomLook::default() },
     ];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
-    for (to, volumes) in [(0, 2), (1, 1), (0, 2)] {
+    for (to, volumes, wind) in [(0, 2, 3), (1, 1, 1), (0, 2, 3)] {
         walk.trip(to, settings);
         walk.frame();
         assert_eq!(walk.scene.time_of_day().volumes().len(), volumes, "room {to}'s atmosphere volumes");
+        let mut speeds: Vec<f32> =
+            walk.scene.wind_candidates().iter().map(|volume| volume.velocity.z).collect();
+        speeds.sort_by(f32::total_cmp);
+        let expected: Vec<f32> = (0..wind).map(|at| 1.0 + at as f32).collect();
+        assert_eq!(speeds, expected, "room {to}'s wind volumes");
     }
     assert!(walk.scene.close_zone(&mut walk.content).is_some(), "a zone was open");
     assert_eq!(walk.scene.time_of_day().volumes().len(), 0, "a close takes them");
+    assert!(walk.scene.wind_candidates().is_empty(), "and the wind's");
 }
 
 /// A stage that asks for no probe grids (`--no-probe-grid`, M6 B4) brings none on a trip: the zone's grid is

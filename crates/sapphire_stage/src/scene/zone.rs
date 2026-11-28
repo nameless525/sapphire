@@ -19,10 +19,10 @@
 //!
 //! # Zones bring their look (M5 M6)
 //!
-//! A zone's day, light rigs, probe grid, sky material, wind, weather, fog and atmosphere volumes are its own, as
-//! it opens and as a trip arrives in it ([`ZoneLook`]). A zone coming next brings its grid and its sky in with it, its grid's bytes
-//! kept aside, since the renderer holds one grid, and what a grid draws through warmed with its pipelines; the
-//! arrival puts them on. A zone that names none of something gets the stage's own back. And what the zone
+//! A zone's day, light rigs, probe grid, sky material, wind, weather, fog, atmosphere volumes and wind volumes are
+//! its own, as it opens and as a trip arrives in it ([`ZoneLook`]). A zone coming next brings its grid and its sky
+//! in with it, its grid's bytes kept aside, since the renderer holds one grid, and what a grid draws through warmed
+//! with its pipelines; the arrival puts them on. A zone that names none of something gets the stage's own back. And what the zone
 //! arriving prefetches stays mounted, the zone left behind included, so a hub's next zone isn't mounted again
 //! on every visit.
 //!
@@ -51,7 +51,7 @@ use sapphire_math::{Mat4, Vec3};
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, Renderer, Weather, Wind,
+    Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, Renderer, Weather, Wind, WindVolume,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
@@ -62,7 +62,7 @@ use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::{
     ArchivedCookedLight, ArchivedZonePresentation, CookedAtmosphere, CookedLightShape, CookedVolume,
-    CookedWeatherPlan, Zone, ZoneFog,
+    CookedWeatherPlan, WindKind, Zone, ZoneFog,
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
@@ -419,6 +419,8 @@ pub struct ZoneLook {
     weather_plan: Option<WeatherSetup>,
     /// Its atmosphere volumes (M6 V1), in the zone's space, by ascending ID.
     volumes: Vec<TodVolume>,
+    /// Its wind volumes (M6 Y1b), in the zone's space, by ascending ID.
+    wind_volumes: Vec<WindVolume>,
 }
 
 impl ZoneLook {
@@ -451,8 +453,31 @@ impl ZoneLook {
             Weather { wetness: weather.wetness, puddles: weather.puddles, ..Weather::DRY }
         });
         let fog = presentation.fog.as_ref().map(|fog| fog.to_native());
-        Self { day, rigs, wind, weather, fog, rooms: rooms_of(presentation), weather_plan, volumes }
+        let (rooms, wind_volumes) = (rooms_of(presentation), wind_volumes_of(presentation));
+        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes }
     }
+}
+
+/// A zone's wind volumes as the wind field takes them (M6 Y1b), in its space, by ascending ID: each kind through
+/// the field's own constructor, so a placed volume is the one the field's code would build at its place.
+fn wind_volumes_of(presentation: &ArchivedZonePresentation) -> Vec<WindVolume> {
+    presentation
+        .wind_volumes
+        .iter()
+        .map(|volume| {
+            let (center, radius) = (Vec3::from(volume.position()), volume.radius.to_native());
+            let placed = match volume.kind.to_native() {
+                WindKind::Directional { velocity } => {
+                    WindVolume::directional(center, radius, Vec3::from(velocity))
+                }
+                WindKind::Vortex { axis, speed, inflow } => {
+                    WindVolume::vortex(center, radius, Vec3::from(axis), speed, inflow)
+                }
+                WindKind::Burst { speed } => WindVolume::burst(center, radius, speed),
+            };
+            placed.with_falloff(volume.falloff.to_native())
+        })
+        .collect()
 }
 
 /// A zone's rooms as the mixer takes them (M6 U5), in its space.
@@ -549,6 +574,7 @@ impl ZoneLook {
             rooms: Arc::new([]),
             weather_plan: None,
             volumes: Vec::new(),
+            wind_volumes: Vec::new(),
         }
     }
 }
@@ -1033,10 +1059,12 @@ impl Scene {
     /// zone's space; its rooms (M6 U5); its weather plan, arriving in the plan's state, or the stage's own
     /// states and plan again with none (M6 W8a); and its atmosphere volumes in place of the last zone's, in the
     /// zone's space, which is the world's for a zone whose look the stage takes, since a stand and an arrival
-    /// lie where the zone's document says (M6 V1). Volumes the stage placed itself stay.
+    /// lie where the zone's document says (M6 V1); and its wind volumes as the wind field's candidates in place of
+    /// the last zone's, in the same space, beside the app's (M6 Y1b).
+    /// Volumes the stage placed itself stay.
     /// Its probe grid and sky are the content's.
     pub fn take_zone_look(&mut self, look: ZoneLook) -> Result<(), String> {
-        let ZoneLook { day, rigs, wind, weather, fog, rooms, weather_plan, volumes } = look;
+        let ZoneLook { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes } = look;
         self.zone_air.plan_given_back = weather_plan.is_none();
         let (zone_day, zone_rigs) = (day.is_some(), rigs.is_some());
         let world = self.ecs.world();
@@ -1063,6 +1091,7 @@ impl Scene {
         self.zone_air.fog = fog;
         self.zone_air.rooms = rooms;
         self.weather_system.set_plan(document, plan);
+        self.wind_volumes.set_zone(&wind_volumes);
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);
@@ -1200,8 +1229,10 @@ impl Scene {
     /// wipe (M3 W4). What's unused of its assets goes with the call, and what the app holds unloads as
     /// it lets go.
     pub fn close_zone(&mut self, content: &mut Content) -> Option<Result<UnmountReport, MountError>> {
-        // Its atmosphere volumes lie in its space, so they go with it, whether or not it got as far as opening. Not
-        // in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with it.
+        // Its atmosphere and wind volumes lie in its space, so they go with it, whether or not it got as far as
+        // opening. Not in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with
+        // it.
+        self.wind_volumes.set_zone(&[]);
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);

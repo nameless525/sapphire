@@ -111,7 +111,8 @@ impl Wind {
 /// fading out at its edge. One formula for every kind, so the samplers never branch on one.
 ///
 /// Who owns a volume's life is the volume's source's: a burst's owner fades its strength over its
-/// life, a zone's draught streams with its cell. The field holds what's alive this frame.
+/// life, a zone's draught lives with the zone's look (M6 Y1b, `sapphire_zone::wind_volumes`). The
+/// field holds what's alive this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindVolume {
     pub center: Vec3,

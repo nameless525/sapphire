@@ -543,9 +543,8 @@ pub struct Scene {
     foliage_view: Option<FoliageView>,
     /// The air foliage moves in: calm unless `--foliage` or `--wind` set it.
     wind: Wind,
-    /// The wind field's local volumes that may blow this frame (M6 Y1), and how many of them the
-    /// field takes, nearest and strongest first ([`Self::set_wind_volumes`], [`Self::follow_render_settings`]).
-    wind_volumes: (Vec<WindVolume>, usize),
+    /// The wind field's local volumes that may blow this frame (M6 Y1): the zone's and the app's, in one list.
+    wind_volumes: WindCandidates,
     /// The arcade, with `--probes`.
     #[cfg(feature = "samples")]
     arcade: Option<Entity>,
@@ -786,7 +785,7 @@ impl Scene {
             #[cfg(feature = "samples")]
             foliage_view: None,
             wind: Wind::default(),
-            wind_volumes: (Vec::new(), usize::MAX),
+            wind_volumes: WindCandidates { list: Vec::new(), zone: 0, cap: usize::MAX },
             #[cfg(feature = "samples")]
             arcade: None,
             probe_hours: Vec::new(),
@@ -1475,11 +1474,18 @@ impl Scene {
         self.wind = wind;
     }
 
-    /// Sets the wind field's local volumes (M6 Y1): each frame the field takes as many of them as
-    /// [`Self::follow_render_settings`] allows, the strongest for their distance from the camera first.
+    /// Sets the app's local wind volumes (M6 Y1), a burst's owner's or a bench's, in place of those it set before:
+    /// each frame the field takes as many of these and the zone's, in one list, as
+    /// [`Self::follow_render_settings`] allows, the strongest for their distance from the camera first. A zone's
+    /// volumes stay as they are.
     pub fn set_wind_volumes(&mut self, volumes: &[WindVolume]) {
-        self.wind_volumes.0.clear();
-        self.wind_volumes.0.extend_from_slice(volumes);
+        self.wind_volumes.set_app(volumes);
+    }
+
+    /// The wind field's candidates this frame (M6 Y1b): the zone's volumes, by ascending ID, then the app's.
+    #[must_use]
+    pub fn wind_candidates(&self) -> &[WindVolume] {
+        &self.wind_volumes.list
     }
 
     /// Follows the renderer's `settings` from the next frame on: each frame's wind field takes at most
@@ -1487,7 +1493,7 @@ impl Scene {
     /// each frame's packet, so a tier change moves it with no call of the app's. Until then the field
     /// takes as many as it holds (8).
     pub fn follow_render_settings(&mut self, settings: &RenderSettings) {
-        self.wind_volumes.1 = settings.wind.cpu_volumes as usize;
+        self.wind_volumes.cap = settings.wind.cpu_volumes as usize;
     }
 
     /// Places the courtyard's arcade (`--probes`), drawing `mesh`, where its probe grid was baked
@@ -2804,7 +2810,7 @@ impl Scene {
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
         let (zone_air, zone_origin) = (&self.zone_air, self.zone.as_ref().map_or(0.0, |zone| -zone.stand.y));
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
-        let (wind_volumes, wind_cap) = (&self.wind_volumes.0, self.wind_volumes.1);
+        let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
         let vfx = &mut self.vfx;
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
@@ -3241,6 +3247,36 @@ fn look_dev_key(view: &mut SpringView, characters: u32) -> SpringKey {
 mod spring_tests;
 #[cfg(all(test, feature = "dev"))]
 mod zone_tests;
+
+/// The wind field's candidates (M6 Y1, Y1b): one list, the zone's volumes first, by ascending ID, while its look is
+/// on ([`Scene::take_zone_look`], every one of them, since a zone holds at most the field's most), then the app's
+/// ([`Scene::set_wind_volumes`]), a burst's owner's or a bench's. Each frame the field takes the `cap` strongest of
+/// them all for their distance from the camera (`WindField::choose`), so a near burst outweighs a far draught of the
+/// zone's and the other way round; of two equally strong, the zone's. Each half is replaced alone, and only a change
+/// allocates.
+#[derive(Debug)]
+struct WindCandidates {
+    list: Vec<WindVolume>,
+    /// How many of `list`'s first are the zone's.
+    zone: usize,
+    /// How many the field takes: the tier's CPU readers' (`wind.cpu_volumes`), every one until a stage follows its
+    /// renderer.
+    cap: usize,
+}
+
+impl WindCandidates {
+    /// The zone's volumes in place of the last zone's, the app's kept after them.
+    fn set_zone(&mut self, volumes: &[WindVolume]) {
+        self.list.splice(..self.zone, volumes.iter().copied());
+        self.zone = volumes.len();
+    }
+
+    /// The app's volumes in place of those it set before, the zone's kept.
+    fn set_app(&mut self, volumes: &[WindVolume]) {
+        self.list.truncate(self.zone);
+        self.list.extend_from_slice(volumes);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -4653,6 +4689,119 @@ mod tests {
         assert_eq!(taken(TierId::MobileHigh), 4);
         assert_eq!(taken(TierId::MobileLow), 4, "its CPU readers take 4 where its GPU takes none");
         assert_eq!(taken(TierId::DesktopLow), 8);
+    }
+
+    /// A zone placing `volumes` as wind volumes (M6 Y1b), each kind's strengths read back off the field's own volume
+    /// (a vortex's axis is its swirl, whose length is its speed), cooked from its document and read as the stage
+    /// reads a zone's look. Every number is written as the shortest text that reads back as itself.
+    fn windy_zone(volumes: &[WindVolume]) -> zone::ZoneLook {
+        let entries: Vec<String> = volumes
+            .iter()
+            .enumerate()
+            .map(|(index, volume)| {
+                let kind = if volume.swirl != Vec3::ZERO {
+                    let [x, y, z] = volume.swirl.to_array();
+                    let (speed, inflow) = (volume.swirl.length(), -volume.radial);
+                    format!("Vortex(axis: ({x:?}, {y:?}, {z:?}), speed: {speed:?}, inflow: {inflow:?})")
+                } else if volume.radial != 0.0 {
+                    format!("Burst(speed: {:?})", volume.radial)
+                } else {
+                    let [x, y, z] = volume.velocity.to_array();
+                    format!("Directional(velocity: ({x:?}, {y:?}, {z:?}))")
+                };
+                let ([x, y, z], radius, falloff) = (volume.center.to_array(), volume.radius, volume.falloff);
+                format!(
+                    r#"(id: "air-{index}", name: "air_{index}", position: ({x:?}, {y:?}, {z:?}), shape: Sphere(radius: {radius:?}), falloff: {falloff:?}, kind: {kind})"#
+                )
+            })
+            .collect();
+        let document = sapphire_zone::ZoneDocument::from_ron(&format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), wind_volumes: [{}]))"#,
+            entries.join(", ")
+        ))
+        .expect("a zone");
+        let bytes = document
+            .cook(sapphire_zone::ZoneGeometry::default())
+            .expect("cooks")
+            .to_cooked()
+            .expect("writes");
+        let cooked = sapphire_zone::Zone::read(&bytes).expect("reads");
+        zone::ZoneLook::read(&cooked.presentation).expect("its look reads")
+    }
+
+    /// Each volume as the samplers read it, in bits, sorted: what the field resolves of them, whatever their order.
+    fn resolved_bits(volumes: &[WindVolume]) -> Vec<[u32; 12]> {
+        let mut bits: Vec<[u32; 12]> = volumes
+            .iter()
+            .map(|&volume| {
+                let mut field = WindField::CALM;
+                assert!(field.push(volume));
+                let state = field.resolve(0.0).volumes[0];
+                let lanes = [state.center, state.velocity, state.swirl].concat();
+                std::array::from_fn(|lane| lanes[lane].to_bits())
+            })
+            .collect();
+        bits.sort_unstable();
+        bits
+    }
+
+    /// A zone's wind volumes (M6 Y1b) are the field's own: the bench's eight sample volumes placed by a zone, each
+    /// kind through its document, fill the frame's wind field with the very volumes the generator gives at the same
+    /// places, bit for bit once resolved. The generator is a sample's, so the test is too.
+    #[cfg(feature = "samples")]
+    #[test]
+    fn a_zones_wind_volumes_are_the_generators_at_the_same_places() {
+        let samples = foliage::wind_volumes(foliage::MAX_WIND_VOLUMES);
+        let mut scene = scene();
+        scene.take_zone_look(windy_zone(&samples)).expect("it takes");
+        assert_eq!(resolved_bits(scene.wind_candidates()), resolved_bits(&samples), "the candidates");
+        let packet = scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+        let taken = packet.wind.volumes().to_vec();
+        scene.end_frame();
+        assert_eq!(taken.len(), samples.len(), "every one, with the field's room for all");
+        assert_eq!(resolved_bits(&taken), resolved_bits(&samples), "and the frame's field");
+    }
+
+    /// The zone's volumes and the app's share the field's one list (M6 Y1b): the zone's first, each half replaced
+    /// alone; the field keeps the strongest of both for their distance from the camera, to the tier's cap; a zone's
+    /// look takes the last zone's out, and closing it takes its own.
+    #[test]
+    fn a_zones_wind_volumes_and_the_apps_share_the_field() {
+        let tiers = sapphire_render::quality::TierTable::shipped();
+        let mut scene = scene();
+        let eye = scene.ecs.world().resource::<OrbitCamera>().eye();
+        let far = |index: u8| {
+            WindVolume::directional(eye + Vec3::new(40.0 + f32::from(index) * 10.0, 0.0, 0.0), 4.0, Vec3::X)
+        };
+        let zone: Vec<WindVolume> = (0..4).map(far).collect();
+        let burst = WindVolume::burst(eye, 3.0, 6.0);
+        scene.set_wind_volumes(&[burst]);
+        scene.take_zone_look(windy_zone(&zone)).expect("it takes");
+        let candidates = scene.wind_candidates();
+        assert_eq!(candidates.len(), 5);
+        assert_eq!(resolved_bits(&candidates[..4]), resolved_bits(&zone), "the zone's first");
+        assert_eq!(candidates[4], burst, "then the app's");
+
+        scene.follow_render_settings(&tiers.get(TierId::MobileHigh).render_settings());
+        let packet = scene.frame_packet(1.0, Some((1920, 1080)), &mut ());
+        let taken = packet.wind.volumes().to_vec();
+        scene.end_frame();
+        assert_eq!(taken.len(), 4, "the tier's cap over both");
+        assert_eq!(taken[0], burst, "the burst at the camera first");
+        assert_eq!(
+            resolved_bits(&taken[1..]),
+            resolved_bits(&zone[..3]),
+            "then the zone's nearest, the farthest left out"
+        );
+
+        scene.set_wind_volumes(&[]);
+        assert_eq!(resolved_bits(scene.wind_candidates()), resolved_bits(&zone), "the app's alone replaced");
+        scene.set_wind_volumes(&[burst]);
+        scene.take_zone_look(windy_zone(&zone[..1])).expect("it takes");
+        assert_eq!(scene.wind_candidates().len(), 2, "a zone's look takes the last zone's volumes out");
+        let mut content = crate::content::new_renderer_tests::content();
+        assert!(scene.close_zone(&mut content).is_none(), "no zone was open, only its look");
+        assert_eq!(scene.wind_candidates(), [burst], "a closed zone's volumes go with it, the app's stay");
     }
 
     #[test]

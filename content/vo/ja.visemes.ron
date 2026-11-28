@@ -1,0 +1,55 @@
+// Japanese's viseme table (M6 A24): each romanized phoneme as a mouth shape, the share of the envelope each of
+// `aa`, `ih`, `ou`, `ee` and `oh` takes out of 255, together at most 255. Its five vowels are VRM's five, one to
+// one, long or short; the moraic nasal `N` is nearly shut, the geminate `q` and `b`, `m` and `p` shut, and each
+// other consonant partly open. `sil`, `sp` and `pau` are shut in every language and aren't listed. The cook of a
+// voice line with a phoneme sidecar in `ja/` maps it through this table (`sapphire_assets::phonemes`). A proposal
+// to see the timings through, not a phonetician's choice.
+(
+    type: "sapphire::assets::VisemeTable",
+    version: 1,
+    data: (
+        language: "ja",
+        shapes: [
+            (phoneme: "a", shape: (255, 0, 0, 0, 0)),
+            (phoneme: "i", shape: (0, 255, 0, 0, 0)),
+            (phoneme: "u", shape: (0, 0, 255, 0, 0)),
+            (phoneme: "e", shape: (0, 0, 0, 255, 0)),
+            (phoneme: "o", shape: (0, 0, 0, 0, 255)),
+            (phoneme: "a:", shape: (255, 0, 0, 0, 0)),
+            (phoneme: "i:", shape: (0, 255, 0, 0, 0)),
+            (phoneme: "u:", shape: (0, 0, 255, 0, 0)),
+            (phoneme: "e:", shape: (0, 0, 0, 255, 0)),
+            (phoneme: "o:", shape: (0, 0, 0, 0, 255)),
+            (phoneme: "N", shape: (0, 0, 40, 0, 0)),
+            (phoneme: "q", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "b", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "by", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "m", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "my", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "p", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "py", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "k", shape: (70, 0, 0, 0, 0)),
+            (phoneme: "ky", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "g", shape: (70, 0, 0, 0, 0)),
+            (phoneme: "gy", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "s", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "sh", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "z", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "j", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "t", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "ts", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "ch", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "d", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "dy", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "n", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "ny", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "h", shape: (70, 0, 0, 0, 0)),
+            (phoneme: "hy", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "f", shape: (0, 0, 100, 0, 0)),
+            (phoneme: "r", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "ry", shape: (0, 70, 0, 0, 0)),
+            (phoneme: "y", shape: (0, 100, 0, 0, 0)),
+            (phoneme: "w", shape: (0, 0, 150, 0, 0)),
+        ],
+    ),
+)

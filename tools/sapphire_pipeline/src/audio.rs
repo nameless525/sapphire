@@ -16,17 +16,19 @@
 //! over's masters, encode and documents are [`crate::vo`]'s.
 //!
 //! A voice sound with a phoneme sidecar beside it (`<key>.phonemes.ron`, M6 U14, [`phonemes_path`]) has its mouth
-//! curve's visemes said by the sidecar through its language's viseme table ([`viseme_table`], the one place a cook
-//! chooses one), the envelope kept: [`sapphire_assets::phonemes`] has the format and the maths. The sidecar and
-//! the table are both in the sound's cache key ([`phonemes_dependencies`]), so a sound without one keys and cooks
-//! as before.
+//! curve's visemes said by the sidecar through its language's viseme table, a document beside the language's
+//! folder (`<language>.visemes.ron`, M6 A24, [`viseme_table_path`], the one place a cook finds one), the envelope
+//! kept: [`sapphire_assets::phonemes`] has the formats and the maths. Neither file is an asset: the sidecar and
+//! the table are both in the sound's cache key by their bytes ([`phonemes_dependencies`]), so a sound without a
+//! sidecar keys and cooks as before, and a table no sidecar reads is read by nothing.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::cue::{Bus, Cue, CueError};
 use sapphire_assets::mix::{Mix, MixError};
-use sapphire_assets::phonemes::{PHONEMES_SUFFIX, PhonemeError, PhonemeTimings, VisemeTable};
+use sapphire_assets::phonemes::{
+    PHONEMES_SUFFIX, PhonemeError, PhonemeTimings, VISEMES_SUFFIX, VisemeTable, language_of,
+};
 use sapphire_assets::score::{Score, ScoreError};
 use sapphire_assets::sound::{Sound, SoundError};
 use sapphire_assets::voice::{VoiceLines, VoiceLinesError};
@@ -47,7 +49,8 @@ pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 3 };
 /// How a sound's phoneme sidecar becomes its curve's visemes (M6 U14), keyed into every sound with a sidecar
 /// and no other ([`phonemes_dependencies`]). Bump it whenever `sapphire_assets::phonemes`' maths changes
 /// output for the same sidecar and table: `frame_of`'s rounding, `shared`, the stress digit read past,
-/// `SILENCES`, the frame walk in `Sound::with_phonemes`, or smoothing added there.
+/// `SILENCES`, or the frame walk in `Sound::with_phonemes`. A change to a sidecar or a table re-keys the sound
+/// by its own bytes, with no bump.
 pub const VISEME_MAPPER: Stage = Stage { name: "visemes", version: 1 };
 /// The cue importer as cache keys know it.
 pub const CUE_IMPORTER: Stage = Stage { name: "cue document", version: 1 };
@@ -135,9 +138,24 @@ pub enum AudioCookError {
     /// A phoneme sidecar that can't be read, or can't be said by the sound beside it (M6 U14).
     #[error("its phonemes, `{file}`: {source}")]
     Phonemes { file: String, source: PhonemeError },
-    /// A sidecar in a language no viseme table maps.
-    #[error("its phonemes, `{file}`, are in {locale}, and no viseme table maps that language")]
-    NoVisemeTable { file: String, locale: String },
+    /// A sidecar outside its language's folder, beside which its table would be (M6 A24).
+    #[error(
+        "its phonemes, `{file}`, are in {locale}, in the folder `{folder}`: a sidecar goes in its language's folder, \
+         beside which is the language's viseme table"
+    )]
+    PhonemesFolder { file: String, locale: String, folder: String },
+    /// A sidecar in a language no viseme table maps: its table isn't where it would be.
+    #[error(
+        "its phonemes, `{file}`, map through `{table}` beside their folder, and no viseme table is there"
+    )]
+    NoVisemeTable { file: String, table: String },
+    /// A viseme table that can't be read (M6 A24).
+    #[error("its viseme table, `{file}`: {source}")]
+    VisemeTable { file: String, source: sapphire_assets::score::DocumentProblem },
+    /// A viseme table whose `language` isn't the one its file is named for, which is the one the cook found it
+    /// by (M6 A24).
+    #[error("its viseme table, `{file}`: `language` is `{language}`, and a table is named for its language")]
+    VisemeLanguage { file: String, language: String },
 }
 
 /// Whether `path` names a cue document.
@@ -274,63 +292,89 @@ pub fn phonemes_path(sound: &Path) -> PathBuf {
     sound.with_file_name(format!("{stem}{PHONEMES_SUFFIX}"))
 }
 
-/// The viseme table timings in `locale` are mapped through: the engine's own ([`VisemeTable::builtin`]) until
-/// M6 A24's per-language documents replace it here, the one place a cook chooses a table. Reading a document
-/// takes more than this body: this signature (it sees only a locale, not the planned assets), the Sound arms of
-/// `cook::cook_source` and of `cook::source_dependencies` (the table keyed as a `Dependency::Asset` rather than
-/// [`phonemes_dependencies`]' `#visemes` text), and `Sound::with_phonemes`, for smoothing.
-pub fn viseme_table(locale: &str) -> Option<VisemeTable> {
-    VisemeTable::builtin(locale)
+/// A sound's phoneme sidecar and its language's viseme table (M6 A24), each by its file's name and its bytes:
+/// what the sound's cook reads besides its own bytes ([`cook_sound`], [`phonemes_dependencies`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phonemes {
+    /// The sidecar's file name, `perfect-dodge.phonemes.ron`, and its text.
+    pub file: String,
+    pub text: Vec<u8>,
+    /// The table's file name, `en.visemes.ron`, and its text.
+    pub table_file: String,
+    pub table: Vec<u8>,
 }
 
-/// A phoneme sidecar, `text`, read with the table its language maps through. `file` names it in errors.
-fn read_phonemes(file: &str, text: &[u8]) -> Result<(PhonemeTimings, VisemeTable), AudioCookError> {
-    let phonemes = |source| AudioCookError::Phonemes { file: file.to_owned(), source };
+/// Where the viseme table of the sidecar `text` (the file `file`) beside the sound at `sound` is: the sidecar's
+/// language's `<language>.visemes.ron`, in the folder above the sidecar's, which must be named for the sidecar's
+/// locale. So `vo/en/perfect-dodge.phonemes.ron` maps through `vo/en.visemes.ron`, beside `vo/en.voice.ron`,
+/// and `vo/en-GB/`'s takes through the same table. This is the one place a cook finds a table: it sees the
+/// sound's path and the sidecar, never the planned assets, since a table is no asset of its own.
+pub fn viseme_table_path(sound: &Path, file: &str, text: &[u8]) -> Result<PathBuf, AudioCookError> {
+    let timings = read_timings(file, text)?;
+    let folder = sound.parent().unwrap_or(Path::new(""));
+    let name = folder.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    if name != timings.locale.as_str() {
+        return Err(AudioCookError::PhonemesFolder {
+            file: file.to_owned(),
+            locale: timings.locale,
+            folder: name.into_owned(),
+        });
+    }
+    let table = format!("{}{VISEMES_SUFFIX}", language_of(&timings.locale));
+    Ok(folder.parent().unwrap_or(Path::new("")).join(table))
+}
+
+/// A phoneme sidecar, `text`, read and checked. `file` names it in errors.
+fn read_timings(file: &str, text: &[u8]) -> Result<PhonemeTimings, AudioCookError> {
     let text = std::str::from_utf8(text)?;
-    let timings = PhonemeTimings::from_document(text).map_err(phonemes)?;
-    let table = viseme_table(&timings.locale).ok_or_else(|| AudioCookError::NoVisemeTable {
-        file: file.to_owned(),
-        locale: timings.locale.clone(),
-    })?;
+    PhonemeTimings::from_document(text)
+        .map_err(|source| AudioCookError::Phonemes { file: file.to_owned(), source })
+}
+
+/// A sound's sidecar and table, read and checked.
+fn read_phonemes(phonemes: &Phonemes) -> Result<(PhonemeTimings, VisemeTable), AudioCookError> {
+    let timings = read_timings(&phonemes.file, &phonemes.text)?;
+    let table = VisemeTable::from_document(std::str::from_utf8(&phonemes.table)?)
+        .map_err(|source| AudioCookError::VisemeTable { file: phonemes.table_file.clone(), source })?;
+    if phonemes.table_file.strip_suffix(VISEMES_SUFFIX) != Some(table.language.as_str()) {
+        return Err(AudioCookError::VisemeLanguage {
+            file: phonemes.table_file.clone(),
+            language: table.language,
+        });
+    }
     Ok((timings, table))
 }
 
-/// What a sound's phoneme sidecar, `text` in the file `file` beside it, adds to its cache key: the sidecar's
-/// bytes, and the table it maps through, by its contents, under [`VISEME_MAPPER`]'s name and version
-/// (`#visemes v1 en`), so a change to either, or a bump, cooks the sound again.
-pub fn phonemes_dependencies(file: &str, text: &[u8]) -> Result<Vec<Dependency>, AudioCookError> {
-    let (_, table) = read_phonemes(file, text)?;
-    let mut shapes = format!("{};", table.language);
-    for (phoneme, shape) in &table.shapes {
-        let [aa, ih, ou, ee, oh] = shape;
-        // A table's own text, one spelling of it: `AA=255,0,0,0,0;`.
-        let _ = write!(shapes, "{phoneme}={aa},{ih},{ou},{ee},{oh};");
-    }
+/// What a sound's phoneme sidecar adds to its cache key: the sidecar's bytes, its table's bytes, and
+/// [`VISEME_MAPPER`]'s name and version (`#visemes v1`, a marker), so a change to either file, or a bump,
+/// cooks the sound again. Both files are checked here, as on every cook.
+pub fn phonemes_dependencies(phonemes: &Phonemes) -> Result<Vec<Dependency>, AudioCookError> {
+    read_phonemes(phonemes)?;
     Ok(vec![
-        Dependency::File { path: file.to_owned(), hash: blake3::hash(text) },
+        Dependency::File { path: phonemes.file.clone(), hash: blake3::hash(&phonemes.text) },
+        Dependency::File { path: phonemes.table_file.clone(), hash: blake3::hash(&phonemes.table) },
         Dependency::File {
-            path: format!("#{} v{} {}", VISEME_MAPPER.name, VISEME_MAPPER.version, table.language),
-            hash: blake3::hash(shapes.as_bytes()),
+            path: format!("#{} v{}", VISEME_MAPPER.name, VISEME_MAPPER.version),
+            hash: blake3::hash(b""),
         },
     ])
 }
 
 /// The bytes of a sound's cooked file, decoded whole on the way and read back through the runtime's
-/// check, with its mouth curve if `settings` ask, its visemes said by `phonemes` if the sound has a sidecar:
-/// its file's name, and its text.
+/// check, with its mouth curve if `settings` ask, its visemes said by `phonemes` if the sound has a sidecar.
 pub fn cook_sound(
     bytes: &[u8],
     settings: SoundSettings,
-    phonemes: Option<(&str, &[u8])>,
+    phonemes: Option<&Phonemes>,
 ) -> Result<Vec<u8>, AudioCookError> {
     let sound = Sound::from_vorbis(bytes.to_vec())?;
     let sound = if settings.mouth { sound.with_mouth()? } else { sound };
     let sound = match phonemes {
-        Some((file, text)) => {
-            let (timings, table) = read_phonemes(file, text)?;
+        Some(phonemes) => {
+            let (timings, table) = read_phonemes(phonemes)?;
             sound
                 .with_phonemes(&timings, &table)
-                .map_err(|source| AudioCookError::Phonemes { file: file.to_owned(), source })?
+                .map_err(|source| AudioCookError::Phonemes { file: phonemes.file.clone(), source })?
         }
         None => sound,
     };
@@ -642,19 +686,17 @@ mod tests {
         let mut found = Vec::new();
         for (line, _) in pinned {
             let ogg = fs::read(voices.join(format!("{line}.ogg"))).unwrap();
-            let sidecar = phonemes_path(&voices.join(format!("{line}.ogg")));
-            let text = fs::read(&sidecar).unwrap();
-            let file = sidecar.file_name().unwrap().to_str().unwrap();
+            let phonemes = committed_phonemes(line);
             let curve = |phonemes| {
                 let cooked = cook_sound(&ogg, SoundSettings { mouth: true }, phonemes).unwrap();
                 Sound::read(&read_aligned_bytes(&cooked)).unwrap().to_sound().mouth.unwrap()
             };
-            let (heard, said) = (curve(None), curve(Some((file, &text))));
-            assert_eq!(said, curve(Some((file, &text))), "{line}: two cooks agree");
+            let (heard, said) = (curve(None), curve(Some(&phonemes)));
+            assert_eq!(said, curve(Some(&phonemes)), "{line}: two cooks agree");
             let opens = |curve: &MouthCurve| curve.frames.iter().map(|frame| frame.open).collect::<Vec<_>>();
             assert_eq!(opens(&said), opens(&heard), "{line}: the envelope is the analysis'");
             assert_ne!(said, heard, "{line}: the visemes are the sidecar's");
-            let (timings, table) = read_phonemes(file, &text).unwrap();
+            let (timings, table) = read_phonemes(&phonemes).unwrap();
             for phoneme in &timings.phonemes {
                 let at = frame_of(phoneme.from_ms);
                 if at < frame_of(phoneme.to_ms) {
@@ -684,21 +726,41 @@ mod tests {
         )
     }
 
-    /// A sidecar beside a voice's sound cooks into its curve, and one that can't be said fails the cook naming
-    /// the sidecar and what's wrong in it; one beside a sound with no curve, or in a language no table maps, too.
+    /// The committed sidecar of `line` (`en/perfect-dodge`) and its language's committed table, as a cook reads
+    /// them.
+    fn committed_phonemes(line: &str) -> Phonemes {
+        let sound =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo").join(format!("{line}.ogg"));
+        let sidecar = phonemes_path(&sound);
+        let text = fs::read(&sidecar).unwrap();
+        let file = sidecar.file_name().unwrap().to_str().unwrap().to_owned();
+        let table_path = viseme_table_path(&sound, &file, &text).unwrap();
+        let table_file = table_path.file_name().unwrap().to_str().unwrap().to_owned();
+        Phonemes { file, text, table_file, table: fs::read(&table_path).unwrap() }
+    }
+
+    /// A sidecar beside a voice's sound cooks into its curve through the table beside its folder, and one that
+    /// can't be said fails the cook naming the sidecar and what's wrong in it; one beside a sound with no curve,
+    /// outside its language's folder, or in a language with no table, too, and a table that can't be read.
     #[test]
     fn a_sounds_phonemes_cook_into_its_curve_or_fail_naming_the_sidecar() {
         let tree = Tree::new("audio_phonemes");
-        fs::write(tree.content().join("stem.ogg"), stem_ogg()).unwrap();
+        fs::create_dir_all(tree.content().join("ja")).unwrap();
+        fs::write(tree.content().join("ja/stem.ogg"), stem_ogg()).unwrap();
         tree.cook().unwrap();
-        set_mouth(&tree, "stem.ogg", true);
+        set_mouth(&tree, "ja/stem.ogg", true);
         let cooked = || {
-            let bytes = fs::read(tree.dir.path().join("loose").join("stem.ssound")).unwrap();
+            let bytes = fs::read(tree.dir.path().join("loose").join("ja/stem.ssound")).unwrap();
             Sound::read(&read_aligned_bytes(&bytes)).unwrap().to_sound().mouth.unwrap()
         };
         tree.cook().unwrap();
         let heard = cooked();
-        let sidecar = tree.content().join("stem.phonemes.ron");
+        let table = tree.content().join("ja.visemes.ron");
+        let shipped =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo/ja.visemes.ron"))
+                .unwrap();
+        fs::write(&table, &shipped).unwrap();
+        let sidecar = tree.content().join("ja/stem.phonemes.ron");
         fs::write(&sidecar, timings("ja", "i")).unwrap();
         tree.cook().unwrap();
         let said = cooked();
@@ -710,41 +772,73 @@ mod tests {
             assert_eq!(said.visemes, expected, "frame {at}");
         }
 
+        // Each names the sound, and what's wrong by its file: the sidecar, or its table.
+        let refused = |why: &str| {
+            let error = crate::refusal::chain(&tree.cook().unwrap_err());
+            let named = error.contains("stem.ogg")
+                && (error.contains("stem.phonemes.ron") || error.contains("ja.visemes.ron"));
+            assert!(named && error.contains(why), "{error}");
+        };
         for (text, why) in [
             (timings("ja", "qq"), "`phonemes[0]` is `qq`, which the ja viseme table hasn't"),
-            (timings("fr", "a"), "are in fr, and no viseme table maps that language"),
+            (timings("fr", "a"), "are in fr, in the folder `ja`: a sidecar goes in its language's folder"),
             (timings("ja", "a").replace("to_ms: 50", "to_ms: 0"), "it must end after it starts"),
         ] {
             fs::write(&sidecar, text).unwrap();
-            let error = crate::refusal::chain(&tree.cook().unwrap_err());
-            let named = error.contains("stem.ogg") && error.contains("stem.phonemes.ron");
-            assert!(named && error.contains(why), "{error}");
+            refused(why);
         }
         fs::write(&sidecar, timings("ja", "a")).unwrap();
-        set_mouth(&tree, "stem.ogg", false);
+        fs::write(&table, shipped.replace("(phoneme: \"i\",", "(phoneme: \"a\",")).unwrap();
+        refused("its viseme table, `ja.visemes.ron`: `shapes`: shapes[1] spells `a` again, as shapes[0] did");
+        // A table that says another language than its name: blamed on the table, not on the sidecar.
+        fs::write(&table, shipped.replace("language: \"ja\"", "language: \"ko\"")).unwrap();
+        refused(
+            "its viseme table, `ja.visemes.ron`: `language` is `ko`, and a table is named for its language",
+        );
+        fs::remove_file(&table).unwrap();
+        refused("map through `ja.visemes.ron` beside their folder, and no viseme table is there");
+        fs::write(&table, &shipped).unwrap();
+        set_mouth(&tree, "ja/stem.ogg", false);
         let error = crate::refusal::chain(&tree.cook().unwrap_err());
         assert!(error.contains("stem.phonemes.ron") && error.contains("has no mouth curve"), "{error}");
     }
 
-    /// The sidecar and the table are in a sound's key, by their contents, and a sound without one keys as before.
+    /// The sidecar, the table and the mapper's version are in a sound's key, the files by their bytes; a sound
+    /// without a sidecar keys as before, and a region's takes read their language's table.
     #[test]
     fn a_sidecar_and_its_table_key_the_sound() {
-        let keyed = |phoneme: &str| {
-            phonemes_dependencies("line.phonemes.ron", timings("en-GB", phoneme).as_bytes()).unwrap()
+        let english = committed_phonemes("en/perfect-dodge");
+        let keyed = |phoneme: &str, table: &[u8]| {
+            let phonemes = Phonemes {
+                file: "line.phonemes.ron".to_owned(),
+                text: timings("en-GB", phoneme).into_bytes(),
+                table_file: "en.visemes.ron".to_owned(),
+                table: table.to_vec(),
+            };
+            phonemes_dependencies(&phonemes).unwrap()
         };
-        let (first, second) = (keyed("AA"), keyed("IY"));
-        assert_eq!(first.len(), 2);
         let hash = |dependency: &Dependency| match dependency {
             Dependency::File { path, hash } => (path.clone(), *hash),
             Dependency::Asset { .. } => unreachable!("a sidecar's dependencies are files"),
         };
+        let (first, second) = (keyed("AA", &english.table), keyed("IY", &english.table));
+        assert_eq!(first.len(), 3);
         assert_ne!(hash(&first[0]), hash(&second[0]), "the sidecar's bytes");
         assert_eq!(hash(&first[1]), hash(&second[1]), "the same table");
-        assert_eq!(hash(&first[1]).0, "#visemes v1 en", "the mapper's version keys it too");
+        assert_eq!(hash(&first[1]).0, "en.visemes.ron");
+        let mut retuned = english.table.clone();
+        retuned.extend_from_slice(b"\n// Retuned.\n");
+        assert_ne!(hash(&keyed("AA", &retuned)[1]), hash(&first[1]), "the table's bytes");
+        assert_eq!(hash(&first[2]).0, format!("#visemes v{}", VISEME_MAPPER.version), "the mapper's version");
         assert_eq!(
             phonemes_path(Path::new("vo/en/perfect-dodge.ogg")),
             Path::new("vo/en/perfect-dodge.phonemes.ron")
         );
+        let table_of = |sound: &str, locale: &str| {
+            viseme_table_path(Path::new(sound), "line.phonemes.ron", timings(locale, "AA").as_bytes())
+        };
+        assert_eq!(table_of("vo/en-GB/line.ogg", "en-GB").unwrap(), Path::new("vo/en.visemes.ron"));
+        assert!(matches!(table_of("vo/en/line.ogg", "en-GB"), Err(AudioCookError::PhonemesFolder { .. })));
     }
 
     fn read_aligned_bytes(bytes: &[u8]) -> sapphire_serialize::cooked::AlignedVec {

@@ -1,0 +1,54 @@
+// English's viseme table (M6 A24): each ARPAbet phoneme, its stress digit read past, as a mouth shape, the share of
+// the envelope each of `aa`, `ih`, `ou`, `ee` and `oh` takes out of 255, together at most 255. The vowels sit on
+// the viseme nearest each, a diphthong split between its ends; each consonant is the partly open mouth it's said
+// with, the lips shut for `B`, `M` and `P`. `sil`, `sp` and `pau` are shut in every language and aren't listed.
+// The cook of a voice line with a phoneme sidecar in `en/` maps it through this table
+// (`sapphire_assets::phonemes`). A proposal to see the timings through, not a phonetician's choice.
+(
+    type: "sapphire::assets::VisemeTable",
+    version: 1,
+    data: (
+        language: "en",
+        shapes: [
+            (phoneme: "AA", shape: (255, 0, 0, 0, 0)),
+            (phoneme: "AE", shape: (150, 0, 0, 105, 0)),
+            (phoneme: "AH", shape: (170, 0, 0, 0, 0)),
+            (phoneme: "AO", shape: (0, 0, 0, 0, 255)),
+            (phoneme: "AW", shape: (150, 0, 105, 0, 0)),
+            (phoneme: "AY", shape: (150, 105, 0, 0, 0)),
+            (phoneme: "EH", shape: (0, 0, 0, 255, 0)),
+            (phoneme: "ER", shape: (0, 70, 0, 0, 110)),
+            (phoneme: "EY", shape: (0, 105, 0, 150, 0)),
+            (phoneme: "IH", shape: (0, 210, 0, 0, 0)),
+            (phoneme: "IY", shape: (0, 255, 0, 0, 0)),
+            (phoneme: "OW", shape: (0, 0, 105, 0, 150)),
+            (phoneme: "OY", shape: (0, 105, 0, 0, 150)),
+            (phoneme: "UH", shape: (0, 0, 190, 0, 0)),
+            (phoneme: "UW", shape: (0, 0, 255, 0, 0)),
+            (phoneme: "B", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "M", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "P", shape: (0, 0, 0, 0, 0)),
+            (phoneme: "F", shape: (0, 60, 0, 0, 0)),
+            (phoneme: "V", shape: (0, 60, 0, 0, 0)),
+            (phoneme: "TH", shape: (0, 80, 0, 0, 0)),
+            (phoneme: "DH", shape: (0, 80, 0, 0, 0)),
+            (phoneme: "S", shape: (0, 90, 0, 0, 0)),
+            (phoneme: "Z", shape: (0, 90, 0, 0, 0)),
+            (phoneme: "T", shape: (0, 90, 0, 0, 0)),
+            (phoneme: "D", shape: (0, 90, 0, 0, 0)),
+            (phoneme: "N", shape: (0, 90, 0, 0, 0)),
+            (phoneme: "L", shape: (90, 0, 0, 0, 0)),
+            (phoneme: "SH", shape: (0, 0, 110, 0, 0)),
+            (phoneme: "ZH", shape: (0, 0, 110, 0, 0)),
+            (phoneme: "CH", shape: (0, 0, 110, 0, 0)),
+            (phoneme: "JH", shape: (0, 0, 110, 0, 0)),
+            (phoneme: "K", shape: (80, 0, 0, 0, 0)),
+            (phoneme: "G", shape: (80, 0, 0, 0, 0)),
+            (phoneme: "NG", shape: (80, 0, 0, 0, 0)),
+            (phoneme: "HH", shape: (100, 0, 0, 0, 0)),
+            (phoneme: "R", shape: (0, 0, 100, 0, 0)),
+            (phoneme: "W", shape: (0, 0, 200, 0, 0)),
+            (phoneme: "Y", shape: (0, 150, 0, 0, 0)),
+        ],
+    ),
+)

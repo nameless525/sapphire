@@ -3325,8 +3325,7 @@ fn cook_source(
             .map_err(|source| CookError::Dialogue { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::Sound(settings) => {
             let phonemes = phonemes_beside(path)?;
-            let phonemes = phonemes.as_ref().map(|(file, text)| (file.as_str(), text.as_slice()));
-            audio::cook_sound(bytes, *settings, phonemes).map_err(audio_error(path))
+            audio::cook_sound(bytes, *settings, phonemes.as_ref()).map_err(audio_error(path))
         }
         ImportSettings::Cue(_) => audio::cook_cue(bytes).map_err(audio_error(path)),
         ImportSettings::Score(_) => audio::cook_score(bytes).map_err(audio_error(path)),
@@ -3782,18 +3781,28 @@ fn audio_error(path: &Path) -> impl Fn(AudioCookError) -> CookError + '_ {
     move |source| CookError::Audio { path: path.to_owned(), source: Box::new(source) }
 }
 
-/// The phoneme sidecar beside the sound at `sound` (M6 U14), by its file's name and its bytes: none, if it has
-/// none.
-fn phonemes_beside(sound: &Path) -> Result<Option<(String, Vec<u8>)>, CookError> {
+/// The phoneme sidecar beside the sound at `sound` (M6 U14) and its language's viseme table (M6 A24), each by its
+/// file's name and its bytes: none, if it has no sidecar.
+fn phonemes_beside(sound: &Path) -> Result<Option<audio::Phonemes>, CookError> {
+    let name =
+        |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let path = audio::phonemes_path(sound);
-    match fs::read(&path) {
-        Ok(text) => {
-            let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            Ok(Some((file, text)))
+    let text = match fs::read(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(CookError::Read { path, source }),
+    };
+    let file = name(&path);
+    let table_path = audio::viseme_table_path(sound, &file, &text).map_err(audio_error(sound))?;
+    let table_file = name(&table_path);
+    let table = match fs::read(&table_path) {
+        Ok(table) => table,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(audio_error(sound)(AudioCookError::NoVisemeTable { file, table: table_file }));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(CookError::Read { path, source }),
-    }
+        Err(source) => return Err(CookError::Read { path: table_path, source }),
+    };
+    Ok(Some(audio::Phonemes { file, text, table_file, table }))
 }
 
 /// Reads a source another document's checks look into.
@@ -4109,9 +4118,9 @@ fn source_dependencies(
             }
             Ok(dependencies)
         }
-        // A sound reads its phoneme sidecar if it has one (M6 U14), and the table that maps it.
+        // A sound reads its phoneme sidecar if it has one (M6 U14), and its language's table (M6 A24), as files.
         ImportSettings::Sound(_) => match phonemes_beside(path)? {
-            Some((file, text)) => audio::phonemes_dependencies(&file, &text).map_err(audio_error(path)),
+            Some(phonemes) => audio::phonemes_dependencies(&phonemes).map_err(audio_error(path)),
             None => Ok(Vec::new()),
         },
         // A mix names only its own buses and sends (M6 U2).

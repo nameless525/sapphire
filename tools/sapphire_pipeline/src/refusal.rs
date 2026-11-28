@@ -115,6 +115,8 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::EnemyReference { path, .. }
         | E::Playable { path, .. }
         | E::PlayableReference { path, .. }
+        | E::PlayableLookBase { path, .. }
+        | E::Variant { path, .. }
         | E::HeldJointCut { path, .. }
         | E::Motion { path, .. }
         | E::Effects { path, .. }
@@ -168,10 +170,13 @@ fn field_of(error: &CookError) -> Option<String> {
         CookError::Material { source, .. } if let Some(field) = source.field() => {
             return Some(field.to_owned());
         }
-        CookError::EnemyReference { field, .. } | CookError::PlayableReference { field, .. } => {
+        CookError::EnemyReference { field, .. } => {
             return Some((*field).to_owned());
         }
-        CookError::FoliageReference { field, .. } | CookError::ZoneReference { field, .. } => {
+        CookError::PlayableReference { field, .. }
+        | CookError::PlayableLookBase { field, .. }
+        | CookError::FoliageReference { field, .. }
+        | CookError::ZoneReference { field, .. } => {
             return Some(field.clone());
         }
         _ => {}
@@ -217,8 +222,12 @@ mod tests {
         assert_eq!(Refusal::of_cook(&foliage).field.as_deref(), Some("rules[0].model"));
         let enemy = CookError::EnemyReference { path: path.clone(), field: "moves", what: "a move set", id };
         assert_eq!(Refusal::of_cook(&enemy).field.as_deref(), Some("moves"));
-        let playable =
-            CookError::PlayableReference { path: path.clone(), field: "brain", what: "a brain", id };
+        let playable = CookError::PlayableReference {
+            path: path.clone(),
+            field: "brain".to_owned(),
+            what: "a brain",
+            id,
+        };
         assert_eq!(Refusal::of_cook(&playable).field.as_deref(), Some("brain"));
 
         let chain = CookError::Read {

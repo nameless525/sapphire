@@ -579,8 +579,9 @@ fn a_source_sharing_a_cut_skeleton_ignores_only_the_joints_the_cut_dropped() {
 
 /// The refusals of what reads a cut skeleton, on the look-dev character's mobile cut, each at the function
 /// its cook calls (a whole tree of her playable or a mesh sharing her rig would cook all of `content/`):
-/// a held mesh on a joint the cut dropped, by `look.held.joint`; a clip sharing her rig whose root is on a
-/// dropped joint; and a mesh sharing her skeleton, whose own skin folds the dropped joints as hers did.
+/// a held mesh on a joint the cut dropped, by `look.held.joint`; a variant's part (M6 C9) attached at one, by
+/// `attached[0].joint`; a clip sharing her rig whose root is on a dropped joint; and a mesh sharing her
+/// skeleton, whose own skin folds the dropped joints as hers did.
 #[test]
 fn what_reads_a_cut_skeleton_folds_through_it_or_is_refused_by_its_field() {
     use crate::clip::SampledClip;
@@ -604,6 +605,41 @@ fn what_reads_a_cut_skeleton_folds_through_it_or_is_refused_by_its_field() {
     );
     assert!(error.to_string().contains("`look.held.joint`"), "{error}");
     cook::held_joint_kept(&path, "J_Bip_R_Hand", &dropped, Cook::Mobile).unwrap();
+
+    // A variant's part: refused at a dropped joint by its field and the cook, kept at the hand.
+    let joints: Vec<String> = kept.iter().map(|joint| joint.name.clone()).collect();
+    let base = crate::variant::Base {
+        name: "character.vrm",
+        slots: &[],
+        joints: &joints,
+        dropped: &dropped,
+        merge: &[],
+        cook: Cook::Mobile,
+    };
+    let part = |joint: &str| sapphire_assets::variant::CharacterVariant {
+        base: AssetId::from_bytes([1; 16]),
+        materials: Vec::new(),
+        hidden: Vec::new(),
+        attached: vec![sapphire_assets::variant::AttachedDocument {
+            mesh: AssetId::from_bytes([2; 16]),
+            joint: joint.to_owned(),
+            offset: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }],
+    };
+    let resolve = |joint: &str| {
+        crate::variant::resolve(&part(joint), &base, |_| None, |_| Some(crate::variant::Attachment::Static))
+    };
+    let error = resolve(&dropped[0]).unwrap_err().to_string();
+    assert!(
+        error.contains("`attached[0].joint`") && error.contains("mobile") && error.contains(&dropped[0]),
+        "{error}"
+    );
+    let worn = resolve("J_Bip_R_Hand").unwrap();
+    assert_eq!(
+        usize::from(worn.attached[0].joint),
+        joints.iter().position(|name| name == "J_Bip_R_Hand").unwrap()
+    );
 
     // A clip sharing her rig: keys on dropped joints go, and a root on one is refused by that joint.
     let shared = Skeleton::new(kept);

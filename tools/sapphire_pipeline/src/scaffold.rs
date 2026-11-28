@@ -54,6 +54,16 @@
 //!
 //! IDs come from one [`IdSource`]: the OS's randomness from the command, a seeded sequence in tests,
 //! so a test's scaffold is the same bytes on every run.
+//!
+//! # A variant
+//!
+//! `new-character --variant <base sidecar> --name <name>` ([`new_variant`], M6 C9) starts a costume or skin of a
+//! scaffolded character: `<name>.variant.ron` beside the base, with a sidecar and a fresh ID, giving each slot the
+//! base's sidecar binds the material it binds, so the document lists the slots to change and cooks as the base
+//! looks. A merge group's members aren't listed ([`crate::variant::listed`]): where the group merges they're one
+//! slot, which takes no other material but can be hidden, and a slot the document doesn't list draws the base's. Swap a slot's material for a skin, and hide slots and attach meshes for a costume
+//! ([`crate::variant`]). It never overwrites either file: a second run keeps a document that is a variant of the
+//! same base, and a file of anything else where one would go is an error naming it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -67,6 +77,7 @@ use glam::Vec3;
 use sapphire_assets::material::{
     AnimeCharacterMaterial, CharacterSurface, DiffuseMode, FaceShading, HairShading, RampDiffuse,
 };
+use sapphire_assets::variant::{CharacterVariant, SlotMaterialDocument};
 
 use crate::character_maps::MapKind;
 use crate::character_maps::face_sdf::{Edges, FaceSdfMap, ThresholdMask};
@@ -262,6 +273,14 @@ pub enum ScaffoldError {
     ExternalFiles { model: PathBuf, files: Vec<String> },
     #[error("--part names slot {slot:?}, but the model's slots are {}", slots.join(", "))]
     UnknownSlot { slot: String, slots: Vec<String> },
+    #[error("{} is a {importer} source's sidecar: a variant's base is a character model's", sidecar.display())]
+    NotABase { sidecar: PathBuf, importer: &'static str },
+    #[error(
+        "{0:?} isn't a variant's name: letters, digits, `_` and `-` only, the stem of `<name>.variant.ron`"
+    )]
+    VariantName(String),
+    #[error("{} is there and isn't a variant of {base}: pick another --name", path.display())]
+    VariantClash { path: PathBuf, base: sapphire_assets::AssetId },
     #[error("failed to write slot {slot:?}'s face masks")]
     Masks {
         slot: String,
@@ -274,6 +293,84 @@ pub enum ScaffoldError {
     Meta(#[from] MetaError),
     #[error(transparent)]
     Extract(#[from] ExtractError),
+}
+
+/// What [`new_variant`] is asked to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewVariant {
+    /// The base character's sidecar (`<model>.meta`), or its model.
+    pub base: PathBuf,
+    /// The variant's name: its document is `<name>.variant.ron`, beside the base.
+    pub name: String,
+}
+
+/// What [`new_variant`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VariantScaffold {
+    /// The variant's document.
+    pub document: PathBuf,
+    /// Files written, in order: the document and its sidecar, or neither when both were there.
+    pub written: Vec<PathBuf>,
+}
+
+/// Starts the variant `request` asks for (see the [module docs](self#a-variant)), its ID from `ids`.
+pub fn new_variant(request: &NewVariant, ids: &mut IdSource) -> Result<VariantScaffold, ScaffoldError> {
+    let base_sidecar =
+        if request.base.extension().is_some_and(|extension| extension == meta::SIDECAR_EXTENSION) {
+            request.base.clone()
+        } else {
+            meta::sidecar_path(&request.base)
+        };
+    let base = meta::read(&base_sidecar)?;
+    let Some(mesh) = base.importer.mesh() else {
+        return Err(ScaffoldError::NotABase {
+            sidecar: base_sidecar,
+            importer: base.importer.importer_name(),
+        });
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if request.name.is_empty() || !request.name.chars().all(plain) {
+        return Err(ScaffoldError::VariantName(request.name.clone()));
+    }
+    let folder = base_sidecar.parent().unwrap_or(Path::new(""));
+    let document_path = folder.join(format!("{}{}", request.name, crate::variant::SOURCE_SUFFIX));
+    let sidecar = meta::sidecar_path(&document_path);
+    let document = CharacterVariant {
+        base: base.id,
+        materials: crate::variant::listed(&mesh.materials, &mesh.merge)
+            .into_iter()
+            .map(|(slot, material)| SlotMaterialDocument { slot, material })
+            .collect(),
+        hidden: Vec::new(),
+        attached: Vec::new(),
+    };
+
+    // Both files are checked before the first write: a document of another base, or a sidecar of another importer.
+    let kept = document_path.exists();
+    if kept {
+        let bytes = fs::read(&document_path)
+            .map_err(|source| ScaffoldError::Read { path: document_path.clone(), source })?;
+        if !crate::variant::read(&bytes).is_ok_and(|found| found.base == base.id) {
+            return Err(ScaffoldError::VariantClash { path: document_path, base: base.id });
+        }
+    }
+    let settings = ImportSettings::for_source(&document_path).expect("a variant's path names its kind");
+    if sidecar.exists() && !meta::read(&sidecar)?.importer.same_importer(&settings) {
+        return Err(ScaffoldError::VariantClash { path: sidecar, base: base.id });
+    }
+
+    let mut scaffold = VariantScaffold { document: document_path.clone(), written: Vec::new() };
+    if !kept {
+        let text = sapphire_serialize::to_ron(&document).expect("a variant always serializes");
+        let write_error = |source| ScaffoldError::Write { path: document_path.clone(), source };
+        if meta::create_file(&document_path, text.as_bytes()).map_err(write_error)? {
+            scaffold.written.push(document_path.clone());
+        }
+    }
+    if !sidecar.exists() && meta::create(&sidecar, &AssetMeta::new(ids.next_id()?, settings))? {
+        scaffold.written.push(sidecar);
+    }
+    Ok(scaffold)
 }
 
 /// Scaffolds the character `request` asks for (see the [module docs](self)), with new IDs from `ids`.

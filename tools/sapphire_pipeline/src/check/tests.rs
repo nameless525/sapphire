@@ -659,3 +659,206 @@ fn a_cue_whose_group_no_mix_has_is_refused_by_its_field() {
     assert!(groups[0].1.contains("`group`") && groups[0].1.contains("footsteps"), "{}", groups[0].1);
     assert!(report.failures().all(|finding| finding.rule == Rule::CueGroup), "{report}");
 }
+
+/// A static glTF: a grid of `side` × `side` quads under one material, `plate`, with no skin.
+fn plate(side: u32) -> Vec<u8> {
+    let mut writer = GltfWriter::default();
+    let material = writer.add_material(json!({ "name": "plate" }));
+    let mut geometry = Geometry::default();
+    for y in 0..=side {
+        for x in 0..=side {
+            let at = [x as f32 / side as f32, y as f32 / side as f32];
+            geometry.positions.push([at[0], at[1], 0.0]);
+            geometry.normals.push([0.0, 0.0, 1.0]);
+            geometry.uvs.push(at);
+        }
+    }
+    let width = side + 1;
+    for y in 0..side {
+        for x in 0..side {
+            let corner = y * width + x;
+            geometry.indices.extend([
+                corner,
+                corner + 1,
+                corner + width,
+                corner + 1,
+                corner + width + 1,
+                corner + width,
+            ]);
+        }
+    }
+    let mesh = writer.add_mesh("plate", &[(&geometry, Some(material))]);
+    let node = writer.add_node(json!({ "name": "plate", "mesh": mesh }));
+    writer.add_root(node);
+    writer.to_glb()
+}
+
+/// Writes a variant of `base` at `path` with `budget`, hiding `hidden` and attaching `attached` at `joint0`.
+fn costume(
+    tree: &Tree,
+    path: &str,
+    base: AssetId,
+    hidden: &[&str],
+    attached: &[AssetId],
+    budget: Option<Budget>,
+) {
+    let document = sapphire_assets::variant::CharacterVariant {
+        base,
+        materials: Vec::new(),
+        hidden: hidden.iter().map(|&slot| slot.to_owned()).collect(),
+        attached: attached
+            .iter()
+            .map(|&mesh| sapphire_assets::variant::AttachedDocument {
+                mesh,
+                joint: "joint0".to_owned(),
+                offset: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            })
+            .collect(),
+    };
+    let importer = ImportSettings::for_source(Path::new(path)).unwrap();
+    tree.source(path, sapphire_serialize::to_ron(&document).unwrap().as_bytes(), importer, budget);
+}
+
+/// A variant is judged as worn, against its base's role (M6 C9): a costume whose cape takes it over the
+/// enemy row's triangles fails `triangles` by the variant's name, its base passing; hiding the slot the cape
+/// covers brings it back under; a waiver in the variant's own sidecar waives it; and a slot its base hasn't
+/// is `variant`, by its field.
+#[test]
+fn a_costume_over_its_base_s_row_fails_by_the_variant_s_name() {
+    let tree = Tree::new("variant");
+    // 2 × 60² = 7,200 triangles, 3,600 a slot, under the enemy row's 8,000; the cape is 2 × 40² = 3,200.
+    let base = tree.source(
+        "enemy/enemy.glb",
+        &figure(60, 2, 3),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Enemy),
+    );
+    let cape = tree.source("enemy/cape.glb", &plate(40), ImportSettings::Gltf(MeshSettings::default()), None);
+    let path = "enemy/costume.variant.ron";
+    costume(&tree, path, base, &[], &[cape], None);
+
+    let report = tree.check();
+    let failures: Vec<_> =
+        report.failures().map(|finding| (finding.source.as_str(), finding.rule, finding.cook)).collect();
+    assert!(failures.contains(&(path, Rule::Triangles, Some(Cook::Desktop))), "{report}");
+    assert!(failures.iter().all(|&(source, ..)| source == path), "the base passes: {report}");
+    let worn = report.meshes.iter().find(|judged| judged.source == path).expect("judged");
+    let desktop = &worn.cooks[0];
+    assert_eq!((desktop.triangles, desktop.joints, desktop.slots), (10_400, 4, 3), "{report}");
+
+    // Hiding the slot the cape covers: 3,600 and 3,200.
+    costume(&tree, path, base, &["slot1"], &[cape], None);
+    let report = tree.check();
+    assert!(report.passes(), "{report}");
+    let worn = report.meshes.iter().find(|judged| judged.source == path).expect("judged");
+    assert_eq!((worn.cooks[0].triangles, worn.cooks[0].slots), (6_800, 2), "{report}");
+
+    // The variant's own waiver.
+    costume(&tree, path, base, &[], &[cape], waiving(Rule::Triangles, "a test of a long cape"));
+    let report = tree.check();
+    assert!(report.of(path, Rule::Triangles).count() > 0, "{report}");
+    assert!(report.of(path, Rule::Triangles).all(|finding| finding.waived.is_some()), "{report}");
+    assert!(report.passes(), "{report}");
+
+    costume(&tree, path, base, &["sleeve"], &[], None);
+    let report = tree.check();
+    let refused: Vec<_> = report.of(path, Rule::Variant).collect();
+    assert_eq!(refused.len(), 1, "{report}");
+    assert!(refused[0].message.contains("`hidden[0]`") && refused[0].message.contains("sleeve"), "{report}");
+    assert!(!report.passes());
+}
+
+/// A merge group's slot is judged by its members' maps, as its base is: the ambient row's mobile 512 fails a
+/// base whose merged members have 1024 maps (a merge's tiles are one size), and fails a skin of it that changes
+/// nothing.
+#[test]
+fn a_variant_of_a_merged_base_is_judged_by_its_members_maps() {
+    let tree = Tree::new("variant_merged");
+    let large = tree.texture("figure/large.png", 1024, MaxSize::NONE, None);
+    let small = tree.texture("figure/small.png", 1024, MaxSize::NONE, None);
+    let mut settings = MeshSettings::default();
+    settings.materials.insert("slot0".to_owned(), tree.material("figure/slot0.material.ron", large));
+    settings.materials.insert("slot1".to_owned(), tree.material("figure/slot1.material.ron", small));
+    settings.merge = vec![merge::MergeGroup {
+        name: "body".to_owned(),
+        slots: vec!["slot0".to_owned(), "slot1".to_owned()],
+        cooks: merge::Cooks::Every,
+    }];
+    let base = tree.source(
+        "figure/figure.glb",
+        &figure(8, 2, 3),
+        ImportSettings::Gltf(settings),
+        role(Role::Ambient),
+    );
+    let path = "figure/skin.variant.ron";
+    costume(&tree, path, base, &[], &[], None);
+    let report = tree.check();
+    for source in ["figure/figure.glb", path] {
+        let mut rules: Vec<_> =
+            report.failures().filter(|f| f.source == source).map(|f| (f.rule, f.cook)).collect();
+        rules.dedup();
+        assert_eq!(rules, [(Rule::MapSize, Some(Cook::Mobile))], "{source}: {report}");
+    }
+    let worn = report.meshes.iter().find(|judged| judged.source == path).expect("judged");
+    assert_eq!((worn.cooks[0].slots, worn.cooks[0].map), (1, 1024), "{report}");
+}
+
+/// A base's waiver covers its variant's figure where the variant doesn't raise it: a skin of a base waived for
+/// its slots passes by the base's waiver, and a costume adding a slot needs its own.
+#[test]
+fn a_variant_takes_its_base_s_waiver_for_what_it_does_not_raise() {
+    let tree = Tree::new("variant_waiver");
+    // Three slots, over the ambient row's 2 and 1, waived as the look-dev character waives hers.
+    let budget = Budget {
+        role: Some(Role::Ambient),
+        waive: vec![Waiver { rule: Rule::Slots, cook: None, why: "a test of three".to_owned() }],
+    };
+    let base =
+        tree.source("a/a.glb", &figure(8, 3, 3), ImportSettings::Gltf(MeshSettings::default()), Some(budget));
+    let skin = "a/skin.variant.ron";
+    costume(&tree, skin, base, &[], &[], None);
+    let report = tree.check();
+    let waived: Vec<_> = report.of(skin, Rule::Slots).map(|finding| finding.waived.as_deref()).collect();
+    assert_eq!(waived, [Some("the base's: a test of three"); 2], "{report}");
+    assert!(report.passes(), "{report}");
+
+    let cape = tree.source("a/cape.glb", &plate(2), ImportSettings::Gltf(MeshSettings::default()), None);
+    costume(&tree, skin, base, &[], &[cape], None);
+    let report = tree.check();
+    assert!(report.of(skin, Rule::Slots).count() == 2, "{report}");
+    assert!(report.of(skin, Rule::Slots).all(|finding| finding.waived.is_none()), "{report}");
+    assert!(!report.passes(), "four slots, over the base's three");
+
+    // Its own waiver for the cape, then the cape taken off: the base's waiver covers it again, and its own is stale.
+    let own = waiving(Rule::Slots, "a test of a cape");
+    costume(&tree, skin, base, &[], &[cape], own.clone());
+    let report = tree.check();
+    assert!(report.passes(), "{report}");
+    costume(&tree, skin, base, &[], &[], own);
+    let report = tree.check();
+    let waived: Vec<_> = report.of(skin, Rule::Slots).map(|finding| finding.waived.as_deref()).collect();
+    assert_eq!(waived, [Some("the base's: a test of three"); 2], "{report}");
+    assert_eq!(report.of(skin, Rule::StaleWaiver).count(), 1, "{report}");
+    assert!(!report.passes(), "a stale waiver fails");
+}
+
+/// Two variants attaching one cape measure it once a cook in a run without a cache (M6 C9): the base and the cape,
+/// on each cook.
+#[test]
+fn variants_sharing_an_attachment_measure_it_once_a_cook() {
+    let tree = Tree::new("variant_shared");
+    let base = tree.source(
+        "enemy/enemy.glb",
+        &figure(8, 2, 3),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Enemy),
+    );
+    let cape = tree.source("enemy/cape.glb", &plate(2), ImportSettings::Gltf(MeshSettings::default()), None);
+    costume(&tree, "enemy/one.variant.ron", base, &[], &[cape], None);
+    costume(&tree, "enemy/two.variant.ron", base, &["slot1"], &[cape], None);
+    let resolved = cook::resolve_tree(tree.root()).unwrap();
+    let (report, work) = check_resolved(tree.root(), &resolved, None).unwrap();
+    assert_eq!(report.meshes.len(), 3, "{report}");
+    assert_eq!(work.meshes, Counted { anew: 4, kept: 0 });
+}

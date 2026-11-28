@@ -175,6 +175,7 @@ use crate::script::{self, ScriptSettings};
 use crate::texture::{HdrSettings, MaxSize, TextureClass, TextureSettings};
 use crate::timeline::{self, TimelineSettings};
 use crate::ui::{self, UiSettings};
+use crate::variant::{self, VariantSettings};
 use crate::zone::{self, ZoneSettings};
 
 /// Extension of sidecar files, appended to the whole source file name.
@@ -314,6 +315,8 @@ pub enum ImportSettings {
     /// A foliage document (`.foliage.ron`): the kinds a zone's scatter sets draw and the rules that place them
     /// (M6 G1a).
     Foliage(FoliageDocumentSettings),
+    /// A costume or skin variant document (`.variant.ron`), cooked to `.svariant` against its base (M6 C9).
+    Variant(VariantSettings),
 }
 
 impl ImportSettings {
@@ -351,6 +354,9 @@ impl ImportSettings {
         }
         if motion::is_source(source) {
             return Some(Self::Motion(MotionSettings::default()));
+        }
+        if variant::is_source(source) {
+            return Some(Self::Variant(VariantSettings::default()));
         }
         if effects::is_source(source) {
             return Some(Self::Effects(EffectsSettings::default()));
@@ -488,6 +494,7 @@ impl ImportSettings {
             Self::ProceduralTexture(_) => "procedural texture",
             Self::Bvh(_) => "BVH",
             Self::Foliage(_) => "foliage",
+            Self::Variant(_) => "variant",
         }
     }
 
@@ -529,7 +536,8 @@ impl ImportSettings {
             | Self::Dialogue(_)
             | Self::ProceduralTexture(_)
             | Self::Bvh(_)
-            | Self::Foliage(_) => None,
+            | Self::Foliage(_)
+            | Self::Variant(_) => None,
         }
     }
 
@@ -571,7 +579,8 @@ impl ImportSettings {
             | Self::Dialogue(_)
             | Self::ProceduralTexture(_)
             | Self::Bvh(_)
-            | Self::Foliage(_) => None,
+            | Self::Foliage(_)
+            | Self::Variant(_) => None,
         }
     }
 

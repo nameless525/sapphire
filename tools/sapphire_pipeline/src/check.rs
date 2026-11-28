@@ -48,8 +48,23 @@
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, or a kind's model that isn't a static mesh source of the tree. |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
 //! | `cue-group` | error | A cue whose `group` names a voice group no mix of the tree has (M6 U3's backfill): it would play limited by no group. A cue that doesn't read is the cook's to refuse. |
+//! | `variant` | error | A costume or skin variant (M6 C9) whose document doesn't read, whose base isn't a mesh source of the tree, one of whose slots the base hasn't on a cook (or is a merge group's, as [`variant::slots`] refuses), or one of whose attachments is no mesh source of the tree, so its worn result can't be judged. The rest is the cook's to refuse by its field: a joint, a material its slot can't draw with, a skinned attachment. |
 //!
 //! Warnings never fail a check; errors do, unless waived.
+//!
+//! # Variants
+//!
+//! A costume or skin variant (M6 C9, [`crate::variant`]) is judged as worn, against its base's role, on each cook,
+//! by the same rows: the base's LOD0 without its hidden slots' triangles, with its attachments' LOD0 triangles;
+//! the base's joints; the base's slots less the hidden ones, with its attachments' slots; and the maps of what's
+//! drawn: each shown slot's material (the variant's where it gives one, else the base's binding, or for a merge
+//! group's slot its members' bindings, as the base is judged) and the attachments' bound materials. A variant
+//! whose base has no role isn't judged. Its findings are the variant's. One the base's sidecar waives is waived
+//! for the variant too where the worn figure is no higher than the base's on that cook (a skin's joints, which
+//! are always its base's): the reviewer's judgment of the base covers it. A figure over the base's, a costume's
+//! cape over a base waived for its triangles, is a new judgment, waived only by the variant's own sidecar's
+//! `budget`. A role on a variant's sidecar is `misplaced-role`: the base's role is the variant's. Only the bases
+//! some variant names keep their measured facts for this.
 //!
 //! # Waivers
 //!
@@ -93,7 +108,7 @@
 //! cook with one source changed measures that one again and takes the rest from the cache, as [`Work`]
 //! counts. A check of its own ([`check()`]) keeps nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -117,6 +132,7 @@ use crate::import::vrm::{self, vroid_eye_layer, vroid_region_gi};
 use crate::material;
 use crate::meta::{ImportSettings, Resolved, SourceAsset};
 use crate::texture::{self, TextureClass, TextureSettings};
+use crate::variant;
 use crate::zone;
 use crate::{audit, character_maps, merge, procedural};
 
@@ -124,7 +140,9 @@ use crate::{audit, character_maps, merge, procedural};
 /// keeps of a source (`MeshFacts`, `Generated`, a VRM's spring names) or how it measures it, or the asset
 /// index and what the check keeps serve the old one. A row of [`ROWS`] is in the index's key and needs no
 /// bump ([module docs](self)).
-pub const CHECKER: Stage = Stage { name: "content check", version: 1 };
+///
+/// 2: M6 C9, `MeshFacts::slot_triangles` and the `variant` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 2 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -309,6 +327,7 @@ pub enum Rule {
     FoliageDocument,
     ZoneDocument,
     CueGroup,
+    Variant,
 }
 
 impl Rule {
@@ -335,6 +354,7 @@ impl Rule {
             Self::FoliageDocument => "foliage-document",
             Self::ZoneDocument => "zone-document",
             Self::CueGroup => "cue-group",
+            Self::Variant => "variant",
         }
     }
 
@@ -359,7 +379,8 @@ impl Rule {
             | Self::UnexplainedWaiver
             | Self::FoliageDocument
             | Self::ZoneDocument
-            | Self::CueGroup => Severity::Error,
+            | Self::CueGroup
+            | Self::Variant => Severity::Error,
         }
     }
 }
@@ -467,6 +488,10 @@ pub struct Finding {
     pub message: String,
     /// The waiver's reason, if the source's sidecar waives the rule.
     pub waived: Option<String>,
+    /// Whether `waived` is a variant's base's waiver (M6 C9), which the variant's own sidecar then needn't
+    /// repeat: a repeat waives nothing, so it's stale.
+    #[serde(skip)]
+    pub inherited: bool,
 }
 
 impl Finding {
@@ -539,6 +564,7 @@ pub fn check_resolved(
         by_id: &by_id,
         kept,
         maps: HashMap::new(),
+        facts: HashMap::new(),
         findings: Vec::new(),
         work: Work::default(),
     };
@@ -548,6 +574,18 @@ pub fn check_resolved(
     }
     let character_maps = check.character_maps(&assets)?;
     let mut meshes = Vec::new();
+    // The bases some variant names, whose cooks and figures the variants are judged over: kept for those alone.
+    let variants: Vec<&SourceAsset> = assets
+        .iter()
+        .copied()
+        .filter(|asset| matches!(asset.meta.importer, ImportSettings::Variant(_)))
+        .collect();
+    let bases: HashSet<AssetId> = variants
+        .iter()
+        .filter_map(|asset| read(asset).ok().and_then(|bytes| variant::read(&bytes).ok()))
+        .map(|document| document.base)
+        .collect();
+    let mut role_meshes: HashMap<AssetId, ([MeshFacts; 2], Judged)> = HashMap::new();
     for asset in &assets {
         let role = asset.meta.budget.as_ref().and_then(|budget| budget.role);
         let Some(settings) = asset.meta.importer.mesh() else {
@@ -569,15 +607,28 @@ pub fn check_resolved(
             continue;
         }
         let desktop = check.cook(asset, Cook::Desktop)?;
-        if let Some(role) = role {
-            let mobile = check.cook(asset, Cook::Mobile)?;
-            meshes.push(check.judge(asset, role, &settings.materials, [&desktop, &mobile])?);
-            check.unbound_slots(asset, &desktop);
-        }
+        let judged = match role {
+            Some(role) => {
+                let mobile = check.cook(asset, Cook::Mobile)?;
+                let judged = check.judge(asset, role, &settings.materials, [&desktop, &mobile])?;
+                meshes.push(judged.clone());
+                check.unbound_slots(asset, &desktop);
+                Some((mobile, judged))
+            }
+            None => None,
+        };
         if let Some(version) = vrm {
             check.vroid_names(asset, &desktop);
             check.spring_names(asset, version)?;
         }
+        if let Some((mobile, judged)) = judged
+            && bases.contains(&asset.meta.id)
+        {
+            role_meshes.insert(asset.meta.id, ([desktop, mobile], judged));
+        }
+    }
+    for asset in variants {
+        meshes.extend(check.variant(asset, &role_meshes)?);
     }
     check.duplicate_textures(&assets)?;
     check.sheets(&assets)?;
@@ -606,6 +657,30 @@ struct MeshFacts {
     joints: u32,
     /// Each material slot after merges, by name, and whether a material document is bound to it.
     slots: Vec<(String, bool)>,
+    /// LOD0's triangles of each slot, in `slots`' order: what a variant (M6 C9) that hides a slot draws less.
+    slot_triangles: Vec<u32>,
+}
+
+/// What a mesh draws on one cook, as a row judges it.
+#[derive(Clone, Copy, Debug)]
+struct Counts {
+    /// At LOD0.
+    triangles: u32,
+    joints: u32,
+    /// After merges.
+    slots: u32,
+}
+
+impl Counts {
+    /// `mesh`'s, but for the slots `hidden` (indices), which draw nothing.
+    fn of(mesh: &MeshFacts, hidden: &[u32]) -> Self {
+        let less: u32 = hidden.iter().filter_map(|&slot| mesh.slot_triangles.get(slot as usize)).sum();
+        Self {
+            triangles: mesh.triangles - less,
+            joints: mesh.joints,
+            slots: (mesh.slots.len() - hidden.len()) as u32,
+        }
+    }
 }
 
 impl MeshFacts {
@@ -620,6 +695,16 @@ impl MeshFacts {
                 .materials
                 .iter()
                 .map(|slot| (slot.name.to_string(), !matches!(slot.material, SlotMaterial::Embedded(_))))
+                .collect(),
+            slot_triangles: (0..mesh.materials.len() as u32)
+                .map(|slot| {
+                    let lod = mesh.lods.first();
+                    let of_slot = lod.into_iter().flat_map(|lod| &lod.submeshes);
+                    of_slot
+                        .filter(|submesh| submesh.material == slot)
+                        .map(|submesh| submesh.index_count / 3)
+                        .sum()
+                })
                 .collect(),
         }
     }
@@ -702,6 +787,9 @@ struct Checker<'a> {
     by_id: &'a HashMap<AssetId, &'a SourceAsset>,
     kept: Option<Kept<'a>>,
     maps: HashMap<AssetId, Option<MapShape>>,
+    /// Each mesh's facts on a cook once measured, by its ID and the cook: a variants' shared attachment (M6 C9)
+    /// is measured once a run, kept or not.
+    facts: HashMap<(AssetId, u8), MeshFacts>,
     findings: Vec<Finding>,
     work: Work,
 }
@@ -726,7 +814,8 @@ impl<'a> Checker<'a> {
 
     fn find(&mut self, asset: &SourceAsset, rule: Rule, cook: Option<Cook>, message: String) {
         let source = self.name(&asset.path);
-        self.findings.push(Finding { source, rule, severity: rule.severity(), cook, message, waived: None });
+        let severity = rule.severity();
+        self.findings.push(Finding { source, rule, severity, cook, message, waived: None, inherited: false });
     }
 
     /// `non-ascii-path`.
@@ -912,6 +1001,16 @@ impl<'a> Checker<'a> {
     /// its cook key and its merge groups' inputs on `cook`: the one input of `cook`'s mesh that another cook's
     /// key may not hold, since a group may merge on one cook alone.
     fn cook(&mut self, asset: &SourceAsset, cook: Cook) -> Result<MeshFacts, CheckError> {
+        if let Some(facts) = self.facts.get(&(asset.meta.id, cook as u8)) {
+            return Ok(facts.clone());
+        }
+        let facts = self.measure(asset, cook)?;
+        self.facts.insert((asset.meta.id, cook as u8), facts.clone());
+        Ok(facts)
+    }
+
+    /// [`Self::cook`] the first time a run asks for `asset` on `cook`.
+    fn measure(&mut self, asset: &SourceAsset, cook: Cook) -> Result<MeshFacts, CheckError> {
         let by_id = self.by_id;
         let lookup = |id| by_id.get(&id).copied();
         let cook_error = |source| CheckError::Cook { path: asset.path.clone(), source: Box::new(source) };
@@ -932,17 +1031,14 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// `triangles`, `joints`, `slots` and `map-size`: the mesh against its role's row on each cook.
-    fn judge(
-        &mut self,
-        asset: &SourceAsset,
-        role: Role,
-        bindings: &BTreeMap<String, AssetId>,
-        meshes: [&MeshFacts; 2],
-    ) -> Result<Judged, CheckError> {
-        // Every map the bound materials name, each once, in binding order.
+    /// Every map the materials `materials` name, each once, in their order; an ID that's no material document of
+    /// the tree names none.
+    fn maps_of<'m>(
+        &self,
+        materials: impl IntoIterator<Item = &'m AssetId>,
+    ) -> Result<Vec<AssetId>, CheckError> {
         let mut maps: Vec<AssetId> = Vec::new();
-        for id in bindings.values() {
+        for id in materials {
             let Some(material) = self.by_id.get(id) else { continue };
             if !matches!(material.meta.importer, ImportSettings::Material(_)) {
                 continue;
@@ -953,14 +1049,35 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        Ok(maps)
+    }
+
+    /// `triangles`, `joints`, `slots` and `map-size`: the mesh against its role's row on each cook.
+    fn judge(
+        &mut self,
+        asset: &SourceAsset,
+        role: Role,
+        bindings: &BTreeMap<String, AssetId>,
+        meshes: [&MeshFacts; 2],
+    ) -> Result<Judged, CheckError> {
+        let maps = self.maps_of(bindings.values())?;
+        self.judge_counts(asset, role, &maps, meshes.map(|mesh| Counts::of(mesh, &[])))
+    }
+
+    /// [`Self::judge`], of what's drawn as `counts` says on each cook, with `maps`.
+    fn judge_counts(
+        &mut self,
+        asset: &SourceAsset,
+        role: Role,
+        maps: &[AssetId],
+        counts: [Counts; 2],
+    ) -> Result<Judged, CheckError> {
         let mut cooks = Vec::with_capacity(2);
-        for (cook, mesh) in Cook::ALL.into_iter().zip(meshes) {
+        for (cook, Counts { triangles, joints, slots }) in Cook::ALL.into_iter().zip(counts) {
             let limits = role.limits(cook);
             let role_name = role.name();
-            let MeshFacts { triangles, joints, .. } = *mesh;
-            let slots = mesh.slots.len() as u32;
             let mut largest = 0;
-            for &id in &maps {
+            for &id in maps {
                 let Some(shape) = self.shape(id)? else { continue };
                 let (width, height) = shape.cooked(cook);
                 largest = largest.max(width.max(height));
@@ -994,6 +1111,107 @@ impl<'a> Checker<'a> {
             cooks.push(Measured { cook, triangles, joints, slots, map: largest, limits });
         }
         Ok(Judged { source: self.name(&asset.path), role, cooks })
+    }
+
+    /// `variant`, and the worn result of the variant `asset` against its base's role on each cook (see the
+    /// [module docs](self#variants)): `None` for a variant whose base has no role, or that doesn't resolve.
+    fn variant(
+        &mut self,
+        asset: &SourceAsset,
+        role_meshes: &HashMap<AssetId, ([MeshFacts; 2], Judged)>,
+    ) -> Result<Option<Judged>, CheckError> {
+        let document = match variant::read(&read(asset)?) {
+            Ok(document) => document,
+            Err(error) => {
+                self.find(asset, Rule::Variant, None, format!("the variant doesn't read: {error}"));
+                return Ok(None);
+            }
+        };
+        let by_id = self.by_id;
+        let Some(base) = by_id.get(&document.base).filter(|base| base.meta.importer.mesh().is_some()) else {
+            let message = format!("`base`: {} is no mesh source of this tree", document.base);
+            self.find(asset, Rule::Variant, None, message);
+            return Ok(None);
+        };
+        let (Some((meshes, base_judged)), Some(role)) =
+            (role_meshes.get(&base.meta.id), base.meta.budget.as_ref().and_then(|budget| budget.role))
+        else {
+            return Ok(None);
+        };
+        let base_name =
+            base.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let settings = base.meta.importer.mesh().expect("a mesh source");
+        let (bindings, merge) = (&settings.materials, &settings.merge);
+        let mut counts = Vec::with_capacity(2);
+        let mut drawn: Vec<AssetId> = Vec::new();
+        for (cook, mesh) in Cook::ALL.into_iter().zip(meshes) {
+            let names = mesh.slots.iter().map(|(name, _)| name.as_str());
+            let hidden = match variant::slots(&document, &base_name, names, merge) {
+                Ok((_, hidden)) => hidden,
+                Err(error) => {
+                    self.find(asset, Rule::Variant, Some(cook), error.to_string());
+                    return Ok(None);
+                }
+            };
+            let mut worn = Counts::of(mesh, &hidden);
+            for (index, (slot, _)) in mesh.slots.iter().enumerate() {
+                if hidden.contains(&(index as u32)) {
+                    continue;
+                }
+                if let Some(entry) = document.materials.iter().find(|entry| entry.slot == *slot) {
+                    drawn.push(entry.material);
+                    continue;
+                }
+                // A merge group's slot draws its members' maps in its atlas: the bindings the base is judged by.
+                match merge.iter().find(|group| group.name == *slot && group.cooks.includes(cook)) {
+                    Some(group) => drawn.extend(group.slots.iter().filter_map(|member| bindings.get(member))),
+                    None => drawn.extend(bindings.get(slot)),
+                }
+            }
+            for (index, part) in document.attached.iter().enumerate() {
+                let Some(source) =
+                    by_id.get(&part.mesh).filter(|source| source.meta.importer.mesh().is_some())
+                else {
+                    let message =
+                        format!("`attached[{index}].mesh`: {} is no mesh source of this tree", part.mesh);
+                    self.find(asset, Rule::Variant, Some(cook), message);
+                    return Ok(None);
+                };
+                let attached = Counts::of(&self.cook(source, cook)?, &[]);
+                worn.triangles += attached.triangles;
+                worn.slots += attached.slots;
+                drawn.extend(source.meta.importer.mesh().expect("a mesh source").materials.values().copied());
+            }
+            counts.push(worn);
+        }
+        let maps = self.maps_of(&drawn)?;
+        let counts: [Counts; 2] = counts.try_into().expect("a count a cook");
+        let first = self.findings.len();
+        let judged = self.judge_counts(asset, role, &maps, counts)?;
+        // The base's waivers, for what the worn figure doesn't raise on that cook.
+        let waivers = base.meta.budget.as_ref().map_or(&[][..], |budget| &budget.waive);
+        for finding in &mut self.findings[first..] {
+            let covers = |waiver: &&Waiver| waiver.rule == finding.rule && waiver.covers(finding.cook);
+            let Some(waiver) = waivers.iter().find(covers) else { continue };
+            let Some(cook) = finding.cook else { continue };
+            let pick = |measured: &[Measured]| {
+                let measured = measured.iter().find(|measured| measured.cook == cook)?;
+                match finding.rule {
+                    Rule::Triangles => Some(measured.triangles),
+                    Rule::Joints => Some(measured.joints),
+                    Rule::Slots => Some(measured.slots),
+                    Rule::MapSize => Some(measured.map),
+                    _ => None,
+                }
+            };
+            if let (Some(worn), Some(base_figure)) = (pick(&judged.cooks), pick(&base_judged.cooks))
+                && worn <= base_figure
+            {
+                finding.waived = Some(format!("the base's: {}", waiver.why));
+                finding.inherited = true;
+            }
+        }
+        Ok(Some(judged))
     }
 
     /// `unbound-slot`, on a role mesh's desktop cook.
@@ -1232,7 +1450,8 @@ fn waive(assets: &[&SourceAsset], root: &Path, findings: &mut Vec<Finding>) {
             for finding in
                 findings.iter_mut().filter(|finding| finding.source == source && finding.rule == waiver.rule)
             {
-                if waiver.covers(finding.cook) {
+                // A finding the base's waiver covers (M6 C9) is no use of the variant's own.
+                if waiver.covers(finding.cook) && !finding.inherited {
                     finding.waived = Some(waiver.why.clone());
                     used = true;
                 }
@@ -1246,6 +1465,7 @@ fn waive(assets: &[&SourceAsset], root: &Path, findings: &mut Vec<Finding>) {
                     cook: waiver.cook,
                     message,
                     waived: None,
+                    inherited: false,
                 });
             };
             if !used {

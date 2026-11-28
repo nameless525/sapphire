@@ -2770,7 +2770,7 @@ fn a_river_that_climbs_like_a_fall_is_named() {
 fn an_assemblys_merge_is_refused() {
     let tree = tree("assembly-merge-refused");
     let path = tree.content().join("prefabs/crate.assembly.ron");
-    let group = merge::MergeGroup {
+    let group = MergeGroup {
         name: "all".to_owned(),
         slots: vec!["wood".to_owned(), "stone".to_owned()],
         cooks: merge::Cooks::default(),

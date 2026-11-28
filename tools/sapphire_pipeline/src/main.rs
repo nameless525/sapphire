@@ -34,7 +34,7 @@ use sapphire_pipeline::procedural::{self, ProceduralTexture, SurfaceMap};
 use sapphire_pipeline::refusal::Refusal;
 use sapphire_pipeline::release::{self, ReleaseOptions};
 use sapphire_pipeline::samples::{self, Existing, Generated, write_files};
-use sapphire_pipeline::scaffold::{self, NewCharacter};
+use sapphire_pipeline::scaffold::{self, NewCharacter, NewVariant};
 use sapphire_pipeline::timing::{self, Phase, Slowest};
 use sapphire_pipeline::vo;
 use sapphire_time::Stopwatch;
@@ -110,6 +110,12 @@ Usage:
       document with its sidecar under <stem>/shading/, bound in its material. Every ID is new. Never
       overwrites a file: a second run writes only what is missing, and a file of another kind where
       one would go is an error naming it.
+  sapphire_pipeline new-character --variant <BASE> --name <NAME>
+      Start a costume or skin variant of a character (M6 C9): NAME.variant.ron beside BASE (the
+      character's sidecar, or its model), with its sidecar and a new ID, giving each slot BASE binds
+      the material it binds (but a merge group's members: the group's slot can be hidden, not given
+      a material). Change a slot's material for a skin; hide slots and attach meshes at joints for a
+      costume. Never overwrites a file: a variant of the same base is kept.
   sapphire_pipeline bake-map <DOCUMENT> <OUTPUT> [--sheet <DEGREES>[,<DEGREES>...]]
       Generate the map a .facesdf.ron, .ramp.ron, .ilm.ron or .ptex.ron document describes, with
       the settings of its .meta sidecar if it has one, and write it to OUTPUT as a PNG before
@@ -192,6 +198,8 @@ Options:
   --role <ROLE>              new-character: the role its new sidecar casts it in.
   --preset <FILE>            new-character: the ImportPreset its new sidecar starts from.
   --part <SLOT>=<PART>       new-character: the part a slot is, in place of the one its name says.
+  --variant <BASE>           new-character: start a variant of the character whose sidecar is BASE.
+  --name <NAME>              new-character --variant: the variant's name.
   --check                    vo: write nothing, and fail on any file an import would change.
   --json                     check: the report as JSON on stdout.
   --index <FILE>             graph: the asset index to read.
@@ -285,6 +293,8 @@ enum Command {
     },
     /// `new-character`: a model's sidecar, and its slots' materials and maps.
     NewCharacter(NewCharacter),
+    /// `new-character --variant`: a variant document of a character, and its sidecar.
+    NewVariant(NewVariant),
     Cook {
         source: PathBuf,
         out: PathBuf,
@@ -473,6 +483,18 @@ fn run(command: Command) -> anyhow::Result<()> {
                  commit them with the model",
                 scaffold.model.display(),
                 scaffold.parts.len(),
+                scaffold.written.len()
+            );
+        }
+        Command::NewVariant(request) => {
+            let scaffold = scaffold::new_variant(&request, &mut IdSource::Random)?;
+            for path in &scaffold.written {
+                eprintln!("wrote {}", path.display());
+            }
+            eprintln!(
+                "{}: {} file(s) written; change its slots' materials, hide slots or attach meshes, name it in the \
+                 playable kind's `looks`, then check it with `sapphire_pipeline check`",
+                scaffold.document.display(),
                 scaffold.written.len()
             );
         }
@@ -968,6 +990,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
             let [content] = options.positional()?;
             Command::UpgradeGraphs { content: content.into() }
         }
+        "new-character" if options.has("--variant") => Command::NewVariant(NewVariant {
+            base: options.required("--variant")?,
+            name: options.required("--name")?,
+        }),
         "new-character" => {
             let role = match options.value::<String>("--role")? {
                 Some(name) => Some(check::Role::named(&name).with_context(|| {
@@ -1085,6 +1111,12 @@ impl Options {
         T: FromStr<Err: std::error::Error + Send + Sync + 'static>,
     {
         self.value(name)?.with_context(|| format!("missing required option {name}"))
+    }
+
+    /// Whether `--name` is there, with a value or none, taking nothing.
+    fn has(&self, name: &str) -> bool {
+        let prefix = format!("{name}=");
+        self.0.iter().any(|arg| *arg == name || arg.starts_with(&prefix))
     }
 
     /// Takes a boolean `--name`.
@@ -1328,6 +1360,16 @@ mod tests {
                     ("Ribbon".to_owned(), scaffold::Part::Hair),
                 ]),
             })
+        );
+        assert_eq!(
+            parse(&["new-character", "--variant", "hero/hero.glb.meta", "--name", "summer"]).unwrap(),
+            Command::NewVariant(NewVariant { base: "hero/hero.glb.meta".into(), name: "summer".to_owned() })
+        );
+        assert!(parse(&["new-character", "--variant", "hero.glb.meta"]).is_err(), "no name");
+        assert!(
+            parse(&["new-character", "--variant", "hero.glb.meta", "--name", "a", "--model", "b.glb"])
+                .is_err(),
+            "a variant scaffolds no model"
         );
         assert!(parse(&["new-character"]).is_err(), "no model");
         assert!(parse(&["new-character", "--model", "a.vrm", "--role", "villain"]).is_err(), "no such role");

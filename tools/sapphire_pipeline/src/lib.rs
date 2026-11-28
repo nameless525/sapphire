@@ -199,5 +199,6 @@ pub mod timeline;
 pub mod timing;
 pub mod tree;
 pub mod ui;
+pub mod variant;
 pub mod vo;
 pub mod zone;

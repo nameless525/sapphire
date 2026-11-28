@@ -113,7 +113,7 @@ pub struct CheckSummary {
     /// Warnings no sidecar waives.
     pub warnings: u32,
     pub waived: u32,
-    /// Meshes judged at their roles.
+    /// Meshes judged at their roles, and variants (M6 C9) at their bases': one entry each with `cooks`.
     pub roles: u32,
 }
 
@@ -207,7 +207,7 @@ pub struct MeshEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckEntry {
-    /// The role its sidecar names, if any.
+    /// The role its sidecar names, if any; a variant's (M6 C9) is its base's, which it is judged at.
     pub role: Option<String>,
     /// A role mesh's numbers on each cook, desktop then mobile, against its row.
     pub cooks: Vec<RoleCook>,
@@ -602,11 +602,12 @@ fn check_entry(
     source: &str,
     asset: &crate::meta::SourceAsset,
 ) -> Option<CheckEntry> {
-    let role = asset.meta.budget.as_ref().and_then(|budget| budget.role).map(|role| role.name().to_owned());
-    let cooks: Vec<RoleCook> = checked
-        .meshes
-        .iter()
-        .filter(|judged| judged.source == source)
+    // A variant (M6 C9) is judged at its base's role, which its own sidecar doesn't name.
+    let judged = checked.meshes.iter().find(|judged| judged.source == source);
+    let role = asset.meta.budget.as_ref().and_then(|budget| budget.role).or(judged.map(|judged| judged.role));
+    let role = role.map(|role| role.name().to_owned());
+    let cooks: Vec<RoleCook> = judged
+        .into_iter()
         .flat_map(|judged| &judged.cooks)
         .map(|measured| RoleCook {
             cook: measured.cook.into(),

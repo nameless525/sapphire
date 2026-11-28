@@ -72,6 +72,9 @@
 //!   compiled against the `.moves.ron` it names, which is its one input besides itself.
 //! - **Playable kinds** cook `.playable.ron` → `.splayable` (M5 C8, [`playable`]): one playable kind's
 //!   look, reading nothing besides itself, but what it names must be of the right kinds.
+//! - **Variants** cook `.variant.ron` → `.svariant` (M6 C9, [`variant`]): a character's costume or skin over its
+//!   base mesh, resolved against the base as this cook made it (its slots, its skeleton after the mobile cut, its
+//!   slots' materials), so they cook after the materials, before the probe grids.
 //! - **Character motions** cook `.motion.ron` → `.smotion` (M5 C4, [`motion`]): a kind's own springs'
 //!   tuning, IK weights and cloth, reading nothing besides itself.
 //! - **Collider documents** cook `.colliders.ron` → `.scol` (M2 D3, [`colliders`]): a zone's static
@@ -173,6 +176,7 @@ use sapphire_assets::sound::{SOUND_EXTENSION, Sound};
 use sapphire_assets::texture::{TEXTURE_EXTENSION, TEXTURE_VERSION};
 use sapphire_assets::texture_level::{TEXTURE_LEVEL_EXTENSION, TextureLevel};
 use sapphire_assets::ui::{UI_EXTENSION, UiDocument};
+use sapphire_assets::variant::{VARIANT_EXTENSION, Variant};
 use sapphire_assets::voice::{VOICE_LINES_EXTENSION, VoiceLines};
 use sapphire_assets::{AssetId, AssetKind};
 use sapphire_bytecode::{SCRIPT_EXTENSION, ScriptChunk};
@@ -227,7 +231,7 @@ use crate::import::vrma;
 use crate::keypose::{self, KeyPoseError};
 use crate::loc::{self, FluentFile, FluentFiles, LocCheckError, LocCookError, LocReport};
 use crate::material::{self, MaterialCookError, Referenced, TextureKind};
-use crate::merge::{self, GroupPlan, Layout, MergeError};
+use crate::merge::{self, GroupPlan, Layout, MergeError, MergeGroup};
 use crate::mesh::ImportedMesh;
 use crate::mesh::MaterialSlotError;
 use crate::meta::{self, ImportSettings, MeshSettings, MetaError, SourceAsset, SourceTree};
@@ -244,6 +248,7 @@ use crate::texture::{self, CookedTexture, TextureError};
 use crate::timeline::{self, MissingString, TimelineCookError};
 use crate::timing::{AssetClocks, AssetTime, CookTimings, Phase, Step};
 use crate::ui::{self, ScreenCharacters, ScreenError, Screens, UiCookError};
+use crate::variant::{self, Attachment, Takes, VariantCookError};
 use crate::zone::{self, CookedPlace, ZoneCookError, ZonePlan};
 use crate::{bake, optimize};
 
@@ -452,6 +457,12 @@ impl Recipe {
                 cooker: foliage::COOKER,
                 format: Foliage::VERSION,
                 extension: FOLIAGE_EXTENSION,
+            },
+            ImportSettings::Variant(_) => Self {
+                importer: variant::IMPORTER,
+                cooker: variant::COOKER,
+                format: Variant::VERSION,
+                extension: VARIANT_EXTENSION,
             },
             ImportSettings::Sound(_) => Self {
                 importer: audio::SOUND_IMPORTER,
@@ -688,6 +699,8 @@ impl Recipe {
             playable::output_path(relative, self.extension)
         } else if motion::is_source(relative) {
             motion::output_path(relative, self.extension)
+        } else if variant::is_source(relative) {
+            variant::output_path(relative, self.extension)
         } else if effects::is_source(relative) {
             effects::output_path(relative, self.extension)
         } else if effect_sheet::is_source(relative) {
@@ -873,7 +886,21 @@ pub enum CookError {
         source: Box<PlayableCookError>,
     },
     #[error("playable kind {} names {id} in `{field}`, which is not {what} of this content tree that cooks", path.display())]
-    PlayableReference { path: PathBuf, field: &'static str, what: &'static str, id: AssetId },
+    PlayableReference { path: PathBuf, field: String, what: &'static str, id: AssetId },
+    #[error(
+        "playable kind {} names variant {id} in `{field}`, whose base {base} isn't the kind's `look.mesh` {mesh}: a \
+         kind's looks are variants of its own mesh",
+        path.display()
+    )]
+    PlayableLookBase { path: PathBuf, field: String, id: AssetId, base: AssetId, mesh: AssetId },
+    #[error("failed to cook variant {} on the {cook} cook", path.display())]
+    Variant {
+        path: PathBuf,
+        cook: Cook,
+        /// Boxed, as material errors are.
+        #[source]
+        source: Box<VariantCookError>,
+    },
     #[error(
         "{} holds its mesh on joint {joint:?} in `look.held.joint`, which this cook's skeleton cut drops from \
          `look.mesh` (its sidecar's `joints.{cook}`): hold it on a joint that isn't a spring joint",
@@ -1479,6 +1506,8 @@ fn cook_dir_through(
         .partition(|&index| plan[index].is_probe_grid() || plan[index].part == Part::Reflections);
     let (materials, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_material());
+    let (variants, rest): (Vec<usize>, Vec<usize>) =
+        rest.into_iter().partition(|&index| plan[index].is_variant());
     let (move_sets, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_move_set());
     let (rig_readers, others): (Vec<usize>, Vec<usize>) =
@@ -1529,7 +1558,7 @@ fn cook_dir_through(
     in_turn(vec![shared_meshes, clips])?;
     reached(CookStage::ClipsCooked);
     timings.ended(Phase::Clips, &mut watch);
-    in_turn(vec![move_sets, materials, probe_grids, scatter, trunks, navigation, own_zones])?;
+    in_turn(vec![move_sets, materials, variants, probe_grids, scatter, trunks, navigation, own_zones])?;
     timings.ended(Phase::Dependent, &mut watch);
     let assets: Vec<CookedAsset> =
         cooked.into_iter().map(|asset| asset.expect("every planned asset was cooked")).collect();
@@ -2070,6 +2099,7 @@ fn sub_assets(
         | ImportSettings::Effects(_)
         | ImportSettings::EffectSheet(_)
         | ImportSettings::Foliage(_)
+        | ImportSettings::Variant(_)
         | ImportSettings::FontChains(_)
         | ImportSettings::MoveSet(_)
         | ImportSettings::AnimGraph(_)
@@ -2372,6 +2402,10 @@ impl Planned {
 
     fn is_motion(&self) -> bool {
         matches!(self.asset.meta.importer, ImportSettings::Motion(_))
+    }
+
+    fn is_variant(&self) -> bool {
+        matches!(self.asset.meta.importer, ImportSettings::Variant(_))
     }
 
     /// Whether it's a zone's `.szone`, which reads its meshes.
@@ -3268,6 +3302,7 @@ fn cook_source(
         }
         ImportSettings::Motion(_) => motion::cook(bytes)
             .map_err(|source| CookError::Motion { path: path.to_owned(), source: Box::new(source) }),
+        ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::EffectSheet(_) => {
@@ -4001,6 +4036,8 @@ fn source_dependencies(
         ImportSettings::Playable(_) => playable_references(path, bytes, assets).map(|()| Vec::new()),
         // It reads nothing besides itself.
         ImportSettings::Motion(_) => Ok(Vec::new()),
+        // It reads its base as this cook made it, the materials it gives slots and what its attachments are.
+        ImportSettings::Variant(_) => variant_inputs(path, bytes, assets).map(|inputs| inputs.dependencies),
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
@@ -4357,11 +4394,11 @@ pub(crate) fn held_joint_kept(
 fn playable_references(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<(), CookError> {
     let document = playable::read(bytes)
         .map_err(|source| CookError::Playable { path: path.to_owned(), source: Box::new(source) })?;
-    let reference = |field: &'static str, what, id, good: fn(&Planned) -> bool| {
+    let reference = |field: &str, what, id, good: fn(&Planned) -> bool| {
         if assets.get(id).is_some_and(good) {
             Ok(())
         } else {
-            Err(CookError::PlayableReference { path: path.to_owned(), field, what, id })
+            Err(CookError::PlayableReference { path: path.to_owned(), field: field.to_owned(), what, id })
         }
     };
     let look = &document.look;
@@ -4376,7 +4413,155 @@ fn playable_references(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result
     if let Some(motion) = look.motion {
         reference("look.motion", "a character motion document", motion, Planned::is_motion)?;
     }
+    // Each look a variant of its own mesh (M6 C9), by the variant's document: a document that doesn't read is
+    // its own cook's to refuse.
+    for (index, &id) in document.looks.iter().enumerate() {
+        let field = format!("looks[{index}]");
+        reference(&field, "a variant document", id, Planned::is_variant)?;
+        let source = &assets.get(id).expect("just checked").asset.path;
+        let bytes =
+            fs::read(source).map_err(|error| CookError::Read { path: source.clone(), source: error })?;
+        if let Ok(variant) = variant::read(&bytes)
+            && variant.base != look.mesh
+        {
+            let (base, mesh) = (variant.base, look.mesh);
+            return Err(CookError::PlayableLookBase { path: path.to_owned(), field, id, base, mesh });
+        }
+    }
     Ok(())
+}
+
+/// A variant's document and its base as this cook made it (M6 C9), which [`variant::resolve`] takes: the base's
+/// slots with what each draws with, its skeleton's joints and the ones the cut dropped, what the materials it gives
+/// draw as, what its attachments are, and the cooked assets all that was read from, which key it.
+struct VariantInputs {
+    document: sapphire_assets::variant::CharacterVariant,
+    name: String,
+    slots: Vec<(String, Takes)>,
+    joints: Vec<String>,
+    dropped: Vec<String>,
+    merge: Vec<MergeGroup>,
+    materials: HashMap<AssetId, Takes>,
+    attachments: HashMap<AssetId, Attachment>,
+    dependencies: Vec<Dependency>,
+}
+
+/// Reads what a variant's cook resolves it against (see [`VariantInputs`]). Its base must be a skinned mesh of
+/// the tree; a material that's none of the tree's, or a mesh that isn't one, is left out, for [`variant::resolve`]
+/// to refuse by its field.
+fn variant_inputs(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<VariantInputs, CookError> {
+    let cook = assets.cook;
+    let error = |source| CookError::Variant { path: path.to_owned(), cook, source: Box::new(source) };
+    let document = variant::read(bytes).map_err(error)?;
+    let base = document.base;
+    let not_a_base = |why: String| {
+        error(variant::invalid("base", format!("{base} {why}: a variant's base is a skinned character mesh")))
+    };
+    let Some(planned) = assets.get(base).filter(|planned| planned.is_mesh()) else {
+        return Err(not_a_base("is no mesh of this content tree".to_owned()));
+    };
+    let name =
+        planned.asset.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let read = |asset: &CookedAsset| {
+        read_cooked(asset).map_err(|source| CookError::Read { path: asset.output.clone(), source })
+    };
+    let unread = |what, asset: &CookedAsset, why: String| {
+        error(VariantCookError::Input { what, path: asset.output.clone(), why })
+    };
+    let key = |asset: &CookedAsset| Dependency::Asset { id: asset.id, key: asset.key };
+    let cooked_base = assets.cooked(base).expect("a mesh cooks before the variants");
+    let mut dependencies = vec![key(cooked_base)];
+    let mesh_bytes = read(cooked_base)?;
+    let mesh = Mesh::read(&mesh_bytes).map_err(|why| unread("mesh", cooked_base, why.to_string()))?;
+    let Some(skeleton_id) = mesh.skin.as_ref().and_then(|skin| skin.skeleton.as_ref().copied()) else {
+        return Err(not_a_base(format!("(`{name}`) has no skin")));
+    };
+    let skeleton = assets.cooked(skeleton_id).expect("a mesh's skeleton cooks before the variants");
+    dependencies.push(key(skeleton));
+    let skeleton_bytes = read(skeleton)?;
+    let joints = Skeleton::read(&skeleton_bytes)
+        .map_err(|why| unread("skeleton", skeleton, why.to_string()))?
+        .names
+        .iter()
+        .map(|name| name.as_str().to_owned())
+        .collect();
+    // What a material asset of the tree draws as, from its cooked file, which keys the variant.
+    let material_takes = |id: AssetId,
+                          dependencies: &mut Vec<Dependency>|
+     -> Result<Option<Takes>, CookError> {
+        let Some(cooked) =
+            assets.get(id).filter(|planned| planned.is_material()).and_then(|_| assets.cooked(id))
+        else {
+            return Ok(None);
+        };
+        dependencies.push(key(cooked));
+        let bytes = read(cooked)?;
+        let material = Material::read(&bytes).map_err(|why| unread("material", cooked, why.to_string()))?;
+        Ok(Some(Takes::of(material.family, material.flags.to_native())))
+    };
+    let mut slots = Vec::with_capacity(mesh.materials.len());
+    for slot in mesh.materials.iter() {
+        let takes = match &slot.material {
+            sapphire_assets::mesh::ArchivedSlotMaterial::Embedded(material) => {
+                Takes::of(material.family, material.flags.to_native())
+            }
+            // A merge group's material is the base's sub-asset, not a source of the tree: it's never compared,
+            // since a group's slot takes no material (`variant::slots`), and its inputs key the base already.
+            sapphire_assets::mesh::ArchivedSlotMaterial::Asset(id) => {
+                match material_takes(*id, &mut dependencies)? {
+                    Some(takes) => takes,
+                    None => Takes::of(sapphire_assets::material::MaterialFamily::AnimeCharacter, 0),
+                }
+            }
+        };
+        slots.push((slot.name.as_str().to_owned(), takes));
+    }
+    let mut materials = HashMap::new();
+    for entry in &document.materials {
+        if let Some(takes) = material_takes(entry.material, &mut dependencies)? {
+            materials.insert(entry.material, takes);
+        }
+    }
+    let mut attachments = HashMap::new();
+    for part in &document.attached {
+        let Some(planned) = assets.get(part.mesh).filter(|planned| planned.is_mesh()) else { continue };
+        let attachment = match planned.skeleton {
+            None => Attachment::Static,
+            Some(skeleton) => Attachment::Skinned { on_base: skeleton == skeleton_id },
+        };
+        dependencies.extend(assets.cooked(part.mesh).map(key));
+        attachments.insert(part.mesh, attachment);
+    }
+    let owner = planned.asset.meta.importer.shared_rig().unwrap_or(base);
+    let dropped = assets.dropped_joints(owner)?;
+    let merge = planned.asset.meta.importer.mesh().map(|mesh| mesh.merge.clone()).unwrap_or_default();
+    Ok(VariantInputs { document, name, slots, joints, dropped, merge, materials, attachments, dependencies })
+}
+
+/// Cooks a variant against its base on this cook ([`variant::resolve`]), and reads what it wrote back through the
+/// runtime's check.
+fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+    let cook = assets.cook;
+    let error = |source| CookError::Variant { path: path.to_owned(), cook, source: Box::new(source) };
+    let inputs = variant_inputs(path, bytes, assets)?;
+    let base = variant::Base {
+        name: &inputs.name,
+        slots: &inputs.slots,
+        joints: &inputs.joints,
+        dropped: &inputs.dropped,
+        merge: &inputs.merge,
+        cook,
+    };
+    let resolved = variant::resolve(
+        &inputs.document,
+        &base,
+        |id| inputs.materials.get(&id).copied(),
+        |id| inputs.attachments.get(&id).copied(),
+    )
+    .map_err(error)?;
+    let cooked = resolved.to_cooked().map_err(|source| error(source.into()))?;
+    Variant::read(&cooked).map_err(|source| error(source.into()))?;
+    Ok(cooked.into_vec())
 }
 
 /// What a zone's part reads besides its own document, and the check of what it names, on every cook.
@@ -4817,6 +5002,7 @@ pub(crate) fn imported_mesh(
         | ImportSettings::Effects(_)
         | ImportSettings::EffectSheet(_)
         | ImportSettings::Foliage(_)
+        | ImportSettings::Variant(_)
         | ImportSettings::Font(_)
         | ImportSettings::FontChains(_)
         | ImportSettings::MoveSet(_)
@@ -6383,6 +6569,91 @@ mod tests {
         assert!(text == kept_text, "an index from kept measures is the one measured anew");
     }
 
+    /// A costume (M6 C9) on the warm path: its worn result is judged from the measures the cache keeps of its
+    /// base and its attachment, so an edit of its document measures no mesh again, an edit of its attachment's
+    /// sidecar measures that attachment alone, and the kept index is the bytes of one measured anew.
+    #[test]
+    fn a_warm_index_judges_a_costume_from_kept_measures() {
+        use sapphire_assets::variant::{AttachedDocument, CharacterVariant};
+
+        use crate::check::{Budget, Role};
+        use crate::index;
+
+        let scratch = Scratch::new("cook_warm_variant");
+        let heroine = scratch.source().join("character/heroine.vrm");
+        fs::create_dir_all(heroine.parent().unwrap()).unwrap();
+        fs::write(&heroine, vrm::samples::vrm1().to_glb()).unwrap();
+        let mut meta =
+            AssetMeta::new(meta::new_id().unwrap(), ImportSettings::for_new_sidecar(&heroine).unwrap());
+        meta.budget = Some(Budget { role: Some(Role::Hero), waive: Vec::new() });
+        fs::write(sidecar_path(&heroine), sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+        let base = meta.id;
+        let hat = scratch.add_mannequin("character/hat.glb");
+        let hat_id = meta::new_id().unwrap();
+        let hat_meta = AssetMeta::new(hat_id, ImportSettings::Gltf(MeshSettings::default()));
+        fs::write(sidecar_path(&hat), sapphire_serialize::to_ron(&hat_meta).unwrap()).unwrap();
+
+        // The base's slot and joint names, as the cook makes them.
+        let cook = Cook::Desktop;
+        let report = scratch.cook_with(cook, true);
+        let cooked = |id: AssetId| &report.assets.iter().find(|asset| asset.id == id).unwrap().output;
+        let slot = read_mesh(cooked(base)).materials[0].name.clone();
+        let skeleton =
+            Skeleton::from_cooked(&read_aligned(cooked(meta::sub_asset_id(base, SKELETON)))).unwrap();
+        let joint = skeleton.names.last().unwrap().clone();
+
+        let costume = scratch.source().join("character/costume.variant.ron");
+        let write = |offset: f32| {
+            let document = CharacterVariant {
+                base,
+                materials: Vec::new(),
+                hidden: vec![slot.clone()],
+                attached: vec![AttachedDocument {
+                    mesh: hat_id,
+                    joint: joint.clone(),
+                    offset: [0.0, offset, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                }],
+            };
+            fs::write(&costume, sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        };
+        write(0.1);
+        let costume_meta =
+            AssetMeta::new(meta::new_id().unwrap(), ImportSettings::for_source(&costume).unwrap());
+        fs::write(sidecar_path(&costume), sapphire_serialize::to_ron(&costume_meta).unwrap()).unwrap();
+
+        let cache = scratch.dir.path().join("cache");
+        let index_of = |cache: Option<&Path>| {
+            let (report, out) = (scratch.cook_with(cook, cache.is_some()), scratch.out_for(cook));
+            let audited = audit::write(&scratch.source(), &out, cook, cache, &report).unwrap();
+            let indexed =
+                index::write(&scratch.source(), &out, cook, cache, &report, &audited.audit).unwrap();
+            (indexed.checked, fs::read_to_string(&indexed.path).unwrap())
+        };
+        let anew = |work: Option<check::Work>| work.map(|work| work.meshes.anew);
+
+        // Cold: the base and the hat, each on both cooks.
+        let (cold, text) = index_of(Some(&cache));
+        assert_eq!(anew(cold), Some(4));
+        let judged: index::AssetIndex = serde_json::from_str(&text).unwrap();
+        let worn = judged.find("character/costume.variant.ron").expect("indexed");
+        let worn = judged.assets[&worn].check.as_ref().expect("judged");
+        assert_eq!((worn.role.as_deref(), worn.cooks.len()), (Some(Role::Hero.name()), 2), "{worn:?}");
+
+        // The costume's document edited: no mesh is measured again.
+        write(0.2);
+        let (edited, _) = index_of(Some(&cache));
+        assert_eq!(anew(edited), Some(0));
+        // The hat's sidecar edited: the hat alone, on both cooks.
+        set_weld_tolerance(&hat, 0.003);
+        let (rehatted, kept_text) = index_of(Some(&cache));
+        assert_eq!(rehatted.map(|work| work.meshes), Some(check::Counted { anew: 2, kept: 2 }));
+
+        let (uncached, text) = index_of(None);
+        assert_eq!(anew(uncached), Some(4));
+        assert!(text == kept_text, "an index from kept measures is the one measured anew");
+    }
+
     /// Every file under `root`, by its path under it, with its bytes.
     fn files_under(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
@@ -6480,8 +6751,83 @@ mod tests {
         let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
         let error = cook_dir(&scratch.source(), &scratch.out(), &options).expect_err("refused");
         assert!(
-            matches!(error, CookError::PlayableReference { field: "moves", .. }),
+            matches!(&error, CookError::PlayableReference { field, .. } if field == "moves"),
             "the first it names: {error}"
+        );
+    }
+
+    /// A playable kind's looks (M6 C9) are variants of its own mesh: one of another base is refused by its field,
+    /// and so is a look that isn't a variant, before anything it names cooks. The kind's mesh is a sample VRM
+    /// under the slice kind's mesh ID, whose rig the kind names; its weapon is the mannequin; its moves and graph
+    /// are sources that are never cooked, since the kind is refused while its keys are made.
+    #[test]
+    fn a_playable_kind_naming_a_variant_of_another_base_is_refused() {
+        let scratch = Scratch::new("cook_playable_looks");
+        let sidecar = |path: &Path, id: &str, importer: ImportSettings| {
+            let meta = AssetMeta::new(id.parse::<AssetId>().unwrap(), importer);
+            fs::write(sidecar_path(path), sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+        };
+        let heroine = scratch.source().join("character/heroine.vrm");
+        let other = scratch.source().join("character/other.vrm");
+        fs::create_dir_all(heroine.parent().unwrap()).unwrap();
+        for (path, id) in [
+            (&heroine, "6f8a81b6-29c4-485f-b161-847b001d561f"),
+            (&other, "7e1d2c3b-4a59-4687-9a8b-1c2d3e4f5a6b"),
+        ] {
+            fs::write(path, vrm::samples::vrm1().to_glb()).unwrap();
+            sidecar(path, id, ImportSettings::for_new_sidecar(path).unwrap());
+        }
+        let weapon = scratch.add_mannequin("character/weapon.glb");
+        sidecar(
+            &weapon,
+            "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b",
+            ImportSettings::Gltf(MeshSettings::default()),
+        );
+        for (file, id) in [
+            ("z/kind.moves.ron", "5d2c9a61-0f3e-4b7a-9c1d-2e8f6a4b3c10"),
+            ("z/kind.animgraph.ron", "6a5f4e3d-2c1b-4a09-8f7e-6d5c4b3a2910"),
+        ] {
+            let path = scratch.source().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "()").unwrap();
+            sidecar(&path, id, ImportSettings::for_source(&path).unwrap());
+        }
+        let variant = scratch.source().join("character/summer.variant.ron");
+        let document = sapphire_assets::variant::CharacterVariant {
+            base: "7e1d2c3b-4a59-4687-9a8b-1c2d3e4f5a6b".parse().unwrap(),
+            materials: Vec::new(),
+            hidden: Vec::new(),
+            attached: Vec::new(),
+        };
+        fs::write(&variant, sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        let variant_id = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+        sidecar(&variant, variant_id, ImportSettings::for_source(&variant).unwrap());
+
+        let kind = scratch.source().join("combat/kind.playable.ron");
+        fs::create_dir_all(kind.parent().unwrap()).unwrap();
+        sidecar(&kind, "0b5c1a7e-3f2d-4c8a-9e61-7d2f4a8b9c10", ImportSettings::for_source(&kind).unwrap());
+        let slice = include_str!("../../../crates/sapphire_moves/test_content/slice.playable.ron");
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
+        let refused = |look: &str| {
+            let text = slice.replacen("version: 1", "version: 4", 1).replacen(
+                "look: (",
+                &format!("looks: [\"{look}\"], look: ("),
+                1,
+            );
+            fs::write(&kind, text).unwrap();
+            cook_dir(&scratch.source(), &scratch.out(), &options).expect_err("refused")
+        };
+        let error = refused(variant_id);
+        assert!(
+            matches!(&error, CookError::PlayableLookBase { field, .. } if field == "looks[0]"),
+            "a variant of another base: {error}"
+        );
+        assert!(error.to_string().contains("isn't the kind's `look.mesh`"), "{error}");
+        assert_eq!(crate::refusal::Refusal::of_cook(&error).field.as_deref(), Some("looks[0]"));
+        let error = refused("1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b");
+        assert!(
+            matches!(&error, CookError::PlayableReference { field, what: "a variant document", .. } if field == "looks[0]"),
+            "a mesh isn't a look: {error}"
         );
     }
 

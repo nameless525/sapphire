@@ -128,6 +128,7 @@ impl TextureKind {
             | ImportSettings::Effects(_)
             | ImportSettings::EffectSheet(_)
             | ImportSettings::Foliage(_)
+            | ImportSettings::Variant(_)
             | ImportSettings::Font(_)
             | ImportSettings::FontChains(_)
             | ImportSettings::MoveSet(_)

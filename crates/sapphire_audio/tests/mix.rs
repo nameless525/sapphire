@@ -312,8 +312,7 @@ fn a_voices_playhead_keeps_up_through_ten_pauses() {
     const BUFFER: usize = 128;
     const WINDOW: usize = 2_400;
     let boss = sapphire_audio::EmitterId(1);
-    let emitters =
-        [sapphire_audio::Emitter { id: boss, position: sapphire_math::Vec3::ZERO, hitstop: false }];
+    let emitters = [sapphire_audio::Emitter::new(boss, sapphire_math::Vec3::ZERO, false)];
     let new_system = || {
         let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
         system.set_mix(&shipped()).unwrap();

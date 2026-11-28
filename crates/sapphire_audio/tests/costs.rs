@@ -3,6 +3,8 @@
 //! `cargo test -p sapphire_audio --release --test costs -- --ignored --nocapture --test-threads=1`.
 //! The room's reverbs alone (M6 U5's kill line): the same with `what_two_reverbs_cost`.
 //! The master's limiter and dynamic range alone (M6 U10): the same with `what_the_master_costs`.
+//! Occlusion's audio half (M6 U6): the same with `what_occlusion_costs`; its rays are timed by `sapphire_stage`'s
+//! `audio::occlusion::tests::what_occlusion_rays_cost`, in its library's tests.
 //! Update/mix lines give the observed minimum and median pooled across all rounds; decoding gives
 //! the observed minimum. These describe this instrumented workload, not stable tail estimates.
 //! One immutable tone is synthesized per process; mixer construction and PCM conversion still
@@ -94,7 +96,7 @@ fn min_and_median(times: &mut [Duration]) -> (Duration, Duration) {
 fn what_audio_costs() {
     let sound = sound();
     let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
-    let start = [Emitter { id: ACTOR, position: Vec3::ZERO, hitstop: false }];
+    let start = [Emitter::new(ACTOR, Vec3::ZERO, false)];
 
     // A frame's update, by how many voices it moves, with the mix keeping up beside it.
     for voices in [0, 1, 8, MAX_VOICES] {
@@ -337,7 +339,7 @@ fn music_costs() {
         system
     };
     let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
-    let start = [Emitter { id: ACTOR, position: Vec3::ZERO, hitstop: false }];
+    let start = [Emitter::new(ACTOR, Vec3::ZERO, false)];
     let (mut updates, mut mixes) = (Vec::new(), Vec::new());
     for _ in 0..ROUNDS {
         let mut system = music_system();
@@ -403,7 +405,7 @@ fn what_two_reverbs_cost() {
         system.set_voice_caps(VoiceCaps { real: MOBILE_LOW_VOICES as u16, virtual_voices: 128 });
         system.set_reverb_slots(slots);
         let mut random = CueRng::new(7);
-        let mut emitters = [Emitter { id: ACTOR, position: Vec3::ZERO, hitstop: false }];
+        let mut emitters = [Emitter::new(ACTOR, Vec3::ZERO, false)];
         let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
         for _ in 0..MOBILE_LOW_VOICES {
             system.update(&AudioFrame { rooms, ..frame_at(0, &mut emitters, &requests) }, &mut random);
@@ -488,4 +490,85 @@ fn what_the_master_costs() {
             median.as_secs_f64() / length.as_secs_f64() * 100.0
         );
     }
+}
+
+/// M6 U6's audio half: 24 voices on 24 emitters through the shipped mix's occlusion curve, their occlusion
+/// flipping between open and closed every few frames so every voice's smoothing moves and its filter target and
+/// gain are sent, against the same voices left open, whose low-pass is out of the voice. The update is timed on
+/// the calling thread, which is the occlusion row's; the mix of a device block on the audio thread, the filter's
+/// own cost, is printed beside it. Each round starts fresh systems; the starts are outside the timing.
+#[test]
+#[ignore = "prints what occlusion costs the mixer: run it optimized, by hand"]
+fn what_occlusion_costs() {
+    let sound = sound();
+    let mix = Mix::from_document(include_str!("../../../content/audio/game.mix.ron")).unwrap();
+    assert!(mix.occlusion.is_some(), "the shipped mix occludes");
+    let emitters_at = |tick: usize, moving: bool| -> [Emitter; MOBILE_LOW_VOICES] {
+        std::array::from_fn(|n| {
+            let occlusion = if moving && ((tick + n) / 5).is_multiple_of(2) { 1.0 } else { 0.0 };
+            let position = Vec3::new(n as f32 - 12.0, 1.0, -6.0);
+            Emitter { occlusion, ..Emitter::new(EmitterId(100 + n as u32), position, false) }
+        })
+    };
+    fn frame<'a>(emitters: &'a [Emitter], cues: &'a [CueRequest]) -> AudioFrame<'a> {
+        AudioFrame {
+            dt: 1.0 / 60.0,
+            listener: Listener::default(),
+            world_time_scale: 1.0,
+            snapshots: &[],
+            emitters,
+            cues,
+            lines: &[],
+            speech: None,
+            music: None,
+            rooms: Rooms::NONE,
+        }
+    }
+    let arm = |moving: bool| {
+        let mut system = system(&sound);
+        system.set_mix(&mix).unwrap();
+        system.set_voice_caps(VoiceCaps { real: MOBILE_LOW_VOICES as u16, virtual_voices: 128 });
+        let mut random = CueRng::new(7);
+        let emitters = emitters_at(0, moving);
+        let requests = emitters.map(|emitter| CueRequest::new(CUE, CueTarget::On(emitter.id)));
+        system.update(&frame(&emitters, &requests), &mut random);
+        assert_eq!(system.stats().voices as usize, MOBILE_LOW_VOICES);
+        (system, random)
+    };
+    let arms = [("occlusion moving", true), ("open", false)];
+    let mut updates: [Vec<Duration>; 2] = Default::default();
+    let mut mixes: [Vec<Duration>; 2] = Default::default();
+    for _ in 0..ROUNDS {
+        let mut systems = arms.map(|(_, moving)| arm(moving));
+        let mut block = vec![0.0; BLOCK * 2];
+        for tick in 1..64 {
+            for (index, (system, random)) in systems.iter_mut().enumerate() {
+                let emitters = emitters_at(tick, arms[index].1);
+                let timer = Stopwatch::start();
+                system.update(&frame(&emitters, &[]), random);
+                updates[index].push(timer.elapsed());
+                let timer = Stopwatch::start();
+                system.backend_mut().output_mut().render_into(&mut block);
+                mixes[index].push(timer.elapsed());
+            }
+        }
+    }
+    let length = Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE));
+    let share = |time: Duration| time.as_secs_f64() / length.as_secs_f64() * 100.0;
+    let updates = updates.each_mut().map(|times| min_and_median(times));
+    let mixes = mixes.each_mut().map(|times| min_and_median(times));
+    for (((name, _), (fastest, median)), (_, mix_median)) in arms.iter().zip(updates).zip(mixes) {
+        println!(
+            "update of {MOBILE_LOW_VOICES} voices, {name}: {:.1} us, median {:.1} us; mix of {BLOCK} frames, median {:.1} us, {:.2}% of real time",
+            micros(fastest),
+            micros(median),
+            micros(mix_median),
+            share(mix_median)
+        );
+    }
+    println!(
+        "occlusion's audio half over open, at the median: the update {:.1} us (the row, rays and all: 50 us on the desktops, 80 on the phones), the mix {:.2}% of real time",
+        micros(updates[0].1.saturating_sub(updates[1].1)),
+        share(mixes[0].1.saturating_sub(mixes[1].1))
+    );
 }

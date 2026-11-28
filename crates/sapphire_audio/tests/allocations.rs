@@ -71,7 +71,7 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     if !PER_THREAD_COUNTS {
         return;
     }
-    let emitters = [Emitter { id: ACTOR, position: Vec3::new(1.0, 0.0, 0.0), hitstop: false }];
+    let emitters = [Emitter::new(ACTOR, Vec3::new(1.0, 0.0, 0.0), false)];
     let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
     let mut rng = CueRng::new(1);
 
@@ -142,6 +142,50 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     rooms_cross_with_no_allocation(2);
     rooms_cross_with_no_allocation(1);
     the_master_limits_with_no_allocation();
+    occlusion_moves_with_no_allocation();
+}
+
+/// Occlusion (M6 U6) moving through the real mixer and the shipped mix's curve: 24 voices on 24 emitters, each
+/// flipping between open and closed every few frames, so every voice's low-pass and gain glide all the while.
+/// Once warmed, its frames and its mixing allocate nothing.
+fn occlusion_moves_with_no_allocation() {
+    let mix = Mix::from_document(include_str!("../../../content/audio/game.mix.ron")).unwrap();
+    assert!(mix.occlusion.is_some(), "the shipped mix occludes");
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    system.set_mix(&mix).unwrap();
+    system.add_sound(SOUND, &sound());
+    system.add_cue(CUE, Cue { looped: true, ..cue() });
+    let mut emitters: Vec<Emitter> = (0..24)
+        .map(|n| Emitter::new(EmitterId(100 + n), Vec3::new(n as f32 - 12.0, 0.0, -4.0), false))
+        .collect();
+    let requests: Vec<CueRequest> =
+        emitters.iter().map(|emitter| CueRequest::new(CUE, CueTarget::On(emitter.id))).collect();
+    let mut rng = CueRng::new(1);
+    let mut buffer = vec![0.0; GAME_FRAME * 2];
+    system.update(&frame(&emitters, &requests), &mut rng);
+    let mut round =
+        |system: &mut AudioSystem<KiraBackend<OfflineOutput>>, emitters: &mut [Emitter], rng: &mut CueRng| {
+            for n in 0..90_usize {
+                for (place, emitter) in emitters.iter_mut().enumerate() {
+                    emitter.occlusion = if ((n + place) / 7).is_multiple_of(2) { 1.0 } else { 0.0 };
+                }
+                system.update(&frame(emitters, &[]), rng);
+                system.backend_mut().output_mut().render_into(&mut buffer);
+            }
+        };
+    round(&mut system, &mut emitters, &mut rng);
+    let ((), moving) = count_in_scope(|| round(&mut system, &mut emitters, &mut rng));
+    #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+    {
+        println!("90 frames of 24 voices' occlusion moving: {} allocations", moving.allocations);
+    }
+    assert_eq!(system.stats().voices, 24, "they play");
+    let gliding = (0..24)
+        .filter_map(|n| system.heard_occlusion(EmitterId(100 + n)))
+        .any(|heard| heard > 0.0 && heard < 1.0);
+    assert!(gliding, "the voices glide between open and closed");
+    assert!(buffer.iter().any(|sample| *sample != 0.0), "it's heard");
+    assert_eq!(moving.allocations, 0, "occlusion's moves allocated");
 }
 
 /// The master (M6 U10) working its hardest: every voice at full scale on one bus, far over the limiter's ceiling,
@@ -207,7 +251,7 @@ fn a_tree_starts_as_a_list_does(list: u64) {
     };
     let layered = Cue { play: CueNode::Layer(vec![CueNode::Sound(SOUND), CueNode::Sound(other)]), ..cue() };
     let layer = AssetId::from_text("11111111-2222-4333-8444-555555555556");
-    let emitters = [Emitter { id: ACTOR, position: Vec3::new(1.0, 0.0, 0.0), hitstop: false }];
+    let emitters = [Emitter::new(ACTOR, Vec3::new(1.0, 0.0, 0.0), false)];
     let grass = SURFACE_CASE;
     let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR)).with(SURFACE, ParameterValue::Case(grass))];
     let stone = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
@@ -298,14 +342,14 @@ fn rooms_cross_with_no_allocation(slots: u8) {
     let mut round = |system: &mut AudioSystem<KiraBackend<OfflineOutput>>, rng: &mut CueRng| {
         for n in 0..90 {
             let at = Vec3::new(0.0, 0.0, if (30..60).contains(&n) { -10.0 } else { 0.0 });
-            let walker = [Emitter { id: ACTOR, position: at, hitstop: false }];
+            let walker = [Emitter::new(ACTOR, at, false)];
             let listener = Listener { position: at, ..Listener::default() };
             let rooms = Rooms { rooms: &rooms, origin: Vec3::ZERO };
             system.update(&AudioFrame { listener, rooms, ..frame(&walker, &[]) }, rng);
             system.backend_mut().output_mut().render_into(&mut buffer);
         }
     };
-    let walker = [Emitter { id: ACTOR, position: Vec3::ZERO, hitstop: false }];
+    let walker = [Emitter::new(ACTOR, Vec3::ZERO, false)];
     let requests = [CueRequest::new(CUE, CueTarget::On(ACTOR))];
     for _ in 0..24 {
         system.update(&frame(&walker, &requests), &mut rng);
@@ -483,9 +527,8 @@ fn voice_limits_place_with_no_allocation() {
         (roar, Cue { play: CueNode::one_of(vec![roar]), priority: 200, ..cue() }),
         (hum, Cue { play: CueNode::one_of(vec![hum]), priority: 10, looped: true, ..cue() }),
     ];
-    let emitters: Vec<Emitter> = (0..24)
-        .map(|n| Emitter { id: EmitterId(100 + n), position: Vec3::new(n as f32, 0.0, 0.0), hitstop: false })
-        .collect();
+    let emitters: Vec<Emitter> =
+        (0..24).map(|n| Emitter::new(EmitterId(100 + n), Vec3::new(n as f32, 0.0, 0.0), false)).collect();
     let hums: Vec<CueRequest> =
         emitters.iter().map(|emitter| CueRequest::new(hum, CueTarget::On(emitter.id))).collect();
     let mut storm: Vec<CueRequest> = (0..199)

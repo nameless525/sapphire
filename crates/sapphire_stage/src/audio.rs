@@ -381,7 +381,7 @@ impl DeviceAudio {
         }
         let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
         self.emitters.clear();
-        self.emitters.push(Emitter { id: CHARACTER, position: scene.character, hitstop: scene.hitstop });
+        self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
         self.emitters.extend_from_slice(fight.emitters);
         let frame = AudioFrame {
             dt,
@@ -819,7 +819,7 @@ impl OfflineAudio {
             self.system.stop_voices();
         }
         self.emitters.clear();
-        self.emitters.push(Emitter { id: CHARACTER, position: scene.character, hitstop: scene.hitstop });
+        self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
         self.emitters.extend_from_slice(fight.emitters);
         let frame = AudioFrame {
             dt,

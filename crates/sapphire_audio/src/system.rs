@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Attenuation, Bus, Cue, HitstopResponse, LimitRule, SILENCE_DB};
-use sapphire_assets::mix::{DuckFollow, Mix, MixError, OutputProfile, Reverb, VoiceGroup};
+use sapphire_assets::mix::{DuckFollow, Mix, MixError, OcclusionCurve, OutputProfile, Reverb, VoiceGroup};
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::score::Score;
 use sapphire_assets::sound::DecodedSound;
@@ -84,9 +84,11 @@ const MAX_EMITTERS: usize = 64;
 const GAIN_STEP_DB: f32 = 0.05;
 /// ... its pan by this, ...
 const PAN_STEP: f32 = 0.005;
-/// ... or its pitch by this: smaller steps are all smoothed away, and each costs the audio thread a
-/// command.
+/// ... its pitch by this, ...
 const PITCH_STEP: f32 = 0.001;
+/// ... or its low-pass by this share of an octave (M6 U6): smaller steps are all smoothed away, and each costs
+/// the audio thread a command.
+const LOW_PASS_STEP: f32 = 0.02;
 
 /// How long a bus's gain takes to reach what a frame asks: enough to hide the steps between frames. How fast
 /// a duck or a snapshot moves is the mix's own.
@@ -96,10 +98,11 @@ pub(crate) const BUS_FADE: Duration = Duration::from_millis(30);
 pub const PAUSE_SNAPSHOT: Name = Name::new("pause");
 
 /// An actor sounds can be attached to, named however the caller likes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EmitterId(pub u32);
 
-/// An emitter this frame.
+/// An emitter this frame. Make one with [`Self::new`] and set what else it needs, so a field added later breaks
+/// no caller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emitter {
     pub id: EmitterId,
@@ -108,6 +111,19 @@ pub struct Emitter {
     /// Whether its owner's clock is stopped by hitstop: attached voices do what their cue's
     /// `hitstop` says. An emitter no frame reports any more is out of hitstop.
     pub hitstop: bool,
+    /// How closed it is to the listener (M6 U6), 0 open to 1 closed, as its caller last measured: its attached
+    /// voices close toward it by the mix's [`OcclusionCurve`], over its attack or release while one of them
+    /// sounds and at once while none does. A value that isn't a number is open, and one outside 0 to 1 is held
+    /// to it. The system casts nothing: the stage measures this (`sapphire_stage::audio`).
+    pub occlusion: f32,
+}
+
+impl Emitter {
+    /// An emitter at `position`, open to the listener.
+    #[must_use]
+    pub const fn new(id: EmitterId, position: Vec3, hitstop: bool) -> Self {
+        Self { id, position, hitstop, occlusion: 0.0 }
+    }
 }
 
 /// Where the sound is heard from: the camera, usually.
@@ -302,6 +318,29 @@ pub struct AudioStats {
     /// The bytes of decoded sound the mixer holds (M6 U1): [`AudioBackend::decoded_bytes`], kept with each
     /// [`AudioSystem::add_sound`].
     pub decoded_bytes: u64,
+    /// What measuring the emitters' occlusion did (M6 U6). The system measures nothing and leaves this empty:
+    /// whoever measures (`sapphire_stage::audio`) fills it in what it reports, so the overlay shows it with the
+    /// rest.
+    pub occlusion: OcclusionStats,
+}
+
+/// What measuring the emitters' [`Emitter::occlusion`] did (M6 U6, rule R9), against the measurer's own budget a
+/// frame: counted where it's measured, never in the physics world's per-step tally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OcclusionStats {
+    /// The most rays a frame may cast: the quality tier's.
+    pub budget: u32,
+    /// Rays cast in the last frame.
+    pub rays_last_frame: u32,
+    /// Rays cast, all told.
+    pub rays: u64,
+    /// Audible emitters left to keep their last value because the frame's budget was spent, all told, one a frame.
+    pub rays_skipped: u64,
+    /// Audible emitters closed with no ray because they stand in another space than the listener's (M6 U5's
+    /// rooms), all told, one a frame.
+    pub closed_by_room: u64,
+    /// Shapes those rays tested past the broadphase, all told: the closest thing to their cost.
+    pub narrow_tests: u64,
 }
 
 /// A voice's position, as it was asked for.
@@ -480,7 +519,48 @@ struct Tracked {
     emitter: Emitter,
     /// In this frame's list.
     reported: bool,
+    /// The occlusion its voices are heard through (M6 U6), moving toward [`Emitter::occlusion`] by the mix's
+    /// attack and release.
+    occlusion: f32,
 }
+
+impl Tracked {
+    /// `emitter`, reported this frame, heard through the occlusion it was heard through before.
+    fn reported(emitter: Emitter, occlusion: f32) -> Self {
+        Self { emitter, reported: true, occlusion }
+    }
+}
+
+/// An emitter's occlusion as a number from 0 to 1: one that isn't a number is open.
+fn occlusion_of(emitter: &Emitter) -> f32 {
+    if emitter.occlusion.is_nan() { 0.0 } else { emitter.occlusion.clamp(0.0, 1.0) }
+}
+
+/// What `curve` does to a voice heard through `occlusion`, 0 to 1: the decibels it takes off, and its low-pass,
+/// open (not a number's [`f32::INFINITY`]) at 0, from the curve's open cutoff to its closed one along the log of
+/// frequency.
+pub(crate) fn occluded(curve: &OcclusionCurve, occlusion: f32) -> (f32, f32) {
+    if occlusion <= 0.0 {
+        return (0.0, f32::INFINITY);
+    }
+    let low_pass_hz = curve.open_hz * (curve.closed_hz / curve.open_hz).powf(occlusion);
+    (curve.closed_db * occlusion, low_pass_hz)
+}
+
+/// `heard` moved toward `target` by `dt` seconds of `curve`'s attack as it closes or release as it opens, each
+/// the seconds for all the way: at once for none. Within [`OCCLUSION_DUST`] of it, it's there, so rounding never
+/// adds a frame to an attack.
+fn toward(curve: &OcclusionCurve, heard: f32, target: f32, dt: f32) -> f32 {
+    let seconds = if target > heard { curve.attack } else { curve.release };
+    if seconds <= 0.0 {
+        return target;
+    }
+    let step = dt / seconds + OCCLUSION_DUST;
+    if target > heard { (heard + step).min(target) } else { (heard - step).max(target) }
+}
+
+/// How near its target an emitter's heard occlusion is as good as there (M6 U6).
+const OCCLUSION_DUST: f32 = 1e-6;
 
 /// Plays cues on a backend: picks their variation, places them relative to the listener, and keeps
 /// them in step with the world's clock and each actor's hitstop. See the [crate docs](crate).
@@ -535,6 +615,8 @@ pub struct AudioSystem<B: AudioBackend> {
     listener_space: Space,
     /// How many reverbs the room's plays on.
     reverb_slots: u8,
+    /// How the mix closes a voice on an occluded emitter (M6 U6): none occludes nothing.
+    occlusion: Option<OcclusionCurve>,
     /// The output profile asked for (M6 U10), kept through a change of mix.
     profile: OutputProfile,
     stats: AudioStats,
@@ -580,6 +662,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             listener_room: None,
             listener_space: Space::Outdoors,
             reverb_slots: 2,
+            occlusion: None,
             profile: OutputProfile::Home,
             stats: AudioStats::default(),
             warned_unknown: false,
@@ -616,6 +699,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.groups.clone_from(&mix.groups);
         self.reverbs.clone_from(&mix.reverbs);
         self.room_db = (0..mix.buses.len()).map(|bus| mix.room_db(bus)).collect();
+        self.occlusion = mix.occlusion;
         // The new mix's room plays nothing until the next update places the listener.
         (self.room, self.listener_room) = (None, None);
         Ok(())
@@ -857,6 +941,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.advance_voices(frame.dt, state);
         self.track_emitters(frame.emitters);
+        self.follow_occlusion(frame.dt);
         self.end_loops_left_behind();
         self.advance_speech();
         self.step_mix(frame);
@@ -930,7 +1015,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         for &emitter in emitters {
             if let Some(tracked) = self.emitters.iter_mut().find(|tracked| tracked.emitter.id == emitter.id) {
-                *tracked = Tracked { emitter, reported: true };
+                *tracked = Tracked::reported(emitter, tracked.occlusion);
             }
         }
         // Out of the frame's list: gone, though its voices ring on where it stood, unfrozen.
@@ -947,11 +1032,50 @@ impl<B: AudioBackend> AudioSystem<B> {
             if let Some(tracked) = self.emitters.iter_mut().find(|tracked| tracked.emitter.id == emitter.id) {
                 // Repeated IDs retain the existing last-report-wins position/hitstop policy,
                 // including newly admitted entries and reports later in an overloaded frame.
-                *tracked = Tracked { emitter, reported: true };
+                *tracked = Tracked::reported(emitter, tracked.occlusion);
             } else if self.emitters.len() < MAX_EMITTERS {
-                self.emitters.push(Tracked { emitter, reported: true });
+                self.emitters.push(Tracked::reported(emitter, occlusion_of(&emitter)));
             }
         }
+    }
+
+    /// Moves each emitter's heard occlusion toward what was measured (M6 U6), `dt` real seconds on: by the mix's
+    /// attack or release while a voice on it sounds, so a ray's flip is a glide, and at once while none does, so a
+    /// cue starting on it now starts as closed as it is. Before the frame's cues start, which aren't voices yet.
+    fn follow_occlusion(&mut self, dt: f32) {
+        let Some(curve) = self.occlusion else { return };
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let voices = &self.voices;
+        for tracked in &mut self.emitters {
+            let target = occlusion_of(&tracked.emitter);
+            let sounding = voices.iter().any(|voice| voice.place == Place::On(tracked.emitter.id));
+            tracked.occlusion = if sounding { toward(&curve, tracked.occlusion, target, dt) } else { target };
+        }
+    }
+
+    /// Whether the mix occludes anything (M6 U6): with no curve, measuring an emitter's occlusion changes nothing
+    /// heard.
+    #[must_use]
+    pub fn occludes(&self) -> bool {
+        self.occlusion.is_some()
+    }
+
+    /// Whether a voice on `emitter` plays (M6 U6), real or virtual, as of the last update: what measures occlusion
+    /// spends nothing on an emitter with none. A virtual voice counts because it comes back real once it ranks loud
+    /// enough, and its rank is its gain heard through its emitter's occlusion, so that must stay measured. Allocates
+    /// nothing.
+    #[must_use]
+    pub fn has_voice(&self, emitter: EmitterId) -> bool {
+        self.voices.iter().any(|voice| {
+            voice.place == Place::On(emitter) && matches!(voice.mode, Mode::Real(_) | Mode::Virtual)
+        })
+    }
+
+    /// The occlusion voices on `emitter` are heard through (M6 U6), 0 to 1, as of the last update: none for one
+    /// not tracked.
+    #[must_use]
+    pub fn heard_occlusion(&self, emitter: EmitterId) -> Option<f32> {
+        self.emitters.iter().find(|tracked| tracked.emitter.id == emitter).map(|tracked| tracked.occlusion)
     }
 
     /// Frees the slots of the voices the mixer has let go: those played out, and those told to end.
@@ -1584,7 +1708,16 @@ impl<B: AudioBackend> AudioSystem<B> {
             gain_db += db;
         }
         let pitch = voice.pitch * self.mix.now(BusId::category(voice.bus).index()).pitch;
-        VoiceParams { gain_db, pan, pitch, ..VoiceParams::NEUTRAL }
+        // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it.
+        let mut low_pass_hz = f32::INFINITY;
+        if let (Some(curve), Place::On(id)) = (&self.occlusion, voice.place)
+            && let Some(occlusion) = self.heard_occlusion(id)
+        {
+            let (occluded_db, occluded_hz) = occluded(curve, occlusion);
+            gain_db += occluded_db;
+            low_pass_hz = occluded_hz;
+        }
+        VoiceParams { gain_db, pan, pitch, low_pass_hz, ..VoiceParams::NEUTRAL }
     }
 }
 
@@ -1628,6 +1761,16 @@ fn moved(now: VoiceParams, sent: VoiceParams) -> bool {
         || (now.pan - sent.pan).abs() > PAN_STEP
         || (now.pitch - sent.pitch).abs() > PITCH_STEP
         || (now.send_db - sent.send_db).abs() > GAIN_STEP_DB
+        || low_pass_moved(now.low_pass_hz, sent.low_pass_hz)
+}
+
+/// Whether a voice's low-pass has moved far enough to tell the mixer (M6 U6): by [`LOW_PASS_STEP`] of an octave,
+/// or between open and a cutoff.
+fn low_pass_moved(now: f32, sent: f32) -> bool {
+    match (now.is_finite(), sent.is_finite()) {
+        (true, true) => (now / sent).log2().abs() > LOW_PASS_STEP,
+        (finite_now, finite_sent) => finite_now != finite_sent,
+    }
 }
 
 #[cfg(test)]
@@ -1706,7 +1849,7 @@ mod tests {
     }
 
     fn actor_at(position: Vec3) -> Emitter {
-        Emitter { id: ACTOR, position, hitstop: false }
+        Emitter::new(ACTOR, position, false)
     }
 
     /// The parameters of the first voice started since the last `take_calls`.
@@ -1907,9 +2050,7 @@ mod tests {
     }
 
     fn emitter_set(start: u32) -> Vec<Emitter> {
-        (start..start + MAX_EMITTERS as u32)
-            .map(|id| Emitter { id: EmitterId(id), position: Vec3::X, hitstop: false })
-            .collect()
+        (start..start + MAX_EMITTERS as u32).map(|id| Emitter::new(EmitterId(id), Vec3::X, false)).collect()
     }
 
     #[test]
@@ -2187,7 +2328,7 @@ mod tests {
         let mut rng = CueRng::new(1);
         let other = EmitterId(8);
         let at = Vec3::ZERO;
-        let calm = [actor_at(at), Emitter { id: other, position: at, hitstop: false }];
+        let calm = [actor_at(at), Emitter::new(other, at, false)];
         let cues = [
             CueRequest::new(CUE, CueTarget::On(ACTOR)),    // slot 0: plays on
             CueRequest::new(duck, CueTarget::On(ACTOR)),   // slot 1: ducks
@@ -3151,7 +3292,7 @@ mod tests {
         system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 4 });
         let mut rng = CueRng::new(1);
         let (first, second) = (EmitterId(1), EmitterId(2));
-        let at = |id, meters: f32| Emitter { id, position: Vec3::new(0.0, 0.0, -meters), hitstop: false };
+        let at = |id, meters: f32| Emitter::new(id, Vec3::new(0.0, 0.0, -meters), false);
         let both =
             [CueRequest::new(CUE, CueTarget::On(first)), CueRequest::new(OTHER, CueTarget::On(second))];
         system.update(&frame(&[at(first, 5.0), at(second, 6.0)], &both), &mut rng);
@@ -3310,5 +3451,127 @@ mod tests {
         system.set_reverb_slots(5);
         let calls = system.backend_mut().take_calls();
         assert_eq!(calls, [MockCall::SetReverbSlots(1), MockCall::SetReverbSlots(2)]);
+    }
+
+    const CURVE: OcclusionCurve =
+        OcclusionCurve { open_hz: 16_000.0, closed_hz: 1_000.0, closed_db: -12.0, attack: 0.1, release: 0.2 };
+
+    fn occluding(cue: Cue, curve: Option<OcclusionCurve>) -> AudioSystem<MockBackend> {
+        let mut system = system_with(cue);
+        system.set_mix(&Mix { occlusion: curve, ..Mix::plain() }).unwrap();
+        system.backend_mut().take_calls();
+        system
+    }
+
+    fn closed_by(occlusion: f32) -> Emitter {
+        Emitter { occlusion, ..actor_at(Vec3::NEG_Z) }
+    }
+
+    /// The parameters of the last voice moved since the last `take_calls`, if one was.
+    fn moved_to(system: &mut AudioSystem<MockBackend>) -> Option<VoiceParams> {
+        system.backend_mut().take_calls().into_iter().rev().find_map(|call| match call {
+            MockCall::SetVoice { params, .. } => Some(params),
+            _ => None,
+        })
+    }
+
+    #[track_caller]
+    fn assert_heard_through(params: VoiceParams, occlusion: f32) {
+        let (db, hz) = occluded(&CURVE, occlusion);
+        assert!((params.gain_db - db).abs() < 1e-4, "{} dB at {occlusion}, not {db}", params.gain_db);
+        assert!(
+            params.low_pass_hz == hz || (params.low_pass_hz - hz).abs() < 1e-2,
+            "{} Hz, not {hz}",
+            params.low_pass_hz
+        );
+    }
+
+    /// M6 U6: the curve, exactly: open at 0 with the low-pass out of the voice, the closed cutoff and gain at 1, and
+    /// between them along the log of frequency and along decibels.
+    #[test]
+    fn occlusion_maps_through_the_curve_exactly() {
+        assert_eq!(occluded(&CURVE, 0.0), (0.0, f32::INFINITY));
+        let (db, hz) = occluded(&CURVE, 1.0);
+        assert_eq!(db, -12.0);
+        assert!((hz - 1_000.0).abs() < 1e-2, "{hz}");
+        let (db, hz) = occluded(&CURVE, 0.5);
+        assert_eq!(db, -6.0);
+        assert!((hz - 4_000.0).abs() < 1e-1, "halfway is the geometric mean: {hz}");
+        let (_, hz) = occluded(&CURVE, 0.25);
+        assert!((hz - 8_000.0).abs() < 1e-1, "a quarter of the way is one octave of the four down: {hz}");
+    }
+
+    /// M6 U6: a voice sounding on an emitter follows its occlusion by the attack as it closes and the release as it
+    /// opens, at a steady rate, the voice's gain and low-pass by the curve all the way.
+    #[test]
+    fn a_sounding_voice_closes_over_the_attack_and_opens_over_the_release() {
+        let mut system = occluding(plain_cue(), Some(CURVE));
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[closed_by(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_heard_through(started(&mut system), 0.0);
+        let mut expected = 0.0f32;
+        let mut frames = 0;
+        while expected < 1.0 {
+            system.update(&frame(&[closed_by(1.0)], &[]), &mut rng);
+            expected = (expected + FRAME / CURVE.attack + OCCLUSION_DUST).min(1.0);
+            frames += 1;
+            let heard = system.heard_occlusion(ACTOR).unwrap();
+            assert!((heard - expected).abs() < 1e-5, "frame {frames}: {heard}, not {expected}");
+            if let Some(params) = moved_to(&mut system) {
+                assert_heard_through(params, heard);
+            }
+        }
+        assert!(
+            frames <= (CURVE.attack / FRAME).ceil() as usize,
+            "closed within its attack: {frames} frames"
+        );
+        while expected > 0.0 {
+            system.update(&frame(&[closed_by(0.0)], &[]), &mut rng);
+            expected = (expected - FRAME / CURVE.release - OCCLUSION_DUST).max(0.0);
+            frames += 1;
+            let heard = system.heard_occlusion(ACTOR).unwrap();
+            assert!((heard - expected).abs() < 1e-5, "frame {frames}: {heard}, not {expected}");
+            if let Some(params) = moved_to(&mut system) {
+                assert_heard_through(params, heard);
+            }
+        }
+        assert_eq!(
+            system.voices[0].sent.low_pass_hz,
+            f32::INFINITY,
+            "open again, the low-pass out of the voice"
+        );
+    }
+
+    /// M6 U6: with nothing sounding on it, an emitter takes what was measured at once, so a cue starting on one
+    /// behind a block starts closed; a voice flat or at a point is never occluded, and a mix with no curve occludes
+    /// nothing.
+    #[test]
+    fn a_voice_starts_as_closed_as_its_emitter_and_only_on_one() {
+        let mut system = occluding(plain_cue(), Some(CURVE));
+        let mut rng = CueRng::new(1);
+        let closed = [closed_by(1.0)];
+        assert!(!system.has_voice(ACTOR));
+        system.update(&frame(&closed, &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_heard_through(started(&mut system), 1.0);
+        assert!(system.has_voice(ACTOR));
+        system.stop_voices();
+        for target in [CueTarget::Flat, CueTarget::At(Vec3::NEG_Z)] {
+            system.update(&frame(&closed, &play(target)), &mut rng);
+            assert_eq!(started(&mut system), VoiceParams::NEUTRAL, "{target:?}");
+        }
+        assert!(!system.has_voice(ACTOR), "voices elsewhere aren't the emitter's");
+
+        let mut plain = occluding(plain_cue(), None);
+        assert!(!plain.occludes() && system.occludes());
+        plain.update(&frame(&closed, &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(started(&mut plain), VoiceParams::NEUTRAL);
+        for nonsense in [f32::NAN, -3.0] {
+            system.stop_voices();
+            system.update(&frame(&[closed_by(nonsense)], &play(CueTarget::On(ACTOR))), &mut rng);
+            assert_heard_through(started(&mut system), 0.0);
+        }
+        system.stop_voices();
+        system.update(&frame(&[closed_by(7.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_heard_through(started(&mut system), 1.0);
     }
 }

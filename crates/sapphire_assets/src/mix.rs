@@ -4,7 +4,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::assets::Mix",
-//!     version: 3,
+//!     version: 4,
 //!     data: (
 //!         // The five categories first, in this order; a bus under one is named by its path.
 //!         buses: [
@@ -35,6 +35,8 @@
 //!         profiles: [(profile: Home), (profile: Portable, effects: [Compressor(threshold_db: -18.0, ratio: 3.0, attack_ms: 10.0, release_ms: 120.0, makeup_db: 4.0)])],
 //!         // M6 U3: kinds of sound sharing a limit, which cues name.
 //!         groups: [(name: "footsteps", limit: (max: 6, rule: StopOldest))],
+//!         // M6 U6: what a voice on an emitter behind a block sounds like.
+//!         occlusion: Some((open_hz: 20000.0, closed_hz: 1200.0, closed_db: -8.0, attack: 0.08, release: 0.3)),
 //!     ),
 //! )
 //! ```
@@ -58,6 +60,11 @@
 //! - **Output profiles** are the master's volume and effects for where the sound is heard ([`OutputProfile`]).
 //! - **Voice groups** (version 2, M6 U3) are kinds of sound sharing a [`Limit`] on how many play at once, by
 //!   Unreal's rules, whichever cues name them. A version 1 mix reads as written, with none.
+//! - **Occlusion** (version 4, M6 U6) is how a voice on an emitter sounds as what stands between it and the
+//!   listener closes it ([`OcclusionCurve`]): a low-pass from an open cutoff to a closed one along the log of
+//!   frequency, and a gain down to a closed one in decibels, as the emitter's occlusion goes from 0 to 1, which
+//!   moves there over an attack as it closes and a release as it opens. A mix with none (a version 3 mix among
+//!   them) occludes nothing, as before.
 //!
 //! Versions 1 and 2 had two fixed reverb sends and each bus's levels to them, which version 3's rooms replace: an
 //! older mix reads as written if it has none, and is refused, naming them, if it has any.
@@ -135,23 +142,63 @@ pub struct Mix {
     /// from ([`Cue::group`](crate::cue::Cue::group)).
     #[serde(default)]
     pub groups: Vec<VoiceGroup>,
+    /// How a voice on an emitter sounds as it's occluded (M6 U6): none occludes nothing.
+    #[serde(default)]
+    pub occlusion: Option<OcclusionCurve>,
 }
 
 impl Versioned for Mix {
     /// Version 2 (M6 U3): `groups`, none in a version 1 mix. Version 3 (M6 U5): `reverbs` and each bus's `room_db`
-    /// in place of two fixed sends and each bus's levels to them, which an older mix may not have.
-    const VERSION: u32 = 3;
+    /// in place of two fixed sends and each bus's levels to them, which an older mix may not have. Version 4 (M6
+    /// U6): `occlusion`, none in an older mix, so its voices are heard open, as they were.
+    const VERSION: u32 = 4;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
             1 => data.decode::<older::MixV1>().map(Into::into).map_err(VersionError::Decode),
             2 => data.decode::<older::MixV2>().map(Into::into).map_err(VersionError::Decode),
+            3 => data.decode::<older::MixV3>().map(Into::into).map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
 }
 
-/// Versions 1 (M6 U2) and 2 (M6 U3), as their documents read: version 3's fields but the reverbs and each bus's
+/// How a voice on an emitter sounds as what stands between it and the listener closes it (M6 U6). An emitter's
+/// occlusion, 0 open to 1 closed, closes a low-pass from [`Self::open_hz`] to [`Self::closed_hz`] along the log of
+/// frequency and takes its gain down to [`Self::closed_db`] along decibels; at 0 the low-pass leaves the voice.
+/// The occlusion moves toward what's measured at a steady rate: all the way in [`Self::attack`] seconds as it
+/// closes, and in [`Self::release`] as it opens (unlike a snapshot's two thirds of the way), so a closing ray's
+/// voice is wholly closed an attack later.
+#[derive(
+    Reflect,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[rkyv(derive(Debug))]
+#[serde(deny_unknown_fields)]
+pub struct OcclusionCurve {
+    /// The cutoff as occlusion begins, in hertz: the top of hearing, for a curve that starts unheard.
+    pub open_hz: f32,
+    /// The cutoff wholly closed, in hertz, below `open_hz`.
+    pub closed_hz: f32,
+    /// The gain wholly closed, in decibels, at most 0.
+    pub closed_db: f32,
+    /// Seconds for the occlusion to go all the way closed.
+    pub attack: f32,
+    /// Seconds for it to go all the way open.
+    pub release: f32,
+}
+
+/// The older versions, as their documents read. Version 3 (M6 U5) is version 4's fields but `occlusion`, and reads
+/// as occluding nothing. Versions 1 (M6 U2) and 2 (M6 U3) are version 3's fields but the reverbs and each bus's
 /// `room_db`, with fixed sends instead, and in version 1 no groups. A mix with a send, or a bus sending to one, is
 /// refused as it's read: a fixed reverb has no room to play in, and dropping it would change what the mix sounds
 /// like.
@@ -159,7 +206,7 @@ mod older {
     use serde::Deserialize;
     use serde::de::{Error, IgnoredAny};
 
-    use super::{BusEffect, DuckRule, MixBus, Profile, Snapshot, VoiceGroup};
+    use super::{BusEffect, DuckRule, MixBus, Profile, Reverb, Snapshot, VoiceGroup};
 
     /// Why an older mix with sends doesn't read.
     const NO_SENDS: &str = "a mix's fixed `sends` are gone since version 3: name `reverbs` for rooms, and give a \
@@ -228,7 +275,7 @@ mod older {
 
     impl From<MixV2> for super::Mix {
         fn from(MixV2 { buses, snapshots, ducking, profiles, groups, .. }: MixV2) -> Self {
-            Self {
+            MixV3 {
                 buses: buses.into_iter().map(Into::into).collect(),
                 reverbs: Vec::new(),
                 snapshots,
@@ -236,6 +283,29 @@ mod older {
                 profiles,
                 groups,
             }
+            .into()
+        }
+    }
+
+    /// Version 3 (M6 U5): version 4's fields but `occlusion`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct MixV3 {
+        buses: Vec<MixBus>,
+        #[serde(default)]
+        reverbs: Vec<Reverb>,
+        #[serde(default)]
+        snapshots: Vec<Snapshot>,
+        #[serde(default)]
+        ducking: Vec<DuckRule>,
+        profiles: Vec<Profile>,
+        #[serde(default)]
+        groups: Vec<VoiceGroup>,
+    }
+
+    impl From<MixV3> for super::Mix {
+        fn from(MixV3 { buses, reverbs, snapshots, ducking, profiles, groups }: MixV3) -> Self {
+            Self { buses, reverbs, snapshots, ducking, profiles, groups, occlusion: None }
         }
     }
 }
@@ -641,6 +711,7 @@ impl Mix {
             ducking: Vec::new(),
             profiles: vec![Profile { profile: OutputProfile::Home, volume_db: 0.0, effects: Vec::new() }],
             groups: Vec::new(),
+            occlusion: None,
         }
     }
 
@@ -724,7 +795,28 @@ impl Mix {
         self.check_snapshots()?;
         self.check_ducking()?;
         self.check_profiles()?;
-        self.check_groups()
+        self.check_groups()?;
+        self.check_occlusion()
+    }
+
+    fn check_occlusion(&self) -> Result<(), MixError> {
+        let Some(curve) = self.occlusion else { return Ok(()) };
+        check_hz("occlusion.open_hz", curve.open_hz)?;
+        check_hz("occlusion.closed_hz", curve.closed_hz)?;
+        if curve.closed_hz >= curve.open_hz {
+            return Err(invalid(
+                "occlusion.closed_hz",
+                format!("{} Hz isn't below the open {} Hz", curve.closed_hz, curve.open_hz),
+            ));
+        }
+        if !(curve.closed_db.is_finite() && (SILENCE_DB..=0.0).contains(&curve.closed_db)) {
+            return Err(invalid(
+                "occlusion.closed_db",
+                format!("{} dB isn't from {SILENCE_DB} to 0", curve.closed_db),
+            ));
+        }
+        check_seconds("occlusion.attack", curve.attack)?;
+        check_seconds("occlusion.release", curve.release)
     }
 
     fn check_groups(&self) -> Result<(), MixError> {
@@ -1086,7 +1178,7 @@ mod tests {
     /// A good mix document of the current version, with `extra` lines added to its data.
     fn document(buses: &str, extra: &str) -> String {
         format!(
-            "(\n    type: \"sapphire::assets::Mix\",\n    version: 3,\n    data: (\n        buses: [{buses}],\n{extra}\n        profiles: [(profile: Home)],\n    ),\n)\n"
+            "(\n    type: \"sapphire::assets::Mix\",\n    version: 4,\n    data: (\n        buses: [{buses}],\n{extra}\n        profiles: [(profile: Home)],\n    ),\n)\n"
         )
     }
 
@@ -1197,7 +1289,7 @@ mod tests {
         assert_eq!(Mix::read(&cooked).unwrap().to_mix(), mix);
 
         let first = |extra: &str| {
-            Mix::from_document(&document(CATEGORIES, extra).replace("version: 3", "version: 1"))
+            Mix::from_document(&document(CATEGORIES, extra).replace("version: 4", "version: 1"))
         };
         assert_eq!(first("").unwrap(), Mix::from_document(&document(CATEGORIES, "")).unwrap());
         assert!(first("").unwrap().groups.is_empty());
@@ -1214,13 +1306,55 @@ mod tests {
         let reverb = r#"sends: [(name: "room", feedback: 0.8, damping: 0.3, stereo_width: 1.0)],"#;
         for version in ["version: 1", "version: 2"] {
             let older = |buses: &str, extra: &str| {
-                Mix::from_document(&document(buses, extra).replace("version: 3", version))
+                Mix::from_document(&document(buses, extra).replace("version: 4", version))
             };
             assert_eq!(older(CATEGORIES, "sends: [],").unwrap(), now, "{version}");
             for (buses, extra) in [(sending.as_str(), reverb), (CATEGORIES, reverb)] {
                 let message = older(buses, extra).unwrap_err().to_string();
                 assert!(message.contains("`sends` are gone since version 3"), "{version}: {message}");
             }
+        }
+    }
+
+    /// M6 U6: version 4's occlusion curve reads, checks by its fields and cooks back; a version 3 mix reads with
+    /// none, occluding nothing as before, and couldn't name one.
+    #[test]
+    fn occlusion_is_version_fours_and_an_older_mix_occludes_nothing() {
+        const CURVE: &str = "occlusion: Some((open_hz: 20000.0, closed_hz: 1200.0, closed_db: -8.0, attack: 0.08, release: 0.3)),";
+        let mix = Mix::from_document(&document(CATEGORIES, CURVE)).unwrap();
+        let curve = OcclusionCurve {
+            open_hz: 20_000.0,
+            closed_hz: 1_200.0,
+            closed_db: -8.0,
+            attack: 0.08,
+            release: 0.3,
+        };
+        assert_eq!(mix.occlusion, Some(curve));
+        let cooked = mix.to_cooked().unwrap();
+        assert_eq!(Mix::read(&cooked).unwrap().to_mix(), mix);
+        assert_eq!(Mix::from_document(&document(CATEGORIES, "")).unwrap().occlusion, None);
+
+        let third = |extra: &str| {
+            Mix::from_document(&document(CATEGORIES, extra).replace("version: 4", "version: 3"))
+        };
+        assert_eq!(third("").unwrap(), Mix::from_document(&document(CATEGORIES, "")).unwrap());
+        assert!(third(CURVE).unwrap_err().to_string().contains("occlusion"));
+
+        for (field, bad) in [
+            ("open_hz", "open_hz: 30000.0"),
+            ("closed_hz", "closed_hz: 5.0"),
+            ("closed_hz", "closed_hz: 20000.0"),
+            ("closed_db", "closed_db: 3.0"),
+            ("closed_db", "closed_db: NaN"),
+            ("attack", "attack: -0.1"),
+            ("release", "release: 11.0"),
+        ] {
+            let name = bad.split(':').next().unwrap();
+            let start = CURVE.find(&format!("{name}:")).unwrap();
+            let end = start + CURVE[start..].find([',', ')']).unwrap();
+            let extra = format!("{}{bad}{}", &CURVE[..start], &CURVE[end..]);
+            let message = error_of(CATEGORIES, &extra);
+            assert!(message.contains(&format!("`occlusion.{field}`")), "{bad}: {message}");
         }
     }
 }

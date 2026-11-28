@@ -35,6 +35,10 @@
 //!   a cue's own [`Limit`](sapphire_assets::cue::Limit) and its mix voice group's, by Unreal's rules; the
 //!   quality tier's [`VoiceCaps`] on voices mixed and kept; and virtual voices, kept unmixed with their
 //!   playhead counted on, that come back where they would be, fading in over [`VIRTUAL_FADE`].
+//! - **Occlusion** (M6 U6): each [`Emitter`] carries how closed it is to the listener, 0 to 1, as its caller
+//!   measured it; its voices move toward that by the mix's [`OcclusionCurve`](sapphire_assets::mix::OcclusionCurve),
+//!   a low-pass and a gain over an attack and a release, through the voice's own low-pass. A voice flat or at a
+//!   point is never occluded. [`AudioSystem::has_voice`] says which emitters are worth measuring.
 //! - **Clock-aware audio:** snapshots driven by the world time scale, and each actor's hitstop, which ducks or
 //!   freezes the voices attached to it as their cue says. The inputs are plain numbers per frame.
 //! - **Music** (M3 A1): a [`Score`](sapphire_assets::score::Score)'s stems loop together on the
@@ -62,6 +66,8 @@
 //! - The OS's audio session (iOS's category and interruptions, Android's context under SDL's entry):
 //!   `sapphire_platform`, whose results the app hands to [`AudioSystem::set_background`] and
 //!   [`AudioSystem::set_interrupted`].
+//! - Measuring occlusion: the stage casts its rays against the collision world (`sapphire_stage::audio`) and
+//!   fills [`Emitter::occlusion`] and [`AudioStats::occlusion`]. This crate has no physics.
 //! - What phase a fight is in, and which lines a game speaks when: the caller says, by name and key.
 //!   The simulation never waits on audio, and nothing here reaches it.
 //!
@@ -106,8 +112,8 @@ pub use rng::{CueRandom, CueRng};
 pub use rooms::{Room, RoomShape, Rooms, Space};
 pub use system::{
     AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine, LineRequest,
-    Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS, SetMixError,
-    Speaking, SpeechRequest, VoiceCaps, Volumes,
+    Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS,
+    SetMixError, Speaking, SpeechRequest, VoiceCaps, Volumes,
 };
 pub use voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 

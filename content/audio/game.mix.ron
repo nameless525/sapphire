@@ -15,9 +15,12 @@
 // - The reverbs (M6 U5) are what a zone's rooms sound like, by name: `shelter` a small covered space that rings
 //   briefly, `street` open lanes between walls, short and dark. The world's buses and the voices reach the
 //   listener's room from the same space only; the interface and the music never do.
+// - Occlusion (M6 U6): a voice on an emitter behind a wall, or in another space than the listener's, closes to
+//   1.2 kHz and 8 dB down, in 80 ms as it closes and over 300 ms as it opens. Check first that a hit behind a
+//   pillar still reads as a hit, and that a fighter stepping out from behind one doesn't swell.
 (
     type: "sapphire::assets::Mix",
-    version: 3,
+    version: 4,
     data: (
         buses: [
             (name: "sfx", room_db: Some(-10.0)),
@@ -79,5 +82,6 @@
         groups: [
             (name: "footsteps", limit: (max: 6, rule: StopOldest)),
         ],
+        occlusion: Some((open_hz: 20000.0, closed_hz: 1200.0, closed_db: -8.0, attack: 0.08, release: 0.3)),
     ),
 )

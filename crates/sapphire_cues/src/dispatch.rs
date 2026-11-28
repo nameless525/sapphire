@@ -60,7 +60,7 @@ pub fn emitter_of(actor: ActorId) -> EmitterId {
 /// [`AudioFrame::emitters`](sapphire_audio::AudioFrame::emitters).
 #[must_use]
 pub fn actor_emitter(actor: &ActorView) -> Emitter {
-    Emitter { id: emitter_of(actor.id), position: actor.position, hitstop: actor.hitstop_ticks > 0 }
+    Emitter::new(emitter_of(actor.id), actor.position, actor.hitstop_ticks > 0)
 }
 
 /// What fires a camera shake: `sapphire_camera`'s director, or whatever else an app's view plays them

@@ -145,7 +145,7 @@ fn a_storm_of_footsteps_keeps_the_bosss_roar() {
 /// click going or coming.
 #[test]
 fn a_virtual_loop_comes_back_in_place_without_a_click() {
-    let boss = [Emitter { id: BOSS, position: Vec3::ZERO, hitstop: false }];
+    let boss = [Emitter::new(BOSS, Vec3::ZERO, false)];
     let hum = [CueRequest::new(HUM, CueTarget::On(BOSS))];
     let run = |roar_at: Option<usize>| {
         let mut system = mixer();

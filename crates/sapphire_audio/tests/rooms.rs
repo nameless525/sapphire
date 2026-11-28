@@ -105,7 +105,7 @@ fn step(
     cues: &[CueRequest],
     rng: &mut CueRng,
 ) -> Vec<f32> {
-    let walker = [Emitter { id: WALKER, position: at, hitstop: false }];
+    let walker = [Emitter::new(WALKER, at, false)];
     let frame = AudioFrame {
         dt: GAME_FRAME as f32 / RATE as f32,
         listener: Listener { position: at, ..Listener::default() },

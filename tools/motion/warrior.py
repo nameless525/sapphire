@@ -631,8 +631,13 @@ def lunge():
                     (50, RIGHT_ELBOW)], blade_roll=[(24,(0,)), (30,(-16,)), (36,(-8,)), (42,(0,))], startup_blend=1)
 
 
+def row_of(name):
+    """The move a clip plays for: a side variant's row (M6 A8) plays its row's timing and root."""
+    return name.removesuffix('_behind')
+
+
 def reaction(name, body, left, right, sword, free, carry=None):
-    _, _, ticks, root, _, _ = move_data(name)
+    _, _, ticks, root, _, _ = move_data(row_of(name))
 
     def build(tick):
         grip = curve(tick, sword)
@@ -648,24 +653,72 @@ def reaction(name, body, left, right, sword, free, carry=None):
         pose = authored(tick, body, left, right, add(grip[:3], mul(offset,weight)),
                         blade, curve(tick, free), linear(tick, root)[2])
         pose.roll_preference = .08 + 1.62*weight
-        if name == 'stagger_light':
+        if row_of(name) == 'stagger_light':
             pose.cuff_clearance, = curve(tick, [(0,(0,)), (2,(.65,)), (5,(1,)), (ticks,(1,))])
         return pose
 
     return ticks, build
 
 
-def stagger_light():
+STAGGER_LIGHT_BODY = [
+    (0, GUARD),
+    (2, (-.027,-.105,-.074, 1,-10,-4, -2,-4,-5, -5,1,-5, 3,14,9)),
+    (5, (-.075,-.153,-.143, -3,-2,-7, -7,5,-7, -8,9,-5, 16,-6,8)),
+    (8, (-.095,-.189,-.099, 2,1,-7, 7,5,-1, 5,6,1, -4,-7,6)),
+    (11, (-.06,-.167,-.042, 8,0,-4, 13,3,4, 11,5,2, -13,-8,2)),
+    (15, (-.022,-.124,-.026, 8,-6,-3, 12,-4,3, 9,-5,2, -13,10,-1)),
+    (19, GUARD),
+]
+
+STAGGER_HEAVY_BODY = [
+    (0, GUARD), (4, (-.06,-.13,-.17, -2,-7,-5, -3,0,-4, -7,4,-5, 9,7,9)),
+    (9, (-.11,-.13,-.19, -9,5,-9, -10,5,-7, -13,12,-9, 19,-17,10)),
+    (16, (-.075,-.24,-.12, 11,13,-2, 19,6,4, 23,1,8, -14,-19,-3)),
+    (22, (-.045,-.30,-.10, 14,9,-1, 21,4,2, 24,-3,6, -13,-12,-5)),
+    (27, (.012,-.309,-.072, 14,5,3, 22,-2,1, 22,-4,5, -16,-4,-2)),
+    (31, (.072,-.288,-.048, 15,3,4, 22,-4,2, 17,-5,4, -16,1,-4)),
+    (35, (.034,-.205,-.020, 12,-1,-1, 17,-5,2, 11,-6,2, -10,11,-3)),
+    (41, GUARD),
+]
+
+# The most a variant from behind pitches the pelvis off the guard's, either way, in degrees.
+BEHIND_HIPS_PITCH = 8
+
+
+def from_behind(keys, fold):
+    """A row's body keys for a blow from behind (M6 A8), on the row's own boots, sword, timing and root.
+
+    Where the row throws the spine and chest back off the guard, the blow from behind throws them forward
+    by `fold` as much, and the other way round: the shove reads in the trunk while the boots still take
+    the row's ground. The head lags the chest, pitching half as far the other way, and the pelvis follows
+    the spine's turn but pitches at most `BEHIND_HIPS_PITCH` degrees off the guard's.
+    """
+    guard = GUARD
+
+    def flipped(index, share):
+        return lambda key: guard[index] - share * (key[index] - guard[index])
+
+    def pelvis(key):
+        pitch = guard[3] - (key[3] - guard[3])
+        return max(guard[3] - BEHIND_HIPS_PITCH, min(guard[3] + BEHIND_HIPS_PITCH, pitch))
+
+    result = []
+    for tick, key in keys:
+        if key == GUARD:
+            result.append((tick, key))
+            continue
+        changed = list(key)
+        changed[3] = pelvis(key)
+        changed[6] = flipped(6, fold)(key)
+        changed[9] = flipped(9, fold)(key)
+        changed[12] = guard[12] + .5 * (key[12] - guard[12])
+        result.append((tick, tuple(round(value, 3) for value in changed)))
+    return result
+
+
+def stagger_light(name='stagger_light', body=STAGGER_LIGHT_BODY):
     # One shoulder gets punched back. The rear foot gives ground before the guard returns.
-    return reaction('stagger_light', [
-        (0, GUARD),
-        (2, (-.027,-.105,-.074, 1,-10,-4, -2,-4,-5, -5,1,-5, 3,14,9)),
-        (5, (-.075,-.153,-.143, -3,-2,-7, -7,5,-7, -8,9,-5, 16,-6,8)),
-        (8, (-.095,-.189,-.099, 2,1,-7, 7,5,-1, 5,6,1, -4,-7,6)),
-        (11, (-.06,-.167,-.042, 8,0,-4, 13,3,4, 11,5,2, -13,-8,2)),
-        (15, (-.022,-.124,-.026, 8,-6,-3, 12,-4,3, 9,-5,2, -13,10,-1)),
-        (19, GUARD),
-    ], [
+    return reaction(name, body, [
         (0, GUARD_LEFT), (8, GUARD_LEFT), (11, (.39,.12,.074,16,6)),
         (17, rest_boot(GUARD_LEFT,-.375)),
     ], [
@@ -679,18 +732,9 @@ def stagger_light():
         ((-.105,0,.015), 0, 70, [(0,(0,)), (3,(.75,)), (6,(1,)), (12,(1,)), (18,(0,))]))
 
 
-def stagger_heavy():
+def stagger_heavy(name='stagger_heavy', body=STAGGER_HEAVY_BODY):
     # Bigger recoil, a backward catch step, then a visible buckle and a low exposed hold.
-    return reaction('stagger_heavy', [
-        (0, GUARD), (4, (-.06,-.13,-.17, -2,-7,-5, -3,0,-4, -7,4,-5, 9,7,9)),
-        (9, (-.11,-.13,-.19, -9,5,-9, -10,5,-7, -13,12,-9, 19,-17,10)),
-        (16, (-.075,-.24,-.12, 11,13,-2, 19,6,4, 23,1,8, -14,-19,-3)),
-        (22, (-.045,-.30,-.10, 14,9,-1, 21,4,2, 24,-3,6, -13,-12,-5)),
-        (27, (.012,-.309,-.072, 14,5,3, 22,-2,1, 22,-4,5, -16,-4,-2)),
-        (31, (.072,-.288,-.048, 15,3,4, 22,-4,2, 17,-5,4, -16,1,-4)),
-        (35, (.034,-.205,-.020, 12,-1,-1, 17,-5,2, 11,-6,2, -10,11,-3)),
-        (41, GUARD),
-    ], [
+    return reaction(name, body, [
         (0, GUARD_LEFT), (4, GUARD_LEFT), (9, (.43,.10,.14,16,26)),
         (15, (.45,-.37,.17,17,19)), (20, (.46,-.61,0,17,0)),
         (34, (.46,-.61,0,17,0)), (37, (.40,-.68,.066,14,4)),
@@ -1391,6 +1435,11 @@ CLIPS = {
     'lunge': (lunge, 'Rear-foot coil, airborne thrust and a low two-step brake.'),
     'stagger_light': (stagger_light, 'Shoulder recoil into one short catch step.'),
     'stagger_heavy': (stagger_heavy, 'Backstep and a full-torso buckle with an exposed hold.'),
+    # Side variants (M6 A8): a hit from behind plays these over the row's timing, root and boots.
+    'stagger_light_behind': (lambda: stagger_light('stagger_light_behind', from_behind(STAGGER_LIGHT_BODY, 1)),
+                             'A blow from behind: the trunk thrown forward over the same catch step.'),
+    'stagger_heavy_behind': (lambda: stagger_heavy('stagger_heavy_behind', from_behind(STAGGER_HEAVY_BODY, .8)),
+                             'A blow from behind: the trunk pitched forward over the same backstep and hold.'),
     'knockdown': (knockdown, 'Backward fall, floor rebound and a still landing pose.'),
     'recover': (recover, 'Roll onto the free hand, fold a boot beneath the hips and push up.'),
     'death': (death, 'Twisting side collapse with a separate floor settle.'),
@@ -1699,7 +1748,7 @@ def samples(name, make, shared_carry=True):
             for bone, rotation in zip(arms, turns):
                 poses[tick].turns[bone] = slerp(poses[tick].turns[bone], rotation, weight)
             poses[tick].fk()
-    if name == 'stagger_light':
+    if row_of(name) == 'stagger_light':
         # Carry the arm back into the same measured guard pocket instead of
         # asking the solver to find a separate wrist branch on the last frame.
         settled = guard(0)
@@ -1772,7 +1821,7 @@ def samples(name, make, shared_carry=True):
             distance, roll = curve(tick * 34 / ticks, clearance)
             if distance > 0:
                 open_low_carry(pose, distance, roll)
-    if name == 'stagger_heavy':
+    if row_of(name) == 'stagger_heavy':
         carry_heavy_stagger(poses)
     if name == 'lunge':
         first = 47

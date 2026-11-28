@@ -140,6 +140,15 @@
                 name: "stagger",
                 source: "02ecbb4a-cb11-54ce-843e-2da99ff6f38c",
             ),
+            // Side variants (M6 A8): what a hit from behind plays, on the row's timing and root.
+            (
+                name: "flinch_behind",
+                source: "5d0c3a8e-6f41-5b27-9e83-1a4c7b2d9f06",
+            ),
+            (
+                name: "stagger_behind",
+                source: "b7e24f19-3c8a-5d60-a4f2-8e1d06c5b3a9",
+            ),
             (
                 name: "dazed",
                 source: "2ec5f601-115a-5655-a2e2-85293ecf2b8e",
@@ -498,15 +507,18 @@
                         ),
                         // The knockdown includes its own stand-up before the cancel window.
                         // A defeated actor instead holds the separate final down pose.
+                        // A hit from behind plays its `_behind` clip; from the front or a side, the row's (M6 A8).
                         (
                             move: "flinch",
                             clip: "flinch",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "flinch_behind")],
                         ),
                         (
                             move: "stagger",
                             clip: "stagger",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "stagger_behind")],
                         ),
                         (
                             move: "dazed",
@@ -527,11 +539,13 @@
                             move: "stagger_light",
                             clip: "flinch",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "flinch_behind")],
                         ),
                         (
                             move: "stagger_heavy",
                             clip: "stagger",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "stagger_behind")],
                         ),
                         (
                             move: "recover",
@@ -584,6 +598,15 @@
             hold: (30, 150),
             speed: 12.0,
             blink_chance: 0.3,
+        )),
+        // How a blow moves her (M6 A8): the spine, chest and head swing about the level axis across it,
+        // widest at the hit's instant, so hitstop holds her bent, and rung out within a second. Presentation's
+        // alone: the fixed step never swings it.
+        impact: Some((
+            joints: [(bone: Spine, share: 0.3), (bone: Chest, share: 0.4), (bone: Head, share: 0.3)],
+            frequency: 2.5,
+            damping: 0.35,
+            degrees: (3.0, 5.5, 9.0),
         )),
     ),
 )

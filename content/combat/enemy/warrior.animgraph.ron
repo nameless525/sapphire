@@ -60,6 +60,15 @@
                 name: "stagger_heavy",
                 source: "22a06a5f-cb91-59ab-a603-d5d9c1a411d0",
             ),
+            // Side variants (M6 A8): what a hit from behind plays, on the row's timing and root.
+            (
+                name: "stagger_light_behind",
+                source: "4c5799ed-3e52-5298-913d-5007e9daae63",
+            ),
+            (
+                name: "stagger_heavy_behind",
+                source: "703ac8a8-73ca-5a5d-a282-9c4ca601b57b",
+            ),
             (
                 name: "knockdown",
                 source: "959aad99-a672-59f5-a485-f4d4c1675ba3",
@@ -157,15 +166,18 @@
                             clip: "lunge",
                             decay: Some(5),
                         ),
+                        // A hit from behind plays its `_behind` clip; from the front or a side, the row's (M6 A8).
                         (
                             move: "stagger_light",
                             clip: "stagger_light",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "stagger_light_behind")],
                         ),
                         (
                             move: "stagger_heavy",
                             clip: "stagger_heavy",
                             decay: Some(3),
+                            variants: [(from: Behind, clip: "stagger_heavy_behind")],
                         ),
                         (
                             move: "knockdown",
@@ -186,5 +198,14 @@
                 )),
             ),
         ],
+        // How a blow moves him (M6 A8): the spine, chest and head swing about the level axis across it,
+        // widest at the hit's instant, so hitstop holds him bent, and rung out within a second. Presentation's
+        // alone: the fixed step never swings it.
+        impact: Some((
+            joints: [(bone: Spine, share: 0.3), (bone: Chest, share: 0.4), (bone: Head, share: 0.3)],
+            frequency: 2.5,
+            damping: 0.35,
+            degrees: (3.0, 5.5, 9.0),
+        )),
     ),
 )

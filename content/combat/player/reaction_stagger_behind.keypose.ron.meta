@@ -1,0 +1,11 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "b7e24f19-3c8a-5d60-a4f2-8e1d06c5b3a9",
+        importer: KeyPose((
+            rig: "6f8a81b6-29c4-485f-b161-847b001d561f",
+            also: ["2533d8d7-9400-4972-88f3-f99ff9473913", "d24300b3-9034-4deb-8bc9-9b621dc19915"],
+        )),
+    ),
+)

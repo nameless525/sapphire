@@ -27,6 +27,8 @@ ACCEL_LAND_RESUME_TICK = RUN_TICKS // 2 + 4
 SOURCES = {
     'flinch': '902e79bb-d646-52f3-9baa-4ed7b1e72869',
     'stagger': '02ecbb4a-cb11-54ce-843e-2da99ff6f38c',
+    'flinch_behind': '5d0c3a8e-6f41-5b27-9e83-1a4c7b2d9f06',
+    'stagger_behind': 'b7e24f19-3c8a-5d60-a4f2-8e1d06c5b3a9',
     'dazed': '2ec5f601-115a-5655-a2e2-85293ecf2b8e',
     'knockdown': 'ce9242a5-bde1-5bdc-ab72-7f69a67140cc',
     'defeat': 'a4baad9b-81c5-54e1-9a11-c9a594146361',
@@ -89,6 +91,62 @@ def stagger():
           body=body((4, -20, -1), (4, 4, -1), (5, 6, -1), (0, 3, 0)),
           look=(0, 1), rh=(-24, -47, .34), blade=(-31, 32), lh=(26, -40, .30),
           R=Foot(-.105, -.19, -13, pitch=12, lift=.038))
+    finish(m, 30, 'Both boots carry the guard again.', 0)
+    return m
+
+
+# Side variants (M6 A8): a hit from behind plays these in place of the row's clip, on its timing and root.
+# The blow lands between the shoulder blades, so the lean comes from the spine, chest and upper chest,
+# thrown forward where the row's recoil throws them back; the pelvis pitches no more than 8 degrees.
+ROWS = {'flinch_behind': 'flinch', 'stagger_behind': 'stagger'}
+
+
+def flinch_behind():
+    m = clip('flinch_behind', 18, 'A blow from behind: the shoulders are shoved forward over the lead foot and the head lags back.')
+    start(m, 'Ready at contact.')
+    m.key(2, 'The upper back takes the blow. The chest folds forward and the guard tightens.',
+          ease='Out', hips=(.016, -.060, -.012),
+          body=body((6, -14, 0), (9, 4, 1), (12, 4, 0), (8, 2, 0)),
+          look=(-3, 6, 2), rh=(-9, -42, .33), blade=(-26, 40), lh=(31, -45, .31))
+    m.key(6, 'The head catches up with the folded chest. The sword stays over the lead foot.',
+          hips=(.017, -.076, -.004),
+          body=body((7, -15, 0), (11, 4, 0), (14, 5, -1), (9, 3, 0)),
+          look=(-2, -3, 1), rh=(-11, -40, .33), blade=(-28, 42), lh=(33, -42, .31))
+    m.key(11, 'Straighten out of the shove with the eyes back on target.',
+          hips=(.016, -.055, -.026),
+          body=body((4, -15, 0), (4, 5, 0), (3, 5, -1), (1, 3, 0)),
+          look=(-1, 2), rh=(-12, -47, .34), blade=(-23, 37), lh=(29, -50, .32))
+    finish(m, 18, 'Return to the sword guard.', 0)
+    return m
+
+
+def stagger_behind():
+    m = clip('stagger_behind', 30, 'A blow from behind drives the hips forward. The rear boot steps through to catch them before the guard returns.')
+    start(m, 'Ready at contact.')
+    m.key(3, 'The blow lands between the shoulder blades. The chest folds forward and the rear heel releases.',
+          ease='Out', hips=(.018, -.080, -.002),
+          body=body((8, -14, 2), (12, 4, 1), (14, 6, 0), (9, 3, 0)),
+          look=(-4, 8, 3), rh=(-6, -36, .32), blade=(-20, 46), lh=(36, -38, .31),
+          R=Foot(-.09, -.11, -13, pitch=17))
+    m.key(6, 'The rear boot swings through under the falling chest.',
+          hips=(.010, -.110, .020),
+          body=body((8, -13, 2), (14, 4, 0), (16, 5, -1), (10, 2, 0)),
+          look=(-5, -2, -1), rh=(-9, -34, .33), blade=(-25, 43), lh=(37, -35, .32),
+          R=Foot(-.10, -.05, -13, pitch=8, lift=.05))
+    m.key(9, 'The rear boot catches the hips driven forward.',
+          hips=(.004, -.145, .035),
+          body=body((7, -12, 2), (14, 3, 0), (16, 4, -1), (10, 2, 0)),
+          look=(-6, -6, -3), rh=(-12, -33, .33), blade=(-30, 40), lh=(38, -32, .32),
+          R=Foot(-.11, .01, -12))
+    m.key(15, 'The weight settles between both boots and the eyes come back up to the target.',
+          hips=(.012, -.120, .010),
+          body=body((6, -16, 1), (8, 4, -1), (6, 5, -1), (3, 3, 0)),
+          look=(-2, -2), rh=(-18, -45, .34), blade=(-28, 36), lh=(30, -46, .32))
+    m.key(22, 'The rear boot swings back under the recovering guard.',
+          hips=(.016, -.075, -.030),
+          body=body((4, -16, 0), (4, 5, -1), (2, 5, -1), (0, 3, 0)),
+          look=(0, 1), rh=(-15, -49, .34), blade=(-23, 35), lh=(28, -52, .32),
+          R=Foot(-.09, -.06, -13, pitch=12, lift=.038))
     finish(m, 30, 'Both boots carry the guard again.', 0)
     return m
 
@@ -707,7 +765,7 @@ def main():
     parser.add_argument('--write', action='store_true')
     parser.add_argument('clips', nargs='*', metavar='clip')
     args = parser.parse_args()
-    builders = {build.__name__: build for build in (flinch, stagger, dazed, knockdown, defeat, jump_prepare, air, air_run, land, land_move, land_run, land_accel)}
+    builders = {build.__name__: build for build in (flinch, stagger, flinch_behind, stagger_behind, dazed, knockdown, defeat, jump_prepare, air, air_run, land, land_move, land_run, land_accel)}
     for name in args.clips or builders:
         if name not in builders:
             parser.error(f'unknown clip: {name}')
@@ -717,7 +775,9 @@ def main():
             path = OUT / f'reaction_{name}.keypose.ron'
             write_changed(path, move.ron())
             meta = Path(str(path) + '.meta')
-            write_changed(meta, sidecar(meta, SOURCES[name]))
+            # A side variant is for whoever plays its row: it takes the row's `also` line.
+            row = OUT / f'reaction_{ROWS[name]}.keypose.ron.meta' if name in ROWS else meta
+            write_changed(meta, sidecar(row, SOURCES[name]))
         else:
             move.check()
 

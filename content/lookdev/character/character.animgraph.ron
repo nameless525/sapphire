@@ -608,5 +608,10 @@
             damping: 0.35,
             degrees: (3.0, 5.5, 9.0),
         )),
+        // Her feet fitted to the controller (M6 A7): moving, the idle's share of the ground blend goes to her
+        // gaits; where their feet still travel slower, faster or another way than she moves, her hips turn
+        // toward the motion by up to 45 degrees, the spine turns back, and her stride scales by half to four
+        // times so a planted sole keeps pace. Presentation's alone: the fixed step never fits her feet.
+        fit: Some((stride: (0.5, 4.0), orient: 45.0)),
     ),
 )

@@ -110,6 +110,8 @@ sapphire_gameplay.workspace = true
 # The same, on a zone's own colliders (`tests/zone_ward.rs`), and a walker on a zone's cooked navmesh
 # and colliders (`tests/nav_patrols.rs`).
 sapphire_physics.workspace = true
+# A lock-on's held facing on the controller the heroine's feet are measured against (`tests/feet_fit.rs`).
+sapphire_ecs.workspace = true
 # Reads a subset the way the runtime will.
 sapphire_text.workspace = true
 swash.workspace = true

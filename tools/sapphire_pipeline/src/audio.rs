@@ -49,9 +49,12 @@ pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 3 };
 /// How a sound's phoneme sidecar becomes its curve's visemes (M6 U14), keyed into every sound with a sidecar
 /// and no other ([`phonemes_dependencies`]). Bump it whenever `sapphire_assets::phonemes`' maths changes
 /// output for the same sidecar and table: `frame_of`'s rounding, `shared`, the stress digit read past,
-/// `SILENCES`, or the frame walk in `Sound::with_phonemes`. A change to a sidecar or a table re-keys the sound
-/// by its own bytes, with no bump.
-pub const VISEME_MAPPER: Stage = Stage { name: "visemes", version: 1 };
+/// `SILENCES`, the frame walk in `Sound::with_phonemes`, or its smoothing (`Smoothing`'s hold, its steps' rounding
+/// and the share the rises keep to). A change to a sidecar or a table re-keys the sound by its own bytes, with no
+/// bump.
+// Version 2 smooths (M6 A24): the hold, attack and release each table gives. A table with its smoothing off
+// cooks what version 1 did, byte for byte.
+pub const VISEME_MAPPER: Stage = Stage { name: "visemes", version: 2 };
 /// The cue importer as cache keys know it.
 pub const CUE_IMPORTER: Stage = Stage { name: "cue document", version: 1 };
 /// The cue cooker. Bump it whenever it changes output for the same document.
@@ -346,7 +349,7 @@ fn read_phonemes(phonemes: &Phonemes) -> Result<(PhonemeTimings, VisemeTable), A
 }
 
 /// What a sound's phoneme sidecar adds to its cache key: the sidecar's bytes, its table's bytes, and
-/// [`VISEME_MAPPER`]'s name and version (`#visemes v1`, a marker), so a change to either file, or a bump,
+/// [`VISEME_MAPPER`]'s name and version (`#visemes v2`, a marker), so a change to either file, or a bump,
 /// cooks the sound again. Both files are checked here, as on every cook.
 pub fn phonemes_dependencies(phonemes: &Phonemes) -> Result<Vec<Dependency>, AudioCookError> {
     read_phonemes(phonemes)?;
@@ -670,11 +673,44 @@ mod tests {
         assert_eq!(found, pinned);
     }
 
-    /// M6 U14's: each committed line with a phoneme sidecar cooks, on every machine, to the analysis' envelope
-    /// byte for byte and visemes the sidecar says, frame by frame, pinned here as the last test pins the analysis'.
-    /// A change to the analysis moves them and bumps [`SOUND_COOKER`]; a change to how a sidecar says the
-    /// visemes (`sapphire_assets::phonemes`' maths) moves them and bumps [`VISEME_MAPPER`]; a change to a table
-    /// or a sidecar moves them and re-keys the sound by its own text, with no bump.
+    /// FNV-1a over each frame's six bytes: a curve's pin.
+    fn curve_hash(curve: &sapphire_assets::mouth::MouthCurve) -> u64 {
+        curve
+            .frames
+            .iter()
+            .flat_map(|frame| [&[frame.open][..], &frame.visemes].concat())
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            })
+    }
+
+    /// The committed sidecar of `line` with its table's smoothing turned off: what M6 U14's compiled-in tables
+    /// said.
+    fn unsmoothed_phonemes(line: &str) -> Phonemes {
+        let mut phonemes = committed_phonemes(line);
+        phonemes.table = without_smoothing(std::str::from_utf8(&phonemes.table).unwrap()).into_bytes();
+        phonemes
+    }
+
+    /// A table's document, `table`, with its smoothing off.
+    fn without_smoothing(table: &str) -> String {
+        let start = table.find("smoothing: (").unwrap();
+        let end = start + table[start..].find(')').unwrap() + 1;
+        format!("{}smoothing: (hold_ms: 0, attack_ms: 0, release_ms: 0){}", &table[..start], &table[end..])
+    }
+
+    /// The curve `ogg` cooks to, with a mouth, said by `phonemes` if any.
+    fn cooked_curve(ogg: &[u8], phonemes: Option<&Phonemes>) -> sapphire_assets::mouth::MouthCurve {
+        let cooked = cook_sound(ogg, SoundSettings { mouth: true }, phonemes).unwrap();
+        Sound::read(&read_aligned_bytes(&cooked)).unwrap().to_sound().mouth.unwrap()
+    }
+
+    /// M6 U14's, kept by A24 with each table's smoothing off: each committed line with a phoneme sidecar cooks, on
+    /// every machine, to the analysis' envelope byte for byte and visemes the sidecar says, frame by frame, to the
+    /// pins U14's compiled-in tables cooked to. So the tables' documents are U14's tables shape for shape, and
+    /// smoothing off is no smoothing. A change to the analysis moves them and bumps [`SOUND_COOKER`]; a change to
+    /// how a sidecar says the visemes (`sapphire_assets::phonemes`' maths) moves them and bumps [`VISEME_MAPPER`];
+    /// a change to a table's shapes or a sidecar moves them and re-keys the sound by its own bytes, with no bump.
     #[test]
     fn the_lines_with_phonemes_cook_their_envelope_and_their_phonemes() {
         use sapphire_assets::mouth::MouthCurve;
@@ -686,13 +722,9 @@ mod tests {
         let mut found = Vec::new();
         for (line, _) in pinned {
             let ogg = fs::read(voices.join(format!("{line}.ogg"))).unwrap();
-            let phonemes = committed_phonemes(line);
-            let curve = |phonemes| {
-                let cooked = cook_sound(&ogg, SoundSettings { mouth: true }, phonemes).unwrap();
-                Sound::read(&read_aligned_bytes(&cooked)).unwrap().to_sound().mouth.unwrap()
-            };
-            let (heard, said) = (curve(None), curve(Some(&phonemes)));
-            assert_eq!(said, curve(Some(&phonemes)), "{line}: two cooks agree");
+            let phonemes = unsmoothed_phonemes(line);
+            let (heard, said) = (cooked_curve(&ogg, None), cooked_curve(&ogg, Some(&phonemes)));
+            assert_eq!(said, cooked_curve(&ogg, Some(&phonemes)), "{line}: two cooks agree");
             let opens = |curve: &MouthCurve| curve.frames.iter().map(|frame| frame.open).collect::<Vec<_>>();
             assert_eq!(opens(&said), opens(&heard), "{line}: the envelope is the analysis'");
             assert_ne!(said, heard, "{line}: the visemes are the sidecar's");
@@ -706,14 +738,41 @@ mod tests {
                     assert_eq!(frame.visemes, shape.map(share), "{line}: {phoneme:?} at frame {at}");
                 }
             }
-            let hash = said
-                .frames
-                .iter()
-                .flat_map(|frame| [&[frame.open][..], &frame.visemes].concat())
-                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-                });
-            found.push((line, hash));
+            found.push((line, curve_hash(&said)));
+        }
+        assert_eq!(found, pinned);
+    }
+
+    /// M6 A24's: through the committed tables, smoothing on, each line with a sidecar cooks to the pins here on
+    /// every machine, twice the same, its envelope still the analysis' and its visemes moved from the unsmoothed
+    /// curve's, never sharing out more than the envelope. A change to a table's smoothing moves them with no bump;
+    /// to the smoothing's maths, with [`VISEME_MAPPER`]'s.
+    #[test]
+    fn the_lines_with_phonemes_cook_smoothed_to_pinned_bytes() {
+        use sapphire_assets::mouth::MouthCurve;
+
+        let voices = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo");
+        let pinned: [(&str, u64); 2] =
+            [("en/perfect-dodge", 11741341451917154273), ("ja/perfect-dodge", 4509059748310608256)];
+        let mut found = Vec::new();
+        for (line, _) in pinned {
+            let ogg = fs::read(voices.join(format!("{line}.ogg"))).unwrap();
+            let phonemes = committed_phonemes(line);
+            let said = cooked_curve(&ogg, Some(&phonemes));
+            assert_eq!(said, cooked_curve(&ogg, Some(&phonemes)), "{line}: two cooks agree");
+            let unsmoothed = cooked_curve(&ogg, Some(&unsmoothed_phonemes(line)));
+            let opens = |curve: &MouthCurve| curve.frames.iter().map(|frame| frame.open).collect::<Vec<_>>();
+            assert_eq!(
+                opens(&said),
+                opens(&cooked_curve(&ogg, None)),
+                "{line}: the envelope is the analysis'"
+            );
+            assert_ne!(said, unsmoothed, "{line}: smoothed");
+            for (at, frame) in said.frames.iter().enumerate() {
+                let total: u32 = frame.visemes.iter().map(|&viseme| u32::from(viseme)).sum();
+                assert!(total <= u32::from(frame.open) + 2, "{line}: frame {at} says {frame:?}");
+            }
+            found.push((line, curve_hash(&said)));
         }
         assert_eq!(found, pinned);
     }
@@ -756,9 +815,13 @@ mod tests {
         tree.cook().unwrap();
         let heard = cooked();
         let table = tree.content().join("ja.visemes.ron");
-        let shipped =
-            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo/ja.visemes.ron"))
-                .unwrap();
+        // The shipped Japanese table, unsmoothed so each frame is its phoneme's.
+        let shipped = without_smoothing(
+            &fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo/ja.visemes.ron"),
+            )
+            .unwrap(),
+        );
         fs::write(&table, &shipped).unwrap();
         let sidecar = tree.content().join("ja/stem.phonemes.ron");
         fs::write(&sidecar, timings("ja", "i")).unwrap();

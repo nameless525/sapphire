@@ -9,6 +9,10 @@
     version: 1,
     data: (
         language: "en",
+        // English closes and rounds more than Japanese, its lips shut for `B`, `M` and `P` and rounded for `W`
+        // between vowels, often for less than two frames: so a phoneme is held two frames at least (33 ms), a
+        // viseme falls within two (33 ms) so the lips can shut in time, and rises within three (50 ms).
+        smoothing: (hold_ms: 33, attack_ms: 50, release_ms: 33),
         shapes: [
             (phoneme: "AA", shape: (255, 0, 0, 0, 0)),
             (phoneme: "AE", shape: (150, 0, 0, 105, 0)),

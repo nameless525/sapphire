@@ -86,12 +86,13 @@ fn each_recording_script_lists_every_voiced_key() {
 /// copies of the committed Oggs and mouth curves by the deterministic maths, so a change here is a change to
 /// the voice, its cook or the packer: pin the new hashes in the same change. M6 U14 moved both for
 /// `perfect-dodge`'s sound alone, whose take gained phoneme timings in each language
-/// (`a_sidecar_moves_only_its_own_takes_sound`).
+/// (`a_sidecar_moves_only_its_own_takes_sound`), and M6 A24 moved them again for the same two sounds, whose
+/// mouths their languages' tables smooth.
 #[test]
 fn the_voice_packs_cook_to_pinned_bytes_on_every_machine() {
     let pinned = [
-        ("vo_en", "bad5cd854af473cb3adc1bea1fb6be2f8f1a39439facae52b217d14a08e4e3ab"),
-        ("vo_ja", "666b3bdc35224196094b47afc962c1fc9a261ecf8017046b5dd1030bdf808372"),
+        ("vo_en", "5801dfba71fd0a9dd32c4063ca89eea829406e96e0199d7590f87309db882f15"),
+        ("vo_ja", "564560ea8e486604a200aeade5ec744ec03ceb47329aba52e8bb67b8a6c20ea9"),
     ];
     let tree = TempDir::new("vo_packs");
     let cooked = |name: &str| {

@@ -9,6 +9,11 @@
     version: 1,
     data: (
         language: "ja",
+        // Japanese is said in five open vowels, a mora each, one often straight into the next (`ko-a`): its
+        // mouth flows from shape to shape rather than snapping, as an anime face's held vowels do. A viseme
+        // rises over four frames (67 ms) and falls over five (83 ms), and a phoneme is held a frame at least,
+        // so a consonant that rounds to no frame still shows.
+        smoothing: (hold_ms: 17, attack_ms: 67, release_ms: 83),
         shapes: [
             (phoneme: "a", shape: (255, 0, 0, 0, 0)),
             (phoneme: "i", shape: (0, 255, 0, 0, 0)),

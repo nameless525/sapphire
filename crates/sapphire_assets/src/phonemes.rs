@@ -30,17 +30,20 @@
 //!   `pau` are silence in every language. A phoneme the table hasn't is refused by name and place.
 //! - **The mapping keeps the envelope.** A frame's `open` is still the analysis' loudness
 //!   ([`MouthCurve::analyze`](crate::mouth::MouthCurve::analyze)), which is right in every language and which
-//!   the mix's ducking follows. Only the five visemes change: each
-//!   frame takes the [`Shape`] of the phoneme said at it, scaled by that frame's `open`, so the mouth's shape is
-//!   the aligner's and its size the voice's; a frame no phoneme covers says nothing.
+//!   the mix's ducking follows. Only the five visemes change: each frame takes the shares of the [`Shape`] of
+//!   the phoneme said at it, as its language's [`Smoothing`] moves them, scaled by that frame's `open`, so the
+//!   mouth's shape is the aligner's, its motion the language's and its size the voice's; a frame no phoneme
+//!   covers moves toward shut.
 //! - **Intervals land on frames** by [`frame_of`]: the nearest frame to each end, a half rounded up. A phoneme
-//!   covers its start's frame up to, not including, its end's, so a mouth leads or trails its sound by at most
-//!   half a frame (8.3 ms). A phoneme shorter than a frame can round to none.
+//!   covers its start's frame up to, not including, its end's, so with no hold a mouth leads or trails its sound
+//!   by at most half a frame (8.3 ms). A phoneme shorter than a frame can round to none, unless its table holds
+//!   it ([`Smoothing::hold_ms`]); then a phoneme after a held one can start late, and the delays add up over a
+//!   run of short phonemes, by up to a hold each, and one delayed past the curve's last frame isn't shown.
 //!
-//! **The same bytes on every machine.** The sidecar and the table hold integers, each end's frame is integer
-//! arithmetic, and a viseme is `(open × share + 127) / 255` on integers, from the `open` byte the analysis
-//! already holds to the same bytes everywhere (`mouth`'s module docs) and a share from the table. Nothing here
-//! is a float, so a curve from a sidecar is as portable as the curve it starts from.
+//! **The same bytes on every machine.** The sidecar and the table hold integers, each end's frame and each
+//! smoothing step is integer arithmetic, and a viseme is `(open × share + 127) / 255` on integers, from the
+//! `open` byte the analysis already holds to the same bytes everywhere (`mouth`'s module docs) and a share from
+//! the table. Nothing here is a float, so a curve from a sidecar is as portable as the curve it starts from.
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use sapphire_reflect::Versioned;
@@ -63,6 +66,13 @@ pub const VISEMES_SUFFIX: &str = ".visemes.ron";
 
 /// The most phonemes one table may shape: past any language's alphabet, with room for its variants.
 pub const MAX_SHAPES: usize = 256;
+
+/// The shortest minimum hold a table may give, in milliseconds, past none: what lands on one frame.
+pub const MIN_HOLD_MS: u32 = 9;
+/// The longest minimum hold, in milliseconds: six frames, longer than a short syllable.
+pub const MAX_HOLD_MS: u32 = 100;
+/// The slowest attack or release, in milliseconds from shut to a whole share: fifteen frames.
+pub const MAX_STEP_MS: u32 = 250;
 
 /// What every table reads as silence: an aligner's marks for a pause and for nothing said.
 pub const SILENCES: [&str; 3] = ["sil", "sp", "pau"];
@@ -188,6 +198,7 @@ fn is_phoneme_name(name: &str) -> bool {
 ///     version: 1,
 ///     data: (
 ///         language: "en",
+///         smoothing: (hold_ms: 33, attack_ms: 50, release_ms: 33),
 ///         shapes: [
 ///             (phoneme: "AA", shape: (255, 0, 0, 0, 0)),
 ///             (phoneme: "AE", shape: (150, 0, 0, 105, 0)),
@@ -204,6 +215,8 @@ pub struct VisemeTable {
     /// The language it speaks, by its primary subtag in lowercase: `en`, `ja`. A timing's locale `en-GB` reads
     /// as `en`.
     pub language: String,
+    /// How its mouth moves from phoneme to phoneme.
+    pub smoothing: Smoothing,
     /// Each phoneme of the language's alphabet and its shape, each spelled once. [`SILENCES`] are shut in every
     /// table and aren't listed.
     pub shapes: Vec<PhonemeShape>,
@@ -222,6 +235,89 @@ pub struct PhonemeShape {
     pub phoneme: String,
     /// `aa`, `ih`, `ou`, `ee` and `oh`, each a share of the envelope out of [`FULL`], together at most [`FULL`].
     pub shape: Shape,
+}
+
+/// How a language's mouth moves from one phoneme to the next (M6 A24), in its table: whole milliseconds, which
+/// the cook turns into whole frames and steps in [`FULL`]'s units, so a smoothed curve is integers throughout
+/// and the same bytes on every machine. All zero ([`Smoothing::OFF`]) is none: each frame takes its phoneme's
+/// shape, as M6 U14 cooked it.
+///
+/// - **The hold:** a phoneme is shown for at least [`Smoothing::hold_frames`] from its first frame, so one that
+///   lands on fewer frames, or on none, still shows. A hold that runs past the next phoneme's first frame wins
+///   it: the next starts where the hold ends and keeps its own end, held in turn if what's left of it is
+///   shorter than the hold. So a run of short ones is said late rather than not at all, each delay adding to
+///   the last, by up to a hold a phoneme, until a longer phoneme or a gap takes it up. A hold runs into a gap
+///   freely and stops at the curve's end, and a phoneme delayed to or past the curve's end isn't shown: the
+///   one place a held phoneme is lost.
+/// - **Attack and release:** each frame, each viseme falls toward the share its phoneme gives it by at most
+///   [`Smoothing::release_step`], then rises toward it by at most [`Smoothing::attack_step`]. The rises together
+///   take no more than the falls left of [`FULL`]; past that each is cut in proportion, rounded down, so a
+///   mouth never shares out more than the envelope. A frame no phoneme covers moves toward shut the same way,
+///   and the first frame starts from shut.
+/// - **The envelope never moves:** smoothing moves the shares, and each frame's visemes are then those shares of
+///   the frame's `open`, which stays the analysis' and is what the mix's ducking reads.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Smoothing {
+    /// The least a phoneme is shown, in milliseconds, landed on frames as an interval's end is: 0 (none), or
+    /// [`MIN_HOLD_MS`] to [`MAX_HOLD_MS`].
+    pub hold_ms: u32,
+    /// How long a viseme takes to rise from nothing to a whole share: 0 (at once) to [`MAX_STEP_MS`].
+    pub attack_ms: u32,
+    /// How long a viseme takes to fall from a whole share to nothing: 0 (at once) to [`MAX_STEP_MS`].
+    pub release_ms: u32,
+}
+
+impl Smoothing {
+    /// None: each frame says its phoneme's shape at once.
+    pub const OFF: Self = Self { hold_ms: 0, attack_ms: 0, release_ms: 0 };
+
+    /// The least frames a phoneme is shown: [`frame_of`] the hold.
+    #[must_use]
+    pub const fn hold_frames(&self) -> usize {
+        frame_of(self.hold_ms)
+    }
+
+    /// The most a viseme rises in a frame: [`FULL`] over the attack's frames, rounded up, so it reaches a whole
+    /// share within the attack; [`FULL`] (at once) for none.
+    #[must_use]
+    pub const fn attack_step(&self) -> u8 {
+        step_of(self.attack_ms)
+    }
+
+    /// The most a viseme falls in a frame, as [`Self::attack_step`] rises.
+    #[must_use]
+    pub const fn release_step(&self) -> u8 {
+        step_of(self.release_ms)
+    }
+
+    /// Checks each value, naming the first out of range.
+    fn check(&self) -> Result<(), DocumentProblem> {
+        let field = |problem: String| Err(DocumentProblem::Field { field: "smoothing", problem });
+        let Self { hold_ms, attack_ms, release_ms } = *self;
+        if hold_ms != 0 && !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&hold_ms) {
+            return field(format!(
+                "`hold_ms` is {hold_ms}: it's 0, or from {MIN_HOLD_MS} (one frame) to {MAX_HOLD_MS}"
+            ));
+        }
+        for (name, ms) in [("attack_ms", attack_ms), ("release_ms", release_ms)] {
+            if ms > MAX_STEP_MS {
+                return field(format!("`{name}` is {ms}: it's from 0 (at once) to {MAX_STEP_MS}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The step a frame that crosses from nothing to a whole share in `ms` milliseconds takes, rounded up and at
+/// most [`FULL`]; [`FULL`] for 0.
+const fn step_of(ms: u32) -> u8 {
+    if ms == 0 {
+        return FULL;
+    }
+    let step = (FULL as u64 * 1_000).div_ceil(ms as u64 * MOUTH_RATE as u64);
+    if step > FULL as u64 { FULL } else { step as u8 }
 }
 
 /// A language's primary subtag, in lowercase: `en` of `en-GB`. Its table is `<that>.visemes.ron`.
@@ -248,6 +344,7 @@ impl VisemeTable {
                 format!("{language:?} isn't a language's primary subtag, in lowercase (`en`, `ja`)"),
             );
         }
+        self.smoothing.check()?;
         if self.shapes.is_empty() || self.shapes.len() > MAX_SHAPES {
             return field("shapes", format!("{} shapes isn't from 1 to {MAX_SHAPES}", self.shapes.len()));
         }
@@ -297,8 +394,9 @@ impl VisemeTable {
 }
 
 impl Sound {
-    /// The sound with its mouth curve's visemes said by `timings` through `table` (see the [module docs](self)):
-    /// the cook's stage for a line with a phoneme sidecar. The envelope stays the analysis'.
+    /// The sound with its mouth curve's visemes said by `timings` through `table`, moved by its smoothing (see the
+    /// [module docs](self) and [`Smoothing`]): the cook's stage for a line with a phoneme sidecar. The envelope
+    /// stays the analysis'.
     pub fn with_phonemes(
         mut self,
         timings: &PhonemeTimings,
@@ -312,7 +410,12 @@ impl Sound {
         }
         // The sound's length, a millisecond rounded up: an aligner's last interval ends at the take's end.
         let length_ms = (u64::from(self.frames) * 1_000).div_ceil(u64::from(self.sample_rate.max(1))) as u32;
+        let smoothing = table.smoothing;
+        let hold = smoothing.hold_frames();
+        // Each phoneme's frames, from its first up to, not including, its last: a hold before it that runs past
+        // its start delays it, and it's shown for its hold at least, so none overlaps the next.
         let mut said = Vec::with_capacity(timings.phonemes.len());
+        let mut shown_to = 0;
         for (index, phoneme) in timings.phonemes.iter().enumerate() {
             if phoneme.to_ms > length_ms {
                 return Err(PhonemeError::PastTheEnd { index, to_ms: phoneme.to_ms, length_ms });
@@ -322,9 +425,14 @@ impl Sound {
                 phoneme: phoneme.phoneme.clone(),
                 language: table.language.clone(),
             })?;
-            said.push((frame_of(phoneme.from_ms), frame_of(phoneme.to_ms), shape));
+            let from = frame_of(phoneme.from_ms).max(shown_to);
+            let to = frame_of(phoneme.to_ms).max(from + hold);
+            said.push((from, to, shape));
+            shown_to = to;
         }
         let curve = self.mouth.as_mut().ok_or(PhonemeError::NoMouth)?;
+        let (attack, release) = (smoothing.attack_step(), smoothing.release_step());
+        let mut shares = [0; VISEMES];
         let mut phonemes = said.iter().peekable();
         for (at, frame) in curve.frames.iter_mut().enumerate() {
             while phonemes.next_if(|&&(_, to, _)| to <= at).is_some() {}
@@ -332,10 +440,29 @@ impl Sound {
                 Some(&&(from, _, shape)) if from <= at => shape,
                 _ => [0; VISEMES],
             };
-            frame.visemes = shape.map(|share| shared(frame.open, share));
+            shares = step_toward(shares, shape, attack, release);
+            frame.visemes = shares.map(|share| shared(frame.open, share));
         }
         Ok(self)
     }
+}
+
+/// `shares` a frame on toward `shape`: each viseme falls by at most `release`, then rises by at most `attack`,
+/// the rises together within what the falls left of [`FULL`], each cut in proportion past it (see
+/// [`Smoothing`]). With both steps [`FULL`] it is `shape`, since a shape shares out at most [`FULL`].
+fn step_toward(shares: Shape, shape: Shape, attack: u8, release: u8) -> Shape {
+    let fallen: Shape = std::array::from_fn(|viseme| {
+        let (now, to) = (shares[viseme], shape[viseme]);
+        if to < now { now - (now - to).min(release) } else { now }
+    });
+    let rises: [u32; VISEMES] =
+        std::array::from_fn(|viseme| u32::from(shape[viseme].saturating_sub(fallen[viseme]).min(attack)));
+    let room = u32::from(FULL) - fallen.iter().map(|&share| u32::from(share)).sum::<u32>();
+    let total: u32 = rises.iter().sum();
+    std::array::from_fn(|viseme| {
+        let rise = if total > room { rises[viseme] * room / total } else { rises[viseme] };
+        fallen[viseme] + rise as u8
+    })
 }
 
 /// `share` of `open`, both out of [`FULL`], rounded to the nearest.
@@ -405,12 +532,147 @@ mod tests {
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
-    /// A table's document with `shapes` (each a line), and the rest given.
-    fn table_document(language: &str, shapes: &str) -> String {
+    /// The shipped table of `language` with its smoothing off: U14's mapping, frame by frame.
+    fn unsmoothed(language: &str) -> VisemeTable {
+        VisemeTable { smoothing: Smoothing::OFF, ..committed(language) }
+    }
+
+    /// A table's document with `smoothing` (its fields) and `shapes` (each a line).
+    fn smoothed_document(language: &str, smoothing: &str, shapes: &str) -> String {
         format!(
-            "(type: \"sapphire::assets::VisemeTable\", version: 1, data: (language: \"{language}\", shapes: [\
-             {shapes}]))"
+            "(type: \"sapphire::assets::VisemeTable\", version: 1, data: (language: \"{language}\", smoothing: \
+             ({smoothing}), shapes: [{shapes}]))"
         )
+    }
+
+    /// A table's document with no smoothing and `shapes`.
+    fn table_document(language: &str, shapes: &str) -> String {
+        smoothed_document(language, "hold_ms: 0, attack_ms: 0, release_ms: 0", shapes)
+    }
+
+    /// An English table of `AA`, `IY` and `M`, smoothed by `smoothing`.
+    fn smoothed(smoothing: Smoothing) -> VisemeTable {
+        let shapes = "(phoneme: \"AA\", shape: (255, 0, 0, 0, 0)), (phoneme: \"IY\", shape: (0, 255, 0, 0, 0)), \
+                      (phoneme: \"M\", shape: (0, 0, 0, 0, 0))";
+        VisemeTable { smoothing, ..VisemeTable::from_document(&table_document("en", shapes)).unwrap() }
+    }
+
+    /// `sound` said by `phonemes` through `table`: each frame's visemes, after checking the envelope stayed.
+    fn said(sound: &Sound, phonemes: &[String], table: &VisemeTable) -> Vec<Shape> {
+        let timings = PhonemeTimings::from_document(&document("en", &phonemes.join("\n"))).unwrap();
+        let curve = sound.clone().with_phonemes(&timings, table).unwrap().mouth.unwrap();
+        let before = sound.mouth.as_ref().unwrap();
+        let opens = |curve: &MouthCurve| curve.frames.iter().map(|frame| frame.open).collect::<Vec<_>>();
+        assert_eq!(opens(&curve), opens(before), "the envelope never moves");
+        curve.frames.iter().map(|frame| frame.visemes).collect()
+    }
+
+    /// The steps the shipped smoothing's milliseconds make, and their rounding.
+    #[test]
+    fn smoothing_lands_on_frames_and_steps() {
+        let steps = |ms| Smoothing { attack_ms: ms, release_ms: ms, hold_ms: 0 }.attack_step();
+        assert_eq!([0, 1, 16, 17, 33, 50, 67, 83, 250].map(steps), [255, 255, 255, 250, 129, 85, 64, 52, 17]);
+        let hold = |hold_ms| Smoothing { hold_ms, ..Smoothing::OFF }.hold_frames();
+        assert_eq!([0, 9, 17, 25, 33, 100].map(hold), [0, 1, 1, 2, 2, 6]);
+        for language in ["en", "ja"] {
+            let Smoothing { attack_ms, release_ms, .. } = committed(language).smoothing;
+            // A whole share within the attack's frames, rounded up.
+            for ms in [attack_ms, release_ms] {
+                let frames = u32::from(FULL).div_ceil(u32::from(steps(ms)));
+                assert!(
+                    frames <= (ms * MOUTH_RATE).div_ceil(1_000),
+                    "{language}: {ms} ms takes {frames} frames"
+                );
+            }
+        }
+    }
+
+    /// A phoneme shorter than the hold is held for it, even one that lands on no frame, and the hold takes the
+    /// next phoneme's first frames, which keeps its own end; with no hold the short one is lost.
+    #[test]
+    fn a_sub_frame_phoneme_is_held() {
+        let sound = open_sound(12_000);
+        // `M` is 5 ms, from frame 6 to frame 6: none. `IY` is 105 to 120 ms, frames 6 to 7.
+        let text =
+            [phoneme("AA", 0, 100), phoneme("M", 100, 105), phoneme("IY", 105, 120), phoneme("AA", 120, 300)];
+        let unheld = said(&sound, &text, &smoothed(Smoothing::OFF));
+        let held = said(&sound, &text, &smoothed(Smoothing { hold_ms: 33, ..Smoothing::OFF }));
+        for frame in 0..31 {
+            let unheld_shape = match frame {
+                0..=5 => one(AA, 255),
+                6 => one(IH, 255),
+                7..=17 => one(AA, 255),
+                _ => SHUT,
+            };
+            // `M` from 6 for two frames; `IY` from where `M`'s hold ends, held two; `AA` from there to its end.
+            let held_shape = match frame {
+                0..=5 => one(AA, 255),
+                6..=7 => SHUT,
+                8..=9 => one(IH, 255),
+                10..=17 => one(AA, 255),
+                _ => SHUT,
+            };
+            assert_eq!((unheld[frame], held[frame]), (unheld_shape, held_shape), "frame {frame}");
+        }
+    }
+
+    /// Holds delay a run of short phonemes by up to a hold each, and one delayed past the curve's last frame is
+    /// lost: the 500 ms take has 31 frames, `M` lands on frame 29 and is held to 31, and `IY`, said on frame 29
+    /// unheld, would start on frame 31, which isn't there.
+    #[test]
+    fn a_phoneme_held_past_the_end_is_lost() {
+        let sound = open_sound(12_000);
+        let text = [phoneme("AA", 0, 480), phoneme("M", 480, 490), phoneme("IY", 490, 500)];
+        let unheld = said(&sound, &text, &smoothed(Smoothing::OFF));
+        let held = said(&sound, &text, &smoothed(Smoothing { hold_ms: 33, ..Smoothing::OFF }));
+        assert_eq!(held.len(), 31);
+        assert_eq!(&unheld[28..], [one(AA, 255), one(IH, 255), SHUT]);
+        assert_eq!(&held[28..], [one(AA, 255), SHUT, SHUT]);
+        assert!(held.iter().all(|shape| shape[1] == 0), "`IY` is never said");
+    }
+
+    /// Each viseme rises at the attack's step and falls at the release's, frame by frame; the rises keep within
+    /// what the falls leave of the envelope; and two cooks agree.
+    #[test]
+    fn visemes_rise_and_fall_at_their_steps() {
+        let sound = open_sound(12_000);
+        let text = [phoneme("AA", 0, 200), phoneme("IY", 200, 400)];
+        // An attack of 50 ms rises 85 a frame, a release of 33 ms falls 129.
+        let table = smoothed(Smoothing { hold_ms: 0, attack_ms: 50, release_ms: 33 });
+        let frames = said(&sound, &text, &table);
+        assert_eq!(frames, said(&sound, &text, &table), "the same bytes twice");
+        let expected: Vec<Shape> = (0..31)
+            .map(|frame| match frame {
+                0 => [85, 0, 0, 0, 0],
+                1 => [170, 0, 0, 0, 0],
+                2..=11 => [255, 0, 0, 0, 0],
+                // `IY` at 200 ms, frame 12: `aa` falls 129, `ih` rises 85.
+                12 => [126, 85, 0, 0, 0],
+                13 => [0, 170, 0, 0, 0],
+                14..=23 => [0, 255, 0, 0, 0],
+                // Nothing said from 400 ms, frame 24.
+                24 => [0, 126, 0, 0, 0],
+                _ => SHUT,
+            })
+            .collect();
+        assert_eq!(frames, expected);
+
+        // A quick rise beside a slow fall shares out no more than the envelope: `ih` takes what `aa` leaves.
+        let text = [phoneme("AA", 0, 200), phoneme("IY", 200, 500)];
+        let table = smoothed(Smoothing { hold_ms: 0, attack_ms: 0, release_ms: 250 });
+        let frames = said(&sound, &text, &table);
+        assert_eq!(
+            &frames[11..15],
+            [[255, 0, 0, 0, 0], [238, 17, 0, 0, 0], [221, 34, 0, 0, 0], [204, 51, 0, 0, 0]]
+        );
+        for (frame, shape) in frames.iter().enumerate() {
+            assert!(
+                shape.iter().map(|&share| u32::from(share)).sum::<u32>() <= 255,
+                "frame {frame}: {shape:?}"
+            );
+        }
+        assert_eq!(frames[26], [0, 255, 0, 0, 0], "`aa` gone after fifteen frames, and `ih` whole");
+        assert_eq!(frames[30], [0, 238, 0, 0, 0], "falling from 500 ms, frame 30");
     }
 
     /// The shipped tables read, each in the language its file is named for, and every committed sidecar's
@@ -489,6 +751,26 @@ mod tests {
             let error = refused(language, &shapes);
             assert!(error.contains(why), "{shapes}: {error}");
         }
+        for (smoothing, why) in [
+            (
+                "hold_ms: 5, attack_ms: 0, release_ms: 0",
+                "`smoothing`: `hold_ms` is 5: it's 0, or from 9 (one frame)",
+            ),
+            ("hold_ms: 101, attack_ms: 0, release_ms: 0", "`hold_ms` is 101"),
+            ("hold_ms: 0, attack_ms: 251, release_ms: 0", "`attack_ms` is 251: it's from 0 (at once) to 250"),
+            ("hold_ms: 0, attack_ms: 0, release_ms: 300", "`release_ms` is 300"),
+            ("hold_ms: 0, attack_ms: 0", "release_ms"),
+            ("hold_ms: 0, attack_ms: 0, release_ms: 0, curve: 1", "curve"),
+        ] {
+            let error =
+                VisemeTable::from_document(&smoothed_document("en", smoothing, aa)).unwrap_err().to_string();
+            assert!(error.contains(why), "{smoothing}: {error}");
+        }
+        let text = format!(
+            "(type: \"sapphire::assets::VisemeTable\", version: 1, data: (language: \"en\", shapes: [{aa}]))"
+        );
+        let error = VisemeTable::from_document(&text).unwrap_err().to_string();
+        assert!(error.contains("smoothing"), "a table says its smoothing, off or not: {error}");
         let table = VisemeTable::from_document(&table_document("fr", aa)).unwrap();
         assert_eq!((table.language.as_str(), table.shape("AA1")), ("fr", Some(one(AA, 255))));
     }
@@ -510,7 +792,7 @@ mod tests {
         let text =
             [phoneme("sil", 0, 50), phoneme("HH", 50, 90), phoneme("AY1", 90, 300), phoneme("M", 400, 450)];
         let timings = PhonemeTimings::from_document(&document("en", &text.join("\n"))).unwrap();
-        let table = committed("en");
+        let table = unsmoothed("en");
         // Half a second: 31 frames.
         let sound = open_sound(12_000).with_phonemes(&timings, &table).unwrap();
         let curve = sound.mouth.unwrap();
@@ -546,7 +828,7 @@ mod tests {
         let timings = PhonemeTimings::from_document(&document("ja", &phoneme("a", 0, 500))).unwrap();
         let mut sound = open_sound(12_000);
         sound.mouth.as_mut().unwrap().frames[10].open = 100;
-        let curve = sound.with_phonemes(&timings, &committed("ja")).unwrap().mouth.unwrap();
+        let curve = sound.with_phonemes(&timings, &unsmoothed("ja")).unwrap().mouth.unwrap();
         assert_eq!(curve.frames[10].visemes, [100, 0, 0, 0, 0]);
         assert_eq!(curve.frames[30].visemes, SHUT, "the frame past the end is past the phoneme's");
     }

@@ -475,6 +475,87 @@ fn a_cut_tail_swings_as_it_did_and_a_second_round_moves_only_its_own_chains() {
     }
 }
 
+/// M6 J1's count for Desktop-High's clearance interval: the heroine through her strike and its hold, with
+/// her clearance solved every tick and every second, fourth and eighth tick, a frame a tick, and how far apart any vertex of
+/// hers lands (two runs' paths apart: what holding the corrections between solves comes to, the turn cap's
+/// lag and the forecast's difference with it), in millimetres and in pixels of a 1080-row frame at the fight's camera (5 m, 0.85 rad) and
+/// at the look-dev close-ups (the hero's shot, 3 m at 32°; the face's, 0.8 m at 28°): what holding a
+/// correction for a tick shows. Not a gate; `ClearanceQuality::DESKTOP_HIGH`'s docs and spec §5.13's
+/// "As built (M6 J1)" quote it. `cargo test -p sapphire_pipeline --lib held_clearance -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints J1's count; run it when an interval changes"]
+fn what_a_held_clearance_strays_from_a_solve_every_tick() {
+    let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let relative = "lookdev/character/character.vrm";
+    let (mesh, rig, path) = shipped(relative, JointCap::NONE, Cook::Desktop);
+    let sidecar = meta::read(&meta::sidecar_path(&path)).unwrap();
+    let cooked = cook::cook_mesh_as(&path, &sidecar.importer, Cook::Desktop).unwrap().0;
+    let motion = sapphire_anim::CharacterMotion::shipped().clone();
+    let document =
+        crate::keypose::read(&std::fs::read(content.join("lookdev/character/strike.keypose.ron")).unwrap())
+            .unwrap();
+    let skeleton = Skeleton::new(&mesh.skin.as_ref().unwrap().joints);
+    let sampled =
+        crate::keypose::sample(&document, "clip", &skeleton, &HumanMap::from_rig(&rig), &[]).unwrap();
+    let target = ClipTarget {
+        skeleton: Some((AssetId::from_bytes([7; 16]), &skeleton)),
+        morph_defaults: &[],
+        map: None,
+    };
+    let clip = crate::clip::cook(&sampled, &target, &ClipOptions::default()).to_cooked().unwrap();
+    let clip = Clip::read(&clip).unwrap();
+    let posed = |interval| {
+        let mut posed = Posed::new(&mesh, &rig, &motion, Some(&cooked));
+        posed.springs.set_substeps(sapphire_anim::Substeps::Two);
+        posed.springs.set_clearance_interval(Some(interval));
+        // Both enter solving every part, so every frame compares the intervals, never an entry.
+        posed.springs.set_entry(sapphire_anim::SpringEntry::Settle);
+        posed
+    };
+    let frames = u32::from(clip.ticks.to_native()) + 60;
+    let pixel = |distance: f32, fov: f32| 2.0 * distance * (fov * 0.5).tan() / 1080.0;
+    for interval in [2, 4, 8] {
+        let mut runs = [posed(1), posed(interval)];
+        let mut apart = Vec::new();
+        for tick in 0..=frames {
+            for posed in &mut runs {
+                posed.frame(clip, f64::from(tick));
+            }
+            apart.push(
+                (0..mesh.vertices.len())
+                    .map(|index| runs[0].vertex(&mesh, index).distance(runs[1].vertex(&mesh, index)))
+                    .fold(0.0_f32, f32::max),
+            );
+        }
+        let worst_tick = (0..apart.len()).max_by(|a, b| apart[*a].total_cmp(&apart[*b])).unwrap();
+        let worst = apart[worst_tick];
+        let mean = apart.iter().sum::<f32>() / apart.len() as f32;
+        let mut sorted = apart.clone();
+        sorted.sort_by(f32::total_cmp);
+        let p95 = sorted[sorted.len() * 95 / 100];
+        println!(
+            "every {interval} ticks against every tick, over {} frames: each frame's farthest vertex worst {:.2} mm \
+             (tick {worst_tick}), p95 {:.2} mm, mean {:.2} mm",
+            apart.len(),
+            worst * 1000.0,
+            p95 * 1000.0,
+            mean * 1000.0,
+        );
+        for (shot, distance, fov) in
+            [("fight", 5.0, 0.85), ("hero", 3.0, 32_f32.to_radians()), ("face", 0.8, 28_f32.to_radians())]
+        {
+            let size = pixel(distance, fov);
+            println!(
+                "  {shot} ({distance} m, {:.2} mm a pixel): worst {:.1} px, p95 {:.1} px, mean {:.1} px",
+                size * 1000.0,
+                worst / size,
+                p95 / size,
+                mean / size
+            );
+        }
+    }
+}
+
 /// Two skins on one joint (the importer keeps an entry per joint and inverse bind): hair_1 has an entry
 /// bound at rest and one bound a centimeter off it, and hair_2's entry is the second skin's, off rest
 /// alike. The fold carries hair_2's own bind up to hair_1 as a new entry, so its vertices stay where that

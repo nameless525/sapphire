@@ -80,6 +80,10 @@
 //!   (M5 L12, `ShadowSettings::others`), as the tier says by default (`others`). `own` keeps each
 //!   character's shadow on the world alone, as before, for comparisons and the golden scenes from
 //!   before it.
+//! - `--received-maps <0..4>`: the most of those shadows a character reads from the casters' maps
+//!   (M6 P1, `ShadowSettings::received_maps`), the rest from their capsules, as the tier says by
+//!   default (2 on both desktop tiers, 0 on the phones, which draw no maps). `4` on Desktop-High is
+//!   the frame before the cap, for the `received-slots` probe's before.
 //! - `--spot-shadows on|off`: whether flagged spot lights cast shadows (M5 L16,
 //!   `ShadowSettings::spots`), as the tier says by default (`on`: 4 on Desktop-High, 2 on
 //!   Desktop-Low, none on phones). `off` compiles the local lights' loops as before them, for

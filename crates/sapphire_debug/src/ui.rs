@@ -605,6 +605,12 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
             format!("{} characters lit, {} ignored", render.characters, render.ignored_characters),
         );
         row(ui, "Shadows", shadow_text(&render.shadows));
+        if render.shadows.enabled {
+            // M6 P1: the other characters' shadows received, by what each slot reads.
+            let shadows = &render.shadows;
+            let (maps, capsules) = (shadows.received_from_maps, shadows.received_from_capsules);
+            row(ui, "Received shadows", format!("{maps} from maps, {capsules} from capsules"));
+        }
         row(ui, "Ambient", ambient_text(&render.ambient));
         let graph = frame.graph.stats();
         row(

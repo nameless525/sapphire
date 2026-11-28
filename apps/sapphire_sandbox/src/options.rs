@@ -58,6 +58,7 @@ Common options:
   --render-scale <0.25..1>   Render scale override
   --upscaler bilinear|edge  Phone tiers' upscaler override
   --shafts on|off           Light shafts override
+  --received-maps <0..4>    Received character shadows read from maps, not the tier's
   --inset-supersample 1|2   Insets' and cut-ins' supersample override
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
@@ -551,6 +552,10 @@ pub(crate) struct Options {
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
     pub own_shadows_only: bool,
+    /// `--received-maps <0..4>`: the most of the other characters' shadows a character receives that
+    /// read the caster's map (M6 P1, `ShadowSettings::received_maps`), the rest its capsule, instead of
+    /// the tier's; 4 on Desktop-High is the frame before the cap, for the probe's before.
+    pub received_maps: Option<u32>,
     /// `--spot-shadows off`: no spot light casts a shadow (M5 L16, `ShadowSettings::spots` 0), so
     /// the shaders compile their local lights' loops as before spot shadows. `on`, the tier's, is
     /// the default.
@@ -1050,6 +1055,7 @@ impl Options {
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
+                received_maps: self.received_maps.unwrap_or(shadows.received_maps),
                 spots: if self.no_spot_shadows { 0 } else { shadows.spots },
                 cache: self.shadow_cache.unwrap_or(shadows.cache),
                 light_latch: match self.light_latch_frames {
@@ -1697,6 +1703,15 @@ impl Options {
                             return Err(format!("--character-shadows expects own or others, got {other:?}"));
                         }
                     };
+                }
+                "--received-maps" => {
+                    let maps: u32 = number(&value("--received-maps")?, "--received-maps")?;
+                    // The renderer's own range: the slots a character's entry has.
+                    let settings = ShadowSettings { received_maps: maps, ..ShadowSettings::default() };
+                    if let Err((_, range)) = settings.validate() {
+                        return Err(format!("--received-maps {range}, got {maps}"));
+                    }
+                    options.received_maps = Some(maps);
                 }
                 "--spot-shadows" => {
                     options.no_spot_shadows = match value("--spot-shadows")?.as_str() {
@@ -3827,6 +3842,30 @@ mod tests {
         assert!(parse(&["--character-shadows", "all"]).is_err());
         let off = RenderSettings { shadows: None, ..tier };
         assert_eq!(parse(&["--character-shadows", "own"]).unwrap().0.render_settings(off).shadows, None);
+    }
+
+    /// M6 P1's arm: the tier's cap on the received shadows read from maps unless told, and
+    /// `--received-maps 4` on Desktop-High is its table as it was before the cap, a map in every slot.
+    #[test]
+    fn characters_read_the_tiers_received_maps_unless_told() {
+        let table = sapphire_render::quality::TierTable::shipped();
+        let high = table.get(TierId::DesktopHigh).render_settings();
+        let maps =
+            |args: &[&str]| parse(args).unwrap().0.render_settings(high).shadows.map(|s| s.received_maps);
+        assert_eq!(maps(&[]), Some(2), "the tier's");
+        assert_eq!(maps(&["--received-maps=1"]), Some(1));
+        assert!(parse(&["--received-maps", "5"]).unwrap_err().contains("0..=4"));
+        assert!(parse(&["--received-maps", "two"]).is_err());
+        let before = parse(&["--received-maps", "4"]).unwrap().0.render_settings(high);
+        let shadows = high.shadows.map(|shadows| ShadowSettings { received_maps: 4, ..shadows });
+        assert_eq!(before, RenderSettings { shadows, ..high }, "only the cap moves");
+        assert_eq!(shadows.map(|s| (s.others, s.received_maps)), Some((4, 4)), "a map in every slot");
+        assert_eq!(ShadowSettings::default().received_maps, 4, "as a table without the cap reads");
+        // The phones draw no maps: theirs reads none, and so changes nothing.
+        for tier in [TierId::MobileHigh, TierId::MobileLow] {
+            let shadows = table.get(tier).render_settings().shadows.expect("shadows");
+            assert_eq!((shadows.character_shadow, shadows.received_maps), (false, 0), "{tier:?}");
+        }
     }
 
     #[test]

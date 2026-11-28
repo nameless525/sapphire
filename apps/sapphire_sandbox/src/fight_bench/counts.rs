@@ -149,6 +149,10 @@ pub(crate) struct Counted {
     pub capsule_clusters: u32,
     pub capsule_bits: u32,
     pub capsule_fullest: u32,
+    /// The other characters' shadows the characters receive this frame (M6 P1, `ShadowStats`): receiver
+    /// and caster pairs read from the caster's map, and from its capsule.
+    pub received_from_maps: u32,
+    pub received_from_capsules: u32,
     /// Spot lights' shadow tiles (M5 L16, `ShadowStats`): drawn again this frame, sampled as
     /// drawn before, and the spot layer's bytes the spot pass loaded.
     pub spot_tiles_redrawn: u32,
@@ -287,6 +291,8 @@ impl Counted {
             capsule_clusters: render.capsule_bins.marked_clusters,
             capsule_bits: render.capsule_bins.bits,
             capsule_fullest: render.capsule_bins.fullest,
+            received_from_maps: render.shadows.received_from_maps,
+            received_from_capsules: render.shadows.received_from_capsules,
             spot_tiles_redrawn: render.shadows.spot_tiles_drawn,
             spot_tiles_cached: render.shadows.spot_tiles_cached,
             spot_load_bytes: render.shadows.spot_load_bytes,
@@ -401,7 +407,7 @@ const GROUPS: [&str; 15] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6) and the effects' pixels (M6 B5).
-pub(crate) const COUNT_ROWS: [CountRow; 109] = [
+pub(crate) const COUNT_ROWS: [CountRow; 111] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -426,6 +432,10 @@ pub(crate) const COUNT_ROWS: [CountRow; 109] = [
     row(PASSES, "cascade 3 draws", |c| u64::from(c.passes.cascades[3].draws)),
     row(PASSES, "shadow triangles", |c| c.passes.shadows().triangles),
     row(PASSES, "character map draws", |c| u64::from(c.passes.character_maps.draws)),
+    // Other characters' shadows received (M6 P1): read from maps, at most the tier's `received_maps` a
+    // receiver, and from capsules, each a lookup with no read.
+    row(PASSES, "received map slots", |c| u64::from(c.received_from_maps)),
+    row(PASSES, "received capsule slots", |c| u64::from(c.received_from_capsules)),
     // Kept cascades (M5 D8): a still view redraws none, and a cached one is drawn again under its
     // fit only for what changed in it.
     row(PASSES, "cascades drawn", |c| u64::from(c.cascades_drawn)),

@@ -10,6 +10,8 @@
 //!   the one [`crate::lookdev::hold`] last stood it as.
 //! - **A kind's graph** is keyed by the kind ([`GraphKey::playable`]), so two kinds never share one by
 //!   accident.
+//! - **A kind's other looks** (M6 C9, `Playable::looks`), its costume and skin variants, aren't read here:
+//!   the stage draws a kind's own look, and choosing a variant and drawing it is W19's.
 //!
 //! [`Content`]: crate::content::Content
 //! [`Content::playable_look`]: crate::content::Content::playable_look
@@ -138,6 +140,7 @@ mod tests {
             }),
             expression: Some(RestPose { preset: "relaxed".to_owned(), weight: 0.35 }),
             motion: Some(AssetId::from_bytes([6; 16])),
+            looks: vec![AssetId::from_bytes([7; 16])],
         }
     }
 

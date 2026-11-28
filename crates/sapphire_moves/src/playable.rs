@@ -4,7 +4,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::moves::PlayableDocument",
-//!     version: 3,
+//!     version: 4,
 //!     data: (
 //!         // The key of its name in the game's words: what the party's slots on the HUD call it.
 //!         name: "character-name-wanderer",
@@ -17,6 +17,8 @@
 //!             // Its own `.motion.ron`, if it has one (M5 C4): the shared motion document otherwise.
 //!             motion: Some("..."),
 //!         ),
+//!         // Its other looks (M6 C9): costume and skin variant documents (`.variant.ron`) over `look.mesh`.
+//!         looks: ["..."],
 //!     ),
 //! )
 //! ```
@@ -35,11 +37,16 @@
 //!   [`PlayableLookDocument::motion`] names. A kind that names none moves by the game's shared one, as every
 //!   kind did before. Cloth names the rig's chains, which is why it's the kind's to name.
 //!
+//! **Its looks** (M6 C9) are variant documents (`sapphire_assets::variant`): its mesh with other materials,
+//! slots hidden or meshes attached, each a costume or a skin a player could wear. The kind names them and the
+//! stage reads none: choosing one and drawing it is W19's.
+//!
 //! **What's checked where.** [`PlayableDocument::check`] holds what the document says by itself: a name, a
 //! rig that is its mesh's own sub-asset (a VRM's rig is derived from the model's ID), a weapon's joint and
-//! numbers. A cook holds what it names to the right kinds of asset and its expression to a preset the rigs
-//! know. That the weapon's joint is one of the mesh's skeleton is the stage's to check when it loads the
-//! kind, since only the cooked skeleton says.
+//! numbers, and no look named twice. A cook holds what it names to the right kinds of asset, each look to a
+//! variant of the kind's own mesh, and its expression to a preset the rigs know. That the weapon's joint is
+//! one of the mesh's skeleton is the stage's to check when it loads the kind, since only the cooked skeleton
+//! says.
 
 use bevy_reflect::{Reflect, TypePath};
 use sapphire_reflect::{Decoder, VersionError, Versioned, decode_versioned};
@@ -68,18 +75,51 @@ pub struct PlayableDocument {
     /// doesn't hold it: the simulation's half is compiled in, and a cook only checks it's a set of moves.
     pub moves: AssetId,
     pub look: PlayableLookDocument,
+    /// Its other looks (M6 C9): variant documents' IDs, each a variant of [`PlayableLookDocument::mesh`], in
+    /// the order a wardrobe lists them. None by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<AssetId>,
 }
 
 impl Versioned for PlayableDocument {
     /// 1: M5 C8. 2: M5 C4, `look.motion`; a version 1 document reads as it is, with none. 3: M5 Z3,
     /// `look.body_contacts` gone, which nothing read once a fight bound its bodies by its own joints; a
-    /// version 1 or 2 document that writes it reads with it dropped.
-    const VERSION: u32 = 3;
+    /// version 1 or 2 document that writes it reads with it dropped. 4: M6 C9, `looks`; a version 3 document
+    /// reads as it is, with none.
+    const VERSION: u32 = 4;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
             1 => decode_versioned::<v1::PlayableDocument, D>(version, data).map(Into::into),
-            _ => decode_versioned::<v2::PlayableDocument, D>(version, data).map(Into::into),
+            2 => decode_versioned::<v2::PlayableDocument, D>(version, data).map(Into::into),
+            _ => decode_versioned::<v3::PlayableDocument, D>(version, data).map(Into::into),
+        }
+    }
+}
+
+/// The document as M5 Z3 wrote it, before a kind could name its other looks.
+mod v3 {
+    use sapphire_reflect::Versioned;
+    use sapphire_serialize::AssetId;
+    use serde::Deserialize;
+
+    use super::PlayableLookDocument;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct PlayableDocument {
+        name: String,
+        moves: AssetId,
+        look: PlayableLookDocument,
+    }
+
+    impl Versioned for PlayableDocument {
+        const VERSION: u32 = 3;
+    }
+
+    impl From<PlayableDocument> for super::PlayableDocument {
+        fn from(old: PlayableDocument) -> Self {
+            Self { name: old.name, moves: old.moves, look: old.look, looks: Vec::new() }
         }
     }
 }
@@ -130,6 +170,7 @@ mod v2 {
                 name: old.name,
                 moves: old.moves,
                 look: super::PlayableLookDocument { mesh, rig, graph, seed, held, expression, motion },
+                looks: Vec::new(),
             }
         }
     }
@@ -179,6 +220,7 @@ mod v1 {
                 name: old.name,
                 moves: old.moves,
                 look: super::PlayableLookDocument { mesh, rig, graph, seed, held, expression, motion: None },
+                looks: Vec::new(),
             }
         }
     }
@@ -290,6 +332,7 @@ impl PlayableDocument {
                 .as_ref()
                 .map(|rest| RestPose { preset: rest.preset.clone(), weight: rest.weight }),
             motion: look.motion,
+            looks: self.looks.clone(),
         }
     }
 }
@@ -324,11 +367,13 @@ pub struct Playable {
     pub held: Option<HeldWeapon>,
     pub expression: Option<RestPose>,
     pub motion: Option<AssetId>,
+    /// Its other looks' variants (M6 C9), each once.
+    pub looks: Vec<AssetId>,
 }
 
 impl Versioned for Playable {
-    /// 1: M5 C8. 2: M5 C4, `motion`. 3: M5 Z3, no `body_contacts`.
-    const VERSION: u32 = 3;
+    /// 1: M5 C8. 2: M5 C4, `motion`. 3: M5 Z3, no `body_contacts`. 4: M6 C9, `looks`.
+    const VERSION: u32 = 4;
 }
 
 impl Playable {
@@ -347,12 +392,13 @@ impl Playable {
     }
 
     /// The assets it names, which loading it doesn't load but which must ship with it: its mesh, rig and
-    /// graph, its weapon's mesh and its motion.
+    /// graph, its weapon's mesh, its motion and its looks.
     pub fn named(&self) -> impl Iterator<Item = AssetId> + '_ {
         [self.mesh, self.rig, self.graph]
             .into_iter()
             .chain(self.held.as_ref().map(|held| held.mesh))
             .chain(self.motion)
+            .chain(self.looks.iter().copied())
     }
 
     /// What it says by itself, naming the document's field.
@@ -380,6 +426,11 @@ impl Playable {
             && (rest.preset.is_empty() || !(0.0..=1.0).contains(&rest.weight))
         {
             return Err(invalid("look.expression", "a preset's name and a weight from 0 to 1"));
+        }
+        for (index, id) in self.looks.iter().enumerate() {
+            if self.looks[..index].contains(id) {
+                return Err(invalid(format!("looks[{index}]"), format!("{id} is named twice")));
+            }
         }
         Ok(())
     }
@@ -458,6 +509,37 @@ mod tests {
         assert!(error.contains("body_contacts"), "{error}");
         let text = sapphire_serialize::to_ron(&document()).expect("writes");
         assert!(!text.contains("body_contacts"), "{text}");
+    }
+
+    /// A version 3 document, from before a kind could name its other looks, reads with none (as the test kind,
+    /// of version 1, does); one of version 4 names them through a write and a cook, and they ship with the kind.
+    /// Version 3 can't name one, and no look is named twice.
+    #[test]
+    fn a_kind_names_its_looks_from_version_four() {
+        assert!(document().looks.is_empty());
+        let v3 = KIND.replacen("version: 1", "version: 3", 1);
+        assert_eq!(PlayableDocument::parse(&v3).expect("version 3 reads").looks, Vec::new());
+        let looks = ["0f1e2d3c-4b5a-4968-8776-655443322110", "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"];
+        let field = format!("looks: [\"{}\", \"{}\"],", looks[0], looks[1]);
+        let named =
+            v3.replacen("version: 3", "version: 4", 1).replacen("look: (", &format!("{field} look: ("), 1);
+        let document = PlayableDocument::parse(&named).expect("reads");
+        let ids = looks.map(AssetId::from_text);
+        assert_eq!(document.looks, ids);
+        let text = sapphire_serialize::to_ron(&document).expect("writes");
+        assert_eq!(PlayableDocument::parse(&text).expect("reads what it wrote"), document);
+        let kind = Playable::from_cooked(&document.compile().to_cooked().unwrap()).expect("cooks");
+        assert_eq!(kind.looks, ids);
+        assert!(ids.iter().all(|id| kind.named().any(|named| named == *id)), "its looks ship with it");
+        let old = named.replacen("version: 4", "version: 3", 1);
+        let error = PlayableDocument::parse(&old).expect_err("version 3 has no looks").to_string();
+        assert!(error.contains("looks"), "{error}");
+        let mut twice = document;
+        twice.looks.push(ids[0]);
+        let error = twice.check().expect_err("a look twice").to_string();
+        assert!(error.contains("`looks[2]`"), "{error}");
+        let text = sapphire_serialize::to_ron(&PlayableDocument::parse(KIND).unwrap()).expect("writes");
+        assert!(!text.contains("looks"), "none is written as none: {text}");
     }
 
     #[test]

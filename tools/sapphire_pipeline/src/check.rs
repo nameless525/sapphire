@@ -48,6 +48,7 @@
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, or a kind's model that isn't a static mesh source of the tree. |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
 //! | `cue-group` | error | A cue whose `group` names a voice group no mix of the tree has (M6 U3's backfill): it would play limited by no group. A cue that doesn't read is the cook's to refuse. |
+//! | `terrain-document` | error | A terrain document (M6 W12a) that doesn't read or a field of it that's wrong, named: an empty or non-finite height range, a tile outside its cells or a cell with none; its layer table that isn't one of the tree's or doesn't read; a tile that isn't one of the tree's or whose header is malformed. For each zone that names a terrain, the terrain read against the zone's grid as a cook would: a cell size that isn't whole 2 m steps, a tile of the wrong size, a control map's layer past the table, spare bits set, and neighbours whose edge samples differ. |
 //! | `variant` | error | A costume or skin variant (M6 C9) whose document doesn't read, whose base isn't a mesh source of the tree, one of whose slots the base hasn't on a cook (or is a merge group's, as [`variant::slots`] refuses), or one of whose attachments is no mesh source of the tree, so its worn result can't be judged. The rest is the cook's to refuse by its field: a joint, a material its slot can't draw with, a skinned attachment. |
 //!
 //! Warnings never fail a check; errors do, unless waived.
@@ -131,6 +132,7 @@ use crate::import::image::{SourceFormat, header_size};
 use crate::import::vrm::{self, vroid_eye_layer, vroid_region_gi};
 use crate::material;
 use crate::meta::{ImportSettings, Resolved, SourceAsset};
+use crate::terrain;
 use crate::texture::{self, TextureClass, TextureSettings};
 use crate::variant;
 use crate::zone;
@@ -142,7 +144,7 @@ use crate::{audit, character_maps, merge, procedural};
 /// bump ([module docs](self)).
 ///
 /// 2: M6 C9, `MeshFacts::slot_triangles` and the `variant` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 2 };
+pub const CHECKER: Stage = Stage { name: "content check", version: 3 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -328,6 +330,7 @@ pub enum Rule {
     ZoneDocument,
     CueGroup,
     Variant,
+    TerrainDocument,
 }
 
 impl Rule {
@@ -355,6 +358,7 @@ impl Rule {
             Self::ZoneDocument => "zone-document",
             Self::CueGroup => "cue-group",
             Self::Variant => "variant",
+            Self::TerrainDocument => "terrain-document",
         }
     }
 
@@ -380,7 +384,8 @@ impl Rule {
             | Self::FoliageDocument
             | Self::ZoneDocument
             | Self::CueGroup
-            | Self::Variant => Severity::Error,
+            | Self::Variant
+            | Self::TerrainDocument => Severity::Error,
         }
     }
 }
@@ -634,6 +639,7 @@ pub fn check_resolved(
     check.sheets(&assets)?;
     check.foliage_documents(&assets)?;
     check.zone_documents(&assets)?;
+    check.terrain_documents(&assets)?;
     check.cue_groups(&assets)?;
     let Checker { mut findings, work, .. } = check;
     waive(&assets, root, &mut findings);
@@ -1400,6 +1406,73 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    /// `terrain-document`: each terrain document (M6 W12a) read and checked as a cook would, its layer table read and
+    /// each tile's header; then each zone that names a terrain, its terrain read whole against the zone's grid as a
+    /// cook would: every tile's size, samples and layers, and every shared edge. A cook refuses the same; this says
+    /// so before one, by the field.
+    fn terrain_documents(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
+        let is = |id: AssetId, importer: fn(&ImportSettings) -> bool| {
+            self.by_id.get(&id).copied().filter(|source| importer(&source.meta.importer))
+        };
+        let mut found = Vec::new();
+        for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Terrain(_))) {
+            let document = match terrain::read_document(&read(asset)?) {
+                Ok(document) => document,
+                Err(error) => {
+                    found.push((*asset, error.to_string()));
+                    continue;
+                }
+            };
+            match is(document.layers, |importer| matches!(importer, ImportSettings::TerrainLayers(_))) {
+                None => found.push((
+                    *asset,
+                    format!("`layers`: {} isn't a terrain layer table of this content tree", document.layers),
+                )),
+                Some(layers) => {
+                    if let Err(error) = terrain::read_layers(&read(layers)?) {
+                        found.push((
+                            *asset,
+                            format!("`layers`: {}: {}", layers.path.display(), chain(&error)),
+                        ));
+                    }
+                }
+            }
+            for (index, entry) in document.tiles.iter().enumerate() {
+                let field = format!("tiles[{index}].tile");
+                match is(entry.tile, |importer| matches!(importer, ImportSettings::TerrainTile(_))) {
+                    None => found.push((
+                        *asset,
+                        format!("`{field}`: {} isn't a terrain tile of this content tree", entry.tile),
+                    )),
+                    Some(tile) => {
+                        if let Err(error) = sapphire_zone::terrain::TileFile::read(&read(tile)?) {
+                            found.push((*asset, format!("`{field}`: {}: {error}", tile.path.display())));
+                        }
+                    }
+                }
+            }
+        }
+        for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
+            // A zone that doesn't read is `zone-document`'s to say.
+            let Ok(document) = std::str::from_utf8(&read(asset)?)
+                .map_err(drop)
+                .and_then(|text| sapphire_zone::ZoneDocument::from_ron(text).map_err(drop))
+            else {
+                continue;
+            };
+            let Some(id) = document.terrain else { continue };
+            let checked = zone::terrain::TerrainPlan::read(id, &document, self.by_id)
+                .and_then(|plan| plan.cook_halves(asset.meta.id, Cook::Desktop).map(drop));
+            if let Err(error) = checked {
+                found.push((*asset, chain(&error)));
+            }
+        }
+        for (asset, message) in found {
+            self.find(asset, Rule::TerrainDocument, None, message);
+        }
+        Ok(())
+    }
+
     /// `cue-group`: each cue's voice group held to the groups the tree's mixes name, since a group no mix has limits
     /// nothing (the mixer counts such a start, `AudioStats::groups_unknown`). A cue or a mix that doesn't read is
     /// the cook's to refuse, by its field.
@@ -1423,6 +1496,17 @@ impl<'a> Checker<'a> {
         }
         Ok(())
     }
+}
+
+/// An error and each of its sources, joined as a report reads them.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        message = format!("{message}: {next}");
+        source = next.source();
+    }
+    message
 }
 
 /// A source's bytes.

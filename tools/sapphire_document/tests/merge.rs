@@ -287,6 +287,7 @@ fn documents_of(kind: Kind) -> Vec<String> {
     let extra: &[&str] = match kind {
         Kind::Effects => &["crates/sapphire_vfx/default_effects.ron"],
         Kind::Foliage => &["crates/sapphire_zone/testdata/grove.foliage.ron"],
+        Kind::Terrain => &["crates/sapphire_zone/testdata/hills.terrain.ron"],
         Kind::CueTable => &["crates/sapphire_cues/default_cues.ron"],
         Kind::Day => &["crates/sapphire_world/default_day.ron"],
         Kind::LightRigs => &["crates/sapphire_world/default_light_rigs.ron"],
@@ -545,6 +546,7 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::Colliders => corpus(kind, kinds::colliders()),
             Kind::Foliage => corpus(kind, kinds::foliage()),
             Kind::CueTable => corpus(kind, kinds::cue_table()),
+            Kind::Terrain => corpus(kind, kinds::terrain()),
         };
         eprintln!("{kind:?}: {ran:?}");
         assert!(ran.clash.is_some(), "{kind:?}: no field to clash on: {ran:?}");
@@ -566,7 +568,8 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::EnvironmentMaterial,
             Kind::Encounter,
             Kind::Day,
-            Kind::CueTable
+            Kind::CueTable,
+            Kind::Terrain
         ],
         "kinds with no list of named entries to append to"
     );

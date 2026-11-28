@@ -255,7 +255,15 @@ fn run<T>(name: &str, relative: &str, schema: Schema<T>, may_refuse: bool)
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    assert!(fuzz(name, relative, schema, may_refuse) > 200, "{name}: the fuzz did too little");
+    run_at_least(name, relative, schema, may_refuse, 200);
+}
+
+/// The fuzz over one file, held to land more than `least` edits.
+fn run_at_least<T>(name: &str, relative: &str, schema: Schema<T>, may_refuse: bool, least: usize)
+where
+    T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+{
+    assert!(fuzz(name, relative, schema, may_refuse) > least, "{name}: the fuzz did too little");
 }
 
 /// The fuzz over one file, and how many edits landed.
@@ -349,6 +357,21 @@ fn every_property_of_a_zone_undoes_or_is_refused() {
 #[test]
 fn every_property_of_a_foliage_document_undoes_to_the_same_bytes() {
     run("grove.foliage.ron", "crates/sapphire_zone/testdata/grove.foliage.ron", kinds::foliage(), false);
+}
+
+/// No shipped zone stands on terrain yet (M6 W12a), so the fuzz runs on the editor's test hills. A terrain document
+/// checks its cells and tiles as it reads, so an edit that leaves a cell without a tile is refused. It is a few
+/// numbers and a tile a cell, and most edits to a cell are refused, so it is held to 50 edits rather than 200: about 70
+/// land on the four by four cells (24 properties, 16 list edits, 29 in the random runs; about 260 refused).
+#[test]
+fn every_property_of_a_terrain_document_undoes_or_is_refused() {
+    run_at_least(
+        "hills.terrain.ron",
+        "crates/sapphire_zone/testdata/hills.terrain.ron",
+        kinds::terrain(),
+        true,
+        50,
+    );
 }
 
 /// The library checks everything as it reads, so many values are refused here, each with the text as it
@@ -508,6 +531,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::Colliders => open(&relative, kinds::colliders()).failure().cloned(),
             Kind::Foliage => open(&relative, kinds::foliage()).failure().cloned(),
             Kind::CueTable => open(&relative, kinds::cue_table()).failure().cloned(),
+            Kind::Terrain => open(&relative, kinds::terrain()).failure().cloned(),
         };
         assert_eq!(failure, None, "{relative}");
         seen.insert(kind);
@@ -516,9 +540,9 @@ fn every_committed_document_opens_for_editing() {
     let missing: Vec<_> = Kind::ALL.into_iter().filter(|kind| !seen.contains(kind)).collect();
     assert_eq!(
         missing,
-        [Kind::Effects, Kind::Foliage, Kind::CueTable],
-        "every kind but effects, foliage and cue tables, which the content has none of (no shipped zone grows plants \
-         yet, M6 G1a; the cue table is compiled in, M6 T19)"
+        [Kind::Effects, Kind::Foliage, Kind::CueTable, Kind::Terrain],
+        "every kind but effects, foliage, cue tables and terrain, which the content has none of (no shipped zone grows \
+         plants yet, M6 G1a, or stands on terrain, M6 W12a; the cue table is compiled in, M6 T19)"
     );
     assert!(count >= 230, "{count}");
     // The district's ten prefabs, and the district's and the nature zone's days.

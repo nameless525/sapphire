@@ -862,3 +862,58 @@ fn variants_sharing_an_attachment_measure_it_once_a_cook() {
     assert_eq!(report.meshes.len(), 3, "{report}");
     assert_eq!(work.meshes, Counted { anew: 4, kept: 0 });
 }
+
+/// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
+/// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
+/// of the right cells passes.
+#[test]
+fn a_terrain_is_refused_by_its_field() {
+    let tree = Tree::new("terrain");
+    let cells = sapphire_zone::terrain::CellRange { min: [0, 0], max: [1, 0] };
+    let files = terrain::generate("hills", sapphire_zone::grid::Grid { cell_size: 16.0 }, cells).unwrap();
+    terrain::write(&tree.root().join("ground"), &files).unwrap();
+    let document = files.iter().find(|file| file.path.ends_with(".terrain.ron")).expect("generated");
+    let zone = |cell_size: f32| {
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: {cell_size:?}), terrain: Some("{}")))"#,
+            document.sidecar.0
+        )
+    };
+    let importer = || ImportSettings::Zone(zone::ZoneSettings::default());
+    tree.source("zones/good.zone.ron", zone(16.0).as_bytes(), importer(), None);
+    tree.source("zones/wide.zone.ron", zone(32.0).as_bytes(), importer(), None);
+    let text = std::str::from_utf8(&document.bytes).unwrap();
+    let tile = |x: i32| {
+        let path = format!(".{x}.0.tile");
+        files.iter().find(|file| file.path.ends_with(&path)).expect("generated").sidecar.0.to_string()
+    };
+    let document_importer = || ImportSettings::Terrain(terrain::TerrainSettings::default());
+    let stray = text.replace(&tile(1), "00000000-0000-4000-8000-0000000000aa");
+    tree.source("ground/stray.terrain.ron", stray.as_bytes(), document_importer(), None);
+    let broken = tree.source(
+        "ground/broken.tile",
+        b"not a tile at all",
+        ImportSettings::TerrainTile(terrain::TerrainTileSettings::default()),
+        None,
+    );
+    let headless = text.replace(&tile(1), &broken.to_string());
+    tree.source("ground/headless.terrain.ron", headless.as_bytes(), document_importer(), None);
+
+    let report = tree.check();
+    let found: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::TerrainDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    assert_eq!(found.len(), 3, "{report}");
+    assert_eq!(found[0].0, "ground/headless.terrain.ron");
+    assert!(found[0].1.contains("`tiles[1].tile`") && found[0].1.contains("header"), "{}", found[0].1);
+    assert_eq!(found[1].0, "ground/stray.terrain.ron");
+    assert!(
+        found[1].1.contains("`tiles[1].tile`") && found[1].1.contains("isn't a terrain tile"),
+        "{}",
+        found[1].1
+    );
+    assert_eq!(found[2].0, "zones/wide.zone.ron");
+    assert!(found[2].1.contains("terrain.tiles (0, 0)") && found[2].1.contains("33"), "{}", found[2].1);
+    assert!(report.failures().all(|finding| finding.rule == Rule::TerrainDocument), "{report}");
+}

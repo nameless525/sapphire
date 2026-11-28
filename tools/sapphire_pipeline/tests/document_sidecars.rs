@@ -75,6 +75,7 @@ fn the_kinds_say_the_importer_a_cook_would_give_them() {
         ("a.dialogue.ron", kinds::dialogue().importer),
         ("a.colliders.ron", kinds::colliders().importer),
         ("a.foliage.ron", kinds::foliage().importer),
+        ("a.terrain.ron", kinds::terrain().importer),
         ("a.effects.ron", kinds::effects().importer),
     ] {
         let id = meta::new_id().expect("an ID");

@@ -26,12 +26,16 @@
 *.ogg binary
 *.ttf binary
 *.otf binary
+# Terrain tiles (M6 W12a): heights, control maps, tint and cover, flat little-endian channels.
+*.tile binary
 # Cooked or GPU-ready formats.
 *.ktx2 binary
 *.smoves binary
 *.snav binary
 *.szone binary
 *.scol binary
+*.sterrain binary
+*.sterrainlayers binary
 *.dds binary
 *.astc binary
 *.smesh binary
@@ -70,6 +74,7 @@ default_effects.ron merge=sapphire-document
 *.colliders.ron merge=sapphire-document
 *.foliage.ron merge=sapphire-document
 *_cues.ron merge=sapphire-document
+*.terrain.ron merge=sapphire-document
 
 # Third-party content stays byte for byte as downloaded (content/third_party/README.md); only
 # the project's own provenance notes and sidecars there are normalized.

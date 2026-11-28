@@ -34,7 +34,7 @@ use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_vfx::EffectLibrary;
 use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::prefab::Assembly;
-use sapphire_zone::{FoliageDocument, ZoneDocument};
+use sapphire_zone::{FoliageDocument, TerrainDocument, ZoneDocument};
 
 use crate::binary::BinaryKind;
 use crate::journal::JournalEntry;
@@ -139,6 +139,17 @@ pub fn foliage() -> Schema<FoliageDocument> {
         parse: read_document,
         check: |document| document.check().err().map(|error| error.to_string()).into_iter().collect(),
         importer: Some("Foliage(())"),
+    }
+}
+
+/// A `.terrain.ron` (M6 W12a): a zone's heights by tile, its range and its layer table. Its checks are its parse's;
+/// whether its tiles and table are the tree's, and its tiles' sizes against a zone's grid, are a cook's to check.
+#[must_use]
+pub fn terrain() -> Schema<TerrainDocument> {
+    Schema {
+        parse: |text| TerrainDocument::from_ron(text).map_err(|error| error.to_string()),
+        check: no_rules,
+        importer: Some("Terrain(())"),
     }
 }
 
@@ -338,6 +349,7 @@ pub enum Kind {
     Colliders,
     Foliage,
     CueTable,
+    Terrain,
 }
 
 /// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): none ships yet. W14
@@ -357,7 +369,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -376,6 +388,7 @@ impl Kind {
         Self::Colliders,
         Self::Foliage,
         Self::CueTable,
+        Self::Terrain,
     ];
 
     /// What a file is, if it's a document this crate knows: by its name, and for a material by the family its
@@ -458,6 +471,7 @@ impl Kind {
             Self::Colliders => ".colliders.ron",
             Self::Foliage => ".foliage.ron",
             Self::CueTable => "_cues.ron",
+            Self::Terrain => ".terrain.ron",
         })
     }
 
@@ -483,6 +497,7 @@ impl Kind {
             Self::Colliders => "Colliders",
             Self::Foliage => "Foliage",
             Self::CueTable => "Cue tables",
+            Self::Terrain => "Terrain",
         }
     }
 
@@ -509,6 +524,7 @@ impl Kind {
             Self::Colliders => set.open(path, colliders(), Arc::new(registry_of::<ColliderDocument>())),
             Self::Foliage => set.open(path, foliage(), Arc::new(registry_of::<FoliageDocument>())),
             Self::CueTable => set.open(path, cue_table(), Arc::new(registry_of::<CueTable>())),
+            Self::Terrain => set.open(path, terrain(), Arc::new(registry_of::<TerrainDocument>())),
         }
     }
 
@@ -537,6 +553,7 @@ impl Kind {
             Self::Colliders => read(colliders(), text),
             Self::Foliage => read(foliage(), text),
             Self::CueTable => read(cue_table(), text),
+            Self::Terrain => read(terrain(), text),
         }
     }
 
@@ -568,6 +585,7 @@ impl Kind {
             Self::Colliders => value(colliders(), text),
             Self::Foliage => value(foliage(), text),
             Self::CueTable => value(cue_table(), text),
+            Self::Terrain => value(terrain(), text),
         }
     }
 
@@ -594,6 +612,7 @@ impl Kind {
             Self::Colliders => by_path(self, colliders(), base, ours, theirs),
             Self::Foliage => by_path(self, foliage(), base, ours, theirs),
             Self::CueTable => by_path(self, cue_table(), base, ours, theirs),
+            Self::Terrain => by_path(self, terrain(), base, ours, theirs),
         }
     }
 
@@ -622,6 +641,7 @@ impl Kind {
             Self::Colliders => set.recover(entry, colliders(), Arc::new(registry_of::<ColliderDocument>())),
             Self::Foliage => set.recover(entry, foliage(), Arc::new(registry_of::<FoliageDocument>())),
             Self::CueTable => set.recover(entry, cue_table(), Arc::new(registry_of::<CueTable>())),
+            Self::Terrain => set.recover(entry, terrain(), Arc::new(registry_of::<TerrainDocument>())),
         }
     }
 }

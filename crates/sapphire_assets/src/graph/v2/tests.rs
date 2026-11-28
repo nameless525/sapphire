@@ -679,6 +679,124 @@ fn eyes_compile_into_the_program_and_what_cant_play_is_refused() {
     );
 }
 
+const BLINK_LINE: &str =
+    r#"blink: Some((expression: "blink", every: (150, 360), close: 3, hold: 1, open: 7)),"#;
+const IMPACT: &str = "joints: [(bone: Spine, share: 0.3), (bone: Chest, share: 0.4), (bone: Head, share: 0.3)], frequency: 3.0, \
+     damping: 0.3, degrees: (4.0, 7.0, 11.0)";
+
+fn with_impact(impact: &str) -> String {
+    format!("{BLINK_LINE}\n        impact: Some(({impact})),")
+}
+
+/// The impact (M6 A8) as a document says it, each refusal by its path, a cooked program held to the same; a
+/// graph with none compiles to none.
+#[test]
+fn an_impact_compiles_into_the_program_and_what_cant_play_is_refused() {
+    let text = document().replacen(BLINK_LINE, &with_impact(IMPACT), 1);
+    let mut graph = AnimGraph::from_document(&text).expect("a good document");
+    graph.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
+    let program = graph.compile().unwrap_or_else(|error| panic!("{error}"));
+    let impact = program.impact.clone().expect("an impact");
+    assert_eq!(
+        (impact.joints.len(), impact.joints[2].bone, impact.frequency, impact.degrees),
+        (3, crate::rig::HumanBone::Head, 3.0, [4.0, 7.0, 11.0])
+    );
+    let read = GraphProgram::read(&program.to_cooked().expect("it cooks")).expect("it reads");
+    assert_eq!(read.impact, Some(impact));
+    let broken: [&dyn Fn(&mut GraphProgram); 6] = [
+        &|program| program.impact.as_mut().expect("an impact").damping = 1.0,
+        &|program| program.impact.as_mut().expect("an impact").damping = 0.001,
+        &|program| program.impact.as_mut().expect("an impact").frequency = 1e-6,
+        &|program| program.impact.as_mut().expect("an impact").joints.clear(),
+        &|program| program.impact.as_mut().expect("an impact").joints[1].bone = crate::rig::HumanBone::Spine,
+        &|program| program.impact.as_mut().expect("an impact").degrees[2] = f32::NAN,
+    ];
+    for (case, breaking) in broken.iter().enumerate() {
+        let mut bad = program.clone();
+        breaking(&mut bad);
+        let error = GraphProgram::read(&bad.to_cooked().expect("it cooks")).expect_err("it's refused");
+        assert!(error.to_string().contains("the impact"), "case {case}: {error}");
+    }
+    assert_eq!(self::graph().compile().expect("it compiles").impact, None, "none said, none compiled");
+    let rows: &[(&str, &str, &str)] = &[
+        ("joints: [], frequency: 3.0, damping: 0.3, degrees: (4.0, 7.0, 11.0)", "impact.joints", "no joint"),
+        (
+            "joints: [(bone: Spine, share: 0.5), (bone: Spine, share: 0.5)], frequency: 3.0, damping: 0.3, \
+             degrees: (4.0, 7.0, 11.0)",
+            "impact.joints[1].bone",
+            "second time",
+        ),
+        (
+            "joints: [(bone: Spine, share: 1.5)], frequency: 3.0, damping: 0.3, degrees: (4.0, 7.0, 11.0)",
+            "impact.joints[0].share",
+            "at most 1",
+        ),
+        (
+            "joints: [(bone: Spine, share: 1.0)], frequency: 0.0, damping: 0.3, degrees: (4.0, 7.0, 11.0)",
+            "impact.frequency",
+            "0.5 to 10",
+        ),
+        // Too slow or too little damped to ring out: one hit would hold the body bent for seconds or minutes.
+        (
+            "joints: [(bone: Spine, share: 1.0)], frequency: 0.000001, damping: 0.3, degrees: (4.0, 7.0, 11.0)",
+            "impact.frequency",
+            "0.5 to 10",
+        ),
+        (
+            "joints: [(bone: Spine, share: 1.0)], frequency: 3.0, damping: 1.0, degrees: (4.0, 7.0, 11.0)",
+            "impact.damping",
+            "under 1",
+        ),
+        (
+            "joints: [(bone: Spine, share: 1.0)], frequency: 3.0, damping: 0.001, degrees: (4.0, 7.0, 11.0)",
+            "impact.damping",
+            "at least 0.05",
+        ),
+        (
+            "joints: [(bone: Spine, share: 1.0)], frequency: 3.0, damping: 0.3, degrees: (4.0, 7.0, 40.0)",
+            "impact.degrees[2]",
+            "0 to 20",
+        ),
+    ];
+    for (impact, path, word) in rows {
+        let issues = issues_with(BLINK_LINE, &with_impact(impact));
+        assert!(
+            issues.iter().any(|issue| issue.path == *path && issue.to_string().contains(word)),
+            "`{impact}` gave {issues:?}, wanting `{path}` saying `{word}`",
+        );
+    }
+}
+
+/// What the fixed step plays of a program (M6 A8): its presentation-only tables left out, the eyes, the impact
+/// and the side variants, with the clips only they name, so it's the program of the same graph without them.
+#[test]
+fn the_fixed_steps_program_is_the_graphs_without_its_presentation_only_tables() {
+    let eyes = "eyes: Some((reach: (40.0, 20.0), hold: (30, 150), speed: 12.0)),";
+    let text = document().replacen(BLINK_LINE, &format!("{}\n        {eyes}", with_impact(IMPACT)), 1);
+    let mut full = AnimGraph::from_document(&text).expect("a good document");
+    full.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
+    let full = full.compile().unwrap_or_else(|error| panic!("{error}"));
+    // The same graph never given them: no variant, no clip for it, no eyes and no impact.
+    let plain = document().replacen(r#", variants: [(from: Behind, clip: "jab_behind")]"#, "", 1).replacen(
+        &format!(r#"(name: "jab_behind", source: "{TARGET}", target: "{SOURCE}"),"#),
+        "",
+        1,
+    );
+    let mut plain = AnimGraph::from_document(&plain).expect("a good document");
+    plain.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
+    let plain = plain.compile().unwrap_or_else(|error| panic!("{error}"));
+    assert_ne!(full.clips.len(), plain.clips.len(), "the variant's clip is the full program's");
+    let fixed = full.for_fixed_step();
+    assert_eq!(fixed, plain, "the fixed step's program is the plain graph's, index for index");
+    let cooked = |program: &GraphProgram| program.to_cooked().expect("cooks").to_vec();
+    assert_eq!(cooked(&fixed), cooked(&plain), "and byte for byte");
+    assert_eq!(plain.for_fixed_step(), plain, "a graph without them is its own");
+    // The breathing's clip, after the variant's in the list, moved down one, and still plays the breathing.
+    let breathe = |program: &GraphProgram| program.clips[usize::from(program.additive[0].clip)].name.clone();
+    assert_eq!(breathe(&full), breathe(&fixed));
+    fixed.validate().expect("it's a program");
+}
+
 /// Conditions that once panicked the compiler: each is refused at its transition's `when`.
 #[test]
 fn a_condition_that_could_panic_is_refused_by_its_path() {
@@ -748,8 +866,9 @@ fn too_many_of_a_thing_is_refused_by_its_list() {
 fn everything_wrong_is_named_at_once() {
     let text = document().replace(r#"start: "ground""#, r#"start: "x""#).replace("exit: 12", "exit: 999");
     let issues = AnimGraph::from_document(&text).expect("parses").check();
-    // The two, and the five nodes only presentation runs, which the cook refuses as the check does.
-    assert_eq!(issues.len(), 7, "{issues:?}");
+    // The two, and the four nodes only presentation runs, which the cook refuses as the check does (a side
+    // variant is a presentation-only table, carried: M6 A8).
+    assert_eq!(issues.len(), 6, "{issues:?}");
 }
 
 #[test]
@@ -1022,8 +1141,8 @@ fn an_additive_machine_layer_of_several_clips_compiles_at_twice_their_cost() {
     assert_eq!(added.cost.clips_sampled, program().cost.clips_sampled + 2);
 }
 
-/// An editor's check reports what the cook refuses, as the cook reports it: an event, a game slot, a
-/// side variant and traversal's mode are issues by their paths, not a cook's failure later (M6 A5c).
+/// An editor's check reports what the cook refuses, as the cook reports it: an event, a game slot and
+/// traversal's mode are issues by their paths, not a cook's failure later (M6 A5c).
 #[test]
 fn the_check_reports_what_the_cook_refuses() {
     let graph = graph();
@@ -1036,7 +1155,8 @@ fn the_check_reports_what_the_cook_refuses() {
     assert!(checked.iter().any(|issue| issue.path == r#"parameters["aim"].from"#), "{checked:?}");
 }
 
-/// Compiling for `Target::Simulation` refuses, by path, every node only presentation may run, and nothing else.
+/// Compiling for `Target::Simulation` refuses, by path, every node only presentation may run, and nothing else:
+/// a side variant is a presentation-only table the fixed step skips, so it's carried (M6 A8).
 #[test]
 fn a_simulation_compile_refuses_what_only_presentation_runs() {
     let graph = graph();
@@ -1049,7 +1169,6 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
         [
             r#"parameters["mode"].from"#,
             r#"parameters["aim"].from"#,
-            r#"layers["combat"].plays.moves["jab"].variants[0]"#,
             r#"events["footstep"]"#,
             r#"events["swish"]"#,
         ]
@@ -1060,7 +1179,6 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
         .replacen(r#"(name: "mode", from: Traversal(Mode)),"#, "", 1)
         .replacen("grounded && mode != Swimming", "grounded", 1)
         .replacen(r#"(name: "aim", from: Game("aim")),"#, r#"(name: "aim", from: Locomotion(Speed)),"#, 1)
-        .replacen(r#", variants: [(from: Behind, clip: "jab_behind")]"#, "", 1)
         .replacen(
             r#"(name: "footstep", from: Foot((foot: Left, contact: Down))),
             (name: "swish", from: Clip("swish"), min_weight: 0.8),"#,
@@ -1072,6 +1190,8 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
     let program = plain.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(program.target, Target::Simulation);
     assert_eq!(GraphProgram::read(&program.to_cooked().expect("cooks")).expect("reads"), program);
+    let jab = program.moves.iter().find(|row| row.name == "jab").expect("the jab's row");
+    assert!(jab.variants[Side::Behind as usize].is_some(), "the fixed step's program carries the variant");
 }
 
 #[test]

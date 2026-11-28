@@ -274,6 +274,68 @@ pub struct Eyes {
     pub blink_chance: f32,
 }
 
+/// The most joints a graph's [`Impact`] swings.
+pub const MAX_IMPACT_JOINTS: usize = 6;
+/// The widest an [`Impact`] swings a joint at the hit's instant, in degrees.
+pub const MAX_IMPACT_DEGREES: f32 = 20.0;
+/// The fastest an [`Impact`] rings, in cycles a second.
+pub const MAX_IMPACT_FREQUENCY: f32 = 10.0;
+/// The slowest an [`Impact`] rings, in cycles a second: slower, a swing would hold a hit's bend for many
+/// seconds, and toward 0 for ever, since it rings out only once its envelope falls.
+pub const MIN_IMPACT_FREQUENCY: f32 = 0.5;
+/// The least damping an [`Impact`] takes: less, one hit would ring for minutes and keep a defeated body
+/// evaluated all that while.
+pub const MIN_IMPACT_DAMPING: f32 = 0.05;
+
+/// How the body takes a blow (M6 A8): a damped swing of a few joints about the horizontal axis across the
+/// blow's direction, from the hit's instant on the owner's clock, as a pure function of it, so hitstop holds
+/// it as it does the blink. Presentation only: the fixed step never swings it, and a fixed body binds none.
+#[derive(
+    Reflect,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Impact {
+    /// The joints it swings, by humanoid bone, each by its share of the swing: up the spine, a share each,
+    /// so they add up to the lean.
+    pub joints: Vec<ImpactJoint>,
+    /// How fast it rings, in cycles a second.
+    pub frequency: f32,
+    /// How fast it dies, as a damping ratio, more than 0 and less than 1: 0.3 rings two or three times.
+    pub damping: f32,
+    /// The swing at the hit's instant, in degrees, by the hit's weight: light, medium, heavy.
+    pub degrees: [f32; 3],
+}
+
+/// One of an [`Impact`]'s joints.
+#[derive(
+    Reflect,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImpactJoint {
+    /// A humanoid bone, by its variant: `Spine`, `Chest`, `Head`.
+    pub bone: HumanBone,
+    /// Its share of the swing, more than 0 and at most 1.
+    pub share: f32,
+}
+
 /// A graph that can't be read.
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {

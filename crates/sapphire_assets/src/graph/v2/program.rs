@@ -48,8 +48,9 @@ use super::{
 };
 use crate::AssetId;
 use crate::graph::{
-    Blink, Eyes, GraphError, GraphMask, MAX_BLEND_SAMPLES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
-    MAX_GRAPH_MOVES, MAX_MASK_BONES, MAX_MASKS, MAX_REACTIONS,
+    Blink, Eyes, GraphError, GraphMask, Impact, MAX_BLEND_SAMPLES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
+    MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY, MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS,
+    MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
 };
 
 /// The most pose registers a program may use.
@@ -100,6 +101,7 @@ pub struct GraphProgram {
     pub events: Vec<ProgramEvent>,
     pub blink: Option<Blink>,
     pub eyes: Option<Eyes>,
+    pub impact: Option<Impact>,
     pub cost: GraphCost,
     /// Where it was compiled to run.
     pub target: Target,
@@ -109,7 +111,8 @@ impl Versioned for GraphProgram {
     /// 1: M6 A5a.
     /// 2: [`GraphProgram::target`] (M6 A5b).
     /// 3: [`GraphProgram::eyes`] (M6 A22).
-    const VERSION: u32 = 3;
+    /// 4: [`GraphProgram::impact`] (M6 A8).
+    const VERSION: u32 = 4;
 }
 
 /// Where a program runs, which says what its compile refuses.
@@ -121,10 +124,9 @@ pub enum Target {
     /// The fixed step, for a graph bound to a `FixedBody`, on the deterministic maths. What
     /// only presentation may run is refused, by path: an event (it goes to presentation's notifies,
     /// never the simulation), a parameter bound to a game slot (presentation fills those, and the fixed
-    /// step reads nothing presentation wrote), a parameter bound to traversal's mode (nothing binds it for
-    /// the fixed step until A15 and A16 do, and they lift the refusal) and a move's side variant
-    /// (presentation chooses it from a hit's direction, and the move's tables are baked from its row's
-    /// clip).
+    /// step reads nothing presentation wrote) and a parameter bound to traversal's mode (nothing binds it for
+    /// the fixed step until A15 and A16 do, and they lift the refusal). A presentation-only table is carried,
+    /// not refused, since the fixed step skips it ([`GraphProgram::for_fixed_step`]).
     Simulation,
 }
 
@@ -135,8 +137,11 @@ impl Target {
     /// bound graph from another, and a `FixedBody`'s history refuses a program compiled for presentation,
     /// while presentation plays one compiled for the fixed step as it is. So what only presentation may
     /// run is refused in every graph, by its path, until the cook has a list of what a simulation binds,
-    /// unless it's a presentation-only table the fixed step skips: [`GraphProgram::eyes`] (M6 A22) is the
-    /// first, which a fixed body never binds and presentation plays over the published pose.
+    /// unless it's a presentation-only table: one the fixed step skips, which a fixed body never binds
+    /// ([`GraphProgram::for_fixed_step`] leaves it out) and presentation plays. They are
+    /// [`GraphProgram::eyes`] (M6 A22), [`GraphProgram::impact`] and a move's side variants
+    /// ([`ProgramMove::variants`], M6 A8, where the fixed step plays the row's clip, the one the move's
+    /// tables are baked from). A table of the kind joins `for_fixed_step`, and the list here.
     pub const COOKED: Self = Self::Simulation;
 }
 
@@ -436,7 +441,8 @@ pub struct ProgramMove {
     pub clip: u16,
     pub mask: Option<u16>,
     pub decay: u16,
-    /// By [`Side`], in [`Side::ALL`]'s order.
+    /// By [`Side`], in [`Side::ALL`]'s order: presentation-only (M6 A8), so the fixed step plays
+    /// [`Self::clip`] whatever side a hit came from.
     pub variants: [Option<u16>; 4],
 }
 
@@ -796,7 +802,80 @@ impl GraphProgram {
                     && blink_fits
             }),
             "the eyes",
+        )?;
+        // What the impact's swing divides by and how many joints its binding keeps, as `check_impact` holds
+        // them.
+        fits(
+            self.impact.as_ref().is_none_or(|impact| {
+                (1..=MAX_IMPACT_JOINTS).contains(&impact.joints.len())
+                    && impact.joints.iter().enumerate().all(|(index, joint)| {
+                        joint.share > 0.0
+                            && joint.share <= 1.0
+                            && impact.joints[..index].iter().all(|earlier| earlier.bone != joint.bone)
+                    })
+                    && (MIN_IMPACT_FREQUENCY..=MAX_IMPACT_FREQUENCY).contains(&impact.frequency)
+                    && impact.damping >= MIN_IMPACT_DAMPING
+                    && impact.damping < 1.0
+                    && impact.degrees.iter().all(|degrees| (0.0..=MAX_IMPACT_DEGREES).contains(degrees))
+            }),
+            "the impact",
         )
+    }
+
+    /// The program as the fixed step plays it: without its presentation-only tables ([`Target::COOKED`]
+    /// lists them: the eyes, the impact and each move's side variants) and without a clip nothing left
+    /// names, the rest renumbered in their order. What a fixed body binds and its fingerprint hashes, so a
+    /// graph that gains, loses or retunes one of those tables keeps every fixed body's checksums and
+    /// fingerprint.
+    #[must_use]
+    pub fn for_fixed_step(&self) -> Self {
+        let mut program = Self { eyes: None, impact: None, ..self.clone() };
+        for row in &mut program.moves {
+            row.variants = [None; 4];
+        }
+        let mut named = vec![false; program.clips.len()];
+        program.each_clip(|clip| {
+            if let Some(named) = named.get_mut(usize::from(*clip)) {
+                *named = true;
+            }
+        });
+        let mut kept = 0u16;
+        let renumbered: Vec<u16> = named
+            .iter()
+            .map(|&named| {
+                kept += u16::from(named);
+                kept.saturating_sub(1)
+            })
+            .collect();
+        program.each_clip(|clip| {
+            if let Some(&index) = renumbered.get(usize::from(*clip)) {
+                *clip = index;
+            }
+        });
+        let mut named = named.into_iter();
+        program.clips.retain(|_| named.next().unwrap_or(false));
+        program
+    }
+
+    /// Visits every clip index the program plays, but a move's side variants.
+    fn each_clip(&mut self, mut visit: impl FnMut(&mut u16)) {
+        for op in &mut self.ops {
+            if let PoseOp::Clip { clip, .. } = op {
+                visit(clip);
+            }
+        }
+        self.samples.iter_mut().for_each(|sample| visit(&mut sample.clip));
+        for entry in &mut self.entries {
+            visit(&mut entry.standing);
+            entry.moving.iter_mut().for_each(|sample| visit(&mut sample.clip));
+        }
+        for footwork in &mut self.footwork {
+            footwork.brake.iter_mut().chain(&mut footwork.launch).for_each(&mut visit);
+            footwork.gaits.iter_mut().for_each(|(clip, _)| visit(clip));
+        }
+        self.moves.iter_mut().for_each(|row| visit(&mut row.clip));
+        self.additive.iter_mut().for_each(|layer| visit(&mut layer.clip));
+        self.reactions.iter_mut().for_each(|layer| visit(&mut layer.clip));
     }
 }
 
@@ -818,16 +897,19 @@ impl ArchivedGraphProgram {
 mod tests {
     use super::*;
 
-    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 3's sizes, so a field
+    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 4's sizes, so a field
     /// or a variant that grows the archive fails here first, where an rkyv enum grown under an unchanged
     /// version would read old bytes wrongly.
     #[test]
-    fn the_archived_layout_is_version_3s() {
-        use crate::graph::ArchivedEyes;
-        assert_eq!(GraphProgram::VERSION, 3);
+    fn the_archived_layout_is_version_4s() {
+        use crate::graph::{ArchivedEyes, ArchivedImpact, ArchivedImpactJoint};
+        assert_eq!(GraphProgram::VERSION, 4);
         assert_eq!(size_of::<ArchivedEyes>(), 24);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedEyes>>(), 28);
-        assert_eq!(size_of::<ArchivedGraphProgram>(), 224);
+        assert_eq!(size_of::<ArchivedImpactJoint>(), 8);
+        assert_eq!(size_of::<ArchivedImpact>(), 28);
+        assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedImpact>>(), 32);
+        assert_eq!(size_of::<ArchivedGraphProgram>(), 256);
     }
 
     #[test]

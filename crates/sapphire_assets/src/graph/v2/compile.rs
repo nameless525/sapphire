@@ -21,8 +21,9 @@ use super::{
 };
 use crate::clip::MAX_EVENT_NAME;
 use crate::graph::{
-    Blink, Eyes, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS, MAX_GRAPH_MOVES,
-    MAX_MASK_BONES, MAX_MASKS, MAX_REACTIONS,
+    Blink, Eyes, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
+    MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY, MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS,
+    MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
 };
 
 /// One thing wrong with a document, by where it is.
@@ -221,6 +222,7 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
         events: Vec::new(),
         blink: graph.blink.clone(),
         eyes: graph.eyes.clone(),
+        impact: graph.impact.clone(),
         cost: GraphCost::default(),
         target,
     };
@@ -283,8 +285,7 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
         }
     }
     let layers_start = program.ops.len() as u16;
-    let clips_sampled =
-        compile_layers(graph, target, &names, &placements, &mut program, &state_cost, &mut issues);
+    let clips_sampled = compile_layers(graph, &names, &placements, &mut program, &state_cost, &mut issues);
     program.layers = Span { start: layers_start, len: program.ops.len() as u16 - layers_start };
     compile_events(graph, target, &mut program, &mut issues);
     if let Some(blink) = &graph.blink {
@@ -292,6 +293,9 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
     }
     if let Some(eyes) = &graph.eyes {
         check_eyes(eyes, graph.blink.as_ref(), &mut issues);
+    }
+    if let Some(impact) = &graph.impact {
+        check_impact(impact, &mut issues);
     }
 
     let registers = program
@@ -796,7 +800,6 @@ fn compile_transitions(
 /// The layers' ops, and the most clips one evaluation of them samples.
 fn compile_layers(
     graph: &AnimGraph,
-    target: Target,
     names: &Names<'_>,
     placements: &BTreeMap<usize, Placement>,
     program: &mut GraphProgram,
@@ -863,16 +866,11 @@ fn compile_layers(
                     if let Some(own) = row.decay {
                         issues.decay(format!("{row_at}.decay"), own);
                     }
+                    // A presentation-only table (M6 A8): carried for the fixed step too, which skips it and
+                    // plays the row's clip, the one the move's tables are baked from.
                     let mut variants = [None; 4];
                     for (index, variant) in row.variants.iter().enumerate() {
                         let variant_at = indexed(&format!("{row_at}.variants"), index);
-                        if target == Target::Simulation {
-                            issues.push(
-                                &variant_at,
-                                "a side's clip is presentation's choice, from a hit's direction, and the \
-                                 move's tables are baked from its row's clip",
-                            );
-                        }
                         let side = &mut variants[variant.from as usize];
                         if side.is_some() {
                             issues.push(
@@ -1047,6 +1045,40 @@ fn check_eyes(eyes: &Eyes, blink: Option<&Blink>, issues: &mut Issues) {
                     );
                 }
             }
+        }
+    }
+}
+
+fn check_impact(impact: &Impact, issues: &mut Issues) {
+    if impact.joints.is_empty() {
+        issues.push("impact.joints", "it swings no joint");
+    }
+    issues.limit("impact.joints", impact.joints.len(), MAX_IMPACT_JOINTS);
+    for (index, joint) in impact.joints.iter().enumerate() {
+        let at = indexed("impact.joints", index);
+        if impact.joints[..index].iter().any(|earlier| earlier.bone == joint.bone) {
+            issues.push(format!("{at}.bone"), format!("{:?} a second time", joint.bone));
+        }
+        if !(joint.share > 0.0 && joint.share <= 1.0) {
+            issues.push(format!("{at}.share"), format!("{} isn't more than 0 and at most 1", joint.share));
+        }
+    }
+    if !(MIN_IMPACT_FREQUENCY..=MAX_IMPACT_FREQUENCY).contains(&impact.frequency) {
+        issues.push(
+            "impact.frequency",
+            format!("{} isn't {MIN_IMPACT_FREQUENCY} to {MAX_IMPACT_FREQUENCY} a second", impact.frequency),
+        );
+    }
+    if !(impact.damping >= MIN_IMPACT_DAMPING && impact.damping < 1.0) {
+        issues.push(
+            "impact.damping",
+            format!("{} isn't at least {MIN_IMPACT_DAMPING} and under 1", impact.damping),
+        );
+    }
+    for (index, degrees) in impact.degrees.iter().enumerate() {
+        if !(0.0..=MAX_IMPACT_DEGREES).contains(degrees) {
+            issues
+                .push(indexed("impact.degrees", index), format!("{degrees} isn't 0 to {MAX_IMPACT_DEGREES}"));
         }
     }
 }

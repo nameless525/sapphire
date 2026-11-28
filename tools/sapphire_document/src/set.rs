@@ -15,7 +15,10 @@
 //! when a document open here turns out to have a copy.
 //!
 //! [`AnyDocument`] is what a panel that doesn't care about the kind sees: an inspector over a walker, a list
-//! of what's unsaved.
+//! of what's unsaved. A binary document (M6 T13a, [`crate::binary`]) is in the same set, by its sidecar's ID
+//! too: what the set does with a file it does with its bytes ([`FileDocument`]), so a save, a look at the files,
+//! a set step, the journal and [`DocumentSet::dirty`] see one as they see a text, and [`DocumentSet::binary`]
+//! gives it to edit.
 //!
 //! An edit of several documents at once is a [`SetStep`] over each one's own step: [`steps`] says how.
 
@@ -28,10 +31,11 @@ use std::{fs, io};
 use bevy_reflect::{FromReflect, GetTypeRegistration, PartialReflect, Reflect, TypeRegistry, Typed};
 use sapphire_assets::AssetId;
 
+use crate::binary::{BinaryDocument, BinaryKind};
 use crate::disk::{self, Temporary};
 use crate::document::{Document, Mark, Outcome, Rebased, Refused, StepId};
 use crate::identity::{self, IdentityError, Sidecars};
-use crate::journal::JournalEntry;
+use crate::journal::{self, JournalEntry, Unsaved};
 use crate::kinds::Schema;
 use crate::path::PropertyPath;
 use crate::record::HistoryStep;
@@ -41,33 +45,15 @@ pub mod steps;
 
 pub use steps::{HistoryError, SetStep, Took};
 
-/// A document, whatever its kind.
-pub trait AnyDocument: Any {
-    fn text(&self) -> &str;
+/// A document as the set holds it, whatever it holds (M6 T13a): its bytes, whether they're saved, its history and
+/// what its file held. A text document ([`AnyDocument`]) and a binary one ([`BinaryDocument`]) are each one, so a
+/// save, a look at the files, a set step, the journal and the list of what's unsaved see either alike.
+pub trait FileDocument: Any {
+    /// What a save writes: a text's bytes, or a binary document's.
+    fn bytes(&self) -> &[u8];
     /// [`Document::revision`].
     fn revision(&self) -> u64;
     fn is_dirty(&self) -> bool;
-    /// Why it can't be edited now, if it can't.
-    fn failure_message(&self) -> Option<String>;
-    /// What's wrong with it that a person may mean to fix.
-    fn issues(&self) -> Vec<String>;
-    /// Every property the walker finds, with where the text writes it.
-    fn properties(&self) -> Vec<Property>;
-    /// [`Document::properties_under`].
-    fn properties_under(&self, path: &PropertyPath) -> Result<Vec<Property>, Refused>;
-    /// Its value, for a walker to read properties from.
-    fn value_reflect(&self) -> Option<&dyn PartialReflect>;
-    fn registry(&self) -> &TypeRegistry;
-    /// [`Document::set_text`].
-    fn set_ron(&mut self, label: &str, path: &PropertyPath, ron: &str) -> Result<Outcome, Refused>;
-    /// [`Document::set_literal`].
-    fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused>;
-    /// [`Document::insert_blank`].
-    fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused>;
-    /// [`Document::pick_variant`].
-    fn pick_variant(&mut self, label: &str, path: &PropertyPath, name: &str) -> Result<Outcome, Refused>;
-    /// [`Document::remove`].
-    fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     fn begin_gesture(&mut self, label: &str);
     fn end_gesture(&mut self);
     fn cancel_gesture(&mut self);
@@ -96,26 +82,66 @@ pub trait AnyDocument: Any {
     fn history(&self) -> (usize, usize);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
-    /// [`Document::unsaved`].
-    fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    /// Its text and reflection half, if it's a text document.
+    fn as_text(&self) -> Option<&dyn AnyDocument>;
+    /// The same, to edit.
+    fn as_text_mut(&mut self) -> Option<&mut (dyn AnyDocument + 'static)>;
     #[doc(hidden)]
     fn disk(&self) -> &[u8];
     #[doc(hidden)]
     fn mark_saved(&mut self);
+    /// Whether it could take these bytes from its file: text, for a text document, and one its layout passes, for
+    /// a binary one. Anything else is a file mid-save, or not a document of its kind: it waits.
     #[doc(hidden)]
-    fn take_disk(&mut self, label: &str, disk: String);
+    fn reads(&self, bytes: &[u8]) -> bool;
+    /// Whether what a save would write is a document of its kind. A text is, whatever it says: a person may save
+    /// one with issues.
     #[doc(hidden)]
-    fn rebase_on_disk(&mut self, disk: String) -> Rebased;
+    fn check(&self) -> Result<(), String>;
+    /// Takes the file's bytes, as a step undo can take back; bytes it can't take come back.
+    #[doc(hidden)]
+    fn take_disk(&mut self, label: &str, disk: Vec<u8>) -> Result<(), Vec<u8>>;
     #[doc(hidden)]
     fn keep_mine(&mut self, disk: Vec<u8>);
 }
 
-impl<T> AnyDocument for Document<T>
+/// A text document, whatever its kind: what a panel that doesn't care about the kind sees, over what the set needs
+/// of any document ([`FileDocument`]).
+pub trait AnyDocument: FileDocument {
+    fn text(&self) -> &str;
+    /// Why it can't be edited now, if it can't.
+    fn failure_message(&self) -> Option<String>;
+    /// What's wrong with it that a person may mean to fix.
+    fn issues(&self) -> Vec<String>;
+    /// Every property the walker finds, with where the text writes it.
+    fn properties(&self) -> Vec<Property>;
+    /// [`Document::properties_under`].
+    fn properties_under(&self, path: &PropertyPath) -> Result<Vec<Property>, Refused>;
+    /// Its value, for a walker to read properties from.
+    fn value_reflect(&self) -> Option<&dyn PartialReflect>;
+    fn registry(&self) -> &TypeRegistry;
+    /// [`Document::set_text`].
+    fn set_ron(&mut self, label: &str, path: &PropertyPath, ron: &str) -> Result<Outcome, Refused>;
+    /// [`Document::set_literal`].
+    fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused>;
+    /// [`Document::insert_blank`].
+    fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused>;
+    /// [`Document::pick_variant`].
+    fn pick_variant(&mut self, label: &str, path: &PropertyPath, name: &str) -> Result<Outcome, Refused>;
+    /// [`Document::remove`].
+    fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
+    /// [`Document::unsaved`].
+    fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    #[doc(hidden)]
+    fn rebase_on_disk(&mut self, disk: String) -> Rebased;
+}
+
+impl<T> FileDocument for Document<T>
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    fn text(&self) -> &str {
-        Self::text(self)
+    fn bytes(&self) -> &[u8] {
+        self.text().as_bytes()
     }
 
     fn revision(&self) -> u64 {
@@ -124,50 +150,6 @@ where
 
     fn is_dirty(&self) -> bool {
         Self::is_dirty(self)
-    }
-
-    fn failure_message(&self) -> Option<String> {
-        self.failure().map(|failure| failure.message().to_owned())
-    }
-
-    fn issues(&self) -> Vec<String> {
-        Self::issues(self)
-    }
-
-    fn properties(&self) -> Vec<Property> {
-        Self::properties(self)
-    }
-
-    fn properties_under(&self, path: &PropertyPath) -> Result<Vec<Property>, Refused> {
-        Self::properties_under(self, path)
-    }
-
-    fn value_reflect(&self) -> Option<&dyn PartialReflect> {
-        self.value().map(PartialReflect::as_partial_reflect)
-    }
-
-    fn registry(&self) -> &TypeRegistry {
-        Self::registry(self)
-    }
-
-    fn set_ron(&mut self, label: &str, path: &PropertyPath, ron: &str) -> Result<Outcome, Refused> {
-        self.set_text(label, path, ron)
-    }
-
-    fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused> {
-        self.set_literal(label, path, literal)
-    }
-
-    fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused> {
-        Self::insert_blank(self, label, list)
-    }
-
-    fn pick_variant(&mut self, label: &str, path: &PropertyPath, name: &str) -> Result<Outcome, Refused> {
-        Self::pick_variant(self, label, path, name)
-    }
-
-    fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused> {
-        self.remove(label, path)
     }
 
     fn begin_gesture(&mut self, label: &str) {
@@ -246,8 +228,12 @@ where
         self
     }
 
-    fn unsaved(&self) -> Option<Vec<HistoryStep>> {
-        Self::unsaved(self)
+    fn as_text(&self) -> Option<&dyn AnyDocument> {
+        Some(self)
+    }
+
+    fn as_text_mut(&mut self) -> Option<&mut (dyn AnyDocument + 'static)> {
+        Some(self)
     }
 
     fn disk(&self) -> &[u8] {
@@ -258,12 +244,201 @@ where
         Self::mark_saved(self);
     }
 
-    fn take_disk(&mut self, label: &str, disk: String) {
+    fn reads(&self, bytes: &[u8]) -> bool {
+        std::str::from_utf8(bytes).is_ok()
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn take_disk(&mut self, label: &str, disk: Vec<u8>) -> Result<(), Vec<u8>> {
+        let disk = String::from_utf8(disk).map_err(std::string::FromUtf8Error::into_bytes)?;
         Self::take_disk(self, label, disk);
+        Ok(())
+    }
+
+    fn keep_mine(&mut self, disk: Vec<u8>) {
+        Self::keep_mine(self, disk);
+    }
+}
+
+impl<T> AnyDocument for Document<T>
+where
+    T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+{
+    fn text(&self) -> &str {
+        Self::text(self)
+    }
+
+    fn failure_message(&self) -> Option<String> {
+        self.failure().map(|failure| failure.message().to_owned())
+    }
+
+    fn issues(&self) -> Vec<String> {
+        Self::issues(self)
+    }
+
+    fn properties(&self) -> Vec<Property> {
+        Self::properties(self)
+    }
+
+    fn properties_under(&self, path: &PropertyPath) -> Result<Vec<Property>, Refused> {
+        Self::properties_under(self, path)
+    }
+
+    fn value_reflect(&self) -> Option<&dyn PartialReflect> {
+        self.value().map(PartialReflect::as_partial_reflect)
+    }
+
+    fn registry(&self) -> &TypeRegistry {
+        Self::registry(self)
+    }
+
+    fn set_ron(&mut self, label: &str, path: &PropertyPath, ron: &str) -> Result<Outcome, Refused> {
+        self.set_text(label, path, ron)
+    }
+
+    fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused> {
+        self.set_literal(label, path, literal)
+    }
+
+    fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused> {
+        Self::insert_blank(self, label, list)
+    }
+
+    fn pick_variant(&mut self, label: &str, path: &PropertyPath, name: &str) -> Result<Outcome, Refused> {
+        Self::pick_variant(self, label, path, name)
+    }
+
+    fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused> {
+        self.remove(label, path)
+    }
+
+    fn unsaved(&self) -> Option<Vec<HistoryStep>> {
+        Self::unsaved(self)
     }
 
     fn rebase_on_disk(&mut self, disk: String) -> Rebased {
         Self::rebase_on_disk(self, disk)
+    }
+}
+
+impl FileDocument for BinaryDocument {
+    fn bytes(&self) -> &[u8] {
+        Self::bytes(self)
+    }
+
+    fn revision(&self) -> u64 {
+        Self::revision(self)
+    }
+
+    fn is_dirty(&self) -> bool {
+        Self::is_dirty(self)
+    }
+
+    fn begin_gesture(&mut self, label: &str) {
+        Self::begin_gesture(self, label);
+    }
+
+    fn end_gesture(&mut self) {
+        Self::end_gesture(self);
+    }
+
+    fn cancel_gesture(&mut self) {
+        Self::cancel_gesture(self);
+    }
+
+    fn in_gesture(&self) -> bool {
+        Self::in_gesture(self)
+    }
+
+    fn undo_label(&self) -> Option<&str> {
+        Self::undo_label(self)
+    }
+
+    fn redo_label(&self) -> Option<&str> {
+        Self::redo_label(self)
+    }
+
+    fn undo(&mut self) -> bool {
+        Self::undo(self)
+    }
+
+    fn redo(&mut self) -> bool {
+        Self::redo(self)
+    }
+
+    fn undo_id(&self) -> Option<StepId> {
+        Self::undo_id(self)
+    }
+
+    fn redo_id(&self) -> Option<StepId> {
+        Self::redo_id(self)
+    }
+
+    fn holds(&self, id: StepId, redo: bool) -> bool {
+        Self::holds(self, id, redo)
+    }
+
+    fn mark(&self) -> Mark {
+        Self::mark(self)
+    }
+
+    fn roll_back(&mut self, mark: Mark) {
+        Self::roll_back(self, mark);
+    }
+
+    fn why_no_undo(&self) -> Option<String> {
+        Self::why_no_undo(self)
+    }
+
+    fn forgotten(&self) -> usize {
+        Self::forgotten(self)
+    }
+
+    fn set_history_limit(&mut self, bytes: usize) {
+        Self::set_history_limit(self, bytes);
+    }
+
+    fn history(&self) -> (usize, usize) {
+        Self::history(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn as_text(&self) -> Option<&dyn AnyDocument> {
+        None
+    }
+
+    fn as_text_mut(&mut self) -> Option<&mut (dyn AnyDocument + 'static)> {
+        None
+    }
+
+    fn disk(&self) -> &[u8] {
+        Self::disk(self)
+    }
+
+    fn mark_saved(&mut self) {
+        Self::mark_saved(self);
+    }
+
+    fn reads(&self, bytes: &[u8]) -> bool {
+        Self::reads(self, bytes)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Self::check(self)
+    }
+
+    fn take_disk(&mut self, label: &str, disk: Vec<u8>) -> Result<(), Vec<u8>> {
+        Self::take_disk(self, label, disk)
     }
 
     fn keep_mine(&mut self, disk: Vec<u8>) {
@@ -331,7 +506,8 @@ pub struct DocumentStats {
     pub history_bytes: usize,
     /// Steps let go past the cap.
     pub forgotten: usize,
-    pub text_bytes: usize,
+    /// What the documents hold, text or binary.
+    pub bytes: usize,
     /// How many times it has walked the roots.
     pub scans: u64,
     /// Steps of several documents at once that a document open still holds a part of.
@@ -341,7 +517,7 @@ pub struct DocumentStats {
 struct OpenFile {
     path: PathBuf,
     importer: Option<&'static str>,
-    document: Box<dyn AnyDocument>,
+    document: Box<dyn FileDocument>,
     /// What the file held when it changed on disk while there were edits here, or changed to something that
     /// can't be taken.
     conflict: Option<Vec<u8>>,
@@ -464,21 +640,41 @@ impl DocumentSet {
         let bytes = fs::read(path).map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| SetError::NotText { path: path.to_owned() })?;
         let id = self.identify(path, schema.importer)?;
-        if let Some(open) = self.files.get_mut(&id) {
-            // The same file, or a file that has moved without a look since.
-            if same_file(&open.path, path) || !open.path.exists() {
-                open.path = path.to_owned();
-                return Ok(id);
-            }
-            return Err(IdentityError::Duplicate {
-                id,
-                first: identity::sidecar_path(&open.path),
-                second: identity::sidecar_path(path),
-            }
-            .into());
+        if self.open_already(id, path)? {
+            return Ok(id);
         }
         self.insert(id, path, schema, registry, text);
         Ok(id)
+    }
+
+    /// Opens the binary document at `path` as a document of `kind` (M6 T13a), or gives the one already open there.
+    /// Bytes its layout refuses don't open. It has a sidecar when this returns, as a text does.
+    pub fn open_binary(&mut self, path: &Path, kind: &'static BinaryKind) -> Result<AssetId, SetError> {
+        let bytes = fs::read(path).map_err(|source| SetError::Io { path: path.to_owned(), source })?;
+        let document = BinaryDocument::open(kind, bytes)
+            .map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
+        let id = self.identify(path, kind.importer)?;
+        if self.open_already(id, path)? {
+            return Ok(id);
+        }
+        self.insert_file(id, path, kind.importer, Box::new(document));
+        Ok(id)
+    }
+
+    /// Whether the document with this ID is open already: at `path`, or at a place it has moved from without a look
+    /// since. Open somewhere else, it's a copy.
+    fn open_already(&mut self, id: AssetId, path: &Path) -> Result<bool, SetError> {
+        let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
+        if same_file(&open.path, path) || !open.path.exists() {
+            open.path = path.to_owned();
+            return Ok(true);
+        }
+        Err(IdentityError::Duplicate {
+            id,
+            first: identity::sidecar_path(&open.path),
+            second: identity::sidecar_path(path),
+        }
+        .into())
     }
 
     /// Makes a new document at `path` holding `text`, which has to read as its kind, and its sidecar beside
@@ -495,6 +691,34 @@ impl DocumentSet {
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
         (schema.parse)(text).map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
+        let id = self.create_file(path, text.as_bytes(), schema.importer)?;
+        self.insert(id, path, schema, registry, text.to_owned());
+        Ok(id)
+    }
+
+    /// Makes a new binary document of `kind` at `path` holding `bytes`, which its layout has to pass, and its
+    /// sidecar beside it, as [`Self::create`] makes a text.
+    pub fn create_binary(
+        &mut self,
+        path: &Path,
+        bytes: Vec<u8>,
+        kind: &'static BinaryKind,
+    ) -> Result<AssetId, SetError> {
+        let document = BinaryDocument::open(kind, bytes)
+            .map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
+        let id = self.create_file(path, document.bytes(), kind.importer)?;
+        self.insert_file(id, path, kind.importer, Box::new(document));
+        Ok(id)
+    }
+
+    /// Writes a new file and its sidecar, for [`Self::create`] and [`Self::create_binary`]: the file first, whole,
+    /// over nothing.
+    fn create_file(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        importer: Option<&str>,
+    ) -> Result<AssetId, SetError> {
         if fs::symlink_metadata(path).is_ok() {
             return Err(SetError::AlreadyThere { path: path.to_owned() });
         }
@@ -503,16 +727,15 @@ impl DocumentSet {
             return Err(IdentityError::SidecarWaiting { path: sidecar }.into());
         }
         let id = identity::new_id()?;
-        let written = disk::create_whole(path, text.as_bytes())
+        let written = disk::create_whole(path, bytes)
             .map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         if !written {
             return Err(SetError::AlreadyThere { path: path.to_owned() });
         }
-        if !identity::write_sidecar(&sidecar, id, schema.importer)? {
+        if !identity::write_sidecar(&sidecar, id, importer)? {
             return Err(IdentityError::SidecarWaiting { path: sidecar }.into());
         }
         self.sidecars.note(sidecar, id);
-        self.insert(id, path, schema, registry, text.to_owned());
         Ok(id)
     }
 
@@ -526,8 +749,16 @@ impl DocumentSet {
     ) where
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
-        let importer = schema.importer;
-        let document = Box::new(Document::open(text, schema, registry));
+        self.insert_file(id, path, schema.importer, Box::new(Document::open(text, schema, registry)));
+    }
+
+    fn insert_file(
+        &mut self,
+        id: AssetId,
+        path: &Path,
+        importer: Option<&'static str>,
+        document: Box<dyn FileDocument>,
+    ) {
         let open = OpenFile {
             path: path.to_owned(),
             importer,
@@ -544,15 +775,33 @@ impl DocumentSet {
         self.files.keys().copied()
     }
 
-    /// A document, whatever its kind.
+    /// A text document, whatever its kind. `None` for a binary one.
     #[must_use]
     pub fn any(&self, id: AssetId) -> Option<&dyn AnyDocument> {
+        self.files.get(&id).and_then(|file| file.document.as_text())
+    }
+
+    /// A text document, whatever its kind, to edit.
+    pub fn any_mut(&mut self, id: AssetId) -> Option<&mut (dyn AnyDocument + 'static)> {
+        self.files.get_mut(&id).and_then(|file| file.document.as_text_mut())
+    }
+
+    /// A document, text or binary, as a file: its bytes, whether they're saved, and its history.
+    #[must_use]
+    pub fn file(&self, id: AssetId) -> Option<&dyn FileDocument> {
         self.files.get(&id).map(|file| file.document.as_ref())
     }
 
-    /// A document, whatever its kind, to edit.
-    pub fn any_mut(&mut self, id: AssetId) -> Option<&mut (dyn AnyDocument + 'static)> {
-        self.files.get_mut(&id).map(|file| file.document.as_mut())
+    /// A binary document (M6 T13a). `None` if it's a text.
+    #[must_use]
+    pub fn binary(&self, id: AssetId) -> Option<&BinaryDocument> {
+        self.files.get(&id)?.document.as_any().downcast_ref()
+    }
+
+    /// A binary document, to edit: its writes are steps of its own, as [`Self::any_mut`]'s are, where
+    /// [`Self::edit_binary`]'s join the set's gesture.
+    pub fn binary_mut(&mut self, id: AssetId) -> Option<&mut BinaryDocument> {
+        self.files.get_mut(&id)?.document.as_any_mut().downcast_mut()
     }
 
     /// A document of a kind. `None` if it's another kind.
@@ -633,7 +882,10 @@ impl DocumentSet {
                 Err(_) => continue,
             };
             file.gone = false;
-            if std::str::from_utf8(&on_disk).is_err() {
+            // Bytes it knows settle without a reading: a binary kind's check may read the whole file, and a look
+            // reads every file open.
+            let known = on_disk == file.document.disk() || on_disk == file.document.bytes();
+            if !known && !file.document.reads(&on_disk) {
                 continue;
             }
             settle(*id, file, on_disk, Some(&mut noticed));
@@ -641,13 +893,13 @@ impl DocumentSet {
         noticed
     }
 
-    /// Writes the text if it holds edits, in one step, so a watcher or a crash never sees half a file. A file
+    /// Writes its bytes if it holds edits, in one step, so a watcher or a crash never sees half a file. A file
     /// with nothing to save isn't touched. One changed on disk since it was read is refused, whatever it
     /// changed to, and one that can't be read is too, since there's no telling what would be lost. One that's
     /// gone is looked for by its ID, and if it isn't anywhere it's written again, edits or none, since nothing
     /// would be lost and this is the only copy. A document that's a link stays one: the file it leads to is
     /// what's replaced. A sidecar that's gone comes back with the ID it held, since the next cook would
-    /// otherwise make a new one.
+    /// otherwise make a new one. A binary document whose bytes its layout no longer passes isn't written at all.
     pub fn save(&mut self, id: AssetId) -> Result<(), SetError> {
         // A save ends a gesture, the set's too: what follows is a step of its own.
         if self.gesture.is_some() {
@@ -660,8 +912,12 @@ impl DocumentSet {
         let io_error = |source| SetError::Io { path: path.clone(), source };
         let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let gone = fs::metadata(&path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-        let replacement = (gone || file.document.is_dirty())
-            .then(|| Temporary::beside(&target, file.document.text()))
+        let write = gone || file.document.is_dirty();
+        if write {
+            file.document.check().map_err(|why| SetError::DoesNotRead { path: path.clone(), why })?;
+        }
+        let replacement = write
+            .then(|| Temporary::beside_bytes(&target, file.document.bytes()))
             .transpose()
             .map_err(io_error)?;
         // Identity work precedes the last source comparison, keeping sidecar IO out of the final
@@ -716,18 +972,20 @@ impl DocumentSet {
         failed
     }
 
-    /// Settles a conflict by taking the file's text, as an edit undo can take back. Bytes that aren't text
-    /// can't be taken, and wait: `false`.
+    /// Settles a conflict by taking the file's bytes, as an edit undo can take back. Bytes the document can't take
+    /// (not text, or for a binary document not one of its kind) wait: `false`.
     pub fn take_disk(&mut self, id: AssetId) -> bool {
         let Some(file) = self.files.get_mut(&id) else { return false };
         let Some(on_disk) = file.conflict.take() else { return false };
-        match String::from_utf8(on_disk) {
-            Ok(on_disk) => {
-                file.document.take_disk("took the file's text from disk", on_disk);
-                true
-            }
-            Err(error) => {
-                file.conflict = Some(error.into_bytes());
+        let label = if file.document.as_text().is_some() {
+            "took the file's text from disk"
+        } else {
+            "took the file's bytes from disk"
+        };
+        match file.document.take_disk(label, on_disk) {
+            Ok(()) => true,
+            Err(on_disk) => {
+                file.conflict = Some(on_disk);
                 false
             }
         }
@@ -742,12 +1000,16 @@ impl DocumentSet {
     }
 
     /// Settles a conflict by taking the file's text and laying the unsaved edits on top of it again, by path.
-    /// `None` if there's no conflict, or the bytes aren't text.
+    /// `None` if there's no conflict, or the bytes aren't text, or it's a binary document: a stroke's bytes mean
+    /// what they do only beside those it was painted against, so none is laid by range on a file that moved on, and
+    /// its conflict is settled by taking the file or keeping its own bytes.
     pub fn rebase(&mut self, id: AssetId) -> Option<Rebased> {
         let file = self.files.get_mut(&id)?;
+        file.document.as_text()?;
         let on_disk = file.conflict.take()?;
+        let document = file.document.as_text_mut().expect("a text, just now");
         match String::from_utf8(on_disk) {
-            Ok(on_disk) => Some(file.document.rebase_on_disk(on_disk)),
+            Ok(on_disk) => Some(document.rebase_on_disk(on_disk)),
             Err(error) => {
                 file.conflict = Some(error.into_bytes());
                 None
@@ -783,19 +1045,64 @@ impl DocumentSet {
             None => self.whereabouts(id, &entry.path, &mut noticed),
         };
         let steps = match &entry.unsaved {
-            crate::journal::Unsaved::Steps(steps) => Some(steps.clone()),
-            crate::journal::Unsaved::Over(_) => None,
+            Unsaved::Steps(steps) => Some(steps.clone()),
+            Unsaved::Over(_) => None,
+            Unsaved::Bytes(_) => {
+                return Err(SetError::Journal {
+                    path: entry.path.clone(),
+                    why: "it's a binary document's entry, not a text's".to_owned(),
+                });
+            }
         };
         let document = Document::recovered(entry.text.clone(), schema, registry, base.into_bytes(), steps);
-        let file = OpenFile {
-            path,
-            importer: schema.importer,
-            document: Box::new(document),
-            conflict: None,
-            gone: false,
-            duplicated: false,
+        self.insert_file(id, &path, schema.importer, Box::new(document));
+        Ok(self.settle_recovered(id, noticed))
+    }
+
+    /// Opens a journal's entry of a binary document as the document it was (M6 T13a), from `bytes`, the entry's,
+    /// which [`crate::journal::Offer::bytes`] reads from beside it. A file that still holds what its edits began on
+    /// is what undo walks back to, in one step; one that has moved on since is a [`Noticed::Conflict`], settled by
+    /// taking the file or keeping the entry's bytes, as nothing is laid back by range; one that holds the entry's
+    /// bytes already is clean; and one that's gone is looked for by its ID. Nothing here writes a source.
+    pub fn recover_binary(
+        &mut self,
+        entry: &JournalEntry,
+        bytes: Vec<u8>,
+        kind: &'static BinaryKind,
+    ) -> Result<Vec<Noticed>, SetError> {
+        let refuse = |why: String| SetError::Journal { path: entry.path.clone(), why };
+        let Unsaved::Bytes(hash) = &entry.unsaved else {
+            return Err(refuse("it's a text's entry, not a binary document's".to_owned()));
         };
-        self.files.insert(id, file);
+        if !kind.names(&entry.path) {
+            return Err(refuse(format!("its file isn't a {}, whose names end {}", kind.name, kind.suffix)));
+        }
+        if journal::hash_of(&bytes) != *hash {
+            return Err(refuse("its bytes don't have the hash it holds".to_owned()));
+        }
+        kind.layout
+            .check(&bytes)
+            .map_err(|why| refuse(format!("its bytes aren't a {}: {why}", kind.name)))?;
+        let id = entry.id;
+        if let Some(open) = self.files.get(&id)
+            && open.document.is_dirty()
+        {
+            return Err(SetError::OpenWithEdits { path: open.path.clone() });
+        }
+        let mut noticed = Vec::new();
+        let path = match self.files.get(&id) {
+            Some(open) => open.path.clone(),
+            None => self.whereabouts(id, &entry.path, &mut noticed),
+        };
+        // What its edits began on is the file's bytes, if the file still holds them; otherwise those are gone.
+        let base = fs::read(&path).ok().filter(|on_disk| journal::hash_of(on_disk) == entry.disk);
+        let document = BinaryDocument::recovered(kind, bytes, base);
+        self.insert_file(id, &path, kind.importer, Box::new(document));
+        Ok(self.settle_recovered(id, noticed))
+    }
+
+    /// Looks at a recovered document's file, as [`Self::refresh`] looks.
+    fn settle_recovered(&mut self, id: AssetId, mut noticed: Vec<Noticed>) -> Vec<Noticed> {
         let file = self.files.get_mut(&id).expect("it's just gone in");
         match fs::read(&file.path) {
             Ok(on_disk) => settle(id, file, on_disk, Some(&mut noticed)),
@@ -806,7 +1113,7 @@ impl DocumentSet {
             // Unreadable just now: the next look, or a save, says what it holds.
             Err(_) => {}
         }
-        Ok(noticed)
+        noticed
     }
 
     /// Where the file with this ID is now: where it was, if its sidecar there still says so, or where a look
@@ -826,19 +1133,19 @@ impl DocumentSet {
         was.to_owned()
     }
 
-    /// The journal's entry for a document with unsaved bytes, as it stands: `None` if it hasn't any.
+    /// The journal's entry for a document with unsaved bytes, as it stands: `None` if it hasn't any. A binary
+    /// document's names its bytes by their hash, and the journal writes them beside it.
     #[must_use]
     pub fn journal_entry(&self, id: AssetId) -> Option<JournalEntry> {
         let file = self.files.get(&id)?;
         let document = &file.document;
-        document.is_dirty().then(|| {
-            JournalEntry::new(
-                id,
-                file.path.clone(),
-                document.disk(),
-                document.text().to_owned(),
-                document.unsaved(),
-            )
+        if !document.is_dirty() {
+            return None;
+        }
+        let path = file.path.clone();
+        Some(match document.as_text() {
+            Some(text) => JournalEntry::new(id, path, text.disk(), text.text().to_owned(), text.unsaved()),
+            None => JournalEntry::binary(id, path, document.disk(), document.bytes()),
         })
     }
 
@@ -879,7 +1186,7 @@ impl DocumentSet {
             stats.steps += steps;
             stats.history_bytes += history_bytes;
             stats.forgotten += file.document.forgotten();
-            stats.text_bytes += file.document.text().len();
+            stats.bytes += file.document.bytes().len();
         }
         stats
     }
@@ -918,7 +1225,7 @@ fn move_pair(
 fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&mut Vec<Noticed>>) {
     if on_disk == file.document.disk() {
         file.conflict = None;
-    } else if on_disk == file.document.text().as_bytes() {
+    } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
         file.conflict = None;
     } else if file.document.is_dirty() {
@@ -928,15 +1235,14 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
             noticed.push(Noticed::Conflict { id });
         }
     } else {
-        match String::from_utf8(on_disk) {
-            Ok(on_disk) => {
-                file.document.take_disk("the file changed on disk", on_disk);
+        match file.document.take_disk("the file changed on disk", on_disk) {
+            Ok(()) => {
                 file.conflict = None;
                 if let Some(noticed) = noticed {
                     noticed.push(Noticed::Taken { id });
                 }
             }
-            Err(error) => file.conflict = Some(error.into_bytes()),
+            Err(on_disk) => file.conflict = Some(on_disk),
         }
     }
 }

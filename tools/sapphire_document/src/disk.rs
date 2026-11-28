@@ -41,6 +41,11 @@ impl Temporary {
         Self::write_beside(target, text.as_bytes(), false)
     }
 
+    /// [`Self::beside_unflushed`] for bytes: a journal's copy of a binary document.
+    pub fn beside_bytes_unflushed(target: &Path, bytes: &[u8]) -> io::Result<Self> {
+        Self::write_beside(target, bytes, false)
+    }
+
     fn write_beside(target: &Path, bytes: &[u8], flush: bool) -> io::Result<Self> {
         let (mut file, temporary) = Self::create(target)?;
         if let Ok(metadata) = fs::metadata(target) {

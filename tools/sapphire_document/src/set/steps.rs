@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use sapphire_assets::AssetId;
 
 use super::DocumentSet;
+use crate::binary::BinaryDocument;
 use crate::document::StepId;
 use crate::set::AnyDocument;
 
@@ -106,15 +107,27 @@ impl DocumentSet {
     /// A document to edit, which joins the set's gesture if one is under way: how an edit of several documents
     /// is one step. Edits through [`Self::any_mut`] are steps of their document alone.
     pub fn edit(&mut self, id: AssetId) -> Option<&mut (dyn AnyDocument + 'static)> {
-        let file = self.files.get_mut(&id)?;
-        if let Some(gesture) = &mut self.gesture
-            && !gesture.joined.iter().any(|(joined, _)| *joined == id)
-        {
+        self.files.get(&id)?.document.as_text()?;
+        self.join(id);
+        self.files.get_mut(&id)?.document.as_text_mut()
+    }
+
+    /// A binary document to write (M6 T13a), which joins the set's gesture as [`Self::edit`] does: how a stroke
+    /// across cells, touching several tiles, is one step.
+    pub fn edit_binary(&mut self, id: AssetId) -> Option<&mut BinaryDocument> {
+        self.binary(id)?;
+        self.join(id);
+        self.binary_mut(id)
+    }
+
+    /// Joins a document to the set's gesture under way, if it hasn't joined, with a gesture of its own.
+    fn join(&mut self, id: AssetId) {
+        let (Some(file), Some(gesture)) = (self.files.get_mut(&id), &mut self.gesture) else { return };
+        if !gesture.joined.iter().any(|(joined, _)| *joined == id) {
             file.document.end_gesture();
             gesture.joined.push((id, file.document.undo_id()));
             file.document.begin_gesture(&gesture.label);
         }
-        Some(file.document.as_mut())
     }
 
     /// Makes the set step the gesture under way will make a bound one ([`SetStep::bound`]).
@@ -164,9 +177,9 @@ impl DocumentSet {
         let mut taken = false;
         for file in self.files.values_mut() {
             if file.document.in_gesture() {
-                let text = file.document.text().to_owned();
+                let revision = file.document.revision();
                 file.document.cancel_gesture();
-                taken |= text != file.document.text();
+                taken |= revision != file.document.revision();
             }
         }
         taken

@@ -22,6 +22,9 @@
 //! What has no model merges by lines, as git's own merge would, and says so ([`How::ByLines`]): a file of no
 //! kind, a side that doesn't read, sides at different versions of their document, and anything the edits by
 //! path can't remake their side from.
+//!
+//! A binary document's file ([`crate::binary`], M6 T13a) is never merged, by path or by lines: one side's bytes
+//! stand whole, and where both changed it's ours, with a conflict for a person to take a side ([`binary`]).
 
 mod lines;
 mod markers;
@@ -34,6 +37,7 @@ use bevy_reflect::{
     FromReflect, GetTypeRegistration, PartialReflect, Reflect, ReflectRef, TypeRegistry, Typed,
 };
 
+use crate::binary::BinaryKind;
 use crate::document::{self, Document, Refused};
 use crate::kinds::{Kind, Schema, registry_of};
 use crate::layout;
@@ -60,6 +64,8 @@ pub enum How {
     ByPath { kind: Kind, laid: usize },
     /// By lines, as git's own merge would, and why not by path.
     ByLines { why: String },
+    /// Not at all: both sides changed a binary document of this kind, and ours stands as it is.
+    Refused { kind: &'static str },
 }
 
 /// Where the sides clash.
@@ -100,6 +106,7 @@ impl Merged {
                 format!("merged by property path as a {kind:?} document, {laid} of their edits laid on ours")
             }
             How::ByLines { why } => format!("merged by lines, since {why}"),
+            How::Refused { kind } => format!("not merged: a {kind} is a binary document, so ours stands"),
         };
         match self.conflicts.len() {
             0 => how,
@@ -113,6 +120,20 @@ impl Merged {
 /// which says its kind).
 #[must_use]
 pub fn merge(name: &Path, base: &str, ours: &str, theirs: &str) -> Merged {
+    if let Some(kind) = BinaryKind::of(name) {
+        let (side, conflict) = binary(kind, base.as_bytes(), ours.as_bytes(), theirs.as_bytes());
+        let text = match side {
+            Side::Ours => ours,
+            Side::Theirs => theirs,
+        };
+        let how = if conflict.is_some() { How::Refused { kind: kind.name } } else { How::Took(side) };
+        return Merged {
+            text: text.to_owned(),
+            how,
+            conflicts: conflict.into_iter().collect(),
+            notes: Vec::new(),
+        };
+    }
     let took = |side, text: &str| Merged {
         text: text.to_owned(),
         how: How::Took(side),
@@ -137,6 +158,20 @@ pub fn merge(name: &Path, base: &str, ours: &str, theirs: &str) -> Merged {
         }
         _ => by_lines(base, ours, theirs, "the sides aren't the same kind of document".to_owned(), None),
     }
+}
+
+/// A binary document's merge (M6 T13a), which is never a splice: the side whose bytes stand whole, theirs where
+/// only theirs changed and ours otherwise, with a conflict where both changed, for a person to take a side.
+#[must_use]
+pub fn binary(kind: &BinaryKind, base: &[u8], ours: &[u8], theirs: &[u8]) -> (Side, Option<Conflict>) {
+    if theirs == base || ours == theirs {
+        return (Side::Ours, None);
+    }
+    if ours == base {
+        return (Side::Theirs, None);
+    }
+    let why = format!("a {} is a binary document, which is never merged: take one side whole", kind.name);
+    (Side::Ours, Some(Conflict { at: String::new(), why: Some(why) }))
 }
 
 /// [`merge`] as a document of one kind, whose schema is `schema`: what [`Kind::merge`] calls.

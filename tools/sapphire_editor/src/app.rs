@@ -1384,7 +1384,7 @@ impl Editor {
             }
             self.typing_number = None;
             let taken_back = ui.input(|input| input.key_pressed(Key::Escape));
-            if self.documents.any(id).is_some_and(|file| file.in_gesture()) {
+            if self.documents.file(id).is_some_and(|file| file.in_gesture()) {
                 self.act(if taken_back { Command::Cancel } else { Command::End });
             }
         }
@@ -1394,7 +1394,7 @@ impl Editor {
         self.drag = None;
         self.drag_label = None;
         if self.documents.in_gesture()
-            || self.documents.ids().any(|id| self.documents.any(id).is_some_and(|file| file.in_gesture()))
+            || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()))
         {
             self.act(Command::End);
         }
@@ -1474,7 +1474,7 @@ impl Editor {
             Ok(Took::Step) => self.after_history(),
             Ok(Took::Apart { label, left }) => self.after_apart(&label, &left),
             Ok(Took::Nothing) => {
-                if let Some(why) = self.documents.any(id).and_then(AnyDocument::why_no_undo) {
+                if let Some(why) = self.documents.file(id).and_then(|document| document.why_no_undo()) {
                     // At history's floor: it's not that nothing was ever done, and the file doesn't have this text.
                     self.say(Notice { text: why, trouble: false });
                 }
@@ -1711,7 +1711,7 @@ impl Editor {
         }
         self.screen.poll_models(&self.documents);
         let in_gesture = self.documents.in_gesture()
-            || self.documents.ids().any(|id| self.documents.any(id).is_some_and(|file| file.in_gesture()));
+            || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()));
         if now >= self.next_rescan && !in_gesture && self.typed.is_none() {
             let look = Stopwatch::start();
             match self.documents.rescan() {

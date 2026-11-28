@@ -5,7 +5,9 @@
 //! it has the three files, it never leaves ours' bytes unmarked: a side that isn't UTF-8 text, or a merge that
 //! fails, merges by lines instead, and the result is written beside `<out>` and renamed over it, so a failed
 //! write leaves `<out>` as it was.
-//! `--name` is the file's path in the tree (git's `%P`), which says its kind; without it, `<ours>` does.
+//! `--name` is the file's path in the tree (git's `%P`), which says its kind; without it, `<ours>` does. A binary
+//! document's file (M6 T13a) is never merged: one side's bytes stand whole, and where both changed it's ours,
+//! marked by the exit code alone, for a person to take a side.
 //!
 //! A clone turns it on with one `git config` line (docs/getting-started.md, "Merging documents"), naming the
 //! driver `.gitattributes` gives the document kinds.
@@ -51,6 +53,25 @@ fn run(args: Vec<String>) -> Result<bool, String> {
     };
     let sides = [read(&base)?, read(&ours)?, read(&theirs)?];
     let name = name.unwrap_or_else(|| ours.clone());
+    if let Some(kind) = sapphire_document::BinaryKind::of(&name) {
+        let (side, conflict) = sapphire_document::merge::binary(kind, &sides[0], &sides[1], &sides[2]);
+        let (bytes, said) = match side {
+            sapphire_document::merge::Side::Ours => (&sides[1], "kept ours"),
+            sapphire_document::merge::Side::Theirs => (&sides[2], "took theirs"),
+        };
+        put(out.as_deref(), bytes)?;
+        match &conflict {
+            Some(conflict) => eprintln!(
+                "sapphire_document merge: {}: not merged: {}",
+                name.display(),
+                conflict.why.as_deref().unwrap_or_default()
+            ),
+            None => {
+                eprintln!("sapphire_document merge: {}: a binary document, whole: {said}", name.display())
+            }
+        }
+        return Ok(conflict.is_none());
+    }
     let texts: Result<Vec<&str>, _> = sides.iter().map(|side| std::str::from_utf8(side)).collect();
     let Ok(&[base_text, ours_text, theirs_text]) = texts.as_deref() else {
         // Not text this crate can read: git's own merge, by lines of bytes, marked.

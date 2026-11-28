@@ -14,6 +14,12 @@
 //! holds, which is what the document model's rebase lays back on a file that moved on
 //! ([`crate::DocumentSet::recover`]). Nothing here writes a source: an offer taken becomes a document with
 //! unsaved bytes, or one in conflict with its file, and only a save writes it.
+//!
+//! A binary document's entry (M6 T13a, version 3) holds no text and no steps: its bytes are whole in a file beside
+//! it, named by their hash, which the entry holds, with the hash of the bytes its edits were made over
+//! ([`Unsaved::Bytes`], [`crate::DocumentSet::recover_binary`]). The bytes are written first, through a temporary
+//! of their own, and the entry after them, so a kill between the two leaves the last entry and the bytes it names;
+//! the bytes it named before go once the new entry is in place.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
@@ -28,12 +34,18 @@ use crate::disk::Temporary;
 use crate::record::HistoryStep;
 use crate::set::DocumentSet;
 
-/// What a new entry's `version` says: 2 holds its text's hash ([`JournalEntry::text_hash`]).
-pub const JOURNAL_VERSION: u32 = 2;
-/// The versions an entry may say: 1, the first, had no hash of its text, and still reads.
-const READS_VERSIONS: [u32; 2] = [1, JOURNAL_VERSION];
+/// The newest version an entry says: a binary document's ([`Unsaved::Bytes`]) is written at 3.
+pub const JOURNAL_VERSION: u32 = 3;
+/// What a text's entry says: 2 holds its text's hash ([`JournalEntry::text_hash`]), and 3 says no more of a
+/// text, so a text's entry stays at 2, which an editor from before binary documents reads.
+pub const TEXT_JOURNAL_VERSION: u32 = 2;
+/// The versions an entry may say: 1, the first, had no hash of its text, and 2 no binary documents; all still
+/// read, a text's at 3 too.
+const READS_VERSIONS: [u32; 3] = [1, 2, JOURNAL_VERSION];
 /// What an entry's file name ends with.
 const ENTRY_SUFFIX: &str = ".journal.ron";
+/// What the file of a binary document's bytes beside its entry ends with.
+const BYTES_SUFFIX: &str = ".journal.bytes";
 /// The file a session's lock is held on.
 const LOCK: &str = "session.lock";
 /// How long before a new session's start a session with no lock was last touched, for it to be one killed
@@ -46,7 +58,7 @@ const SESSION_NAMES: u32 = 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry {
-    /// [`JOURNAL_VERSION`].
+    /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a binary document's.
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
@@ -55,7 +67,7 @@ pub struct JournalEntry {
     /// The blake3 hash, in hex, of the bytes the file held when its edits began: what says whether the file
     /// has moved on since.
     pub disk: String,
-    /// The text, whole.
+    /// The text, whole. Empty for a binary document, whose bytes are beside the entry.
     pub text: String,
     /// The blake3 hash, in hex, of the text: a version 2 entry whose text doesn't have it doesn't read, so a
     /// text changed on disk is never taken back. Version 1 entries have none.
@@ -73,6 +85,9 @@ pub enum Unsaved {
     /// History couldn't say which edits weren't saved (after an undo past a save and a new edit, say), so this
     /// is the text they were made over, whole, and a rebase lays nothing back.
     Over(String),
+    /// A binary document's (from version 3): its bytes are whole in a file beside the entry, which this, their
+    /// blake3 hash in hex, names ([`Offer::bytes`]). Nothing is laid back by range on a file that moved on.
+    Bytes(String),
 }
 
 impl JournalEntry {
@@ -90,7 +105,26 @@ impl JournalEntry {
             None => Unsaved::Over(String::from_utf8_lossy(disk).into_owned()),
         };
         let text_hash = Some(hash_of(text.as_bytes()));
+        Self { version: TEXT_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+    }
+
+    /// The entry for a binary document's `bytes`, over `disk`, the bytes its file held when its edits began: the
+    /// bytes themselves go beside it ([`Journal::write`]).
+    #[must_use]
+    pub fn binary(id: AssetId, path: PathBuf, disk: &[u8], bytes: &[u8]) -> Self {
+        let text = String::new();
+        let text_hash = Some(hash_of(text.as_bytes()));
+        let unsaved = Unsaved::Bytes(hash_of(bytes));
         Self { version: JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+    }
+
+    /// The name of the file beside it that holds a binary document's bytes, by their hash: `None` for a text's.
+    #[must_use]
+    pub fn bytes_file_name(&self) -> Option<String> {
+        match &self.unsaved {
+            Unsaved::Bytes(hash) => Some(format!("{}.{hash}{BYTES_SUFFIX}", self.id)),
+            Unsaved::Steps(_) | Unsaved::Over(_) => None,
+        }
     }
 
     /// Reads an entry's text. One of a version this editor doesn't read, with anything it doesn't know, or (from
@@ -116,10 +150,28 @@ impl JournalEntry {
             (1, Some(_)) => {
                 return Err("a version 1 entry with a hash of its text, which only 2 has".to_owned());
             }
-            (JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
-            (JOURNAL_VERSION, Some(_)) => return Err("its text doesn't have the hash it holds".to_owned()),
-            (JOURNAL_VERSION, None) => return Err("a version 2 entry with no hash of its text".to_owned()),
+            (2 | JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
+            (2 | JOURNAL_VERSION, Some(_)) => {
+                return Err("its text doesn't have the hash it holds".to_owned());
+            }
+            (version @ (2 | JOURNAL_VERSION), None) => {
+                return Err(format!("a version {version} entry with no hash of its text"));
+            }
             (version, _) => return Err(refuse(version)),
+        }
+        if let Unsaved::Bytes(hash) = &entry.unsaved {
+            if entry.version < JOURNAL_VERSION {
+                return Err(format!(
+                    "a version {} entry of a binary document, which only 3 has",
+                    entry.version
+                ));
+            }
+            if !entry.text.is_empty() {
+                return Err("a binary document's entry with a text".to_owned());
+            }
+            if hash.len() != 64 || !hash.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+                return Err("a binary document's entry whose bytes' hash isn't one".to_owned());
+            }
         }
         Ok(entry)
     }
@@ -150,6 +202,7 @@ impl JournalEntry {
                 text
             }
             Unsaved::Over(base) => base.clone(),
+            Unsaved::Bytes(_) => return Err("it's a binary document's, with no text to edit over".to_owned()),
         };
         if hash_of(base.as_bytes()) != self.disk {
             return Err("what its edits were made over doesn't have the hash it holds".to_owned());
@@ -170,6 +223,26 @@ pub struct Offer {
     pub entry: JournalEntry,
     /// The entry's file.
     file: PathBuf,
+}
+
+impl Offer {
+    /// A binary document's bytes, from the file beside its entry, if they have the hash the entry holds.
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        let Unsaved::Bytes(hash) = &self.entry.unsaved else {
+            return Err("it's a text's entry, with no bytes beside it".to_owned());
+        };
+        let beside = self.bytes_file().expect("a binary document's");
+        let bytes = fs::read(&beside).map_err(|error| format!("{}: {error}", beside.display()))?;
+        if hash_of(&bytes) != *hash {
+            return Err(format!("{}: its bytes don't have the hash its entry holds", beside.display()));
+        }
+        Ok(bytes)
+    }
+
+    /// The file of its bytes, for a binary document's.
+    fn bytes_file(&self) -> Option<PathBuf> {
+        Some(self.file.with_file_name(self.entry.bytes_file_name()?))
+    }
 }
 
 /// What a journal has done, for a panel and a log (R9): the editor logs [`Self::counters`] when its session
@@ -202,6 +275,15 @@ impl JournalStats {
     }
 }
 
+/// What a session last wrote of a document.
+#[derive(Clone, Debug)]
+struct Written {
+    path: PathBuf,
+    revision: u64,
+    /// A binary document's bytes, beside its entry.
+    bytes: Option<PathBuf>,
+}
+
 /// One editor's session of the journal.
 #[derive(Debug)]
 pub struct Journal {
@@ -214,8 +296,9 @@ pub struct Journal {
     offers: Vec<Offer>,
     /// Entries it couldn't read, each with why: left where they are for a person to look at.
     unreadable: Vec<String>,
-    /// What it last wrote of each document: its path and its text's revision ([`crate::Document::revision`]).
-    written: BTreeMap<AssetId, (PathBuf, u64)>,
+    /// What it last wrote of each document: its path, its bytes' revision ([`crate::Document::revision`]), and for
+    /// a binary document the file its bytes are in.
+    written: BTreeMap<AssetId, Written>,
     writes: u64,
     failed: u64,
     bytes: u64,
@@ -323,10 +406,13 @@ impl Journal {
         let Some(at) = self.offers.iter().position(|offer| same_path(&offer.entry.path, path)) else {
             return Ok(false);
         };
-        match fs::remove_file(&self.offers[at].file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        let files = [Some(self.offers[at].file.clone()), self.offers[at].bytes_file()];
+        for file in files.iter().flatten() {
+            match fs::remove_file(file) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         let offer = self.offers.remove(at);
         if let Some(session) = offer.file.parent() {
@@ -347,7 +433,7 @@ impl Journal {
         }
     }
 
-    /// Writes an entry for each document in `documents` whose path or text changed since it last did, and
+    /// Writes an entry for each document in `documents` whose path or bytes changed since it last did, and
     /// takes this session's entry away for each that's saved, settled or closed. What failed is returned, and
     /// is tried again on the next call.
     pub fn write(&mut self, documents: &DocumentSet) -> Vec<(AssetId, io::Error)> {
@@ -355,31 +441,31 @@ impl Journal {
         let mut kept = BTreeMap::new();
         let mut written = std::mem::take(&mut self.written);
         for id in documents.ids() {
-            let (Some(path), Some(document)) = (documents.path(id), documents.any(id)) else { continue };
+            let (Some(path), Some(document)) = (documents.path(id), documents.file(id)) else { continue };
             if !document.is_dirty() {
                 continue;
             }
-            // By its revision, which every change of its text takes anew: no entry is made or hashed to pass over a
-            // document that hasn't changed, however large. (`is_dirty`, above, still compares its text with the
-            // file's bytes: one compare a frame.)
+            // By its revision, which every change of its bytes takes anew: no entry is made or hashed to pass over a
+            // document that hasn't changed, however large. (`is_dirty`, above, is a text's compare with the file's
+            // bytes, one a frame, and a binary document's count.)
             let revision = document.revision();
             if let Some(stamp) = written.remove(&id) {
-                if stamp.0 == path && stamp.1 == revision {
+                if stamp.path == path && stamp.revision == revision {
                     kept.insert(id, stamp);
                     continue;
                 }
                 written.insert(id, stamp);
             }
             let Some(entry) = documents.journal_entry(id) else { continue };
-            let text = entry.to_text();
-            let file = self.entry_file(id);
-            // Not flushed to the disk: the rename keeps it whole however the editor ends, which is what it's for.
-            match Temporary::beside_unflushed(&file, &text).and_then(|temporary| temporary.replace(&file)) {
-                Ok(()) => {
-                    self.writes += 1;
-                    self.bytes += text.len() as u64;
-                    written.remove(&id);
-                    kept.insert(id, (path.to_owned(), revision));
+            match self.write_entry(&entry, document.bytes()) {
+                Ok(bytes) => {
+                    let old = written.remove(&id);
+                    // The bytes the entry named before go once the new one is in place.
+                    if let Some(old) = old.and_then(|old| old.bytes).filter(|old| Some(old) != bytes.as_ref())
+                    {
+                        let _ = fs::remove_file(old);
+                    }
+                    kept.insert(id, Written { path: path.to_owned(), revision, bytes });
                 }
                 Err(error) => {
                     // What it last wrote of this one stays, which is older but still the document's.
@@ -391,16 +477,34 @@ impl Journal {
                 }
             }
         }
-        for id in written.keys() {
-            let file = self.entry_file(*id);
-            if let Err(error) = fs::remove_file(&file)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                failed.push((*id, error));
+        for (id, stamp) in &written {
+            let files = [Some(self.entry_file(*id)), stamp.bytes.clone()];
+            for file in files.iter().flatten() {
+                if let Err(error) = fs::remove_file(file)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    failed.push((*id, error));
+                }
             }
         }
         self.written = kept;
         failed
+    }
+
+    /// Writes one entry, and for a binary document its `bytes` beside it first: the file they're in, if they are.
+    fn write_entry(&mut self, entry: &JournalEntry, bytes: &[u8]) -> io::Result<Option<PathBuf>> {
+        // Neither is flushed to the disk: the rename keeps each whole however the editor ends, which is what it's for.
+        let beside = entry.bytes_file_name().map(|name| self.session.join(name));
+        if let Some(beside) = &beside {
+            Temporary::beside_bytes_unflushed(beside, bytes)?.replace(beside)?;
+            self.bytes += bytes.len() as u64;
+        }
+        let text = entry.to_text();
+        let file = self.entry_file(entry.id);
+        Temporary::beside_unflushed(&file, &text)?.replace(&file)?;
+        self.writes += 1;
+        self.bytes += text.len() as u64;
+        Ok(beside)
     }
 
     fn entry_file(&self, id: AssetId) -> PathBuf {

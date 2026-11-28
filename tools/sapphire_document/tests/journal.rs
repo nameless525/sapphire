@@ -343,16 +343,17 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     assert!(matches!(refused, SetError::Journal { .. }), "{refused}");
     assert_eq!(again.stats().open, 0);
 
-    let later = entry.to_text().replacen(&format!("version: {JOURNAL_VERSION}"), "version: 3", 1);
-    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 3"));
+    let later = entry.to_text().replacen("version: 2", "version: 4", 1);
+    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 4"));
     let unknown = entry.to_text().replacen("text:", "by: \"me\",\n    text:", 1);
     assert!(JournalEntry::parse(&unknown).is_err());
     // A later entry, with a field this editor doesn't know: refused by its version, not by the field.
-    let later = unknown.replacen(&format!("version: {JOURNAL_VERSION}"), "version: 3", 1);
+    let later = unknown.replacen("version: 2", "version: 4", 1);
     let why = JournalEntry::parse(&later).expect_err("another version");
-    assert!(why.contains("an entry of version 3"), "{why}");
+    assert!(why.contains("an entry of version 4"), "{why}");
 
-    // Version 2 holds its text's hash: a text changed since doesn't read, and isn't taken back.
+    // Version 2 holds its text's hash: a text changed since doesn't read, and isn't taken back. A text's entry
+    // stays at 2 beside binary documents' 3, so an editor from before them reads it.
     assert_eq!(entry.version, 2);
     let hash = entry.text_hash.clone().expect("a hash of its text");
     assert_eq!(hash, sapphire_document::journal::hash_of(entry.text.as_bytes()));
@@ -364,6 +365,11 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     let mut unhashed = entry.clone();
     unhashed.text_hash = None;
     assert!(JournalEntry::parse(&unhashed.to_text()).expect_err("no hash").contains("no hash"));
+    // A text's entry that says 3 reads as one at 2 does, and comes back.
+    let mut third = entry.clone();
+    third.version = JOURNAL_VERSION;
+    assert_eq!(JournalEntry::parse(&third.to_text()), Ok(third.clone()));
+    Kind::Moves.recover(&mut dir.set(), &third).expect("a text's version 3 entry comes back");
     // Version 1 had none, and still reads and comes back.
     let mut first = entry.clone();
     (first.version, first.text_hash) = (1, None);

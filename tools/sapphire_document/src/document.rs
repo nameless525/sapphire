@@ -47,12 +47,19 @@ pub struct StepId(u64);
 /// The next [`StepId`].
 static NEXT_STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The next revision any document takes, by opening or by a change of text: unique in this process, so a
+impl StepId {
+    /// An ID no step of any document, text or binary, has had in this process.
+    pub(crate) fn next() -> Self {
+        Self(NEXT_STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// The next revision any document takes, by opening or by a change of its bytes: unique in this process, so a
 /// document closed and opened again, or recovered in place, never repeats one an older text had.
 static NEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A revision of its own, from [`NEXT_REVISION`].
-fn next_revision() -> u64 {
+pub(crate) fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -66,16 +73,23 @@ struct Held {
 impl Held {
     /// `step`, with an ID of its own.
     fn new(step: HistoryStep) -> Self {
-        Self { id: StepId(NEXT_STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), step }
+        Self { id: StepId::next(), step }
     }
 }
 
-/// The text and a gesture's records at one moment, for a [`crate::set::DocumentSet`] to take an edit of several
-/// documents back to, inside a gesture: what [`Document::together`] keeps for one.
+/// A document's bytes and its gesture's at one moment, for a [`crate::set::DocumentSet`] to take an edit of
+/// several documents back to, inside a gesture: what [`Document::together`] keeps for one. A mark of one kind of
+/// document takes nothing back of another.
 #[derive(Clone, Debug)]
-pub struct Mark {
-    text: String,
-    records: Option<Vec<ChangeRecord>>,
+pub struct Mark(pub(crate) Marked);
+
+/// What a [`Mark`] holds, by the kind of document it's of.
+#[derive(Clone, Debug)]
+pub(crate) enum Marked {
+    /// The text, and a gesture's records.
+    Text { text: String, records: Option<Vec<ChangeRecord>> },
+    /// A binary document's stroke ([`crate::binary`]).
+    Binary(crate::binary::BinaryMark),
 }
 
 /// An edit that didn't land. The text is as it was.
@@ -901,19 +915,20 @@ where
     /// The text and what a gesture under way has recorded, now.
     #[must_use]
     pub fn mark(&self) -> Mark {
-        Mark {
+        Mark(Marked::Text {
             text: self.text.clone(),
             records: self.gesture.as_ref().map(|gesture| gesture.records.clone()),
-        }
+        })
     }
 
     /// Takes the text back to `mark`, inside the gesture it was made in, as [`Self::together`] does when its edit
     /// fails. A gesture that has ended since keeps what it did: nothing is taken back.
     pub fn roll_back(&mut self, mark: Mark) {
-        let (Some(gesture), Some(records)) = (&mut self.gesture, mark.records) else { return };
+        let Marked::Text { text, records } = mark.0 else { return };
+        let (Some(gesture), Some(records)) = (&mut self.gesture, records) else { return };
         gesture.records = records;
-        if mark.text != self.text {
-            self.set_raw_text(mark.text);
+        if text != self.text {
+            self.set_raw_text(text);
         }
     }
 

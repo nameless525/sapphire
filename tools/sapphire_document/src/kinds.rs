@@ -36,6 +36,7 @@ use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::prefab::Assembly;
 use sapphire_zone::{FoliageDocument, ZoneDocument};
 
+use crate::binary::BinaryKind;
 use crate::journal::JournalEntry;
 use crate::merge::{Merged, by_path};
 use crate::set::{DocumentSet, Noticed, SetError};
@@ -337,6 +338,19 @@ pub enum Kind {
     Colliders,
     Foliage,
     CueTable,
+}
+
+/// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): none ships yet. W14
+/// registers terrain's tiles here and G7 its own; the lib's own tests register a test tile.
+#[cfg(not(test))]
+const BINARY: &[BinaryKind] = &[];
+#[cfg(test)]
+const BINARY: &[BinaryKind] = &[crate::binary::test_kind::KIND];
+
+/// The binary kinds registered: what [`BinaryKind::of`] looks a file's name up in.
+#[must_use]
+pub const fn binary() -> &'static [BinaryKind] {
+    BINARY
 }
 
 /// What every material family's file name ends with.

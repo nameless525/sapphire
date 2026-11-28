@@ -893,7 +893,7 @@ fn asleep_nothing_runs_and_waking_settles_from_the_pose() {
     character.set_pose(away(200.0));
     let frame = character.frame_at(200.0, true, true);
     let work = character.springs.update(&mut character.pose, &frame);
-    assert_eq!(work, SpringWork { substeps: 0, wrote_pose: true });
+    assert_eq!(work, SpringWork { wrote_pose: true, entered: true, ..SpringWork::default() });
     assert!(
         character.world_of(TIP).abs_diff_eq(character.posed_tip(), 1e-4),
         "{} against {}",
@@ -970,17 +970,28 @@ fn a_strand_by_a_grounded_torsos_middle_keeps_its_side() {
     assert_eq!(torso_side(-1.0, 0.019, hold), -1.0);
 }
 
-/// Clearance solves every frame near the camera on Desktop-High, every fourth tick on the lighter tiers
-/// (Desktop-Low as the phones since M4 H7), half as often again past `near` on every tier, and holds
-/// past `far`.
+/// Clearance solves every frame in a close-up and every second tick out to `near` on Desktop-High, every
+/// fourth tick on Desktop-Low and every eighth on the phones (M6 J1; Desktop-High every frame and the
+/// phones every fourth before), half as often again past `near` on every tier, and holds past `far`.
+/// `FULL` is Desktop-High's before, every frame near, which `--spring-interval 1` gives a fight.
 #[test]
 fn clearance_solves_less_often_on_lighter_tiers_and_further_away() {
-    let [high, low, mobile, mobile_low] = SpringQuality::SHIPPED.map(|quality| quality.clearance);
-    assert_eq!(high.interval_at(2.0), Some(1));
+    let [shipped_high, low, mobile, mobile_low] = SpringQuality::SHIPPED.map(|quality| quality.clearance);
+    assert_eq!(shipped_high, ClearanceQuality::FULL, "until the band passes its probe");
+    let high = ClearanceQuality::DESKTOP_HIGH;
+    assert_eq!(high.interval_at(0.8), Some(1), "the look-dev face's shot");
+    assert_eq!(high.interval_at(3.0), Some(1), "the look-dev hero's shot");
+    assert_eq!(high.interval_at(high.close), Some(1));
+    assert_eq!(high.interval_at(high.close + 0.1), Some(2));
+    assert_eq!(high.interval_at(5.0), Some(2), "a fight's camera");
     assert_eq!(low.interval_at(2.0), Some(4));
-    assert_eq!(mobile.interval_at(2.0), Some(4));
+    assert_eq!(mobile.interval_at(2.0), Some(8));
     assert_eq!(mobile_low, mobile);
-    for clearance in [high, low, mobile] {
+    assert_eq!(ClearanceQuality::FULL.interval_at(2.0), Some(1));
+    assert_eq!(ClearanceQuality::FULL.interval_at(5.0), Some(1));
+    let entries = SpringQuality::SHIPPED.map(|quality| quality.entry);
+    assert_eq!(entries, [SpringEntry::Seed, SpringEntry::Seed, SpringEntry::Chain, SpringEntry::Chain]);
+    for clearance in [high, low, mobile, ClearanceQuality::FULL] {
         assert_eq!(clearance.interval_at(clearance.near), Some(clearance.interval));
         assert_eq!(clearance.interval_at(clearance.near + 0.1), Some(clearance.interval * 2));
         assert_eq!(clearance.interval_at(clearance.far), Some(clearance.interval * 2));
@@ -1211,7 +1222,8 @@ fn motion_survives_a_new_version_of_the_character() {
     };
     let mut new = Character::new(&rig(vec![other]), Substeps::Two);
     new.springs.continue_from(&old.springs);
-    assert_eq!(new.frame(strike, 34.0), SpringWork { substeps: 0, wrote_pose: true }, "settles");
+    let settled = SpringWork { wrote_pose: true, entered: true, ..SpringWork::default() };
+    assert_eq!(new.frame(strike, 34.0), settled, "settles");
 }
 
 /// A new version can swap one of a chain's colliders for one the old version hadn't, on a joint it

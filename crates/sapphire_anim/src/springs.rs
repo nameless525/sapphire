@@ -118,8 +118,10 @@
 //!   the last step was: one step behind, as the lead is one sub-step behind, so a chain moves on
 //!   smoothly through the frames that wait and never jumps on the frame that steps.
 //!
-//! Only the lead runs the clearance pass; the others hold it, and a lead joining the rotation sleeps it,
-//! so coming back to lead solves it whole.
+//! Only the lead runs the clearance pass; the others hold it, and a lead joining the rotation sleeps it.
+//! Coming back to lead begins an interval on that tick, so its parts solve on their own ticks of it as
+//! ever, never all on the frame of the return (M6 J1): until a part solves, it writes what it last drew,
+//! carried with the body, as it did while it waited.
 //!
 //! # Floor
 //!
@@ -140,7 +142,16 @@
 //! [`SpringBones::reset`] settles from the pose at the next update, with no motion, so a teleport or
 //! a cut never drags hair across the world. So does waking from [`SpringFrame::active`] false, which
 //! is how off-screen and far characters cost nothing: their sub-steps don't run, and neither does
-//! their second [`CharacterPose::finish`].
+//! their second [`CharacterPose::finish`]. So does a rig's first update.
+//!
+//! Settling is an entry, and an entry is seeded, not solved ([`SpringEntry`], M6 J1): each tail is put
+//! where the pose points its joint, at rest, with no motion and no sub-step run, and the clothes'
+//! clearance keeps what it holds (nothing after a cut or on a new rig, so the pose as animated; what it
+//! last drew after a wake) and begins an interval on the entry's tick, so the entry costs one tick's
+//! share of a solve rather than all of it. Each part's first solve after a cut takes no time as having
+//! passed, which puts it where a cut's solve would at once; after a wake it takes the time slept. A
+//! seeded chain at its pose's rest has no velocity to show, so the entry carries no pop; the clearance's
+//! parts land on their ticks as they would on any interval, eased as ever past the first.
 //!
 //! Once a chain has stopped moving and the pose and the character stand still, updates do nothing
 //! until one of them moves, so a settled character skins nothing.
@@ -173,6 +184,11 @@ pub const SPRING_TICK_HZ: u32 = 60;
 
 /// A tail slower than this, in meters a second, counts as still.
 const STILL_SPEED: f32 = 1e-3;
+/// How near the camera, in meters from the middle of the body, Desktop-High's clearance solves on every
+/// frame (M6 J1): the look-dev shots of the whole body (3.6 to 3.8 m) and nearer (the hero's at 3, the
+/// face's at 0.8), where the garment fills the frame, and a cut-in's stand. A fight's camera stands 4.5 to
+/// 5.5 m off (`default_camera.ron`).
+const CLOSE_UP: f32 = 4.0;
 /// How long every tail must stay still before the springs stop running, in ticks. A tail swinging on
 /// a low drag stands still at each end of its swing, so this is longer than a swing takes.
 const STILL_TICKS: u32 = 30;
@@ -233,6 +249,28 @@ fn torso_side(held: f32, offset: f32, hold: f32) -> f32 {
     }
 }
 
+/// How a rig's springs enter: on their first update, a wake, or a break in the pose (a cut, a teleport,
+/// a swap of characters), which [`SpringBones::reset`] says (M6 J1). The springs' tails settle at the
+/// pose either way; this is what the clothes' clearance does, on a character in the lead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpringEntry {
+    /// Seeded: the clearance keeps what it holds and begins an interval on the entry's tick, solving only
+    /// that tick's parts, and so does a lead's return to the lead (the `springs` module's docs, "Teleports,
+    /// cuts and sleeping").
+    #[default]
+    Seed,
+    /// Seeded, but an entry that holds nothing (a rig's first update, a cut, a teleport, a swap: not a wake)
+    /// also solves the chain the strands read, the garment posed, its envelopes' axes and the strands, on
+    /// its frame, leaving the residual and the face's locks to their ticks: no strand lies through the
+    /// shirt after a cut. The phones' (M6 J1), where an interval of 8 would show a seeded cut's strands for
+    /// up to seven ticks.
+    Chain,
+    /// Settled by solving, as before M6 J1: the entry solves every part of the clearance on its frame, and
+    /// the first update at an interval after it, or after a return to the lead, solves every part again.
+    /// Kept as the probe's arm (`--spring-entry settle`), never a tier's.
+    Settle,
+}
+
 /// How a quality tier runs springs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringQuality {
@@ -246,17 +284,21 @@ pub struct SpringQuality {
     pub stagger: StaggerQuality,
     /// How a character's cloth solves, and out to how far (M5 C4).
     pub cloth: ClothQuality,
+    /// How a rig's springs enter ([`SpringEntry`], M6 J1): seeded on the desktops, the chain solved on a
+    /// reset on the phones.
+    pub entry: SpringEntry,
 }
 
 impl SpringQuality {
     /// Desktop-High's: 120 Hz out to 40 m, clearance solved on every frame near the camera, and cloth at
-    /// 4 iterations out to 20 m.
+    /// 4 iterations out to 20 m. [`ClearanceQuality::DESKTOP_HIGH`]'s band waits on its timed probe.
     pub const DESKTOP_HIGH: Self = Self {
         substeps: Substeps::Two,
         distance: 40.0,
         clearance: ClearanceQuality::FULL,
         stagger: StaggerQuality::DESKTOP_HIGH,
         cloth: ClothQuality::DESKTOP_HIGH,
+        entry: SpringEntry::Seed,
     };
     /// Desktop-Low's: Desktop-High's springs, with clearance solved every fourth tick and cloth at 2
     /// iterations out to 12 m.
@@ -266,15 +308,18 @@ impl SpringQuality {
         clearance: ClearanceQuality::DESKTOP_LOW,
         stagger: StaggerQuality::LIGHT,
         cloth: ClothQuality::DESKTOP_LOW,
+        entry: SpringEntry::Seed,
     };
     /// Mobile-High's, and the phones' springs: one sub-step a tick, the 60 Hz VRM's parameters are tuned
-    /// at, out to 25 m, with clearance solved every fourth tick, and cloth at 2 iterations out to 10 m.
+    /// at, out to 25 m, with clearance solved every eighth tick, the chain solved on a reset entry, and
+    /// cloth at 2 iterations out to 10 m.
     pub const MOBILE: Self = Self {
         substeps: Substeps::One,
         distance: 25.0,
         clearance: ClearanceQuality::MOBILE,
         stagger: StaggerQuality::LIGHT,
         cloth: ClothQuality::MOBILE_HIGH,
+        entry: SpringEntry::Chain,
     };
     /// Mobile-Low's: the phones' springs, with cloth at 1 iteration.
     pub const MOBILE_LOW: Self = Self { cloth: ClothQuality::MOBILE_LOW, ..Self::MOBILE };
@@ -391,6 +436,10 @@ const FLOOR_FRICTION: f32 = 1.0;
 /// with the body: a strand turned off the shirt stays turned, relative to the chest.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearanceQuality {
+    /// Out to here, in meters from the camera, it solves on every frame that draws springs, however
+    /// short: a close-up, where the garment fills the frame and a correction held a tick could show. 0
+    /// for none.
+    pub close: f32,
     /// Ticks from one solve to the next out to [`Self::near`], on tick boundaries, so a replay solves
     /// on the same frames every time. 1 solves on every frame that draws springs, however short.
     pub interval: u32,
@@ -401,14 +450,26 @@ pub struct ClearanceQuality {
 }
 
 impl ClearanceQuality {
-    /// Every frame out to 12 m, every other tick out to 24 m.
-    pub const FULL: Self = Self { interval: 1, near: 12.0, far: 24.0 };
-    /// Every fourth tick, as the phones: 15 solves a second, near, each spread over four frames at 60
-    /// frames a second, with no forecast ahead (it runs only under 4 ticks). Every third tick until
+    /// Every frame out to 12 m and every other tick out to 24 m: Desktop-High's until M6 J1, and what
+    /// `--spring-interval 1` gives a fight.
+    pub const FULL: Self = Self { close: 0.0, interval: 1, near: 12.0, far: 24.0 };
+    /// Desktop-High's candidate (M6 J1), the arm `fight-springs-interval` prices against [`Self::FULL`],
+    /// which Desktop-High ships until it passes its kill line: every frame in a close-up, out to 4 m (the look-dev shots of the body
+    /// and nearer, and a cut-in's stand), every second tick out to 12 m, where a fight's camera stands,
+    /// and every fourth out to 24 m. Through the heroine's strike, her farthest vertex runs 40 mm
+    /// from where solving every tick puts it at p95 (two runs' paths apart, first counted with seeded entries) (111 mm at worst): about 10
+    /// pixels of a 1080-row frame at the fight's 5 m, against 16 for Desktop-Low's every fourth tick, and
+    /// 25 to 108 in the close-ups this keeps every frame for (`what_a_held_clearance_strays_from_a_solve_every_tick`).
+    pub const DESKTOP_HIGH: Self = Self { close: CLOSE_UP, interval: 2, ..Self::FULL };
+    /// Every fourth tick, as the phones were: 15 solves a second, near, each spread over four frames at
+    /// 60 frames a second, with no forecast ahead (it runs only under 4 ticks). Every third tick until
     /// M4 H7, whose half-weight forecast and three-way spread held p99 over Desktop-Low's budget.
     pub const DESKTOP_LOW: Self = Self { interval: 4, ..Self::FULL };
-    /// Every fourth tick: 15 solves a second, every other frame at 30 frames a second.
-    pub const MOBILE: Self = Self { interval: 4, ..Self::FULL };
+    /// Every eighth tick (M6 J1; every fourth before): 7.5 solves a second, each spread over four frames
+    /// at 30 frames a second, and every sixteenth past 12 m. A strand turns at most 9° a solve past a
+    /// cut's first, so at 8 ticks it follows a fast move at half Desktop-Low's rate: a correction over
+    /// that lies through the shirt for further intervals.
+    pub const MOBILE: Self = Self { interval: 8, ..Self::FULL };
 
     /// The ticks between solves for a character `distance` meters from the camera, or `None` to hold.
     #[must_use]
@@ -417,6 +478,8 @@ impl ClearanceQuality {
             None
         } else if distance > self.near {
             Some(self.interval.max(1) * 2)
+        } else if distance <= self.close {
+            Some(1)
         } else {
             Some(self.interval.max(1))
         }
@@ -506,6 +569,16 @@ pub struct SpringWork {
     /// Whether it wrote the pose and finished it, so its palette needs writing again. When it didn't,
     /// the pose is as it was.
     pub wrote_pose: bool,
+    /// Whether it was an entry ([`SpringEntry`]): it settled the tails at the pose rather than stepping.
+    pub entered: bool,
+    /// The parts of the clothes' clearance it solved (M6 J1): the garment posed, its envelopes' axes,
+    /// each strand, the residual and the face's locks. 0 for a character without one, and on a frame
+    /// that holds what it last solved.
+    pub clearance_parts: u32,
+    /// Whether the clearance solved every part at once: a whole solve, which an interval of 1 does on
+    /// every update and a longer one only when a frame comes a whole interval late, or on an entry
+    /// settled by solving ([`SpringEntry::Settle`]).
+    pub clearance_whole: bool,
 }
 
 /// A swinging joint's tail, in the world ([`SpringBones::tails`]).
@@ -932,6 +1005,8 @@ pub struct SpringBones {
 
     /// How it takes this frame ([`Self::set_pace`]).
     pace: SpringPace,
+    /// How it enters ([`Self::set_entry`]).
+    entry: SpringEntry,
     /// The sub-steps the step running covers: 1 but in a stride of a character taking turns.
     stride: u32,
     /// Each swing's rate over [`Self::stride`], when that is more than one.
@@ -1205,6 +1280,7 @@ impl SpringBones {
             clearance_interval: Some(1),
             cloth: None,
             pace: SpringPace::Lead,
+            entry: SpringEntry::Seed,
             stride: 1,
             stride_rates: vec![
                 Rate { keep: 1.0, force: 0.0, carry: 1.0, keep_end: 1.0, force_end: 0.0 };
@@ -1305,9 +1381,22 @@ impl SpringBones {
         self.clearance_interval = interval;
     }
 
+    /// Enters as `entry` says from now on ([`SpringEntry`]): seeded, as the desktops do; seeded with the
+    /// chain solved on a reset's frame, as the phones do; or settled by solving, the probe's arm.
+    pub fn set_entry(&mut self, entry: SpringEntry) {
+        self.entry = entry;
+    }
+
+    /// How it enters.
+    #[must_use]
+    pub fn entry(&self) -> SpringEntry {
+        self.entry
+    }
+
     /// Takes the next update as `pace` says: in the lead, a step in its turn, or waiting for it. Its
     /// tails go on from wherever they are, so a character changing pace doesn't pop. Leaving the lead,
-    /// the clothes' clearance holds what it last solved from then on; coming back, it solves whole.
+    /// the clothes' clearance holds what it last solved from then on; coming back, it begins an interval,
+    /// each part solving on its own tick of it, or solves whole on an entry settled by solving.
     pub fn set_pace(&mut self, pace: SpringPace) {
         if pace == self.pace {
             return;
@@ -1374,6 +1463,7 @@ impl SpringBones {
     /// swings the same joints the same way. Otherwise this settles at its next update. Cloth carries
     /// its iterations over; the sheets are this one's own ([`Self::set_cloth`]), set first.
     pub fn continue_from(&mut self, other: &Self) {
+        self.entry = other.entry;
         if let (Some(cloth), Some(old)) = (&mut self.cloth, &other.cloth) {
             cloth.continue_from(old);
         }
@@ -1495,14 +1585,22 @@ impl SpringBones {
         if self.settling {
             let wake_elapsed = (frame.ticks - self.drawn_at).max(0.0) as f32;
             self.settle(pose, frame);
+            let mut work = SpringWork { wrote_pose: true, entered: true, ..SpringWork::default() };
             if let Some(clearance) = &mut self.clearance {
-                if self.pace == SpringPace::Lead {
-                    clearance.settle(pose, wake_elapsed);
-                } else {
-                    clearance.update(pose, frame.ticks, 0.0, None);
-                }
+                let solved = match (self.pace, self.entry) {
+                    (SpringPace::Lead, SpringEntry::Settle) => clearance.settle(pose, wake_elapsed),
+                    (SpringPace::Lead, SpringEntry::Seed | SpringEntry::Chain) => clearance.enter(
+                        pose,
+                        frame.ticks,
+                        self.clearance_interval,
+                        wake_elapsed,
+                        self.entry == SpringEntry::Chain,
+                    ),
+                    _ => clearance.update(pose, frame.ticks, 0.0, None, self.entry),
+                };
+                (work.clearance_parts, work.clearance_whole) = solved;
             }
-            return SpringWork { substeps: 0, wrote_pose: true };
+            return work;
         }
         let ticks = frame.ticks.max(self.drawn_at);
         if self.pace == SpringPace::Wait {
@@ -1557,13 +1655,15 @@ impl SpringBones {
 
         self.note_stillness(due as u32, fastest, pose_moved || world_moved);
         self.draw(pose, ticks);
+        let mut work = SpringWork { substeps: due as u32, wrote_pose: true, ..SpringWork::default() };
         if let Some(clearance) = &mut self.clearance {
-            match self.pace {
-                SpringPace::Lead => clearance.update(pose, ticks, span, self.clearance_interval),
-                _ => clearance.update(pose, ticks, 0.0, None),
-            }
+            let solved = match self.pace {
+                SpringPace::Lead => clearance.update(pose, ticks, span, self.clearance_interval, self.entry),
+                _ => clearance.update(pose, ticks, 0.0, None, self.entry),
+            };
+            (work.clearance_parts, work.clearance_whole) = solved;
         }
-        SpringWork { substeps: due as u32, wrote_pose: true }
+        work
     }
 
     /// A frame waiting its turn: nothing steps, and the chains keep their turns from their parents, drawn
@@ -1576,9 +1676,9 @@ impl SpringBones {
         }
         self.draw(pose, ticks);
         if let Some(clearance) = &mut self.clearance {
-            clearance.update(pose, ticks, 0.0, None);
+            clearance.update(pose, ticks, 0.0, None, self.entry);
         }
-        SpringWork { substeps: 0, wrote_pose: true }
+        SpringWork { wrote_pose: true, ..SpringWork::default() }
     }
 
     /// One step `length` sub-steps long, ending `between` of the way from the last frame to this one:

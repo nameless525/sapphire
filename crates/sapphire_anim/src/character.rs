@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::SpringWork;
+
 /// How many jobs a frame's characters split into for each thread that runs them, the calling thread
 /// among them: more than one, so a dear character (the one on field, with its springs) doesn't leave
 /// the others waiting, and few enough that the job system's allocations don't grow with a crowd.
@@ -62,6 +64,14 @@ pub struct AnimStats {
     /// The time spring bones took, all characters together, including finishing their poses again.
     /// Within [`Self::time`], unless jobs ran side by side.
     pub spring_time: Duration,
+    /// Characters whose springs entered this frame (M6 J1): their first update, a wake or a break in their
+    /// pose, which seeds them from the pose ([`SpringEntry`](crate::SpringEntry)).
+    pub spring_entries: u32,
+    /// Characters whose clothes' clearance solved any of its parts this frame (M6 J1), of the parts it solved
+    /// all told, and of those that solved every part at once: a whole solve.
+    pub clearance_solves: u32,
+    pub clearance_parts: u32,
+    pub clearance_whole: u32,
     /// How many times these characters have jumped rather than moved, all told: what secondary motion
     /// starts over for ([`GraphPlayer::teleports`](crate::GraphPlayer::teleports)).
     pub teleports: u32,
@@ -69,6 +79,19 @@ pub struct AnimStats {
     pub ik: u32,
     /// Wall time of the whole of it, the jobs and handing their results over.
     pub time: Duration,
+}
+
+impl AnimStats {
+    /// Counts one character's springs this frame: what they did, `work`, in `time`.
+    pub fn count_springs(&mut self, work: SpringWork, time: Duration) {
+        self.springs += u32::from(work.wrote_pose);
+        self.spring_substeps += work.substeps;
+        self.spring_time += time;
+        self.spring_entries += u32::from(work.entered);
+        self.clearance_solves += u32::from(work.clearance_parts > 0);
+        self.clearance_parts += work.clearance_parts;
+        self.clearance_whole += u32::from(work.clearance_whole);
+    }
 }
 
 #[cfg(test)]

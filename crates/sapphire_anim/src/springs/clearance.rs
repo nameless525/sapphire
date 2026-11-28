@@ -10,7 +10,7 @@ use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Affine3A, Quat, Vec3};
 use underarm::Underarm;
 
-use super::{CharacterPose, Frame, Placed};
+use super::{CharacterPose, Frame, Placed, SpringEntry};
 use crate::Bind;
 
 const CELL: f32 = 0.01;
@@ -40,6 +40,10 @@ const AHEAD_AXIS_COST: u32 = 105;
 const STRAND_COST: u32 = 6;
 const RESIDUAL_COST: u32 = 303;
 const FACE_LOCK_COST: u32 = 131;
+/// A part's pending ticks start here at a cut ([`Clearance::enter`]): from here on it has not solved since
+/// one, so its next solve takes no time as having passed, as across a cut, while the ticks it has waited
+/// still count past it (M6 J1).
+const CUT: f64 = 1e9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Influence {
@@ -461,9 +465,14 @@ pub(super) struct Clearance {
     /// forecast: the strands' solves forecast their own probes as far.
     forecast: f32,
     /// Per part of a solve ([`Self::parts`]), the presented ticks drawn since it last solved, which it
-    /// takes as its elapsed time when it next does.
+    /// takes as its elapsed time when it next does: [`CUT`] and up since a cut it hasn't solved since, which
+    /// it takes as no time at all, so it solves as across a cut ([`Self::enter`]).
     pending: Vec<f64>,
-    /// The tick of the last update at an interval: `None` solves every part at the next.
+    /// Per part, the presented ticks drawn since it last solved or the character last entered: a part held
+    /// two whole intervals is due whatever its tick ([`Self::due`]).
+    held: Vec<f64>,
+    /// The tick of the last update at an interval: `None` begins an interval at the next, or solves every
+    /// part there after an entry settled by solving ([`Self::due`]).
     last: Option<i64>,
     /// The tick of its interval the next tick drawn is: the parts from here on haven't solved in it.
     phase: u32,
@@ -487,7 +496,11 @@ struct Spread {
 
 impl Spread {
     fn new(parts: usize) -> Self {
-        Self { interval: 1, ticks: vec![0; parts], loads: vec![0] }
+        // Room for the longest interval a tier runs (the phones' 16 past `near`, M6 J1), so fitting any
+        // allocates nothing once the fit is made.
+        let mut loads = Vec::with_capacity(16);
+        loads.push(0);
+        Self { interval: 1, ticks: vec![0; parts], loads }
     }
 
     /// Spreads the parts over `interval` ticks by `cost`, those not `free` in order: the least load a
@@ -745,6 +758,7 @@ impl Clearance {
             underarm,
             forecast: 0.0,
             pending: vec![0.0; parts],
+            held: vec![0.0; parts],
             last: None,
             phase: 0,
             spread: Spread::new(parts),
@@ -774,6 +788,12 @@ impl Clearance {
         u32::MAX >> (32 - self.pending.len())
     }
 
+    /// The parts the strands read, and the strands: the garment posed, its envelopes' axes and each strand,
+    /// which a reset entry solves on its frame when it solves the chain ([`SpringEntry::Chain`]).
+    fn chain_parts(&self) -> u32 {
+        (1 << self.residual_part()) - 1
+    }
+
     /// What a part of the solve costs at `interval`, for [`Spread`] to balance. The forecast envelope's
     /// axes cost nothing where the interval is too long for a forecast, and a part absent nothing.
     fn cost(&self, part: usize, interval: u32) -> u32 {
@@ -800,9 +820,13 @@ impl Clearance {
         if let Some(face) = &mut self.short_face {
             face.reset();
         }
+        if let Some(underarm) = &mut self.underarm {
+            underarm.reset();
+        }
         self.has_history = false;
         self.waking = false;
         self.pending.fill(0.0);
+        self.held.fill(0.0);
         self.last = None;
         for strand in &mut self.strands {
             strand.relief = Relief::default();
@@ -814,7 +838,10 @@ impl Clearance {
         // orientation and discard only the motion estimate, which has a gap now.
         self.has_history = false;
         self.waking = true;
-        self.pending.fill(0.0);
+        // A part that hasn't solved since a cut still lands as across it when it does.
+        for pending in &mut self.pending {
+            *pending = if *pending >= CUT { CUT } else { 0.0 };
+        }
         self.last = None;
         if let Some(residual) = &mut self.residual {
             residual.sleep();
@@ -824,53 +851,120 @@ impl Clearance {
         }
     }
 
-    pub(super) fn settle(&mut self, pose: &mut CharacterPose, wake_elapsed: f32) {
+    /// An entry settled by solving ([`SpringEntry::Settle`]): every part, over the time slept after a
+    /// wake, or as across a cut. Says how many parts it solved, and that it solved them all.
+    pub(super) fn settle(&mut self, pose: &mut CharacterPose, wake_elapsed: f32) -> (u32, bool) {
         let elapsed = self.waking.then_some(wake_elapsed);
         self.waking = false;
-        self.solve_all(pose, elapsed);
+        self.solve_all(pose, elapsed)
+    }
+
+    /// An entry seeded ([`SpringEntry::Seed`], M6 J1): it keeps what it holds (nothing after a cut, what it
+    /// last drew after a wake), and its interval begins at `ticks`, so this update solves only the parts
+    /// on the interval's first tick, as [`Self::update`] at `interval` would on any, and the rest on theirs.
+    /// Each part's first solve takes the time slept after a wake, as a settled entry's would, or no time
+    /// across a cut, so it goes where a cut's solve puts it at once. A part too far away to solve before
+    /// then eases in when it does. With `chain` ([`SpringEntry::Chain`]) an entry that holds nothing, a reset
+    /// rather than a wake, also solves the garment, its axes and the strands on its frame, so no strand lies
+    /// as the animation put it. Says what it solved, as [`Self::update`].
+    pub(super) fn enter(
+        &mut self,
+        pose: &mut CharacterPose,
+        ticks: f64,
+        interval: Option<u32>,
+        wake_elapsed: f32,
+        chain: bool,
+    ) -> (u32, bool) {
+        let reset = !self.waking;
+        let since = if reset { CUT } else { f64::from(wake_elapsed) };
+        self.waking = false;
+        for pending in &mut self.pending {
+            // A wake keeps a part's cut since it slept.
+            *pending = if *pending >= CUT { CUT } else { since };
+        }
+        self.held.fill(0.0);
+        self.last = None;
+        let chain = if chain && reset { self.chain_parts() } else { 0 };
+        self.solve(pose, ticks, 0.0, interval, SpringEntry::Seed, chain)
     }
 
     /// Solves every part over `elapsed`, `None` across a cut.
-    fn solve_all(&mut self, pose: &mut CharacterPose, elapsed: Option<f32>) {
+    fn solve_all(&mut self, pose: &mut CharacterPose, elapsed: Option<f32>) -> (u32, bool) {
         self.pending.fill(0.0);
-        self.run(pose, self.every_part(), |_| elapsed);
+        let due = self.every_part();
+        self.run(pose, due, |_| elapsed);
+        self.solved(due);
+        (due.count_ones(), true)
+    }
+
+    /// Notes the parts in `due` as solved now ([`Self::held`]).
+    fn solved(&mut self, due: u32) {
+        for (part, held) in self.held.iter_mut().enumerate() {
+            if due & 1 << part != 0 {
+                *held = 0.0;
+            }
+        }
     }
 
     /// Solves the parts whose ticks in `interval` have come round since the update before, each taking
     /// every tick drawn since it last solved as its elapsed time, and writes what the others last
     /// solved. An interval of 1 solves every part on every update with `span`, the ticks since the
-    /// last, and `None` holds.
-    pub(super) fn update(&mut self, pose: &mut CharacterPose, ticks: f64, span: f64, interval: Option<u32>) {
-        for pending in &mut self.pending {
+    /// last, and `None` holds. `entry` says what the first update at an interval does ([`Self::due`]).
+    /// Says how many parts it solved, and whether that was every one.
+    pub(super) fn update(
+        &mut self,
+        pose: &mut CharacterPose,
+        ticks: f64,
+        span: f64,
+        interval: Option<u32>,
+        entry: SpringEntry,
+    ) -> (u32, bool) {
+        self.solve(pose, ticks, span, interval, entry, 0)
+    }
+
+    /// [`Self::update`], solving `also` beside what is due where it solves at all.
+    fn solve(
+        &mut self,
+        pose: &mut CharacterPose,
+        ticks: f64,
+        span: f64,
+        interval: Option<u32>,
+        entry: SpringEntry,
+        also: u32,
+    ) -> (u32, bool) {
+        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
             *pending += span;
+            *held += span;
         }
         let due = match interval {
-            None => 0,
+            None => {
+                // A cut long enough past that it isn't solved before it holds eases in when it solves.
+                for pending in self.pending.iter_mut().filter(|pending| **pending >= CUT) {
+                    *pending = 0.0;
+                }
+                // Held counts only at an interval, so a return to the lead begins its interval as ever.
+                self.held.fill(0.0);
+                0
+            }
             Some(0 | 1) => {
                 self.last = None;
                 self.every_part()
             }
-            Some(interval) => self.due(ticks.floor() as i64, interval),
+            Some(interval) => self.due(ticks.floor() as i64, interval, entry) | also,
         };
-        self.run(pose, due, |pending| Some(pending as f32));
+        self.run(pose, due, |pending| (pending < CUT).then_some(pending as f32));
+        self.solved(due);
+        (due.count_ones(), due != 0 && due == self.every_part())
     }
 
     /// The parts due at `tick`, a bit each: those on the ticks of `interval` this update reaches from
     /// where the last left off. An interval runs to its end before the next begins, so its parts solve
     /// in their order even where a frame draws more than one tick, and its last frame leaves any ticks
-    /// over. The first update at an interval, or one a whole interval late, solves every part and
-    /// begins the next.
-    fn due(&mut self, tick: i64, interval: u32) -> u32 {
-        let Some(last) = self.last else {
-            self.last = Some(tick);
-            self.phase = 0;
-            return self.every_part();
-        };
-        let ticks = tick - last;
-        if ticks <= 0 {
-            return 0;
-        }
-        self.last = Some(tick);
+    /// over. One a whole interval late solves every part and begins the next. The first update at an
+    /// interval (after an entry, a return to the lead or a new fit) begins one on `tick`, solving that
+    /// tick's parts, or, for an entry settled by solving, solves every part and begins the next at the
+    /// tick after.
+    fn due(&mut self, tick: i64, interval: u32, entry: SpringEntry) -> u32 {
         if self.spread.interval != interval {
             let mut costs = [0; 32];
             for (part, cost) in costs.iter_mut().enumerate().take(self.pending.len()) {
@@ -880,6 +974,23 @@ impl Clearance {
             self.spread.fit(interval, |part| costs[part], |part| part > residual);
             self.phase = 0;
         }
+        let ticks = match self.last {
+            None if entry == SpringEntry::Settle => {
+                self.last = Some(tick);
+                self.phase = 0;
+                return self.every_part();
+            }
+            // The interval's first tick, as if the last update had ended the one before on the tick before.
+            None => {
+                self.phase = 0;
+                1
+            }
+            Some(last) => tick - last,
+        };
+        if ticks <= 0 {
+            return 0;
+        }
+        self.last = Some(tick);
         if ticks >= i64::from(interval) {
             self.phase = 0;
             return self.every_part();
@@ -890,6 +1001,15 @@ impl Clearance {
         let mut due = 0;
         for (part, &at) in self.spread.ticks.iter().enumerate() {
             if (from..to).contains(&at) {
+                due |= 1 << part;
+            }
+        }
+        // A part held two whole intervals is due whatever its tick: an interval begun again every frame or
+        // two (a lead straddling a band's edge, leaving and coming back, waking at a frustum's edge) would
+        // otherwise never reach the parts on its later ticks (M6 J1).
+        let starved = 2.0 * f64::from(interval);
+        for (part, &held) in self.held.iter().enumerate() {
+            if held >= starved {
                 due |= 1 << part;
             }
         }
@@ -923,8 +1043,9 @@ impl Clearance {
         self.has_history = old.has_history;
         self.waking = old.waking;
         self.pending.copy_from_slice(&old.pending);
-        // This one's garment has no envelope yet, so its next update solves every part, the garment's
-        // motion measured from where the old one last posed it.
+        self.held.copy_from_slice(&old.held);
+        // This one's garment has no envelope yet, so its next update begins an interval (or, settled by
+        // solving, solves every part), the garment's motion measured from where the old one last posed it.
         self.last = None;
         self.posed_shirt.copy_from_slice(&old.posed_shirt);
         self.posed_limbs.copy_from_slice(&old.posed_limbs);
@@ -1357,7 +1478,7 @@ fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Joint, JointTransform, Skeleton, SpringBones, SpringFrame};
+    use crate::{Joint, JointTransform, Skeleton, SpringBones, SpringFrame, SpringPace};
     use sapphire_assets::rig::{CharacterRig, Spring, SpringJoint, SpringTip};
 
     #[test]
@@ -1627,6 +1748,7 @@ mod tests {
             underarm: None,
             forecast: 0.0,
             pending: vec![0.0; Clearance::parts(1)],
+            held: vec![0.0; Clearance::parts(1)],
             last: None,
             phase: 0,
             spread: Spread::new(Clearance::parts(1)),
@@ -1669,7 +1791,7 @@ mod tests {
         let mut update = |clearance: &mut Clearance, ticks: f64, span: f64, interval| {
             pose.locals_mut()[1].rotation = rest;
             pose.finish();
-            clearance.update(&mut pose, ticks, span, interval);
+            clearance.update(&mut pose, ticks, span, interval, SpringEntry::Settle);
             degrees_between(pose.locals()[1].rotation, rest)
         };
         let strand = Clearance::strand_part(0);
@@ -1717,9 +1839,159 @@ mod tests {
         let mut reference = turned_strand().3;
         reference.solve_all(&mut turned_strand().0, Some(1.0));
         let (mut pose, _, _, mut every) = turned_strand();
-        every.update(&mut pose, 8.25, 1.0, Some(1));
+        every.update(&mut pose, 8.25, 1.0, Some(1), SpringEntry::Seed);
         assert_eq!(every.strands[0].relief, reference.strands[0].relief);
-        every.update(&mut pose, 8.5, 0.25, Some(1));
+        every.update(&mut pose, 8.5, 0.25, Some(1), SpringEntry::Seed);
         assert_ne!(every.strands[0].relief, reference.strands[0].relief);
+    }
+
+    /// A seeded entry (M6 J1) solves only its interval's first tick, the garment posed, with the strand
+    /// holding what it held: nothing turns on the entry's frame but what a tick's share of the solve
+    /// does. The strand solves on its own tick, and its first solve after a cut goes where a cut's whole
+    /// solve would, and after a wake where one over the time slept would. An entry settled by solving
+    /// solves every part on its frame, and again on the first update at the interval.
+    #[test]
+    fn a_seeded_entry_solves_its_intervals_first_tick_and_each_part_on_its_own() {
+        let strand = Clearance::strand_part(0);
+        let (fresh, ..) = turned_strand();
+        let rest = fresh.locals()[1].rotation;
+        let posed = || {
+            let (mut pose, ..) = turned_strand();
+            pose.locals_mut()[1].rotation = rest;
+            pose.finish();
+            pose
+        };
+        let mut pose = posed();
+        // Each update reads the pose as the animation made it, as a frame does.
+        let mut update = |clearance: &mut Clearance, ticks: f64| {
+            pose.locals_mut()[1].rotation = rest;
+            pose.finish();
+            clearance.update(&mut pose, ticks, 1.0, Some(4), SpringEntry::Seed)
+        };
+        let relief = |clearance: &Clearance| clearance.strands[0].relief;
+        for (wake, elapsed) in [(None, None), (Some(6.0), Some(9.0))] {
+            let mut entering = turned_strand().3;
+            if wake.is_some() {
+                entering.sleep();
+            }
+            let held = relief(&entering);
+            let mut reference = turned_strand().3;
+            reference.solve_all(&mut posed(), elapsed);
+            let (parts, whole) = entering.enter(&mut posed(), 8.0, Some(4), wake.unwrap_or(0.0), false);
+            assert!(parts > 0 && parts < Clearance::parts(1) as u32 && !whole, "{parts} parts");
+            assert_eq!((entering.spread.ticks[POSE], entering.spread.ticks[strand]), (0, 3));
+            assert_eq!(relief(&entering), held, "the strand holds what it held");
+            for ticks in [9.0, 10.0] {
+                assert!(!update(&mut entering, ticks).1);
+                assert_eq!(relief(&entering), held);
+            }
+            update(&mut entering, 11.0);
+            assert_ne!(relief(&entering), held, "{wake:?}");
+            assert_eq!(
+                relief(&entering),
+                relief(&reference),
+                "{wake:?}: as across the cut, or over the sleep"
+            );
+            assert_eq!(entering.pending[strand], 0.0);
+        }
+        // Solving the chain: a reset's entry turns the strand out on its frame, where a cut's whole solve
+        // puts it; a wake's holds what it held, seeded.
+        let mut reference = turned_strand().3;
+        reference.solve_all(&mut posed(), None);
+        let mut chained = turned_strand().3;
+        let (parts, _) = chained.enter(&mut posed(), 8.0, Some(4), 0.0, true);
+        assert!(parts >= chained.chain_parts().count_ones(), "{parts}");
+        assert_eq!(relief(&chained), relief(&reference), "the chain lands as across the cut");
+        let mut woken = turned_strand().3;
+        woken.sleep();
+        let held = relief(&woken);
+        woken.enter(&mut posed(), 8.0, Some(4), 6.0, true);
+        assert_eq!(relief(&woken), held, "a wake stays seeded");
+        // A cut while asleep still lands as across it once the strand solves.
+        let mut slept = turned_strand().3;
+        slept.reset();
+        slept.pending.fill(CUT);
+        slept.sleep();
+        assert!(slept.pending.iter().all(|&pending| pending == CUT));
+        let mut settled = turned_strand().3;
+        assert_eq!(settled.settle(&mut posed(), 0.0), (Clearance::parts(1) as u32, true));
+        let mut pose = posed();
+        assert!(settled.update(&mut pose, 9.0, 1.0, Some(4), SpringEntry::Settle).1, "and whole again");
+    }
+
+    /// A character that leaves the lead and comes back (M6 J1) begins an interval on its return, solving
+    /// that tick's parts, the strand holding what it drew as it waited and solving on its own tick; an
+    /// entry settled by solving comes back whole. A rig's entry seeded at an interval solves a tick's
+    /// share; settled, the whole.
+    #[test]
+    fn a_return_to_the_lead_spreads_its_solve() {
+        for entry in [SpringEntry::Seed, SpringEntry::Chain, SpringEntry::Settle] {
+            let (mut pose, mut springs, mut frame, clearance) = turned_strand();
+            let rest = pose.locals()[1].rotation;
+            springs.clearance = Some(Box::new(clearance));
+            springs.set_entry(entry);
+            springs.set_clearance_interval(Some(4));
+            frame.pose_moved = true;
+            let mut next = |springs: &mut SpringBones, pace: SpringPace| {
+                springs.set_pace(pace);
+                frame.ticks += 1.0;
+                pose.locals_mut()[1].rotation = rest;
+                pose.finish();
+                springs.update(&mut pose, &frame)
+            };
+            let relief =
+                |springs: &SpringBones| springs.clearance.as_ref().expect("fitted").strands[0].relief;
+            for _ in 0..8 {
+                next(&mut springs, SpringPace::Lead);
+            }
+            let work = next(&mut springs, SpringPace::Step);
+            assert_eq!(work.clearance_parts, 0, "{entry:?}: a character taking turns holds");
+            let drawn = relief(&springs);
+            let back = next(&mut springs, SpringPace::Lead);
+            match entry {
+                SpringEntry::Seed | SpringEntry::Chain => {
+                    assert!(back.clearance_parts > 0 && !back.clearance_whole, "{back:?}");
+                    assert_eq!(relief(&springs), drawn, "the strand holds what it drew");
+                    for _ in 0..2 {
+                        next(&mut springs, SpringPace::Lead);
+                        assert_eq!(relief(&springs), drawn);
+                    }
+                    next(&mut springs, SpringPace::Lead);
+                    assert_ne!(relief(&springs), drawn, "and solves on its own tick");
+                }
+                SpringEntry::Settle => assert!(back.clearance_whole, "{back:?}"),
+            }
+            springs.reset();
+            let entered = next(&mut springs, SpringPace::Lead);
+            assert!(entered.entered, "{entry:?}");
+            if entry == SpringEntry::Seed {
+                assert!(!entered.clearance_whole, "{entered:?}");
+            }
+            if entry == SpringEntry::Settle {
+                assert!(entered.clearance_whole, "{entered:?}");
+            }
+        }
+    }
+
+    /// An interval begun again every frame (a lead straddling a band's edge, 2 and 4 by turns) still
+    /// solves a strand on a later tick of the spread within two of the longer intervals (M6 J1).
+    #[test]
+    fn an_interval_begun_again_every_frame_starves_no_part() {
+        let (fresh, ..) = turned_strand();
+        let rest = fresh.locals()[1].rotation;
+        let (mut pose, _, _, mut clearance) = turned_strand();
+        let strand = Clearance::strand_part(0);
+        let mut solved = Vec::new();
+        for tick in 1..=24 {
+            pose.locals_mut()[1].rotation = rest;
+            pose.finish();
+            let interval = if tick % 2 == 0 { 2 } else { 4 };
+            clearance.update(&mut pose, f64::from(tick), 1.0, Some(interval), SpringEntry::Seed);
+            if clearance.held[strand] == 0.0 {
+                solved.push(tick);
+            }
+        }
+        assert!(!solved.is_empty() && solved.windows(2).all(|pair| pair[1] - pair[0] <= 8), "{solved:?}");
+        assert!(solved[0] <= 8, "{solved:?}");
     }
 }

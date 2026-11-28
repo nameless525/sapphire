@@ -242,6 +242,11 @@ impl Underarm {
         pose.weights_mut()[self.target] = 0.0;
     }
 
+    /// Lets the relief go, as a cut does: nothing held until it solves again.
+    pub(super) fn reset(&mut self) {
+        self.weight = 0.0;
+    }
+
     /// Gives the relief the weight the last solve did.
     pub(super) fn hold(&self, pose: &mut CharacterPose) {
         pose.weights_mut()[self.target] = self.weight;

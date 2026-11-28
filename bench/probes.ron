@@ -312,7 +312,8 @@
             // The light step's whole cost without the exit walk's crowd and hub: the tour from dusk with the hour
             // held against running at the exit walk's day length. The running arm ends each phase near 21:24 (3,800
             // frames at 60 Hz, 63 s of a 935 s day), so a third arm holds that hour: running against held splits
-            // into the steps' redraws and the night's own light.
+            // into the steps' redraws and the night's own light. The running arm takes every step on its frame
+            // (`--light-latch off`, M6 S1): the whole cost, which S1's kill line reads, whatever the tiers latch.
             (
                 name: "running-hour",
                 about: "the tour from dusk with the hour held against running at the exit walk's day length, and held at the hour the running arm ends",
@@ -325,7 +326,7 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "held", args: ["--time-of-day", "19.75"]),
-                    (name: "running", args: ["--time-of-day", "19.75", "--day-length", "935"]),
+                    (name: "running", args: ["--time-of-day", "19.75", "--day-length", "935", "--light-latch", "off"]),
                     (name: "held-late", args: ["--time-of-day", "21.4"]),
                 ],
                 rows: ["gpu frame", "gpu shadows", "gpu main", "shadow triangles", "cascades drawn"],
@@ -597,6 +598,29 @@
                 ],
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["J1"],
+            ),
+            // S1: the shadows' latch on the key light (M6 S1), on `running-hour`'s tour from dusk: the hour held
+            // against running with the tier's latch, S1's done when and S2's measure first. `running-hour` runs the
+            // unlatched arm, S1's kill line; the held arm is here again so the done when compares within a sitting.
+            (
+                name: "light-latch",
+                about: "the tour from dusk with the hour held against running with the shadows' latch",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "held", args: []),
+                    (name: "latched", args: ["--day-length", "935"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu shadows", "cascades drawn", "shadow triangles", "light steps",
+                    "light steps held",
+                ],
+                settles: ["S1", "S2"],
             ),
         ],
     ),

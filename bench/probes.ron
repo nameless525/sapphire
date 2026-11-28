@@ -647,6 +647,27 @@
                 rows: ["gpu frame", "gpu main", "received map slots", "received capsule slots"],
                 settles: ["P1"],
             ),
+            // P1's twin on the arena's party fight by `pk-terms`' exact arguments: the cap against four maps. Its
+            // receivers read 33 maps a frame at p50 with four and 21 with two (counted on the `ci` cook), so
+            // `pk-terms`' own-shadows arm bounds the term but not what the cap takes from it.
+            (
+                name: "received-slots-party",
+                about: "the arena's party fight on Desktop-High with the received character shadows capped at two maps, against four",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                trace: true,
+                variants: [
+                    (name: "base", args: []),
+                    (name: "four-maps", args: ["--received-maps", "4"]),
+                ],
+                rows: ["gpu frame", "gpu main", "received map slots", "received capsule slots"],
+                settles: ["P1"],
+            ),
         ],
     ),
 )

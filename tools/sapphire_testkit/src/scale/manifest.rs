@@ -1116,7 +1116,7 @@ mod tests {
         let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         let probes = ScaleBench::parse(PROBES).unwrap();
         let (party, district) = (batch.run("party-kinds").unwrap(), batch.run("district-fight").unwrap());
-        for run in ["pk-terms", "pk-scale", "pk-scale-mh", "pk-lods", "pk-switches"] {
+        for run in ["pk-terms", "pk-scale", "pk-scale-mh", "pk-lods", "pk-switches", "received-slots-party"] {
             let probe = probes.run(run).unwrap();
             assert_eq!((&probe.args, probe.frames), (&party.args, party.frames), "{run}");
         }

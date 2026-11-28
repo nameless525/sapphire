@@ -192,6 +192,7 @@ pub mod samples;
 pub mod scaffold;
 pub mod script;
 pub mod skeleton;
+pub mod terrain;
 #[cfg(test)]
 mod test_util;
 pub mod texture;

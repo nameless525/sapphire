@@ -152,7 +152,7 @@
 //! colliders' triangulation ([`crate::nav::TRIANGULATION`]) and the colliders' key, so a moved placement recooks none. Each that names no reflection probe has one placed for
 //! it, baked with the document's ([`sapphire_zone::WaterBody::placed_probe`]). The `.szone` names each surface's
 //! mesh outside its digest; a zone without water cooks as it did but for the cooked version
-//! (`sapphire_zone::Zone::VERSION`, 15).
+//! (`sapphire_zone::Zone::VERSION`, 16).
 //!
 //! Each river is also read along its own points (M6 H3a, [`river`]): its stretches' current and slope, its falls
 //! and its effect sites, its rapids on the zone's colliders when it names any, into the `.szone`'s presentation
@@ -163,6 +163,16 @@
 //! `grove.trunks.scol`, its colliders with every trunk joined ([`trunks`]), which the `.szone`'s simulation half
 //! names in place of the document's `colliders`, and which the navmesh bakes from. Only such a zone moves its
 //! digest.
+//!
+//! # Terrain
+//!
+//! A document with `terrain` (M6 W12a) names a terrain document's sidecar ID, which the plan reads and checks
+//! before anything cooks, with its layer table and a tile a cell ([`terrain`]). Each cell makes a `.sterrain`, a
+//! sub-asset of the zone (`hills.terrain.2.-1.sterrain`), its tile at the cook's spacing (1 m on the desktop, 2 m
+//! on a phone). The `.szone`'s simulation half holds every cell's heights whole and its holes, the same on every
+//! cook and in its digest, and its presentation names the layer table and each cell's tile outside it. Its key
+//! holds the terrain document, the table and every tile; a tile's holds its own bytes, the range and the table.
+//! A zone without it cooks as it did but for the cooked version, and keeps its digest.
 //!
 //! # Atmosphere volumes
 //!
@@ -217,6 +227,7 @@ pub mod claims;
 mod levels_tests;
 pub mod river;
 pub mod scatter;
+pub mod terrain;
 pub mod trunks;
 pub mod water;
 
@@ -325,6 +336,25 @@ pub enum ZoneCookError {
         #[source]
         source: ZoneError,
     },
+    /// The terrain document or layer table a zone names doesn't read, a field of it is wrong, or its tiles' edges
+    /// differ: the error names the field (M6 W12a).
+    #[error("`terrain`: {}", path.display())]
+    Terrain {
+        path: PathBuf,
+        #[source]
+        source: ZoneError,
+    },
+    /// A tile of a zone's terrain doesn't read, or a sample of it is wrong (M6 W12a).
+    #[error("`terrain.tiles ({}, {})`: {}", cell[0], cell[1], path.display())]
+    Tile {
+        path: PathBuf,
+        cell: [i32; 2],
+        #[source]
+        source: sapphire_zone::terrain::TileError,
+    },
+    /// A source the plan read was saved since: the cook starts again from the top.
+    #[error("{} changed during the cook", path.display())]
+    SourceChanged { path: PathBuf },
 }
 
 impl ZoneCookError {
@@ -529,6 +559,8 @@ pub struct ZonePlan {
     foliage: Option<FoliagePlan>,
     /// The ground its water's beds lie on, made by the first body that cooks (M6 W3a).
     water_ground: scatter::SharedGround,
+    /// The terrain document the zone names, if it names one (M6 W12a).
+    terrain: Option<terrain::TerrainPlan>,
 }
 
 /// What a zone's foliage document plans: a scatter set for each cell its layers reach ([`scatter`]).
@@ -752,8 +784,14 @@ impl ZonePlan {
             shapes,
             foliage: None,
             water_ground: scatter::SharedGround::default(),
+            terrain: None,
         };
         plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
+        plan.terrain = plan
+            .document
+            .terrain
+            .map(|id| terrain::TerrainPlan::read(id, &plan.document, sources))
+            .transpose()?;
         Ok(plan)
     }
 
@@ -818,6 +856,21 @@ impl ZonePlan {
         let section =
             serde_json::to_vec(&self.document.ambient).expect("a checked section's numbers are finite");
         blake3::hash(&section)
+    }
+
+    /// What the zone's `terrain` plans, if it names one (M6 W12a).
+    pub fn terrain(&self) -> Option<&terrain::TerrainPlan> {
+        self.terrain.as_ref()
+    }
+
+    /// The cells that have a tile of terrain, by ascending `[x, z]`: none unless the document names `terrain`.
+    pub fn terrain_cells(&self) -> impl Iterator<Item = CellCoord> + '_ {
+        self.terrain.iter().flat_map(terrain::TerrainPlan::cells)
+    }
+
+    /// The ID of a cell's tile of terrain.
+    pub fn terrain_id(&self, cell: CellCoord) -> AssetId {
+        terrain::tile_id(self.id, cell)
     }
 
     /// The cells that have a scatter set, by ascending `[x, z]`: none unless the document names `foliage`.
@@ -1699,8 +1752,8 @@ pub struct CookedPlace {
     pub bounds: Bounds,
 }
 
-/// Cooks a zone document, from what its places' and its instances' meshes turned out to be and its rivers'
-/// readings ([`ZonePlan::cook_rivers`]): the bytes of its `.szone`, read back through the runtime's checks.
+/// Cooks a zone document on `cook`, from what its places' and its instances' meshes turned out to be, its rivers'
+/// readings ([`ZonePlan::cook_rivers`]) and its terrain's tiles: the bytes of its `.szone`, read back through the runtime's checks.
 pub fn cook(
     plan: &ZonePlan,
     zone: &Path,
@@ -1708,6 +1761,7 @@ pub fn cook(
     instance_bounds: Vec<Bounds>,
     exit_packs: Vec<String>,
     rivers: BTreeMap<String, sapphire_zone::CookedRiver>,
+    cook: Cook,
 ) -> Result<Vec<u8>, ZoneCookError> {
     let document = plan.document();
     for warning in document.warnings() {
@@ -1757,9 +1811,16 @@ pub fn cook(
         joined_colliders,
         water: plan.cooked_water(),
         rivers,
-        terrain: None,
+        terrain: plan.terrain.as_ref().map(|terrain| terrain.cook_halves(plan.id, cook)).transpose()?,
     };
-    let cooked = document.cook(geometry)?.to_cooked()?;
+    let cooked = document.cook(geometry)?;
+    if let Some(terrain) = &plan.terrain {
+        let simulation =
+            sapphire_serialize::rkyv::to_bytes::<sapphire_serialize::rkyv::rancor::Error>(&cooked.simulation)
+                .map_or(usize::MAX, |bytes| bytes.len());
+        terrain.hold_to_budget(simulation)?;
+    }
+    let cooked = cooked.to_cooked()?;
     Zone::read(&cooked)?;
     Ok(cooked.into_vec())
 }

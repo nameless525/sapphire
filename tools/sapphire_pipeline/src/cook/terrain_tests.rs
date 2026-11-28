@@ -1,0 +1,342 @@
+//! Terrain through a whole cook (M6 W12a): the test terrain in a zone on both cooks, its halves, its seams, its
+//! keys and its refusals. The formats' own checks are `sapphire_zone::terrain`'s tests.
+
+use std::error::Error;
+
+use sapphire_assets::AssetKind;
+use sapphire_zone::ArchivedZone;
+use sapphire_zone::grid::{CellCoord, Grid};
+use sapphire_zone::terrain::{CellRange, Control, TerrainLayers, TerrainTile, TileFile};
+
+use super::clip_tests::{Tree, by_id};
+use super::*;
+use crate::terrain::{self, Generated};
+use crate::test_util::read_aligned;
+
+const ZONE: AssetId = AssetId::from_bytes([0x71; 16]);
+
+/// The test terrain's cells: two by two of 16 m.
+const CELLS: CellRange = CellRange { min: [0, 0], max: [1, 1] };
+const GRID: Grid = Grid { cell_size: 16.0 };
+
+fn generated() -> Vec<Generated> {
+    terrain::generate("hills", GRID, CELLS).unwrap()
+}
+
+fn id_of(files: &[Generated], suffix: &str) -> AssetId {
+    files.iter().find(|file| file.path.ends_with(suffix)).expect("generated").sidecar.0
+}
+
+/// A tree with the test terrain under `ground/` and a zone of 16 m cells naming it, with `data` besides.
+fn terrain_tree(name: &str, data: &str, edit: impl FnOnce(&mut Vec<Generated>)) -> (Tree, Vec<Generated>) {
+    let tree = Tree::new(name);
+    let mut files = generated();
+    edit(&mut files);
+    terrain::write(&tree.content().join("ground"), &files).unwrap();
+    let text = format!(
+        r##"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), terrain: Some("{}"), {data}))"##,
+        id_of(&files, ".terrain.ron")
+    );
+    let path = tree.write("town.zone.ron", text.as_bytes());
+    tree.sidecar(&path, ZONE, ImportSettings::Zone(zone::ZoneSettings::default()));
+    (tree, files)
+}
+
+fn cook_on(tree: &Tree, cook: Cook, out: &str, workers: usize) -> Result<CookReport, CookError> {
+    let cache = tree.dir.path().join(format!("cache-{out}"));
+    let options = CookOptions { cook, cache: Some(&cache), locked: true, editor: false };
+    cook_dir_on(&tree.content(), &tree.dir.path().join(out), &options, workers)
+}
+
+fn tile_of(x: i32, z: i32) -> AssetId {
+    zone::terrain::tile_id(ZONE, CellCoord { x, z })
+}
+
+/// An error and everything under it, as one line.
+fn chain(error: &CookError) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(next) = source {
+        text = format!("{text}: {next}");
+        source = next.source();
+    }
+    text
+}
+
+#[test]
+fn the_test_terrain_cooks_in_a_zone_on_both_cooks_with_one_simulation() {
+    let (tree, files) = terrain_tree("terrain-both", "", |_| {});
+    let desktop = cook_on(&tree, Cook::Desktop, "desktop", 4).unwrap();
+    let mobile = cook_on(&tree, Cook::Mobile, "mobile", 4).unwrap();
+    let layers = id_of(&files, ".terrainlayers.ron");
+
+    let zones = [read_aligned(&by_id(&desktop, ZONE).output), read_aligned(&by_id(&mobile, ZONE).output)];
+    let [on_desktop, on_mobile] = zones.each_ref().map(|bytes| Zone::read(bytes).unwrap());
+    // The simulation's half is the same values, so the same bytes, from either cook.
+    let simulation = |zone: &ArchivedZone| {
+        sapphire_serialize::rkyv::deserialize::<
+            sapphire_zone::ZoneSimulation,
+            sapphire_serialize::rkyv::rancor::Error,
+        >(&zone.simulation)
+        .unwrap()
+    };
+    let (sim_desktop, sim_mobile) = (simulation(on_desktop), simulation(on_mobile));
+    assert_eq!(sim_desktop, sim_mobile);
+    // And the field's own bytes, as each cook's file holds them: every cell's heights and holes.
+    let field_bytes = |zone: &ArchivedZone| {
+        let field = zone.simulation.terrain.as_ref().expect("terrain");
+        let mut bytes = Vec::new();
+        for cell in field.cells.iter() {
+            bytes.extend(cell.heights.iter().flat_map(|value| value.to_native().to_le_bytes()));
+            bytes.extend(cell.holes.iter().flat_map(|value| value.to_native().to_le_bytes()));
+        }
+        bytes
+    };
+    assert_eq!(field_bytes(on_desktop), field_bytes(on_mobile));
+    let digest = |zone: &ArchivedZone| zone.simulation_digest(|_| None).unwrap();
+    assert_eq!(digest(on_desktop), digest(on_mobile));
+    let field = on_desktop.simulation.terrain.as_ref().expect("the zone has terrain");
+    assert_eq!((field.spacing.to_native(), field.side.to_native()), (1.0, 17));
+    assert_eq!(field.cells.len(), 4);
+    let holes: usize = (field.cells.iter())
+        .map(|cell| {
+            (0..16)
+                .flat_map(|j| (0..16).map(move |i| (i, j)))
+                .filter(|&(i, j)| cell.is_hole(17, i, j))
+                .count()
+        })
+        .sum();
+    assert_eq!(holes, 6, "the generator's hole, in the simulation");
+
+    // The presentation's tiles, at each cook's spacing, meet at every seam.
+    for (report, zone, spacing, side) in [(&desktop, on_desktop, 1.0, 17), (&mobile, on_mobile, 2.0, 9)] {
+        let terrain = zone.presentation.terrain.as_ref().expect("the zone has terrain");
+        assert_eq!((terrain.spacing.to_native(), terrain.side.to_native()), (spacing, side));
+        assert_eq!(terrain.layers, layers);
+        let mut read: BTreeMap<(i32, i32), Vec<u16>> = BTreeMap::new();
+        for x in 0..2 {
+            for z in 0..2 {
+                let asset = by_id(report, tile_of(x, z));
+                assert!(
+                    asset.output.ends_with(format!("town.terrain.{x}.{z}.sterrain")),
+                    "{}",
+                    asset.output.display()
+                );
+                let bytes = read_aligned(&asset.output);
+                assert_eq!(AssetKind::TerrainTile.references(&bytes).unwrap(), []);
+                let tile = TerrainTile::read(&bytes).unwrap();
+                assert_eq!((tile.side.to_native(), tile.spacing.to_native()), (side, spacing));
+                read.insert((x, z), tile.heights.iter().map(|value| value.to_native()).collect());
+            }
+        }
+        let at = |cell: (i32, i32), i: u32, j: u32| read[&cell][(j * side + i) as usize];
+        for k in 0..side {
+            assert_eq!(at((0, 0), side - 1, k), at((1, 0), 0, k), "+X seam at {k}");
+            assert_eq!(at((0, 1), side - 1, k), at((1, 1), 0, k));
+            assert_eq!(at((0, 0), k, side - 1), at((0, 1), k, 0), "+Z seam at {k}");
+            assert_eq!(at((1, 0), k, side - 1), at((1, 1), k, 0));
+        }
+        // A phone keeps every second sample of the simulation's own heights.
+        let cell = field.cell(CellCoord { x: 1, z: 1 }).unwrap();
+        for j in 0..side {
+            for i in 0..side {
+                let step = 16 / (side - 1);
+                let source = cell.heights[(j * step * 17 + i * step) as usize].to_native();
+                assert_eq!(at((1, 1), i, j), source);
+            }
+        }
+        let mut tiles: Vec<AssetId> = (0..2).flat_map(|x| (0..2).map(move |z| tile_of(x, z))).collect();
+        tiles.push(layers);
+        assert!(tiles.iter().all(|id| zone.presentation_references().contains(id)));
+        assert!(zone.references().is_empty(), "the simulation loads none of it: its field is inline");
+
+        let table = read_aligned(&by_id(report, layers).output);
+        assert!(by_id(report, layers).output.ends_with("hills.sterrainlayers"));
+        let mut textures: Vec<AssetId> =
+            files.iter().filter(|file| file.path.ends_with(".png")).map(|file| file.sidecar.0).collect();
+        textures.sort_unstable();
+        assert_eq!(AssetKind::TerrainLayers.references(&table).unwrap(), textures);
+        assert_eq!(TerrainLayers::read(&table).unwrap().low.as_slice(), [0, 1, 2, 3, 1]);
+    }
+}
+
+#[test]
+fn the_terrain_cook_is_the_same_bytes_twice_and_on_one_and_eight_threads() {
+    let cook = |name: &str, on: Cook, workers: usize| {
+        let (tree, _) = terrain_tree(name, "", |_| {});
+        let report = cook_on(&tree, on, "out", workers).unwrap();
+        let mut assets: Vec<(AssetId, Vec<u8>)> =
+            report.assets.iter().map(|asset| (asset.id, fs::read(&asset.output).unwrap())).collect();
+        assets.sort_unstable_by_key(|(id, _)| *id);
+        assets
+    };
+    // The mobile cook too: the halving runs only there.
+    for (on, label) in [(Cook::Desktop, "desktop"), (Cook::Mobile, "mobile")] {
+        let serial = cook(&format!("terrain-serial-{label}"), on, 1);
+        assert!(serial.iter().any(|(id, _)| *id == tile_of(1, 1)));
+        assert_eq!(serial, cook(&format!("terrain-serial-again-{label}"), on, 1), "{label}");
+        assert_eq!(serial, cook(&format!("terrain-eight-{label}"), on, 8), "{label}");
+    }
+}
+
+/// The bytes a field of `x` by `z` cells of 64 m takes archived, as it rides inline in a zone's simulation half.
+fn field_bytes(x: i32, z: i32) -> usize {
+    use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+    let side = 65;
+    let cells = (0..x)
+        .flat_map(|cx| (0..z).map(move |cz| [cx, cz]))
+        .map(|coord| CookedFieldCell { coord, heights: vec![0; 65 * 65], holes: vec![0; hole_words(side)] })
+        .collect();
+    let field = CookedTerrainField { spacing: 1.0, side, height_min: 0.0, height_max: 64.0, cells };
+    sapphire_serialize::rkyv::to_bytes::<sapphire_serialize::rkyv::rancor::Error>(&field).unwrap().len()
+}
+
+#[test]
+fn a_zone_whose_simulation_passes_half_the_phones_zones_pool_is_refused_by_its_cells() {
+    use sapphire_assets::AssetBudgets;
+    let pool = AssetBudgets::MOBILE.resident[AssetKind::Zone.index()];
+    assert_eq!(pool, 16 << 20, "the zones' pool on a phone");
+    assert_eq!(pool, AssetBudgets::DESKTOP.resident[AssetKind::Zone.index()], "the desktops' too");
+    let budget = zone::terrain::SIMULATION_BUDGET;
+    assert_eq!(budget, 8 << 20, "half the pool, so a zone change holds two zones");
+    zone::terrain::hold_to(8 << 20, budget).unwrap();
+    let error = zone::terrain::hold_to((8 << 20) + 1, budget).unwrap_err().to_string();
+    assert!(
+        error.contains("`cells`") && error.contains("8388609 bytes") && error.contains("8388608"),
+        "{error}"
+    );
+    // A 64 m cell is 8,962 bytes of field: about 930 such cells fit, a square of 30 (1,920 m a side).
+    let cell = 65 * 65 * 2 + sapphire_zone::terrain::hole_words(65) * 4;
+    assert_eq!(cell, 8_962);
+    assert!(30 * 30 * cell < 8 << 20 && 31 * 31 * cell > 8 << 20);
+    // A thousand cells are refused by their field alone, as the cook archives it.
+    let thousand = field_bytes(40, 25);
+    assert!(thousand > 1_000 * cell, "{thousand}");
+    assert!(zone::terrain::hold_to(thousand, budget).is_err());
+}
+
+/// W1's nature zone, 2,048 by 1,280 m in 64 m cells, fits: its field, as the cook archives it, leaves room for
+/// the rest of its simulation half.
+#[test]
+fn the_nature_zones_terrain_fits_its_simulation_half() {
+    let (x, z) = (2048 / 64, 1280 / 64);
+    assert_eq!(x * z, 640);
+    let field = field_bytes(x, z);
+    assert!(field > 640 * 8_962 && field < 6 << 20, "{field}");
+    zone::terrain::hold_to(field, zone::terrain::SIMULATION_BUDGET).unwrap();
+}
+
+#[test]
+fn a_saved_tile_recooks_its_cell_and_the_zone_alone() {
+    let (tree, files) = terrain_tree("terrain-save", "", |_| {});
+    cook_on(&tree, Cook::Desktop, "out", 1).unwrap();
+    let path = tree
+        .content()
+        .join("ground")
+        .join(&files.iter().find(|file| file.path.ends_with("hills.1.0.tile")).unwrap().path);
+    let mut tile = TileFile::read(&fs::read(&path).unwrap()).unwrap();
+    tile.tint[40] = [10, 20, 30, 255];
+    fs::write(&path, tile.to_bytes()).unwrap();
+    let report = cook_on(&tree, Cook::Desktop, "out", 1).unwrap();
+    let cooked: Vec<AssetId> = report
+        .assets
+        .iter()
+        .filter(|asset| asset.status == CookStatus::Cooked)
+        .map(|asset| asset.id)
+        .collect();
+    let mut expected = vec![ZONE, tile_of(1, 0)];
+    expected.sort_unstable();
+    let mut cooked = cooked;
+    cooked.sort_unstable();
+    assert_eq!(cooked, expected);
+}
+
+/// The cook of the test terrain with `edit` made to its files, refused, as one line.
+fn refused(name: &str, data: &str, edit: impl FnOnce(&mut Vec<Generated>)) -> String {
+    let (tree, _) = terrain_tree(name, data, edit);
+    chain(&cook_on(&tree, Cook::Desktop, "out", 1).expect_err("refused"))
+}
+
+/// Edits the tile of cell (1, 0).
+fn edit_tile(files: &mut [Generated], edit: impl FnOnce(&mut Vec<u8>)) {
+    let file = files.iter_mut().find(|file| file.path.ends_with("hills.1.0.tile")).unwrap();
+    edit(&mut file.bytes);
+}
+
+fn edit_samples(files: &mut [Generated], edit: impl FnOnce(&mut TileFile)) {
+    edit_tile(files, |bytes| {
+        let mut tile = TileFile::read(bytes).unwrap();
+        edit(&mut tile);
+        *bytes = tile.to_bytes();
+    });
+}
+
+#[test]
+fn each_refusal_names_its_field_or_its_tile() {
+    let wrong_size = refused("terrain-size", "", |files| {
+        edit_tile(files, |bytes| {
+            *bytes = TileFile::filled(33, Control::default(), [255; 4], 0, [0, 0]).to_bytes()
+        });
+    });
+    assert!(
+        wrong_size.contains("hills.1.0.tile") && wrong_size.contains("33 samples a side"),
+        "{wrong_size}"
+    );
+    let header = refused("terrain-header", "", |files| edit_tile(files, |bytes| bytes[0] = b'X'));
+    assert!(header.contains("hills.1.0.tile") && header.contains("header"), "{header}");
+    let layer = refused("terrain-layer", "", |files| {
+        edit_samples(files, |tile| tile.control[3] = Control { base: 5, ..Control::default() }.pack());
+    });
+    assert!(layer.contains("sample (3, 0)") && layer.contains("base layer 5"), "{layer}");
+    let seam = refused("terrain-seam", "", |files| edit_samples(files, |tile| tile.heights[17 * 5] ^= 1));
+    assert!(
+        seam.contains("`tiles`") && seam.contains("cell (0, 0)'s +X edge") && seam.contains("sample 5"),
+        "{seam}"
+    );
+    let missing = refused("terrain-missing", "", |files| {
+        let document = files.iter_mut().find(|file| file.path.ends_with(".terrain.ron")).unwrap();
+        let mut terrain = terrain::read_document(&document.bytes).unwrap();
+        terrain.cells.max = [1, 2];
+        document.bytes = sapphire_serialize::to_ron(&terrain).unwrap().into_bytes();
+    });
+    assert!(missing.contains("`tiles`") && missing.contains("cell (0, 2) has no tile"), "{missing}");
+    // Every channel is held at a seam, not only the heights: tile (1, 0)'s first column is (0, 0)'s last.
+    type Crack = fn(&mut TileFile);
+    let channels: [(&str, Crack); 3] = [
+        ("control", |tile| tile.control[17 * 6] ^= 1 << 8),
+        ("tint", |tile| tile.tint[17 * 6][0] ^= 1),
+        ("cover", |tile| tile.cover[17 * 6][1] ^= 1),
+    ];
+    for (channel, edit) in channels {
+        let seam = refused(&format!("terrain-seam-{channel}"), "", |files| edit_samples(files, edit));
+        let expected = format!("cell (0, 0)'s +X edge's {channel} differs from cell (1, 0)'s at sample 6");
+        assert!(seam.contains("`tiles`") && seam.contains(&expected), "{seam}");
+    }
+    // Cells at the ends of `i32` are refused by their reach, never overflowing to their far edge.
+    for offset in [i32::MAX - 1, i32::MIN] {
+        let far = refused(&format!("terrain-far-{offset}"), "", |files| {
+            let document = files.iter_mut().find(|file| file.path.ends_with(".terrain.ron")).unwrap();
+            let mut terrain = terrain::read_document(&document.bytes).unwrap();
+            terrain.cells.min[0] = terrain.cells.min[0].wrapping_add(offset);
+            terrain.cells.max[0] = terrain.cells.max[0].wrapping_add(offset);
+            for entry in &mut terrain.tiles {
+                entry.cell[0] = entry.cell[0].wrapping_add(offset);
+            }
+            document.bytes = sapphire_serialize::to_ron(&terrain).unwrap().into_bytes();
+        });
+        assert!(far.contains("`cells`") && far.contains("reach past"), "{far}");
+    }
+    let texture = refused("terrain-texture", "", |files| {
+        let albedo = files.iter_mut().find(|file| file.path.ends_with("hills_sand_albedo.png")).unwrap();
+        let image = ::image::RgbaImage::from_pixel(32, 32, ::image::Rgba([1, 2, 3, 255]));
+        let mut bytes = Vec::new();
+        ::image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut io::Cursor::new(&mut bytes), ::image::ImageFormat::Png)
+            .unwrap();
+        albedo.bytes = bytes;
+    });
+    assert!(texture.contains("`layers[2].albedo`") && texture.contains("`layers[0].albedo`"), "{texture}");
+    let navigation =
+        refused("terrain-navigation", "navigation: Some((min: (0.0, 0.0), max: (32.0, 32.0))),", |_| {});
+    assert!(navigation.contains("`navigation`") && navigation.contains("terrain"), "{navigation}");
+}

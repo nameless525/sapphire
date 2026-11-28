@@ -117,6 +117,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::PlayableReference { path, .. }
         | E::PlayableLookBase { path, .. }
         | E::Variant { path, .. }
+        | E::TerrainLayers { path, .. }
         | E::HeldJointCut { path, .. }
         | E::Motion { path, .. }
         | E::Effects { path, .. }

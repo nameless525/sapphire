@@ -194,8 +194,8 @@ use sapphire_timeline::{TIMELINE_EXTENSION, Timeline};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::{
     AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage, Place,
-    SCATTER_EXTENSION, ScatterSet, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneDocument,
-    ZoneError,
+    SCATTER_EXTENSION, ScatterSet, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers,
+    TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneDocument, ZoneError,
 };
 
 use crate::anim_graph::{self, AnimGraphCookError};
@@ -244,6 +244,7 @@ use crate::procedural::{self, ProceduralError};
 use crate::reflections::{self, ReflectionCookError};
 use crate::script::{self, ScriptCookError};
 use crate::skeleton::{self, JointCap};
+use crate::terrain::{self, LayersCookError};
 use crate::texture::{self, CookedTexture, TextureError};
 use crate::timeline::{self, MissingString, TimelineCookError};
 use crate::timing::{AssetClocks, AssetTime, CookTimings, Phase, Step};
@@ -464,6 +465,19 @@ impl Recipe {
                 format: Variant::VERSION,
                 extension: VARIANT_EXTENSION,
             },
+            // A terrain document and its tiles have no asset of their own: this is what their zone cooks of them.
+            ImportSettings::Terrain(_) => {
+                Self { importer: terrain::DOCUMENT_IMPORTER, ..Self::zone_terrain_tile() }
+            }
+            ImportSettings::TerrainTile(_) => {
+                Self { importer: terrain::TILE_IMPORTER, ..Self::zone_terrain_tile() }
+            }
+            ImportSettings::TerrainLayers(_) => Self {
+                importer: terrain::LAYERS_IMPORTER,
+                cooker: terrain::LAYERS_COOKER,
+                format: TerrainLayers::VERSION,
+                extension: TERRAIN_LAYERS_EXTENSION,
+            },
             ImportSettings::Sound(_) => Self {
                 importer: audio::SOUND_IMPORTER,
                 cooker: audio::SOUND_COOKER,
@@ -625,6 +639,16 @@ impl Recipe {
         }
     }
 
+    /// The recipe of a zone's tile for a cell of its terrain (M6 W12a).
+    fn zone_terrain_tile() -> Self {
+        Self {
+            importer: terrain::TILE_IMPORTER,
+            cooker: zone::terrain::TERRAIN_COOKER,
+            format: TerrainTile::VERSION,
+            extension: TERRAIN_TILE_EXTENSION,
+        }
+    }
+
     /// The recipe of a zone's colliders with its trees' trunks joined (M6 G1b).
     fn zone_trunks() -> Self {
         Self {
@@ -701,6 +725,8 @@ impl Recipe {
             motion::output_path(relative, self.extension)
         } else if variant::is_source(relative) {
             variant::output_path(relative, self.extension)
+        } else if terrain::is_layers_source(relative) {
+            terrain::layers_output_path(relative, self.extension)
         } else if effects::is_source(relative) {
             effects::output_path(relative, self.extension)
         } else if effect_sheet::is_source(relative) {
@@ -900,6 +926,14 @@ pub enum CookError {
         /// Boxed, as material errors are.
         #[source]
         source: Box<VariantCookError>,
+    },
+    #[error("failed to cook terrain layer table {} on the {cook} cook", path.display())]
+    TerrainLayers {
+        path: PathBuf,
+        cook: Cook,
+        /// Boxed, as material errors are.
+        #[source]
+        source: Box<LayersCookError>,
     },
     #[error(
         "{} holds its mesh on joint {joint:?} in `look.held.joint`, which this cook's skeleton cut drops from \
@@ -1165,6 +1199,7 @@ impl TextureOf {
             | Part::Scatter(_)
             | Part::Trunks
             | Part::Water(_)
+            | Part::Terrain(_)
             | Part::MergedMaterial { .. } => None,
         }
     }
@@ -1429,6 +1464,7 @@ fn cook_dir_through(
                 Part::Scatter(cell) => zone::scatter_path(&source_relative, *cell, recipe.extension),
                 Part::Trunks => zone::trunks_path(&source_relative, recipe.extension),
                 Part::Water(body) => zone::water_path(&source_relative, *body, recipe.extension),
+                Part::Terrain(cell) => zone::terrain::tile_path(&source_relative, *cell, recipe.extension),
                 Part::FontSubset { pack, .. } => {
                     let file = format!("{}.{pack}.{}", file_stem(&source_relative), recipe.extension);
                     source_relative.with_file_name(file)
@@ -1490,7 +1526,8 @@ fn cook_dir_through(
     // key-pose documents and meshes sharing a skeleton read skeletons and rigs, so those go before
     // them; key-pose documents read those meshes' morph targets, so the meshes go before clips, and
     // move sets read clips' keys, so those go before move sets; probe grids and a zone's reflection
-    // probes read cooked meshes and their materials, a zone's scatter sets and water surfaces read cooked colliders, its colliders
+    // probes read cooked meshes and their materials, variants and terrain layer tables read what they name, a
+    // zone's scatter sets and water surfaces read cooked colliders, its colliders
     // with trunks joined read its sets, its navmesh reads those or its document's, and a zone's `.szone` reads its
     // meshes and holds its navmesh's key, so those cook last, in that order. `others` read none of what those cook.
     let (own_zones, rest): (Vec<usize>, Vec<usize>) =
@@ -1507,7 +1544,7 @@ fn cook_dir_through(
     let (materials, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_material());
     let (variants, rest): (Vec<usize>, Vec<usize>) =
-        rest.into_iter().partition(|&index| plan[index].is_variant());
+        rest.into_iter().partition(|&index| plan[index].is_variant() || plan[index].is_terrain_layers());
     let (move_sets, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_move_set());
     let (rig_readers, others): (Vec<usize>, Vec<usize>) =
@@ -1913,6 +1950,8 @@ enum Part {
     Trunks,
     /// A zone's drawn surface of one lake or river, by its body's ID (M6 W3a).
     Water(u64),
+    /// A zone's tile of terrain for one cell, at the cook's spacing (M6 W12a).
+    Terrain(CellCoord),
     /// A texture's level above its tail (M5 M3): the texture, the source's own asset, and which level,
     /// from its base.
     Level { texture: AssetId, level: u32 },
@@ -2100,6 +2139,9 @@ fn sub_assets(
         | ImportSettings::EffectSheet(_)
         | ImportSettings::Foliage(_)
         | ImportSettings::Variant(_)
+        | ImportSettings::Terrain(_)
+        | ImportSettings::TerrainTile(_)
+        | ImportSettings::TerrainLayers(_)
         | ImportSettings::FontChains(_)
         | ImportSettings::MoveSet(_)
         | ImportSettings::AnimGraph(_)
@@ -2162,9 +2204,17 @@ fn sub_assets(
                     recipe: Recipe::zone_water(),
                 })
                 .collect();
+            let terrain: Vec<PlannedPart> = (plan.terrain_cells())
+                .map(|cell| PlannedPart {
+                    id: plan.terrain_id(cell),
+                    part: Part::Terrain(cell),
+                    recipe: Recipe::zone_terrain_tile(),
+                })
+                .collect();
             let parts = (parts.chain(navigation).chain(reflections).chain(ambient))
                 .chain(scatter)
                 .chain(water)
+                .chain(terrain)
                 .chain(colliders)
                 .collect();
             zones.insert(path.clone(), plan);
@@ -2406,6 +2456,16 @@ impl Planned {
 
     fn is_variant(&self) -> bool {
         matches!(self.asset.meta.importer, ImportSettings::Variant(_))
+    }
+
+    /// Whether it's a terrain's layer table, which reads its cooked textures (M6 W12a).
+    fn is_terrain_layers(&self) -> bool {
+        matches!(self.asset.meta.importer, ImportSettings::TerrainLayers(_))
+    }
+
+    /// Whether it cooks to a texture: an image's, a procedural texture's or a map's own asset.
+    fn is_texture(&self) -> bool {
+        self.part == Part::Own && self.recipe.extension == TEXTURE_EXTENSION
     }
 
     /// Whether it's a zone's `.szone`, which reads its meshes.
@@ -2981,13 +3041,21 @@ fn asset_key(
         Part::Scatter(cell) => assets.zones[path].scatter_recipe(*cell),
         Part::Trunks => assets.zones[path].foliage_recipe().expect("only a zone with foliage joins trunks"),
         Part::Water(body) => assets.zones[path].water_recipe(*body, cook),
+        Part::Terrain(cell) => {
+            assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)
+        }
         _ => source.hash,
     };
     // A navmesh and ambient characters read nothing of how a zone's meshes cook (its cells' levels and
     // outlines, M5 D6), so a save to those leaves them alone.
     let unread = ImportSettings::Zone(zone::ZoneSettings::default());
     let settings = match part {
-        Part::Navigation | Part::Ambient | Part::Scatter(_) | Part::Trunks | Part::Water(_) => &unread,
+        Part::Navigation
+        | Part::Ambient
+        | Part::Scatter(_)
+        | Part::Trunks
+        | Part::Water(_)
+        | Part::Terrain(_) => &unread,
         _ => &meta.importer,
     };
     Ok(CacheKey::new(&KeyInputs {
@@ -3171,6 +3239,10 @@ fn cook_source(
         Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
         Part::Trunks => return cook_trunks(path, assets),
         Part::Water(body) => return cook_water(path, *body, cook, assets),
+        Part::Terrain(cell) => {
+            let terrain = assets.zones[path].terrain().expect("only a zone with terrain plans tiles");
+            return terrain.cook_tile(*cell, cook).map_err(zone_error(path));
+        }
         Part::Ambient => return cook_ambient(path, assets),
         Part::Reflections => {
             let plan = &assets.zones[path];
@@ -3303,6 +3375,7 @@ fn cook_source(
         ImportSettings::Motion(_) => motion::cook(bytes)
             .map_err(|source| CookError::Motion { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
+        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets).map(|(bytes, _)| bytes),
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::EffectSheet(_) => {
@@ -3349,8 +3422,10 @@ fn cook_source(
             loc::cook(path, bytes, files)
                 .map_err(|source| CookError::Locale { path: path.to_owned(), source: Box::new(source) })
         }
-        // Never planned: it cooks into its locale's table.
-        ImportSettings::Fluent(_) => Err(CookError::UnsupportedSource { path: path.to_owned() }),
+        // Never planned: it cooks into its locale's table, and a terrain's document and tiles into their zone's.
+        ImportSettings::Fluent(_) | ImportSettings::Terrain(_) | ImportSettings::TerrainTile(_) => {
+            Err(CookError::UnsupportedSource { path: path.to_owned() })
+        }
     }
 }
 
@@ -3527,7 +3602,7 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
             Ok(sapphire_zone::pack_name(zone::stem(other)))
         })
         .collect::<Result<Vec<_>, CookError>>()?;
-    zone::cook(plan, path, places, instances, exit_packs, rivers).map_err(zone_error(path))
+    zone::cook(plan, path, places, instances, exit_packs, rivers, assets.cook).map_err(zone_error(path))
 }
 
 /// Maps a zone's cook error to one that names the source.
@@ -4014,6 +4089,8 @@ fn source_dependencies(
         | ImportSettings::Colliders(_)
         | ImportSettings::Encounter(_)
         | ImportSettings::Fluent(_)
+        | ImportSettings::Terrain(_)
+        | ImportSettings::TerrainTile(_)
         | ImportSettings::Timeline(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
         // A dialogue reads the registry, so a flag added to it recooks every dialogue.
@@ -4047,6 +4124,8 @@ fn source_dependencies(
         ImportSettings::Motion(_) => Ok(Vec::new()),
         // It reads its base as this cook made it, the materials it gives slots and what its attachments are.
         ImportSettings::Variant(_) => variant_inputs(path, bytes, assets).map(|inputs| inputs.dependencies),
+        // Its textures as this cook made them, each slot's held to one shape (M6 W12a).
+        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets).map(|(_, keys)| keys),
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
@@ -4573,6 +4652,38 @@ fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8
     Ok(cooked.into_vec())
 }
 
+/// Cooks a terrain's layer table against its textures as this cook made them, each slot's held to one size, format
+/// and level count (M6 W12a): its bytes, and the textures' keys, which key it.
+fn cook_terrain_layers(
+    path: &Path,
+    bytes: &[u8],
+    assets: &Assets<'_>,
+) -> Result<(Vec<u8>, Vec<Dependency>), CookError> {
+    let cook = assets.cook;
+    let error = |source| CookError::TerrainLayers { path: path.to_owned(), cook, source: Box::new(source) };
+    let document = terrain::read_layers(bytes).map_err(error)?;
+    let mut keys = Vec::new();
+    let mut shapes = HashMap::new();
+    for id in document.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]) {
+        if shapes.contains_key(&id) {
+            continue;
+        }
+        let Some(cooked) =
+            assets.get(id).filter(|planned| planned.is_texture()).and_then(|_| assets.cooked(id))
+        else {
+            continue;
+        };
+        let texture =
+            read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
+        let tail = sapphire_assets::texture::TextureTail::from_ktx2(&texture)
+            .map_err(|source| error(LayersCookError::Cooked { id, source }))?;
+        shapes.insert(id, tail.whole());
+        keys.push(Dependency::Asset { id, key: cooked.key });
+    }
+    let cooked = terrain::cook_layers(bytes, |id| shapes.get(&id).copied()).map_err(error)?;
+    Ok((cooked, keys))
+}
+
 /// What a zone's part reads besides its own document, and the check of what it names, on every cook.
 fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
     let plan = &assets.zones[path];
@@ -4612,6 +4723,10 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
             Err(CookError::ZoneReference { path: path.to_owned(), field, what, id })
         }
     };
+    // A tile's recipe holds its source's bytes, the zone's range and its layer table's bytes: it reads nothing else.
+    if let Part::Terrain(_) = part {
+        return Ok(Vec::new());
+    }
     // Its cast and graph, to their kinds where this tree has them: the benchmark's district names the shipped
     // content's (`zone`'s "Ambient characters"). It reads nothing else.
     if *part == Part::Ambient {
@@ -4780,6 +4895,19 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
     for (field, look) in zone::look_fields(document) {
         let bytes = zone::read_look(path, &field, look).map_err(zone_error(path))?;
         dependencies.push(Dependency::File { path: look.to_owned(), hash: blake3::hash(&bytes) });
+    }
+    // Its terrain's document, layer table and every tile, which its halves hold (M6 W12a); the table is held to a
+    // layer table of the tree's on every cook, since its presentation names it.
+    if let Some(terrain) = plan.terrain() {
+        reference(
+            "terrain.layers".to_owned(),
+            "a terrain layer table",
+            terrain.layers.id,
+            Planned::is_terrain_layers,
+        )?;
+        for file in [&terrain.document, &terrain.layers].into_iter().chain(terrain.tile_files()) {
+            dependencies.push(Dependency::File { path: format!("#terrain {}", file.id), hash: file.hash });
+        }
     }
     for exit in &document.exits {
         let (other, _) = exit_target(path, exit, assets)?;
@@ -5012,6 +5140,9 @@ pub(crate) fn imported_mesh(
         | ImportSettings::EffectSheet(_)
         | ImportSettings::Foliage(_)
         | ImportSettings::Variant(_)
+        | ImportSettings::Terrain(_)
+        | ImportSettings::TerrainTile(_)
+        | ImportSettings::TerrainLayers(_)
         | ImportSettings::Font(_)
         | ImportSettings::FontChains(_)
         | ImportSettings::MoveSet(_)
@@ -7353,5 +7484,7 @@ mod clip_tests;
 mod animation_tests;
 #[cfg(test)]
 mod move_tests;
+#[cfg(test)]
+mod terrain_tests;
 #[cfg(test)]
 mod zone_tests;

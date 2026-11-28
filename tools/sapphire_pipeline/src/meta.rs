@@ -172,6 +172,7 @@ use crate::playable::{self, PlayableSettings};
 use crate::probes::{self, ProbeGridSettings};
 use crate::procedural::{self, ProceduralSettings};
 use crate::script::{self, ScriptSettings};
+use crate::terrain::{self, TerrainLayersSettings, TerrainSettings, TerrainTileSettings};
 use crate::texture::{HdrSettings, MaxSize, TextureClass, TextureSettings};
 use crate::timeline::{self, TimelineSettings};
 use crate::ui::{self, UiSettings};
@@ -317,6 +318,13 @@ pub enum ImportSettings {
     Foliage(FoliageDocumentSettings),
     /// A costume or skin variant document (`.variant.ron`), cooked to `.svariant` against its base (M6 C9).
     Variant(VariantSettings),
+    /// A terrain document (`.terrain.ron`): no asset of its own, read by the zone that names it, which cooks its
+    /// tiles and heights (M6 W12a).
+    Terrain(TerrainSettings),
+    /// A terrain tile (`.tile`): no asset of its own, read by its terrain's zone (M6 W12a).
+    TerrainTile(TerrainTileSettings),
+    /// A terrain layer table (`.terrainlayers.ron`), cooked to `.sterrainlayers` against its textures (M6 W12a).
+    TerrainLayers(TerrainLayersSettings),
 }
 
 impl ImportSettings {
@@ -354,6 +362,15 @@ impl ImportSettings {
         }
         if motion::is_source(source) {
             return Some(Self::Motion(MotionSettings::default()));
+        }
+        if terrain::is_document_source(source) {
+            return Some(Self::Terrain(TerrainSettings::default()));
+        }
+        if terrain::is_layers_source(source) {
+            return Some(Self::TerrainLayers(TerrainLayersSettings::default()));
+        }
+        if terrain::is_tile_source(source) {
+            return Some(Self::TerrainTile(TerrainTileSettings::default()));
         }
         if variant::is_source(source) {
             return Some(Self::Variant(VariantSettings::default()));
@@ -495,6 +512,9 @@ impl ImportSettings {
             Self::Bvh(_) => "BVH",
             Self::Foliage(_) => "foliage",
             Self::Variant(_) => "variant",
+            Self::Terrain(_) => "terrain",
+            Self::TerrainTile(_) => "terrain tile",
+            Self::TerrainLayers(_) => "terrain layers",
         }
     }
 
@@ -537,7 +557,10 @@ impl ImportSettings {
             | Self::ProceduralTexture(_)
             | Self::Bvh(_)
             | Self::Foliage(_)
-            | Self::Variant(_) => None,
+            | Self::Variant(_)
+            | Self::Terrain(_)
+            | Self::TerrainTile(_)
+            | Self::TerrainLayers(_) => None,
         }
     }
 
@@ -580,7 +603,10 @@ impl ImportSettings {
             | Self::ProceduralTexture(_)
             | Self::Bvh(_)
             | Self::Foliage(_)
-            | Self::Variant(_) => None,
+            | Self::Variant(_)
+            | Self::Terrain(_)
+            | Self::TerrainTile(_)
+            | Self::TerrainLayers(_) => None,
         }
     }
 
@@ -600,9 +626,11 @@ impl ImportSettings {
     }
 
     /// Whether the source cooks an asset under its own ID. Sources wanted for their animations cook
-    /// only those, and a Fluent source cooks into its locale's table.
+    /// only those, a Fluent source cooks into its locale's table, and a terrain document and its tiles
+    /// into their zone's.
     pub fn has_own_asset(&self) -> bool {
-        !self.is_animation_only() && !matches!(self, Self::Fluent(_))
+        !self.is_animation_only()
+            && !matches!(self, Self::Fluent(_) | Self::Terrain(_) | Self::TerrainTile(_))
     }
 
     /// The source whose skeleton this one shares instead of cooking its own, if any.

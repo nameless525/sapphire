@@ -137,7 +137,8 @@ fn an_added_entry_takes_an_id_of_its_own() {
         let value = document.value().expect("reads");
         match list {
             // A volume's blank has no look, which a zone refuses, as it could always refuse a blank.
-            IdList::Placements | IdList::Instances | IdList::Lights => {
+            // A wind volume starts as a draught the zone takes, named by its ID (M6 Y1b).
+            IdList::Placements | IdList::Instances | IdList::Lights | IdList::WindVolumes => {
                 assert_eq!(added.expect("added"), Outcome::Changed, "{list:?}");
                 let (_, _, id) = value.ids().filter(|(of, _, _)| *of == list).last().expect("the new one");
                 assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");

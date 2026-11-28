@@ -583,6 +583,75 @@ fn a_zone_s_bad_atmosphere_volume_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
 }
 
+/// A zone's wind volume (M6 Y1b) that's a box or an ellipsoid, under the field's least radius, with a falloff
+/// outside 0 to 1, a vortex that blows nothing, one sharing another's ID, or a ninth, is refused by its field as the
+/// cook refuses it, and a zone placing one of each kind passes.
+#[test]
+fn a_zone_s_bad_wind_volume_is_refused_by_its_field() {
+    let tree = Tree::new("zone_wind");
+    let entry = |id: &str, shape: &str, more: &str| {
+        format!(r#"(id: "{id}", name: "{id}", position: (0.0, 1.0, 0.0), shape: {shape}, {more})"#)
+    };
+    let draught = |id: &str| entry(id, "Sphere(radius: 2.0)", "kind: Directional(velocity: (1.0, 0.0, 0.0))");
+    let text = |volumes: &[String]| {
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), wind_volumes: [{}]))"#,
+            volumes.join(", ")
+        )
+    };
+    let kinds = vec![
+        draught("canyon"),
+        entry(
+            "eddy",
+            "Sphere(radius: 3.0)",
+            "falloff: 0.25, kind: Vortex(axis: (0.0, 1.0, 0.0), speed: 2.0, inflow: 0.4)",
+        ),
+        entry("vent", "Sphere(radius: 1.0)", "kind: Burst(speed: 1.5)"),
+    ];
+    let zones: Vec<(&str, Vec<String>)> = vec![
+        ("each_kind", kinds),
+        ("boxed", vec![entry("box", "Box(half_extents: (1.0, 1.0, 1.0))", "kind: Burst(speed: 1.0)")]),
+        ("oval", vec![entry("oval", "Ellipsoid(radii: (2.0, 1.0, 2.0))", "kind: Burst(speed: 1.0)")]),
+        ("tiny", vec![entry("tiny", "Sphere(radius: 0.005)", "kind: Burst(speed: 1.0)")]),
+        ("soft", vec![entry("soft", "Sphere(radius: 2.0)", "falloff: 2.0, kind: Burst(speed: 1.0)")]),
+        (
+            "still",
+            vec![entry("still", "Sphere(radius: 2.0)", "kind: Vortex(axis: (0.0, 0.0, 0.0), speed: 1.0)")],
+        ),
+        ("twins", vec![draught("twin"), draught("twin").replace(r#"name: "twin""#, r#"name: "other""#)]),
+        ("namesakes", vec![draught("twin"), draught("twin").replace(r#"id: "twin""#, r#"id: "other""#)]),
+        ("nan", vec![entry("nan", "Sphere(radius: NaN)", "kind: Burst(speed: 1.0)")]),
+        ("crowded", (0..9).map(|index| draught(&format!("draught_{index}"))).collect()),
+    ];
+    let importer = || ImportSettings::Zone(zone::ZoneSettings::default());
+    for (name, volumes) in &zones {
+        tree.source(&format!("zones/{name}.zone.ron"), text(volumes).as_bytes(), importer(), None);
+    }
+
+    let report = tree.check();
+    let found: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::ZoneDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    let expected = [
+        ("zones/boxed.zone.ron", "wind_volumes[0].shape", "spheres"),
+        ("zones/crowded.zone.ron", "`wind_volumes`", "more than the 8"),
+        ("zones/namesakes.zone.ron", "wind_volumes[1].name", "earlier"),
+        ("zones/nan.zone.ron", "wind_volumes[0].shape", ""),
+        ("zones/oval.zone.ron", "wind_volumes[0].shape", "spheres"),
+        ("zones/soft.zone.ron", "wind_volumes[0].falloff", "from 0 to 1"),
+        ("zones/still.zone.ron", "wind_volumes[0].kind.axis", "blows nothing"),
+        ("zones/tiny.zone.ron", "wind_volumes[0].shape", "under the 0.01 m"),
+        ("zones/twins.zone.ron", "wind_volumes[1].id", "ID of `wind_volumes[0]`"),
+    ];
+    assert_eq!(found.len(), expected.len(), "{report}");
+    for (&(source, message), (want, field, says)) in found.iter().zip(expected) {
+        assert_eq!(source, want);
+        assert!(message.contains(field) && message.contains(says), "{source}: {message}");
+    }
+    assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
+}
+
 /// A version 2 zone (M6 T8a) with an ID two entries share, or an entry with both a `turn` and a `rotation`, is
 /// refused by its field as the cook refuses it; one with its IDs its own and a rotation alone passes.
 #[test]

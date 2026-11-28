@@ -152,7 +152,7 @@
 //! colliders' triangulation ([`crate::nav::TRIANGULATION`]) and the colliders' key, so a moved placement recooks none. Each that names no reflection probe has one placed for
 //! it, baked with the document's ([`sapphire_zone::WaterBody::placed_probe`]). The `.szone` names each surface's
 //! mesh outside its digest; a zone without water cooks as it did but for the cooked version
-//! (`sapphire_zone::Zone::VERSION`, 16).
+//! (`sapphire_zone::Zone::VERSION`, 17).
 //!
 //! Each river is also read along its own points (M6 H3a, [`river`]): its stretches' current and slope, its falls
 //! and its effect sites, its rapids on the zone's colliders when it names any, into the `.szone`'s presentation
@@ -181,6 +181,13 @@
 //! presentation, and the `.szone`'s key holds each look's bytes, so a save to a biome preset recooks every zone
 //! naming it. A zone without volumes cooks as it did but for the cooked version (`sapphire_zone::Zone::VERSION`,
 //! 13) and an empty `atmosphere`, and keeps its digest.
+//!
+//! # Wind volumes
+//!
+//! A document's `wind_volumes` (M6 Y1b) are plain numbers the document's check refuses by field (a box or an
+//! ellipsoid, a radius under the wind field's least, a falloff outside 0 to 1, a vortex that blows nothing, a
+//! ninth), which the cook writes into the `.szone`'s presentation by ascending ID: no file is read and no key moves.
+//! A zone without them cooks as it did but for the cooked version (17), and keeps its digest.
 //!
 //! # What it doesn't do
 //!

@@ -1109,6 +1109,7 @@ fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
             foliage: None,
             atmosphere: Default::default(),
             terrain: None,
+            wind_volumes: Vec::new(),
         },
     };
     Ok(zone.to_cooked()?)

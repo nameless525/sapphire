@@ -32,7 +32,10 @@ use sapphire_colliders::{ColliderDocument, ColliderEntry, Rotation};
 use sapphire_math::{Quat, Vec3, det};
 use sapphire_reflect::Versioned;
 use sapphire_zone::document::orientation;
-use sapphire_zone::{AtmosphereVolume, IdList, Instance, Light, Placement, ZoneDocument, ZoneError};
+use sapphire_zone::{
+    AtmosphereVolume, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError, ZoneShape,
+    ZoneWindVolume,
+};
 
 use crate::document::{Document, Outcome, Refused};
 use crate::kinds::Kind;
@@ -238,8 +241,14 @@ const fn lengths(zone: &ZoneDocument) -> (usize, usize) {
 }
 
 /// How many entries each list with IDs has, in [`IdList::ALL`]'s order.
-fn id_lengths(zone: &ZoneDocument) -> [usize; 4] {
-    [zone.placements.len(), zone.instances.len(), zone.lights.len(), zone.volumes.len()]
+fn id_lengths(zone: &ZoneDocument) -> [usize; 5] {
+    [
+        zone.placements.len(),
+        zone.instances.len(),
+        zone.lights.len(),
+        zone.volumes.len(),
+        zone.wind_volumes.len(),
+    ]
 }
 
 /// What an edit of a version 1 zone (`by_places`) was refused for: an entry of a list with IDs added or taken
@@ -686,12 +695,16 @@ pub fn new_id(zone: &ZoneDocument) -> Result<String, ZoneEditError> {
     }
 }
 
+/// The radius a wind volume [`add_entry`] adds starts with, in metres.
+pub const NEW_WIND_RADIUS: f32 = 4.0;
+
 /// Adds a new entry to the end of `list`, one of the zone's lists with IDs, called `id`, or by an ID of its own
 /// ([`new_id`]) when that's `None`: what an inspector's "add" does there, and what a recorded one replays, with
 /// the ID it drew. A placement, an instance or a light starts as its type's `Default` (at the origin, unscaled,
 /// a placement naming no prefab yet); an atmosphere volume, which has no look to start from, as its type's blank
-/// ([`crate::blank`]). What else it starts as is for a person to fill in, and the zone's checks may refuse it,
-/// as they would any edit. Returns the entry's ID.
+/// ([`crate::blank`]); a wind volume (M6 Y1b), which needs a name and a strength, as a draught of 1 blowing +X
+/// through a sphere of [`NEW_WIND_RADIUS`] m, named by its ID. What else it starts as is for a person to fill in,
+/// and the zone's checks may refuse it, as they would any edit. Returns the entry's ID.
 pub fn add_entry(
     document: &mut Document<ZoneDocument>,
     label: &str,
@@ -723,6 +736,14 @@ pub fn add_entry(
             walk::assign(slot, &id, registry).map_err(Refused::Document)?;
             entry
         }
+        IdList::WindVolumes => Box::new(ZoneWindVolume {
+            name: id.clone(),
+            id,
+            position: [0.0; 3],
+            shape: ZoneShape::Sphere { radius: NEW_WIND_RADIUS },
+            falloff: sapphire_zone::wind_volumes::DEFAULT_WIND_FALLOFF,
+            kind: WindKind::Directional { velocity: [1.0, 0.0, 0.0] },
+        }),
     };
     Ok((document.insert(label, &path, at, entry.as_ref())?, given))
 }

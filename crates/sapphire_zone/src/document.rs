@@ -64,6 +64,8 @@
 //!         foliage: Some("6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"),
 //!         // Places with a look of their own (the `atmosphere` module): a partial day over the zone's, by the camera.
 //!         volumes: [(id: "71d2c8af", name: "gate_hall", position: (3.2, 2.0, -20.0), shape: Box(half_extents: (3.0, 2.0, 2.0)), look: "../../looks/biomes/interior_warm_day.ron", blend: 1.5)],
+//!         // Spheres of local air (the `wind_volumes` module): a draught, a vortex or a burst in the wind field.
+//!         wind_volumes: [(id: "c2a90e14", name: "gate_draught", position: (3.2, 2.0, -24.0), shape: Sphere(radius: 6.0), kind: Directional(velocity: (0.0, 0.0, -1.5)))],
 //!     ),
 //! )
 //! ```
@@ -117,6 +119,7 @@ use crate::rooms::{self, ZoneRoom};
 use crate::terrain::{CookedTerrainField, CookedZoneTerrain};
 use crate::water::{CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind};
 use crate::weather::{self, ZoneWeatherPlan};
+use crate::wind_volumes::{self, ZoneWindVolume};
 
 /// The most entries any list of a zone may hold.
 pub const MAX_ENTRIES: usize = 1 << 20;
@@ -217,6 +220,11 @@ pub struct ZoneDocument {
     /// [`terrain`](crate::terrain) module. Its cells are a whole number of 2 m steps across.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<AssetId>,
+    /// Its wind volumes (M6 Y1b): spheres of local air, a draught, a vortex or a burst, which the stage's wind
+    /// field takes as candidates while the zone's look is on, as presentation alone: the [`wind_volumes`] module.
+    /// At most [`wind_volumes::MAX_WIND_VOLUMES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wind_volumes: Vec<ZoneWindVolume>,
 }
 
 impl Versioned for ZoneDocument {
@@ -771,6 +779,7 @@ impl ZoneDocument {
         }
         rooms::check(&self.rooms)?;
         atmosphere::check(&self.volumes)?;
+        wind_volumes::check(&self.wind_volumes)?;
         if self.foliage.is_some() && self.colliders.is_none() {
             let problem = "plants stand on the zone's colliders, and it names no `colliders`";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1140,6 +1149,7 @@ impl ZoneDocument {
             foliage: geometry.foliage,
             atmosphere: atmosphere::cook(&self.volumes, geometry.volume_looks)?,
             terrain,
+            wind_volumes: wind_volumes::cook(&self.wind_volumes)?,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for place in places {

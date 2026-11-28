@@ -38,6 +38,7 @@ use crate::water::{
     WaterKind, WaterShape, WaterSurface, check_shore_margin,
 };
 use crate::weather::CookedWeatherPlan;
+use crate::wind_volumes::CookedWindVolume;
 
 mod v10;
 mod v11;
@@ -45,6 +46,7 @@ mod v12;
 mod v13;
 mod v14;
 mod v15;
+mod v16;
 mod v8;
 mod v9;
 
@@ -68,9 +70,9 @@ impl Versioned for Zone {
     /// (M6 W8a). 12: foliage's scatter sets, in the presentation's (M6 G1a). 13: atmosphere volumes, in the
     /// presentation's (M6 V1). 14: each water surface's drawn mesh, in the presentation's (M6 W3a). 15: each
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
-    /// simulation's and its tiles in the presentation's (M6 W12a). Versions 8 to 15 are still read
-    /// ([`Zone::upgrade`]).
-    const VERSION: u32 = 16;
+    /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
+    /// (M6 Y1b). Versions 8 to 16 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 17;
 }
 
 impl Versioned for ZoneSimulation {
@@ -263,6 +265,8 @@ pub struct ZonePresentation {
     /// Its terrain's layer table and a tile a cell at the cook's spacing (M6 W12a), one for each of
     /// [`ZoneSimulation::terrain`]'s cells: the [`terrain`](crate::terrain) module.
     pub terrain: Option<CookedZoneTerrain>,
+    /// Its wind volumes (M6 Y1b), by ascending ID: the [`wind_volumes`](crate::wind_volumes) module.
+    pub wind_volumes: Vec<CookedWindVolume>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -382,9 +386,10 @@ impl Zone {
     /// already at this version, which are left for the reader to check. Version 8 reads as a zone with no water,
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
-    /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, each with the
-    /// digest it had (cooker rule 2, for one release); none of them has terrain, none before 15 a river's reading,
-    /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
+    /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
+    /// one with no wind volumes, each with the digest it had (cooker rule 2, for one release); none of them has
+    /// wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's
+    /// mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -400,6 +405,7 @@ impl Zone {
             v13::VERSION => v13::read(bytes)?,
             v14::VERSION => v14::read(bytes)?,
             v15::VERSION => v15::read(bytes)?,
+            v16::VERSION => v16::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -911,6 +917,7 @@ impl ArchivedZone {
         crate::rooms::validate(presentation)?;
         crate::weather::validate(presentation)?;
         crate::atmosphere::validate(presentation)?;
+        crate::wind_volumes::validate(presentation)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -1179,6 +1186,7 @@ mod tests {
     use crate::shape::ZoneShape;
     use crate::water::{RiverPoint, WaterBody, WaterKind, WaterVolumes};
     use crate::weather::{ArchivedWeatherSlot, WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan};
+    use crate::wind_volumes::{WindKind, ZoneWindVolume};
 
     const COLLIDERS: AssetId = AssetId::from_text("0aec06e8-ef8a-4f60-8dce-1e159cc277fa");
     const MESH: AssetId = AssetId::from_text("e94f690f-38e2-4630-aeb3-4d34d06fc233");
@@ -2679,5 +2687,115 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&zone().to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// [`zone`] with one wind volume of each kind (M6 Y1b).
+    fn wind_zone() -> Zone {
+        let mut document = document();
+        let volume = |name: &str, falloff, kind| ZoneWindVolume {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            position: [6.0, 1.5, -10.0],
+            shape: ZoneShape::Sphere { radius: 4.0 },
+            falloff,
+            kind,
+        };
+        document.wind_volumes = vec![
+            volume("draught", 0.5, WindKind::Directional { velocity: [1.5, 0.0, -0.5] }),
+            volume("eddy", 0.25, WindKind::Vortex { axis: [0.0, 1.0, 0.0], speed: 2.0, inflow: 0.3 }),
+            volume("vent", 1.0, WindKind::Burst { speed: 1.5 }),
+        ];
+        cook(&document)
+    }
+
+    /// Wind volumes are presentation: they read back as written, by ascending ID, name no asset, and the digest is
+    /// [`digest_pins`'] for the same zone without them.
+    #[test]
+    fn wind_volumes_read_back_and_leave_the_digest_alone() {
+        let zone = wind_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        let mut expected = ["draught", "eddy", "vent"];
+        expected.sort_unstable_by_key(|name| Name::new(name).as_u64());
+        let names: Vec<&str> =
+            read.presentation.wind_volumes.iter().map(|volume| volume.name.as_str()).collect();
+        assert_eq!(names, expected);
+        let eddy = read.presentation.wind_volumes.iter().find(|volume| volume.name == "eddy").expect("there");
+        assert_eq!(
+            (eddy.position(), eddy.radius.to_native(), eddy.falloff.to_native(), eddy.kind.to_native()),
+            (
+                [6.0, 1.5, -10.0],
+                4.0,
+                0.25,
+                WindKind::Vortex { axis: [0.0, 1.0, 0.0], speed: 2.0, inflow: 0.3 }
+            )
+        );
+        let colliders = colliders();
+        let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
+        assert_eq!(digest, 0x15dc_b5da_8e03_1351, "digest_pins's: wind isn't the simulation's");
+        let plain = zone_bytes();
+        let plain = Zone::read(&plain).expect("read");
+        assert!(plain.presentation.wind_volumes.is_empty(), "a zone placing none cooks none");
+        assert_eq!(read.presentation_references(), plain.presentation_references(), "volumes name no asset");
+        assert_eq!(read.references(), plain.references());
+    }
+
+    #[test]
+    fn cooked_wind_volumes_the_document_would_refuse_are_refused() {
+        type Tamper = fn(&mut Vec<CookedWindVolume>);
+        let cases: [(&str, &str, Tamper); 7] = [
+            ("an order", "out of order", |volumes| volumes.swap(0, 1)),
+            ("a name", "isn't its name's hash", |volumes| volumes[0].name.push('!')),
+            ("a radius", "under the 0.01 m", |volumes| volumes[0].radius = 0.005),
+            ("a falloff", "isn't from 0 to 1", |volumes| volumes[0].falloff = 1.5),
+            ("a place", "isn't finite", |volumes| volumes[0].position[1] = f32::NAN),
+            ("a kind", "blows nothing", |volumes| {
+                volumes[0].kind = WindKind::Vortex { axis: [0.0; 3], speed: 1.0, inflow: 0.0 };
+            }),
+            ("a ninth", "more than the 8", |volumes| {
+                let more: Vec<CookedWindVolume> = (0..6)
+                    .map(|index| CookedWindVolume { name: format!("gust_{index}"), ..volumes[0].clone() })
+                    .map(|volume| CookedWindVolume { id: Name::new(&volume.name).as_u64(), ..volume })
+                    .collect();
+                volumes.extend(more);
+                volumes.sort_unstable_by_key(|volume| volume.id);
+            }),
+        ];
+        for (what, expected, tamper) in cases {
+            let mut tampered = wind_zone();
+            tamper(&mut tampered.presentation.wind_volumes);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(what).to_string();
+            assert!(message.contains("wind") && message.contains(expected), "{what}: {message}");
+        }
+    }
+
+    /// Version 16 bytes, as M6 W12a cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no wind volumes whose bytes are those it had at this version, its rivers' readings,
+    /// terrain and atmosphere volumes kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_16_zone_upgrades_to_one_without_wind_volumes() {
+        let current = river_zone();
+        let old = v16::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 16") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 16 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        for (what, kept) in [("terrain", terrain_zone()), ("atmosphere volumes", atmosphere_zone())] {
+            let upgraded = Zone::upgrade(&v16::write(&kept)).expect("reads").expect("rewritten");
+            assert_eq!(
+                upgraded.as_slice(),
+                kept.to_cooked().expect("write").as_slice(),
+                "{what} come through"
+            );
+        }
+        let windy = wind_zone();
+        let dropped = Zone::upgrade(&v16::write(&windy)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.wind_volumes.is_empty(), "no wind volumes");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&windy.to_cooked().expect("write")), "the digest it had");
     }
 }

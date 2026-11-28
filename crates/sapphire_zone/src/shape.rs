@@ -1,7 +1,7 @@
 //! [`ZoneShape`] (M6 W8a): the one shape a zone places a volume of air by (m6-plan §3, "One volume
-//! shape"), about a position its owner gives. Weather regions place by it now; atmosphere volumes, fog
-//! volumes and wind volumes will. The world reads it as its `VolumeShape`, which measures how far a
-//! point is from it.
+//! shape"), about a position its owner gives. Weather regions, atmosphere volumes and wind volumes place by it
+//! (wind volumes as spheres alone, [`crate::wind_volumes`]); fog volumes will. The world reads it as its
+//! `VolumeShape`, which measures how far a point is from it.
 //!
 //! ```ron
 //! Sphere(radius: 40.0)

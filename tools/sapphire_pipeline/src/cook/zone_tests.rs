@@ -13,7 +13,7 @@ use sapphire_assets::pack::PackReader;
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_core::Name;
 use sapphire_tod::TodTimeline;
-use sapphire_zone::{CellCoord, WaterSite, WaterSiteKind, ZoneDocument};
+use sapphire_zone::{CellCoord, WaterSite, WaterSiteKind, WindKind, ZoneDocument};
 use serde_json::json;
 
 use super::clip_tests::{Tree, by_id};
@@ -549,6 +549,70 @@ fn atmosphere_volumes_cook_with_their_looks_and_recook_on_a_save() {
     assert_eq!(Zone::read(&bytes).unwrap().presentation.atmosphere.looks[0].as_str(), lift(2.0));
 }
 
+/// The wind volumes the zone tests below place (M6 Y1b): one of each kind.
+const WIND: &str = r##"wind_volumes: [
+    (name: "canyon", position: (4.0, 3.0, -6.0), shape: Sphere(radius: 8.0), kind: Directional(velocity: (2.5, 0.0, -1.0))),
+    (name: "eddy", position: (-4.0, 1.0, 2.0), shape: Sphere(radius: 3.0), falloff: 0.25, kind: Vortex(axis: (0.0, 1.0, 0.0), speed: 2.0, inflow: 0.4)),
+    (name: "vent", position: (0.0, 0.5, 0.0), shape: Sphere(radius: 2.0), falloff: 1.0, kind: Burst(speed: 1.5)),
+],"##;
+
+/// A zone's wind volumes (M6 Y1b) cook into it on both cooks, locked, alike and by ascending ID as placed, and the
+/// zone reads; nothing else of it moves, since they name no asset.
+#[test]
+fn wind_volumes_cook_into_the_zone_on_both_cooks() {
+    let tree = tree("zone-wind");
+    write_zone(&tree, &format!("{} {WIND}", placements()));
+    // Each cook's volumes as (ID, name, centre, radius, falloff, kind).
+    type Read = (u64, String, [f32; 3], f32, f32, WindKind);
+    let cooked: Vec<Vec<Read>> = Cook::ALL
+        .into_iter()
+        .map(|cook| {
+            let options = CookOptions { cook, cache: None, locked: true, editor: false };
+            let report = cook_dir(&tree.content(), &tree.out().join(cook.name()), &options).unwrap();
+            let bytes = read_zone(&report);
+            let read = Zone::read(&bytes).unwrap();
+            let volumes = read.presentation.wind_volumes.iter();
+            volumes
+                .map(|volume| {
+                    let (radius, falloff) = (volume.radius.to_native(), volume.falloff.to_native());
+                    let (id, name) = (volume.id.to_native(), volume.name.as_str().to_owned());
+                    (id, name, volume.position(), radius, falloff, volume.kind.to_native())
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(cooked[0], cooked[1], "the cooks agree");
+    let volumes = &cooked[0];
+    assert_eq!(volumes.len(), 3);
+    assert!(volumes.windows(2).all(|pair| pair[0].0 < pair[1].0), "by ascending ID");
+    let named = |name: &str| volumes.iter().find(|volume| volume.1 == name).unwrap();
+    let eddy = named("eddy");
+    assert_eq!(
+        (eddy.2, eddy.3, eddy.4, eddy.5),
+        ([-4.0, 1.0, 2.0], 3.0, 0.25, WindKind::Vortex { axis: [0.0, 1.0, 0.0], speed: 2.0, inflow: 0.4 })
+    );
+    let canyon = named("canyon");
+    assert_eq!(canyon.4, sapphire_zone::wind_volumes::DEFAULT_WIND_FALLOFF, "the field's constructors'");
+}
+
+/// A zone holds what the wind field takes (M6 Y1b): its most volumes, their least radius and the falloff a volume
+/// that gives none takes are the field's.
+#[test]
+fn a_zones_wind_limits_are_the_wind_fields() {
+    use sapphire_look::wind::WindVolume;
+    assert_eq!(sapphire_zone::MAX_WIND_VOLUMES, sapphire_look::wind::MAX_WIND_VOLUMES);
+    assert_eq!(sapphire_zone::MIN_WIND_RADIUS, sapphire_look::wind::MIN_VOLUME_RADIUS);
+    let (at, along) = ([0.0; 3].into(), [1.0, 0.0, 0.0].into());
+    let built = [
+        WindVolume::directional(at, 1.0, along),
+        WindVolume::vortex(at, 1.0, along, 1.0, 0.0),
+        WindVolume::burst(at, 1.0, 1.0),
+    ];
+    for volume in built {
+        assert_eq!(sapphire_zone::wind_volumes::DEFAULT_WIND_FALLOFF, volume.falloff, "{volume:?}");
+    }
+}
+
 /// Sapphire's biome presets (M6 V1) each read as a day, as a volume's look is read (so key no `grade`), key some
 /// groups and not every group a stage's day must, and are tinted: every fog layer's, ambient, shadow and
 /// inscattered colour they key has a hue, its channels at least an eighth of its brightest apart, so no near-white
@@ -698,6 +762,16 @@ fn a_split_prefab_goes_to_cells_by_its_own_placements_and_whole_groups_stay_whol
     assert_eq!(by_id(&tree.cook(), cell_id(cell(1, 0))).status, CookStatus::Cooked);
 }
 
+/// Nine draughts: one more than a zone may hold (M6 Y1b).
+fn crowded_wind() -> String {
+    let volumes: Vec<String> = (0..9)
+        .map(|index| {
+            format!(r##"(name: "draught_{index}", position: (0.0, 1.0, 0.0), shape: Sphere(radius: 2.0), kind: Directional(velocity: (1.0, 0.0, 0.0)))"##)
+        })
+        .collect();
+    format!("wind_volumes: [{}],", volumes.join(", "))
+}
+
 #[test]
 fn what_a_zone_gets_wrong_is_named() {
     let tree = tree("zone-errors");
@@ -771,6 +845,15 @@ fn what_a_zone_gets_wrong_is_named() {
         (volume(r#"look: "graded_day.ron", blend: 1.0"#), "`volumes[0].look`: its key at 0 keys `grade`"),
         (volume(r#"look: "day.ron", blend: -1.0"#), "`volumes[0].blend`"),
         (volume(r#"look: "day.ron", blend: 1.0"#).replace("radius: 2.0", "radius: 0.0"), "`volumes[0].shape`"),
+        // Wind volumes (M6 Y1b), refused at the cook as the document's check refuses them.
+        (WIND.replace("Sphere(radius: 8.0)", "Box(half_extents: (2.0, 2.0, 2.0))"), "`wind_volumes[0].shape`: wind volumes are spheres"),
+        (WIND.replace("Sphere(radius: 8.0)", "Ellipsoid(radii: (2.0, 1.0, 2.0))"), "`wind_volumes[0].shape`: wind volumes are spheres"),
+        (WIND.replace("radius: 8.0", "radius: 0.005"), "`wind_volumes[0].shape`: radius 0.005 m is under"),
+        (WIND.replace("falloff: 0.25", "falloff: 1.25"), "`wind_volumes[1].falloff`"),
+        (WIND.replace("axis: (0.0, 1.0, 0.0), speed: 2.0, inflow: 0.4", "axis: (0.0, 0.0, 0.0), speed: 2.0"), "`wind_volumes[1].kind.axis`: a vortex with no axis"),
+        (crowded_wind(), "`wind_volumes`: 9 wind volumes is more than the 8"),
+        (WIND.replace("radius: 8.0", "radius: NaN"), "`wind_volumes[0].shape`"),
+        (WIND.replace(r#"name: "eddy""#, r#"name: "canyon""#), "`wind_volumes[1].name`"),
         (plan("weather.ron", "rain"), "names `rain`, which isn't one of its states"),
         // Two hours a hundredth apart that the runtime's schedule caps to one: refused at the cook, as a
         // trip would refuse them.
@@ -787,6 +870,14 @@ fn what_a_zone_gets_wrong_is_named() {
         assert!(text.contains("town.zone.ron"), "{data}: the zone's named in `{text}`");
         assert!(text.contains(expected), "{data}: `{text}` must say `{expected}`");
     }
+    // A shared ID shows only in a document that writes its IDs (M6 Y1b): version 1 places them.
+    let ids = WIND
+        .replace(r#"(name: "canyon""#, r#"(id: "gust", name: "canyon""#)
+        .replace(r#"(name: "eddy""#, r#"(id: "gust", name: "eddy""#)
+        .replace(r#"(name: "vent""#, r#"(id: "vent", name: "vent""#);
+    write_zone_v2(&tree, &ids);
+    let text = chain(&tree.try_cook(false).expect_err("a shared ID"));
+    assert!(text.contains("town.zone.ron") && text.contains("`wind_volumes[1].id`"), "{text}");
 }
 
 #[test]

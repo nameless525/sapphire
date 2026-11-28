@@ -297,6 +297,7 @@ impl SyntheticZone {
                 foliage: None,
                 atmosphere: Default::default(),
                 terrain: None,
+                wind_volumes: Vec::new(),
             },
         };
         dress(&mut zone.presentation);

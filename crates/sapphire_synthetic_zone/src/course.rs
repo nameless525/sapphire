@@ -239,6 +239,7 @@ pub fn document() -> ZoneDocument {
         foliage: None,
         volumes: Vec::new(),
         terrain: None,
+        wind_volumes: Vec::new(),
     }
 }
 

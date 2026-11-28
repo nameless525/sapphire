@@ -10,7 +10,7 @@
 //!
 //! - **The document** ([`document`]): `.zone.ron`, [`ZoneDocument`], and its checks, which name the
 //!   field.
-//! - **IDs** ([`ids`], M6 T8a): what its placements, instances, lights and atmosphere volumes are called, which
+//! - **IDs** ([`ids`], M6 T8a): what its placements, instances, lights, atmosphere and wind volumes are called, which
 //!   an editor selects them by and the cook never reads.
 //! - **The grid** ([`grid`]): which [`Place`] a position is in, and how far past it a place's content
 //!   may reach.
@@ -36,6 +36,9 @@
 //!   (a sphere, or a box or an ellipsoid turned about +Y), which the world measures distances from.
 //! - **Atmosphere volumes** ([`atmosphere`], M6 V1): places with a look of their own, each a [`ZoneShape`]
 //!   naming a partial day (a biome preset or the zone's own) with a blend, in [`ZonePresentation`] alone.
+//! - **Wind volumes** ([`wind_volumes`], M6 Y1b): spheres of local air, each a draught, a vortex or a burst that
+//!   maps one to one onto the wind field's own kinds (`sapphire_look::wind::WindVolume`), at most
+//!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -92,6 +95,7 @@ pub mod shape;
 pub mod terrain;
 pub mod water;
 pub mod weather;
+pub mod wind_volumes;
 
 pub use ambient::{
     AMBIENT_EXTENSION, AMBIENT_PART, Ambient, ArchivedAmbient, ArchivedCookedCastMember, ArchivedCookedPost,
@@ -142,6 +146,10 @@ pub use water::{
 pub use weather::{
     ArchivedCookedWeatherPlan, ArchivedCookedWeatherRegion, CookedWeatherPlan, CookedWeatherRegion,
     WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan,
+};
+pub use wind_volumes::{
+    ArchivedCookedWindVolume, ArchivedWindKind, CookedWindVolume, MAX_WIND_VOLUMES, MIN_WIND_RADIUS,
+    WindKind, ZoneWindVolume,
 };
 
 /// The pack a zone's own assets go in, from the zone source's file stem (`town.zone.ron` →

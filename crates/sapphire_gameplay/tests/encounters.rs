@@ -86,6 +86,7 @@ impl Small {
                 foliage: None,
                 atmosphere: Default::default(),
                 terrain: None,
+                wind_volumes: Vec::new(),
             },
         };
         let encounter = format!(

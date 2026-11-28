@@ -140,6 +140,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             foliage,
             atmosphere,
             terrain: None,
+            wind_volumes: Vec::new(),
         },
     })
 }

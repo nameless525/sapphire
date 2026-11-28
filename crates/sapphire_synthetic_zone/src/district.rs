@@ -383,6 +383,7 @@ fn document(cells: u32, kinds: &[&str]) -> ZoneDocument {
         foliage: None,
         volumes: Vec::new(),
         terrain: None,
+        wind_volumes: Vec::new(),
     }
 }
 

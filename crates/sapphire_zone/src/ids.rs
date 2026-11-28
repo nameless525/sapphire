@@ -1,5 +1,5 @@
-//! What a zone's placements, instances, lights and atmosphere volumes are called (M6 T8a): an ID each, unique
-//! across all four lists, which no edit of another entry, no reorder and no merge changes.
+//! What a zone's placements, instances, lights, atmosphere volumes and wind volumes (M6 Y1b) are called (M6 T8a): an
+//! ID each, unique across all five lists, which no edit of another entry, no reorder and no merge changes.
 //!
 //! An ID is text. One an editor makes on insert is short and random, eight hexadecimal digits drawn again while the
 //! zone has it, so two people placing things on two branches all but never meet: a merge whose two sides did is
@@ -23,11 +23,13 @@ pub enum IdList {
     Instances,
     Lights,
     Volumes,
+    WindVolumes,
 }
 
 impl IdList {
     /// Every one, in the document's order.
-    pub const ALL: [Self; 4] = [Self::Placements, Self::Instances, Self::Lights, Self::Volumes];
+    pub const ALL: [Self; 5] =
+        [Self::Placements, Self::Instances, Self::Lights, Self::Volumes, Self::WindVolumes];
 
     /// The list's field in the document (`placements`).
     #[must_use]
@@ -37,6 +39,7 @@ impl IdList {
             Self::Instances => "instances",
             Self::Lights => "lights",
             Self::Volumes => "volumes",
+            Self::WindVolumes => "wind_volumes",
         }
     }
 
@@ -54,6 +57,7 @@ impl IdList {
             Self::Instances => "instance",
             Self::Lights => "light",
             Self::Volumes => "volume",
+            Self::WindVolumes => "wind-volume",
         };
         format!("{one}-{index}")
     }
@@ -72,6 +76,7 @@ impl ZoneDocument {
             .chain(of(IdList::Instances, self.instances.iter().map(|entry| &entry.id)))
             .chain(of(IdList::Lights, self.lights.iter().map(|entry| &entry.id)))
             .chain(of(IdList::Volumes, self.volumes.iter().map(|entry| &entry.id)))
+            .chain(of(IdList::WindVolumes, self.wind_volumes.iter().map(|entry| &entry.id)))
     }
 
     /// Whether some entry of the zone is called `id`.
@@ -102,6 +107,9 @@ impl ZoneDocument {
         for (index, entry) in self.volumes.iter_mut().enumerate() {
             entry.id = IdList::Volumes.place_id(index);
         }
+        for (index, entry) in self.wind_volumes.iter_mut().enumerate() {
+            entry.id = IdList::WindVolumes.place_id(index);
+        }
         self
     }
 
@@ -113,6 +121,7 @@ impl ZoneDocument {
             IdList::Instances => &self.instances.get(index)?.id,
             IdList::Lights => &self.lights.get(index)?.id,
             IdList::Volumes => &self.volumes.get(index)?.id,
+            IdList::WindVolumes => &self.wind_volumes.get(index)?.id,
         };
         Some(id)
     }

@@ -1863,7 +1863,7 @@ mod tests {
         assert!(text.starts_with("# M6's probes: c\n"), "{text}");
         assert!(!text.contains("## Verdicts"), "no exit test is served");
         assert!(text.contains("## What each run settles"));
-        assert!(text.contains("| P1 | `pk-terms`, `df-terms`, `pk-switches`, `df-switches` |"), "{text}");
+        assert!(text.contains("| P1 | `pk-terms`, `df-terms`, `pk-switches`, `df-switches`, `received-slots` |"), "{text}");
         assert!(text.contains("### df-terms: the district's fight on Desktop-High"));
         assert!(text.contains("Settles P1, P2, P4, P5, K3, K4.\n"));
         assert!(failures.is_empty(), "nothing run is nothing failed: {failures:?}");

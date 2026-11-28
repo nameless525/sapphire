@@ -1127,6 +1127,7 @@ mod tests {
             "fight-springs-interval",
             "mh-ao-fight",
             "fight-pool",
+            "received-slots",
         ] {
             let probe = probes.run(run).unwrap();
             assert_eq!((&probe.args, probe.frames), (&district.args, district.frames), "{run}");

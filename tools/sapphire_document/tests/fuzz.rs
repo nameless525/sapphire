@@ -8,15 +8,16 @@ mod support;
 
 use bevy_reflect::{FromReflect, GetTypeRegistration, PartialReflect, Reflect, ReflectRef, Typed};
 use sapphire_assets::AssetId;
+use sapphire_document::document::HISTORY_LIMIT;
 use sapphire_document::identity;
 use sapphire_document::text::comments;
 use sapphire_document::walk::{self, PropertyKind};
 use sapphire_document::{
-    AnyDocument, Document, DocumentSet, HistoryError, Kind, Outcome, Property, PropertyPath, Refused, Schema,
-    Step, Took, kinds, write,
+    AnyDocument, Document, DocumentSet, HistoryError, Kind, Noticed, Outcome, Property, PropertyPath,
+    Refused, Schema, SetError, Step, Took, WriteRefused, kinds, write,
 };
 use sapphire_time::Stopwatch;
-use support::{Random, Tally, another_value, open, value_of};
+use support::{Random, Tally, another_value, open, tile, value_of};
 
 /// How many values each property is tried with: enough to go through a float's hard spellings.
 const CHOICES_PER_PROPERTY: usize = 8;
@@ -856,4 +857,470 @@ fn mixed_run(seed: u64, tally: &mut Mixed) {
     }
     undo_everything(&mut set, &ids);
     assert_eq!(texts(&set), originals, "seed {seed}: redoing and undoing again moved a byte");
+}
+
+/// Redoes every document as far as it goes, set steps whole, until none can go further.
+fn redo_everything(set: &mut DocumentSet, ids: &[AssetId]) {
+    loop {
+        let mut moved = false;
+        for id in ids {
+            while went(set.redo(*id)) {
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+/// The tiles the binary fuzz opens, by samples a side: small ones, and one of W12a's 64 m cells at 1 m.
+const BINARY_SIDES: [u16; 4] = [9, 17, 33, 65];
+
+/// What the binary fuzz did, for its report.
+#[derive(Debug, Default)]
+struct BinaryTally {
+    operations: usize,
+    writes: usize,
+    strokes: usize,
+    stamps: usize,
+    set_strokes: usize,
+    cancelled: usize,
+    text_edits: usize,
+    header_refused: usize,
+    layout_refused: usize,
+    undos: usize,
+    saves: usize,
+    takes: usize,
+    conflicts: usize,
+    not_tiles: usize,
+    caps: usize,
+}
+
+/// How many operations one seed's binary run makes.
+fn binary_run_length() -> usize {
+    if full() { 600 } else { 150 }
+}
+
+/// The binary documents' fuzz (M6 T13a): region writes, strokes of a brush's discs, strokes across several tiles
+/// at once (with a text document among them), undo and redo of either, the cap, saves, and takes from disk of a
+/// file that moved on, whole or in conflict, or that stopped being a tile, over four tiles and a ramp. After every
+/// operation, undoing everything gives each document its opening bytes and redoing everything the newest, byte for
+/// byte, and undoing back to where it stood gives what it held; header writes are refused with nothing changed;
+/// the cap keeps the nearest undo; and dirty is whether the bytes differ from the file's.
+#[test]
+fn binary_documents_undo_every_tile_to_its_bytes() {
+    let mut tally = BinaryTally::default();
+    for seed in 1..=4_u64 {
+        binary_run(seed, &mut tally);
+    }
+    println!("binary documents: {tally:?}");
+    assert!(
+        tally.strokes > 50 && tally.set_strokes > 20 && tally.header_refused > 5 && tally.caps > 5,
+        "the fuzz did too little: {tally:?}"
+    );
+    assert!(tally.takes > 5 && tally.conflicts > 2 && tally.not_tiles > 2, "too few takes: {tally:?}");
+}
+
+/// What a binary run keeps of each document: the bytes undo goes back to, and redo forward to.
+struct Ends {
+    floor: Vec<u8>,
+    newest: Vec<u8>,
+}
+
+fn bytes_of(set: &DocumentSet, id: AssetId) -> Vec<u8> {
+    set.file(id).expect("open").bytes().to_vec()
+}
+
+/// A random run of a brush's row, inside one channel of a tile: where it goes, and what.
+fn a_row(side: usize, random: &mut Random) -> (usize, Vec<u8>) {
+    let channel = random.below(tile::CHANNELS.len());
+    let (y, x) = (random.below(side), random.below(side));
+    let count = 1 + random.below(side - x);
+    let run = tile::row_run(side, channel, x, y, count);
+    (run.start, (0..run.len()).map(|_| random.next() as u8).collect())
+}
+
+/// A stamp of a disc of `radius` samples at (`cx`, `cy`), raising one channel's bytes there: its rows' runs.
+fn a_disc(side: usize, channel: usize, (cx, cy): (usize, usize), radius: usize) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    for y in cy.saturating_sub(radius)..=(cy + radius).min(side - 1) {
+        let dy = y.abs_diff(cy);
+        let half = (radius * radius - dy * dy).isqrt();
+        let (x0, x1) = (cx.saturating_sub(half), (cx + half).min(side - 1));
+        let run = tile::row_run(side, channel, x0, y, x1 - x0 + 1);
+        rows.push((run.start, run.len()));
+    }
+    rows
+}
+
+/// A brush's stroke over one tile: discs along a path, each raising what's under it, some passing the same place
+/// again. Inside a gesture already under way, its writes are that gesture's. What each disc raises is worked out
+/// on the tile's `shadow`, which takes each write as well, so what the document holds is held to bytes it didn't
+/// make.
+fn a_stroke(
+    set: &mut DocumentSet,
+    (id, side): (AssetId, usize),
+    shadow: &mut [u8],
+    random: &mut Random,
+    tally: &mut BinaryTally,
+) {
+    let channel = random.below(tile::CHANNELS.len());
+    let radius = 1 + random.below(5);
+    let mut at = (random.below(side), random.below(side));
+    for _ in 0..1 + random.below(24) {
+        let document = set.edit_binary(id).expect("a tile");
+        let writes: Vec<(usize, Vec<u8>)> = a_disc(side, channel, at, radius)
+            .into_iter()
+            .map(|(start, len)| {
+                (start, shadow[start..start + len].iter().map(|byte| byte.wrapping_add(1)).collect())
+            })
+            .collect();
+        document.write_all("brush", &writes).expect("a disc inside one channel lands");
+        land(shadow, &writes);
+        tally.stamps += 1;
+        if random.below(4) != 0 {
+            at = (
+                (at.0 + random.below(3)).saturating_sub(1).min(side - 1),
+                (at.1 + random.below(3)).saturating_sub(1).min(side - 1),
+            );
+        }
+    }
+}
+
+/// Lays `writes` on a tile's shadow in order, a later one winning where they overlap, as a document's
+/// `write_all` promises.
+fn land(shadow: &mut [u8], writes: &[(usize, Vec<u8>)]) {
+    for (at, bytes) in writes {
+        shadow[*at..*at + bytes.len()].copy_from_slice(bytes);
+    }
+}
+
+/// Sets a document's cap on its history, text or binary.
+fn limit(set: &mut DocumentSet, id: AssetId, bytes: usize) {
+    match set.binary_mut(id) {
+        Some(tile) => tile.set_history_limit(bytes),
+        None => set.any_mut(id).expect("open").set_history_limit(bytes),
+    }
+}
+
+fn binary_run(seed: u64, tally: &mut BinaryTally) {
+    let copies = Copies::new(&format!("binary_{seed}"));
+    let mut set = DocumentSet::new(vec![copies.0.clone()]);
+    let mut random = Random(seed.wrapping_mul(0x5851_f42d));
+    let mut ids = Vec::new();
+    let mut sides = Vec::new();
+    for (n, side) in BINARY_SIDES.into_iter().enumerate() {
+        let path = copies.0.join(format!("cell_{n}.testtile"));
+        std::fs::write(&path, tile::tile(side, seed * 16 + n as u64)).expect("a tile");
+        ids.push(set.open_binary(&path, &tile::TILE).expect("a tile opens"));
+        sides.push(usize::from(side));
+        assert!(identity::sidecar_path(&path).exists(), "its sidecar is made on opening");
+    }
+    let ramp = copies.0.join("swatch.ramp.ron");
+    std::fs::write(&ramp, support::read("content/samples/swatch.ramp.ron")).expect("a copy");
+    let text = Kind::Ramp.open(&mut set, &ramp).expect("opens");
+    let tiles = ids.clone();
+    ids.push(text);
+    let mut ends: Vec<Ends> =
+        ids.iter().map(|id| Ends { floor: bytes_of(&set, *id), newest: bytes_of(&set, *id) }).collect();
+    // Each tile's bytes as the writes that landed make them, apart from the document: what a write, a stroke or a
+    // stroke across cells leaves is held to it, and anything else (undo, redo, a take) sets it from the document.
+    let mut shadows: Vec<Vec<u8>> = tiles.iter().map(|id| bytes_of(&set, *id)).collect();
+    let on_disk =
+        |set: &DocumentSet, id: AssetId| std::fs::read(set.path(id).expect("a path")).expect("a file");
+    for _ in 0..binary_run_length() {
+        let pick = random.below(tiles.len());
+        let (id, side) = (tiles[pick], sides[pick]);
+        let mut capped = None;
+        let operation = random.below(12);
+        match operation {
+            // A write of its own: a brush's row, or now and then the header, or across two channels.
+            0..=2 => {
+                let before = bytes_of(&set, id);
+                let document = set.binary_mut(id).expect("a tile");
+                match random.below(8) {
+                    0 => {
+                        let at = random.below(tile::HEADER);
+                        let refused = document.write("fuzz", at, &[0xff; 3]);
+                        assert!(matches!(refused, Err(WriteRefused::NotWritable { .. })), "{refused:?}");
+                        assert_eq!(document.bytes(), before, "a refused write changed a byte");
+                        tally.header_refused += 1;
+                    }
+                    1 => {
+                        let end = tile::channel(side, 0).end;
+                        let refused = document.write("fuzz", end - 2, &[1, 2, 3, 4]);
+                        assert!(matches!(refused, Err(WriteRefused::Layout { .. })), "{refused:?}");
+                        assert_eq!(document.bytes(), before, "a refused write changed a byte");
+                        tally.layout_refused += 1;
+                    }
+                    // Two rows as one edit, which may overlap: the later wins.
+                    2 => {
+                        let writes = [a_row(side, &mut random), a_row(side, &mut random)];
+                        document.write_all("fuzz", &writes).expect("rows land");
+                        land(&mut shadows[pick], &writes);
+                        tally.writes += 1;
+                    }
+                    _ => {
+                        let (at, bytes) = a_row(side, &mut random);
+                        document.write("fuzz", at, &bytes).expect("a row lands");
+                        land(&mut shadows[pick], &[(at, bytes)]);
+                        tally.writes += 1;
+                    }
+                }
+            }
+            // A stroke of one tile's own.
+            3 | 4 => {
+                set.binary_mut(id).expect("a tile").begin_gesture("stroke");
+                a_stroke(&mut set, (id, side), &mut shadows[pick], &mut random, tally);
+                set.binary_mut(id).expect("a tile").end_gesture();
+                tally.strokes += 1;
+            }
+            // A stroke across cells: several tiles, and sometimes the ramp, one set step.
+            5 => {
+                let stood = shadows.clone();
+                set.begin_gesture("stroke across cells");
+                for _ in 0..2 + random.below(3) {
+                    let other = random.below(tiles.len());
+                    a_stroke(&mut set, (tiles[other], sides[other]), &mut shadows[other], &mut random, tally);
+                }
+                if random.below(3) == 0
+                    && let Some(Ok(Outcome::Changed)) =
+                        a_random_edit(set.edit(text).expect("open"), &mut random)
+                {
+                    tally.text_edits += 1;
+                }
+                // Now and then let go of, which takes every tile back to where the stroke found it.
+                if random.below(5) == 0 {
+                    set.cancel_gesture();
+                    shadows = stood;
+                    tally.cancelled += 1;
+                } else {
+                    set.end_gesture();
+                }
+                tally.set_strokes += 1;
+            }
+            6 | 7 => {
+                let which = ids[random.below(ids.len())];
+                let result = if random.below(3) == 0 { set.redo(which) } else { set.undo(which) };
+                assert!(
+                    !matches!(result, Err(HistoryError::Gone { .. })),
+                    "nothing here is bound: {result:?}"
+                );
+                tally.undos += 1;
+            }
+            // A save of one: its file holds its bytes, and no other file moves.
+            8 => {
+                let which = ids[random.below(ids.len())];
+                let others: Vec<_> =
+                    ids.iter().filter(|other| **other != which).map(|o| on_disk(&set, *o)).collect();
+                set.save(which).expect("saves");
+                assert_eq!(on_disk(&set, which), bytes_of(&set, which));
+                let now: Vec<_> =
+                    ids.iter().filter(|other| **other != which).map(|o| on_disk(&set, *o)).collect();
+                assert_eq!(now, others, "a save wrote another file");
+                tally.saves += 1;
+            }
+            // The file moved on: another tile, taken whole if nothing would be lost and in conflict if it would; or
+            // bytes that aren't a tile, which wait and are never taken.
+            9 => {
+                let path = set.path(id).expect("a path").to_owned();
+                let was = on_disk(&set, id);
+                let before = bytes_of(&set, id);
+                let dirty = set.is_dirty(id);
+                if random.below(4) == 0 {
+                    std::fs::write(&path, b"half a tile").expect("written");
+                    let noticed = set.refresh();
+                    assert!(noticed.is_empty(), "{noticed:?}");
+                    assert_eq!(bytes_of(&set, id), before);
+                    assert_eq!(set.is_dirty(id), dirty);
+                    std::fs::write(&path, &was).expect("put back");
+                    tally.not_tiles += 1;
+                } else {
+                    let mut theirs = was.clone();
+                    let (at, bytes) = a_row(side, &mut random);
+                    theirs[at..at + bytes.len()].copy_from_slice(&bytes);
+                    std::fs::write(&path, &theirs).expect("written");
+                    let noticed = set.refresh();
+                    if theirs == was || theirs == before {
+                        assert!(noticed.is_empty(), "{noticed:?}");
+                    } else if dirty {
+                        assert_eq!(noticed, [Noticed::Conflict { id }]);
+                        assert_eq!(set.conflict(id), Some(theirs.as_slice()));
+                        assert!(
+                            matches!(set.save(id), Err(SetError::ChangedOnDisk { .. })),
+                            "a save loses neither"
+                        );
+                        assert_eq!(on_disk(&set, id), theirs);
+                        assert!(set.rebase(id).is_none(), "nothing is laid back by range");
+                        if random.below(2) == 0 {
+                            assert!(set.keep_mine(id));
+                            set.save(id).expect("saves over theirs");
+                            assert_eq!(on_disk(&set, id), before);
+                        } else {
+                            assert!(set.take_disk(id));
+                            assert_eq!(bytes_of(&set, id), theirs);
+                        }
+                        tally.conflicts += 1;
+                    } else {
+                        assert_eq!(noticed, [Noticed::Taken { id }]);
+                        assert_eq!(bytes_of(&set, id), theirs);
+                    }
+                    tally.takes += 1;
+                }
+            }
+            // The cap: the nearest undo stays, and the oldest go whole.
+            10 => {
+                let which = ids[random.below(ids.len())];
+                let document = set.file(which).expect("open");
+                let (nearest, (held, steps), forgotten) =
+                    (document.undo_id(), document.history(), document.forgotten());
+                // Down to a step, or partway, which lets the oldest go whole and keeps the rest.
+                let cap = if random.below(2) == 0 { 1 } else { 1 + random.below(held.max(1)) };
+                limit(&mut set, which, cap);
+                let document = set.file(which).expect("open");
+                assert_eq!(document.undo_id(), nearest, "the cap kept the nearest undo");
+                let (now_held, now_steps) = document.history();
+                assert!(
+                    now_held <= cap || now_steps <= 1,
+                    "over its cap: {now_held} of {cap} in {now_steps} steps"
+                );
+                if cap == 1 {
+                    assert_eq!(now_steps, steps.min(1));
+                }
+                assert!(now_steps <= steps);
+                assert!(document.forgotten() >= forgotten);
+                if nearest.is_some() && document.forgotten() > forgotten {
+                    assert!(document.why_no_undo().is_none(), "the nearest undo is still there");
+                }
+                limit(&mut set, which, HISTORY_LIMIT);
+                capped = Some(which);
+                tally.caps += 1;
+            }
+            _ => {
+                if let Some(Ok(Outcome::Changed)) = a_random_edit(set.edit(text).expect("open"), &mut random)
+                {
+                    tally.text_edits += 1;
+                }
+            }
+        }
+        tally.operations += 1;
+        // A write or a stroke leaves each tile as its shadow says; anything else is the document's to say.
+        for (id, shadow) in tiles.iter().zip(&mut shadows) {
+            if operation <= 5 {
+                assert!(
+                    bytes_of(&set, *id) == *shadow,
+                    "seed {seed}: a write didn't land the bytes it was given"
+                );
+            } else {
+                *shadow = bytes_of(&set, *id);
+            }
+        }
+        // Dirty is the bytes against the file's.
+        for id in &tiles {
+            assert_eq!(set.is_dirty(*id), on_disk(&set, *id) != bytes_of(&set, *id), "seed {seed}: dirty");
+        }
+        for (n, (id, end)) in ids.iter().zip(&mut ends).enumerate() {
+            if set.file(*id).expect("open").redo_id().is_none() {
+                end.newest = shadows.get(n).cloned().unwrap_or_else(|| bytes_of(&set, *id));
+            }
+        }
+        hold_the_ends(&mut set, &ids, &mut ends, capped, seed);
+    }
+    assert!(set.save_all().is_empty());
+    for id in &ids {
+        assert_eq!(on_disk(&set, *id), bytes_of(&set, *id), "seed {seed}: saved whole");
+    }
+    assert_eq!(set.dirty(), Vec::<AssetId>::new());
+}
+
+/// Undoes everything, holding each document to its floor, then redoes everything, holding each to its newest, then
+/// undoes back to where each stood. A document the cap has just let go of steps in has a new floor and newest, which
+/// this takes: the others' stay.
+fn hold_the_ends(
+    set: &mut DocumentSet,
+    ids: &[AssetId],
+    ends: &mut [Ends],
+    capped: Option<AssetId>,
+    seed: u64,
+) {
+    let stood: Vec<_> =
+        ids.iter().map(|id| (set.file(*id).expect("open").undo_id(), bytes_of(set, *id))).collect();
+    undo_everything(set, ids);
+    for (id, end) in ids.iter().zip(ends.iter_mut()) {
+        if capped == Some(*id) {
+            end.floor = bytes_of(set, *id);
+        }
+        assert!(
+            bytes_of(set, *id) == end.floor,
+            "seed {seed}: undoing everything didn't give the opening bytes"
+        );
+    }
+    redo_everything(set, ids);
+    for (id, end) in ids.iter().zip(ends.iter_mut()) {
+        if capped == Some(*id) {
+            end.newest = bytes_of(set, *id);
+        }
+        assert!(
+            bytes_of(set, *id) == end.newest,
+            "seed {seed}: redoing everything didn't give the newest bytes"
+        );
+    }
+    loop {
+        let mut moved = false;
+        for (id, (undo_id, _)) in ids.iter().zip(&stood) {
+            while set.file(*id).expect("open").undo_id() != *undo_id && went(set.undo(*id)) {
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    for (id, (_, bytes)) in ids.iter().zip(&stood) {
+        assert!(bytes_of(set, *id) == *bytes, "seed {seed}: undoing back to where it stood moved a byte");
+    }
+}
+
+/// What a stroke holds (M6 T13a), on a tile of a 64 m cell at 1 m (65 samples a side): a 10 m brush's dab on the
+/// heights, one run a row of its disc, and a stroke of dabs a metre apart across the whole tile, passing twice,
+/// whose rows meet end to end in the row-major channel and are one run.
+#[test]
+fn what_a_stroke_holds() {
+    let copies = Copies::new("stroke_cost");
+    let path = copies.0.join("cell.testtile");
+    std::fs::write(&path, tile::tile(65, 1)).expect("a tile");
+    let mut set = DocumentSet::new(vec![copies.0.clone()]);
+    let id = set.open_binary(&path, &tile::TILE).expect("opens");
+    let dab = |set: &mut DocumentSet, at: (usize, usize)| {
+        let document = set.binary_mut(id).expect("a tile");
+        let writes: Vec<(usize, Vec<u8>)> = a_disc(65, 0, at, 5)
+            .into_iter()
+            .map(|(start, len)| {
+                (start, document.bytes()[start..start + len].iter().map(|b| b.wrapping_add(1)).collect())
+            })
+            .collect();
+        document.write_all("brush", &writes).expect("lands");
+    };
+    let held = |set: &DocumentSet| {
+        let step = set.binary(id).expect("a tile").last_step().expect("a step").clone();
+        let bytes: usize = step.runs.iter().map(|run| run.old.len()).sum();
+        (step.runs.len(), bytes, step.bytes())
+    };
+    dab(&mut set, (32, 32));
+    let one = held(&set);
+    set.binary_mut(id).expect("a tile").begin_gesture("stroke");
+    for pass in 0..2 {
+        for x in 0..65 {
+            dab(&mut set, (if pass == 0 { x } else { 64 - x }, 32));
+        }
+    }
+    set.binary_mut(id).expect("a tile").end_gesture();
+    let across = held(&set);
+    println!(
+        "a 10 m dab: {one:?}; a stroke across the tile, twice: {across:?} (runs, old bytes, held bytes)"
+    );
+    assert_eq!((one.0, one.1), (11, 81 * 2), "a disc of 81 samples, a run a row");
+    assert_eq!((across.0, across.1), (1, 11 * 65 * 2), "eleven whole rows, end to end");
+    assert!(across.2 < 2 * across.1 + 200, "old and new, and a few words: {across:?}");
 }

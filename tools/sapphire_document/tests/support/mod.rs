@@ -14,6 +14,8 @@ use sapphire_document::blank::{blank, blank_variant};
 use sapphire_document::walk::{self, PropertyKind};
 use sapphire_document::{Document, Property, Schema, registry_of};
 
+pub mod tile;
+
 pub fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("tools/<crate>").to_owned()
 }

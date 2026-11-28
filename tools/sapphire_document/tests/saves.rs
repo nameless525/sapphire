@@ -1,7 +1,7 @@
 //! What a save and a change on disk promise of the one file behind a document, whatever's on either side: a
 //! save is whole or refused, it never loses what it hasn't seen, and it leaves everything else where it was.
 //! These came with the timeline editor (M2 T3), on a file type of its own. The set holds them now, and they
-//! hold on the real player's moves.
+//! hold on the real player's moves, and on a binary document of the tests' own kind (M6 T13a).
 
 mod support;
 
@@ -12,9 +12,11 @@ use std::{env, fs, process};
 
 use sapphire_assets::AssetId;
 use sapphire_document::disk::{Temporary, temporary_path};
-use sapphire_document::{DocumentSet, Outcome, SetError, kinds, registry_of};
+use sapphire_document::{
+    DocumentSet, Noticed, Outcome, SetError, WriteRefused, identity, kinds, registry_of,
+};
 use sapphire_moves::MoveSetDocument;
-use support::read;
+use support::{read, tile};
 
 const REAL: [&str; 2] = ["content/combat/player/player.moves.ron", "content/combat/enemy/warrior.moves.ron"];
 const NOT_TEXT: [u8; 3] = [0xff, 0xfe, 0x42];
@@ -542,4 +544,153 @@ fn a_changed_sidecar_identity_refuses_to_publish_edited_source_bytes() {
     fs::write(&sidecar, identity::sidecar_text(id, Some("MoveSet(())"))).expect("restore");
     set.save(id).expect("save after recovery");
     assert_eq!(fs::read_to_string(&path).expect("source"), text(&set, id));
+}
+
+// Binary documents (M6 T13a) keep the same promises: a save writes exactly the bytes through a temporary of its
+// own, a change on disk is taken whole or waits, bytes that aren't one of its kind are never taken or replaced, and
+// a file and a sidecar that are gone come back with the ID they held.
+
+/// A tile of the tests' own kind, opened.
+fn opened_tile(dir: &TestDir, name: &str, seed: u64) -> (PathBuf, DocumentSet, AssetId) {
+    let path = dir.0.join(name);
+    fs::write(&path, tile::tile(17, seed)).expect("a tile");
+    let mut set = DocumentSet::new(vec![dir.0.clone()]);
+    let id = set.open_binary(&path, &tile::TILE).expect("a tile opens");
+    (path, set, id)
+}
+
+/// A brush's row of heights, raised: a step of its own.
+fn raise(set: &mut DocumentSet, id: AssetId, row: usize) {
+    let run = tile::row_run(17, 0, 2, row, 9);
+    let document = set.binary_mut(id).expect("a tile");
+    let raised: Vec<u8> = document.bytes()[run.clone()].iter().map(|byte| byte.wrapping_add(1)).collect();
+    assert_eq!(document.write("raise", run.start, &raised), Ok(Outcome::Changed));
+}
+
+fn bytes(set: &DocumentSet, id: AssetId) -> Vec<u8> {
+    set.binary(id).expect("a tile").bytes().to_vec()
+}
+
+#[test]
+fn a_binary_save_writes_exactly_its_bytes_through_a_temporary_of_its_own() {
+    let dir = TestDir::new("binary_save");
+    let there = temporary_path(&dir.0.join("cell.testtile"), 0);
+    fs::write(&there, "someone's").expect("a file at the first temporary's name");
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 1);
+    assert!(identity::sidecar_path(&path).exists(), "a sidecar, made on opening");
+    let opened = bytes(&set, id);
+    set.save(id).expect("nothing to save");
+    assert_eq!(fs::read(&path).expect("reads"), opened, "no edit, no write");
+    raise(&mut set, id, 3);
+    assert!(set.is_dirty(id));
+    assert_eq!(set.dirty(), [id], "the set's list of what's unsaved has it");
+    set.save(id).expect("saves");
+    assert!(!set.is_dirty(id));
+    assert_eq!(fs::read(&path).expect("reads"), bytes(&set, id));
+    assert_eq!(fs::read_to_string(&there).expect("still there"), "someone's");
+    assert_eq!(dir.left_beside(), 1, "only the file that was there already");
+    // Undone to the file's bytes is clean; past the save, it's dirty, and saves back.
+    assert!(set.undo(id).expect("undone").moved());
+    assert!(set.is_dirty(id));
+    assert!(set.save_all().is_empty());
+    assert_eq!(fs::read(&path).expect("reads"), opened);
+    assert_eq!(set.stats().bytes, opened.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_save_keeps_the_files_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TestDir::new("binary_mode");
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 2);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("a mode");
+    raise(&mut set, id, 1);
+    set.save(id).expect("saves");
+    assert_eq!(fs::metadata(&path).expect("the file").permissions().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn bytes_that_arent_one_of_its_kind_never_open_and_are_never_taken_or_replaced() {
+    let dir = TestDir::new("binary_not_one");
+    let garbage = dir.0.join("garbage.testtile");
+    fs::write(&garbage, b"half a tile").expect("written");
+    let mut set = DocumentSet::new(vec![dir.0.clone()]);
+    let refused = set.open_binary(&garbage, &tile::TILE).expect_err("not a tile");
+    assert!(matches!(refused, SetError::DoesNotRead { .. }), "{refused}");
+    assert!(!identity::sidecar_path(&garbage).exists(), "no ID for what didn't open");
+    fs::remove_file(&garbage).expect("removed");
+
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 3);
+    raise(&mut set, id, 2);
+    let mine = bytes(&set, id);
+    fs::write(&path, b"half a tile").expect("someone's write, under way");
+    assert!(set.refresh().is_empty(), "looking in passing waits");
+    let refused = set.save(id).expect_err("it would lose those bytes");
+    assert!(matches!(refused, SetError::ChangedOnDisk { .. }), "{refused}");
+    assert_eq!(fs::read(&path).expect("reads"), b"half a tile");
+    assert!(!set.take_disk(id), "it can't be taken");
+    assert_eq!(bytes(&set, id), mine);
+    assert!(set.rebase(id).is_none());
+    assert!(set.keep_mine(id));
+    set.save(id).expect("told to");
+    assert_eq!(fs::read(&path).expect("reads"), mine);
+    assert!(!set.is_dirty(id));
+}
+
+#[test]
+fn a_binary_change_on_disk_is_taken_whole_if_nothing_would_be_lost_and_waits_over_edits() {
+    let dir = TestDir::new("binary_moved_on");
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 4);
+    let opened = bytes(&set, id);
+    let theirs = tile::tile(17, 40);
+    fs::write(&path, &theirs).expect("someone's save");
+    assert_eq!(set.refresh(), [Noticed::Taken { id }]);
+    assert_eq!(bytes(&set, id), theirs);
+    assert!(!set.is_dirty(id));
+    assert!(set.undo(id).expect("undone").moved(), "a take is a step undo can take back");
+    assert_eq!(bytes(&set, id), opened);
+    assert!(set.redo(id).expect("redone").moved());
+
+    raise(&mut set, id, 5);
+    let mine = bytes(&set, id);
+    let later = tile::tile(17, 41);
+    fs::write(&path, &later).expect("someone's save");
+    assert_eq!(set.refresh(), [Noticed::Conflict { id }]);
+    assert_eq!(set.conflict(id), Some(later.as_slice()));
+    assert!(matches!(set.save(id), Err(SetError::ChangedOnDisk { .. })));
+    assert_eq!(fs::read(&path).expect("reads"), later, "a save loses neither");
+    assert_eq!(bytes(&set, id), mine);
+    assert!(set.rebase(id).is_none(), "nothing is laid back by range");
+    assert!(set.take_disk(id));
+    assert_eq!(bytes(&set, id), later);
+    assert!(!set.is_dirty(id));
+    assert!(set.undo(id).expect("undone").moved());
+    assert_eq!(bytes(&set, id), mine, "taking the file is a step undo takes back");
+}
+
+#[test]
+fn a_binary_save_puts_back_a_gone_file_and_its_gone_sidecar_with_the_id_it_held() {
+    let dir = TestDir::new("binary_gone");
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 5);
+    raise(&mut set, id, 6);
+    fs::remove_file(&path).expect("removed");
+    fs::remove_file(identity::sidecar_path(&path)).expect("removed");
+    assert_eq!(set.refresh(), [Noticed::Gone { id }]);
+    set.save(id).expect("saves");
+    assert_eq!(fs::read(&path).expect("put back"), bytes(&set, id));
+    assert_eq!(identity::read_id(&identity::sidecar_path(&path)).expect("its sidecar"), id);
+    assert!(!set.is_dirty(id));
+}
+
+#[test]
+fn a_header_write_is_refused_and_a_binary_document_is_no_text() {
+    let dir = TestDir::new("binary_header");
+    let (_, mut set, id) = opened_tile(&dir, "cell.testtile", 6);
+    let opened = bytes(&set, id);
+    let refused = set.binary_mut(id).expect("a tile").write("header", 4, &[9, 9]);
+    assert!(matches!(refused, Err(WriteRefused::NotWritable { .. })), "{refused:?}");
+    assert_eq!(bytes(&set, id), opened);
+    assert!(!set.is_dirty(id));
+    assert!(set.any(id).is_none() && set.edit(id).is_none(), "a text's half isn't there");
+    assert!(set.file(id).expect("a file").as_text().is_none());
 }

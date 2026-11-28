@@ -1,6 +1,7 @@
 //! The journal (M6 T3): a session's unsaved text kept after each step, offered to the next editor once the
 //! session ends without closing, and taken back as the document it was, or as a conflict with a file that
-//! moved on, through the rebase. Nothing here writes a source.
+//! moved on, through the rebase. Nothing here writes a source. A binary document's bytes (M6 T13a) are kept whole
+//! beside its entry, and come back as they stood, or as a conflict settled whole.
 
 mod support;
 
@@ -17,7 +18,7 @@ use sapphire_document::{
     DocumentSet, Journal, JournalEntry, Kind, Noticed, Outcome, SetError, kinds, registry_of,
 };
 use sapphire_moves::MoveSetDocument;
-use support::read;
+use support::{read, tile};
 
 const PLAYER: &str = "content/combat/player/player.moves.ron";
 
@@ -385,4 +386,169 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     bump(&mut busy, id, "recovery");
     assert!(matches!(Kind::Moves.recover(&mut busy, &entry), Err(SetError::OpenWithEdits { .. })));
     assert_eq!(fs::read_to_string(&path).expect("the file"), read(PLAYER));
+}
+
+/// A tile of the tests' own binary kind (M6 T13a), opened.
+fn open_tile(dir: &TestDir, name: &str, seed: u64) -> (PathBuf, DocumentSet, AssetId) {
+    let path = dir.0.join(name);
+    fs::write(&path, tile::tile(33, seed)).expect("a tile");
+    let mut set = dir.set();
+    let id = set.open_binary(&path, &tile::TILE).expect("a tile opens");
+    (path, set, id)
+}
+
+/// A brush's disc of heights at row `y`, raised, inside the stroke under way.
+fn stamp(set: &mut DocumentSet, id: AssetId, y: usize) {
+    let document = set.binary_mut(id).expect("a tile");
+    let writes: Vec<(usize, Vec<u8>)> = (y.saturating_sub(2)..y + 3)
+        .map(|row| {
+            let run = tile::row_run(33, 0, 10, row, 8);
+            (run.start, document.bytes()[run].iter().map(|byte| byte.wrapping_add(3)).collect())
+        })
+        .collect();
+    assert_eq!(document.write_all("brush", &writes), Ok(Outcome::Changed));
+}
+
+fn tile_bytes(set: &DocumentSet, id: AssetId) -> Vec<u8> {
+    set.binary(id).expect("a tile").bytes().to_vec()
+}
+
+/// What's in a session's folder beside its entries: a binary document's bytes.
+fn bytes_files(journal: &Journal) -> usize {
+    fs::read_dir(journal.session())
+        .expect("its folder")
+        .filter(|file| {
+            file.as_ref().is_ok_and(|file| file.file_name().to_string_lossy().ends_with(".journal.bytes"))
+        })
+        .count()
+}
+
+/// A stroke killed mid-way: its bytes as they stood come back byte for byte and dirty, with a step undo walks back
+/// to the file in, and the file isn't written. The bytes the entry named before go when it names new ones.
+#[test]
+fn a_binary_stroke_killed_mid_way_is_offered_back_byte_for_byte() {
+    let dir = TestDir::new("binary_offers");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 1);
+    let opened = tile_bytes(&set, id);
+    let mut first = dir.journal();
+    set.binary_mut(id).expect("a tile").begin_gesture("brush");
+    stamp(&mut set, id, 4);
+    assert!(first.write(&set).is_empty());
+    stamp(&mut set, id, 5);
+    stamp(&mut set, id, 5);
+    assert!(first.write(&set).is_empty());
+    assert!(first.write(&set).is_empty(), "nothing new, nothing written");
+    assert_eq!(first.stats().writes, 2);
+    assert_eq!((entries(&first), bytes_files(&first)), (1, 1), "the first bytes went with their entry");
+    let unsaved = tile_bytes(&set, id);
+    assert!(set.binary(id).expect("a tile").in_gesture(), "killed mid-stroke");
+    // Stopped as a kill would stop it: its folder stays, and its lock goes.
+    drop(first);
+    drop(set);
+
+    let mut next = dir.journal();
+    assert_eq!(next.offers().len(), 1, "{:?}", next.unreadable());
+    let offer = next.offer(&path).expect("offered by its path").clone();
+    assert_eq!(offer.entry.version, JOURNAL_VERSION);
+    assert!(matches!(offer.entry.unsaved, Unsaved::Bytes(_)));
+    let bytes = offer.bytes().expect("its bytes, beside it");
+    assert_eq!(bytes, unsaved);
+    let mut again = dir.set();
+    assert!(matches!(Kind::Moves.recover(&mut again, &offer.entry), Err(SetError::Journal { .. })));
+    let noticed = again.recover_binary(&offer.entry, bytes, &tile::TILE).expect("taken");
+    assert!(noticed.is_empty(), "{noticed:?}");
+    assert_eq!(tile_bytes(&again, id), unsaved, "byte for byte");
+    assert!(again.is_dirty(id));
+    assert_eq!(again.conflict(id), None);
+    assert_eq!(fs::read(&path).expect("the file"), opened, "no source written");
+    assert!(again.undo(id).expect("undone").moved());
+    assert_eq!(tile_bytes(&again, id), opened, "undo walks back to the file");
+    assert!(!again.is_dirty(id));
+
+    assert!(next.forget(&path).expect("let go"));
+    assert!(next.offers().is_empty());
+    next.close().expect("closed");
+    assert_eq!(fs::read_dir(dir.0.join("journal")).expect("the journal").count(), 0);
+}
+
+/// A file that moved on since a stroke began comes back as a conflict, settled whole: taking the file, which undo
+/// takes back to the entry's bytes, or keeping those.
+#[test]
+fn a_binary_file_that_moved_on_comes_back_as_a_conflict_settled_whole() {
+    let dir = TestDir::new("binary_moved_on");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 2);
+    stamp(&mut set, id, 8);
+    let unsaved = tile_bytes(&set, id);
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    drop(first);
+    let theirs = tile::tile(33, 20);
+    fs::write(&path, &theirs).expect("someone's save");
+
+    let next = dir.journal();
+    let offer = next.offer(&path).expect("offered").clone();
+    for keep in [false, true] {
+        let mut again = dir.set();
+        let noticed = again
+            .recover_binary(&offer.entry, offer.bytes().expect("its bytes"), &tile::TILE)
+            .expect("taken");
+        assert_eq!(noticed, [Noticed::Conflict { id }]);
+        assert_eq!(tile_bytes(&again, id), unsaved);
+        assert!(again.rebase(id).is_none(), "nothing is laid back by range");
+        assert!(matches!(again.save(id), Err(SetError::ChangedOnDisk { .. })));
+        if keep {
+            assert!(again.keep_mine(id));
+            again.save(id).expect("told to");
+            assert_eq!(fs::read(&path).expect("the file"), unsaved);
+        } else {
+            assert!(again.take_disk(id));
+            assert_eq!(tile_bytes(&again, id), theirs);
+            assert!(!again.is_dirty(id));
+            assert!(again.undo(id).expect("undone").moved());
+            assert_eq!(tile_bytes(&again, id), unsaved);
+            assert_eq!(fs::read(&path).expect("the file"), theirs, "no source written");
+        }
+    }
+}
+
+/// A binary document's entry is held to itself: bytes without the hash it names, an entry of version 2 that says
+/// it's binary, or one with a text, don't read or aren't taken. A saved document leaves neither file behind.
+#[test]
+fn a_binary_entry_is_held_to_its_hashes_and_a_save_leaves_nothing() {
+    let dir = TestDir::new("binary_refused");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 3);
+    stamp(&mut set, id, 12);
+    let entry = set.journal_entry(id).expect("dirty");
+    assert_eq!(JournalEntry::parse(&entry.to_text()), Ok(entry.clone()));
+    let old = entry.to_text().replacen(&format!("version: {JOURNAL_VERSION}"), "version: 2", 1);
+    assert!(JournalEntry::parse(&old).expect_err("binary at 2").contains("only 3 has"));
+    let mut with_text = entry.clone();
+    with_text.text = "text".to_owned();
+    with_text.text_hash = Some(sapphire_document::journal::hash_of(b"text"));
+    assert!(JournalEntry::parse(&with_text.to_text()).is_err());
+    let wrong = tile::tile(33, 30);
+    let refused = dir.set().recover_binary(&entry, wrong, &tile::TILE).expect_err("not its bytes");
+    assert!(matches!(refused, SetError::Journal { .. }), "{refused}");
+    let mut elsewhere = entry.clone();
+    elsewhere.path.set_extension("ramp");
+    let bytes = tile_bytes(&set, id);
+    let refused = dir.set().recover_binary(&elsewhere, bytes, &tile::TILE).expect_err("not a tile's name");
+    assert!(refused.to_string().contains("isn't a"), "{refused}");
+
+    let mut journal = dir.journal();
+    assert!(journal.write(&set).is_empty());
+    let beside = journal.session().join(entry.bytes_file_name().expect("a binary document's"));
+    fs::write(&beside, b"tampered").expect("written");
+    drop(journal);
+    let next = dir.journal();
+    let why = next.offer(&path).expect("offered").bytes().expect_err("not the bytes it names");
+    assert!(why.contains("hash"), "{why}");
+    drop(next);
+
+    let mut journal = dir.journal();
+    assert!(journal.write(&set).is_empty());
+    assert_eq!((entries(&journal), bytes_files(&journal)), (1, 1));
+    set.save(id).expect("saved");
+    assert!(journal.write(&set).is_empty());
+    assert_eq!((entries(&journal), bytes_files(&journal)), (0, 0));
 }

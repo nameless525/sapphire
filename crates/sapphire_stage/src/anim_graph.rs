@@ -114,6 +114,9 @@ pub enum GraphScript {
     /// A heavy hit from behind at tick [`HIT_TICK`] (M6 A8): `stagger` forced as a hit's reaction is, which
     /// plays its row's variant from behind, and the impact swinging the body forward from the hit's instant.
     HitBehind,
+    /// A slow walk at 1 m/s, straight ahead (M6 A7): the slowest stride the fit brings under 2 cm, whose
+    /// planted feet slid 84 cm a step before it, the idle's share of the blend shrinking the walk to a shuffle.
+    StrideWarp,
 }
 
 /// When [`GraphScript::HitBehind`] is struck, in steps taken: the stagger it forces starts on that step.
@@ -127,7 +130,7 @@ const FROM_BEHIND: Vec2 = Vec2::new(0.15, -1.0);
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -141,6 +144,7 @@ impl GraphScript {
         Self::Defeat,
         Self::Turn,
         Self::HitBehind,
+        Self::StrideWarp,
     ];
 
     pub fn name(self) -> &'static str {
@@ -158,6 +162,7 @@ impl GraphScript {
             Self::Defeat => "defeat",
             Self::Turn => "turn",
             Self::HitBehind => "hit-behind",
+            Self::StrideWarp => "stride-warp",
         }
     }
 
@@ -176,6 +181,8 @@ impl GraphScript {
             Self::Turn => Stick::from_axes(-0.342, -0.94),
             Self::Strafe => Stick::from_axes(0.866, 0.5),
             Self::Back => Stick::from_axes(0.0, -0.25),
+            // 1 m/s: half the walk's half tilt.
+            Self::StrideWarp => Stick::from_axes(0.0, 0.25),
             _ => Stick::CENTER,
         }
     }
@@ -187,7 +194,7 @@ impl GraphScript {
 
     /// Whether its stick takes the character anywhere.
     fn travels(self) -> bool {
-        matches!(self, Self::Walk | Self::Run | Self::Strafe | Self::Back | Self::Turn)
+        matches!(self, Self::Walk | Self::Run | Self::Strafe | Self::Back | Self::Turn | Self::StrideWarp)
     }
 
     /// Whether it faces where it started however it moves, as a lock-on does. The controller turns a body
@@ -1256,6 +1263,18 @@ mod tests {
         assert_eq!(latest.ticks - earlier.ticks, 0.75);
         let (latest, earlier) = (latest.combat.expect("a strike"), earlier.combat.expect("a strike"));
         assert_eq!(latest.position - earlier.position, 0.75);
+    }
+
+    /// The stride warp's walk goes straight ahead at 1 m/s (M6 A7).
+    #[test]
+    fn the_stride_warp_walks_at_a_metre_a_second() {
+        let mut show = GraphShow::new(GraphScript::StrideWarp);
+        for _ in 0..60 {
+            show.step();
+        }
+        let input = show.frame(1.0);
+        assert!((input.locomotion.speed - 1.0).abs() < 0.05, "{input:?}");
+        assert!(input.locomotion.direction.abs() < 1e-3, "{input:?}");
     }
 
     /// The whole of the show's step, after a first run to warm it, allocates nothing: it runs inside the

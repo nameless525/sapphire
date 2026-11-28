@@ -1741,6 +1741,17 @@
                        "--capture-step", "1", "--local-air", "off"],
                 ci_seconds: (lavapipe: 45.5, warp: 60.8),
             ),
+            // The feet fitted to the controller (M6 A7, `--graph stride-warp`): a slow walk at 1 m/s, the idle's
+            // share of the blend given to the walk and the stride fitted so the planted boot keeps pace, where
+            // before it shuffled and slid 84 cm a step. Framed from her left side, low on the legs, every frame
+            // drawn. Pinned as the other graph scenes are. Metal only.
+            (
+                name: "lookdev-stride-warp",
+                ticks: 90,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "stride-warp",
+                       "--view", "90,20", "--zoom", "1.3", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "30", "--capture-step", "1", "--local-air", "off"],
+            ),
             // Aster's skirt worn as cloth (M5 C4, `--playable hero`: her own motion's closed sheet of twelve
             // panels), pinned as the graph scenes are, every frame drawn: half a second into the controller's run,
             // the hem swung back off the stride in one surface with no gap opening between two pleats, and 16

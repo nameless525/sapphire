@@ -195,6 +195,19 @@
 //!   continuously, frame after frame (a CPU test walks casters across every edge and holds each
 //!   weight's step). A character changing between a map and its capsule (the ninth nearest the
 //!   camera on desktop) still switches shadows at once, as the environment sees it do.
+//! - **Maps, then capsules (M6 P1):** of a receiver's slots, at most
+//!   [`ShadowSettings::received_maps`] read a caster's map (2 on both desktop tiers); a caster
+//!   that draws one but ranks past them is read by its body's capsule instead, about 40
+//!   operations and no texture read against the map's nine taps: another character's shadow is
+//!   a soft darkening the two-tone split already blurs. The last caster read by its map and the
+//!   first read by its capsule yield as the last chosen does, their weights falling to 0 as
+//!   their ranks come within half a metre, so the two trade forms at weight 0 and neither pops;
+//!   as at the slots' end, two casters as far along the light as each other there both read
+//!   faint until one draws ahead.
+//!   A caster read by its capsule that draws a map has no capsule casting onto the world, so the
+//!   planner packs one for it past those that cast (`ShadowUniforms::capsules` beyond
+//!   `counts.z`, which the world's loop and the capsule bins never read); where the
+//!   [`MAX_CAPSULES`] entries are full, it is read by its map past the cap rather than dropped.
 //! - **Where it's read:** each character's entry carries its slots (`GpuReceived`: a caster index
 //!   and a weight each, 32 bytes, in R4's `CharacterShadow` after the face pass's visibility, so
 //!   `drive` stays last), which the `characters` module takes from the plan before it uploads
@@ -414,6 +427,13 @@ pub struct ShadowSettings {
     /// table without it receives none.
     #[serde(default)]
     pub others: u32,
+    /// The most of those `others` slots that read a caster's map (M6 P1), 0..=[`MAX_OTHERS`]: the
+    /// casters past them, nearest along the light first, are read by their capsules even where
+    /// they draw a map (the module docs' "Maps, then capsules"). 2 on both desktop tiers; the
+    /// phones draw no maps, so theirs is 0. A table without it reads [`MAX_OTHERS`]: every slot a
+    /// map where the caster draws one, as before.
+    #[serde(default = "ShadowSettings::default_received_maps")]
+    pub received_maps: u32,
     /// The most spot lights that cast shadows (M5 L16), 0..=[`MAX_SPOT_SHADOWS`]: flagged spots
     /// nearest the view, each a cached tile of the spot layer, `resolution / 2` texels across. 0
     /// casts none and builds nothing for them. A table without it casts none.
@@ -541,6 +561,7 @@ impl Default for ShadowSettings {
             character_resolution: Self::default_character_resolution(),
             filter: ShadowFilter::Tent5,
             others: MAX_OTHERS as u32,
+            received_maps: Self::default_received_maps(),
             spots: MAX_SPOT_SHADOWS as u32,
             cache: CascadeCache::Turns,
             light_latch: LightLatch::OFF,
@@ -555,6 +576,10 @@ impl ShadowSettings {
 
     fn default_character_resolution() -> u32 {
         1024
+    }
+
+    fn default_received_maps() -> u32 {
+        MAX_OTHERS as u32
     }
 
     /// Checks every knob is in its range, returning the field and what is wrong.
@@ -577,6 +602,9 @@ impl ShadowSettings {
         }
         if self.others > MAX_OTHERS as u32 {
             return Err(("shadows.others", "must be within 0..=4"));
+        }
+        if self.received_maps > MAX_OTHERS as u32 {
+            return Err(("shadows.received_maps", "must be within 0..=4"));
         }
         if self.spots > MAX_SPOT_SHADOWS as u32 {
             return Err(("shadows.spots", "must be within 0..=4"));
@@ -661,8 +689,11 @@ pub struct ShadowStats {
     /// the maps and capsules there are.
     pub uncast_characters: u32,
     /// Other characters' shadows the characters receive this frame (M5 L12): receiver and caster
-    /// pairs, at most [`ShadowSettings::others`] a receiver.
-    pub received: u32,
+    /// pairs, at most [`ShadowSettings::others`] a receiver, those read from the caster's map and
+    /// those read from its capsule (M6 P1), at most [`ShadowSettings::received_maps`] a receiver from
+    /// maps while the capsules have room.
+    pub received_from_maps: u32,
+    pub received_from_capsules: u32,
     /// Mesh draws in this frame's shadow passes, every cascade drawn and every character map: the
     /// instances they draw, which runs (M5 D2) draw in fewer calls.
     pub caster_draws: u32,

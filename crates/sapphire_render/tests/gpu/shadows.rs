@@ -1496,6 +1496,13 @@ fn receiving(settings: RenderSettings, others: u32) -> RenderSettings {
     RenderSettings { shadows, ..settings }
 }
 
+/// `settings` with characters reading at most `received_maps` of the shadows they receive from the
+/// casters' maps, the rest from their capsules (M6 P1).
+fn reading_maps(settings: RenderSettings, received_maps: u32) -> RenderSettings {
+    let shadows = settings.shadows.map(|shadows| ShadowSettings { received_maps, ..shadows });
+    RenderSettings { shadows, ..settings }
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn a_character_darkens_another_only_where_it_stands_between_it_and_the_light() {
@@ -1505,14 +1512,15 @@ fn a_character_darkens_another_only_where_it_stands_between_it_and_the_light() {
     // throughout, byte for byte as a character alone.
     let (left, right) = (Vec3::new(-0.45, 0.0, 0.0), Vec3::new(0.45, 0.0, 0.0));
     for (name, settings, maps, capsules) in [("desktop", desktop(), 2, 0), ("mobile", mobile(), 0, 2)] {
-        let frame = |others: u32, slab: Option<f32>| {
-            let mut harness = party_stage(receiving(settings, others));
+        let frame_reading = |others: u32, maps: u32, slab: Option<f32>| {
+            let mut harness = party_stage(reading_maps(receiving(settings, others), maps));
             party_card(&mut harness, &surface(0.0));
             if let Some(x) = slab {
                 party_slab(&mut harness, x, 3.0);
             }
             harness.render()
         };
+        let frame = |others: u32, slab: Option<f32>| frame_reading(others, 4, slab);
         let cast = frame(4, Some(-0.5));
         cast.dump(&format!("party-cast-{name}"));
         assert!(cast.shaded_at(left), "{name}: the slab's shadow: {:?}", cast.at(left));
@@ -1521,15 +1529,30 @@ fn a_character_darkens_another_only_where_it_stands_between_it_and_the_light() {
         assert_eq!((stats.character_maps, stats.capsules), (maps, capsules));
         // The card takes the slab's; the slab's sphere reaches past the card's, so it takes the
         // card's too, a lookup that finds the card behind it and reads 1.
-        assert!((1..=2).contains(&stats.received), "{name}: {}", stats.received);
+        let received = (stats.received_from_maps, stats.received_from_capsules);
+        let taken = if maps > 0 { received.0 } else { received.1 };
+        assert!((1..=2).contains(&taken) && received.0 + received.1 == taken, "{name}: {received:?}");
+        // Read past the cap (M6 P1), the slab's map gives way to its capsule, packed past those that
+        // cast: the card takes its shadow all the same, and on phones, which read capsules alone,
+        // nothing changes.
+        let past = frame_reading(4, 0, Some(-0.5));
+        let stats = past.stats.shadows;
+        assert_eq!((stats.received_from_maps, stats.received_from_capsules), (0, received.0 + received.1));
+        assert!(past.shaded_at(left), "{name}: the slab's capsule's shadow: {:?}", past.at(left));
+        assert!(past.lit_at(right), "{name}: lit beside it, past the cap: {:?}", past.at(right));
+        assert_eq!(past.pixels == cast.pixels, maps == 0, "{name}: only a map read past the cap changes");
 
         let alone = frame(4, None);
         assert!(alone.lit_at(left) && alone.lit_at(right), "{name}: alone, lit");
-        assert_eq!(alone.stats.shadows.received, 0);
+        assert_eq!(
+            (alone.stats.shadows.received_from_maps, alone.stats.shadows.received_from_capsules),
+            (0, 0)
+        );
         for (what, other) in
             [("none received", frame(0, Some(-0.5))), ("the slab aside", frame(4, Some(-6.0)))]
         {
-            assert_eq!(other.stats.shadows.received, 0, "{name}: {what}");
+            let stats = other.stats.shadows;
+            assert_eq!((stats.received_from_maps, stats.received_from_capsules), (0, 0), "{name}: {what}");
             assert!(other.pixels == alone.pixels, "{name}: {what} draws as a character alone");
         }
         let own_alone = frame(0, None);

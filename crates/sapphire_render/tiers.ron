@@ -128,7 +128,11 @@
 // over (shadows module docs, "Later milestones"). Characters shadow each other (M5 L12): `others`
 // is how many other characters' shadows a named character receives, their tiles on desktop and
 // their capsules on phones, nearest along the light first; a party of three needs two, and
-// Desktop-High takes four for a party standing among named enemies. Spot lights flagged to cast
+// Desktop-High takes four for a party standing among named enemies. `received_maps` (M6 P1, the
+// shadows module docs' "Maps, then capsules") is how many of those read the caster's map, the rest
+// its capsule, about 40 operations and no read against the map's nine taps: 2 on both desktop
+// tiers, so Desktop-High's third and fourth others take capsules, and 0 on the phones, which draw
+// no maps. A table without it reads a map in every slot whose caster draws one. Spot lights flagged to cast
 // (M5 L16): `spots` is how many cast at once, nearest the view first, each a cached tile of half a
 // cascade's resolution in one more layer of the cascades' array; desktop alone, since a phone's
 // local-light loop has no room for a shadow lookup a light. A table without it casts none.
@@ -196,6 +200,7 @@
                     character_resolution: 1024,
                     filter: Tent5,
                     others: 4,
+                    received_maps: 2,
                     spots: 4,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
@@ -248,6 +253,7 @@
                     character_resolution: 512,
                     filter: Tent5,
                     others: 2,
+                    received_maps: 2,
                     spots: 2,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
@@ -300,6 +306,7 @@
                     character_shadow: false,
                     filter: Tent3,
                     others: 2,
+                    received_maps: 0,
                     cache: Held,
                     light_latch: (frames: 30, steps: 8),
                 ),
@@ -354,6 +361,7 @@
                     character_shadow: false,
                     filter: Tent3,
                     others: 2,
+                    received_maps: 0,
                     cache: Held,
                     light_latch: (frames: 15, steps: 8),
                 ),

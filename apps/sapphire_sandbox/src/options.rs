@@ -27,6 +27,7 @@ use game_combat::combat_views::CombatViews;
 use game_flow::flow::FlowCommand;
 use game_ui::hud::{HudMode, HudOptions};
 use sapphire_stage::anim_graph::GraphScript;
+use sapphire_stage::animate::SpringEntry;
 use sapphire_stage::audio::CueOption;
 use sapphire_stage::debug_shapes::DebugDrawDemo;
 use sapphire_stage::faces::{FaceLayout, MaterialOverrides};
@@ -59,6 +60,8 @@ Common options:
   --shafts on|off           Light shafts override
   --inset-supersample 1|2   Insets' and cut-ins' supersample override
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
+  --spring-close <meters>   Out to where the clothes' clearance solves every frame
+  --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
@@ -422,9 +425,19 @@ pub(crate) struct Options {
     /// `--arena`.
     pub spring_floor: Option<bool>,
     /// `--spring-interval <ticks>`: the ticks between solves of a character's clothes' clearance near the
-    /// camera, in place of the tier's (`ClearanceQuality::interval`, M6 B9: J1's probe prices Desktop-High's at 2
-    /// against its 1). Presentation only, as the springs are. The tier's unless it says. Needs `--arena`.
+    /// camera, close-ups too, in place of the tier's (`ClearanceQuality::interval` and `close`, M6 B9: J1's
+    /// probe prices Desktop-High's at 2 against 1, which is every tick). Presentation only, as the springs
+    /// are. The tier's unless it says. Needs `--arena`.
     pub spring_interval: Option<u32>,
+    /// `--spring-close <meters>`: out to where a fight's clothes' clearance solves every frame, after
+    /// `--spring-interval` (`ClearanceQuality::close`, M6 J1): `--spring-interval 2 --spring-close 4` is
+    /// `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe prices against every tick. Needs `--arena`.
+    pub spring_close: Option<f32>,
+    /// `--spring-entry seed|chain|settle`: how a fight's characters' springs enter (`SpringEntry`, M6 J1):
+    /// seeded, as the desktops do; seeded with the chain solved on a reset's frame, as the phones do; or
+    /// settled by solving the clothes' clearance whole, as before J1, for J1's probe of the entry's frame.
+    /// Presentation only. The tier's unless it says. Needs `--arena`.
+    pub spring_entry: Option<SpringEntry>,
     /// `--anim-levels on|off`: whether a fight's crowd is posed less often far off and not at all out of
     /// sight (M5 C1). On unless it says off. Needs `--arena`.
     pub anim_levels: Option<bool>,
@@ -1477,6 +1490,25 @@ impl Options {
                     }
                     options.spring_interval = Some(ticks);
                 }
+                "--spring-close" => {
+                    let meters: f32 = number(&value("--spring-close")?, "--spring-close")?;
+                    if !(meters >= 0.0 && meters.is_finite()) {
+                        return Err("--spring-close expects a distance of 0 meters or more".to_owned());
+                    }
+                    options.spring_close = Some(meters);
+                }
+                "--spring-entry" => {
+                    options.spring_entry = Some(match value("--spring-entry")?.as_str() {
+                        "seed" => SpringEntry::Seed,
+                        "chain" => SpringEntry::Chain,
+                        "settle" => SpringEntry::Settle,
+                        other => {
+                            return Err(format!(
+                                "--spring-entry expects seed, chain or settle, got {other:?}"
+                            ));
+                        }
+                    });
+                }
                 "--spring-floor" => {
                     options.spring_floor = Some(match value("--spring-floor")?.as_str() {
                         "on" => true,
@@ -2189,6 +2221,12 @@ impl Options {
         }
         if options.spring_interval.is_some() && options.arena.is_none() {
             return Err("--spring-interval paces a fight's clothes: it needs --arena".to_owned());
+        }
+        if options.spring_close.is_some() && options.arena.is_none() {
+            return Err("--spring-close paces a fight's clothes: it needs --arena".to_owned());
+        }
+        if options.spring_entry.is_some() && options.arena.is_none() {
+            return Err("--spring-entry sets how a fight's springs enter: it needs --arena".to_owned());
         }
         if options.spring_floor.is_some()
             && options.clip.is_none()
@@ -3707,6 +3745,18 @@ mod tests {
         assert_eq!(interval(&["--spring-interval", "2"]), Some(2));
         assert!(parse(&[&fight[..], &["--spring-interval", "0"]].concat()).is_err());
         assert!(parse(&["--spring-interval", "2"]).unwrap_err().contains("--arena"));
+        let entry = |args: &[&str]| parse(&[&fight[..], args].concat()).unwrap().0.spring_entry;
+        assert_eq!(entry(&[]), None, "the tier's");
+        assert_eq!(entry(&["--spring-entry", "settle"]), Some(SpringEntry::Settle));
+        assert_eq!(entry(&["--spring-entry", "seed"]), Some(SpringEntry::Seed));
+        assert_eq!(entry(&["--spring-entry", "chain"]), Some(SpringEntry::Chain));
+        let close = |args: &[&str]| parse(&[&fight[..], args].concat()).unwrap().0.spring_close;
+        assert_eq!(close(&[]), None, "the tier's");
+        assert_eq!(close(&["--spring-close", "4"]), Some(4.0));
+        assert!(parse(&[&fight[..], &["--spring-close", "-1"]].concat()).is_err());
+        assert!(parse(&["--spring-close", "4"]).unwrap_err().contains("--arena"));
+        assert!(parse(&[&fight[..], &["--spring-entry", "solve"]].concat()).is_err());
+        assert!(parse(&["--spring-entry", "seed"]).unwrap_err().contains("--arena"));
     }
 
     #[test]

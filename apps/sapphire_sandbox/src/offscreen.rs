@@ -720,16 +720,34 @@ impl FrameHooks<ShownFight> for StageTools {
     }
 }
 
-/// Runs the scene's secondary motion and animation levels as `tier` does, with the clothes' clearance solved
-/// every `--spring-interval` ticks near the camera where the options say (M6 B9), not the tier's: in a window,
-/// offscreen and on a tier change alike.
+/// Runs the scene's secondary motion and animation levels as `tier` does, with the options' springs
+/// ([`motion_quality`]) where they say: in a window, offscreen and on a tier change alike.
 pub(crate) fn set_motion_tier(scene: &mut Scene, tier: TierId, options: &Options) {
     scene.set_motion_tier(tier);
-    if let Some(interval) = options.spring_interval {
-        let mut quality = sapphire_stage::animate::spring_quality(tier);
-        quality.clearance.interval = interval;
+    if let Some(quality) = motion_quality(tier, options) {
         scene.set_spring_quality(quality);
     }
+}
+
+/// `tier`'s springs as the options change them, or `None` where they don't: the clothes' clearance solved
+/// every `--spring-interval` ticks near the camera, close-ups too unless `--spring-close` gives a band to
+/// solve every frame in (M6 B9, J1), and springs entering as `--spring-entry` says (M6 J1).
+fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::animate::SpringQuality> {
+    if options.spring_interval.is_none() && options.spring_close.is_none() && options.spring_entry.is_none() {
+        return None;
+    }
+    let mut quality = sapphire_stage::animate::spring_quality(tier);
+    if let Some(interval) = options.spring_interval {
+        quality.clearance.interval = interval;
+        quality.clearance.close = 0.0;
+    }
+    if let Some(close) = options.spring_close {
+        quality.clearance.close = close;
+    }
+    if let Some(entry) = options.spring_entry {
+        quality.entry = entry;
+    }
+    Some(quality)
 }
 
 /// Whether a `--size` target fits this device. It has to be said here, before anything is drawn: past
@@ -762,6 +780,26 @@ mod tests {
         let (options, unknown) = Options::parse(&args).unwrap();
         assert!(unknown.is_empty(), "unexpected arguments: {unknown:?}");
         options
+    }
+
+    /// `--spring-interval` takes the close-up band off, so `1` is every tick on any tier, and
+    /// `--spring-close` puts one back: the interval arms of J1's probe (M6 J1).
+    #[test]
+    fn the_spring_options_pace_the_tiers_clearance() {
+        use sapphire_stage::animate::{SpringEntry, spring_quality};
+        let fight = ["--bench", "1", "--arena", "--replay", "a"];
+        let quality = |tier, args: &[&str]| motion_quality(tier, &options(&[&fight[..], args].concat()));
+        assert!(quality(TierId::DesktopHigh, &[]).is_none(), "the tier's own");
+        let every = quality(TierId::DesktopHigh, &["--spring-interval", "1"]).unwrap();
+        assert_eq!((every.clearance.interval, every.clearance.close), (1, 0.0));
+        let band = quality(TierId::DesktopHigh, &["--spring-interval", "2", "--spring-close", "4"]).unwrap();
+        assert_eq!((band.clearance.interval, band.clearance.close), (2, 4.0));
+        let low_band = quality(TierId::DesktopLow, &["--spring-interval", "4"]).unwrap();
+        assert_eq!((low_band.clearance.interval, low_band.clearance.close), (4, 0.0));
+        let low = spring_quality(TierId::MobileLow);
+        let entered = quality(TierId::MobileLow, &["--spring-entry", "settle"]).unwrap();
+        assert_eq!((entered.clearance, entered.entry), (low.clearance, SpringEntry::Settle));
+        assert_eq!(low.entry, SpringEntry::Chain, "the phones solve the chain on a reset");
     }
 
     #[test]

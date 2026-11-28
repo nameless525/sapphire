@@ -94,6 +94,13 @@ pub(crate) struct Counted {
     /// Characters whose spring bones stepped and wrote their pose (M5 C12, `AnimStats::springs`): a
     /// party's member on the field and every enemy with chains, against the ambient's none.
     pub springs_stepped: u32,
+    /// Secondary motion's entries and the clothes' clearance (M6 J1, `AnimStats`): characters whose springs
+    /// entered (seeded or settled from the pose), characters whose clearance solved any part, the parts it
+    /// solved all told, and the characters whose clearance solved every part at once.
+    pub spring_entries: u32,
+    pub clearance_solves: u32,
+    pub clearance_parts: u32,
+    pub clearance_whole: u32,
     /// A zone's ambient characters (M5 C10, `AmbientStats`): those standing, and of them those a view or
     /// its shadow shows.
     pub ambient_spawned: u32,
@@ -186,6 +193,10 @@ impl Counted {
             off_screen: anim.off_screen,
             animation_jobs: anim.jobs,
             springs_stepped: anim.springs,
+            spring_entries: anim.spring_entries,
+            clearance_solves: anim.clearance_solves,
+            clearance_parts: anim.clearance_parts,
+            clearance_whole: anim.clearance_whole,
             ambient_spawned: ambient.spawned,
             ambient_in_view: ambient.in_view,
             ambient_middle_band: ambient.middle_band,
@@ -385,7 +396,7 @@ const GROUPS: [&str; 15] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6) and the effects' pixels (M6 B5).
-pub(crate) const COUNT_ROWS: [CountRow; 103] = [
+pub(crate) const COUNT_ROWS: [CountRow; 107] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -517,6 +528,11 @@ pub(crate) const COUNT_ROWS: [CountRow; 103] = [
     row(ANIMATION, "animation jobs", |c| u64::from(c.animation_jobs)),
     // The characters whose hair and cloth ran this frame (M5 C12).
     row(ANIMATION, "spring rigs stepped", |c| u64::from(c.springs_stepped)),
+    // Their entries and the clothes' clearance (M6 J1): a whole solve is the entry's spike J1 seeds away.
+    row(ANIMATION, "spring entries", |c| u64::from(c.spring_entries)),
+    row(ANIMATION, "clearance solves", |c| u64::from(c.clearance_solves)),
+    row(ANIMATION, "clearance parts solved", |c| u64::from(c.clearance_parts)),
+    row(ANIMATION, "clearance whole solves", |c| u64::from(c.clearance_whole)),
     row(CROWD, "ambient characters spawned", |c| u64::from(c.ambient_spawned)),
     row(CROWD, "ambient characters in view", |c| u64::from(c.ambient_in_view)),
     // Of those in view, by animation band, and those holding springs, which none may (M5 C11).

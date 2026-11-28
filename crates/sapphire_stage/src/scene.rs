@@ -1928,9 +1928,7 @@ impl Scene {
                     stats.joints = job.driver.player.pose().joint_count() as u32;
                     stats.ik = u32::from(job.driver.has_ik());
                 }
-                stats.springs = u32::from(job.spring_work.wrote_pose);
-                stats.spring_substeps = job.spring_work.substeps;
-                stats.spring_time = job.spring_time;
+                stats.count_springs(job.spring_work, job.spring_time);
             }
         }
         stats.time = started.elapsed();
@@ -1991,9 +1989,7 @@ impl Scene {
                     spring_time: Duration::ZERO,
                 };
                 job.run(clip);
-                stats.springs += u32::from(job.spring_work.wrote_pose);
-                stats.spring_substeps += job.spring_work.substeps;
-                stats.spring_time += job.spring_time;
+                stats.count_springs(job.spring_work, job.spring_time);
             }
         }
         stats.time = started.elapsed();
@@ -2235,14 +2231,7 @@ impl Scene {
         let ticks = f64::from(seconds.max(0.0)) * f64::from(TICK_HZ);
         let place = transform.0;
         let stand = &mut *stand;
-        // The tier's sub-steps, and its clearance as close as the camera stands.
-        let quality = self.spring_quality;
-        let frame = crate::animate::StandFrame {
-            ticks,
-            world_from_model: place,
-            substeps: quality.substeps,
-            clearance: quality.clearance.interval_at(stand.reach),
-        };
+        let frame = crate::animate::StandFrame::new(ticks, place, &self.spring_quality, stand.reach);
         stand.player.pose_at(clip, position, frame, &mut render, &mut figure);
         rig.head = figure.head;
         let framed = stand.framed_joint().and_then(|joint| stand.player.joint_position(joint));

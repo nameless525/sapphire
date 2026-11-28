@@ -39,6 +39,9 @@ desktop-high-dusk | character prepass draws | p50 23 p95 43 worst 47 total 13113
 desktop-high-dusk | character prepass triangles | p50 63158 p95 109830 worst 119238 total 35903168
 desktop-high-dusk | characters animated | p50 60 p95 60 worst 60 total 31920
 desktop-high-dusk | characters thinned | p50 57 p95 60 worst 60 total 30319
+desktop-high-dusk | clearance parts solved | not exercised
+desktop-high-dusk | clearance solves | not exercised
+desktop-high-dusk | clearance whole solves | not exercised
 desktop-high-dusk | culled by a pass | p50 1836 p95 2134 worst 2361 total 969516
 desktop-high-dusk | culled by distance | not exercised
 desktop-high-dusk | culled by size | not exercised
@@ -103,6 +106,7 @@ desktop-high-dusk | spot draws | not exercised
 desktop-high-dusk | spot load bytes | not exercised
 desktop-high-dusk | spot tiles cached | not exercised
 desktop-high-dusk | spot tiles redrawn | not exercised
+desktop-high-dusk | spring entries | not exercised
 desktop-high-dusk | spring rigs stepped | not exercised
 desktop-high-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-dusk | streamed texture pool | not exercised
@@ -149,6 +153,9 @@ desktop-high-night | character prepass draws | p50 23 p95 43 worst 47 total 1311
 desktop-high-night | character prepass triangles | p50 63158 p95 109830 worst 119238 total 35903168
 desktop-high-night | characters animated | p50 60 p95 60 worst 60 total 31920
 desktop-high-night | characters thinned | p50 57 p95 60 worst 60 total 30535
+desktop-high-night | clearance parts solved | not exercised
+desktop-high-night | clearance solves | not exercised
+desktop-high-night | clearance whole solves | not exercised
 desktop-high-night | culled by a pass | p50 1710 p95 2085 worst 2398 total 969216
 desktop-high-night | culled by distance | not exercised
 desktop-high-night | culled by size | not exercised
@@ -213,6 +220,7 @@ desktop-high-night | spot draws | not exercised
 desktop-high-night | spot load bytes | not exercised
 desktop-high-night | spot tiles cached | not exercised
 desktop-high-night | spot tiles redrawn | not exercised
+desktop-high-night | spring entries | not exercised
 desktop-high-night | spring rigs stepped | not exercised
 desktop-high-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-night | streamed texture pool | not exercised
@@ -259,6 +267,9 @@ desktop-low-dusk | character prepass draws | p50 25 p95 44 worst 47 total 13597
 desktop-low-dusk | character prepass triangles | p50 68598 p95 112366 worst 119238 total 37005044
 desktop-low-dusk | characters animated | p50 60 p95 60 worst 60 total 31836
 desktop-low-dusk | characters thinned | p50 59 p95 60 worst 60 total 31016
+desktop-low-dusk | clearance parts solved | not exercised
+desktop-low-dusk | clearance solves | not exercised
+desktop-low-dusk | clearance whole solves | not exercised
 desktop-low-dusk | culled by a pass | p50 1886 p95 2258 worst 2710 total 994240
 desktop-low-dusk | culled by distance | not exercised
 desktop-low-dusk | culled by size | not exercised
@@ -323,6 +334,7 @@ desktop-low-dusk | spot draws | not exercised
 desktop-low-dusk | spot load bytes | not exercised
 desktop-low-dusk | spot tiles cached | not exercised
 desktop-low-dusk | spot tiles redrawn | not exercised
+desktop-low-dusk | spring entries | not exercised
 desktop-low-dusk | spring rigs stepped | not exercised
 desktop-low-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-dusk | streamed texture pool | not exercised
@@ -369,6 +381,9 @@ desktop-low-night | character prepass draws | p50 25 p95 44 worst 47 total 13597
 desktop-low-night | character prepass triangles | p50 68598 p95 112366 worst 119238 total 37005044
 desktop-low-night | characters animated | p50 60 p95 60 worst 60 total 31836
 desktop-low-night | characters thinned | p50 59 p95 60 worst 60 total 31160
+desktop-low-night | clearance parts solved | not exercised
+desktop-low-night | clearance solves | not exercised
+desktop-low-night | clearance whole solves | not exercised
 desktop-low-night | culled by a pass | p50 1751 p95 2161 worst 2536 total 995207
 desktop-low-night | culled by distance | not exercised
 desktop-low-night | culled by size | not exercised
@@ -433,6 +448,7 @@ desktop-low-night | spot draws | not exercised
 desktop-low-night | spot load bytes | not exercised
 desktop-low-night | spot tiles cached | not exercised
 desktop-low-night | spot tiles redrawn | not exercised
+desktop-low-night | spring entries | not exercised
 desktop-low-night | spring rigs stepped | not exercised
 desktop-low-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-night | streamed texture pool | not exercised
@@ -479,6 +495,9 @@ mobile-high-dusk | character prepass draws | p50 16 p95 27 worst 30 total 9427
 mobile-high-dusk | character prepass triangles | p50 33360 p95 59048 worst 64448 total 19729032
 mobile-high-dusk | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-high-dusk | characters thinned | p50 30 p95 30 worst 30 total 15559
+mobile-high-dusk | clearance parts solved | not exercised
+mobile-high-dusk | clearance solves | not exercised
+mobile-high-dusk | clearance whole solves | not exercised
 mobile-high-dusk | culled by a pass | p50 508 p95 807 worst 1019 total 299963
 mobile-high-dusk | culled by distance | not exercised
 mobile-high-dusk | culled by size | not exercised
@@ -543,6 +562,7 @@ mobile-high-dusk | spot draws | not exercised
 mobile-high-dusk | spot load bytes | not exercised
 mobile-high-dusk | spot tiles cached | not exercised
 mobile-high-dusk | spot tiles redrawn | not exercised
+mobile-high-dusk | spring entries | not exercised
 mobile-high-dusk | spring rigs stepped | not exercised
 mobile-high-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-high-dusk | streamed texture pool | not exercised
@@ -589,6 +609,9 @@ mobile-high-night | character prepass draws | p50 16 p95 27 worst 30 total 9427
 mobile-high-night | character prepass triangles | p50 33360 p95 59048 worst 64448 total 19729032
 mobile-high-night | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-high-night | characters thinned | p50 30 p95 30 worst 30 total 15652
+mobile-high-night | clearance parts solved | not exercised
+mobile-high-night | clearance solves | not exercised
+mobile-high-night | clearance whole solves | not exercised
 mobile-high-night | culled by a pass | p50 533 p95 840 worst 985 total 307176
 mobile-high-night | culled by distance | not exercised
 mobile-high-night | culled by size | not exercised
@@ -653,6 +676,7 @@ mobile-high-night | spot draws | not exercised
 mobile-high-night | spot load bytes | not exercised
 mobile-high-night | spot tiles cached | not exercised
 mobile-high-night | spot tiles redrawn | not exercised
+mobile-high-night | spring entries | not exercised
 mobile-high-night | spring rigs stepped | not exercised
 mobile-high-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-high-night | streamed texture pool | not exercised
@@ -699,6 +723,9 @@ mobile-low-dusk | character prepass draws | p50 17 p95 27 worst 31 total 9457
 mobile-low-dusk | character prepass triangles | p50 34792 p95 59048 worst 67720 total 19803640
 mobile-low-dusk | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-low-dusk | characters thinned | p50 30 p95 30 worst 30 total 15544
+mobile-low-dusk | clearance parts solved | not exercised
+mobile-low-dusk | clearance solves | not exercised
+mobile-low-dusk | clearance whole solves | not exercised
 mobile-low-dusk | culled by a pass | p50 516 p95 875 worst 1034 total 321312
 mobile-low-dusk | culled by distance | not exercised
 mobile-low-dusk | culled by size | not exercised
@@ -763,6 +790,7 @@ mobile-low-dusk | spot draws | not exercised
 mobile-low-dusk | spot load bytes | not exercised
 mobile-low-dusk | spot tiles cached | not exercised
 mobile-low-dusk | spot tiles redrawn | not exercised
+mobile-low-dusk | spring entries | not exercised
 mobile-low-dusk | spring rigs stepped | not exercised
 mobile-low-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-low-dusk | streamed texture pool | not exercised
@@ -809,6 +837,9 @@ mobile-low-night | character prepass draws | p50 17 p95 27 worst 31 total 9457
 mobile-low-night | character prepass triangles | p50 34792 p95 59048 worst 67720 total 19803640
 mobile-low-night | characters animated | p50 30 p95 30 worst 30 total 15960
 mobile-low-night | characters thinned | p50 30 p95 30 worst 30 total 15637
+mobile-low-night | clearance parts solved | not exercised
+mobile-low-night | clearance solves | not exercised
+mobile-low-night | clearance whole solves | not exercised
 mobile-low-night | culled by a pass | p50 541 p95 876 worst 1000 total 323179
 mobile-low-night | culled by distance | not exercised
 mobile-low-night | culled by size | not exercised
@@ -873,6 +904,7 @@ mobile-low-night | spot draws | not exercised
 mobile-low-night | spot load bytes | not exercised
 mobile-low-night | spot tiles cached | not exercised
 mobile-low-night | spot tiles redrawn | not exercised
+mobile-low-night | spring entries | not exercised
 mobile-low-night | spring rigs stepped | not exercised
 mobile-low-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-low-night | streamed texture pool | not exercised
@@ -919,6 +951,9 @@ nature-desktop-high-dusk | character prepass draws | p50 11 p95 11 worst 11 tota
 nature-desktop-high-dusk | character prepass triangles | p50 36038 p95 36038 worst 36038 total 41083320
 nature-desktop-high-dusk | characters animated | not exercised
 nature-desktop-high-dusk | characters thinned | not exercised
+nature-desktop-high-dusk | clearance parts solved | not exercised
+nature-desktop-high-dusk | clearance solves | not exercised
+nature-desktop-high-dusk | clearance whole solves | not exercised
 nature-desktop-high-dusk | culled by a pass | p50 3950 p95 5240 worst 6087 total 4474378
 nature-desktop-high-dusk | culled by distance | not exercised
 nature-desktop-high-dusk | culled by size | not exercised
@@ -983,6 +1018,7 @@ nature-desktop-high-dusk | spot draws | not exercised
 nature-desktop-high-dusk | spot load bytes | not exercised
 nature-desktop-high-dusk | spot tiles cached | not exercised
 nature-desktop-high-dusk | spot tiles redrawn | not exercised
+nature-desktop-high-dusk | spring entries | not exercised
 nature-desktop-high-dusk | spring rigs stepped | not exercised
 nature-desktop-high-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-high-dusk | streamed texture pool | not exercised
@@ -1029,6 +1065,9 @@ nature-desktop-low-dusk | character prepass draws | p50 11 p95 11 worst 11 total
 nature-desktop-low-dusk | character prepass triangles | p50 36038 p95 36038 worst 36038 total 41083320
 nature-desktop-low-dusk | characters animated | not exercised
 nature-desktop-low-dusk | characters thinned | not exercised
+nature-desktop-low-dusk | clearance parts solved | not exercised
+nature-desktop-low-dusk | clearance solves | not exercised
+nature-desktop-low-dusk | clearance whole solves | not exercised
 nature-desktop-low-dusk | culled by a pass | p50 3983 p95 5341 worst 6197 total 4598960
 nature-desktop-low-dusk | culled by distance | not exercised
 nature-desktop-low-dusk | culled by size | not exercised
@@ -1093,6 +1132,7 @@ nature-desktop-low-dusk | spot draws | not exercised
 nature-desktop-low-dusk | spot load bytes | not exercised
 nature-desktop-low-dusk | spot tiles cached | not exercised
 nature-desktop-low-dusk | spot tiles redrawn | not exercised
+nature-desktop-low-dusk | spring entries | not exercised
 nature-desktop-low-dusk | spring rigs stepped | not exercised
 nature-desktop-low-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-low-dusk | streamed texture pool | not exercised
@@ -1139,6 +1179,9 @@ nature-mobile-high-dusk | character prepass draws | p50 11 p95 11 worst 11 total
 nature-mobile-high-dusk | character prepass triangles | p50 21784 p95 21784 worst 21784 total 24833760
 nature-mobile-high-dusk | characters animated | not exercised
 nature-mobile-high-dusk | characters thinned | not exercised
+nature-mobile-high-dusk | clearance parts solved | not exercised
+nature-mobile-high-dusk | clearance solves | not exercised
+nature-mobile-high-dusk | clearance whole solves | not exercised
 nature-mobile-high-dusk | culled by a pass | p50 651 p95 1227 worst 1348 total 820560
 nature-mobile-high-dusk | culled by distance | not exercised
 nature-mobile-high-dusk | culled by size | not exercised
@@ -1203,6 +1246,7 @@ nature-mobile-high-dusk | spot draws | not exercised
 nature-mobile-high-dusk | spot load bytes | not exercised
 nature-mobile-high-dusk | spot tiles cached | not exercised
 nature-mobile-high-dusk | spot tiles redrawn | not exercised
+nature-mobile-high-dusk | spring entries | not exercised
 nature-mobile-high-dusk | spring rigs stepped | not exercised
 nature-mobile-high-dusk | streamed texture bytes | p50 25058149 p95 25058149 worst 25058149 total 28566289860
 nature-mobile-high-dusk | streamed texture pool | not exercised
@@ -1249,6 +1293,9 @@ nature-mobile-low-dusk | character prepass draws | p50 11 p95 11 worst 11 total 
 nature-mobile-low-dusk | character prepass triangles | p50 21784 p95 21784 worst 21784 total 24833760
 nature-mobile-low-dusk | characters animated | not exercised
 nature-mobile-low-dusk | characters thinned | not exercised
+nature-mobile-low-dusk | clearance parts solved | not exercised
+nature-mobile-low-dusk | clearance solves | not exercised
+nature-mobile-low-dusk | clearance whole solves | not exercised
 nature-mobile-low-dusk | culled by a pass | p50 670 p95 1314 worst 1387 total 875374
 nature-mobile-low-dusk | culled by distance | not exercised
 nature-mobile-low-dusk | culled by size | not exercised
@@ -1313,6 +1360,7 @@ nature-mobile-low-dusk | spot draws | not exercised
 nature-mobile-low-dusk | spot load bytes | not exercised
 nature-mobile-low-dusk | spot tiles cached | not exercised
 nature-mobile-low-dusk | spot tiles redrawn | not exercised
+nature-mobile-low-dusk | spring entries | not exercised
 nature-mobile-low-dusk | spring rigs stepped | not exercised
 nature-mobile-low-dusk | streamed texture bytes | p50 25058149 p95 25058149 worst 25058149 total 28566289860
 nature-mobile-low-dusk | streamed texture pool | not exercised

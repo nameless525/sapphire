@@ -273,8 +273,16 @@
 //!   the feet's IK probes find, on by default (M5 C2). Scenes from before it whose springs touch the
 //!   ground pin it off; `lookdev-death-back-springs` shows it.
 //! - `--spring-interval <ticks>` (with `--arena`): solves a fight's characters' clothes' clearance every `ticks`
-//!   ticks near the camera, in place of the tier's (M6 B9, `ClearanceQuality::interval`: 1 on Desktop-High, 4
-//!   elsewhere), for J1's probe of a coarser interval. Presentation only, as the springs are.
+//!   ticks near the camera, close-ups too, in place of the tier's (M6 B9, `ClearanceQuality::interval`:
+//!   Desktop-High's 1, Desktop-Low's 4 and the phones' 8 since M6 J1), for J1's probe of a coarser interval.
+//!   Presentation only, as the springs are.
+//! - `--spring-close <meters>` (with `--arena`): out to where that clearance solves every frame, after
+//!   `--spring-interval` (M6 J1, `ClearanceQuality::close`): `--spring-interval 2 --spring-close 4` is
+//!   `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe prices against every tick.
+//! - `--spring-entry seed|chain|settle` (with `--arena`): how a fight's characters' springs enter (M6 J1,
+//!   `SpringEntry`): seeded, as the desktops do; seeded but solving the garment, its axes and the strands on
+//!   a reset's frame, as the phones do; or settled by solving the clothes' clearance whole on the entry's
+//!   frame and again on the first tick of its interval, as before J1. A cut-in's stand always settles.
 //! - `--anim-levels on|off` and `--anim-jobs on|off` (with `--arena`): whether a fight's crowd is posed less
 //!   often far off and not at all out of sight, and whether it's posed in jobs, both on by default (M5 C1).
 //!   Neither moves anything the simulation reads; the fight bench's animation rows compare them.

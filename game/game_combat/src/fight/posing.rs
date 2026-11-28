@@ -374,9 +374,7 @@ impl FightShow {
                             arena.hold_blade(index, Mat4::from(hand));
                         }
                     }
-                    stats.springs += u32::from(evaluation.spring_work.wrote_pose);
-                    stats.spring_substeps += evaluation.spring_work.substeps;
-                    stats.spring_time += evaluation.spring_time;
+                    stats.count_springs(evaluation.spring_work, evaluation.spring_time);
                 }
                 FighterJob::Fixed { index, driver, made: (evaluated, springs, elapsed), .. } => {
                     if evaluated {
@@ -389,9 +387,7 @@ impl FightShow {
                             arena.hold_blade(index, Mat4::from(hand));
                         }
                     }
-                    stats.springs += u32::from(springs.wrote_pose);
-                    stats.spring_substeps += springs.substeps;
-                    stats.spring_time += elapsed;
+                    stats.count_springs(springs, elapsed);
                 }
             }
         }

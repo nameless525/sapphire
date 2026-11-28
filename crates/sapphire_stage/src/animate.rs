@@ -36,8 +36,8 @@
 use std::time::Duration;
 
 use sapphire_anim::{
-    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringFrame, SpringPace, SpringQuality,
-    SpringWork, StaggerQuality, Substeps, root_motion,
+    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringFrame, SpringPace, SpringWork,
+    StaggerQuality, Substeps, root_motion,
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Frustum, Mat4, Sphere, Vec3};
@@ -50,6 +50,10 @@ use crate::extract::{RenderPose, RenderTransform};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
 use crate::scene::Figure;
+
+/// How a fight's springs run and enter, for the sandbox's `--spring-interval`, `--spring-close` and
+/// `--spring-entry` (M6 J1).
+pub use sapphire_anim::{SpringEntry, SpringQuality};
 
 const _: () = assert!(SPRING_TICK_HZ == TICK_HZ, "springs count the ticks clocks do");
 
@@ -66,6 +70,24 @@ pub(crate) struct StandFrame {
     /// Its springs' sub-steps, and how often their clearance solves ([`SpringBones::set_clearance_interval`]).
     pub(crate) substeps: Substeps,
     pub(crate) clearance: Option<u32>,
+    /// How its springs enter ([`SpringBones::set_entry`], M6 J1).
+    pub(crate) entry: SpringEntry,
+}
+
+impl StandFrame {
+    /// A stand at `ticks` of its clock, placed by `world_from_model`, as `quality` runs springs with its
+    /// camera `reach` off: the tier's sub-steps and its clearance as close as the camera stands. It enters
+    /// settled by solving whatever the tier: its first frame is a close-up of the one character, where a
+    /// seeded entry's strands would lie through the shirt until their ticks (M6 J1).
+    pub(crate) fn new(ticks: f64, world_from_model: Mat4, quality: &SpringQuality, reach: f32) -> Self {
+        Self {
+            ticks,
+            world_from_model,
+            substeps: quality.substeps,
+            clearance: quality.clearance.interval_at(reach),
+            entry: SpringEntry::Settle,
+        }
+    }
 }
 
 /// How a tier runs springs.
@@ -210,7 +232,8 @@ impl SpringView {
     }
 
     /// Whether `springs` run this frame, for the character `key` names standing as `transform` and
-    /// `figure` say, at the tier's substeps and, by its distance, the tier's clearance interval, and with
+    /// `figure` say, at the tier's substeps and entry and, by its distance, the tier's clearance interval
+    /// (every frame in a close-up on Desktop-High, M6 J1), and with
     /// its pace in the frame's rotation: the on-field character leads, stepping every frame; the others
     /// step or wait their turn. Those that don't run go to sleep at once, at no further cost. After the
     /// pace comes the character's animation level ([`crate::anim_levels`], M5 C1): a band past the tier's
@@ -232,6 +255,7 @@ impl SpringView {
         level: bool,
     ) -> bool {
         springs.set_substeps(self.substeps());
+        springs.set_entry(self.quality.entry);
         let center = transform.0.transform_point3((figure.head + figure.feet) * 0.5);
         let distance = self.eye.distance(center);
         springs.set_clearance_interval(self.quality.clearance.interval_at(distance));
@@ -417,7 +441,7 @@ impl ClipPlayer {
         render: &mut RenderPose,
         figure: &mut Figure,
     ) {
-        let StandFrame { ticks, world_from_model, substeps, clearance } = stand;
+        let StandFrame { ticks, world_from_model, substeps, clearance, entry } = stand;
         if !self.fits(clip, render) {
             return;
         }
@@ -427,6 +451,7 @@ impl ClipPlayer {
         if let Some(springs) = &mut self.springs {
             springs.set_substeps(substeps);
             springs.set_clearance_interval(clearance);
+            springs.set_entry(entry);
             let frame = SpringFrame {
                 world_from_model: Affine3A::from_mat4(world_from_model),
                 ticks,
@@ -612,6 +637,22 @@ impl Evaluation<'_> {
 #[cfg(test)]
 mod schedule_tests {
     use super::*;
+
+    /// A cut-in's stand enters settled on every tier, whatever the fight's entry, and solves its clearance
+    /// as close as its camera stands (M6 J1).
+    #[test]
+    fn a_stand_enters_settled_on_every_tier() {
+        for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+            let mut quality = spring_quality(tier);
+            for entry in [SpringEntry::Seed, SpringEntry::Chain, SpringEntry::Settle] {
+                quality.entry = entry;
+                let stand = StandFrame::new(3.0, Mat4::IDENTITY, &quality, 2.5);
+                assert_eq!(stand.entry, SpringEntry::Settle, "{tier:?} {entry:?}");
+                assert_eq!(stand.clearance, quality.clearance.interval_at(2.5));
+                assert_eq!(stand.substeps, quality.substeps);
+            }
+        }
+    }
 
     const TIERS: [StaggerQuality; 2] = [StaggerQuality::DESKTOP_HIGH, StaggerQuality::LIGHT];
 

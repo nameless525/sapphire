@@ -2,18 +2,23 @@
 //! scripted session (locomotion with starts, stops and turns, jumps and every landing, a combo with
 //! hitstop and cancels, reactions, a cut, a defeat and a replacement), on presentation's maths and the
 //! fixed step's, with a debug snapshot taken every frame and `speed` overridden and let go along the way
-//! (M6 A9), and the eyes (M6 A22) jumping and blinking, their share turned down and back. Installs `CountingAllocator` as this test binary's global allocator.
+//! (M6 A9), the eyes (M6 A22) jumping and blinking, their share turned down and back, and every move a hit
+//! from behind plays its row's variant with the impact swinging (M6 A8). Installs `CountingAllocator` as
+//! this test binary's global allocator.
 
 use std::alloc::System;
 use std::sync::Arc;
 
-use sapphire_assets::graph::Eyes;
 use sapphire_assets::graph::v2::program::Target;
+use sapphire_assets::graph::v2::{LayerMotion, Side, Variant};
+use sapphire_assets::graph::{Eyes, Impact, ImpactJoint};
+use sapphire_assets::rig::HumanBone;
 use sapphire_body_pose as body;
 use sapphire_body_pose::graph::{FixedGraphHistory, GraphStepStamp};
-use sapphire_body_pose::{GraphPlayer, GraphSnapshot};
+use sapphire_body_pose::{GraphPlayer, GraphSnapshot, HitTaken};
 use sapphire_core::Name;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
+use sapphire_math::Vec2;
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 #[path = "support/humanoid.rs"]
@@ -28,6 +33,24 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
         humanoid::frozen().into_iter().find(|(name, _)| name == "heroine").expect("the heroine is frozen");
     let mut graph = humanoid::read(&text);
     graph.eyes = Some(Eyes { reach: [30.0, 15.0], hold: [20, 40], speed: 6.0, blink_chance: 1.0 });
+    graph.impact = Some(Impact {
+        joints: [(HumanBone::Spine, 0.3), (HumanBone::Chest, 0.4), (HumanBone::Head, 0.3)]
+            .map(|(bone, share)| ImpactJoint { bone, share })
+            .to_vec(),
+        frequency: 3.0,
+        damping: 0.3,
+        degrees: [4.0, 7.0, 11.0],
+    });
+    // Every move's row plays the next row's clip from behind.
+    for layer in &mut graph.layers {
+        if let LayerMotion::Combat(combat) = &mut layer.plays {
+            let clips: Vec<String> = combat.moves.iter().map(|row| row.clip.clone()).collect();
+            for (index, row) in combat.moves.iter_mut().enumerate() {
+                let clip = clips[(index + 1) % clips.len()].clone();
+                row.variants = vec![Variant { from: Side::Behind, clip }];
+            }
+        }
+    }
     let fixture = humanoid::Humanoid::new(graph.clips.iter().map(|clip| clip.id));
     let presentation = fixture.bind(&graph.compile().expect("it compiles"));
     let simulation =
@@ -49,6 +72,15 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
                 player.replace(Arc::clone(&presentation));
             }
             player.set_eyes_share((frame % 5) as f32 / 4.0);
+            // A hit from behind started each move, and a light one from the front lands every 9 frames.
+            if let Some(combat) = step.input.combat {
+                let started = step.input.ticks - combat.position;
+                player.set_hits([
+                    HitTaken::new(Vec2::new(0.2, -1.0), Some(combat.serial), 2, started),
+                    HitTaken::new(Vec2::Y, None, 0, step.input.ticks - (frame % 9) as f64),
+                    None,
+                ]);
+            }
             if let Some(released) = step.gather {
                 player.request_grounded_gather(released);
             }

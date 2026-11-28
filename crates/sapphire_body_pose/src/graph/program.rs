@@ -18,7 +18,7 @@ use super::{
 
 impl GraphBinding {
     /// Resolves a compiled `program` for this character:
-    /// its `skeleton`, its `rig` if masks, a blink, eyes or footwork need one, and how many morph targets its
+    /// its `skeleton`, its `rig` if masks, a blink, eyes, an impact or footwork need one, and how many morph targets its
     /// mesh has. Every clip must be loaded and cooked for this skeleton. A program read from bytes
     /// has passed [`GraphProgram::validate`]; one built any other way is checked here.
     pub fn from_program(
@@ -225,6 +225,7 @@ impl GraphBinding {
                 clip: row.clip,
                 mask: row.mask,
                 decay: f32::from(row.decay),
+                variants: row.variants,
             })
             .collect();
         moves.sort_unstable_by_key(|entry| entry.name);
@@ -255,6 +256,9 @@ impl GraphBinding {
         let blink = program.blink.as_ref().map(|blink| bind_blink(blink, rig, morph_targets)).transpose()?;
         let eyes = (program.eyes.as_ref())
             .map(|eyes| super::eyes::bind_eyes(eyes, skeleton, rig, morph_targets))
+            .transpose()?;
+        let impact = (program.impact.as_ref())
+            .map(|impact| super::impact::bind_impact(impact, skeleton.len(), rig))
             .transpose()?;
         let sync = program.sync.iter().map(|group| (bone(group.foot), marker(group.contact))).collect();
         let events = program
@@ -317,6 +321,7 @@ impl GraphBinding {
             reactions,
             blink,
             eyes,
+            impact,
         };
         binding.start = binding.leaf(binding.machines[usize::from(base)].start);
         Ok(binding)

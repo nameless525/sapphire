@@ -30,6 +30,16 @@
 //!    bones or look expressions, on top of whatever the layers left them, a large jump sometimes with a
 //!    blink.
 //!    Presentation only: the fixed step never turns them.
+//! 6. **Impact** (M6 A8, the `impact` module): the latest hits' damped swing of a few joints up the spine,
+//!    about the horizontal axis across each blow, from the hits presentation hands the player
+//!    ([`GraphPlayer::set_hits`]). Presentation only, as the eyes are.
+//!
+//! # Hits from a side
+//!
+//! A move a hit started plays its row's clip from the hit's side (a `variants` table, M6 A8) when the row
+//! has one: [`HitTaken::serial`] names the playing. Presentation chooses it ([`GraphPlayer::set_hits`]), so
+//! the fixed step, which hands its player no hits and binds a program without variants, plays the row's
+//! clip, the one the move's tables are baked from.
 //!
 //! # Transitions
 //!
@@ -87,6 +97,7 @@ mod eyes;
 mod fixed;
 mod fixed_body;
 pub(crate) mod ground_footwork;
+mod impact;
 mod program;
 
 pub use fixed_body::{
@@ -96,6 +107,7 @@ pub use fixed_body::{
 
 pub use debug::{GraphSnapshot, LayerTrace, OverrideError, ParameterTrace};
 pub use fixed::{FixedGraphHistory, GraphHistoryError, GraphStepStamp};
+pub use impact::{HitTaken, MAX_HITS};
 
 use std::sync::Arc;
 
@@ -287,6 +299,8 @@ pub enum GraphBindError {
     NoSuchExpression(String),
     #[error("the eyes need a look-at in the character's rig with eye bones or look expressions to move")]
     NoLookAt,
+    #[error("the impact swings {0:?}, which this character's rig doesn't have")]
+    NoImpactBone(HumanBone),
     #[error("{0} refers to a name its document doesn't hold: it didn't pass its check")]
     Unchecked(&'static str),
     #[error("two blends name different footwork: a graph's starts and stops are one set")]
@@ -502,6 +516,8 @@ struct MoveEntry {
     clip: u16,
     mask: Option<u16>,
     decay: f32,
+    /// Its clips for a hit from a side, by side, presentation's alone (M6 A8).
+    variants: [Option<u16>; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -568,6 +584,7 @@ pub struct GraphBinding {
     reactions: Vec<Added>,
     blink: Option<BoundBlink>,
     eyes: Option<eyes::BoundEyes>,
+    impact: Option<impact::BoundImpact>,
 }
 
 impl GraphBinding {
@@ -788,6 +805,20 @@ struct Playing {
     entry: u16,
     serial: u32,
     position: f64,
+    /// The clip it shows: its row's, or the row's variant from the side of the hit that started it
+    /// ([`GraphPlayer::choose_move_clip`]).
+    clip: u16,
+}
+
+impl Playing {
+    fn new(graph: &GraphBinding, entry: u16, serial: u32, position: f64) -> Self {
+        Self { entry, serial, position, clip: graph.moves[usize::from(entry)].clip }
+    }
+
+    /// Its row, showing the clip it plays.
+    fn shown(&self, graph: &GraphBinding) -> MoveEntry {
+        MoveEntry { clip: self.clip, ..graph.moves[usize::from(self.entry)] }
+    }
 }
 
 /// A reaction being played.
@@ -908,6 +939,8 @@ struct Key {
     overrides: Overrides,
     /// [`GraphPlayer::set_eyes_share`]'s, as bits.
     eyes_share: u32,
+    /// [`GraphPlayer::set_hits`]'s.
+    hits: [Option<HitTaken>; MAX_HITS],
 }
 
 /// What a player has done, all told (rule R9).
@@ -919,6 +952,8 @@ pub struct GraphStats {
     pub unmapped_moves: u32,
     /// Frames a clip the graph wanted wasn't loaded: it counts for nothing.
     pub missing_clips: u32,
+    /// Reactions asked for that the graph's reactions layer has no clip for: nothing plays (M6 A8).
+    pub unmapped_reactions: u32,
 }
 
 /// Plays a [`GraphBinding`] on one character. See the [module docs](self).
@@ -965,6 +1000,8 @@ pub struct GraphPlayer {
     seed: u32,
     /// How far the eyes turn, of what the gaze says, on a look-at of eye bones ([`Self::set_eyes_share`]).
     eyes_share: f32,
+    /// The latest hits the character took, latest first ([`Self::set_hits`]): presentation only.
+    hits: [Option<HitTaken>; MAX_HITS],
     stats: GraphStats,
     /// What a test's script reached ([`Reached`]).
     #[cfg(test)]
@@ -1048,6 +1085,7 @@ impl GraphPlayer {
             teleports: 0,
             seed,
             eyes_share: 1.0,
+            hits: [None; MAX_HITS],
             stats: GraphStats::default(),
             #[cfg(test)]
             reached: 0,
@@ -1104,6 +1142,7 @@ impl GraphPlayer {
             slots: self.slots,
             overrides: self.overrides,
             eyes_share: self.eyes_share.to_bits(),
+            hits: self.hits,
         };
         // What a frame sent is that frame's: a frame with nothing to do sends nothing.
         self.fired_count = 0;
@@ -1154,6 +1193,7 @@ impl GraphPlayer {
         }
         self.layers.prepare_descent(&input, drawn, &self.graph);
         let (decay, landing_handoff, takeoff_handoff) = self.settle(&input, drawn, clips);
+        self.choose_move_clip();
         let turn_support = turn_support.filter(|&side| {
             side < 2
                 && decay.is_none()
@@ -1338,7 +1378,7 @@ impl GraphPlayer {
     /// a bit, so it costs what a frozen clock costs.
     fn lies_still(&self, input: &GraphInput, clips: &(impl ClipSource + ?Sized), clips_version: u64) -> bool {
         let Some(playing) = self.layers.combat else { return false };
-        let entry = self.graph.moves[usize::from(playing.entry)];
+        let entry = playing.shown(&self.graph);
         input.defeated
             && self.layers.defeated
             && input.combat.is_none()
@@ -1347,6 +1387,7 @@ impl GraphPlayer {
             && self.layers.reaction.is_none()
             && self.replacement.is_none()
             && !self.is_decaying()
+            && !self.swinging(input.ticks)
             && self.key.is_some_and(|key| key.clips == clips_version)
             && self.graph.clip(clips, entry.clip).is_some_and(|clip| playing.position >= clip_ticks(clip))
     }
@@ -1405,9 +1446,10 @@ impl GraphPlayer {
             .and_then(|combat| {
                 let entry = self.graph.move_entry(combat.name);
                 self.stats.unmapped_moves += u32::from(entry.is_none());
-                Some(Playing { entry: entry?, serial: combat.serial, position: combat.position })
+                Some(Playing::new(&self.graph, entry?, combat.serial, combat.position))
             })
             .or(lying);
+        self.choose_move_clip();
         self.layers.defeated = input.defeated;
         self.layers.update_blend(&self.graph, input, &self.slots, &self.overrides);
         let combat = self.layers.combat.map_or(0.0, |playing| playing.position);
@@ -1497,7 +1539,7 @@ impl GraphPlayer {
                 match self.graph.move_entry(combat.name) {
                     Some(entry) => {
                         self.layers.combat =
-                            Some(Playing { entry, serial: combat.serial, position: combat.position });
+                            Some(Playing::new(&self.graph, entry, combat.serial, combat.position));
                         shortest(&mut decay, self.graph.moves[usize::from(entry)].decay);
                     }
                     // Locomotion takes over from the move, or plays on in what the new graph has it play.
@@ -1641,6 +1683,8 @@ impl GraphPlayer {
                     shortest(&mut decay, self.graph.reactions[usize::from(playing.entry)].restart);
                 }
                 self.layers.reaction = Some(Reacting { entry, started: drawn });
+            } else {
+                self.stats.unmapped_reactions += 1;
             }
         } else if let Some(playing) = self.layers.reaction {
             let entry = &self.graph.reactions[usize::from(playing.entry)];
@@ -1865,7 +1909,8 @@ impl GraphPlayer {
         }
         self.layers.combat = self.layers.combat.and_then(|playing| {
             let name = old.moves[usize::from(playing.entry)].name;
-            Some(Playing { entry: self.graph.move_entry(name)?, ..playing })
+            let entry = self.graph.move_entry(name)?;
+            Some(Playing::new(&self.graph, entry, playing.serial, playing.position))
         });
         self.layers.reaction = self.layers.reaction.and_then(|playing| {
             let name = old.reactions[usize::from(playing.entry)].name;
@@ -1897,7 +1942,38 @@ impl GraphPlayer {
         if let Some(eyes) = eyes {
             eyes.apply(eyes.gaze(now, self.seed), self.eyes_share, &mut self.pose, self.layers.math);
         }
+        if let Some(impact) = self.graph.impact.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) {
+            impact.apply(&self.hits, now, &mut self.pose, self.layers.math);
+        }
         self.drawn = Some(now);
+    }
+
+    /// The latest hits the character took, latest first, at most [`MAX_HITS`] (M6 A8): what presentation
+    /// reads of each hit's cue, set before each evaluation. A move a hit started plays its row's clip from
+    /// the hit's side, and the graph's impact swings the body by the hits. A later hit replaces an earlier
+    /// one for a side, since it names a later move. Presentation only: the fixed step's player is never
+    /// handed any ([`FixedGraphHistory`] hands out no player to set), and its program has neither table. A
+    /// hit whose push or tick isn't a number is left out. A change on a frozen clock shows at the next
+    /// evaluation, in full, as a parameter's does. Allocates nothing.
+    pub fn set_hits(&mut self, hits: [Option<HitTaken>; MAX_HITS]) {
+        self.hits = hits.map(|hit| hit.filter(|hit| hit.tick.is_finite() && hit.push.is_finite()));
+    }
+
+    /// The clip the playing move shows: its row's variant from the side of the latest hit that started it,
+    /// or its row's own. Never a variant in the fixed step.
+    fn choose_move_clip(&mut self) {
+        let Some(playing) = &mut self.layers.combat else { return };
+        let side = (self.layers.math != PoseMath::Pinned)
+            .then(|| self.hits.iter().flatten().find(|hit| hit.serial == Some(playing.serial)))
+            .flatten()
+            .map(|hit| hit.side);
+        let entry = &self.graph.moves[usize::from(playing.entry)];
+        playing.clip = side.and_then(|side| entry.variants[side as usize]).unwrap_or(entry.clip);
+    }
+
+    /// Whether the graph's impact is still swinging the body at `ticks`.
+    fn swinging(&self, ticks: f64) -> bool {
+        self.graph.impact.as_ref().is_some_and(|impact| impact.swinging(&self.hits, ticks))
     }
 
     /// Runs the rig's constraints and local-to-model over what [`Self::evaluate`] wrote, after whatever
@@ -2003,7 +2079,7 @@ impl GraphPlayer {
         }
         let mut sent = 0_u64;
         let layers = &self.layers;
-        let entry = layers.combat.map(|playing| graph.moves[usize::from(playing.entry)]);
+        let entry = layers.combat.map(|playing| playing.shown(graph));
         // The op whose clips are visited: the override ops above it hide its feet.
         let visiting = std::cell::Cell::new(0_usize);
         // How much of `joint` the override ops above `op` leave showing, as `write_target` lays them
@@ -2126,7 +2202,7 @@ impl GraphPlayer {
         clips: &(impl ClipSource + ?Sized),
     ) -> Option<(u32, f32)> {
         let playing = self.layers.combat?;
-        let entry = self.graph.moves[usize::from(playing.entry)];
+        let entry = playing.shown(&self.graph);
         if self.layers.defeated || entry.name != name || entry.mask.is_some() {
             return None;
         }
@@ -2609,7 +2685,7 @@ impl Layers {
         let mut missing = false;
         out.landing_shift = Vec3::ZERO;
         out.weights.copy_from_slice(pose.rest_weights());
-        let entry = self.combat.map(|playing| graph.moves[usize::from(playing.entry)]);
+        let entry = self.combat.map(|playing| playing.shown(graph));
         for op in &graph.ops[graph.first_shown(entry)..] {
             match *op {
                 LayerOp::Base => {
@@ -3049,6 +3125,8 @@ fn add_layer(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "a test measures the eyes' turn with std's trigonometry")]
 mod eyes_tests;
+#[cfg(test)]
+mod hits_tests;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "reference fixtures also exercise the legacy math policy")]
 mod tests;

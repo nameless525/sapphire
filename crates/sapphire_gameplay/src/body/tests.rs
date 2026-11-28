@@ -163,6 +163,84 @@ fn the_eyes_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
     assert_ne!(plain.fingerprint(), held.fingerprint(), "a state that plays otherwise moves it");
 }
 
+/// A move's side variants and a graph's impact are presentation's alone (M6 A8): a body binds a graph with
+/// both (its rig has no spine to swing), and they leave its fingerprint, the variant's clip with them, while a
+/// change to the row's own clip still moves it.
+#[test]
+fn side_variants_and_an_impact_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
+    use sapphire_assets::graph::v2::{CombatLayer, Layer, LayerMotion, MoveRow, Side, Variant};
+    use sapphire_assets::graph::{GraphClip, Impact, ImpactJoint};
+    let clip = |name: &str, value: u8| GraphClip {
+        name: name.to_owned(),
+        source: id(value),
+        clip: None,
+        target: None,
+        id: id(value),
+    };
+    let staggered = |variant: bool, impact: bool, row_clip: &str| {
+        let mut graph = test_graph();
+        graph.clips.push(clip("stagger", 3));
+        if variant || row_clip == "stagger_behind" {
+            graph.clips.push(clip("stagger_behind", 5));
+        }
+        let variants = if variant {
+            vec![Variant { from: Side::Behind, clip: "stagger_behind".to_owned() }]
+        } else {
+            Vec::new()
+        };
+        let row = MoveRow {
+            name: "stagger".to_owned(),
+            clip: row_clip.to_owned(),
+            mask: None,
+            decay: None,
+            variants,
+        };
+        match graph.layers.iter_mut().find_map(|layer| match &mut layer.plays {
+            LayerMotion::Combat(combat) => Some(combat),
+            _ => None,
+        }) {
+            Some(combat) => combat.moves.push(row),
+            None => graph.layers.push(Layer {
+                name: "combat".to_owned(),
+                plays: LayerMotion::Combat(CombatLayer { decay: 3, exit: 6, moves: vec![row] }),
+            }),
+        }
+        graph.impact = impact.then(|| Impact {
+            joints: vec![ImpactJoint { bone: HumanBone::Spine, share: 1.0 }],
+            frequency: 3.0,
+            damping: 0.3,
+            degrees: [4.0, 7.0, 11.0],
+        });
+        let mut assets = test_assets();
+        let program = graph.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
+        assets.graph.clips = program
+            .clip_ids()
+            .map(|clip_id| {
+                let clip = Clip {
+                    name: format!("{clip_id}"),
+                    skeleton: Some(id(2)),
+                    joint_count: 1,
+                    rate: DEFAULT_RATE,
+                    ticks: 30,
+                    ..Clip::default()
+                };
+                (clip_id, CpuResident::from_cooked(clip.to_cooked().unwrap()).unwrap())
+            })
+            .collect();
+        assets.graph.graph = CpuResident::from_cooked(program.to_cooked().unwrap()).unwrap();
+        BodyProfile::bind(assets, test_options(1.0)).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let plain = staggered(false, false, "stagger");
+    assert_eq!(plain.fingerprint(), staggered(true, false, "stagger").fingerprint(), "a variant leaves it");
+    assert_eq!(plain.fingerprint(), staggered(false, true, "stagger").fingerprint(), "an impact leaves it");
+    assert_eq!(plain.fingerprint(), staggered(true, true, "stagger").fingerprint());
+    assert_ne!(
+        plain.fingerprint(),
+        staggered(false, false, "stagger_behind").fingerprint(),
+        "the row's own clip is the fixed step's"
+    );
+}
+
 /// A body with legs and a head, playing the same idle as [`test_assets`]: what the feet and the look act on.
 fn humanoid_assets() -> BodyGraphAssets {
     const JOINTS: [(&str, Option<u16>, [f32; 3]); 9] = [

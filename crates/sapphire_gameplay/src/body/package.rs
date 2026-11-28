@@ -205,10 +205,10 @@ impl BodyProfile {
         }
         contacts.sort_unstable();
         contacts.dedup();
-        let mut program = assets.graph.view().to_program()?;
-        // The eyes are presentation's alone (M6 A22): the fixed step never runs them, so it doesn't bind
-        // them, and a body whose rig has no look-at still binds.
-        program.eyes = None;
+        // Without its presentation-only tables, the eyes (M6 A22), the impact and the side variants (M6 A8),
+        // or the clips only they name: the fixed step never runs them, so it doesn't bind them, a body whose
+        // rig has no look-at still binds, and a graph that gains one keeps the body's fingerprint.
+        let program = assets.graph.view().to_program()?.for_fixed_step();
         let fingerprint = fingerprint(&assets, &program, rig_binding, &options, &contacts);
 
         let clips = BodyClips(assets.clips);
@@ -288,10 +288,10 @@ fn fingerprint(
         RigBinding::Cooked(_) => b"sapphire.fixed-body-profile.v1".as_slice(),
         RigBinding::Named { .. } => b"sapphire.fixed-named-body-profile.v1".as_slice(),
     });
-    // The program without its presentation-only tables, the blink and the eyes (M6 A22): the fixed step
-    // writes the blink only into the published pose's morphs, which no hash reads, and never runs the
-    // eyes, so retuning either leaves every checksum.
-    let simulated = GraphProgram { blink: None, eyes: None, ..program.clone() };
+    // The fixed step's program (`program`, without the eyes, the impact and the side variants) without
+    // the blink too: the fixed step writes the blink only into the published pose's morphs, which no hash
+    // reads, so retuning any of them leaves every checksum.
+    let simulated = GraphProgram { blink: None, ..program.clone() };
     blob(&mut hash, &simulated.to_cooked().expect("a program read from cooked bytes archives again"));
     hash.bytes(&assets.skeleton_id.to_bytes());
     blob(&mut hash, assets.skeleton.cooked_bytes());
@@ -306,8 +306,10 @@ fn fingerprint(
             hash.f32s(&eye.to_array());
         }
     }
-    hash.u32(assets.clips.len() as u32);
-    for (id, clip) in &assets.clips {
+    // The clips the fixed step's program plays: not a side variant's, which only presentation shows.
+    let played = assets.clips.iter().filter(|(id, _)| program.clip_ids().any(|played| played == *id));
+    hash.u32(played.clone().count() as u32);
+    for (id, clip) in played {
         hash.bytes(&id.to_bytes());
         blob(&mut hash, clip.cooked_bytes());
     }

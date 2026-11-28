@@ -81,7 +81,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AuthoredFootMotion, GraphInput, ReactionInput};
+use sapphire_anim::{AuthoredFootMotion, GraphInput, HitTaken, MAX_HITS, ReactionInput};
 use sapphire_assets::AssetId;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
 use sapphire_colliders::{ArchivedColliderSet, ColliderError, Group};
@@ -91,10 +91,11 @@ use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::{
-    ActorId, ActorView, Buttons, Faction, MoveLibrary, MoveSetId, PARTY_SLOTS, Simulation,
+    ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
+    PARTY_SLOTS, Simulation, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
-use sapphire_moves::{PER_MILLE, RootSample};
+use sapphire_moves::{PER_MILLE, RootSample, Weight};
 use sapphire_physics::{ColliderSet, HitTarget, PhysicsWorld, Pose, QueryFilter, WorldError};
 use sapphire_time::{SimDuration, TICK_HZ};
 use sapphire_ui::{
@@ -506,6 +507,98 @@ struct FighterSignals {
     locomotion: LocomotionSamples,
     /// A new fight stood it where it stands since the last frame.
     cut: bool,
+    /// The latest hits it took, latest first, on its graph's clock as each was heard (M6 A8): what side each
+    /// came from, for the move it started, and its push, for the graph's impact. Presentation's alone: its
+    /// player takes them through `GraphPlayer::set_hits`, never its input.
+    hits: [Option<HitTaken>; MAX_HITS],
+    /// Hits its armour took, all told: each asks its graph for the `flinch` reaction, which a graph without
+    /// one counts and plays nothing for. One in a step that also forced a move asks for none: the move is
+    /// the reaction.
+    absorbed: u32,
+}
+
+/// The reaction an absorbed hit asks a fighter's graph for (M6 A8): an additive over whatever it plays.
+const ABSORBED_REACTION: sapphire_core::Name = sapphire_core::Name::new("flinch");
+
+/// Under this much across the ground, a hit's normal stands too near upright to say a side by, and the side
+/// is where the hit landed from the target's root instead (M6 A8).
+const LEVEL_NORMAL: f32 = 0.25;
+
+/// Under this far apart across the ground, in metres, an attacker stands too near its target's root to say a
+/// side by, and the hit's normal says it instead (M6 A8).
+const ATTACKER_APART: f32 = 0.1;
+
+impl FighterSignals {
+    /// Hears the hits `cues` say landed on `actor` in its latest step, each once, in the order they applied
+    /// (M6 A8): `attacker` says where each attacker stands, and `held` how far its graph's clock runs ahead
+    /// of its own under a timeline's hold. Each is stamped on the graph's clock as it's heard, so a swing
+    /// rings on through a hold that starts after it.
+    ///
+    /// Once: a hit that breaks poise or defeats publishes its attack's cue and then an outcome cue with the
+    /// same hit, and the outcome cues ([`OUTCOME_CUES`]) are skipped. Of a step's hits, the reaction that
+    /// plays is the first of the strongest's, by resolve's own rule ([`reaction_strength`]); it starts on the
+    /// target's next step and so plays as its next playing, `started + 1`, and only that hit names it, the
+    /// playing its side chooses a clip for. The rest swing the body and choose nothing. Hits armour took ask
+    /// the graph for the additive, unless the step forced a move.
+    fn hear_hits(
+        &mut self,
+        cues: impl Iterator<Item = CueEvent>,
+        actor: &ActorView,
+        attacker: impl Fn(ActorId) -> Option<Vec3>,
+        held: f64,
+    ) {
+        let now = time_ticks(actor.clock_now) + held;
+        let (mut strongest, mut forcing, mut heard, mut absorbed) = (0, None, 0, 0u32);
+        let hits =
+            cues.filter(|cue| !OUTCOME_CUES.contains(&cue.cue)).filter_map(|cue| Some((cue.actor, cue.hit?)));
+        for (by, hit) in hits.filter(|(_, hit)| hit.target == actor.id) {
+            absorbed = absorbed.wrapping_add(u32::from(hit.outcome == HitOutcome::Absorbed));
+            let weight = match hit.weight {
+                Weight::Light => 0,
+                Weight::Medium => 1,
+                Weight::Heavy => 2,
+            };
+            let taken = HitTaken::new(blow_from(&hit, attacker(by), actor), None, weight, now);
+            if let Some(taken) = taken {
+                self.hits.copy_within(0..MAX_HITS - 1, 1);
+                self.hits[0] = Some(taken);
+                heard += 1;
+            }
+            let strength = reaction_strength(hit.outcome, hit.weight);
+            if strength > strongest {
+                strongest = strength;
+                forcing = taken.map(|_| heard);
+            }
+        }
+        // The forcing hit stands `heard - at` places back from the latest, while the ring still holds it.
+        if let Some(Some(hit)) = forcing.and_then(|at| self.hits.get_mut(heard - at)) {
+            hit.serial = Some(actor.moves.started.wrapping_add(1));
+        }
+        if strongest == 0 {
+            self.absorbed = self.absorbed.wrapping_add(absorbed);
+        }
+    }
+}
+
+/// Where `hit` came from, across the ground in `actor`'s own space (+X its left, +Y ahead): where the
+/// attacker stands, `by`, from the target's root; with no attacker to read or one standing on the root, the
+/// level part of the hit's normal, which points from the hurtbox toward what struck it; and while that
+/// stands near upright (a blow from above), where it landed from the root.
+///
+/// The attacker first (Decision): a sweep's first contact is at its edge, so its normal reads the flank it
+/// grazes. A light cut from a metre behind the warrior read 22° off its left by the normal, a side no reader
+/// of the fight would name.
+fn blow_from(hit: &HitCue, by: Option<Vec3>, actor: &ActorView) -> Vec2 {
+    let level = |point: Vec3| Vec3::new(point.x, 0.0, point.z);
+    let normal = level(hit.normal);
+    let world = match by.map(|by| level(by - actor.position)) {
+        Some(apart) if apart.length() >= ATTACKER_APART => apart,
+        _ if normal.length() >= LEVEL_NORMAL => normal,
+        _ => level(hit.point - actor.position),
+    };
+    // A character at yaw 0 faces +Z, its left +X.
+    let own = Quat::from_rotation_y(-actor.yaw) * world;
+    Vec2::new(own.x, own.z)
 }
 
 /// How far a view is turned about where it looks, from upright, as [`OrbitCamera::set_shake`] takes it:
@@ -720,6 +813,9 @@ pub struct ArenaActors {
     locked_on: bool,
     /// The world, retained-storage run and tick last followed. None before observing a fight.
     followed_run: Option<(WorldId, u64, u64)>,
+    /// How far the graphs' clocks run ahead of the fighters' own under a timeline's hold, in ticks: what a
+    /// hit heard now is stamped on (M6 A8).
+    held: f64,
     /// The plain camera follows the player, unless another shot holds still.
     follows: bool,
     /// The director, on its own shot.
@@ -754,6 +850,7 @@ impl ArenaActors {
             ultimate_cost: 0,
             locked_on: false,
             followed_run: None,
+            held: 0.0,
             follows: shot == ArenaShot::Follow,
             camera: (shot == ArenaShot::Director).then(|| ArenaCamera::new(spawns.player.yaw())),
             ground,
@@ -810,6 +907,18 @@ impl ArenaActors {
     /// levels count whole ticks of (M5 C1). Nothing before a fight.
     pub(crate) fn clock_ticks(&self, fighter: usize) -> Option<f64> {
         self.seen[fighter].as_ref().map(|view| time_ticks(view.clock_now))
+    }
+
+    /// The latest hits `fighter` took, latest first, each on its graph's clock as it was heard: what its
+    /// player's `GraphPlayer::set_hits` takes (M6 A8).
+    pub(crate) fn hits(&self, fighter: usize) -> [Option<HitTaken>; MAX_HITS] {
+        self.fighters[fighter].signals.hits
+    }
+
+    /// Says how far, in ticks, the fighters' graphs' clocks run ahead of their own under a timeline's hold,
+    /// as the next [`Self::follow`] stamps the hits it hears (M6 A8).
+    pub(crate) fn hold(&mut self, held: f64) {
+        self.held = held;
     }
 
     /// Whether `fighter` was stood somewhere new since its graph last played, which its next frame poses.
@@ -909,11 +1018,15 @@ impl ArenaActors {
         let alpha = if alpha >= 0.0 { f64::from(alpha.min(1.0)) } else { 0.0 };
         let behind = (1.0 - alpha) * duration_ticks(view.clock_delta);
         let locomotion = signals.locomotion.input(view);
+        let reaction = match signals.absorbed {
+            0 => ReactionInput::default(),
+            count => ReactionInput { name: ABSORBED_REACTION, count },
+        };
         Some(GraphInput {
             ticks: time_ticks(view.clock_now) - behind,
             locomotion,
             combat: combat_input(view, behind),
-            reaction: ReactionInput::default(),
+            reaction,
             cut: std::mem::take(&mut signals.cut),
             defeated: view.fighter.is_defeated(),
         })
@@ -1102,7 +1215,10 @@ impl ArenaActors {
         let started_over = self
             .followed_run
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
+        // The latest step's cues, heard once: following again with no step between hears nothing new.
+        let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
+        let held = self.held;
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             // A cast names a party by its first member: the player is whoever's on the field.
             let id = match place {
@@ -1128,6 +1244,10 @@ impl ArenaActors {
             }
             if !started_over {
                 signals.locomotion.observe(&actor);
+            }
+            if stepped {
+                let attacker = |id| simulation.actor(id).map(|attacker| attacker.position);
+                signals.hear_hits(simulation.cues(), &actor, attacker, held);
             }
             if started_over || teleported {
                 fighter.root = Root::standing(actor.position, actor.yaw);
@@ -1658,6 +1778,159 @@ mod tests {
         assert_eq!(halfway.ticks, input.ticks - 0.5);
         assert!(!input.cut);
         assert_eq!(actors.graph_input(1, 1.0).expect("a fight").combat, None, "the warrior hasn't moved");
+    }
+
+    /// A hit's cue says its side, in its target's own space (M6 A8): one armour took asks the graph for the
+    /// `flinch` additive and starts no move, and one that forces a reaction asks for none and names the
+    /// target's next playing. The side is where the attacker stands, else the normal's across the ground,
+    /// else where the hit landed from the target's root under a normal standing near upright. Following
+    /// again with no step between hears nothing new.
+    #[test]
+    fn a_hits_cue_says_its_side_and_only_an_absorbed_one_asks_for_an_additive() {
+        use sapphire_anim::HitTaken;
+        use sapphire_assets::graph::v2::Side;
+        use sapphire_time::SimTime;
+
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        let mut warrior = actors.seen[1].expect("there");
+        warrior.yaw = FRAC_PI_2;
+        let cue = |outcome, normal: Vec3, point: Vec3| CueEvent {
+            actor: cast[0],
+            cue: sapphire_core::Name::new("hit"),
+            tick: 1,
+            local_time: SimTime::ZERO,
+            move_time: SimDuration::ZERO,
+            hit: Some(HitCue {
+                target: cast[1],
+                hurtbox: 0,
+                point,
+                normal,
+                weight: Weight::Heavy,
+                damage: 1,
+                poise: 1,
+                hitstop: 4,
+                outcome,
+            }),
+        };
+        // Facing +X, so -X is behind it, and +Z, which its left (+X at yaw 0) turns to, is on its right.
+        let at = warrior.position;
+        let nobody = |_| None;
+        let mut signals = FighterSignals::default();
+        // Struck by someone behind it, however the blade's edge grazed its front.
+        let behind = |_| Some(at - 2.0 * Vec3::X);
+        signals.hear_hits([cue(HitOutcome::Flinched, Vec3::X, at)].into_iter(), &warrior, behind, 0.0);
+        let hit: HitTaken = signals.hits[0].expect("heard");
+        assert_eq!((hit.side, hit.serial, hit.weight), (Side::Behind, Some(warrior.moves.started + 1), 2));
+        assert_eq!(signals.absorbed, 0, "a forced reaction asks for no additive");
+        // With no attacker to read, the normal: its left.
+        signals.hear_hits([cue(HitOutcome::Flinched, -Vec3::Z, at)].into_iter(), &warrior, nobody, 0.0);
+        assert_eq!(signals.hits[0].map(|hit| hit.side), Some(Side::Left));
+        // From above: its normal stands upright, and where it landed says the side.
+        let above = cue(HitOutcome::Absorbed, Vec3::Y, at + Vec3::new(0.0, 1.5, 0.3));
+        signals.hear_hits([above].into_iter(), &warrior, nobody, 0.0);
+        let hit = signals.hits[0].expect("heard");
+        assert_eq!((hit.side, hit.serial), (Side::Right, None), "armour's starts no move");
+        assert_eq!(signals.hits[2].map(|hit| hit.side), Some(Side::Behind), "latest first");
+        assert_eq!(signals.absorbed, 1);
+        // Someone else's hits are theirs.
+        let mut other = warrior;
+        other.id = cast[0];
+        signals.hear_hits([cue(HitOutcome::Flinched, Vec3::X, at)].into_iter(), &other, nobody, 0.0);
+        assert_eq!(signals.absorbed, 1);
+        assert_eq!(signals.hits[0].map(|hit| hit.side), Some(Side::Right), "nothing new");
+
+        actors.fighters[1].signals = signals;
+        let reaction = actors.graph_input(1, 1.0).expect("a fight").reaction;
+        assert_eq!(reaction, ReactionInput { name: ABSORBED_REACTION, count: 1 });
+        actors.follow(&sim, &cast);
+        assert_eq!(actors.fighters[1].signals.absorbed, 1, "no step, nothing new heard");
+    }
+
+    /// A step's hits are heard once each, and only the one whose reaction plays names its move (M6 A8).
+    /// Resolve publishes a poise-breaking or defeating hit twice, its attack's cue and its outcome's, and
+    /// forces the first of a step's strongest: after a heavy from behind and then a light from the front, the
+    /// stagger is the heavy's, so it plays its row's clip from behind, and the light only swings. An absorbed
+    /// hit asks for no additive over the move a step forced. And a hit is stamped on the graph's clock as it's
+    /// heard, so a hold that starts mid-swing lets it ring on.
+    #[test]
+    fn a_step_hears_each_hit_once_and_only_the_forcing_one_names_the_move() {
+        use sapphire_assets::graph::v2::Side;
+        use sapphire_core::Name;
+        use sapphire_gameplay::{DEFEATED, POISE_BROKEN};
+        use sapphire_time::SimTime;
+
+        let (mut actors, _, mut sim, cast) = fight();
+        step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        let mut warrior = actors.seen[1].expect("there");
+        // Facing +X: one attacker stands behind it, the other ahead.
+        warrior.yaw = FRAC_PI_2;
+        let (at, behind, ahead, hit) = (warrior.position, cast[0], cast[1], Name::new("hit"));
+        let attacker = |id| Some(at + (if id == behind { -2.0 } else { 2.0 }) * Vec3::X);
+        let struck = |actor, cue, outcome, weight| CueEvent {
+            actor,
+            cue,
+            tick: 1,
+            local_time: SimTime::ZERO,
+            move_time: SimDuration::ZERO,
+            hit: Some(HitCue {
+                target: cast[1],
+                hurtbox: 0,
+                point: at,
+                normal: Vec3::Y,
+                weight,
+                damage: 1,
+                poise: 1,
+                hitstop: 4,
+                outcome,
+            }),
+        };
+        let forced = Some(warrior.moves.started + 1);
+
+        let mut signals = FighterSignals::default();
+        let step = [
+            struck(behind, hit, HitOutcome::Flinched, Weight::Heavy),
+            struck(ahead, hit, HitOutcome::Flinched, Weight::Light),
+        ];
+        signals.hear_hits(step.into_iter(), &warrior, attacker, 0.0);
+        let [Some(light), Some(heavy), None] = signals.hits else {
+            panic!("two hits, each once: {:?}", signals.hits)
+        };
+        assert_eq!((heavy.side, heavy.serial), (Side::Behind, forced), "the stagger is the heavy's");
+        assert_eq!((light.side, light.serial), (Side::Front, None), "the light only swings");
+
+        // A poise break's and a defeat's outcome cues carry the same hit as their attack's: heard once each.
+        for (outcome, name) in [(HitOutcome::PoiseBroken, POISE_BROKEN), (HitOutcome::Defeated, DEFEATED)] {
+            let mut signals = FighterSignals::default();
+            let step =
+                [struck(behind, hit, outcome, Weight::Heavy), struck(behind, name, outcome, Weight::Heavy)];
+            signals.hear_hits(step.into_iter(), &warrior, attacker, 0.0);
+            let heard = signals.hits.iter().flatten().count();
+            assert_eq!((heard, signals.hits[0].and_then(|hit| hit.serial)), (1, forced), "{outcome:?}");
+        }
+
+        // Armour's hit beside a forced one asks for no additive; alone, it asks.
+        let mut signals = FighterSignals::default();
+        let step = [
+            struck(ahead, hit, HitOutcome::Absorbed, Weight::Light),
+            struck(behind, hit, HitOutcome::Flinched, Weight::Medium),
+        ];
+        signals.hear_hits(step.into_iter(), &warrior, attacker, 0.0);
+        assert_eq!((signals.absorbed, signals.hits[0].and_then(|hit| hit.serial)), (0, forced));
+        let step = [struck(ahead, hit, HitOutcome::Absorbed, Weight::Light)];
+        signals.hear_hits(step.into_iter(), &warrior, attacker, 0.0);
+        assert_eq!((signals.absorbed, signals.hits[0].and_then(|hit| hit.serial)), (1, None));
+
+        // Heard 5 ticks into a hold, it's stamped there; the hold goes on, and the stamp stays, so the swing's
+        // time on the graph's clock (the owner's plus the hold) runs on.
+        let owner = time_ticks(warrior.clock_now);
+        let step = [struck(behind, hit, HitOutcome::Flinched, Weight::Heavy)];
+        signals.hear_hits(step.into_iter(), &warrior, attacker, 5.0);
+        assert_eq!(signals.hits[0].map(|hit| hit.tick), Some(owner + 5.0));
+        actors.fighters[1].signals = signals;
+        actors.hold(30.0);
+        let stamp = actors.hits(1)[0].expect("heard").tick;
+        assert_eq!((owner + 30.0) - stamp, 25.0, "25 ticks into its swing, not frozen at 0");
     }
 
     /// Hitstop: a frozen clock asks the same thing at any `alpha`, which is what a graph skips on.

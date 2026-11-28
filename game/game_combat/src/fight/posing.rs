@@ -314,6 +314,9 @@ impl FightShow {
             // A timeline's character track plays its row in the combat slot over whatever the simulation
             // says (M3 Q3), on a clock that goes on through a cutscene that holds the simulation's.
             input.ticks += held_ticks;
+            // The hits it took, on the same clock, for its moves' side variants and its impact (M6 A8):
+            // presentation's alone, so they reach the player beside its input, never in it.
+            driver.player.set_hits(arena.hits(index));
             // Only a fighter a role names has a track: `hero`, `foe`, or the first of a kind of enemy by its
             // name (M5 C5). A crowd's others play what the simulation says (the whole walk's ultimate among
             // three found this, M3 G1c).

@@ -792,8 +792,24 @@ impl FightShow {
         let skeleton = kind.and_then(|kind| content.read(kind.skeleton.as_ref()?));
         let skeleton = skeleton.ok_or("the enemy's skeleton isn't loaded")?;
         let clips = content.graph_clips_of(self.graph_key(place));
-        sapphire_anim::GraphBinding::from_program(graph, skeleton, None, 0, &clips)
-            .map_err(|error| error.to_string())
+        // Its humanoid bones, for an impact (M6 A8), found by the warrior's joint names (all of them, the legs'
+        // too, as its IK finds them): a kind whose skeleton lacks one can't bind a graph with an impact, and
+        // says which joint and which kind rather than failing later on `GraphBindError::NoImpactBone`.
+        let rig = match graph.impact {
+            Some(_) => Some(enemy::humanoid_rig(skeleton).map_err(|error| {
+                let id = kind.map(|kind| kind.id.to_string()).unwrap_or_default();
+                format!("the enemy {id}'s graph has an impact, but {error}")
+            })?),
+            None => None,
+        };
+        sapphire_anim::GraphBinding::from_program(
+            graph,
+            skeleton,
+            rig.as_ref().map(|rig| rig.view()),
+            0,
+            &clips,
+        )
+        .map_err(|error| error.to_string())
     }
 
     /// Loads until the weapon the playable kind `look` holds is on `renderer`, with its material and the maps
@@ -943,6 +959,7 @@ impl FightShow {
         self.follow_roster(scene, simulation, cast);
         let mut followed = Followed { started_over, ..Followed::default() };
         if let Some(arena) = &mut self.arena {
+            arena.hold(self.held_ticks);
             followed.came_in = arena.follow(simulation, cast);
             for (index, fixed) in self.fixed_fighters.iter_mut().enumerate() {
                 if let Some(fixed) = fixed
@@ -3252,3 +3269,5 @@ mod content_tests;
 mod posing_tests;
 #[cfg(test)]
 mod scene_tests;
+#[cfg(test)]
+mod side_tests;

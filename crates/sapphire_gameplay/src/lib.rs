@@ -175,8 +175,8 @@ pub use controller::{
     ProfileError, ProfileId, ResolvedProfile, TraversalMode, actor_body, step_controller,
 };
 pub use cues::{
-    CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, PARTY_DEFEATED, PARTY_SWAP, PERFECT_DODGE,
-    POISE_BROKEN,
+    CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, OUTCOME_CUES, PARTY_DEFEATED, PARTY_SWAP,
+    PERFECT_DODGE, POISE_BROKEN,
 };
 pub use dialogue::{DialogueEffect, DialogueEffectError, DialogueId, DialogueLibrary};
 pub use encounter::{
@@ -200,7 +200,7 @@ pub use moves::{
 pub use navigation::{SimNavigation, WalkPath};
 pub use party::{PARTY_SLOTS, Party, PartyError, PartySlot, PartyTuning, SWAP_IN_MOVE, SWAP_INTENT};
 pub use patrol::{MAX_PATROL_POINTS, PatrolError, PatrolId, PatrolWalk};
-pub use resolve::{Fighter, HitOutcome, SlowMotion};
+pub use resolve::{Fighter, HitOutcome, SlowMotion, reaction_strength};
 pub use script::{HookEvent, HookFrame, HookWants, ScriptCommand, ScriptScope, ScriptWorld};
 pub use simulation::{BetweenSteps, CombatSet, LendsFrame, SimConfig, SimRng, Simulation, StartFlagsError};
 pub use stats::{

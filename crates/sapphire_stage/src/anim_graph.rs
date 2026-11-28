@@ -41,7 +41,8 @@ use std::time::Duration;
 
 use sapphire_anim::{
     ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceLayer, GraphInput, GraphPlayer, GroundTurn,
-    LocomotionInput, ReactionInput, SpringBones, SpringFrame, SpringPace, SpringWork, graph_foot_contact,
+    HitTaken, LocomotionInput, MAX_HITS, ReactionInput, SpringBones, SpringFrame, SpringPace, SpringWork,
+    graph_foot_contact,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
@@ -51,7 +52,7 @@ use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorTransform, ActorView, Buttons, CombatSet, ControllerProfile,
     IntentRing, MoveLibrary, MoveRunner, SimConfig, Simulation, Stick, TickActions,
 };
-use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
+use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::MoveSetDocument;
 use sapphire_physics::{ColliderId, Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticShape};
 use sapphire_time::{SUBTICKS_PER_TICK, SimDuration, SimTime, Stopwatch};
@@ -75,6 +76,7 @@ const STRIKE: Name = Name::new("strike");
 const DODGE: Name = Name::new("dodge");
 const DODGE_BACK: Name = Name::new("dodge_back");
 const DEFEAT: Name = Name::new("defeat");
+const STAGGER: Name = Name::new("stagger");
 
 /// How far the show's floor reaches each way from the origin, in metres: five minutes' run.
 const FLOOR_REACH: f32 = 2_000.0;
@@ -109,13 +111,23 @@ pub enum GraphScript {
     /// Its run straight ahead, then from tick [`TURN_TICK`] a run back the way it came and a little to its
     /// right, which the controller turns the body round to: a sharp turn, for a skirt's swing (M5 C4).
     Turn,
+    /// A heavy hit from behind at tick [`HIT_TICK`] (M6 A8): `stagger` forced as a hit's reaction is, which
+    /// plays its row's variant from behind, and the impact swinging the body forward from the hit's instant.
+    HitBehind,
 }
+
+/// When [`GraphScript::HitBehind`] is struck, in steps taken: the stagger it forces starts on that step.
+pub const HIT_TICK: u32 = 20;
+
+/// Where [`GraphScript::HitBehind`]'s blow comes from, in the character's own space (+X its left, +Y
+/// ahead): behind and a little to its left.
+const FROM_BEHIND: Vec2 = Vec2::new(0.15, -1.0);
 
 /// When [`GraphScript::Turn`] turns, in ticks.
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -128,6 +140,7 @@ impl GraphScript {
         Self::Cut,
         Self::Defeat,
         Self::Turn,
+        Self::HitBehind,
     ];
 
     pub fn name(self) -> &'static str {
@@ -144,6 +157,7 @@ impl GraphScript {
             Self::Cut => "cut",
             Self::Defeat => "defeat",
             Self::Turn => "turn",
+            Self::HitBehind => "hit-behind",
         }
     }
 
@@ -201,6 +215,7 @@ impl GraphScript {
         match (self, tick) {
             (Self::Hitstop, 34) => Some(DODGE_BACK),
             (Self::Defeat, 20) => Some(DEFEAT),
+            (Self::HitBehind, HIT_TICK) => Some(STAGGER),
             _ => None,
         }
     }
@@ -807,6 +822,8 @@ pub struct GraphShow {
     locomotion: LocomotionSamples,
     /// A cut since the last frame.
     cut: bool,
+    /// The hit the script landed, once its reaction has started (M6 A8): presentation's alone.
+    struck: Option<HitTaken>,
 }
 
 impl GraphShow {
@@ -849,6 +866,7 @@ impl GraphShow {
             current: view,
             locomotion: LocomotionSamples::default(),
             cut: false,
+            struck: None,
         }
     }
 
@@ -897,6 +915,23 @@ impl GraphShow {
         self.locomotion.observe(&view);
         self.cut |= self.script.cut(self.tick);
         self.tick += 1;
+        // The playing the script's hit forced, from its first tick: what its side chooses a clip for and its
+        // impact swings from, as an arena hears a hit's cue (M6 A8).
+        if self.script == GraphScript::HitBehind
+            && self.struck.is_none()
+            && let Some(current) = view.moves.current.filter(|current| current.name == STAGGER)
+        {
+            let at = time_ticks(view.clock_now) - duration_ticks(current.elapsed);
+            self.struck = HitTaken::new(FROM_BEHIND, Some(current.serial), 2, at);
+        }
+    }
+
+    /// The hits the script landed, latest first, for the player's `set_hits` (M6 A8): presentation's alone,
+    /// beside [`Self::frame`]'s input and never in it.
+    pub(crate) fn hits(&self) -> [Option<HitTaken>; MAX_HITS] {
+        let mut hits = [None; MAX_HITS];
+        hits[0] = self.struck;
+        hits
     }
 
     /// What this frame asks of the graph, `alpha` of the way from the last step to the latest. A frozen
@@ -980,7 +1015,31 @@ mod tests {
     #[test]
     fn the_shows_moves_compile() {
         let set = show_moves();
-        assert!(set.find(STRIKE).is_some() && set.find(DODGE_BACK).is_some());
+        assert!(set.find(STRIKE).is_some() && set.find(DODGE_BACK).is_some() && set.find(STAGGER).is_some());
+    }
+
+    /// `hit-behind` forces the stagger as a hit's reaction, on its hit's step, and says the hit came
+    /// from behind for that playing, from its first tick: a forced move asks for no additive (M6 A8).
+    #[test]
+    fn the_hit_behind_script_staggers_from_behind() {
+        let mut show = GraphShow::new(GraphScript::HitBehind);
+        for _ in 0..HIT_TICK {
+            show.step();
+            assert_eq!(show.hits(), [None; MAX_HITS], "nothing before the stagger starts");
+        }
+        for _ in 0..3 {
+            show.step();
+        }
+        let current = show.view().moves.current.expect("a reaction");
+        assert_eq!(current.name, STAGGER);
+        let hit = show.hits()[0].expect("struck");
+        assert_eq!(
+            (hit.side, hit.serial, hit.weight),
+            (sapphire_assets::graph::v2::Side::Behind, Some(current.serial), 2)
+        );
+        let input = show.frame(1.0);
+        assert_eq!(hit.tick, input.ticks - input.combat.expect("in the stagger").position);
+        assert_eq!(input.reaction.count, 0);
     }
 
     #[test]

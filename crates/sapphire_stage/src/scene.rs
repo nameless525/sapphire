@@ -1888,6 +1888,7 @@ impl Scene {
         let mut stats = AnimStats::default();
         let Some(show) = &mut self.graph_show else { return };
         let input = show.frame(alpha);
+        let hits = show.hits();
         let place = show.transform(alpha);
         let travel = show.travel(alpha);
         let world = self.ecs.world_mut();
@@ -1899,6 +1900,7 @@ impl Scene {
         {
             stats.characters = 1;
             transform.set_if_neq(RenderTransform(driver.base() * place));
+            driver.player.set_hits(hits);
             if driver.fits(&render) {
                 if let (Some(ik), Some((look, height))) = (driver.ik_mut(), self.ik_look) {
                     let target = Some(look.at(input.ticks, height));

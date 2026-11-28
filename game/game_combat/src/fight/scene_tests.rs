@@ -227,13 +227,18 @@ fn graph() -> sapphire_anim::GraphProgram {
 }
 
 fn driver(table: &ClipTable<'_>) -> GraphDriver {
+    driver_of(table, &graph())
+}
+
+/// A driver playing `program` over the test's skeleton, its clips from `table`.
+pub(super) fn driver_of(table: &ClipTable<'_>, program: &sapphire_anim::GraphProgram) -> GraphDriver {
     let bytes = skeleton().to_cooked().expect("cooked");
     let skeleton = Skeleton::read(&bytes).expect("a valid skeleton");
     let binds: Vec<SkinBind> = (0..5)
         .map(|joint| SkinBind { joint, inverse_bind_matrix: Mat4::IDENTITY.to_cols_array_2d() })
         .collect();
     let binding =
-        sapphire_anim::GraphBinding::from_program(&graph(), skeleton, None, 2, table).expect("it binds");
+        sapphire_anim::GraphBinding::from_program(program, skeleton, None, 2, table).expect("it binds");
     let pose = CharacterPose::new(skeleton, &binds, &[], vec![0.25, 0.0]);
     let player = sapphire_anim::GraphPlayer::new(Arc::new(binding), pose, 1);
     GraphDriver::new(player, FigureJoints::of_joints(&skeleton_pose_rest(), 2, 0.0, [3, 4]))
@@ -308,6 +313,15 @@ fn drawn(scene: &mut Staged, alpha: f32, id: InstanceId) -> Drawn {
 /// An arena whose fighters both play `driver`'s graph, standing at the start of a fight, and that
 /// fight: the warrior's blade hangs from joint 2.
 pub(super) fn fighting(table: &ClipTable<'_>) -> (Staged, Simulation, Vec<sapphire_gameplay::ActorId>) {
+    fighting_on(driver(table).with_right_hand(1), driver(table), crate::arena::FIGHT_SCENARIO)
+}
+
+/// [`fighting`], the fighters played by `player` and `enemy`, in a fight of `scenario`.
+pub(super) fn fighting_on(
+    player: GraphDriver,
+    enemy: GraphDriver,
+    scenario: &str,
+) -> (Staged, Simulation, Vec<sapphire_gameplay::ActorId>) {
     use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 
     let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
@@ -329,8 +343,8 @@ pub(super) fn fighting(table: &ClipTable<'_>) -> (Staged, Simulation, Vec<sapphi
         look: LookDev { town, fog_cards: None, pose, figure },
         ground: ArenaGround::new(set).expect("the stage stands on it"),
     });
-    scene.play_fighters(driver(table).with_right_hand(1), driver(table));
-    let scenario = find_scenario(&SCENARIOS, crate::arena::FIGHT_SCENARIO).expect("listed");
+    scene.play_fighters(player, enemy);
+    let scenario = find_scenario(&SCENARIOS, scenario).expect("listed");
     let (sim, cast) = scenario.start(scenario.config).expect("it starts");
     (scene, sim, cast)
 }

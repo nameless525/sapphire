@@ -74,6 +74,13 @@
                 invulnerable: [(from: 1, to: 16)],
             ),
             (
+                // What `--graph hit-behind`'s hit forces (M6 A8), as the heroine's stagger: 30 ticks.
+                name: "stagger",
+                startup: 0,
+                active: 10,
+                recovery: 20,
+            ),
+            (
                 // What a defeat forces, as the combat slice's: 2 s, and the fight's over for this one.
                 name: "defeat",
                 startup: 0,

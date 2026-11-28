@@ -204,13 +204,25 @@ impl Default for AppliedHits {
     }
 }
 
-/// How strong a reaction is: the strongest of a step plays.
-const fn strength(outcome: HitOutcome, weight: Weight) -> u8 {
+/// How strong a hit's reaction is: of a target's hits in one step, the first of the strongest forces its
+/// reaction, each later one only if it's stronger than every one before it (and absorbed, 0, forces none).
+/// Presentation reads which hit that was by the same rule (M6 A8).
+pub const fn reaction_strength(outcome: HitOutcome, weight: Weight) -> u8 {
     match outcome {
         HitOutcome::Absorbed => 0,
         HitOutcome::Flinched => 1 + weight as u8,
         HitOutcome::PoiseBroken => 1 + Weight::Heavy as u8 + 1,
         HitOutcome::Defeated => 1 + Weight::Heavy as u8 + 2,
+    }
+}
+
+/// The cue `outcome` publishes after its hit's own, if any: one of [`crate::OUTCOME_CUES`], which is how a listener
+/// hears the hit once (M6 A8).
+const fn outcome_cue(outcome: HitOutcome) -> Option<Name> {
+    match outcome {
+        HitOutcome::PoiseBroken => Some(POISE_BROKEN),
+        HitOutcome::Defeated => Some(DEFEATED),
+        HitOutcome::Flinched | HitOutcome::Absorbed => None,
     }
 }
 
@@ -293,10 +305,10 @@ pub(crate) fn apply_hits(
         let outcome = fighter.take_hit(&attack, output.windows.armour, clock.0.now());
         let phases = cross_phases(&library, runner.set(), was, &fighter, &mut brain);
 
-        let strength_of = |hit: &AppliedHit| strength(hit.outcome, hit.attack.weight);
+        let strength_of = |hit: &AppliedHit| reaction_strength(hit.outcome, hit.attack.weight);
         let same_target = applied.0.iter().filter(|hit| hit.event.target == event.target);
         let stronger_this_step = same_target.map(strength_of).max().unwrap_or(0);
-        if strength(outcome, attack.weight) > stronger_this_step {
+        if reaction_strength(outcome, attack.weight) > stronger_this_step {
             let set = runner.set().and_then(|set| library.current(set)).and_then(MoveSet::fighter);
             if let Some(name) = set.and_then(|def| reaction(&def.reactions, outcome, attack.weight)) {
                 runner.force(name);
@@ -400,10 +412,8 @@ pub(crate) fn publish_hit_cues(
             }),
         };
         cues.push(cue(hit.attack.cue()));
-        match hit.outcome {
-            HitOutcome::PoiseBroken => cues.push(cue(POISE_BROKEN)),
-            HitOutcome::Defeated => cues.push(cue(DEFEATED)),
-            HitOutcome::Flinched | HitOutcome::Absorbed => {}
+        if let Some(name) = outcome_cue(hit.outcome) {
+            cues.push(cue(name));
         }
         // Each named phase it crossed, as the target's own cue: what a boss's music and screen hang on.
         let (from, to) = hit.phases;
@@ -413,5 +423,20 @@ pub(crate) fn publish_hit_cues(
         for name in crossed.unwrap_or_default().iter().filter_map(|phase| phase.name()) {
             cues.push(CueEvent { actor: event.target, hit: None, ..cue(name) });
         }
+    }
+}
+
+#[cfg(test)]
+mod outcome_cue_tests {
+    use super::*;
+
+    /// Every cue an outcome publishes after its hit's own is one `OUTCOME_CUES` lists, so a listener skipping
+    /// them hears each hit once (M6 A8).
+    #[test]
+    fn every_outcome_cue_is_listed() {
+        let outcomes =
+            [HitOutcome::Absorbed, HitOutcome::Flinched, HitOutcome::PoiseBroken, HitOutcome::Defeated];
+        let published: Vec<Name> = outcomes.into_iter().filter_map(outcome_cue).collect();
+        assert_eq!(published, crate::OUTCOME_CUES);
     }
 }

@@ -27,6 +27,10 @@ pub const POISE_BROKEN: Name = Name::new("poise_broken");
 /// Published after a hit's own cue, when it took the last of its target's health.
 pub const DEFEATED: Name = Name::new("defeated");
 
+/// Every cue a hit's outcome publishes after the hit's own, each carrying the same [`HitCue`] (M6 A8). Who
+/// hears hits from the cues hears each once by skipping these; resolve publishes no outcome cue not listed.
+pub const OUTCOME_CUES: [Name; 2] = [POISE_BROKEN, DEFEATED];
+
 /// Published when a perfect dodge fires, with the dodger for its actor. It's what E3 hangs a perfect
 /// dodge's flash and sound on, in the step the world starts to slow.
 pub const PERFECT_DODGE: Name = Name::new("perfect_dodge");

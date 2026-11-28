@@ -32,8 +32,9 @@ use std::sync::Arc;
 use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig};
 use sapphire_anim::{BodyTuning, CharacterMotion};
 use sapphire_assets::AssetId;
+use sapphire_assets::CpuResident;
 use sapphire_assets::mesh::Skin;
-use sapphire_assets::rig::HumanBone;
+use sapphire_assets::rig::{CharacterRig, HumanBone, HumanoidJoint};
 use sapphire_gameplay::body::{BodyGraphAssets, BodyProfile, BodyProfileOptions};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_moves::{EnemyLook, HeldLook};
@@ -291,6 +292,20 @@ fn check_counts(skin: &Skin, skeleton: &ArchivedSkeleton) -> Result<(), String> 
 /// neck: its head alone turns. Fails if the rig lacks a joint.
 pub(crate) fn ik_rig(skeleton: &ArchivedSkeleton, pose: &CharacterPose) -> Result<IkRig, String> {
     Ok(IkRig::new(pose, &ik_bones(skeleton)?, HEAD_CENTER, None, 0.0))
+}
+
+/// The warrior's humanoid bones as a rig, and nothing else of one: what its graph's impact (M6 A8) finds its
+/// spine, chest and head by in presentation, which binds no cooked rig for an enemy. Fails if the rig
+/// lacks a joint, as another kind of enemy's does.
+pub(crate) fn humanoid_rig(skeleton: &ArchivedSkeleton) -> Result<CpuResident<CharacterRig>, String> {
+    let mut humanoid = ik_bones(skeleton)?
+        .into_iter()
+        .map(|(bone, joint)| HumanoidJoint { bone, joint: joint as u16 })
+        .collect::<Vec<_>>();
+    humanoid.sort_by_key(|joint| joint.bone);
+    let rig = CharacterRig { joint_count: skeleton.len() as u32, humanoid, ..CharacterRig::default() };
+    let bytes = rig.to_cooked().map_err(|error| error.to_string())?;
+    CpuResident::from_cooked(bytes).map_err(|error| error.to_string())
 }
 
 fn ik_bones(skeleton: &ArchivedSkeleton) -> Result<Vec<(HumanBone, usize)>, String> {

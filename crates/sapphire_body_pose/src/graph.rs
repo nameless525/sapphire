@@ -1948,6 +1948,13 @@ impl GraphPlayer {
         self.drawn = Some(now);
     }
 
+    /// The clip its combat slot shows while a move plays (M6 A8): the move's row's, or the row's variant from
+    /// the side of the hit that started it. What a tool or a test asks to tell which.
+    #[must_use]
+    pub fn move_clip(&self) -> Option<AssetId> {
+        self.layers.combat.as_ref().map(|playing| self.graph.clips[usize::from(playing.clip)])
+    }
+
     /// The latest hits the character took, latest first, at most [`MAX_HITS`] (M6 A8): what presentation
     /// reads of each hit's cue, set before each evaluation. A move a hit started plays its row's clip from
     /// the hit's side, and the graph's impact swings the body by the hits. A later hit replaces an earlier

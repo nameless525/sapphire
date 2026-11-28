@@ -205,9 +205,10 @@ impl BodyProfile {
         }
         contacts.sort_unstable();
         contacts.dedup();
-        // Without its presentation-only tables, the eyes (M6 A22), the impact and the side variants (M6 A8),
-        // or the clips only they name: the fixed step never runs them, so it doesn't bind them, a body whose
-        // rig has no look-at still binds, and a graph that gains one keeps the body's fingerprint.
+        // Without its presentation-only tables, the eyes (M6 A22), the impact and the side variants (M6 A8)
+        // and the fit (M6 A7), or the clips only they name: the fixed step never runs them, so it doesn't bind
+        // them, a body whose rig has no look-at still binds, and a graph that gains one keeps the body's
+        // fingerprint.
         let program = assets.graph.view().to_program()?.for_fixed_step();
         let fingerprint = fingerprint(&assets, &program, rig_binding, &options, &contacts);
 
@@ -288,7 +289,7 @@ fn fingerprint(
         RigBinding::Cooked(_) => b"sapphire.fixed-body-profile.v1".as_slice(),
         RigBinding::Named { .. } => b"sapphire.fixed-named-body-profile.v1".as_slice(),
     });
-    // The fixed step's program (`program`, without the eyes, the impact and the side variants) without
+    // The fixed step's program (`program`, without the eyes, the impact, the side variants and the fit) without
     // the blink too: the fixed step writes the blink only into the published pose's morphs, which no hash
     // reads, so retuning any of them leaves every checksum.
     let simulated = GraphProgram { blink: None, ..program.clone() };

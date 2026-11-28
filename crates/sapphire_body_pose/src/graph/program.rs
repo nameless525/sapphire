@@ -17,9 +17,9 @@ use super::{
 };
 
 impl GraphBinding {
-    /// Resolves a compiled `program` for this character:
-    /// its `skeleton`, its `rig` if masks, a blink, eyes, an impact or footwork need one, and how many morph targets its
-    /// mesh has. Every clip must be loaded and cooked for this skeleton. A program read from bytes
+    /// Resolves a compiled `program` for this character: its `skeleton`, its `rig` if masks, a blink, eyes, an
+    /// impact, a fit or footwork need one, and how many morph targets its mesh has. Every clip must be loaded
+    /// and cooked for this skeleton. A program read from bytes
     /// has passed [`GraphProgram::validate`]; one built any other way is checked here.
     pub fn from_program(
         program: &GraphProgram,
@@ -260,6 +260,19 @@ impl GraphBinding {
         let impact = (program.impact.as_ref())
             .map(|impact| super::impact::bind_impact(impact, skeleton.len(), rig))
             .transpose()?;
+        let mut fit =
+            (program.fit.as_ref()).map(|fit| super::fit::bind_fit(fit, skeleton.len(), rig)).transpose()?;
+        if let Some(fit) = &mut fit {
+            // What each velocity blend's synced clips carry the body a cycle, measured once here.
+            let synced = states.iter().flat_map(|state| match &state.motion {
+                Motion::Blend(space) if matches!(space.axes, Axes::Velocity) => space.samples.as_slice(),
+                _ => &[],
+            });
+            let synced = synced.filter(|sample| sample.sync).filter_map(|sample| {
+                Some((sample.clip, clips.clip(program.clips[usize::from(sample.clip)].id)?))
+            });
+            fit.measure(program.clips.len(), synced, skeleton);
+        }
         let sync = program.sync.iter().map(|group| (bone(group.foot), marker(group.contact))).collect();
         let events = program
             .events
@@ -322,6 +335,7 @@ impl GraphBinding {
             blink,
             eyes,
             impact,
+            fit,
         };
         binding.start = binding.leaf(binding.machines[usize::from(base)].start);
         Ok(binding)

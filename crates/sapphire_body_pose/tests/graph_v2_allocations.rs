@@ -3,15 +3,15 @@
 //! hitstop and cancels, reactions, a cut, a defeat and a replacement), on presentation's maths and the
 //! fixed step's, with a debug snapshot taken every frame and `speed` overridden and let go along the way
 //! (M6 A9), the eyes (M6 A22) jumping and blinking, their share turned down and back, and every move a hit
-//! from behind plays its row's variant with the impact swinging (M6 A8). Installs `CountingAllocator` as
-//! this test binary's global allocator.
+//! from behind plays its row's variant with the impact swinging (M6 A8), and the feet fitted to the
+//! controller (M6 A7). Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::sync::Arc;
 
 use sapphire_assets::graph::v2::program::Target;
 use sapphire_assets::graph::v2::{LayerMotion, Side, Variant};
-use sapphire_assets::graph::{Eyes, Impact, ImpactJoint};
+use sapphire_assets::graph::{Eyes, Fit, Impact, ImpactJoint};
 use sapphire_assets::rig::HumanBone;
 use sapphire_body_pose as body;
 use sapphire_body_pose::graph::{FixedGraphHistory, GraphStepStamp};
@@ -41,6 +41,7 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
         damping: 0.3,
         degrees: [4.0, 7.0, 11.0],
     });
+    graph.fit = Some(Fit { stride: [0.25, 4.0], orient: 45.0 });
     // Every move's row plays the next row's clip from behind.
     for layer in &mut graph.layers {
         if let LayerMotion::Combat(combat) = &mut layer.plays {

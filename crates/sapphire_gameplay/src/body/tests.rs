@@ -163,6 +163,27 @@ fn the_eyes_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
     assert_ne!(plain.fingerprint(), held.fingerprint(), "a state that plays otherwise moves it");
 }
 
+/// A graph's fit is presentation's alone (M6 A7): a body binds a graph with one though its rig has no legs to
+/// fit, named or cooked, and it leaves the body's fingerprint.
+#[test]
+fn the_fit_binds_nothing_in_the_fixed_step_and_leaves_the_fingerprint() {
+    let with = |fit: bool| {
+        let mut graph = test_graph();
+        graph.fit = fit.then_some(sapphire_assets::graph::Fit { stride: [0.5, 2.5], orient: 35.0 });
+        let program = graph.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(program.fit.is_some(), fit, "the document's fit is the program's");
+        let mut assets = test_assets();
+        assets.graph.graph = CpuResident::from_cooked(program.to_cooked().unwrap()).unwrap();
+        assets
+    };
+    let plain = BodyProfile::bind(with(false), test_options(1.0)).unwrap();
+    let fitted = BodyProfile::bind(with(true), test_options(1.0)).expect("no legs, and it binds");
+    assert_eq!(plain.fingerprint(), fitted.fingerprint());
+    let options = BodyProfileOptions { grounded_gather: false, ..test_options(0.8) };
+    BodyProfile::bind_named(with(true).graph, &[(HumanBone::Hips, 0)], Vec3::Y, options)
+        .expect("a named body binds a graph with a fit");
+}
+
 /// A move's side variants and a graph's impact are presentation's alone (M6 A8): a body binds a graph with
 /// both (its rig has no spine to swing), and they leave its fingerprint, the variant's clip with them, while a
 /// change to the row's own clip still moves it.

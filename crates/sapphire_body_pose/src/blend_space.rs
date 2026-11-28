@@ -49,6 +49,11 @@ impl BlendPoint {
         self.speed
     }
 
+    /// Its velocity: `x` toward the character's left, `z` ahead.
+    pub(crate) fn position(&self) -> Vec2 {
+        self.position
+    }
+
     /// Its place along a 1D blend: its `x`.
     pub(crate) fn x(&self) -> f32 {
         self.position.x

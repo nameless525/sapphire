@@ -33,6 +33,9 @@
 //! 6. **Impact** (M6 A8, the `impact` module): the latest hits' damped swing of a few joints up the spine,
 //!    about the horizontal axis across each blow, from the hits presentation hands the player
 //!    ([`GraphPlayer::set_hits`]). Presentation only, as the eyes are.
+//! 7. **Fit** (M6 A7, the `fit` module): the ground blend's legs turned and their stride scaled so a
+//!    planted foot keeps pace with the controller, before foot IK, over a blend that gave the idle's share
+//!    of its pose to its gaits as it was weighed. Presentation only, as the eyes are.
 //!
 //! # Hits from a side
 //!
@@ -94,6 +97,7 @@
 pub(crate) mod canonical;
 mod debug;
 mod eyes;
+mod fit;
 mod fixed;
 mod fixed_body;
 pub(crate) mod ground_footwork;
@@ -301,6 +305,8 @@ pub enum GraphBindError {
     NoLookAt,
     #[error("the impact swings {0:?}, which this character's rig doesn't have")]
     NoImpactBone(HumanBone),
+    #[error("the fit turns and reaches {0:?}, which this character's rig doesn't have")]
+    NoFitBone(HumanBone),
     #[error("{0} refers to a name its document doesn't hold: it didn't pass its check")]
     Unchecked(&'static str),
     #[error("two blends name different footwork: a graph's starts and stops are one set")]
@@ -585,6 +591,7 @@ pub struct GraphBinding {
     blink: Option<BoundBlink>,
     eyes: Option<eyes::BoundEyes>,
     impact: Option<impact::BoundImpact>,
+    fit: Option<fit::BoundFit>,
 }
 
 impl GraphBinding {
@@ -1002,6 +1009,8 @@ pub struct GraphPlayer {
     eyes_share: f32,
     /// The latest hits the character took, latest first ([`Self::set_hits`]): presentation only.
     hits: [Option<HitTaken>; MAX_HITS],
+    /// The feet's fit to the controller this frame ([`fit`]): presentation only.
+    fit: fit::FitFrame,
     stats: GraphStats,
     /// What a test's script reached ([`Reached`]).
     #[cfg(test)]
@@ -1086,6 +1095,7 @@ impl GraphPlayer {
             seed,
             eyes_share: 1.0,
             hits: [None; MAX_HITS],
+            fit: fit::FitFrame::default(),
             stats: GraphStats::default(),
             #[cfg(test)]
             reached: 0,
@@ -1235,6 +1245,7 @@ impl GraphPlayer {
             && turn_support.is_some()
             && self.match_gait_phase(drawn, clips, turn_support).is_some();
         let decay = decay.or(turn_handoff.then_some(5.0));
+        self.fit_feet(&input, speed, dt, clips);
         let phase_then = self.layers.phase;
         let phase_dt = launch_catch.map_or(dt, |catch| (now - catch) as f32);
         self.layers.phase = (phase_then + rate * phase_dt).rem_euclid(1.0);
@@ -1452,6 +1463,7 @@ impl GraphPlayer {
         self.choose_move_clip();
         self.layers.defeated = input.defeated;
         self.layers.update_blend(&self.graph, input, &self.slots, &self.overrides);
+        self.fit_feet(input, self.layers.velocity.length(), f32::INFINITY, clips);
         let combat = self.layers.combat.map_or(0.0, |playing| playing.position);
         let moment = Moment::at(now, self.layers.phase, combat);
         self.layers.write_target(
@@ -1945,7 +1957,61 @@ impl GraphPlayer {
         if let Some(impact) = self.graph.impact.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) {
             impact.apply(&self.hits, now, &mut self.pose, self.layers.math);
         }
+        if let Some(fit) = self.graph.fit.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) {
+            fit.apply(self.fit, &mut self.pose, self.layers.math);
+        }
         self.drawn = Some(now);
+    }
+
+    /// This frame's fit of the feet to the controller ([`fit`]), `dt` ticks on from the last: in over the
+    /// ground's blend at `speed` (the smoothed velocity's), with no move, reaction or footwork playing, and
+    /// out over anything else. Over the blend, moving, it takes the unsynced samples' share (the idle's) of its
+    /// pose for the gaits', by as much of the fit as shows and up to [`fit::IDLE_SPEED`] of the blend's own
+    /// speed: its rate already plays them at that speed alone, and the idle between shrinks the stride and
+    /// the lift into a shuffle. Nothing for a graph without a fit, or the fixed step.
+    fn fit_feet(&mut self, input: &GraphInput, speed: f32, dt: f32, clips: &(impl ClipSource + ?Sized)) {
+        let Some(bound) = self.graph.fit.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) else {
+            self.fit = fit::FitFrame::default();
+            return;
+        };
+        let wanted = self.fit_wanted(input);
+        let space = match &self.graph.states[usize::from(self.layers.state)].motion {
+            Motion::Blend(space) if matches!(space.axes, Axes::Velocity) => Some(space),
+            _ => None,
+        };
+        let ticks = |span: f32| if dt.is_finite() { (dt.max(0.0) / span).min(1.0) } else { 1.0 };
+        let step = ticks(fit::FADE_TICKS);
+        let shown = if wanted { (self.fit.shown + step).min(1.0) } else { (self.fit.shown - step).max(0.0) };
+        if let Some(space) = space {
+            let share = shown * (speed / fit::IDLE_SPEED).min(1.0);
+            fit::take_the_idles_share(&space.samples, &mut self.layers.blend, share);
+        }
+        // The stride and the turn ease toward what the frame asks on the owner's clock, so neither jumps
+        // where a speed crosses the fit's still or the heading swings; going out, toward none, while what
+        // shows falls, so it eases off rather than jumping.
+        let target = if wanted {
+            let moving = velocity_of(&input.locomotion, self.layers.math);
+            let feet =
+                self.layers.feet_velocity(&self.graph, &bound.travel, speed, clips).unwrap_or(Vec2::ZERO);
+            bound.frame(feet, moving)
+        } else {
+            None
+        };
+        self.fit = self.fit.ease(target, ticks(fit::EASE_TICKS), shown);
+    }
+
+    /// Whether the layers ask for the fit ([`fit`]): over the ground's velocity blend on the ground, with no
+    /// move, reaction, defeat, gather or footwork playing.
+    fn fit_wanted(&self, input: &GraphInput) -> bool {
+        matches!(
+            &self.graph.states[usize::from(self.layers.state)].motion,
+            Motion::Blend(space) if matches!(space.axes, Axes::Velocity)
+        ) && input.locomotion.grounded
+            && self.layers.combat.is_none()
+            && self.layers.reaction.is_none()
+            && !self.layers.defeated
+            && self.gather_started.is_none()
+            && self.footwork.is_none()
     }
 
     /// The clip its combat slot shows while a move plays (M6 A8): the move's row's, or the row's variant from
@@ -2311,6 +2377,8 @@ impl GraphPlayer {
         self.stats = other.stats;
         // What a person pinned holds for the new version, by name, as through a replacement (M6 A9).
         self.overrides = other.overrides;
+        // The fit goes on as it was, rather than dropping for a frame and fading back in (M6 A7).
+        self.fit = other.fit;
         self.key = None;
         let same = self.pose.compatible_with(&other.pose);
         if same {
@@ -2634,6 +2702,37 @@ impl Layers {
         let [least, most] = space.rate;
         let scale = if authored > 0.0 { (speed * total / authored).clamp(least, most) } else { 1.0 };
         cycles / total * scale
+    }
+
+    /// How fast the ground blend's feet travel at this speed, metres a second across the ground in the
+    /// character's space: each synced sample's travel a cycle ([`fit::travel_of`], or its place's speed over
+    /// its length where that's unmeasured) by its weight, over every sample's weight (an unsynced one, the
+    /// idle, travels nowhere), at the cycles a second [`Self::phase_rate`] plays them. `None` outside a blend
+    /// over the smoothed velocity.
+    fn feet_velocity(
+        &self,
+        graph: &GraphBinding,
+        travel: &[Option<Vec2>],
+        speed: f32,
+        clips: &(impl ClipSource + ?Sized),
+    ) -> Option<Vec2> {
+        let Motion::Blend(space) = &graph.states[usize::from(self.state)].motion else { return None };
+        if !matches!(space.axes, Axes::Velocity) {
+            return None;
+        }
+        let (mut weights, mut cycle) = (0.0, Vec2::ZERO);
+        for (sample, &weight) in space.samples.iter().zip(&self.blend) {
+            if weight <= 0.0 {
+                continue;
+            }
+            weights += weight;
+            let Some(clip) = graph.clip(clips, sample.clip).filter(|_| sample.sync) else { continue };
+            let seconds = clip_ticks(clip) as f32 / CLOCK_RATE as f32;
+            let carried = travel.get(usize::from(sample.clip)).copied().flatten();
+            cycle += carried.unwrap_or(sample.at.position() * seconds) * weight;
+        }
+        let rate = self.phase_rate(graph, speed, clips) * CLOCK_RATE as f32;
+        Some(if weights > 0.0 { cycle * (rate / weights) } else { Vec2::ZERO })
     }
 
     /// Whether `state`, started at `started`, has played to its end at `now`: a clip that holds, or an
@@ -3132,6 +3231,8 @@ fn add_layer(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "a test measures the eyes' turn with std's trigonometry")]
 mod eyes_tests;
+#[cfg(test)]
+mod fit_tests;
 #[cfg(test)]
 mod hits_tests;
 #[cfg(test)]

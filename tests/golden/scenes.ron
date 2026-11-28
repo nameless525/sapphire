@@ -1709,6 +1709,17 @@
                        "--capture-step", "1"],
                 ci_seconds: (lavapipe: 21.9, warp: 40.1),
             ),
+            // A heavy hit from behind (M6 A8, `--graph hit-behind`): the stagger forced on the hit's step, at
+            // tick 20, as a hit's reaction is, playing its row's variant from behind, the chest thrown forward
+            // over the rear boot's step through, and the impact's swing out of rest about ten ticks on, every
+            // frame drawn. Pinned as the other graph scenes are. Metal only.
+            (
+                name: "lookdev-hit-behind",
+                ticks: 31,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "hit-behind",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "31",
+                       "--capture-step", "1", "--local-air", "off"],
+            ),
             // Aster's skirt worn as cloth (M5 C4, `--playable hero`: her own motion's closed sheet of twelve
             // panels), pinned as the graph scenes are, every frame drawn: half a second into the controller's run,
             // the hem swung back off the stride in one surface with no gap opening between two pleats, and 16

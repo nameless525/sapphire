@@ -43,14 +43,22 @@
 //!
 //! - **The key light is quantized:** the shadow slope is rounded to 5 mm per meter of height, so
 //!   slow time-of-day motion leaves the maps exactly still between steps.
+//! - **And latched** (M6 S1, [`ShadowSettings::light_latch`], [`LightLatch`]): the shadows hold the
+//!   step they took until `frames` frames have passed, or until the newest step is `steps` steps
+//!   from it, whichever comes first, and take the newest at once on a camera cut, on the first
+//!   frame with a view and after a frame without one. A hard two-tone edge carries a step of a few
+//!   centimetres better than a cascade redrawn every frame or two costs: with the hour running
+//!   at dusk the quantized light steps every few frames, and each step draws every cascade again.
+//!   The shading's key light isn't latched, only the direction the maps are cast along. Each
+//!   tier's numbers, and what they hold back, are in `tiers.ron`.
 //! - **Stable fits:** each cascade covers the sphere around its slice of the view frustum, whose
 //!   size never changes as the camera turns, centered on whole texels of light space, so the
 //!   grid stays fixed to the world as the camera moves. Shadow views are never jittered (temporal
 //!   AA jitters the main view alone).
 //! - **Caching:** the farthest `cached_cascades` are drawn in turns, one a frame (with one, every
 //!   other frame), and otherwise sampled as last drawn, with the matrices they were drawn with.
-//!   All are drawn again when the quantized light steps, on a camera cut and after a frame
-//!   without a view; a cached one early once the view has moved an eighth of its width. A
+//!   All are drawn again when the shadows take a new light (a step, as latched), on a camera
+//!   cut and after a frame without a view; a cached one early once the view has moved an eighth of its width. A
 //!   cascade nothing casts into is drawn once, empty, and then left as it is (under its new fit)
 //!   until something does. The cache keeps only what was drawn (M1 review RA-001): a frame can
 //!   be prepared and lose its passes (never recorded, or recorded into a graph that was
@@ -416,6 +424,53 @@ pub struct ShadowSettings {
     /// in turns.
     #[serde(default)]
     pub cache: CascadeCache,
+    /// How long the shadows hold a step of the quantized key light before taking the next (M6 S1).
+    /// A table without it latches nothing: every step is taken on its frame.
+    #[serde(default)]
+    pub light_latch: LightLatch,
+}
+
+/// How the shadows latch the quantized key light (M6 S1; the module docs' "And latched"): a step
+/// taken is held until `frames` frames have passed and the light has stepped again, or at once
+/// once the newest step lands `steps` slope steps (`fit::SLOPE_STEP`, 5 mm per meter of a caster's
+/// height) from it. Counted in slope steps, not degrees, so a step means the same distance on the
+/// ground at noon and at dusk. A cut, the first frame with a view and a frame after none take the
+/// newest at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+#[type_path = "sapphire::render"]
+pub struct LightLatch {
+    /// The fewest frames between two steps the shadows take, 0..=[`LightLatch::MAX_FRAMES`]: 0 or
+    /// 1 takes every step on its frame, as before the latch ([`LightLatch::OFF`]). Frames, not
+    /// time: at a rung's lower frame rate a step is held longer (a second at 30 frames a second).
+    pub frames: u32,
+    /// How far the newest step may land from the one held before it is taken at once, in slope
+    /// steps, 1..=[`LightLatch::MAX_STEPS`] where `frames` latches: the largest step a shadow takes
+    /// while the light moves less than a step a frame. 0 bounds nothing, so latches nothing.
+    pub steps: u32,
+}
+
+impl LightLatch {
+    /// Every step taken on its frame, as before M6 S1.
+    pub const OFF: Self = Self { frames: 0, steps: 0 };
+    /// The most frames a step is held: two seconds at 60 frames a second.
+    pub const MAX_FRAMES: u32 = 120;
+    /// The farthest the held step may fall behind, in slope steps: 20 cm per meter of height.
+    pub const MAX_STEPS: u32 = 40;
+    /// Every shipped tier's bound in slope steps: 40 mm per meter of height, 12 cm at a 3 m post's
+    /// tip.
+    pub const STEPS: u32 = 8;
+
+    /// Holds a step for more than its own frame: more than one frame, and a bound of a step or more.
+    pub fn latches(self) -> bool {
+        self.frames > 1 && self.steps >= 1
+    }
+
+    /// Whether the shadows take the newest light, `newest`, in place of `held`, `since` frames
+    /// after they took it: a step the latch no longer holds.
+    pub(crate) fn takes(self, since: u32, held: fit::Slope, newest: fit::Slope) -> bool {
+        held != newest && (!self.latches() || since >= self.frames || held.at_least_apart(newest, self.steps))
+    }
 }
 
 /// How the cascades are kept from frame to frame (M5 D8; the module docs' "Keeping the cascades"):
@@ -488,6 +543,7 @@ impl Default for ShadowSettings {
             others: MAX_OTHERS as u32,
             spots: MAX_SPOT_SHADOWS as u32,
             cache: CascadeCache::Turns,
+            light_latch: LightLatch::OFF,
         }
     }
 }
@@ -524,6 +580,13 @@ impl ShadowSettings {
         }
         if self.spots > MAX_SPOT_SHADOWS as u32 {
             return Err(("shadows.spots", "must be within 0..=4"));
+        }
+        let latch = self.light_latch;
+        if latch.frames > LightLatch::MAX_FRAMES {
+            return Err(("shadows.light_latch.frames", "must be within 0..=120"));
+        }
+        if latch.frames > 1 && !(1..=LightLatch::MAX_STEPS).contains(&latch.steps) {
+            return Err(("shadows.light_latch.steps", "must be within 1..=40 where it latches"));
         }
         Ok(())
     }
@@ -614,9 +677,16 @@ pub struct ShadowStats {
     /// and those reading a texture as they cast on a frame that texture changed (M5 D8). Foliage in
     /// the wind isn't one: its flutter is under the cached cascades' texels.
     pub moving_casters: u32,
-    /// Times the quantized key light stepped since the renderer was created; each draws every
-    /// cascade again.
+    /// Times the shadows took a step of the quantized key light since the renderer was created; each
+    /// draws every cascade again.
     pub light_steps: u32,
+    /// Steps of the quantized key light the latch held back since the renderer was created (M6 S1,
+    /// [`ShadowSettings::light_latch`]): each counted on the frame the light stepped, if the shadows
+    /// kept another. One held and taken later counts in both; with the latch off this stays 0.
+    pub light_steps_held: u32,
+    /// This frame's share of the two: it took a step, or the light stepped and it held another.
+    pub light_stepped: bool,
+    pub light_step_held: bool,
     /// Spot lights casting this frame (M5 L16), each in a tile of the spot layer; of those, the
     /// tiles drawn this frame and those sampled as an earlier frame drew them.
     pub spot_tiles: u32,

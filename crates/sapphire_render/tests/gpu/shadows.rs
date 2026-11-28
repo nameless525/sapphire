@@ -30,10 +30,10 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     BloomParams, CameraData, CharacterBody, CharacterFace, CharacterGi, CharacterInstance, CharacterLighting,
-    ColorGrade, DirectionalLight, FramePacketRing, InstanceId, MaterialDrive, MaterialHandle, MeshHandle,
-    MeshInstance, Msaa, PostParams, RenderError, RenderSettings, RenderStats, Renderer, ShaderError,
-    ShaderFile, ShaderSources, ShaderUpdate, ShadowFilter, ShadowSettings, SkyGradient, ToneCurve, ViewData,
-    Vignette,
+    ColorGrade, DirectionalLight, FramePacketRing, InstanceId, LightLatch, MaterialDrive, MaterialHandle,
+    MeshHandle, MeshInstance, Msaa, PostParams, RenderError, RenderSettings, RenderStats, Renderer,
+    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, ShadowFilter, ShadowSettings, SkyGradient,
+    ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
@@ -718,6 +718,33 @@ fn the_key_light_is_quantized_and_steps_redraw_every_cascade() {
     assert_eq!(stepped.stats.shadows.light_steps, 1);
     assert_eq!(stepped.stats.shadows.cascades_drawn, 4, "a step draws every cascade again");
     // The shadow's far end moved by 0.2 m.
+    assert!(stepped.shaded_at(Vec3::new(-2.6, 0.0, 0.0)) && still.lit_at(Vec3::new(-2.6, 0.0, 0.0)));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_latched_light_holds_a_small_step_and_takes_a_large_one() {
+    // Desktop-High's latch (M6 S1): a step of the light inside its 30 frames and 8 steps is held, the
+    // cascades kept as they were drawn; one of 20 steps is past them, and taken on its frame.
+    let latch = LightLatch { frames: 30, steps: 8 };
+    let settings = RenderSettings {
+        shadows: Some(ShadowSettings { light_latch: latch, ..ShadowSettings::default() }),
+        ..RenderSettings::default()
+    };
+    let mut harness = box_scene(settings, Vec3::new(-1.45, 0.0, 0.0), 4.0);
+    harness.render();
+    let still = harness.render();
+    // A slope of 1.006: a step from 1, which rounds to 1.005.
+    harness.sun_toward(Vec3::new(1.006, 1.0, 0.0).normalize());
+    let held = harness.render();
+    let counted = |frame: &Frame| (frame.stats.shadows.light_steps, frame.stats.shadows.light_steps_held);
+    assert_eq!(counted(&held), (0, 1), "the step held");
+    assert_eq!(held.stats.shadows.cascades_drawn, 3, "the far two still take turns");
+    assert!(held.lit_at(Vec3::new(-2.6, 0.0, 0.0)), "the shadow where it was");
+    harness.sun_toward(Vec3::new(1.1, 1.0, 0.0).normalize());
+    let stepped = harness.render();
+    assert_eq!(counted(&stepped), (1, 1), "taken at once");
+    assert_eq!(stepped.stats.shadows.cascades_drawn, 4, "a step draws every cascade again");
     assert!(stepped.shaded_at(Vec3::new(-2.6, 0.0, 0.0)) && still.lit_at(Vec3::new(-2.6, 0.0, 0.0)));
 }
 

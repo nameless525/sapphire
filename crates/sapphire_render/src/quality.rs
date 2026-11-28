@@ -24,7 +24,8 @@
 //!   cube's size and update rate, and the cirrus layer, M1 W2), **the environment shader's
 //!   specular model** (M1 W4) and where it reads a probe grid (per pixel or per vertex, M1 W5),
 //!   **the shadows** (cascades, their resolution, distance and
-//!   caching, the characters' maps or capsules and the filter, M1 R4), **the screen effects'
+//!   caching, the characters' maps or capsules and the filter, M1 R4; the latch on the key
+//!   light's steps, M6 S1), **the screen effects'
 //!   cost** (the radial blur's taps, [`PostEffectSettings`], M1 P3), **foliage** (its wind
 //!   levels, alpha-to-coverage and translucency, M1 W6), **ambient occlusion** (capsule AO, and
 //!   GTAO's slices, steps and radius) **and the reflection cube's size** (M1 W5):
@@ -1710,7 +1711,7 @@ mod tests {
     #[test]
     fn bad_values_are_rejected() {
         use TierId::*;
-        let cases: [BadValue; 20] = [
+        let cases: [BadValue; 22] = [
             (DesktopHigh, "resolution.scale", |tier| tier.resolution.scale = 0.0),
             (DesktopHigh, "resolution.scale", |tier| tier.resolution.scale = 1.5),
             (DesktopLow, "resolution.scale", |tier| tier.resolution.scale = f32::NAN),
@@ -1727,6 +1728,8 @@ mod tests {
             (DesktopHigh, "shadows.cached_cascades", |tier| tier.shadows.cached_cascades = 4),
             (MobileLow, "shadows.cached_cascades", |tier| tier.shadows.cached_cascades = 2),
             (DesktopHigh, "shadows.character_resolution", |tier| tier.shadows.character_resolution = 100),
+            (DesktopLow, "shadows.light_latch.frames", |tier| tier.shadows.light_latch.frames = 121),
+            (MobileLow, "shadows.light_latch.steps", |tier| tier.shadows.light_latch.steps = 0),
             (DesktopLow, "lod_bias", |tier| tier.lod_bias = f32::INFINITY),
             (DesktopHigh, "ambient_occlusion.gtao.slices", |tier| {
                 tier.ambient_occlusion.gtao = Some(GtaoSettings { slices: 9, ..GtaoSettings::DESKTOP });

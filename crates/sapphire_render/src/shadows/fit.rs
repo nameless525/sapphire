@@ -1,7 +1,7 @@
 //! Where the shadow maps look (CPU only): the quantized key light, the light space every map of
 //! a frame shares, the cascades' splits and their stable fits, and the per-character frusta.
 //!
-//! - **The key light, quantized.** Shadows are cast along [`quantize`]d directions: the
+//! - **The key light, quantized.** Shadows are cast along quantized directions ([`Slope`]): the
 //!   horizontal offset a shadow moves per meter of height (`toward.xz / toward.y`) is rounded to
 //!   [`SLOPE_STEP`]. Between steps every map's light space is the same, so texel snapping holds
 //!   and shadows stay perfectly still while time of day turns the sun slowly; at a step every
@@ -19,7 +19,7 @@
 //! - **Character frusta** ([`CascadeFit::character`]) cover a character's sphere, padded so its
 //!   silhouette keeps clear of the tile's edges, and snapped the same way.
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{IVec2, Mat4, Vec2, Vec3};
 
 use crate::CameraData;
 use crate::bounds::Sphere;
@@ -42,23 +42,49 @@ pub(crate) const TILE_PADDING: f32 = 4.0;
 /// Weight of the logarithmic split in the practical split scheme: the rest is uniform.
 const SPLIT_LOG_WEIGHT: f32 = 0.8;
 
+/// The key light's shadow slope as shadows are cast along it (see the module docs): the
+/// horizontal offset its shadows move per meter of a caster's height, in whole [`SLOPE_STEP`]s,
+/// with the light's elevation held at 3° or more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slope(IVec2);
+
+impl Slope {
+    /// The slope of a light toward `toward` (any length), rounded to the nearest step; straight up
+    /// for a zero or non-finite vector.
+    pub(crate) fn of(toward: Vec3) -> Self {
+        let toward = toward.try_normalize().unwrap_or(Vec3::Y);
+        let horizontal = Vec2::new(toward.x, toward.z);
+        let length = horizontal.length();
+        let (horizontal, height) = if toward.y >= MIN_ELEVATION_SIN {
+            (horizontal, toward.y)
+        } else {
+            // Along the horizon at its azimuth, raised to the lowest elevation that casts.
+            let azimuth = if length > 1e-6 { horizontal / length } else { Vec2::X };
+            (azimuth * (1.0 - MIN_ELEVATION_SIN * MIN_ELEVATION_SIN).sqrt(), MIN_ELEVATION_SIN)
+        };
+        // At most cot(3°) / SLOPE_STEP, about 3,816 steps: whole numbers an f32 holds exactly.
+        Self((horizontal / height / SLOPE_STEP).round().as_ivec2())
+    }
+
+    /// The unit direction toward the light the shadows are cast along.
+    pub(crate) fn toward(self) -> Vec3 {
+        let slope = self.0.as_vec2() * SLOPE_STEP;
+        Vec3::new(slope.x, 1.0, slope.y).normalize()
+    }
+
+    /// Whether a shadow cast along `other` lands at least `steps` [`SLOPE_STEP`]s from one cast
+    /// along this slope, per meter of its caster's height: the horizontal distance between them.
+    pub(crate) fn at_least_apart(self, other: Self, steps: u32) -> bool {
+        let apart = (other.0 - self.0).as_i64vec2();
+        apart.length_squared() >= i64::from(steps) * i64::from(steps)
+    }
+}
+
 /// The key light's direction as shadows are cast along it: `toward` (a vector toward the light,
-/// any length) with its elevation held at 3° or more and its shadow slope rounded to
-/// [`SLOPE_STEP`] (see the module docs). Unit length; straight up for a zero or non-finite
-/// vector.
+/// any length) at its [`Slope`]. Unit length; straight up for a zero or non-finite vector.
+#[cfg(test)]
 pub(crate) fn quantize(toward: Vec3) -> Vec3 {
-    let toward = toward.try_normalize().unwrap_or(Vec3::Y);
-    let horizontal = Vec2::new(toward.x, toward.z);
-    let length = horizontal.length();
-    let (horizontal, height) = if toward.y >= MIN_ELEVATION_SIN {
-        (horizontal, toward.y)
-    } else {
-        // Along the horizon at its azimuth, raised to the lowest elevation that casts.
-        let azimuth = if length > 1e-6 { horizontal / length } else { Vec2::X };
-        (azimuth * (1.0 - MIN_ELEVATION_SIN * MIN_ELEVATION_SIN).sqrt(), MIN_ELEVATION_SIN)
-    };
-    let slope = (horizontal / height / SLOPE_STEP).round() * SLOPE_STEP;
-    Vec3::new(slope.x, 1.0, slope.y).normalize()
+    Slope::of(toward).toward()
 }
 
 /// The light space every shadow map of a frame shares: z toward the key light, x and y across
@@ -73,7 +99,7 @@ pub(crate) struct LightSpace {
 }
 
 impl LightSpace {
-    /// The light space of a light toward `toward` (unit, above the horizon, as [`quantize`]
+    /// The light space of a light toward `toward` (unit, above the horizon, as [`Slope::toward`]
     /// returns). x is horizontal, `Z × toward` normalized, which never degenerates while the
     /// light is above the horizon and turns smoothly with it.
     pub(crate) fn new(toward: Vec3) -> Self {
@@ -264,6 +290,32 @@ mod tests {
         let low = Vec3::new(1.0, 0.1, 0.0).normalize();
         let shadow_of_a_meter = |v: Vec3| slope(quantize(v)).x;
         assert!((shadow_of_a_meter(low) - slope(low).x).abs() <= SLOPE_STEP * 0.5 + 1e-4);
+    }
+
+    #[test]
+    fn a_slope_casts_along_the_direction_rounding_it_always_did() {
+        // Before M6 S1 the direction was rounded in place: the slope's steps rounded, scaled back
+        // and normalized. Holding the steps as whole numbers casts along the same bits.
+        let before = |toward: Vec3| {
+            let toward = toward.normalize();
+            let slope = (Vec2::new(toward.x, toward.z) / toward.y / SLOPE_STEP).round() * SLOPE_STEP;
+            Vec3::new(slope.x, 1.0, slope.y).normalize()
+        };
+        for x in -40_i32..=40 {
+            for z in -40..=40 {
+                let toward = Vec3::new(
+                    x as f32 * 0.0731,
+                    0.3 + (x * z).unsigned_abs() as f32 * 0.0017,
+                    z as f32 * 0.0457,
+                );
+                assert_eq!(quantize(toward).to_array(), before(toward).to_array(), "{toward}");
+            }
+        }
+        let low = Slope::of(Vec3::new(1.0, -1.0, 0.0));
+        assert_eq!(low, Slope(IVec2::new(3816, 0)), "the most steps a slope holds, at 3°");
+        assert!(low.at_least_apart(Slope(IVec2::new(3808, 0)), 8));
+        assert!(!low.at_least_apart(Slope(IVec2::new(3810, 5)), 8), "√61 steps apart");
+        assert!(low.at_least_apart(Slope(IVec2::new(3810, 6)), 8), "√72 steps apart");
     }
 
     #[test]

@@ -6,11 +6,11 @@
 
 use glam::Vec3;
 
-use super::fit::{self, CascadeFit, Frustum, LightSpace};
+use super::fit::{self, CascadeFit, Frustum, LightSpace, Slope};
 use super::spots::{self, ChosenSpot, Signature, SpotTile};
 use super::{
     ATLAS_COLUMNS, CascadeCache, GpuCapsule, GpuCascade, GpuCharacterMap, GpuSpotShadow, HOLD_SHARE,
-    MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS, MAX_OTHERS, MAX_SPOT_SHADOWS, SPOT_COLUMNS,
+    LightLatch, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS, MAX_OTHERS, MAX_SPOT_SHADOWS, SPOT_COLUMNS,
     ShadowSettings, ShadowStats, ShadowUniforms,
 };
 use crate::bounds::{Sphere, max_stretch};
@@ -151,8 +151,15 @@ enum Cast {
 pub(crate) struct ShadowPlan {
     /// Per cascade: how it was last drawn, while still valid.
     cached: [Option<CascadeFit>; MAX_CASCADES],
-    /// The quantized key light the cached cascades were drawn along.
-    toward: Option<Vec3>,
+    /// The quantized key light the cascades are cast along: the step last taken, which the latch
+    /// holds (M6 S1).
+    light: Option<Slope>,
+    /// The quantized key light as the last frame planned with a view saw it, taken or not.
+    newest: Option<Slope>,
+    /// Frames planned with a view since the light was last taken.
+    since_taken: u32,
+    /// The last frame planned had no view: the next takes the newest light at once.
+    unseen: bool,
     /// Per cascade: its map holds nothing, since nothing cast into it when it was last drawn.
     empty: [bool; MAX_CASCADES],
     /// Frames planned since the renderer was created: whose turn it is.
@@ -256,6 +263,7 @@ impl ShadowPlan {
             // with a view draws every cascade.
             self.active = false;
             self.cached = [None; MAX_CASCADES];
+            self.unseen = true;
             self.received.clear();
             self.spots.clear();
             self.mark_read_changed(slots.len(), false);
@@ -264,15 +272,8 @@ impl ShadowPlan {
         self.active = true;
         self.mark_read_changed(slots.len(), true);
         let camera = cull.pose.unwrap_or(&view.camera);
-        let toward = fit::quantize(-packet.sun.direction);
-        let light = LightSpace::new(toward);
-        if self.toward != Some(toward) || view.cut {
-            if self.toward.is_some_and(|before| before != toward) {
-                self.stats.light_steps += 1;
-            }
-            self.cached = [None; MAX_CASCADES];
-            self.toward = Some(toward);
-        }
+        let light = self.take_light(settings.light_latch, Slope::of(-packet.sun.direction), view.cut);
+        let light = LightSpace::new(light.toward());
         if self.cache != settings.cache {
             // What the maps hold was never kept drawing in turns (M5 D8).
             self.forget_kept();
@@ -296,6 +297,30 @@ impl ShadowPlan {
         self.mark_read_changed(slots.len(), false);
         self.uniforms = self.pack(settings, camera, light, characters.count, atlas);
         self.count_draws(list, settings);
+    }
+
+    /// The light the frame's shadows are cast along (M6 S1): the newest quantized key light,
+    /// `newest`, where the latch takes it, at once on a cut (`cut`), on the first frame with a view
+    /// and after one without, else the one held. Taking it forgets every cached fit, and a new one
+    /// counts as a step; a step of the light the latch holds back counts as held.
+    fn take_light(&mut self, latch: LightLatch, newest: Slope, cut: bool) -> Slope {
+        let stepped = self.newest.is_some_and(|before| before != newest);
+        self.newest = Some(newest);
+        self.since_taken = self.since_taken.saturating_add(1);
+        let unseen = std::mem::take(&mut self.unseen);
+        let take = self.light.is_none_or(|held| cut || unseen || latch.takes(self.since_taken, held, newest));
+        let step = take && self.light.is_some_and(|held| held != newest);
+        if take {
+            self.cached = [None; MAX_CASCADES];
+            self.light = Some(newest);
+            self.since_taken = 0;
+        }
+        let held = stepped && self.light != Some(newest);
+        self.stats.light_steps += u32::from(step);
+        self.stats.light_steps_held += u32::from(held);
+        self.stats.light_stepped = step;
+        self.stats.light_step_held = held;
+        self.light.unwrap_or(newest)
     }
 
     /// Follows the draw list (M5 D8): after a build other than the last one seen (`build`, the
@@ -1149,7 +1174,7 @@ fn depth(fit: &CascadeFit, z: f32, w: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use glam::{Mat4, Vec3};
+    use glam::{Mat4, Vec2, Vec3};
 
     use super::*;
     use crate::character_prepass::ID_ENTRY_MASK;
@@ -1172,6 +1197,7 @@ mod tests {
         others: 4,
         spots: 4,
         cache: CascadeCache::Turns,
+        light_latch: LightLatch::OFF,
     };
 
     /// A static unit cube (mesh 0) and a deformable one (mesh 1).
@@ -1636,6 +1662,157 @@ mod tests {
         assert_eq!(plan.drawn_mask() & 0b1100, 0, "and then left empty");
     }
 
+    /// Desktop-High's latch (`tiers.ron`).
+    const LATCH: LightLatch = LightLatch { frames: 30, steps: 8 };
+
+    /// The sun toward a light whose shadow slope is `steps` slope steps from a dusk sun's, along a
+    /// line twice as steep in x as in z, a quarter step on so no frame rounds a tie.
+    fn sun_at(steps: f32) -> Vec3 {
+        let slope = Vec2::new(2.5, -1.2) + Vec2::new(1.0, 0.5).normalize() * (steps + 0.25) * fit::SLOPE_STEP;
+        -Vec3::new(slope.x, 1.0, slope.y)
+    }
+
+    /// Plans `frames` frames of a sun turning `rate` slope steps a frame under `latch`, from step
+    /// `from`, and gives each frame the slope the shadows were cast along and the newest.
+    fn turn(
+        plan: &mut ShadowPlan,
+        latch: LightLatch,
+        (from, rate, frames): (f32, f32, u32),
+        slots: &mut InstanceSlots,
+    ) -> Vec<(Slope, Slope)> {
+        let settings = ShadowSettings { light_latch: latch, ..SETTINGS };
+        let mut packet = packet(Vec::new());
+        (0..frames)
+            .map(|frame| {
+                packet.sun.direction = sun_at(from + rate * frame as f32);
+                update(plan, &settings, &packet, slots);
+                (plan.light.expect("a frame with a view takes a light"), Slope::of(-packet.sun.direction))
+            })
+            .collect()
+    }
+
+    /// The frames of `frames` on which the shadows took a new light.
+    fn taken_at(frames: &[(Slope, Slope)]) -> Vec<usize> {
+        (1..frames.len()).filter(|&at| frames[at].0 != frames[at - 1].0).collect()
+    }
+
+    #[test]
+    fn the_latch_takes_a_step_every_so_many_frames_and_never_falls_its_steps_behind() {
+        let mut slots = everywhere();
+        // Slower than a step every 30 frames, every step is taken as it comes.
+        let mut plan = ShadowPlan::default();
+        let frames = turn(&mut plan, LATCH, (0.0, 0.01, 600), &mut slots);
+        assert!(frames.iter().all(|(held, newest)| held == newest));
+        let taken = taken_at(&frames);
+        assert!(taken.len() > 3);
+        assert_eq!((plan.stats.light_steps as usize, plan.stats.light_steps_held), (taken.len(), 0));
+        // Faster, the frames govern: a step taken at most every 30 frames, each the light's newest.
+        for rate in [0.1, 0.2] {
+            let mut plan = ShadowPlan::default();
+            let frames = turn(&mut plan, LATCH, (0.0, rate, 600), &mut slots);
+            let taken = taken_at(&frames);
+            assert!(taken.windows(2).all(|pair| pair[1] - pair[0] >= 30), "{rate}: {taken:?}");
+            assert!(taken.iter().all(|&at| frames[at].0 == frames[at].1), "{rate}: the newest is taken");
+            assert_eq!(plan.stats.light_steps as usize, taken.len());
+            let stepped = (1..frames.len()).filter(|&at| frames[at].1 != frames[at - 1].1).count();
+            assert!(taken.len() <= 600 / 30 && taken.len() < stepped, "{rate}: {} of {stepped}", taken.len());
+            assert!(plan.stats.light_steps_held as usize >= stepped - taken.len(), "{rate}");
+        }
+        // Faster still, the steps govern: the shadows never fall 8 steps behind, and a light turning
+        // under a step a frame moves them by 8 at a step and less than 9 with the rounding, 12 to
+        // 13.5 cm at a 3 m post's tip.
+        for rate in [0.5, 0.9, 2.5] {
+            let mut plan = ShadowPlan::default();
+            let frames = turn(&mut plan, LATCH, (0.0, rate, 300), &mut slots);
+            assert!(frames.iter().all(|&(held, newest)| !held.at_least_apart(newest, LATCH.steps)), "{rate}");
+            let most = if rate < 1.0 { LATCH.steps + 1 } else { LATCH.steps + 4 };
+            let taken = taken_at(&frames);
+            for &at in &taken {
+                assert!(!frames[at - 1].0.at_least_apart(frames[at].0, most), "{rate}: at {at}");
+            }
+            // A step taken each time the light has turned at least 6.5 steps, its 8 less the rounding.
+            let bound = (300.0 * rate / 6.5).ceil() as usize + 1;
+            assert!(taken.len() <= bound, "{rate}: {} steps taken", taken.len());
+        }
+    }
+
+    #[test]
+    fn a_cut_a_jump_and_a_frame_without_a_view_take_the_newest_light_at_once() {
+        let latched = ShadowSettings { light_latch: LATCH, ..SETTINGS };
+        let mut slots = everywhere();
+        let mut packet = packet(Vec::new());
+        let mut plan = ShadowPlan::default();
+        let mut plan_at = |packet: &FramePacket, plan: &mut ShadowPlan| {
+            update(plan, &latched, packet, &mut slots);
+            (plan.light, plan.drawn_mask(), plan.stats.light_stepped, plan.stats.light_step_held)
+        };
+        let at = |steps: f32| Some(Slope::of(-sun_at(steps)));
+        packet.sun.direction = sun_at(0.0);
+        assert_eq!(plan_at(&packet, &mut plan), (at(0.0), 0b1111, false, false), "the first frame");
+        plan_at(&packet, &mut plan);
+        packet.sun.direction = sun_at(1.0);
+        let held = plan_at(&packet, &mut plan);
+        assert_eq!((held.0, held.2, held.3), (at(0.0), false, true), "a step held");
+        assert_ne!(held.1, 0b1111, "the cache kept");
+        packet.views[0].cut = true;
+        assert_eq!(plan_at(&packet, &mut plan), (at(1.0), 0b1111, true, false), "a cut");
+        packet.views[0].cut = false;
+        packet.sun.direction = sun_at(2.0);
+        assert_eq!(plan_at(&packet, &mut plan).0, at(1.0));
+        // The key light passing from the sun to the moon, or a scrubbed hour.
+        packet.sun.direction = Vec3::new(-0.4, -0.7, 0.45);
+        let moon = Some(Slope::of(-packet.sun.direction));
+        assert_eq!(plan_at(&packet, &mut plan), (moon, 0b1111, true, false), "a jump");
+        packet.sun.direction = Vec3::new(-0.4, -0.7, 0.456);
+        let newest = Slope::of(-packet.sun.direction);
+        assert_ne!(Some(newest), moon);
+        assert_eq!(plan_at(&packet, &mut plan).0, moon, "held");
+        let views = std::mem::take(&mut packet.views);
+        plan_at(&packet, &mut plan);
+        packet.views = views;
+        let after = plan_at(&packet, &mut plan);
+        assert_eq!(after, (Some(newest), 0b1111, true, false), "after a frame without a view");
+        assert_eq!((plan.stats.light_steps, plan.stats.light_steps_held), (3, 3));
+    }
+
+    #[test]
+    fn with_the_latch_off_every_step_is_taken_on_its_frame_as_before() {
+        // As before M6 S1: each frame casts along the newest quantized light, each change of it a step
+        // that draws every cascade, and nothing is held. A latch of one frame latches nothing either.
+        // Nor does a bound of none, whatever its frames.
+        let unbounded = LightLatch { frames: 30, steps: 0 };
+        assert!(!unbounded.latches() && LightLatch { frames: 2, steps: 1 }.latches());
+        let latches = [
+            LightLatch::OFF,
+            LightLatch { frames: 1, steps: 3 },
+            LightLatch { frames: 0, steps: 8 },
+            unbounded,
+        ];
+        for latch in latches {
+            let settings = ShadowSettings { light_latch: latch, ..SETTINGS };
+            let mut slots = everywhere();
+            let mut packet = packet(Vec::new());
+            let mut plan = ShadowPlan::default();
+            let (mut before, mut steps) = (None, 0);
+            for frame in 0..120 {
+                packet.sun.direction = sun_at(0.7 * frame as f32);
+                packet.views[0].cut = frame == 50;
+                update(&mut plan, &settings, &packet, &mut slots);
+                let newest = fit::quantize(-packet.sun.direction);
+                assert_eq!(plan.uniforms.light_z, newest.extend(0.0).to_array(), "{latch:?} {frame}");
+                let stepped = before.is_some_and(|before| before != newest);
+                steps += u32::from(stepped);
+                assert_eq!((plan.stats.light_stepped, plan.stats.light_step_held), (stepped, false));
+                if stepped || frame == 0 || frame == 50 {
+                    assert_eq!(plan.drawn_mask(), 0b1111, "{latch:?} {frame}");
+                }
+                before = Some(newest);
+            }
+            assert_eq!((plan.stats.light_steps, plan.stats.light_steps_held), (steps, 0), "{latch:?}");
+            assert!(steps > 70, "{steps}");
+        }
+    }
+
     #[test]
     fn the_cascades_a_lost_frame_drew_are_drawn_again() {
         // A cube by the camera casts into the near two cascades. A frame that removes it plans
@@ -2019,7 +2196,7 @@ mod tests {
             // The largest offset along the direction whose larger component is `share` of the
             // width, in whole texels (as the fits snap).
             let angle = direction as f32 * std::f32::consts::FRAC_PI_4;
-            let along = glam::Vec2::new(angle.cos(), angle.sin());
+            let along = Vec2::new(angle.cos(), angle.sin());
             let along = along / along.abs().max_element();
             let held: Vec<CascadeFit> = (fits.iter().enumerate())
                 .map(|(index, fit)| {

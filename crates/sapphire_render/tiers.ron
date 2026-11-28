@@ -137,6 +137,19 @@
 // (`Kept`), and a cached cascade keeps its fit until the view has moved a 64th of its width, inside
 // the quarter radius it already trailed by (`Held`); `Turns` draws each on its turn whatever it
 // holds, as before. A table without it draws in turns.
+// `light_latch` (M6 S1, the shadows module docs' "And latched"): the shadows hold a step of the
+// quantized key light for at least `frames` frames, or until the newest is `steps` slope steps of
+// 5 mm per metre of a caster's height from it, and each step taken draws every cascade again. Half
+// a second on every tier (30 frames at 60 a second, 15 on Mobile-Low's 30) and 8 steps, 40 mm a
+// metre: 12 cm at a 3 m post's tip, the step a hard two-tone edge carries (m6-plan's S1 row). While
+// the light moves under 8 steps in half a second (at noon, and most of the day) the frames govern:
+// one step taken in 30 frames at most, against the hour running's one in 7.9 on the exit walk,
+// and a shadow lags the light by half a second at worst. Faster (dusk, when the key light passes
+// from sun to moon) the steps do: a step taken each time the light has moved 8, and a shadow never
+// 8 steps behind. The latch counts frames, not time: half a second is at the tier's own rate, so
+// on a ladder's `FrameRate(30)` rung a desktop or Mobile-High step is held a second. A cut, a
+// scrubbed hour or a cutscene's key past 8 steps is taken on its frame. A table without it latches
+// nothing.
 //
 // Antialiasing (M1 R7, look pillar 6): desktop tiers resolve with temporal AA and MSAA off.
 // TAA's jittered history resolves edges inside a surface (painted shadow-bias steps, the
@@ -185,6 +198,7 @@
                     others: 4,
                     spots: 4,
                     cache: Held,
+                    light_latch: (frames: 30, steps: 8),
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -236,6 +250,7 @@
                     others: 2,
                     spots: 2,
                     cache: Held,
+                    light_latch: (frames: 30, steps: 8),
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 2, steps: 4, radius: 1.0))),
                 volumetric_fog: true,
@@ -286,6 +301,7 @@
                     filter: Tent3,
                     others: 2,
                     cache: Held,
+                    light_latch: (frames: 30, steps: 8),
                 ),
                 ambient_occlusion: (capsules: true, gtao: Some((slices: 1, steps: 4, radius: 0.75))),
                 volumetric_fog: false,
@@ -339,6 +355,7 @@
                     filter: Tent3,
                     others: 2,
                     cache: Held,
+                    light_latch: (frames: 15, steps: 8),
                 ),
                 ambient_occlusion: (capsules: true, gtao: None),
                 volumetric_fog: false,

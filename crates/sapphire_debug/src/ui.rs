@@ -1047,7 +1047,7 @@ fn shadow_text(shadows: &sapphire_render::ShadowStats) -> String {
         return "off".to_owned();
     }
     format!(
-        "{} cascades of {}² ({} drawn, {} cached), {} character maps, {} capsules{}, {} caster draws ({} culled), {} light steps",
+        "{} cascades of {}² ({} drawn, {} cached), {} character maps, {} capsules{}, {} caster draws ({} culled), {} light steps ({} held)",
         shadows.cascades,
         shadows.resolution,
         shadows.cascades_drawn,
@@ -1062,6 +1062,7 @@ fn shadow_text(shadows: &sapphire_render::ShadowStats) -> String {
         shadows.caster_draws,
         shadows.culled_draws,
         shadows.light_steps,
+        shadows.light_steps_held,
     )
 }
 

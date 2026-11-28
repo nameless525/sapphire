@@ -287,11 +287,12 @@
                 rows: ["cpu frame", "secondary motion", "animation and ik", "gpu frame"],
                 settles: ["J1"],
             ),
-            // J1's interval: Desktop-High's clothes' clearance solved every second tick against its tier's every tick
-            // (`--spring-interval`, M6 B9).
+            // J1's interval: Desktop-High's clothes' clearance every second tick past a 4 m close-up band
+            // (`ClearanceQuality::DESKTOP_HIGH`, `--spring-interval 2 --spring-close 4`) against every tick, which
+            // the tier ships until this passes J1's kill line (`--spring-interval`, M6 B9 and J1).
             (
                 name: "fight-springs-interval",
-                about: "the district's fight on Desktop-High with the clothes' clearance solved every second tick against every tick",
+                about: "the district's fight on Desktop-High with the clothes' clearance in Desktop-High's band (every second tick past 4 m) against every tick",
                 args: [
                     "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -301,7 +302,10 @@
                 frames: Count(1600),
                 read: [Cpu],
                 trace: true,
-                variants: [(name: "every-tick", args: []), (name: "every-second", args: ["--spring-interval", "2"])],
+                variants: [
+                    (name: "every-tick", args: ["--spring-interval", "1"]),
+                    (name: "every-second", args: ["--spring-interval", "2", "--spring-close", "4"]),
+                ],
                 rows: ["cpu frame", "secondary motion", "animation and ik"],
                 settles: ["J1"],
             ),
@@ -567,6 +571,32 @@
                 variants: [(name: "twice", args: ["--inset-supersample", "2"]), (name: "once", args: ["--inset-supersample", "1"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu ui", "gpu post", "inset draws"],
                 settles: ["E2"],
+            ),
+            // J1's entry: the district's fight on the Low tiers with springs seeded on entry against settled by
+            // solving the clothes' clearance whole (`--spring-entry`, M6 J1). Both tiers' worst secondary-motion
+            // frames were the heroine's swap back at tick 1001, her clearance solved whole on that frame and the
+            // next; the worst frames read here are the done when (under 0.5 and 1.0 ms on a valid round). `chain`
+            // (the phones' own since J1) solves the garment, its axes and the strands on a reset entry's frame.
+            // `settle` runs each tier's interval since J1, so on Mobile-Low it is 8, not the 4 of the spike.
+            (
+                name: "fight-springs-entry",
+                about: "the district's fight on the Low tiers with springs seeded on entry, chained, or settled by a whole solve",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "seed", args: ["--spring-entry", "seed"]),
+                    (name: "settle", args: ["--spring-entry", "settle"]),
+                    (name: "chain", args: ["--spring-entry", "chain"]),
+                ],
+                rows: ["secondary motion", "cpu frame", "animation and ik"],
+                settles: ["J1"],
             ),
         ],
     ),

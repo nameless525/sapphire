@@ -296,8 +296,9 @@ impl App for SandboxApp {
             if let Some(look) = options.town_look.read().map_err(AppInitError::msg)? {
                 scene.set_town_look(look).map_err(AppInitError::msg)?;
             }
-            if options.face.is_some() {
-                scene.set_held_face(options.face, &content);
+            if let Some(mut face) = options.face {
+                face.hear(&mut content, &mut renderer.renderer, &device.gpu)?;
+                scene.set_held_face(Some(face), &content);
             }
             if let Some(settings) = options.stream.settings(quality.active().id) {
                 scene.open_town_zone(&mut content, settings, &mut renderer.renderer, &device.gpu)?;

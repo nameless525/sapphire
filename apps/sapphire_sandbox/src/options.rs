@@ -407,7 +407,8 @@ pub(crate) struct Options {
     pub model: Option<lookdev::model::Model>,
     /// `--face <preset>[:<weight>]` and `--face-mouth <openness>`: the held character's face, through its
     /// face layer (M5 C5): a VRM expression preset at a weight, 1 if it doesn't say, and a mouth open by 0 to 1
-    /// as a voice's would be. Needs `--look-dev` and nothing playing the character.
+    /// as a voice's would be; or `--face-said <sound>@<ms>` for the mouth a voice sound's cooked curve says
+    /// that far in (M6 A24). Needs `--look-dev` and nothing playing the character.
     pub face: Option<lookdev::HeldFace>,
     /// `--blade on|off`: the player's sword in the character's right hand (M2 O3). On for
     /// `--look-dev body` and `--fight`, off anywhere else unless it says, so no older scene draws one.
@@ -1074,6 +1075,7 @@ impl Options {
         let (mut ui_text, mut ui_subtitle) = (None, None);
         let mut ui_plain = false;
         let (mut arena_flag, mut arena_shot) = (false, None);
+        let mut face_mouth_flag = false;
         let (mut sheet, mut sheet_cells) = (None, None);
         let (mut sheet_ticks, mut sheet_views): (Vec<u32>, Vec<i32>) = (Vec::new(), Vec::new());
         let mut args = args.iter().skip(1);
@@ -1418,13 +1420,23 @@ impl Options {
                         Some(weight) => unit("--face", weight)?,
                         None => 1.0,
                     };
-                    let face = options.face.get_or_insert(lookdev::HeldFace { expression: None, mouth: 0.0 });
+                    let face = options.face.get_or_insert_default();
                     face.expression = Some((preset, weight));
                 }
                 "--face-mouth" => {
                     let mouth = unit("--face-mouth", &value("--face-mouth")?)?;
-                    options.face.get_or_insert(lookdev::HeldFace { expression: None, mouth: 0.0 }).mouth =
-                        mouth;
+                    options.face.get_or_insert_default().open_mouth(mouth);
+                    face_mouth_flag = true;
+                }
+                "--face-said" => {
+                    let raw = value("--face-said")?;
+                    let usage = || {
+                        format!("--face-said expects <voice sound's asset ID>@<milliseconds>, got {raw:?}")
+                    };
+                    let (sound, at_ms) = raw.split_once('@').ok_or_else(usage)?;
+                    let sound = sound.parse().map_err(|error| format!("{}: {error}", usage()))?;
+                    let at_ms = at_ms.parse().map_err(|error| format!("{}: {error}", usage()))?;
+                    options.face.get_or_insert_default().said = Some(lookdev::SaidAt { sound, at_ms });
                 }
                 "--model" => {
                     options.model =
@@ -2108,7 +2120,10 @@ impl Options {
         if options.face.is_some()
             && (options.look_dev.is_none() || options.clip.is_some() || options.graph.is_some())
         {
-            return Err("--face and --face-mouth are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
+            return Err("--face, --face-mouth and --face-said are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
+        }
+        if face_mouth_flag && options.face.is_some_and(|face| face.said.is_some()) {
+            return Err("--face-mouth and --face-said each say the mouth: give one".to_owned());
         }
         if options.playable.is_some() && options.look_dev.is_none() {
             return Err("--playable stands a kind on the look-dev stage: it needs --look-dev".to_owned());
@@ -3154,11 +3169,30 @@ mod tests {
         // The held character's face (M5 C5).
         let face = |args: &[&str]| parse(args).map(|(options, ..)| options.face);
         let happy = face(&["--look-dev", "face", "--face", "happy"]).unwrap().unwrap();
-        assert_eq!((happy.expression, happy.mouth), (Some((ExpressionPreset::Happy, 1.0)), 0.0));
+        assert_eq!((happy.expression, happy.mouth.visemes), (Some((ExpressionPreset::Happy, 1.0)), [0.0; 5]));
         let speaking =
             face(&["--look-dev", "face", "--face", "sad:0.5", "--face-mouth", "0.8"]).unwrap().unwrap();
-        assert_eq!((speaking.expression, speaking.mouth), (Some((ExpressionPreset::Sad, 0.5)), 0.8));
+        assert_eq!(
+            (speaking.expression, speaking.mouth.visemes[0]),
+            (Some((ExpressionPreset::Sad, 0.5)), 0.8)
+        );
         assert_eq!(face(&["--look-dev", "face", "--face-mouth", "1"]).unwrap().unwrap().expression, None);
+        // A voice line's mouth at a moment (M6 A24), read once the content is up.
+        let line = "868d5969-ea82-4ac9-836e-8a63a5daef19";
+        let said = face(&["--look-dev", "face", "--face-said", &format!("{line}@350")]).unwrap().unwrap();
+        let at = lookdev::SaidAt { sound: line.parse().unwrap(), at_ms: 350 };
+        assert_eq!((said.said, said.mouth.visemes), (Some(at), [0.0; 5]));
+        for (value, why) in
+            [("350", "<milliseconds>"), (&format!("{line}@soon")[..], "<milliseconds>"), ("x@350", "<voice")]
+        {
+            assert!(
+                face(&["--look-dev", "face", "--face-said", value]).unwrap_err().contains(why),
+                "{value}"
+            );
+        }
+        let both = ["--look-dev", "face", "--face-mouth", "1", "--face-said", &format!("{line}@350")];
+        assert!(face(&both).unwrap_err().contains("give one"));
+        assert!(face(&["--face-said", &format!("{line}@350")]).unwrap_err().contains("--look-dev"));
         assert!(face(&["--look-dev", "face", "--face", "grin"]).unwrap_err().contains("happy"));
         assert!(face(&["--look-dev", "face", "--face", "happy:2"]).unwrap_err().contains("0 to 1"));
         assert!(face(&["--face", "happy"]).unwrap_err().contains("--look-dev"));

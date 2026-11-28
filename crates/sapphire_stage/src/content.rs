@@ -104,6 +104,7 @@ use sapphire_assets::material::{AlignedVec, ArchivedMaterial, Material};
 use sapphire_assets::mesh::{ArchivedMesh, ArchivedSlotMaterial, Mesh};
 use sapphire_assets::mix::Mix;
 use sapphire_assets::motion::Motion;
+use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::pack;
 use sapphire_assets::probes::{ArchivedProbeGrid, ProbeGrid};
 use sapphire_assets::reflections::ReflectionProbes;
@@ -2928,6 +2929,32 @@ impl Content {
             .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| failed(&error))?;
         Ok(self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?.to_owned_lines())
+    }
+
+    /// The cooked mouth curve of the voice sound `id` (M6 A24, the look-dev's `--face-said`), from the audio
+    /// pack and the voice packs of [`VOICE_LANGUAGES`], which it mounts as [`Content::load_voice_lines`] does: a
+    /// line's mouth read with no device, as a capture can. The sound doesn't stay loaded. A sound with no curve is
+    /// an error: it was asked for to show one.
+    pub(crate) fn load_mouth_curve(
+        &mut self,
+        id: AssetId,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<MouthCurve, AppInitError> {
+        let failed = |error: &dyn std::fmt::Display| AppInitError::msg(format!("the sound {id}: {error}"));
+        self.mount_audio().map_err(|error| failed(&error))?;
+        for language in VOICE_LANGUAGES {
+            let pack = voice::pack_name(language);
+            if !self.server.is_mounted(&pack) {
+                self.server
+                    .mount_now(&pack)
+                    .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
+            }
+        }
+        let mut read = HashSet::new();
+        let sounds = self.read_sounds(&[id], &mut read, renderer, gpu).map_err(|error| failed(&error))?;
+        let (_, sound) = sounds.into_iter().next().ok_or_else(|| failed(&"not loaded"))?;
+        sound.mouth.ok_or_else(|| failed(&"it has no mouth curve: it isn't a voice's"))
     }
 
     /// Loads the mix `id` (M6 U2), checked as its cook checked it.

@@ -259,7 +259,9 @@
 //! - `--face <preset>[:<weight>]` and `--face-mouth <openness>` (with `--look-dev`, and no `--clip` or
 //!   `--graph`): the held character's face through its face layer (M5 C5, `sapphire_anim::face`), a VRM
 //!   expression preset at a weight (1 if it doesn't say) and a mouth open from 0 to 1, settled. The golden
-//!   scenes `face-*` show it.
+//!   scenes `face-*` show it. `--face-said <sound>@<ms>` (M6 A24), in place of `--face-mouth`, gives the mouth
+//!   a voice sound's cooked curve says that far into it, a line's take by its asset ID, read from the voice
+//!   packs with no device: the golden scenes `lookdev-face-said-*` show one line in each language.
 //! - `--blade on|off` (with `--look-dev` or `--arena`): the player's sword in the character's right
 //!   hand (M2 O3, `blade.rs`), placed by the hand's joint each frame at the `blade` socket its hit
 //!   volumes bake from. On for `--look-dev body` and `--fight`, off otherwise, so no older scene draws

@@ -66,6 +66,7 @@ use sapphire_anim::{
     HeroineClearance, IkRig, Mouth, SpringBones,
 };
 use sapphire_assets::mesh::{ArchivedMesh, Mesh};
+use sapphire_assets::mouth::{MOUTH_RATE, MouthCurve, MouthSample};
 use sapphire_assets::rig::{ArchivedCharacterRig, ExpressionPreset, HumanBone};
 use sapphire_assets::{AssetId, AssetKind, NamedAsset};
 use sapphire_gameplay::body::{BodyAssets, BodyProfile, BodyProfileOptions, BodyTuning, HeadAuthority};
@@ -598,31 +599,82 @@ fn face_layer_of(look: &PlayableLook, mesh: &Mesh, rig: &ArchivedCharacterRig) -
     FaceLayer::new(rig, mesh.morph_targets.len(), look.expression)
 }
 
-/// A face the held character shows, settled (`--face`, `--face-mouth`; M5 C5): what the close-up goldens
-/// look at.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A face the held character shows, settled (`--face`, `--face-mouth`, `--face-said`; M5 C5, M6 A24): what the
+/// close-up goldens look at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeldFace {
     /// A preset and its weight, or `None` for the resting face.
     pub expression: Option<(ExpressionPreset, f32)>,
-    /// How open its mouth is, 0 to 1, from outside the face, as a voice's would be.
-    pub mouth: f32,
+    /// Its mouth, from outside the face, as a voice's would be: open by `--face-mouth`'s 0 to 1
+    /// ([`Mouth::open`]), or what `said`'s line says ([`HeldFace::hear`]).
+    pub mouth: Mouth,
+    /// The voice line whose cooked mouth curve says `mouth` (`--face-said`, M6 A24), read once the content is up.
+    pub said: Option<SaidAt>,
+}
+
+/// What `curve` says `at_ms` in, read between its frames as a playing line's is ([`MouthCurve::at`]), or why
+/// not: a moment at or past its last frame, where it has nothing to read toward.
+fn said_at(curve: &MouthCurve, at_ms: u32) -> Result<MouthSample, String> {
+    let last_ms = (curve.frames.len().saturating_sub(1) as u64 * 1_000).div_ceil(u64::from(MOUTH_RATE));
+    if u64::from(at_ms) * u64::from(MOUTH_RATE) >= curve.frames.len().saturating_sub(1) as u64 * 1_000 {
+        return Err(format!(
+            "--face-said asks for {at_ms} ms, and the take's mouth curve reads under {last_ms} ms"
+        ));
+    }
+    Ok(curve.at(at_ms as f32 / 1_000.0))
+}
+
+/// A moment of a voice sound's cooked mouth curve: `--face-said <sound>@<ms>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaidAt {
+    /// The voice sound, by its asset ID: a line's take in one language.
+    pub sound: AssetId,
+    /// How far into it, in milliseconds.
+    pub at_ms: u32,
 }
 
 impl HeldFace {
+    /// Its mouth open by `openness`, 0 to 1, with no shape, as an envelope alone opens it (`--face-mouth`).
+    pub fn open_mouth(&mut self, openness: f32) {
+        self.mouth = Mouth::open(openness);
+    }
+
+    /// Reads the mouth `said` names out of its sound's cooked curve into `mouth`, through [`Mouth::said`] as a
+    /// face hears a playing line, but at a fixed moment and with no device: the voice packs are read, never
+    /// played ([`Content::load_mouth_curve`]). Nothing if it names none. A moment at or past the curve's last
+    /// frame is refused, rather than drawn as a shut mouth.
+    pub fn hear(
+        &mut self,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        if let Some(SaidAt { sound, at_ms }) = self.said {
+            let curve = content.load_mouth_curve(sound, renderer, gpu)?;
+            self.mouth = Mouth::said(said_at(&curve, at_ms).map_err(AppInitError::msg)?);
+        }
+        Ok(())
+    }
+
     /// Puts it on `pose`, the character's held pose as `content` has it, through the face layer of the kind
     /// it draws as ([`Content::character_kind`]).
     pub(crate) fn apply(&self, content: &Content, pose: &mut RenderPose) {
         let Some(kind) = content.character_kind() else { return };
-        let Some(mut face) = face_layer(content, kind) else { return };
+        let Some(face) = face_layer(content, kind) else { return };
         if pose.morph_weights.len() != content.mesh_of(kind).map_or(0, |mesh| mesh.morph_targets.len()) {
             return;
         }
+        self.show(face, &mut pose.morph_weights);
+    }
+
+    /// Shows it on `face`, writing the morph `weights` it makes.
+    fn show(&self, mut face: FaceLayer, weights: &mut [f32]) {
         if let Some((preset, weight)) = self.expression {
             let expression = sapphire_core::Name::new(preset.name());
             face.show(FaceOrder { key: 1, expression, weight, blend: 0.0, since: 0.0 });
         }
-        face.set_mouth(Mouth::open(self.mouth));
-        face.apply(&mut pose.morph_weights);
+        face.set_mouth(self.mouth);
+        face.apply(weights);
     }
 }
 
@@ -1357,5 +1409,156 @@ mod tests {
             .collect();
         assert_eq!(lanterns, LAMPS);
         assert_eq!(lamps().count(), LAMPS.len());
+    }
+
+    /// The golden pair `lookdev-face-said-en` and `-ja` (M6 A24): each line's take, by its sound's ID, at the
+    /// moment its scene holds, as `tests/golden/scenes.ron` gives them.
+    const SAID: [(&str, &str, u32); 2] = [
+        ("en", "868d5969-ea82-4ac9-836e-8a63a5daef19", 300),
+        ("ja", "87e3bd86-d202-4d31-ba26-4c7f18da2a8c", 300),
+    ];
+
+    /// The mouth curve of `perfect-dodge`'s committed take in `language`, cooked as the cook does: the analysis'
+    /// curve, then the committed sidecar through the language's committed table, its smoothing turned off unless
+    /// `smoothed`.
+    fn said_curve(language: &str, smoothed: bool) -> MouthCurve {
+        use sapphire_assets::phonemes::{PhonemeTimings, Smoothing, VisemeTable};
+        use sapphire_assets::sound::Sound;
+
+        let voices = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/vo");
+        let read = |path: std::path::PathBuf| {
+            std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"))
+        };
+        let text = |path| String::from_utf8(read(path)).unwrap();
+        let timings =
+            PhonemeTimings::from_document(&text(voices.join(language).join("perfect-dodge.phonemes.ron")))
+                .unwrap();
+        let mut table =
+            VisemeTable::from_document(&text(voices.join(format!("{language}.visemes.ron")))).unwrap();
+        if !smoothed {
+            table.smoothing = Smoothing::OFF;
+        }
+        let sound = Sound::from_vorbis(read(voices.join(language).join("perfect-dodge.ogg"))).unwrap();
+        sound.with_mouth().unwrap().with_phonemes(&timings, &table).unwrap().mouth.unwrap()
+    }
+
+    /// The mouth `perfect-dodge`'s take in `language` says at `at_ms`, smoothed, as `--face-said` reads it.
+    fn said_mouth(language: &str, at_ms: u32) -> Mouth {
+        Mouth::said(said_at(&said_curve(language, true), at_ms).unwrap())
+    }
+
+    /// The golden pair holds each mouth mid-step, so it draws its language's smoothing: at the held moment each
+    /// language's smoothed visemes are far from what the same take says unsmoothed (M6 U14's mouth), with the
+    /// envelope open enough to see. And a moment past the take's mouth is refused, not drawn shut.
+    #[test]
+    fn the_said_pair_holds_each_mouth_mid_step() {
+        for (language, _, at_ms) in SAID {
+            let smoothed = said_at(&said_curve(language, true), at_ms).unwrap();
+            let unsmoothed = said_at(&said_curve(language, false), at_ms).unwrap();
+            assert_eq!(smoothed.open, unsmoothed.open, "{language}: the envelope is the analysis'");
+            let apart: f32 = smoothed
+                .visemes
+                .iter()
+                .zip(&unsmoothed.visemes)
+                .map(|(said, unsaid)| (said - unsaid).abs())
+                .sum();
+            eprintln!("{language} at {at_ms} ms: {smoothed:?}, unsmoothed {unsmoothed:?}");
+            assert!(
+                smoothed.open > 0.3 && apart > 0.25 * smoothed.open,
+                "{language}: {smoothed:?} against {unsmoothed:?} unsmoothed"
+            );
+        }
+        let curve = said_curve("en", true);
+        let past = (curve.frames.len() as u32 - 1) * 1_000 / MOUTH_RATE + 1;
+        assert!(said_at(&curve, past - 17).is_ok());
+        assert!(said_at(&curve, past).unwrap_err().contains("--face-said asks for"));
+        assert!(said_at(&curve, 60_000).is_err());
+    }
+
+    /// The golden pair holds one face but for its mouth: their rows' arguments differ only in the line, no
+    /// graph plays (so no blink, saccade or breath moves either), and through a face layer, on a stand-in rig of
+    /// eight targets (one a preset) under a resting expression that turns the mouth down, their morph weights
+    /// differ only in the five visemes' targets, and do differ there. The heroine's own rig isn't read here.
+    #[test]
+    fn the_said_pair_differs_only_in_the_mouth() {
+        use sapphire_anim::face::VISEME_PRESETS;
+        use sapphire_assets::rig::{CharacterRig, Expression, ExpressionOverride, MorphTargetWeight};
+
+        let scenes = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/scenes.ron"),
+        )
+        .unwrap();
+        let args = |language: &str, sound: &str, at_ms: u32| {
+            let name = format!("name: \"lookdev-face-said-{language}\",");
+            let row = &scenes[scenes.find(&name).unwrap_or_else(|| panic!("no row {name}"))..];
+            let args = &row[row.find("args: [").unwrap()..];
+            let args = &args[..args.find(']').unwrap()];
+            let said = format!("\"--face-said\", \"{sound}@{at_ms}\"");
+            assert!(args.contains(&said), "{language}: {args}");
+            assert!(!args.contains("--graph") && !args.contains("--face-mouth"), "{language}: {args}");
+            (row[name.len()..row.find("args:").unwrap()].to_owned(), args.replace(&said, "LINE"))
+        };
+        for (language, sound, _) in SAID {
+            let meta = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../content/vo/{language}/perfect-dodge.ogg.meta"));
+            let meta = std::fs::read_to_string(meta).unwrap();
+            assert!(
+                meta.contains(&format!("id: \"{sound}\"")),
+                "{language}: {sound} is perfect-dodge's take"
+            );
+        }
+        let [(en, en_sound, en_ms), (ja, ja_sound, ja_ms)] = SAID;
+        assert_eq!(args(en, en_sound, en_ms), args(ja, ja_sound, ja_ms), "the same ticks and arguments");
+
+        // Each preset on a target of its own, and a resting expression that blends the mouth.
+        let presets = [
+            ExpressionPreset::Aa,
+            ExpressionPreset::Ih,
+            ExpressionPreset::Ou,
+            ExpressionPreset::Ee,
+            ExpressionPreset::Oh,
+            ExpressionPreset::Relaxed,
+            ExpressionPreset::Blink,
+            ExpressionPreset::Happy,
+        ];
+        let expressions = presets
+            .iter()
+            .enumerate()
+            .map(|(target, preset)| Expression {
+                name: preset.name().to_owned(),
+                preset: Some(*preset),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: if *preset == ExpressionPreset::Relaxed {
+                    ExpressionOverride::Blend
+                } else {
+                    ExpressionOverride::None
+                },
+                morph_targets: vec![MorphTargetWeight { target: target as u32, weight: 1.0 }],
+                material_colors: Vec::new(),
+                texture_transforms: Vec::new(),
+            })
+            .collect();
+        let rig = CharacterRig { morph_target_count: 8, expressions, ..CharacterRig::default() };
+        let rig = rig.to_cooked().unwrap();
+        let rig = CharacterRig::read(&rig).unwrap();
+        let weights = |language: &str, at_ms: u32| {
+            let face = FaceLayer::new(rig, 8, Some((ExpressionPreset::Relaxed, 0.5))).unwrap();
+            let held = HeldFace { mouth: said_mouth(language, at_ms), ..HeldFace::default() };
+            let mut weights = vec![0.0; 8];
+            held.show(face, &mut weights);
+            weights
+        };
+        let (english, japanese) = (weights(en, en_ms), weights(ja, ja_ms));
+        let visemes: Vec<usize> =
+            VISEME_PRESETS.iter().map(|preset| presets.iter().position(|p| p == preset).unwrap()).collect();
+        for target in 0..8 {
+            if !visemes.contains(&target) {
+                assert_eq!(english[target].to_bits(), japanese[target].to_bits(), "target {target}");
+            }
+        }
+        let apart: f32 = visemes.iter().map(|&target| (english[target] - japanese[target]).abs()).sum();
+        assert!(apart > 0.25, "the two mouths differ visibly: {english:?} and {japanese:?}");
     }
 }

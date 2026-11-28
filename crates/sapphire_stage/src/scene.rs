@@ -2370,7 +2370,7 @@ impl Scene {
         }
     }
 
-    /// Shows `face` on the held character from now on (`--face`, `--face-mouth`, M5 C5), and on every new
+    /// Shows `face` on the held character from now on (`--face`, `--face-mouth`, `--face-said`), and on every new
     /// version of it. Nothing for a character a clip or a graph plays, whose face its driver has, and
     /// nothing at all if it neither had a face nor gets one: the held character stays as it was held.
     pub fn set_held_face(&mut self, face: Option<lookdev::HeldFace>, content: &Content) {

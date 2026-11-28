@@ -514,8 +514,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
 
     /// The held character's face, if one's asked for: before the town's zone opens.
     fn held(&mut self, stage: &mut SceneStage) -> Result<(), AppInitError> {
-        if self.options.face.is_some() {
-            stage.scene.set_held_face(self.options.face, &stage.content);
+        if let Some(mut face) = self.options.face {
+            let sapphire_stage::Stage { scene, content, renderer, gpu, .. } = stage;
+            face.hear(content, renderer, gpu)?;
+            scene.set_held_face(Some(face), content);
         }
         Ok(())
     }

@@ -11,8 +11,8 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     CascadeCache, CharacterSwitches, ColorVision, CullPose, CullingMode, CullingThresholds, DebugView,
-    DrawRuns, EffectScale, FoliageSettings, InsetSettings, LevelSettings, LevelsMode, LightPath, LocalAir,
-    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings,
+    DrawRuns, EffectScale, FoliageSettings, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath,
+    LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings,
     ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
@@ -62,6 +62,7 @@ Common options:
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
+  --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
@@ -558,6 +559,11 @@ pub(crate) struct Options {
     /// `ShadowSettings::cache`) instead of the tier's; `turns` draws each on its turn whatever it
     /// holds, as before, for the bench's before and the golden scenes from before it that move.
     pub shadow_cache: Option<CascadeCache>,
+    /// `--light-latch off|<frames>`: the fewest frames between two steps of the key light the shadows
+    /// take (M6 S1, `ShadowSettings::light_latch`), instead of the tier's; `off` takes every step on its
+    /// frame, as before the latch, for the probe's before. The tier's bound in slope steps stays, or
+    /// the shipped tiers' (`LightLatch::STEPS`) where the tier has none.
+    pub light_latch_frames: Option<u32>,
     /// `--sharpening <0..1>`: the player's sharpening instead of the `post.sharpening` cvar's.
     pub sharpening: Option<f32>,
     /// `--focus <distance>,<sharp>,<near>,<far>,<blur>`: depth of field held at a fixed focus for look-dev (M5 L8),
@@ -1046,6 +1052,14 @@ impl Options {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
                 spots: if self.no_spot_shadows { 0 } else { shadows.spots },
                 cache: self.shadow_cache.unwrap_or(shadows.cache),
+                light_latch: match self.light_latch_frames {
+                    // A table without a bound takes the shipped tiers' rather than latching nothing.
+                    Some(frames) if shadows.light_latch.steps == 0 => {
+                        LightLatch { frames, steps: LightLatch::STEPS }
+                    }
+                    Some(frames) => LightLatch { frames, ..shadows.light_latch },
+                    None => shadows.light_latch,
+                },
                 ..shadows
             }),
             ..tier
@@ -1700,6 +1714,20 @@ impl Options {
                             return Err(format!("--shadow-cache expects turns, kept or held, got {other:?}"));
                         }
                     });
+                }
+                "--light-latch" => {
+                    let latch = value("--light-latch")?;
+                    let frames = match latch.as_str() {
+                        "off" => LightLatch::OFF.frames,
+                        frames => number(frames, "--light-latch")?,
+                    };
+                    if frames > LightLatch::MAX_FRAMES {
+                        return Err(format!(
+                            "--light-latch expects off or at most {} frames, got {frames}",
+                            LightLatch::MAX_FRAMES
+                        ));
+                    }
+                    options.light_latch_frames = Some(frames);
                 }
                 "--view-culling" => {
                     options.view_culling = Some(match value("--view-culling")?.as_str() {
@@ -3824,6 +3852,27 @@ mod tests {
         // before kept cascades pins drawing in turns there as anywhere.
         let game = parse(&["--capture", "x.png", "--game", "title", "--shadow-cache", "turns"]).unwrap().0;
         assert_eq!((game.game, game.shadow_cache), (Some(GameStart::Title), Some(CascadeCache::Turns)));
+    }
+
+    #[test]
+    fn the_shadows_latch_the_light_as_the_tier_says_unless_told() {
+        let shadows =
+            ShadowSettings { light_latch: LightLatch { frames: 30, steps: 8 }, ..ShadowSettings::default() };
+        let tier = RenderSettings { shadows: Some(shadows), ..RenderSettings::default() };
+        let latch =
+            |args: &[&str]| parse(args).unwrap().0.render_settings(tier).shadows.map(|s| s.light_latch);
+        assert_eq!(latch(&[]), Some(LightLatch { frames: 30, steps: 8 }), "the tier's");
+        assert_eq!(latch(&["--light-latch", "off"]), Some(LightLatch { frames: 0, steps: 8 }));
+        assert!(!latch(&["--light-latch", "off"]).unwrap().latches(), "off takes every step on its frame");
+        assert_eq!(latch(&["--light-latch=12"]), Some(LightLatch { frames: 12, steps: 8 }));
+        assert!(parse(&["--light-latch", "121"]).is_err());
+        // A table without a latch takes the shipped tiers' bound with a frame count.
+        let unlatched =
+            RenderSettings { shadows: Some(ShadowSettings::default()), ..RenderSettings::default() };
+        let latched = parse(&["--light-latch", "30"]).unwrap().0.render_settings(unlatched).shadows.unwrap();
+        assert_eq!(latched.light_latch, LightLatch { frames: 30, steps: LightLatch::STEPS });
+        assert!(latched.light_latch.latches() && latched.validate().is_ok());
+        assert!(parse(&["--light-latch", "on"]).is_err());
     }
 
     /// A phone's app runs from nowhere it can write: a path of its own stands, and any other goes under

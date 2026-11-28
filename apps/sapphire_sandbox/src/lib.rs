@@ -89,6 +89,10 @@
 //!   its fit or something in it changed, the same depth as drawing it; `held` holds a cached
 //!   cascade's fit too until the view has moved a 64th of its width. `turns` draws each on its turn
 //!   whatever it holds, as before, for the bench's before and the golden scenes from before that move.
+//! - `--light-latch off|<frames>`: the fewest frames between two steps of the quantized key light
+//!   the shadows take (M6 S1, `ShadowSettings::light_latch`), instead of the tier's, the tier's bound
+//!   in slope steps kept. `off` takes every step on its frame, as before the latch, for the
+//!   `light-latch` probe's before.
 //! - `--ao off|capsule|full`: the player's ambient occlusion setting (M1 W5); the tier's without
 //!   it. `capsule` is capsule AO from the characters' bodies alone, `full` adds GTAO (the
 //!   tier's, or the desktop tiers' on Mobile-Low), and `off`, which the golden scenes from before

@@ -160,6 +160,9 @@ pub(crate) struct Counted {
     pub cascades_drawn: u32,
     pub cached_cascades_redrawn: u32,
     pub moving_shadow_casters: u32,
+    /// The frame's shadows took a step of the quantized key light, or held one back (M6 S1, `ShadowStats`).
+    pub light_steps: u32,
+    pub light_steps_held: u32,
     /// The character pixel's counters (M6 B6, `RenderStats::measured`, a dev sandbox's `--measure-pixels`):
     /// the newest frame the GPU counted, a few frames before this one, so a row's spread is the pixel's and its
     /// total counts a reading once a frame. 0 where they aren't built.
@@ -290,6 +293,8 @@ impl Counted {
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
             moving_shadow_casters: render.shadows.moving_casters,
+            light_steps: u32::from(render.shadows.light_stepped),
+            light_steps_held: u32::from(render.shadows.light_step_held),
             character_pixels: render.measured.character_pixels,
             hull_pixels: render.measured.hull_pixels,
             upscale_groups: render.measured.upscale_groups,
@@ -396,7 +401,7 @@ const GROUPS: [&str; 15] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6) and the effects' pixels (M6 B5).
-pub(crate) const COUNT_ROWS: [CountRow; 107] = [
+pub(crate) const COUNT_ROWS: [CountRow; 109] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -426,6 +431,9 @@ pub(crate) const COUNT_ROWS: [CountRow; 107] = [
     row(PASSES, "cascades drawn", |c| u64::from(c.cascades_drawn)),
     row(PASSES, "cached cascades redrawn", |c| u64::from(c.cached_cascades_redrawn)),
     row(PASSES, "moving shadow casters", |c| u64::from(c.moving_shadow_casters)),
+    // The key light's steps (M6 S1): each taken draws every cascade again; the latch holds the rest back.
+    row(PASSES, "light steps", |c| u64::from(c.light_steps)),
+    row(PASSES, "light steps held", |c| u64::from(c.light_steps_held)),
     // Spot lights' shadows (M5 L16): a still street redraws no tile.
     row(PASSES, "spot tiles redrawn", |c| u64::from(c.spot_tiles_redrawn)),
     row(PASSES, "spot tiles cached", |c| u64::from(c.spot_tiles_cached)),

@@ -61,6 +61,8 @@ desktop-high-dusk | hull pixels | not exercised
 desktop-high-dusk | inset draws | not exercised
 desktop-high-dusk | joints | p50 276 p95 736 worst 828 total 167003
 desktop-high-dusk | level switches | p50 0 p95 0 worst 2 total 29
+desktop-high-dusk | light steps | not exercised
+desktop-high-dusk | light steps held | not exercised
 desktop-high-dusk | lights | p50 49 p95 64 worst 64 total 24163
 desktop-high-dusk | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-high-dusk | lod0 draws | p50 348 p95 619 worst 687 total 208921
@@ -175,6 +177,8 @@ desktop-high-night | hull pixels | not exercised
 desktop-high-night | inset draws | not exercised
 desktop-high-night | joints | p50 276 p95 736 worst 828 total 167003
 desktop-high-night | level switches | p50 0 p95 0 worst 2 total 29
+desktop-high-night | light steps | not exercised
+desktop-high-night | light steps held | not exercised
 desktop-high-night | lights | p50 49 p95 64 worst 64 total 24163
 desktop-high-night | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-high-night | lod0 draws | p50 274 p95 528 worst 600 total 178420
@@ -289,6 +293,8 @@ desktop-low-dusk | hull pixels | not exercised
 desktop-low-dusk | inset draws | not exercised
 desktop-low-dusk | joints | p50 322 p95 759 worst 828 total 178135
 desktop-low-dusk | level switches | p50 0 p95 0 worst 3 total 19
+desktop-low-dusk | light steps | not exercised
+desktop-low-dusk | light steps held | not exercised
 desktop-low-dusk | lights | p50 49 p95 64 worst 64 total 24163
 desktop-low-dusk | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-low-dusk | lod0 draws | p50 298 p95 429 worst 470 total 158024
@@ -403,6 +409,8 @@ desktop-low-night | hull pixels | not exercised
 desktop-low-night | inset draws | not exercised
 desktop-low-night | joints | p50 322 p95 759 worst 828 total 178135
 desktop-low-night | level switches | p50 0 p95 0 worst 3 total 19
+desktop-low-night | light steps | not exercised
+desktop-low-night | light steps held | not exercised
 desktop-low-night | lights | p50 49 p95 64 worst 64 total 24163
 desktop-low-night | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-low-night | lod0 draws | p50 236 p95 342 worst 383 total 128633
@@ -517,6 +525,8 @@ mobile-high-dusk | hull pixels | not exercised
 mobile-high-dusk | inset draws | not exercised
 mobile-high-dusk | joints | p50 115 p95 368 worst 437 total 82225
 mobile-high-dusk | level switches | p50 0 p95 0 worst 1 total 12
+mobile-high-dusk | light steps | not exercised
+mobile-high-dusk | light steps held | not exercised
 mobile-high-dusk | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-dusk | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-dusk | lod0 draws | p50 298 p95 678 worst 763 total 192987
@@ -631,6 +641,8 @@ mobile-high-night | hull pixels | not exercised
 mobile-high-night | inset draws | not exercised
 mobile-high-night | joints | p50 115 p95 368 worst 437 total 82225
 mobile-high-night | level switches | p50 0 p95 0 worst 1 total 12
+mobile-high-night | light steps | not exercised
+mobile-high-night | light steps held | not exercised
 mobile-high-night | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-night | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-night | lod0 draws | p50 273 p95 676 worst 792 total 180906
@@ -745,6 +757,8 @@ mobile-low-dusk | hull pixels | not exercised
 mobile-low-dusk | inset draws | not exercised
 mobile-low-dusk | joints | p50 138 p95 368 worst 460 total 82915
 mobile-low-dusk | level switches | p50 0 p95 0 worst 2 total 13
+mobile-low-dusk | light steps | not exercised
+mobile-low-dusk | light steps held | not exercised
 mobile-low-dusk | lights | p50 8 p95 8 worst 8 total 4256
 mobile-low-dusk | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-low-dusk | lod0 draws | p50 190 p95 493 worst 543 total 137934
@@ -859,6 +873,8 @@ mobile-low-night | hull pixels | not exercised
 mobile-low-night | inset draws | not exercised
 mobile-low-night | joints | p50 138 p95 368 worst 460 total 82915
 mobile-low-night | level switches | p50 0 p95 0 worst 2 total 13
+mobile-low-night | light steps | not exercised
+mobile-low-night | light steps held | not exercised
 mobile-low-night | lights | p50 8 p95 8 worst 8 total 4256
 mobile-low-night | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-low-night | lod0 draws | p50 163 p95 497 worst 549 total 124050
@@ -973,6 +989,8 @@ nature-desktop-high-dusk | hull pixels | not exercised
 nature-desktop-high-dusk | inset draws | not exercised
 nature-desktop-high-dusk | joints | not exercised
 nature-desktop-high-dusk | level switches | not exercised
+nature-desktop-high-dusk | light steps | not exercised
+nature-desktop-high-dusk | light steps held | not exercised
 nature-desktop-high-dusk | lights | not exercised
 nature-desktop-high-dusk | lights dropped | not exercised
 nature-desktop-high-dusk | lod0 draws | p50 1061 p95 1658 worst 1884 total 1183705
@@ -1087,6 +1105,8 @@ nature-desktop-low-dusk | hull pixels | not exercised
 nature-desktop-low-dusk | inset draws | not exercised
 nature-desktop-low-dusk | joints | not exercised
 nature-desktop-low-dusk | level switches | not exercised
+nature-desktop-low-dusk | light steps | not exercised
+nature-desktop-low-dusk | light steps held | not exercised
 nature-desktop-low-dusk | lights | not exercised
 nature-desktop-low-dusk | lights dropped | not exercised
 nature-desktop-low-dusk | lod0 draws | p50 1057 p95 1598 worst 1794 total 1167205
@@ -1201,6 +1221,8 @@ nature-mobile-high-dusk | hull pixels | not exercised
 nature-mobile-high-dusk | inset draws | not exercised
 nature-mobile-high-dusk | joints | not exercised
 nature-mobile-high-dusk | level switches | not exercised
+nature-mobile-high-dusk | light steps | not exercised
+nature-mobile-high-dusk | light steps held | not exercised
 nature-mobile-high-dusk | lights | not exercised
 nature-mobile-high-dusk | lights dropped | not exercised
 nature-mobile-high-dusk | lod0 draws | p50 530 p95 791 worst 877 total 607205
@@ -1315,6 +1337,8 @@ nature-mobile-low-dusk | hull pixels | not exercised
 nature-mobile-low-dusk | inset draws | not exercised
 nature-mobile-low-dusk | joints | not exercised
 nature-mobile-low-dusk | level switches | not exercised
+nature-mobile-low-dusk | light steps | not exercised
+nature-mobile-low-dusk | light steps held | not exercised
 nature-mobile-low-dusk | lights | not exercised
 nature-mobile-low-dusk | lights dropped | not exercised
 nature-mobile-low-dusk | lod0 draws | p50 287 p95 483 worst 525 total 352801

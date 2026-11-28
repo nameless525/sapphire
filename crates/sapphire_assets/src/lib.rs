@@ -67,6 +67,8 @@
 //!   pack and load a foliage document's kinds and a zone's per-cell scatter sets. Their format, checks and
 //!   placement are `sapphire_zone::foliage`'s. A lake's or a river's drawn surface (`.swater`, M6 W3a):
 //!   [`AssetKind::WaterMesh`], its mesh and info texture, a zone's sub-asset (`sapphire_zone::water`).
+//! - Costume and skin variants ([`variant`], `.svariant`, M6 C9): a character's other looks over one base mesh,
+//!   its slots by index drawn with other materials or hidden, and static meshes at its joints.
 //! - Animation graphs (M2 N3, spec §5.13): [`graph`], the RON documents (cooked to `.sgraph`) that say
 //!   how a character's clips play: which layers, which states, what plays for which move. Plain
 //!   data, with its clips as dependencies; `sapphire_anim` runs it.
@@ -157,6 +159,7 @@ pub mod sound;
 pub mod texture;
 pub mod texture_level;
 pub mod ui;
+pub mod variant;
 pub mod voice;
 
 pub use kind::{AssetError, AssetKind};

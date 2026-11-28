@@ -66,8 +66,9 @@ impl AssetBudgets {
     /// Playable kinds 1 MiB (M5 C8), character motions 1 MiB (M5 C4), a zone's ambient characters 1 MiB (M5 C10),
     /// mixes 1 MiB (M6 U2), effects libraries 1 MiB (M6 N1), effect sheets 64 MiB (M6 N4a: two libraries' atlases
     /// at the desktops' 32 MiB), foliages' kinds 1 MiB, scatter sets 32 MiB (M6 G1a)
-    /// and water meshes 16 MiB (M6 W3a: a zone's info textures at their 4 MiB and its meshes at their 12 MiB, both of
-    /// which the cook holds a zone to).
+    /// water meshes 16 MiB (M6 W3a: a zone's info textures at their 4 MiB and its meshes at their 12 MiB, both of
+    /// which the cook holds a zone to) and character variants 1 MiB (M6 C9: a variant is its indices and sockets, a
+    /// few hundred bytes; what it draws counts in the meshes', materials' and textures' pools).
     pub const DESKTOP: Self = Self {
         upload_per_frame: 16 * MIB,
         admission: 256 * MIB,
@@ -121,6 +122,8 @@ impl AssetBudgets {
             32 * MIB,
             // Water meshes: a zone's bodies, their info textures at most 4 MiB and their meshes 12.
             16 * MIB,
+            // Character variants: indices and sockets.
+            MIB,
         ]),
     };
     /// Mobile: 4 MiB of uploads a frame and 64 MiB admitted, sixteen frames of them; meshes 192 MiB,
@@ -133,7 +136,7 @@ impl AssetBudgets {
     /// character motions 1 MiB; ambient characters 1 MiB; mixes 1 MiB; effects libraries 1 MiB; effect sheets
     /// 16 MiB (two libraries' atlases at the phones' 8); foliages' kinds 1 MiB; scatter sets 16 MiB;
     /// water meshes 4 MiB (a zone's info textures at their 1 MiB and its meshes at their 3 MiB, as the cook holds
-    /// them).
+    /// them); character variants 1 MiB.
     pub const MOBILE: Self = Self {
         upload_per_frame: 4 * MIB,
         admission: 64 * MIB,
@@ -185,6 +188,8 @@ impl AssetBudgets {
             16 * MIB,
             // Water meshes.
             4 * MIB,
+            // Character variants.
+            MIB,
         ]),
     };
 
@@ -1143,7 +1148,7 @@ impl AssetServer {
 
     /// Requests an asset's dependencies, which its pack lists, then its own read, so the
     /// dependencies' reads queue first. Dependencies must be of a lower kind
-    /// ([`AssetKind::may_depend_on`]), so this recursion is at most three deep. Dependencies it
+    /// ([`AssetKind::may_depend_on`]), so this recursion is at most four deep. Dependencies it
     /// already holds are kept, failed ones are tried again, and ones its entry no longer lists
     /// (after a remount) are released.
     fn resolve(&mut self, key: SlotKey) {

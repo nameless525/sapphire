@@ -221,7 +221,8 @@ fn uploads_are_plain_cooked_data() {
                 | AssetKind::EffectSheet
                 | AssetKind::Foliage
                 | AssetKind::Scatter
-                | AssetKind::WaterMesh => {
+                | AssetKind::WaterMesh
+                | AssetKind::Variant => {
                     unreachable!("music and voice never go to the uploader")
                 }
                 AssetKind::TextureLevel => unreachable!("these assets include no texture level"),

@@ -28,6 +28,7 @@ KINDS = {
     21: "script", 22: "dialogue", 23: "enemy", 24: "score", 25: "voice lines", 26: "texture level",
     27: "reflection probes", 28: "playable", 29: "motion", 30: "ambient", 31: "mix", 32: "effects",
     33: "effect sheet", 34: "foliage", 35: "scatter set", 36: "water mesh",
+    37: "character variant",
 }
 TEXTURE, TEXTURE_LEVEL, EFFECT_SHEET = 2, 26, 33
 

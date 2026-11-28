@@ -41,6 +41,7 @@ use crate::sound::{SOUND_EXTENSION, Sound, SoundError};
 use crate::texture::{TEXTURE_EXTENSION, Texture, TextureFormatError};
 use crate::texture_level::{TEXTURE_LEVEL_EXTENSION, TextureLevel, TextureLevelError};
 use crate::ui::{UI_EXTENSION, UiDocument, UiError};
+use crate::variant::{VARIANT_EXTENSION, Variant, VariantError};
 use crate::voice::{VOICE_LINES_EXTENSION, VoiceLines, VoiceLinesError};
 
 /// The kinds of cooked asset. Each is also a residency category with a budget of its own
@@ -152,11 +153,16 @@ pub enum AssetKind {
     /// zone's sub-asset its presentation names. It depends on nothing. CPU data, never uploaded by the server: the
     /// renderer takes its vertices and texels (W3b).
     WaterMesh = 36,
+    /// A costume or skin variant of a character (`.svariant`, M6 C9): [`Variant`], its base mesh's slots drawn with
+    /// other materials or hidden and static meshes at its joints, by index on the cook that wrote it. It depends on its
+    /// base, its materials and its attachments' meshes, which wearing it draws. CPU data, never uploaded by the
+    /// server: the renderer draws it from its base's ranges (W19).
+    Variant = 37,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -193,6 +199,7 @@ impl AssetKind {
         Self::Foliage,
         Self::Scatter,
         Self::WaterMesh,
+        Self::Variant,
     ];
 
     /// The kind's position in [`Self::ALL`].
@@ -240,6 +247,7 @@ impl AssetKind {
             Self::Foliage => FOLIAGE_EXTENSION,
             Self::Scatter => SCATTER_EXTENSION,
             Self::WaterMesh => WATER_MESH_EXTENSION,
+            Self::Variant => VARIANT_EXTENSION,
         }
     }
 
@@ -282,6 +290,7 @@ impl AssetKind {
             Self::Foliage => "foliage",
             Self::Scatter => "scatter set",
             Self::WaterMesh => "water mesh",
+            Self::Variant => "character variant",
         }
     }
 
@@ -289,7 +298,8 @@ impl AssetKind {
     /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
     /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
     /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set or a water mesh is ready once it and its dependencies are decoded.
+    /// effect sheet, a foliage's kinds, a scatter set, a water mesh or a character variant is ready once it and its
+    /// dependencies are decoded.
     pub const fn uploads(self) -> bool {
         !matches!(
             self,
@@ -299,6 +309,7 @@ impl AssetKind {
                 | Self::Foliage
                 | Self::Scatter
                 | Self::WaterMesh
+                | Self::Variant
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -335,7 +346,8 @@ impl AssetKind {
     /// skeletons, clips, collider sets,
     /// sounds, cues, move sets, animation graphs, zones, string tables, fonts, font chains, navmeshes,
     /// timelines, UI documents, encounters, scripts, dialogues, enemies, scores, voice lines, playable
-    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets and water meshes are read on the CPU
+    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, water meshes and character variants
+    /// are read on the CPU
     /// only, so they stay, and so does an effect sheet, whose library's atlas is built from its bytes (M6 N4b).
     pub const fn keeps_bytes(self) -> bool {
         matches!(
@@ -346,6 +358,7 @@ impl AssetKind {
                 | Self::Foliage
                 | Self::Scatter
                 | Self::WaterMesh
+                | Self::Variant
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -386,10 +399,10 @@ impl AssetKind {
     /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
     /// materials on textures, texture levels on their textures, clips on skeletons, cues and scores on sounds, voice lines on cues, animation
     /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on
-    /// move sets, effects libraries on sheets, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
+    /// move sets, effects libraries on sheets, character variants on meshes and materials, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
     /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
     /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets and water meshes on nothing. A zone's meshes and probes and an enemy's or a playable kind's
-    /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most three long and
+    /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
     /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
         matches!(
@@ -405,6 +418,7 @@ impl AssetKind {
                 | (Self::FontChains, Self::Font)
                 | (Self::Enemy, Self::MoveSet)
                 | (Self::Effects, Self::EffectSheet)
+                | (Self::Variant, Self::Mesh | Self::Material)
         )
     }
 
@@ -447,6 +461,7 @@ impl AssetKind {
             34 => Some(Self::Foliage),
             35 => Some(Self::Scatter),
             36 => Some(Self::WaterMesh),
+            37 => Some(Self::Variant),
             _ => None,
         }
     }
@@ -471,11 +486,11 @@ impl AssetKind {
     /// `Dialogue::read`, `Enemy::from_cooked`, `Score::read`, `VoiceLines::read`, `TextureLevel::read`,
     /// `ReflectionProbes::read`, `Playable::from_cooked`, `Motion::read`,
     /// `Ambient::read`, `Mix::read`, `Effects::read`, `EffectSheet::read`, `Foliage::read`, `ScatterSet::read`,
-    /// `WaterMesh::read`), and
+    /// `WaterMesh::read`, `Variant::read`), and
     /// returns the assets they reference, sorted and without repeats: a mesh's material slots bound to material
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
-    /// set, an effects library's sheets. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
+    /// set, an effects library's sheets, a character variant's base, materials and attachments' meshes. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
     /// references exactly what its pack says it does. Bytes of a version a kind still reads but no
     /// longer writes go through [`Self::upgrade`] first.
     ///
@@ -626,6 +641,8 @@ impl AssetKind {
                 WaterMesh::read(bytes)?;
                 Vec::new()
             }
+            // Wearing it draws its base with its materials and attachments, so they come first.
+            Self::Variant => Variant::read(bytes)?.to_variant().references(),
         };
         references.sort_unstable();
         references.dedup();
@@ -750,4 +767,6 @@ pub enum AssetError {
     Effects(#[from] EffectsError),
     #[error("invalid effect sheet")]
     EffectSheet(#[from] EffectSheetError),
+    #[error("invalid character variant")]
+    Variant(#[from] VariantError),
 }

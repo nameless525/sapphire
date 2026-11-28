@@ -83,6 +83,7 @@ mod sealed {
     impl Sealed for sapphire_zone::Foliage {}
     impl Sealed for sapphire_zone::ScatterSet {}
     impl Sealed for sapphire_zone::WaterMesh {}
+    impl Sealed for crate::variant::Variant {}
     impl Sealed for crate::sound::Sound {}
     impl Sealed for crate::cue::Cue {}
     impl Sealed for crate::score::Score {}
@@ -274,6 +275,17 @@ impl Asset for sapphire_zone::WaterMesh {
         // SAFETY: as for meshes: `WaterMesh::read` accepted these bytes, unchanged since.
         unsafe { access_unchecked::<sapphire_zone::WaterMesh>(bytes) }
             .expect("the envelope was checked when the water mesh was decoded")
+    }
+}
+
+impl Asset for crate::variant::Variant {
+    const KIND: AssetKind = AssetKind::Variant;
+    type View<'a> = &'a crate::variant::ArchivedVariant;
+
+    unsafe fn view(bytes: &[u8]) -> &crate::variant::ArchivedVariant {
+        // SAFETY: as for meshes: `Variant::read` accepted these bytes, unchanged since.
+        unsafe { access_unchecked::<crate::variant::Variant>(bytes) }
+            .expect("the envelope was checked when the variant was decoded")
     }
 }
 

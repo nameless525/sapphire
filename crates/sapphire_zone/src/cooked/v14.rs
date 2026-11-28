@@ -6,9 +6,10 @@ use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v15::SimulationV15;
 use super::{
     CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
-    ZonePresentation, ZoneSimulation,
+    ZonePresentation,
 };
 use crate::atmosphere::CookedAtmosphere;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
@@ -24,7 +25,7 @@ pub(super) const VERSION: u32 = 14;
 #[type_path = "sapphire::zone"]
 #[type_name = "Zone"]
 pub(super) struct ZoneV14 {
-    pub simulation: ZoneSimulation,
+    pub simulation: SimulationV15,
     pub presentation: PresentationV14,
 }
 
@@ -101,7 +102,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
         river: None,
     };
     Ok(Zone {
-        simulation: old.simulation,
+        simulation: old.simulation.into(),
         presentation: ZonePresentation {
             cell_size,
             backdrop,
@@ -122,6 +123,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             weather_plan,
             foliage,
             atmosphere,
+            terrain: None,
         },
     })
 }
@@ -138,7 +140,7 @@ pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
         mesh,
     };
     let old = ZoneV14 {
-        simulation,
+        simulation: simulation.into(),
         presentation: PresentationV14 {
             cell_size: presentation.cell_size,
             backdrop: presentation.backdrop,

@@ -1,0 +1,720 @@
+//! Terrain (M6 W12a): a height field over a zone's cells, its documents, its tiles and what a cook makes of
+//! them, in both halves of the zone.
+//!
+//! # The documents
+//!
+//! - **`<name>.terrain.ron`** ([`TerrainDocument`], `sapphire::zone::TerrainDocument` version 1, unknown fields
+//!   refused, a `.meta` identity): the sample spacing ([`SPACING`], 1 m), the height range a tile's 16-bit
+//!   heights map to, its layer table by its sidecar's ID, the rectangle of the zone's cells it covers, and a
+//!   binary tile for each of those cells by its sidecar's ID. A zone names it by `terrain`.
+//! - **A tile**, `<name>.<x>.<z>.tile` by convention (any name ending `.tile`, each with its own `.meta`): the
+//!   flat file [`tile`] describes, one a cell, its channels planar so a region of it is a set of byte ranges.
+//! - **`<name>.terrainlayers.ron`** ([`TerrainLayersDocument`], version 1): at most [`MAX_LAYERS`] layers, each
+//!   naming its albedo and normal textures by ID, its tiling and, past the fourth, the layer Mobile-Low draws in
+//!   its place. It cooks to [`TerrainLayers`] (`.sterrainlayers`), its textures its dependencies, which a cook
+//!   holds to one size and format a slot, since W13a copies them into one array a slot.
+//!
+//! # Seams
+//!
+//! A tile is `cell_size / spacing + 1` samples a side, so neighbours share their edge samples: a tile's +X
+//! column is the same ground as the next tile's −X column. Every cook holds the two equal in height
+//! ([`check_seams`]), so no crack can open at a cell's edge on any cook. A zone with terrain has cells a whole
+//! number of 2 m steps across, since the mobile cook keeps every second sample ([`halve`]): every edge sample
+//! a phone keeps is one the desktop keeps too, so the seams agree there as well.
+//!
+//! # What a cook makes
+//!
+//! - **The simulation's half** ([`CookedTerrainField`], inline in the `.szone`): every cell's heights at the
+//!   source spacing and its holes, a bit a square, the same values from the desktop and the mobile cook, so a
+//!   replay's digest never differs by platform. Inline rather than a sub-asset: the simulation loads it before
+//!   its first step and keeps it, as it does the zone, so an asset of its own would only add a kind and a
+//!   handle; and the digest hashes its values in the zone's own section ("terrain", written only for a zone
+//!   with terrain, so every other zone keeps its digest). W12b's height field reads it.
+//! - **The presentation's half** ([`CookedZoneTerrain`]): the layer table and a [`TerrainTile`] a cell, a
+//!   sub-asset of the zone (`town.terrain.2.-1.sterrain`), at 1 m on the desktop cook and 2 m on the mobile
+//!   cook, with every channel. What W13 draws and grass and scatter read.
+//!
+//! # Sizes
+//!
+//! A sample is 12 bytes in a tile (heights 2, control 4, tint 4, cover 2), so a 64 m cell's channels are
+//! 65² × 12 = 50,700 bytes at 1 m (50,764 in its source file, with the 64-byte header) and 33² × 12 = 13,068 at
+//! 2 m, each cooked tile a little more for its archive; its share of the simulation's half is 65² × 2 + 4,096 / 8
+//! = 8,962 bytes. The cook holds a zone's simulation half to 8 MiB, half the phones' zones pool, so the
+//! largest zone with terrain is about 930 such cells (near 2 km square): about 45 MiB of desktop tiles,
+//! 12 MiB of mobile ones, and 8 MiB of field in its `.szone` on both.
+//!
+//! Everything here is plain data and integer arithmetic: a cook makes it the same bytes on every machine.
+
+pub mod tile;
+
+use bevy_reflect::{Reflect, TypePath};
+use sapphire_reflect::Versioned;
+use sapphire_serialize::AssetId;
+use sapphire_serialize::cooked::AlignedVec;
+use serde::{Deserialize, Serialize};
+
+pub use self::tile::{
+    ArchivedTerrainTile, Control, HEADER_LEN, MOBILE_STEP, TERRAIN_TILE_EXTENSION, TerrainTile, TileError,
+    TileFile, halve,
+};
+use crate::document::{ZoneError, check_name, check_names};
+use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
+
+/// The sample spacing of every source tile and of the desktop cook, in metres (spec §3.4).
+pub const SPACING: f32 = 1.0;
+
+/// What a terrain document's source's file name ends with.
+pub const TERRAIN_SUFFIX: &str = ".terrain.ron";
+
+/// What a layer table's source's file name ends with.
+pub const LAYERS_SUFFIX: &str = ".terrainlayers.ron";
+
+/// Conventional file extension for a cooked layer table.
+pub const TERRAIN_LAYERS_EXTENSION: &str = "sterrainlayers";
+
+/// The most layers a table may hold: three bits of the control map's each.
+pub const MAX_LAYERS: usize = 8;
+
+/// How many of a table's layers Mobile-Low draws: the first four, each later layer by its stand-in.
+pub const MOBILE_LOW_LAYERS: usize = 4;
+
+/// The most cells a terrain may name, a bound of the format: 256 a side, 4 km of 16 m cells. The cook's
+/// budget binds far sooner, at about 930 cells of 64 m.
+pub const MAX_TILES: usize = 1 << 16;
+
+/// The longest a layer's texture may repeat over, in metres.
+pub const MAX_TILING: f32 = 1024.0;
+
+/// A terrain document (see the [module docs](self)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct TerrainDocument {
+    /// Between neighbouring samples, in metres: [`SPACING`].
+    pub spacing: f32,
+    /// What a tile's heights map to: 0 is `min` and 65,535 `max`, in metres.
+    pub heights: HeightRange,
+    /// Its layer table, a `.terrainlayers.ron` source, by its sidecar's ID.
+    pub layers: AssetId,
+    /// The rectangle of the zone's cells it covers, corners included.
+    pub cells: CellRange,
+    /// A tile for each of those cells, each once.
+    pub tiles: Vec<TerrainTileEntry>,
+}
+
+impl Versioned for TerrainDocument {
+    /// 1: M6 W12a.
+    const VERSION: u32 = 1;
+}
+
+/// The heights a tile's 16 bits span, in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct HeightRange {
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Cells from `min` to `max`, each `(x, z)`, both included.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct CellRange {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+/// One cell's tile.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct TerrainTileEntry {
+    /// `(x, z)`, in the zone's grid.
+    pub cell: [i32; 2],
+    /// A `.tile` source, by its sidecar's ID.
+    pub tile: AssetId,
+}
+
+impl CellRange {
+    /// How many cells it holds, if it's a rectangle at all.
+    fn count(self) -> Option<usize> {
+        let [x0, z0] = self.min;
+        let [x1, z1] = self.max;
+        if x1 < x0 || z1 < z0 {
+            return None;
+        }
+        let width = usize::try_from(i64::from(x1) - i64::from(x0) + 1).ok()?;
+        let depth = usize::try_from(i64::from(z1) - i64::from(z0) + 1).ok()?;
+        width.checked_mul(depth)
+    }
+
+    /// Whether `cell` is in it.
+    #[must_use]
+    pub fn holds(self, cell: [i32; 2]) -> bool {
+        (self.min[0]..=self.max[0]).contains(&cell[0]) && (self.min[1]..=self.max[1]).contains(&cell[1])
+    }
+
+    /// Its cells, by ascending `[x, z]`.
+    pub fn iter(self) -> impl Iterator<Item = CellCoord> {
+        (self.min[0]..=self.max[0])
+            .flat_map(move |x| (self.min[1]..=self.max[1]).map(move |z| CellCoord { x, z }))
+    }
+}
+
+impl TerrainDocument {
+    /// Reads a document from RON text and checks it.
+    pub fn from_ron(text: &str) -> Result<Self, ZoneError> {
+        let document: Self = sapphire_serialize::from_ron(text).map_err(Box::new)?;
+        document.check()?;
+        Ok(document)
+    }
+
+    /// Checks everything that needs nothing outside the document, naming the field: the spacing, a height range
+    /// that's real, a rectangle of cells within [`MAX_TILES`], and a tile for each of its cells, once, each tile
+    /// named once. Whether each tile is a tile and the right size is the cook's to say.
+    pub fn check(&self) -> Result<(), ZoneError> {
+        if self.spacing != SPACING {
+            let problem = format!("{} m isn't the {SPACING} m every terrain is sampled at", self.spacing);
+            return Err(ZoneError::invalid("spacing", problem));
+        }
+        let HeightRange { min, max } = self.heights;
+        let real = |value: f32| value.is_finite() && value.abs() <= MAX_COORDINATE;
+        if !real(min) || !real(max) {
+            let problem = format!("{min} to {max} m isn't finite and within {MAX_COORDINATE} m");
+            return Err(ZoneError::invalid("heights", problem));
+        }
+        if max <= min {
+            return Err(ZoneError::invalid("heights", format!("{min} to {max} m is empty")));
+        }
+        let cells = self.cells;
+        let count = cells.count().ok_or_else(|| {
+            ZoneError::invalid(
+                "cells",
+                format!("{:?} to {:?} isn't a rectangle of cells", cells.min, cells.max),
+            )
+        })?;
+        if count > MAX_TILES {
+            let problem = format!("{count} cells is more than the {MAX_TILES} a terrain may cover");
+            return Err(ZoneError::invalid("cells", problem));
+        }
+        let mut seen = std::collections::BTreeMap::new();
+        let mut tiles = std::collections::BTreeMap::new();
+        for (index, entry) in self.tiles.iter().enumerate() {
+            let field = format!("tiles[{index}]");
+            if !cells.holds(entry.cell) {
+                let problem = format!(
+                    "{:?} is outside the terrain's cells, {:?} to {:?}",
+                    entry.cell, cells.min, cells.max
+                );
+                return Err(ZoneError::invalid(format!("{field}.cell"), problem));
+            }
+            if let Some(first) = seen.insert(entry.cell, index) {
+                let problem = format!("{:?} is tiles[{first}]'s cell too", entry.cell);
+                return Err(ZoneError::invalid(format!("{field}.cell"), problem));
+            }
+            if let Some(first) = tiles.insert(entry.tile, index) {
+                let problem = format!("{} is tiles[{first}]'s tile too", entry.tile);
+                return Err(ZoneError::invalid(format!("{field}.tile"), problem));
+            }
+        }
+        if let Some(cell) = cells.iter().find(|cell| !seen.contains_key(&[cell.x, cell.z])) {
+            let problem = format!("cell ({}, {}) has no tile", cell.x, cell.z);
+            return Err(ZoneError::invalid("tiles", problem));
+        }
+        Ok(())
+    }
+
+    /// Checks it against the zone's grid, naming the field: its cells within [`MAX_COORDINATE`] of the origin.
+    /// Returns a tile's side in samples. The zone's own check holds its cells to whole 2 m steps.
+    pub fn check_grid(&self, grid: Grid) -> Result<u32, ZoneError> {
+        let side = tile_side(grid).map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
+        // In f64, so a cell at `i32::MAX` reaches past the limit rather than overflowing to its far edge.
+        let reach = |cell: f64| cell * f64::from(grid.cell_size);
+        let [x0, z0] = self.cells.min.map(f64::from);
+        let [x1, z1] = self.cells.max.map(f64::from);
+        let limit = f64::from(MAX_COORDINATE);
+        if reach(x0) < -limit || reach(z0) < -limit || reach(x1 + 1.0) > limit || reach(z1 + 1.0) > limit {
+            let problem = format!("they reach past {MAX_COORDINATE} m of {} m cells", grid.cell_size);
+            return Err(ZoneError::invalid("cells", problem));
+        }
+        Ok(side)
+    }
+
+    /// Each cell's tile, by ascending `[x, z]`.
+    #[must_use]
+    pub fn tiles_by_cell(&self) -> Vec<(CellCoord, AssetId)> {
+        let mut tiles: Vec<(CellCoord, AssetId)> = self
+            .tiles
+            .iter()
+            .map(|entry| (CellCoord { x: entry.cell[0], z: entry.cell[1] }, entry.tile))
+            .collect();
+        tiles.sort_unstable_by_key(|(cell, _)| *cell);
+        tiles
+    }
+}
+
+/// A source tile's side in samples on `grid`: `cell_size / SPACING + 1`, refused unless the cell is a whole
+/// number of 2 m steps (the mobile cook keeps every second sample).
+pub fn tile_side(grid: Grid) -> Result<u32, String> {
+    let steps = grid.cell_size / (SPACING * MOBILE_STEP as f32);
+    if steps.fract() != 0.0 || steps < 1.0 {
+        return Err(format!(
+            "a zone with terrain has cells a whole number of {} m steps across, and {} m isn't",
+            SPACING * MOBILE_STEP as f32,
+            grid.cell_size
+        ));
+    }
+    Ok(steps as u32 * MOBILE_STEP + 1)
+}
+
+/// A terrain's layer table (see the [module docs](self)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct TerrainLayersDocument {
+    /// By the index a tile's control map names, at most [`MAX_LAYERS`].
+    pub layers: Vec<TerrainLayer>,
+}
+
+impl Versioned for TerrainLayersDocument {
+    /// 1: M6 W12a.
+    const VERSION: u32 = 1;
+}
+
+/// One layer of ground: what a control map's base or overlay names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct TerrainLayer {
+    /// Unique among the table's layers.
+    pub name: String,
+    /// Its colour, a texture source by its sidecar's ID: every layer's of one size and format.
+    pub albedo: AssetId,
+    /// Its normal map, likewise.
+    pub normal: AssetId,
+    /// How far one repeat of its textures reaches over the ground, in metres.
+    pub tiling: f32,
+    /// What Mobile-Low draws in its place, one of the first [`MOBILE_LOW_LAYERS`] by index: needed past them,
+    /// and refused on them, which Mobile-Low draws as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<u8>,
+}
+
+impl TerrainLayersDocument {
+    /// Reads a document from RON text and checks it.
+    pub fn from_ron(text: &str) -> Result<Self, ZoneError> {
+        let document: Self = sapphire_serialize::from_ron(text).map_err(Box::new)?;
+        document.check()?;
+        Ok(document)
+    }
+
+    /// Checks everything that needs nothing outside the document, naming the field. Whether each texture is a
+    /// texture, and of its slot's size and format, is the cook's to say.
+    pub fn check(&self) -> Result<(), ZoneError> {
+        let count = self.layers.len();
+        if !(1..=MAX_LAYERS).contains(&count) {
+            let problem = format!("{count} layers isn't from 1 to the {MAX_LAYERS} a table may hold");
+            return Err(ZoneError::invalid("layers", problem));
+        }
+        check_names("layers", self.layers.iter().map(|layer| layer.name.as_str()))?;
+        for (index, layer) in self.layers.iter().enumerate() {
+            let field = |name: &str| format!("layers[{index}].{name}");
+            if !(layer.tiling.is_finite() && layer.tiling > 0.0 && layer.tiling <= MAX_TILING) {
+                let problem = format!("{} m isn't from above 0 to {MAX_TILING} m", layer.tiling);
+                return Err(ZoneError::invalid(field("tiling"), problem));
+            }
+            match (index < MOBILE_LOW_LAYERS, layer.low) {
+                (true, None) => {}
+                (true, Some(_)) => {
+                    let problem =
+                        format!("Mobile-Low draws the first {MOBILE_LOW_LAYERS} layers as they are");
+                    return Err(ZoneError::invalid(field("low"), problem));
+                }
+                (false, None) => {
+                    let problem = format!(
+                        "Mobile-Low draws {MOBILE_LOW_LAYERS} layers, so a later one names which of them it draws in its place"
+                    );
+                    return Err(ZoneError::invalid(field("low"), problem));
+                }
+                (false, Some(low)) if usize::from(low) >= MOBILE_LOW_LAYERS => {
+                    let problem = format!("{low} isn't one of the first {MOBILE_LOW_LAYERS} layers");
+                    return Err(ZoneError::invalid(field("low"), problem));
+                }
+                (false, Some(_)) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The cooked table.
+    #[must_use]
+    pub fn cook(&self) -> TerrainLayers {
+        TerrainLayers {
+            layers: (self.layers.iter())
+                .map(|layer| CookedTerrainLayer {
+                    name: layer.name.clone(),
+                    albedo: layer.albedo,
+                    normal: layer.normal,
+                    tiling: layer.tiling,
+                })
+                .collect(),
+            low: (self.layers.iter().enumerate())
+                .map(|(index, layer)| layer.low.unwrap_or(index as u8))
+                .collect(),
+        }
+    }
+}
+
+/// A terrain's layer table, cooked (`.sterrainlayers`): an rkyv archive read in place. Its textures are its
+/// dependencies.
+#[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+#[type_path = "sapphire::zone"]
+pub struct TerrainLayers {
+    /// By the index a control map names.
+    pub layers: Vec<CookedTerrainLayer>,
+    /// Mobile-Low's layer for each of [`Self::layers`]: itself for the first [`MOBILE_LOW_LAYERS`], its stand-in
+    /// past them. W13 remaps a control map's indices through it on that tier, so no tile changes.
+    pub low: Vec<u8>,
+}
+
+impl Versioned for TerrainLayers {
+    /// 1: M6 W12a.
+    const VERSION: u32 = 1;
+}
+
+/// One layer, cooked.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedTerrainLayer {
+    pub name: String,
+    pub albedo: AssetId,
+    pub normal: AssetId,
+    /// Metres a repeat.
+    pub tiling: f32,
+}
+
+impl TerrainLayers {
+    pub fn to_cooked(&self) -> Result<AlignedVec, ZoneError> {
+        Ok(sapphire_serialize::to_cooked(self)?)
+    }
+
+    /// Reads cooked bytes in place, checking the envelope, the archive and every value a reader leans on.
+    pub fn read(bytes: &[u8]) -> Result<&ArchivedTerrainLayers, ZoneError> {
+        let layers = sapphire_serialize::access::<Self>(bytes)?;
+        layers.validate()?;
+        Ok(layers)
+    }
+}
+
+impl ArchivedTerrainLayers {
+    /// Checks what a reader leans on: 1 to [`MAX_LAYERS`] layers, each named and tiled as a document's check
+    /// allows, and a Mobile-Low layer for each, itself among the first four and one of them past.
+    pub fn validate(&self) -> Result<(), ZoneError> {
+        let invalid = |problem: String| ZoneError::invalid("terrain layers", problem);
+        let count = self.layers.len();
+        if !(1..=MAX_LAYERS).contains(&count) || self.low.len() != count {
+            return Err(invalid(format!("{count} layers and {} for Mobile-Low", self.low.len())));
+        }
+        for (index, (layer, &low)) in self.layers.iter().zip(self.low.iter()).enumerate() {
+            check_name(layer.name.as_str())
+                .map_err(|problem| invalid(format!("layer {index}: {problem}")))?;
+            let tiling = layer.tiling.to_native();
+            if !(tiling.is_finite() && tiling > 0.0 && tiling <= MAX_TILING) {
+                return Err(invalid(format!("layer {index} tiles every {tiling} m")));
+            }
+            let low = usize::from(low);
+            let good = if index < MOBILE_LOW_LAYERS { low == index } else { low < MOBILE_LOW_LAYERS };
+            if !good {
+                return Err(invalid(format!("layer {index} stands in for layer {low} on Mobile-Low")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Its textures, sorted, without repeats: what it depends on.
+    #[must_use]
+    pub fn references(&self) -> Vec<AssetId> {
+        let mut references: Vec<AssetId> =
+            self.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]).collect();
+        references.sort_unstable();
+        references.dedup();
+        references
+    }
+}
+
+/// The simulation's terrain (see the [module docs](self#what-a-cook-makes)): every cell's heights at the source
+/// spacing, and its holes.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedTerrainField {
+    /// Between samples, in metres: [`SPACING`].
+    pub spacing: f32,
+    /// A cell's samples a side: its `cell_size / spacing + 1`.
+    pub side: u32,
+    /// What a height of 0 is, in metres.
+    pub height_min: f32,
+    /// What a height of 65,535 is, in metres.
+    pub height_max: f32,
+    /// Each of the terrain's cells once, by ascending `[x, z]`.
+    pub cells: Vec<CookedFieldCell>,
+}
+
+/// One cell of the simulation's terrain.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedFieldCell {
+    /// `[x, z]`.
+    pub coord: [i32; 2],
+    /// `side × side`, row after row along +Z, each row along +X from the cell's −X, −Z corner.
+    pub heights: Vec<u16>,
+    /// A bit a square between four samples, `(side − 1)²` of them in the heights' order, by the square's −X, −Z
+    /// sample: bit `q % 32` of word `q / 32`, set where the ground has a hole. Spare bits are clear.
+    pub holes: Vec<u32>,
+}
+
+/// How many words a cell of `side` samples holds its holes in.
+#[must_use]
+pub fn hole_words(side: u32) -> usize {
+    let squares = (side as usize - 1) * (side as usize - 1);
+    squares.div_ceil(32)
+}
+
+/// A height's metres over `min` to `max`: `min + value × (max − min) / 65,535`, worked in `f64` (each step
+/// exact or one correctly rounded operation) and narrowed once, so every machine reads the same, 0 is `min`
+/// exactly and 65,535 is `max` exactly. A step is `(max − min) / 65,535`: about 1 mm over a 64 m range, 1.5 cm
+/// over 1 km, and 0.5 m over the widest range a document may name (±16,384 m).
+#[must_use]
+pub fn metres(value: u16, min: f32, max: f32) -> f32 {
+    let (min, max) = (f64::from(min), f64::from(max));
+    (min + f64::from(value) * (max - min) / f64::from(u16::MAX)) as f32
+}
+
+impl ArchivedCookedTerrainField {
+    /// The cell at `coord`, if the terrain covers it.
+    #[must_use]
+    pub fn cell(&self, coord: CellCoord) -> Option<&ArchivedCookedFieldCell> {
+        let key = [coord.x, coord.z];
+        let index = self.cells.binary_search_by_key(&key, |cell| cell.coord()).ok()?;
+        self.cells.get(index)
+    }
+
+    /// A height in metres ([`metres`]).
+    #[must_use]
+    pub fn metres(&self, value: u16) -> f32 {
+        metres(value, self.height_min.to_native(), self.height_max.to_native())
+    }
+
+    /// Checks what a reader leans on, against the zone's `grid`: the spacing, a side the grid's cells give, a
+    /// real range, cells ascending, each holding its counts with its spare bits clear, and equal heights along
+    /// every edge two cells share.
+    pub(crate) fn validate(&self, grid: Grid) -> Result<(), ZoneError> {
+        let invalid = |problem: String| ZoneError::invalid("terrain", problem);
+        if self.spacing.to_native() != SPACING {
+            return Err(invalid(format!("its spacing is {} m", self.spacing.to_native())));
+        }
+        let side = self.side.to_native();
+        if tile_side(grid) != Ok(side) {
+            return Err(invalid(format!("{side} samples a side isn't a {} m cell's", grid.cell_size)));
+        }
+        let (min, max) = (self.height_min.to_native(), self.height_max.to_native());
+        let real = |value: f32| value.is_finite() && value.abs() <= MAX_COORDINATE;
+        if !(real(min) && real(max) && min < max) {
+            return Err(invalid(format!("its heights span {min} to {max} m")));
+        }
+        if self.cells.is_empty() || self.cells.len() > MAX_TILES {
+            return Err(invalid(format!("{} cells isn't from 1 to {MAX_TILES}", self.cells.len())));
+        }
+        if self.cells.windows(2).any(|pair| pair[0].coord() >= pair[1].coord()) {
+            return Err(invalid("its cells aren't by ascending cell, each once".to_owned()));
+        }
+        let samples = side as usize * side as usize;
+        let squares = (side as usize - 1) * (side as usize - 1);
+        let limit = f64::from(MAX_COORDINATE);
+        let reach = |cell: f64| cell * f64::from(grid.cell_size);
+        for cell in self.cells.iter() {
+            let [x, z] = cell.coord();
+            let invalid = |problem: &str| ZoneError::invalid("terrain", format!("cell ({x}, {z}) {problem}"));
+            let [x0, z0] = [x, z].map(f64::from);
+            if reach(x0) < -limit || reach(z0) < -limit || reach(x0 + 1.0) > limit || reach(z0 + 1.0) > limit
+            {
+                return Err(invalid(&format!(
+                    "reaches past {MAX_COORDINATE} m of {} m cells",
+                    grid.cell_size
+                )));
+            }
+            if cell.heights.len() != samples || cell.holes.len() != hole_words(side) {
+                return Err(invalid("doesn't hold its side's samples and squares"));
+            }
+            if !squares.is_multiple_of(32)
+                && cell.holes.last().is_some_and(|word| word.to_native() >> (squares % 32) != 0)
+            {
+                return Err(invalid("sets a spare bit of its holes"));
+            }
+        }
+        let height = |cell: &ArchivedCookedFieldCell, i: u32, j: u32| {
+            cell.heights[(j * side + i) as usize].to_native()
+        };
+        for cell in self.cells.iter() {
+            let [x, z] = cell.coord();
+            let east = x.checked_add(1).and_then(|x| self.cell(CellCoord { x, z }));
+            let north = z.checked_add(1).and_then(|z| self.cell(CellCoord { x, z }));
+            let edge = (0..side).find(|&k| {
+                east.is_some_and(|east| height(cell, side - 1, k) != height(east, 0, k))
+                    || north.is_some_and(|north| height(cell, k, side - 1) != height(north, k, 0))
+            });
+            if let Some(k) = edge {
+                return Err(invalid(format!(
+                    "cell ({x}, {z})'s heights differ from a neighbour's at edge sample {k}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ArchivedCookedFieldCell {
+    /// `[x, z]`.
+    #[must_use]
+    pub fn coord(&self) -> [i32; 2] {
+        self.coord.each_ref().map(|value| value.to_native())
+    }
+
+    /// Whether the square whose −X, −Z sample is `(i, j)` is a hole: `i` and `j` below the side less one.
+    #[must_use]
+    pub fn is_hole(&self, side: u32, i: u32, j: u32) -> bool {
+        let square = (j * (side - 1) + i) as usize;
+        self.holes[square / 32].to_native() >> (square % 32) & 1 == 1
+    }
+}
+
+/// The presentation's terrain (see the [module docs](self#what-a-cook-makes)): its layer table and a tile a cell
+/// at this cook's spacing.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedZoneTerrain {
+    /// The layer table (`.sterrainlayers`), by its sidecar's ID.
+    pub layers: AssetId,
+    /// Between this cook's samples, in metres: 1 on the desktop cook, 2 on the mobile.
+    pub spacing: f32,
+    /// This cook's tiles' samples a side.
+    pub side: u32,
+    /// What a height of 0 is, in metres, as the simulation's.
+    pub height_min: f32,
+    /// What a height of 65,535 is.
+    pub height_max: f32,
+    /// A tile for each of the simulation's cells, in its order.
+    pub cells: Vec<CookedTerrainCell>,
+}
+
+/// A cell's tile, a sub-asset of the zone (`town.terrain.2.-1.sterrain`).
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedTerrainCell {
+    /// `[x, z]`.
+    pub coord: [i32; 2],
+    pub tile: AssetId,
+}
+
+impl ArchivedCookedZoneTerrain {
+    /// Checks it against the simulation's field: a cook's spacing (1 m or 2 m), the side that spacing gives the
+    /// field's, the field's range and a tile for each of its cells, in its order.
+    pub(crate) fn validate(&self, field: &ArchivedCookedTerrainField) -> Result<(), ZoneError> {
+        let invalid = |problem: String| ZoneError::invalid("terrain", problem);
+        let spacing = self.spacing.to_native();
+        let step = if spacing == SPACING {
+            1
+        } else if spacing == SPACING * MOBILE_STEP as f32 {
+            MOBILE_STEP
+        } else {
+            return Err(invalid(format!("its tiles' spacing is {spacing} m")));
+        };
+        let side = self.side.to_native();
+        if side != (field.side.to_native() - 1) / step + 1 {
+            return Err(invalid(format!(
+                "its tiles' {side} samples a side aren't its field's at {spacing} m"
+            )));
+        }
+        if self.height_min != field.height_min || self.height_max != field.height_max {
+            return Err(invalid("its tiles' heights span another range than its field's".to_owned()));
+        }
+        let cells = self.cells.iter().map(|cell| cell.coord.each_ref().map(|value| value.to_native()));
+        if !cells.eq(field.cells.iter().map(ArchivedCookedFieldCell::coord)) {
+            return Err(invalid("its tiles aren't one for each of its field's cells, in order".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Its layer table and tiles: what a renderer asks for.
+    pub fn references(&self) -> impl Iterator<Item = AssetId> + '_ {
+        std::iter::once(self.layers).chain(self.cells.iter().map(|cell| cell.tile))
+    }
+}
+
+/// Holds every edge two of `tiles` share to the same samples, naming the first that differs and its channel: the
+/// heights, the control map (but its hole and no-navigation bits, which are each square's, keyed by its −X −Z
+/// sample, so a tile's last column and row hold none), the tint and the cover. `tiles` are by cell, each `side`
+/// samples a side.
+pub fn check_seams<'a>(
+    tiles: impl Iterator<Item = (CellCoord, &'a TileFile)> + Clone,
+) -> Result<(), ZoneError> {
+    let by_cell: std::collections::BTreeMap<CellCoord, &TileFile> = tiles.clone().collect();
+    for (cell, tile) in tiles {
+        let side = tile.side;
+        let east = cell.x.checked_add(1).map(|x| (CellCoord { x, z: cell.z }, "+X"));
+        let north = cell.z.checked_add(1).map(|z| (CellCoord { x: cell.x, z }, "+Z"));
+        for (neighbour, which) in east.into_iter().chain(north) {
+            let Some(other) = by_cell.get(&neighbour) else { continue };
+            let differs = (0..side).find_map(|k| {
+                let ((i, j), (oi, oj)) =
+                    if which == "+X" { ((side - 1, k), (0, k)) } else { ((k, side - 1), (k, 0)) };
+                let (ours, theirs) = (tile.index_of(i, j), other.index_of(oi, oj));
+                let square = Control::HOLE | Control::NO_NAVIGATION;
+                [
+                    ("heights", tile.heights[ours] != other.heights[theirs]),
+                    ("control", (tile.control[ours] & !square) != (other.control[theirs] & !square)),
+                    ("tint", tile.tint[ours] != other.tint[theirs]),
+                    ("cover", tile.cover[ours] != other.cover[theirs]),
+                ]
+                .into_iter()
+                .find_map(|(channel, differs)| differs.then_some((k, channel)))
+            });
+            if let Some((k, channel)) = differs {
+                let problem = format!(
+                    "cell ({}, {})'s {which} edge's {channel} differs from cell ({}, {})'s at sample {k}: \
+                     neighbours share their edge samples",
+                    cell.x, cell.z, neighbour.x, neighbour.z
+                );
+                return Err(ZoneError::invalid("tiles", problem));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The simulation's cell of a source tile: its heights whole and a bit a square of its holes.
+#[must_use]
+pub fn field_cell(coord: CellCoord, tile: &TileFile) -> CookedFieldCell {
+    let side = tile.side;
+    let mut holes = vec![0u32; hole_words(side)];
+    for j in 0..side - 1 {
+        for i in 0..side - 1 {
+            if tile.control(i, j).hole {
+                let square = (j * (side - 1) + i) as usize;
+                holes[square / 32] |= 1 << (square % 32);
+            }
+        }
+    }
+    CookedFieldCell { coord: [coord.x, coord.z], heights: tile.heights.clone(), holes }
+}
+
+/// The part a cell's tile is among its zone's sub-assets: `terrain/<x>/<z>`. Never changed: its ID is derived
+/// from it.
+#[must_use]
+pub fn terrain_part(cell: CellCoord) -> String {
+    format!("terrain/{}/{}", cell.x, cell.z)
+}
+
+#[cfg(test)]
+mod tests;

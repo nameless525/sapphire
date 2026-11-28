@@ -54,6 +54,7 @@ fn digest(stem: &str) -> u64 {
             weather_plan: None,
             foliage: None,
             atmosphere: CookedAtmosphere::default(),
+            terrain: None,
         },
     };
     let bytes = zone.to_cooked().expect("writes");

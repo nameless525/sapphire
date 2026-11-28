@@ -266,6 +266,7 @@ impl SyntheticZone {
                 encounters: Vec::new(),
                 exits,
                 water: Vec::new(),
+                terrain: None,
             },
             presentation: ZonePresentation {
                 cell_size: self.cell_size,
@@ -295,6 +296,7 @@ impl SyntheticZone {
                 weather_plan: None,
                 foliage: None,
                 atmosphere: Default::default(),
+                terrain: None,
             },
         };
         dress(&mut zone.presentation);

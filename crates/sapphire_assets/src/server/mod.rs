@@ -68,7 +68,9 @@ impl AssetBudgets {
     /// at the desktops' 32 MiB), foliages' kinds 1 MiB, scatter sets 32 MiB (M6 G1a)
     /// water meshes 16 MiB (M6 W3a: a zone's info textures at their 4 MiB and its meshes at their 12 MiB, both of
     /// which the cook holds a zone to) and character variants 1 MiB (M6 C9: a variant is its indices and sockets, a
-    /// few hundred bytes; what it draws counts in the meshes', materials' and textures' pools).
+    /// few hundred bytes; what it draws counts in the meshes', materials' and textures' pools), terrain tiles
+    /// 256 MiB and terrain layer tables 1 MiB (M6 W12a: proposals; a tile's textures count in the textures' pool, and
+    /// a zone's field of heights counts in the zones').
     pub const DESKTOP: Self = Self {
         upload_per_frame: 16 * MIB,
         admission: 256 * MIB,
@@ -124,19 +126,24 @@ impl AssetBudgets {
             16 * MIB,
             // Character variants: indices and sockets.
             MIB,
+            // Terrain tiles: 50 KiB a 64 m cell at 1 m, so about 5,000 cells, a ring of 2.5 km about the camera.
+            256 * MIB,
+            // Terrain layer tables.
+            MIB,
         ]),
     };
     /// Mobile: 4 MiB of uploads a frame and 64 MiB admitted, sixteen frames of them; meshes 192 MiB,
     /// textures 600 MiB (Mobile-High's pool: Mobile-Low's tier sets 400), materials 8 MiB, rigs 16 MiB,
     /// probe grids 16 MiB, skeletons 4 MiB, clips 32 MiB, collider sets 4 MiB, sounds 16 MiB, cues 1 MiB,
-    /// move sets 8 MiB, animation graphs 1 MiB, zones 4 MiB, string tables 4 MiB, fonts 32 MiB, font chains
-    /// 1 MiB, navmeshes 4 MiB, timelines 2 MiB, UI documents 4 MiB, encounters 1 MiB, scripts 2 MiB,
+    /// move sets 8 MiB, animation graphs 1 MiB, zones 16 MiB (the desktops': a zone's simulation half is the
+    /// same bytes on every cook, M6 W12a), string tables 4 MiB, fonts 32 MiB, font chains 1 MiB, navmeshes
+    /// 4 MiB, timelines 2 MiB, UI documents 4 MiB, encounters 1 MiB, scripts 2 MiB,
     /// dialogues 1 MiB, enemies 1 MiB, scores 1 MiB, voice lines 1 MiB; texture levels count in the textures'
     /// pool; reflection probes 96 MiB (42 probes of ten keys at 64 are 79 MiB, M5 L2); playable kinds 1 MiB;
     /// character motions 1 MiB; ambient characters 1 MiB; mixes 1 MiB; effects libraries 1 MiB; effect sheets
     /// 16 MiB (two libraries' atlases at the phones' 8); foliages' kinds 1 MiB; scatter sets 16 MiB;
     /// water meshes 4 MiB (a zone's info textures at their 1 MiB and its meshes at their 3 MiB, as the cook holds
-    /// them); character variants 1 MiB.
+    /// them); character variants 1 MiB; terrain tiles 64 MiB and terrain layer tables 1 MiB.
     pub const MOBILE: Self = Self {
         upload_per_frame: 4 * MIB,
         admission: 64 * MIB,
@@ -153,7 +160,9 @@ impl AssetBudgets {
             MIB,
             8 * MIB,
             MIB,
-            4 * MIB,
+            // Zones: the desktops', since a zone's simulation half, a terrain's field inline, is the same
+            // bytes on every cook (M6 W12a).
+            16 * MIB,
             4 * MIB,
             32 * MIB,
             MIB,
@@ -189,6 +198,10 @@ impl AssetBudgets {
             // Water meshes.
             4 * MIB,
             // Character variants.
+            MIB,
+            // Terrain tiles: 13 KiB a 64 m cell at 2 m.
+            64 * MIB,
+            // Terrain layer tables.
             MIB,
         ]),
     };

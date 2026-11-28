@@ -40,6 +40,11 @@
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
 //!   its sets are presentation alone, but a tree's trunk joins the zone's colliders (G1b).
+//! - **Terrain** ([`terrain`], M6 W12a): `.terrain.ron`, [`TerrainDocument`], a binary tile a cell
+//!   ([`terrain::tile`]: its file, its control map's bits, its cooked `.sterrain` and its halving for the phones),
+//!   the layer table (`.terrainlayers.ron`, cooked `.sterrainlayers`), and both halves a cook makes: a field of
+//!   every cell's heights and holes in [`ZoneSimulation`], the same on every cook, and a tile a cell at the cook's
+//!   spacing in [`ZonePresentation`]. A zone names one by its `terrain`.
 //! - **Encounters** ([`encounter`], M3 B2): `.encounter.ron`, [`EncounterDocument`], and its cooked form
 //!   (`.sencounter`), which a zone lists.
 //! - **Prefabs** ([`prefab`], M6 T4): `.assembly.ron`, [`Assembly`], as plain data: what a zone places as a
@@ -84,6 +89,7 @@ pub mod prefab;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
+pub mod terrain;
 pub mod water;
 pub mod weather;
 
@@ -124,6 +130,10 @@ pub use prefab::Assembly;
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};
+pub use terrain::{
+    ArchivedTerrainLayers, ArchivedTerrainTile, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION,
+    TerrainDocument, TerrainLayers, TerrainLayersDocument, TerrainTile,
+};
 pub use water::{
     ArchivedCookedWaterSurface, ArchivedCookedWaterVolume, ArchivedWaterMesh, CookedRiver,
     CookedWaterSurface, CookedWaterVolume, Floor, RiverPoint, WATER_MESH_EXTENSION, WaterBody, WaterKind,

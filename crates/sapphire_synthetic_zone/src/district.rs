@@ -382,6 +382,7 @@ fn document(cells: u32, kinds: &[&str]) -> ZoneDocument {
         weather_plan: None,
         foliage: None,
         volumes: Vec::new(),
+        terrain: None,
     }
 }
 

@@ -274,6 +274,7 @@ fn document(kinds: &[&str]) -> ZoneDocument {
         weather_plan: None,
         foliage: None,
         volumes: Vec::new(),
+        terrain: None,
     }
 }
 

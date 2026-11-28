@@ -1757,6 +1757,7 @@ pub fn cook(
         joined_colliders,
         water: plan.cooked_water(),
         rivers,
+        terrain: None,
     };
     let cooked = document.cook(geometry)?.to_cooked()?;
     Zone::read(&cooked)?;

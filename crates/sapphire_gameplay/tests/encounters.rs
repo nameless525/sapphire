@@ -85,6 +85,7 @@ impl Small {
                 weather_plan: None,
                 foliage: None,
                 atmosphere: Default::default(),
+                terrain: None,
             },
         };
         let encounter = format!(

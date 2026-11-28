@@ -84,6 +84,8 @@ mod sealed {
     impl Sealed for sapphire_zone::ScatterSet {}
     impl Sealed for sapphire_zone::WaterMesh {}
     impl Sealed for crate::variant::Variant {}
+    impl Sealed for sapphire_zone::TerrainTile {}
+    impl Sealed for sapphire_zone::TerrainLayers {}
     impl Sealed for crate::sound::Sound {}
     impl Sealed for crate::cue::Cue {}
     impl Sealed for crate::score::Score {}
@@ -275,6 +277,28 @@ impl Asset for sapphire_zone::WaterMesh {
         // SAFETY: as for meshes: `WaterMesh::read` accepted these bytes, unchanged since.
         unsafe { access_unchecked::<sapphire_zone::WaterMesh>(bytes) }
             .expect("the envelope was checked when the water mesh was decoded")
+    }
+}
+
+impl Asset for sapphire_zone::TerrainTile {
+    const KIND: AssetKind = AssetKind::TerrainTile;
+    type View<'a> = &'a sapphire_zone::ArchivedTerrainTile;
+
+    unsafe fn view(bytes: &[u8]) -> &sapphire_zone::ArchivedTerrainTile {
+        // SAFETY: as for meshes: `TerrainTile::read` accepted these bytes, unchanged since.
+        unsafe { access_unchecked::<sapphire_zone::TerrainTile>(bytes) }
+            .expect("the envelope was checked when the terrain tile was decoded")
+    }
+}
+
+impl Asset for sapphire_zone::TerrainLayers {
+    const KIND: AssetKind = AssetKind::TerrainLayers;
+    type View<'a> = &'a sapphire_zone::ArchivedTerrainLayers;
+
+    unsafe fn view(bytes: &[u8]) -> &sapphire_zone::ArchivedTerrainLayers {
+        // SAFETY: as for meshes: `TerrainLayers::read` accepted these bytes, unchanged since.
+        unsafe { access_unchecked::<sapphire_zone::TerrainLayers>(bytes) }
+            .expect("the envelope was checked when the terrain layers were decoded")
     }
 }
 

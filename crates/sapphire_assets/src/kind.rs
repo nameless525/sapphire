@@ -16,7 +16,8 @@ use sapphire_strings::{STRINGS_EXTENSION, StringTable, StringsError};
 use sapphire_timeline::{TIMELINE_EXTENSION, Timeline, TimelineError};
 use sapphire_zone::{
     AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage,
-    SCATTER_EXTENSION, ScatterSet, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneError,
+    SCATTER_EXTENSION, ScatterSet, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers,
+    TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -158,11 +159,19 @@ pub enum AssetKind {
     /// base, its materials and its attachments' meshes, which wearing it draws. CPU data, never uploaded by the
     /// server: the renderer draws it from its base's ranges (W19).
     Variant = 37,
+    /// A zone's cell of terrain (`.sterrain`, M6 W12a): [`TerrainTile`], its heights, control map, tint and cover at
+    /// the cook's spacing, a zone's sub-asset its presentation names. It depends on nothing. CPU data, never
+    /// uploaded by the server: the renderer takes its channels as pages (W13a).
+    TerrainTile = 38,
+    /// A terrain's layer table (`.sterrainlayers`, M6 W12a): [`TerrainLayers`], each layer's textures and tiling and
+    /// Mobile-Low's stand-ins. It depends on its textures, each slot's of one size and format. CPU data, never
+    /// uploaded by the server: the renderer copies its textures into its layer arrays (W13a).
+    TerrainLayers = 39,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -200,6 +209,8 @@ impl AssetKind {
         Self::Scatter,
         Self::WaterMesh,
         Self::Variant,
+        Self::TerrainTile,
+        Self::TerrainLayers,
     ];
 
     /// The kind's position in [`Self::ALL`].
@@ -248,6 +259,8 @@ impl AssetKind {
             Self::Scatter => SCATTER_EXTENSION,
             Self::WaterMesh => WATER_MESH_EXTENSION,
             Self::Variant => VARIANT_EXTENSION,
+            Self::TerrainTile => TERRAIN_TILE_EXTENSION,
+            Self::TerrainLayers => TERRAIN_LAYERS_EXTENSION,
         }
     }
 
@@ -291,6 +304,8 @@ impl AssetKind {
             Self::Scatter => "scatter set",
             Self::WaterMesh => "water mesh",
             Self::Variant => "character variant",
+            Self::TerrainTile => "terrain tile",
+            Self::TerrainLayers => "terrain layers",
         }
     }
 
@@ -298,8 +313,8 @@ impl AssetKind {
     /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
     /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
     /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a water mesh or a character variant is ready once it and its
-    /// dependencies are decoded.
+    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a character variant, a terrain tile or a
+    /// terrain layer table is ready once it and its dependencies are decoded.
     pub const fn uploads(self) -> bool {
         !matches!(
             self,
@@ -310,6 +325,8 @@ impl AssetKind {
                 | Self::Scatter
                 | Self::WaterMesh
                 | Self::Variant
+                | Self::TerrainTile
+                | Self::TerrainLayers
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -346,8 +363,8 @@ impl AssetKind {
     /// skeletons, clips, collider sets,
     /// sounds, cues, move sets, animation graphs, zones, string tables, fonts, font chains, navmeshes,
     /// timelines, UI documents, encounters, scripts, dialogues, enemies, scores, voice lines, playable
-    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, water meshes and character variants
-    /// are read on the CPU
+    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, water meshes, character
+    /// variants, terrain tiles and terrain layer tables are read on the CPU
     /// only, so they stay, and so does an effect sheet, whose library's atlas is built from its bytes (M6 N4b).
     pub const fn keeps_bytes(self) -> bool {
         matches!(
@@ -359,6 +376,8 @@ impl AssetKind {
                 | Self::Scatter
                 | Self::WaterMesh
                 | Self::Variant
+                | Self::TerrainTile
+                | Self::TerrainLayers
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -399,9 +418,10 @@ impl AssetKind {
     /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
     /// materials on textures, texture levels on their textures, clips on skeletons, cues and scores on sounds, voice lines on cues, animation
     /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on
-    /// move sets, effects libraries on sheets, character variants on meshes and materials, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
+    /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
+    /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
     /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
-    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets and water meshes on nothing. A zone's meshes and probes and an enemy's or a playable kind's
+    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes and terrain tiles on nothing. A zone's meshes and probes and an enemy's or a playable kind's
     /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
     /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
@@ -419,6 +439,7 @@ impl AssetKind {
                 | (Self::Enemy, Self::MoveSet)
                 | (Self::Effects, Self::EffectSheet)
                 | (Self::Variant, Self::Mesh | Self::Material)
+                | (Self::TerrainLayers, Self::Texture)
         )
     }
 
@@ -462,6 +483,8 @@ impl AssetKind {
             35 => Some(Self::Scatter),
             36 => Some(Self::WaterMesh),
             37 => Some(Self::Variant),
+            38 => Some(Self::TerrainTile),
+            39 => Some(Self::TerrainLayers),
             _ => None,
         }
     }
@@ -486,11 +509,12 @@ impl AssetKind {
     /// `Dialogue::read`, `Enemy::from_cooked`, `Score::read`, `VoiceLines::read`, `TextureLevel::read`,
     /// `ReflectionProbes::read`, `Playable::from_cooked`, `Motion::read`,
     /// `Ambient::read`, `Mix::read`, `Effects::read`, `EffectSheet::read`, `Foliage::read`, `ScatterSet::read`,
-    /// `WaterMesh::read`, `Variant::read`), and
+    /// `WaterMesh::read`, `Variant::read`, `TerrainTile::read`, `TerrainLayers::read`), and
     /// returns the assets they reference, sorted and without repeats: a mesh's material slots bound to material
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
-    /// set, an effects library's sheets, a character variant's base, materials and attachments' meshes. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
+    /// set, an effects library's sheets, a character variant's base, materials and attachments' meshes, a terrain
+    /// layer table's textures. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
     /// references exactly what its pack says it does. Bytes of a version a kind still reads but no
     /// longer writes go through [`Self::upgrade`] first.
     ///
@@ -643,6 +667,13 @@ impl AssetKind {
             }
             // Wearing it draws its base with its materials and attachments, so they come first.
             Self::Variant => Variant::read(bytes)?.to_variant().references(),
+            // Its layers are its zone's table's, which the zone names.
+            Self::TerrainTile => {
+                TerrainTile::read(bytes)?;
+                Vec::new()
+            }
+            // W13a copies each layer's textures into its arrays, so they come first.
+            Self::TerrainLayers => TerrainLayers::read(bytes)?.references(),
         };
         references.sort_unstable();
         references.dedup();

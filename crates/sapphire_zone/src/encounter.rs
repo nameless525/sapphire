@@ -381,6 +381,7 @@ mod tests {
             encounters: Vec::new(),
             exits: Vec::new(),
             water: Vec::new(),
+            terrain: None,
         };
         let document = EncounterDocument {
             waves: vec![Wave { when: WaveStart::Start, gap: 0, spawners: vec!["north".to_owned()] }],

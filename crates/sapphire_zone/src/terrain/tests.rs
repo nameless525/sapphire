@@ -1,0 +1,375 @@
+use super::tile::{CHANNELS, FILE_VERSION, MAGIC, channel_offsets, file_len};
+use super::*;
+
+const LAYERS: AssetId = AssetId::from_bytes([0x51; 16]);
+const ALBEDO: AssetId = AssetId::from_bytes([0x52; 16]);
+const NORMAL: AssetId = AssetId::from_bytes([0x53; 16]);
+
+fn tile_id(x: i32, z: i32) -> AssetId {
+    let mut bytes = [0x60; 16];
+    bytes[0] = x as u8;
+    bytes[1] = z as u8;
+    AssetId::from_bytes(bytes)
+}
+
+/// A terrain over cells (0, 0) to (1, 1), its `tiles` replaced by `tiles` when given.
+fn document_text(heights: &str, tiles: Option<&str>) -> String {
+    let all: Vec<String> = (0..2)
+        .flat_map(|x| (0..2).map(move |z| (x, z)))
+        .map(|(x, z)| format!(r#"(cell: ({x}, {z}), tile: "{}")"#, tile_id(x, z)))
+        .collect();
+    let tiles = tiles.map_or_else(|| all.join(", "), str::to_owned);
+    format!(
+        r#"(type: "sapphire::zone::TerrainDocument", version: 1, data: (
+            spacing: 1.0,
+            heights: {heights},
+            layers: "{LAYERS}",
+            cells: (min: (0, 0), max: (1, 1)),
+            tiles: [{tiles}],
+        ))"#
+    )
+}
+
+fn refused(text: &str) -> String {
+    TerrainDocument::from_ron(text).expect_err("refused").to_string()
+}
+
+#[test]
+fn a_document_reads_and_lists_its_tiles_by_cell() {
+    let document = TerrainDocument::from_ron(&document_text("(min: -10.0, max: 90.0)", None)).unwrap();
+    let cells: Vec<CellCoord> = document.tiles_by_cell().into_iter().map(|(cell, _)| cell).collect();
+    assert_eq!(cells, document.cells.iter().collect::<Vec<_>>());
+    assert_eq!(document.check_grid(Grid { cell_size: 64.0 }).ok(), Some(65));
+    assert_eq!(document.check_grid(Grid { cell_size: 16.0 }).ok(), Some(17));
+}
+
+#[test]
+fn each_refusal_names_its_field() {
+    let range = "(min: 0.0, max: 50.0)";
+    let spacing = document_text(range, None).replace("spacing: 1.0", "spacing: 2.0");
+    assert!(refused(&spacing).contains("`spacing`"), "{}", refused(&spacing));
+    for heights in
+        ["(min: 5.0, max: 5.0)", "(min: 9.0, max: 1.0)", "(min: 0.0, max: inf)", "(min: NaN, max: 1.0)"]
+    {
+        let error = refused(&document_text(heights, None));
+        assert!(error.contains("`heights`"), "{heights}: {error}");
+    }
+    let cells = document_text(range, None).replace("max: (1, 1)", "max: (-1, 1)");
+    assert!(refused(&cells).contains("`cells`"), "{}", refused(&cells));
+
+    let mut tiles: Vec<String> = (0..2)
+        .flat_map(|x| (0..2).map(move |z| (x, z)))
+        .map(|(x, z)| format!(r#"(cell: ({x}, {z}), tile: "{}")"#, tile_id(x, z)))
+        .collect();
+    let outside = format!(r#"{}, (cell: (2, 0), tile: "{}")"#, tiles.join(", "), tile_id(2, 0));
+    let error = refused(&document_text(range, Some(&outside)));
+    assert!(error.contains("`tiles[4].cell`") && error.contains("outside"), "{error}");
+    let twice = format!(r#"{}, (cell: (1, 1), tile: "{}")"#, tiles.join(", "), tile_id(5, 5));
+    assert!(refused(&document_text(range, Some(&twice))).contains("`tiles[4].cell`"));
+    let shared = format!(r#"{}, (cell: (0, 0), tile: "{}")"#, tiles[1..].join(", "), tile_id(0, 1));
+    assert!(refused(&document_text(range, Some(&shared))).contains("`tiles[3].tile`"));
+    tiles.remove(2);
+    let missing = refused(&document_text(range, Some(&tiles.join(", "))));
+    assert!(missing.contains("`tiles`") && missing.contains("cell (1, 0) has no tile"), "{missing}");
+
+    let document = TerrainDocument::from_ron(&document_text(range, None)).unwrap();
+    for cell_size in [17.0, 3.0] {
+        let error = document.check_grid(Grid { cell_size }).unwrap_err().to_string();
+        assert!(error.contains("`grid.cell_size`"), "{error}");
+    }
+    let mut far = document;
+    far.cells.max = [300, 1];
+    assert!(far.check_grid(Grid { cell_size: 64.0 }).unwrap_err().to_string().contains("`cells`"));
+}
+
+fn layers_text(layers: &[&str]) -> String {
+    format!(
+        r#"(type: "sapphire::zone::TerrainLayersDocument", version: 1, data: (layers: [{}]))"#,
+        layers.join(", ")
+    )
+}
+
+fn layer(name: &str, low: Option<u8>) -> String {
+    let low = low.map_or_else(String::new, |low| format!(", low: Some({low})"));
+    format!(r#"(name: "{name}", albedo: "{ALBEDO}", normal: "{NORMAL}", tiling: 4.0{low})"#)
+}
+
+#[test]
+fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
+    let names = ["grass", "rock", "sand", "soil", "moss", "snow"];
+    let entries: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| layer(name, (index >= 4).then(|| index as u8 - 3)))
+        .collect();
+    let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let document = TerrainLayersDocument::from_ron(&layers_text(&refs)).unwrap();
+    let cooked = document.cook();
+    assert_eq!(cooked.low, [0, 1, 2, 3, 1, 2]);
+    let bytes = cooked.to_cooked().unwrap();
+    let read = TerrainLayers::read(&bytes).unwrap();
+    assert_eq!(read.references(), {
+        let mut both = vec![ALBEDO, NORMAL];
+        both.sort_unstable();
+        both
+    });
+
+    let error =
+        |layers: &[&str]| TerrainLayersDocument::from_ron(&layers_text(layers)).unwrap_err().to_string();
+    assert!(error(&[]).contains("`layers`"));
+    let nine: Vec<String> =
+        (0..9).map(|index| layer(&format!("l{index}"), (index >= 4).then_some(0))).collect();
+    assert!(error(&nine.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers`"));
+    assert!(error(&[&layer("a", Some(0))]).contains("`layers[0].low`"));
+    let five: Vec<String> = (0..5).map(|index| layer(&format!("l{index}"), None)).collect();
+    assert!(error(&five.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers[4].low`"));
+    let past: Vec<String> =
+        (0..5).map(|index| layer(&format!("l{index}"), (index == 4).then_some(4))).collect();
+    assert!(error(&past.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers[4].low`"));
+    let flat = layer("a", None).replace("tiling: 4.0", "tiling: 0.0");
+    assert!(error(&[&flat]).contains("`layers[0].tiling`"));
+    assert!(error(&[&layer("a", None), &layer("a", None)]).contains("`layers[1].name`"));
+}
+
+#[test]
+fn a_control_map_packs_its_fields_bit_for_bit() {
+    let control = Control { base: 5, overlay: 2, blend: 200, hole: true, no_navigation: true };
+    let bits = control.pack();
+    assert_eq!(bits, 5 | 2 << 4 | 200 << 8 | 1 << 16 | 1 << 17);
+    assert_eq!(Control::unpack(bits), control);
+    assert_eq!(Control::USED, 0x0003_ff77, "bits 3, 7 and 18 to 31 are spare");
+}
+
+/// A tile of `side` whose height rises along +X and +Z, layer 1 over 0 at half.
+fn sloped(side: u32) -> TileFile {
+    let mut tile = TileFile::filled(
+        side,
+        Control { base: 0, overlay: 1, blend: 128, ..Control::default() },
+        [255; 4],
+        0,
+        [0, 0],
+    );
+    for j in 0..side {
+        for i in 0..side {
+            tile.heights[(j * side + i) as usize] = (i * 100 + j) as u16;
+            tile.cover[(j * side + i) as usize] = [i as u8, j as u8];
+        }
+    }
+    tile
+}
+
+#[test]
+fn a_tile_writes_and_reads_its_file_byte_for_byte() {
+    let tile = sloped(17);
+    let bytes = tile.to_bytes();
+    assert_eq!(bytes.len(), file_len(17));
+    assert_eq!(bytes.len(), 64 + 17 * 17 * 12);
+    assert_eq!(channel_offsets(17), [64, 64 + 289 * 4, 64 + 289 * 8, 64 + 289 * 10]);
+    let read = TileFile::read(&bytes).unwrap();
+    assert_eq!(read, tile);
+    assert_eq!(read.to_bytes(), bytes);
+    // A region is byte ranges: (3, 2) of the heights is where the header says.
+    let at = channel_offsets(17)[2] + (2 * 17 + 3) * 2;
+    assert_eq!(u16::from_le_bytes([bytes[at], bytes[at + 1]]), 302);
+}
+
+#[test]
+fn a_malformed_header_is_refused() {
+    let good = sloped(17).to_bytes();
+    let header = |edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut bytes = good.clone();
+        edit(&mut bytes);
+        match TileFile::read(&bytes) {
+            Err(TileError::Header(problem)) => problem,
+            other => panic!("not a header's refusal: {other:?}"),
+        }
+    };
+    assert!(header(&|bytes| bytes.truncate(10)).contains("64 bytes"));
+    assert!(header(&|bytes| bytes[0] = b'X').contains("not a tile's"));
+    assert!(
+        header(&|bytes| bytes[4..8].copy_from_slice(&(FILE_VERSION + 1).to_le_bytes())).contains("version")
+    );
+    assert!(header(&|bytes| bytes[8..12].copy_from_slice(&2u32.to_le_bytes())).contains("samples a side"));
+    assert!(
+        header(&|bytes| bytes[12..16].copy_from_slice(&(CHANNELS - 1).to_le_bytes())).contains("channels")
+    );
+    assert!(header(&|bytes| bytes[24..28].copy_from_slice(&0u32.to_le_bytes())).contains("channel 1"));
+    assert!(header(&|bytes| bytes[56] = 1).contains("reserved"));
+    assert!(header(&|bytes| bytes[48] ^= 4).contains("body"));
+    assert!(header(&|bytes| bytes.push(0)).contains("bytes"));
+    assert!(header(&|bytes| bytes[8..12].copy_from_slice(&19u32.to_le_bytes())).contains("channel 1"));
+    assert_eq!(&good[..4], &MAGIC);
+}
+
+#[test]
+fn a_tiles_samples_are_checked_for_a_cook() {
+    let tile = sloped(17);
+    tile.check(17, 16.0, 2).unwrap();
+    assert_eq!(tile.check(33, 32.0, 2), Err(TileError::Side { found: 17, expected: 33, cell_size: 32.0 }));
+    let error = tile.check(17, 16.0, 1).unwrap_err().to_string();
+    assert!(error.contains("sample (0, 0)") && error.contains("overlay layer 1"), "{error}");
+    let mut spare = tile.clone();
+    spare.control[5] |= 1 << 3;
+    assert!(spare.check(17, 16.0, 2).unwrap_err().to_string().contains("spare"));
+    let mut edge = tile.clone();
+    edge.control[16] |= Control::HOLE;
+    assert!(edge.check(17, 16.0, 2).unwrap_err().to_string().contains("sample (16, 0)"));
+    let mut top = tile.clone();
+    top.control[16 * 17 + 3] |= Control::NO_NAVIGATION;
+    assert!(top.check(17, 16.0, 2).unwrap_err().to_string().contains("sample (3, 16)"));
+    let mut tint = tile;
+    tint.tint[2 * 17 + 5][3] = 254;
+    let error = tint.check(17, 16.0, 2).unwrap_err().to_string();
+    assert!(error.contains("sample (5, 2)") && error.contains("tint's spare fourth byte to 254"), "{error}");
+}
+
+#[test]
+fn halving_keeps_every_second_sample_and_any_hole() {
+    let mut tile = sloped(17);
+    tile.control[(5 * 17 + 3) as usize] |= Control::HOLE;
+    let half = halve(&tile);
+    assert_eq!(half.side, 9);
+    for j in 0..9 {
+        for i in 0..9 {
+            assert_eq!(half.height(i, j), tile.height(i * 2, j * 2));
+            assert_eq!(half.cover[(j * 9 + i) as usize], tile.cover[(j * 2 * 17 + i * 2) as usize]);
+            let hole = (i, j) == (1, 2);
+            assert_eq!(half.control(i, j).hole, hole, "({i}, {j})");
+            assert_eq!(half.control(i, j).overlay, 1);
+        }
+    }
+    half.check(9, 16.0, 2).unwrap();
+}
+
+#[test]
+fn seams_are_held_equal_and_a_halved_pair_still_meets() {
+    // Two tiles side by side along +X: the right one's -X column is the left one's +X column.
+    let left = sloped(17);
+    let mut right = sloped(17);
+    for j in 0..17 {
+        for i in 0..17 {
+            right.heights[(j * 17 + i) as usize] = left.height(16, j) + i as u16;
+        }
+        right.cover[(j * 17) as usize] = left.cover[(j * 17 + 16) as usize];
+    }
+    let pair = [(CellCoord { x: 0, z: 0 }, &left), (CellCoord { x: 1, z: 0 }, &right)];
+    check_seams(pair.iter().copied()).unwrap();
+    let (half_left, half_right) = (halve(&left), halve(&right));
+    for j in 0..9 {
+        assert_eq!(half_left.height(8, j), half_right.height(0, j));
+    }
+    let mut cracked = right.clone();
+    cracked.heights[(4 * 17) as usize] += 1;
+    let error =
+        check_seams([(CellCoord { x: 0, z: 0 }, &left), (CellCoord { x: 1, z: 0 }, &cracked)].into_iter())
+            .unwrap_err()
+            .to_string();
+    assert!(
+        error.contains("`tiles`") && error.contains("+X edge's heights") && error.contains("sample 4"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_seam_holds_every_channel_but_each_squares_own_bits() {
+    let below = sloped(17);
+    let mut above = sloped(17);
+    for i in 0..17 {
+        let (ours, theirs) = (i as usize, (16 * 17 + i) as usize);
+        above.heights[ours] = below.heights[theirs];
+        above.cover[ours] = below.cover[theirs];
+    }
+    // A hole and no navigation are each square's, keyed by its -X -Z sample: the upper tile's first row may hold
+    // them where the lower tile's last row can't.
+    above.control[3] |= Control::HOLE | Control::NO_NAVIGATION;
+    let at = |tile: &TileFile| {
+        [(CellCoord { x: 4, z: -2 }, below.clone()), (CellCoord { x: 4, z: -1 }, tile.clone())]
+    };
+    let check = |tile: &TileFile| {
+        let pair = at(tile);
+        check_seams(pair.iter().map(|(cell, tile)| (*cell, tile)))
+    };
+    check(&above).unwrap();
+    type Crack = fn(&mut TileFile);
+    let channels: [(&str, Crack); 4] = [
+        ("heights", |tile| tile.heights[5] += 1),
+        ("control", |tile| tile.control[5] ^= 1 << 8),
+        ("tint", |tile| tile.tint[5][1] = 7),
+        ("cover", |tile| tile.cover[5][0] ^= 1),
+    ];
+    for (channel, edit) in channels {
+        let mut cracked = above.clone();
+        edit(&mut cracked);
+        let error = check(&cracked).unwrap_err().to_string();
+        let expected = format!("cell (4, -2)'s +Z edge's {channel} differs from cell (4, -1)'s at sample 5");
+        assert!(error.contains("`tiles`") && error.contains(&expected), "{error}");
+    }
+}
+
+#[test]
+fn cells_at_the_ends_of_i32_are_refused_by_their_reach_without_overflow() {
+    let mut document = TerrainDocument::from_ron(&document_text("(min: 0.0, max: 10.0)", None)).unwrap();
+    for (min, max) in [([i32::MAX - 1, 0], [i32::MAX, 1]), ([i32::MIN, 0], [i32::MIN + 1, 1])] {
+        document.cells = CellRange { min, max };
+        for cell_size in [64.0, 2.0] {
+            let error = document.check_grid(Grid { cell_size }).unwrap_err().to_string();
+            assert!(error.contains("`cells`") && error.contains("reach past"), "{error}");
+        }
+    }
+    // Seams at the edge of `i32` look for no neighbour past it.
+    let tile = sloped(17);
+    let edge =
+        [(CellCoord { x: i32::MAX, z: i32::MAX }, &tile), (CellCoord { x: i32::MIN, z: i32::MIN }, &tile)];
+    check_seams(edge.into_iter()).unwrap();
+}
+
+#[test]
+fn metres_are_exact_at_both_ends_of_any_range() {
+    for (min, max) in [(0.0, 100.0), (-16_384.0, 16_384.0), (-3.7, 61.3), (0.1, 0.3), (-16_384.0, -16_383.9)]
+    {
+        assert_eq!(metres(0, min, max), min);
+        assert_eq!(metres(u16::MAX, min, max), max);
+        let mut last = min;
+        for value in [1, 255, 32_767, 65_534] {
+            let now = metres(value, min, max);
+            assert!(now >= last && now <= max, "{value} over {min} to {max}: {now}");
+            last = now;
+        }
+    }
+    assert_eq!(metres(1, -16_384.0, 16_384.0), -16_383.5, "the widest range steps 0.5 m");
+}
+
+#[test]
+fn a_field_cell_holds_the_heights_whole_and_a_bit_a_hole() {
+    let mut tile = sloped(17);
+    tile.control[(3 * 17 + 15) as usize] |= Control::HOLE;
+    let cell = field_cell(CellCoord { x: 2, z: -1 }, &tile);
+    assert_eq!(cell.heights, tile.heights);
+    assert_eq!(cell.holes.len(), hole_words(17));
+    assert_eq!(hole_words(17), 8, "256 squares");
+    let field =
+        CookedTerrainField { spacing: 1.0, side: 17, height_min: 0.0, height_max: 100.0, cells: vec![cell] };
+    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).unwrap();
+    let archived = rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).unwrap();
+    archived.validate(Grid { cell_size: 16.0 }).unwrap();
+    let cell = archived.cell(CellCoord { x: 2, z: -1 }).unwrap();
+    let holes: Vec<(u32, u32)> =
+        (0..16).flat_map(|j| (0..16).map(move |i| (i, j))).filter(|&(i, j)| cell.is_hole(17, i, j)).collect();
+    assert_eq!(holes, [(15, 3)]);
+    assert_eq!(archived.metres(u16::MAX), 100.0);
+    assert_eq!(archived.metres(0), 0.0);
+    assert!(archived.validate(Grid { cell_size: 32.0 }).is_err(), "a side another grid's cells don't have");
+}
+
+#[test]
+fn a_cooked_tile_reads_back_and_refuses_a_spare_bit() {
+    let tile = TerrainTile::of(CellCoord { x: 1, z: 2 }, halve(&sloped(17)), MOBILE_STEP, -5.0, 45.0);
+    assert_eq!(tile.spacing, 2.0);
+    let bytes = tile.to_cooked().unwrap();
+    let read = TerrainTile::read(&bytes).unwrap();
+    assert_eq!(read.side, 9);
+    assert_eq!(read.metres(0, 0), -5.0);
+    let mut spare = tile;
+    spare.control[0] |= 1 << 31;
+    assert!(TerrainTile::read(&spare.to_cooked().unwrap()).unwrap_err().to_string().contains("spare"));
+}

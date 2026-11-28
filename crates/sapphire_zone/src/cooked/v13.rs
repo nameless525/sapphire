@@ -6,9 +6,10 @@ use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v15::SimulationV15;
 use super::{
     CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
-    ZonePresentation, ZoneSimulation,
+    ZonePresentation,
 };
 use crate::atmosphere::CookedAtmosphere;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
@@ -24,7 +25,7 @@ pub(super) const VERSION: u32 = 13;
 #[type_path = "sapphire::zone"]
 #[type_name = "Zone"]
 pub(super) struct ZoneV13 {
-    pub simulation: ZoneSimulation,
+    pub simulation: SimulationV15,
     pub presentation: PresentationV13,
 }
 
@@ -117,7 +118,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
         atmosphere,
     } = old.presentation;
     Ok(Zone {
-        simulation: old.simulation,
+        simulation: old.simulation.into(),
         presentation: ZonePresentation {
             cell_size,
             backdrop,
@@ -138,6 +139,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             weather_plan,
             foliage,
             atmosphere,
+            terrain: None,
         },
     })
 }
@@ -147,7 +149,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();
     let old = ZoneV13 {
-        simulation,
+        simulation: simulation.into(),
         presentation: PresentationV13 {
             cell_size: presentation.cell_size,
             backdrop: presentation.backdrop,

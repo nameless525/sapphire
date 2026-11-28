@@ -67,6 +67,9 @@
 //!   pack and load a foliage document's kinds and a zone's per-cell scatter sets. Their format, checks and
 //!   placement are `sapphire_zone::foliage`'s. A lake's or a river's drawn surface (`.swater`, M6 W3a):
 //!   [`AssetKind::WaterMesh`], its mesh and info texture, a zone's sub-asset (`sapphire_zone::water`).
+//! - Terrain (`.sterrain` and `.sterrainlayers`, M6 W12a): [`AssetKind::TerrainTile`] packs and loads a zone's
+//!   cooked tile a cell, a sub-asset of the zone, and [`AssetKind::TerrainLayers`] a terrain's layer table.
+//!   Their format and checks are `sapphire_zone::terrain`'s; the simulation's heights ride inline in the zone.
 //! - Costume and skin variants ([`variant`], `.svariant`, M6 C9): a character's other looks over one base mesh,
 //!   its slots by index drawn with other materials or hidden, and static meshes at its joints.
 //! - Animation graphs (M2 N3, spec §5.13): [`graph`], the RON documents (cooked to `.sgraph`) that say

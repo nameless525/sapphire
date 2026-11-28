@@ -541,6 +541,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
         weather_plan: None,
         foliage: None,
         volumes: Vec::new(),
+        terrain: None,
     }
     .with_place_ids();
     zone.check().map_err(|error| invalid(format!("{preset}: the zone it makes: {error}")))?;

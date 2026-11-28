@@ -93,6 +93,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             encounters,
             exits,
             water: Vec::new(),
+            terrain: None,
         },
         presentation: ZonePresentation {
             cell_size,
@@ -114,6 +115,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             weather_plan: None,
             foliage: None,
             atmosphere: CookedAtmosphere::default(),
+            terrain: None,
         },
     })
 }

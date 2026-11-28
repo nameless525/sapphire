@@ -222,7 +222,9 @@ fn uploads_are_plain_cooked_data() {
                 | AssetKind::Foliage
                 | AssetKind::Scatter
                 | AssetKind::WaterMesh
-                | AssetKind::Variant => {
+                | AssetKind::Variant
+                | AssetKind::TerrainTile
+                | AssetKind::TerrainLayers => {
                     unreachable!("music and voice never go to the uploader")
                 }
                 AssetKind::TextureLevel => unreachable!("these assets include no texture level"),

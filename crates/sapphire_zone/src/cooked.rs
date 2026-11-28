@@ -30,6 +30,9 @@ use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
+use crate::terrain::{
+    ArchivedCookedTerrainField, ArchivedCookedZoneTerrain, CookedTerrainField, CookedZoneTerrain,
+};
 use crate::water::{
     ArchivedCookedWaterVolume, ArchivedWaterShape, CookedWaterSurface, CookedWaterVolume, MAX_BODIES,
     WaterKind, WaterShape, WaterSurface, check_shore_margin,
@@ -41,6 +44,7 @@ mod v11;
 mod v12;
 mod v13;
 mod v14;
+mod v15;
 mod v8;
 mod v9;
 
@@ -63,16 +67,17 @@ impl Versioned for Zone {
     /// halves (M6 W2). 10: rooms, in the presentation's (M6 U5). 11: a weather plan, in the presentation's
     /// (M6 W8a). 12: foliage's scatter sets, in the presentation's (M6 G1a). 13: atmosphere volumes, in the
     /// presentation's (M6 V1). 14: each water surface's drawn mesh, in the presentation's (M6 W3a). 15: each
-    /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). Versions 8 to 14 are still read
+    /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
+    /// simulation's and its tiles in the presentation's (M6 W12a). Versions 8 to 15 are still read
     /// ([`Zone::upgrade`]).
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
 }
 
 impl Versioned for ZoneSimulation {
     /// [`Zone::VERSION`] as of the last change to this half, which the digest names: a change to the
     /// presentation's alone bumps that and not this, so no replay's digest moves with it. 5: M3 P3. Water
     /// (M6 W2) left it there: the digest writes a water section only for a zone with water, so every zone
-    /// without keeps its digest.
+    /// without keeps its digest. So did terrain (M6 W12a), whose section is written only for a zone with terrain.
     const VERSION: u32 = 5;
 }
 
@@ -100,6 +105,8 @@ pub struct ZoneSimulation {
     pub exits: Vec<CookedExit>,
     /// Its water's volumes, by ascending ID, which [`WaterVolumes`](crate::water::WaterVolumes) asks.
     pub water: Vec<CookedWaterVolume>,
+    /// Its terrain's heights and holes (M6 W12a), whole on every cook: the [`terrain`](crate::terrain) module.
+    pub terrain: Option<CookedTerrainField>,
 }
 
 /// A way out of a zone ([`Exit`](crate::Exit)). Only the IDs and the pack's name say where it goes: nothing of
@@ -253,6 +260,9 @@ pub struct ZonePresentation {
     pub foliage: Option<CookedZoneFoliage>,
     /// Its atmosphere volumes and the looks they name (M6 V1): the [`atmosphere`](crate::atmosphere) module.
     pub atmosphere: CookedAtmosphere,
+    /// Its terrain's layer table and a tile a cell at the cook's spacing (M6 W12a), one for each of
+    /// [`ZoneSimulation::terrain`]'s cells: the [`terrain`](crate::terrain) module.
+    pub terrain: Option<CookedZoneTerrain>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -372,9 +382,9 @@ impl Zone {
     /// already at this version, which are left for the reader to check. Version 8 reads as a zone with no water,
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
-    /// no drawn water, version 14 as one with no river readings, each with the digest it had (cooker rule 2, for
-    /// one release); none of them has a river's reading, none before 14 a water surface's mesh, and none before
-    /// 13 atmosphere volumes. Any other version is
+    /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, each with the
+    /// digest it had (cooker rule 2, for one release); none of them has terrain, none before 15 a river's reading,
+    /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -389,6 +399,7 @@ impl Zone {
             v12::VERSION => v12::read(bytes)?,
             v13::VERSION => v13::read(bytes)?,
             v14::VERSION => v14::read(bytes)?,
+            v15::VERSION => v15::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -591,9 +602,9 @@ impl ArchivedZone {
     }
 
     /// What the zone names without holding: the meshes of its cells and instances, its probe grid, its
-    /// reflection probes, its sky material, its water's materials and meshes and its foliage's kinds and scatter
-    /// sets, for
-    /// the world to ask for and let go of, and for a packer to place. Sorted, without repeats.
+    /// reflection probes, its sky material, its water's materials and meshes, its foliage's kinds and scatter
+    /// sets, and its terrain's layer table and tiles, for the world to ask for and let go of, and for a packer to
+    /// place. Sorted, without repeats.
     pub fn presentation_references(&self) -> Vec<AssetId> {
         let presentation = &self.presentation;
         let contents = presentation
@@ -612,6 +623,8 @@ impl ArchivedZone {
         let foliage = presentation.foliage.as_ref().into_iter().flat_map(|foliage| {
             std::iter::once(foliage.foliage).chain(foliage.cells.iter().map(|cell| cell.scatter))
         });
+        let terrain =
+            presentation.terrain.as_ref().into_iter().flat_map(ArchivedCookedZoneTerrain::references);
         let mut references: Vec<AssetId> = meshes
             .chain(instances)
             .chain(probes)
@@ -619,6 +632,7 @@ impl ArchivedZone {
             .chain(sky)
             .chain(water)
             .chain(foliage)
+            .chain(terrain)
             .collect();
         references.sort_unstable();
         references.dedup();
@@ -725,6 +739,11 @@ impl ArchivedZone {
                 digest.water(body);
             }
         }
+        // Likewise for terrain (M6 W12a): every cell's heights and holes, the same from every cook.
+        if let Some(terrain) = simulation.terrain.as_ref() {
+            digest.bytes(b"terrain");
+            digest.terrain(terrain);
+        }
         Ok(digest.finish())
     }
 
@@ -792,7 +811,20 @@ impl ArchivedZone {
             let invalid = |problem| ZoneError::invalid(format!("exit `{}`", exit.name.as_str()), problem);
             check_name(exit.pack.as_str()).map_err(invalid)?;
         }
-        validate_water(simulation)
+        validate_water(simulation)?;
+        self.validate_terrain()
+    }
+
+    /// Whether its terrain's field is one a cook would write on its grid, and its tiles one for each of its cells.
+    fn validate_terrain(&self) -> Result<(), ZoneError> {
+        match (self.simulation.terrain.as_ref(), self.presentation.terrain.as_ref()) {
+            (None, None) => Ok(()),
+            (Some(field), Some(tiles)) => {
+                field.validate(self.presentation.grid())?;
+                tiles.validate(field)
+            }
+            _ => Err(ZoneError::invalid("terrain", "it's in one half of the zone and not the other")),
+        }
     }
 
     fn validate_presentation(&self) -> Result<(), ZoneError> {
@@ -1104,6 +1136,26 @@ impl Digest {
         self.u32(u32::from(body.swim));
     }
 
+    /// Its spacing, side and range, then each cell's coordinates, heights and holes, in order.
+    fn terrain(&mut self, terrain: &ArchivedCookedTerrainField) {
+        self.floats(&[terrain.spacing.to_native()]);
+        self.u32(terrain.side.to_native());
+        self.floats(&[terrain.height_min.to_native(), terrain.height_max.to_native()]);
+        self.u32(terrain.cells.len() as u32);
+        for cell in terrain.cells.iter() {
+            let [x, z] = cell.coord();
+            self.u32(x as u32);
+            self.u32(z as u32);
+            let heights: Vec<u8> =
+                cell.heights.iter().flat_map(|value| value.to_native().to_le_bytes()).collect();
+            self.bytes(&heights);
+            self.u32(cell.holes.len() as u32);
+            for word in cell.holes.iter() {
+                self.u32(word.to_native());
+            }
+        }
+    }
+
     /// With their length, so what follows can't read as part of them.
     fn bytes(&mut self, bytes: &[u8]) {
         self.u64(bytes.len() as u64);
@@ -1272,6 +1324,7 @@ mod tests {
             joined_colliders: None,
             water: std::collections::BTreeMap::new(),
             rivers: std::collections::BTreeMap::new(),
+            terrain: None,
         }
     }
 
@@ -2465,5 +2518,166 @@ mod tests {
         let kept = Zone::upgrade(&v14::write(&atmosphere)).expect("reads").expect("rewritten");
         let kept = Zone::read(&kept).expect("read").presentation.atmosphere.to_native();
         assert_eq!(kept, atmosphere.presentation.atmosphere, "atmosphere volumes come through");
+    }
+
+    /// [`zone`] with terrain over cells (0, 0) and (1, 0) of its 32 m grid: heights rising along +X and a hole in
+    /// the first, a tile each in the presentation.
+    fn terrain_zone() -> Zone {
+        use crate::terrain::{
+            CookedFieldCell, CookedTerrainCell, CookedTerrainField, CookedZoneTerrain, hole_words,
+        };
+        let mut zone = zone();
+        let side = 33;
+        let cell = |x: i32| {
+            let heights =
+                (0..side * side).map(|index| ((x as u32 * 32 + index % side) * 100) as u16).collect();
+            let mut holes = vec![0; hole_words(side)];
+            if x == 0 {
+                holes[3] = 1 << 7;
+            }
+            CookedFieldCell { coord: [x, 0], heights, holes }
+        };
+        zone.simulation.terrain = Some(CookedTerrainField {
+            spacing: 1.0,
+            side,
+            height_min: -4.0,
+            height_max: 60.0,
+            cells: vec![cell(0), cell(1)],
+        });
+        let tile =
+            |x: i32| CookedTerrainCell { coord: [x, 0], tile: AssetId::from_bytes([0x40 + x as u8; 16]) };
+        zone.presentation.terrain = Some(CookedZoneTerrain {
+            layers: AssetId::from_bytes([0x3f; 16]),
+            spacing: 1.0,
+            side,
+            height_min: -4.0,
+            height_max: 60.0,
+            cells: vec![tile(0), tile(1)],
+        });
+        zone
+    }
+
+    /// [`digest_pins`] for a zone with terrain, which only such a zone's digest writes: its heights and holes move
+    /// it from the same zone's without, and it's pinned the same way (`sapphire_zone terrain digest` in a job's
+    /// log). The presentation's tiles, which differ by cook, aren't in it.
+    #[test]
+    fn terrain_moves_the_digest_and_is_pinned() {
+        use std::io::Write as _;
+
+        let colliders = colliders();
+        let digest_of = |zone: &Zone| {
+            let bytes = zone.to_cooked().expect("write");
+            Zone::read(&bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        let terrain = terrain_zone();
+        let digest = digest_of(&terrain);
+        assert_ne!(digest, digest_of(&zone()), "terrain is in the digest");
+        let mut mobile = terrain.clone();
+        let tiles = mobile.presentation.terrain.as_mut().expect("terrain");
+        (tiles.spacing, tiles.side) = (2.0, 17);
+        assert_eq!(digest_of(&mobile), digest, "a cook's tiles aren't");
+        let mut hole = terrain.clone();
+        hole.simulation.terrain.as_mut().expect("terrain").cells[1].holes[0] = 1;
+        assert_ne!(digest_of(&hole), digest, "a hole is");
+        let line = format!("sapphire_zone terrain digest {digest:#018x} on {}\n", std::env::consts::ARCH);
+        std::io::stderr().write_all(line.as_bytes()).expect("stderr takes it");
+        assert_eq!(digest, 0x7a4c_e71a_551d_0cf6, "the terrain digest moved; {line}");
+    }
+
+    /// What a reader leans on of a zone's terrain is checked, whatever wrote it.
+    #[test]
+    fn a_zones_terrain_is_checked_in_both_halves() {
+        let refused = |edit: &dyn Fn(&mut Zone), expected: &str| {
+            let mut zone = terrain_zone();
+            edit(&mut zone);
+            let message = Zone::read(&zone.to_cooked().expect("write")).expect_err(expected).to_string();
+            assert!(message.contains(expected), "{expected}: {message}");
+        };
+        Zone::read(&terrain_zone().to_cooked().expect("write")).expect("a cook's terrain reads");
+        let field = |zone: &mut Zone| zone.simulation.terrain.as_mut().expect("terrain").clone();
+        let set = |zone: &mut Zone, field| zone.simulation.terrain = Some(field);
+        refused(&|zone| zone.presentation.terrain = None, "one half of the zone");
+        refused(&|zone| zone.presentation.cell_size = 16.0, "isn't a 16 m cell's");
+        refused(
+            &|zone| {
+                let mut terrain = field(zone);
+                terrain.cells[1].heights[0] += 1;
+                set(zone, terrain);
+            },
+            "differ from a neighbour's at edge sample 0",
+        );
+        refused(
+            &|zone| {
+                let mut terrain = field(zone);
+                terrain.cells.swap(0, 1);
+                set(zone, terrain);
+            },
+            "ascending",
+        );
+        refused(
+            &|zone| {
+                let mut terrain = field(zone);
+                terrain.cells[0].heights.pop();
+                set(zone, terrain);
+            },
+            "doesn't hold",
+        );
+        refused(
+            &|zone| {
+                let mut terrain = field(zone);
+                terrain.height_max = -10.0;
+                set(zone, terrain);
+            },
+            "span",
+        );
+        refused(&|zone| zone.presentation.terrain.as_mut().expect("terrain").side = 32, "aren't its field's");
+        refused(&|zone| _ = zone.presentation.terrain.as_mut().expect("terrain").cells.pop(), "one for each");
+        // Cells at the ends of `i32`: refused by their reach, with no overflow finding a neighbour.
+        for (x, z) in [(i32::MAX - 1, 0), (i32::MIN, 0), (0, i32::MAX - 1), (0, i32::MIN)] {
+            refused(
+                &|zone| {
+                    let mut terrain = field(zone);
+                    let next = |a: i32, b: i32| if a == 0 { [a, b + 1] } else { [a + 1, b] };
+                    terrain.cells[0].coord = [x, z];
+                    terrain.cells[1].coord = next(x, z);
+                    set(zone, terrain);
+                    let tiles = &mut zone.presentation.terrain.as_mut().expect("terrain").cells;
+                    tiles[0].coord = [x, z];
+                    tiles[1].coord = next(x, z);
+                },
+                "reaches past",
+            );
+        }
+    }
+
+    /// A terrain's field is the cook's, so a document's own simulation refuses one by its field.
+    #[test]
+    fn a_documents_simulation_leaves_its_terrain_to_the_cook() {
+        let mut document = document();
+        document.simulation().expect("no terrain, no refusal");
+        document.terrain = Some(AssetId::from_bytes([0x3e; 16]));
+        let message = document.simulation().expect_err("refused").to_string();
+        assert!(message.contains("`terrain`") && message.contains("cooked zone"), "{message}");
+    }
+
+    /// Version 15 bytes, as M6 H3a cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no terrain whose bytes are those it had at this version and whose digest is the one
+    /// it had.
+    #[test]
+    fn a_version_15_zone_upgrades_to_one_without_terrain() {
+        let current = river_zone();
+        let old = v15::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 15") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 15 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let dropped = Zone::upgrade(&v15::write(&terrain_zone())).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.simulation.terrain.is_none() && read.presentation.terrain.is_none(), "no terrain");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&zone().to_cooked().expect("write")), "the digest it had");
     }
 }

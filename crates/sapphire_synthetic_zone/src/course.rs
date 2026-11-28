@@ -238,6 +238,7 @@ pub fn document() -> ZoneDocument {
         weather_plan: None,
         foliage: None,
         volumes: Vec::new(),
+        terrain: None,
     }
 }
 

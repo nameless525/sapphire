@@ -114,6 +114,7 @@ use crate::ids;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
+use crate::terrain::{CookedTerrainField, CookedZoneTerrain};
 use crate::water::{CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind};
 use crate::weather::{self, ZoneWeatherPlan};
 
@@ -211,6 +212,11 @@ pub struct ZoneDocument {
     /// presentation alone: the [`atmosphere`] module. At most [`atmosphere::MAX_VOLUMES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<AtmosphereVolume>,
+    /// Its ground as a height field (M6 W12a): a `.terrain.ron` source, by its sidecar's ID, which the cook makes a
+    /// tile a cell of for the presentation and a field of every cell's heights for the simulation: the
+    /// [`terrain`](crate::terrain) module. Its cells are a whole number of 2 m steps across.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<AssetId>,
 }
 
 impl Versioned for ZoneDocument {
@@ -577,6 +583,9 @@ pub struct ZoneGeometry {
     /// Each river's stretches, falls and effect sites (M6 H3a, [`crate::water::river`]), by the body's name: a
     /// river the cook read none for has none.
     pub rivers: BTreeMap<String, CookedRiver>,
+    /// The document's `terrain` as the cook made it (M6 W12a): its field for the simulation and its tiles at the
+    /// cook's spacing for the presentation.
+    pub terrain: Option<(CookedTerrainField, CookedZoneTerrain)>,
 }
 
 impl ZoneDocument {
@@ -742,6 +751,14 @@ impl ZoneDocument {
             let field = format!("splines[{index}].points");
             check_points(spline.points.len(), |point| spline.points[point]).map_err(invalid(field))?;
         }
+        if self.terrain.is_some() {
+            crate::terrain::tile_side(self.grid).map_err(invalid("grid.cell_size".to_owned()))?;
+            if self.navigation.is_some() {
+                // Until W12c bakes over the field, a navmesh from the colliders alone would walk through hills.
+                let problem = "a navmesh isn't baked over terrain yet (M6 W12c), so a zone with `terrain` asks for none";
+                return Err(ZoneError::invalid("navigation", problem));
+            }
+        }
         if let Some(navigation) = &self.navigation {
             self.check_navigation(navigation)?;
         }
@@ -893,8 +910,21 @@ impl ZoneDocument {
         Ok(())
     }
 
-    /// What the simulation reads of this document, with stable IDs, in ID order.
+    /// What the simulation reads of this document, with stable IDs, in ID order. A document that names a
+    /// `terrain` is refused by that field: its field of heights is the cook's to make from the tiles, as the
+    /// navigation is, so only a cooked zone holds it (M6 W12a).
     pub fn simulation(&self) -> Result<ZoneSimulation, ZoneError> {
+        if self.terrain.is_some() {
+            return Err(ZoneError::invalid(
+                "terrain",
+                "its field of heights is the cook's to make from its tiles: read the cooked zone",
+            ));
+        }
+        self.simulation_but_terrain()
+    }
+
+    /// [`Self::simulation`] with no terrain, which a cook fills.
+    fn simulation_but_terrain(&self) -> Result<ZoneSimulation, ZoneError> {
         self.check()?;
         let mut spawners: Vec<CookedSpawner> = self
             .spawners
@@ -990,12 +1020,13 @@ impl ZoneDocument {
             encounters: sorted_set(&self.encounters),
             exits,
             water,
+            terrain: None,
         })
     }
 
     /// The cooked zone, from what a cook made of its geometry.
     pub fn cook(&self, geometry: ZoneGeometry) -> Result<Zone, ZoneError> {
-        let mut simulation = self.simulation()?;
+        let mut simulation = self.simulation_but_terrain()?;
         if geometry.navigation.is_some() != self.navigation.is_some() {
             let problem = format!(
                 "the document asks for {} and the cook made {}",
@@ -1030,6 +1061,16 @@ impl ZoneDocument {
             return Err(ZoneError::invalid("colliders", problem));
         }
         simulation.colliders = geometry.joined_colliders.or(self.colliders);
+        if geometry.terrain.is_some() != self.terrain.is_some() {
+            let problem = if self.terrain.is_some() {
+                "the cook made none of it"
+            } else {
+                "the cook made terrain for none"
+            };
+            return Err(ZoneError::invalid("terrain", problem));
+        }
+        let (field, terrain) = geometry.terrain.unzip();
+        simulation.terrain = field;
         if geometry.exit_packs.len() != self.exits.len() {
             let problem = format!("{} packs for {} exits", geometry.exit_packs.len(), self.exits.len());
             return Err(ZoneError::invalid("exits", problem));
@@ -1098,6 +1139,7 @@ impl ZoneDocument {
             weather_plan,
             foliage: geometry.foliage,
             atmosphere: atmosphere::cook(&self.volumes, geometry.volume_looks)?,
+            terrain,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for place in places {

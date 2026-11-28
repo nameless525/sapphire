@@ -173,9 +173,26 @@ fn sweep_cost(node: &BvhNode, shape_box: &Aabb, direction: &Ray, best: f32) -> f
     sum.cast_local_ray(direction, best, true).unwrap_or(f32::MAX)
 }
 
+/// What ray casts made through [`PhysicsWorld::cast_ray_tallied`] have done, counted by whoever holds
+/// it rather than by the world: presentation casting between fixed steps (the stage's occlusion rays,
+/// M6 U6) keeps its work out of [`PhysicsWorld::take_stats`], so the simulation's per-step tally reads
+/// the same with it or without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RayTally {
+    /// Ray casts, a zero direction's included, as [`PhysicsStats::ray_casts`] counts them.
+    ///
+    /// [`PhysicsStats::ray_casts`]: crate::PhysicsStats::ray_casts
+    pub rays: u32,
+    /// Shapes those rays tested past the broadphase, as [`PhysicsStats::narrow_tests`] counts them.
+    ///
+    /// [`PhysicsStats::narrow_tests`]: crate::PhysicsStats::narrow_tests
+    pub narrow_tests: u32,
+}
+
 impl PhysicsWorld {
     /// The first thing a ray hits within `max_distance`, what it reaches at exactly that distance
     /// included, as in every query here. `direction` needn't be unit length; a zero one hits nothing.
+    /// Counted in the world's [`take_stats`](Self::take_stats).
     pub fn cast_ray(
         &self,
         origin: Vec3,
@@ -183,8 +200,26 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &QueryFilter,
     ) -> Option<RayHit> {
+        let mut tally = RayTally::default();
+        let hit = self.cast_ray_tallied(origin, direction, max_distance, filter, &mut tally);
+        Counters::add(&self.counters.ray_casts, tally.rays);
+        Counters::add(&self.counters.narrow_tests, tally.narrow_tests);
+        hit
+    }
+
+    /// [`cast_ray`](Self::cast_ray)'s walk, hit for hit, counted into `tally` and never into the
+    /// world's [`take_stats`](Self::take_stats): for casts between fixed steps that the simulation's
+    /// tally mustn't see. Allocates nothing, as every query here.
+    pub fn cast_ray_tallied(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: &QueryFilter,
+        tally: &mut RayTally,
+    ) -> Option<RayHit> {
         profiling::scope!("PhysicsWorld::cast_ray");
-        Counters::add(&self.counters.ray_casts, 1);
+        tally.rays += 1;
         let direction = direction.try_normalize()?;
         let ray = Ray::new(origin, direction);
         let selector = Selector::Query(*filter);
@@ -222,7 +257,7 @@ impl PhysicsWorld {
                 best = Some((HitTarget::Body(body.id), hit.time_of_impact, hit.normal));
             }
         }
-        Counters::add(&self.counters.narrow_tests, tests.get());
+        tally.narrow_tests += tests.get();
 
         best.map(|(target, distance, normal)| RayHit {
             target,

@@ -149,6 +149,19 @@ pub struct PhysicsWorld {
     statics_digest: u64,
 }
 
+/// Its size and its statics' digest, for whatever holds a world by reference and prints itself (M6 U6: the
+/// stage's audio frame): its trees and shapes are `parry3d`'s, which no public type here names.
+impl std::fmt::Debug for PhysicsWorld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhysicsWorld")
+            .field("statics", &self.statics.len())
+            .field("bodies", &self.bodies.len())
+            .field("body_capacity", &self.body_capacity)
+            .field("statics_digest", &format_args!("{:016x}", self.statics_digest))
+            .finish_non_exhaustive()
+    }
+}
+
 impl PhysicsWorld {
     /// Builds a world from static colliders, in any order, with room for `body_capacity` bodies.
     pub fn new(mut statics: Vec<StaticCollider>, body_capacity: usize) -> Result<Self, WorldError> {

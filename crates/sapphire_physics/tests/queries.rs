@@ -1239,23 +1239,21 @@ fn a_world_refuses_what_it_cant_build() {
     let duplicate = PhysicsWorld::new(vec![collider(1, SPHERE, Vec3::ZERO), collider(1, SPHERE, Vec3::X)], 0);
     assert!(matches!(duplicate, Err(WorldError::DuplicateCollider(ColliderId(1)))));
     let flat = PhysicsWorld::new(vec![collider(1, Shape::Sphere { radius: 0.0 }, Vec3::ZERO)], 0);
-    assert!(flat.err().expect("refused").to_string().contains("collider 1"));
+    assert!(flat.expect_err("refused").to_string().contains("collider 1"));
     let lost = PhysicsWorld::new(vec![collider(2, SPHERE, Vec3::splat(f32::NAN))], 0);
-    assert!(lost.err().expect("refused").to_string().contains("collider 2"));
+    assert!(lost.expect_err("refused").to_string().contains("collider 2"));
     let noisy = StaticCollider {
         pose: Pose::new(Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.0, 3.0)),
         ..collider(3, SPHERE, Vec3::ZERO)
     };
-    assert!(PhysicsWorld::new(vec![noisy], 0).err().expect("refused").to_string().contains("unit"));
+    assert!(PhysicsWorld::new(vec![noisy], 0).expect_err("refused").to_string().contains("unit"));
     let groupless = StaticCollider { memberships: GroupMask::NONE, ..collider(4, SPHERE, Vec3::ZERO) };
-    assert!(PhysicsWorld::new(vec![groupless], 0).err().expect("refused").to_string().contains("no group"));
+    assert!(PhysicsWorld::new(vec![groupless], 0).expect_err("refused").to_string().contains("no group"));
     let broken = StaticCollider {
         shape: StaticShape::Mesh { vertices: vec![Vec3::ZERO, Vec3::X], indices: vec![[0, 1, 2]] },
         ..collider(5, SPHERE, Vec3::ZERO)
     };
-    assert!(
-        PhysicsWorld::new(vec![broken], 0).err().expect("refused").to_string().contains("names vertex 2")
-    );
+    assert!(PhysicsWorld::new(vec![broken], 0).expect_err("refused").to_string().contains("names vertex 2"));
 }
 
 #[test]

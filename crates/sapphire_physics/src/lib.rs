@@ -61,7 +61,9 @@
 //!
 //! [`STEP_BUDGET_DESKTOP_LOW_US`] and [`STEP_BUDGET_MOBILE_LOW_US`] are §3.2's physics budget.
 //! [`PhysicsWorld::take_stats`] publishes the work done since it was last called. This crate never
-//! reads a clock (rule R2): whoever runs the fixed step times it and compares.
+//! reads a clock (rule R2): whoever runs the fixed step times it and compares. A ray cast between
+//! steps that the step's tally mustn't see goes through [`PhysicsWorld::cast_ray_tallied`], which
+//! counts into the caller's [`RayTally`] instead (M6 U6's occlusion rays).
 //!
 //! # Does not own
 //!
@@ -93,7 +95,7 @@ mod world;
 pub use inspect::{StaticGeometryView, StaticView};
 pub use mesh_axis::{MeshAxisBinding, MeshAxisError, MeshAxisProbe, MeshAxisWitness};
 pub use mover::{MAX_MOVE_HITS, MoveHit, MoveOptions, MoveOutcome};
-pub use query::{Overlaps, Penetration, QueryFilter, RayHit, ShapeHit};
+pub use query::{Overlaps, Penetration, QueryFilter, RayHit, RayTally, ShapeHit};
 pub use sapphire_colliders::{ColliderSet, CollisionGroups, Group, GroupMask};
 pub use shape::{Pose, Shape};
 pub use stats::{PhysicsStats, STEP_BUDGET_DESKTOP_LOW_US, STEP_BUDGET_MOBILE_LOW_US};

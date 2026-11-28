@@ -2604,12 +2604,23 @@ impl Fight {
         true
     }
 
-    /// What the fight asks of an app's audio this frame: its cues' sounds ([`FightShow::cue_sounds`]) and the
+    /// What the fight asks of an app's audio this frame: its cues' sounds ([`FightShow::cue_sounds`]), the
     /// open conversation's voice (M5 C6), `held` while a pause holds it, as the mix's pause snapshot then holds
-    /// the world's sounds (M6 U2).
+    /// the world's sounds (M6 U2), and the simulation's collision world for occlusion's rays (M6 U6).
     #[must_use]
     pub fn cue_sounds(&self, held: bool) -> CueSounds<'_> {
-        CueSounds { speech: self.dialogue.speech(held), paused: held, ..self.show.cue_sounds() }
+        CueSounds {
+            speech: self.dialogue.speech(held),
+            paused: held,
+            scenery: self.scenery(),
+            ..self.show.cue_sounds()
+        }
+    }
+
+    /// The simulation's collision world, which occlusion's rays read between steps (M6 U6): none with no fight.
+    #[must_use]
+    pub fn scenery(&self) -> Option<&PhysicsWorld> {
+        self.combat.as_ref().map(|combat| combat.simulation().physics())
     }
 
     /// Tells the fight what the audio heard this frame, after the audio took [`Self::cue_sounds`]: the voice's

@@ -89,7 +89,7 @@ use game_combat::combat::CombatOption;
 use game_combat::fight::NextRun;
 use game_combat::fight::trip::TripPhase;
 use sapphire_stage::FrameLaps;
-use sapphire_stage::audio::OfflineAudio;
+use sapphire_stage::audio::{CueSounds, OfflineAudio};
 use sapphire_stage::{LONG_WAIT, RERAISE_WITHIN, TextureStreamingStats, WAIT_BINS, WaitReason};
 
 pub(crate) mod counts;
@@ -928,7 +928,9 @@ impl Run<'_> {
         let frame_dt = steps as f32 / TICK_HZ as f32;
         stopwatch.lap();
         if let Some(audio) = &mut self.audio {
-            audio.update(frame_dt, stage.scene.sound(), stage.show.fight.show.cue_sounds());
+            let sounds =
+                CueSounds { scenery: stage.show.fight.scenery(), ..stage.show.fight.show.cue_sounds() };
+            audio.update(frame_dt, stage.scene.sound(), sounds);
         }
         let audio_time = stopwatch.lap();
         stage.show.fight.show.end_cue_frame(&mut stage.scene, frame_dt, frame_dt, 1.0, &mut ());

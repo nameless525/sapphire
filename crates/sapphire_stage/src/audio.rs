@@ -36,6 +36,11 @@
 //!
 //! The device plays through the output profile of where it's heard (M6 U10, [`output_profile`]): `Home` at a
 //! desktop, `Portable` on a phone, each at its loudness, and through the player's [`DynamicRange`].
+//!
+//! A voice on an emitter behind a block is closed by the mix's occlusion curve (M6 U6, [`occlusion`]): after the
+//! frame's fixed steps, each audible emitter's occlusion is measured, by the zone's rooms or by a budgeted ray
+//! through the fight's collision world ([`CueSounds::scenery`]) that the simulation's per-step tally never
+//! counts, and the mixer closes its voices toward it. The counts are [`AudioStats::occlusion`]'s.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
@@ -58,6 +63,7 @@ use sapphire_core::Name;
 use sapphire_core::target::FormFactor;
 use sapphire_loc::LocaleSettings;
 use sapphire_math::Vec3;
+use sapphire_physics::PhysicsWorld;
 use sapphire_platform::{AppInitError, Platform};
 use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
@@ -66,6 +72,11 @@ use sapphire_time::Stopwatch;
 
 use crate::LOG_TARGET;
 use crate::content::{BASE_VOICE_LANGUAGE, Content};
+
+pub mod occlusion;
+
+pub use occlusion::occlusion_rays;
+use occlusion::{Measure, Occlusion, heard_or_asked};
 
 /// The cues `--cue` can name, by their sidecars' IDs in `content/audio/`. A game names cues in its
 /// own data; a test holds this table to the sidecars.
@@ -103,6 +114,9 @@ pub struct CueSounds<'a> {
     pub boss_phase: Option<Name>,
     /// The game is paused (M6 U2): the mix's `pause` snapshot holds the world's sounds where they are.
     pub paused: bool,
+    /// The fight's collision world (M6 U6), read after the frame's steps: what occlusion's rays meet, its static
+    /// scenery alone. None closes nothing by a ray; rooms still do.
+    pub scenery: Option<&'a PhysicsWorld>,
 }
 
 impl CueSounds<'_> {
@@ -117,6 +131,7 @@ impl CueSounds<'_> {
         music_phase: None,
         boss_phase: None,
         paused: false,
+        scenery: None,
     };
 
     /// The snapshots these ask the mix for by name.
@@ -276,6 +291,7 @@ pub struct DeviceAudio {
     repeating: Option<Repeating>,
     /// This frame's, the character's and a fight's.
     emitters: Vec<Emitter>,
+    occlusion: Occlusion,
     /// Seconds until the next stats line.
     report_in: f32,
 }
@@ -343,7 +359,8 @@ impl DeviceAudio {
             random: CueRng::new(CUE_SEED),
             score,
             repeating: None,
-            emitters: Vec::with_capacity(8),
+            emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
+            occlusion: Occlusion::new(),
             report_in: REPORT_EVERY,
         })
     }
@@ -380,16 +397,18 @@ impl DeviceAudio {
             }
         }
         let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
+        let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
         self.emitters.clear();
         self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
         self.emitters.extend_from_slice(fight.emitters);
+        occlude(&mut self.occlusion, &self.system, &scene, &fight, cues, &mut self.emitters);
         let frame = AudioFrame {
             dt,
             listener: scene.listener,
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
             emitters: &self.emitters,
-            cues: requests.as_ref().map_or(fight.requests, |requests| requests.as_slice()),
+            cues,
             lines: fight.lines,
             speech: fight.speech,
             music: music(self.score, &fight),
@@ -453,15 +472,16 @@ impl DeviceAudio {
         self.system.set_background(background);
     }
 
-    /// The counters, for the overlay.
+    /// The counters, for the overlay: the mixer's, and what measuring occlusion did (M6 U6).
     #[cfg(feature = "dev")]
     pub fn stats(&self) -> AudioStats {
-        self.system.stats()
+        AudioStats { occlusion: self.occlusion.stats(), ..self.system.stats() }
     }
 
     /// The stats line, which is all a phone with no one listening can say about its sound.
     fn report(&mut self) {
         let stats = self.system.stats();
+        let occlusion = self.occlusion.stats();
         let peak = self.system.take_peak();
         let device = stats.device;
         tracing::info!(
@@ -489,6 +509,10 @@ impl DeviceAudio {
             lines_missing = stats.lines_missing,
             phase_changes = stats.music_phase_changes,
             decoded_bytes = stats.decoded_bytes,
+            occlusion_rays = occlusion.rays,
+            occlusion_skipped = occlusion.rays_skipped,
+            occlusion_by_room = occlusion.closed_by_room,
+            occlusion_tests = occlusion.narrow_tests,
             update_us = stats.update.as_micros() as u64,
             update_peak_us = peak.as_micros() as u64,
             mix_load = format_args!("{:.4}", device.mix_load()),
@@ -498,6 +522,30 @@ impl DeviceAudio {
             "audio stats"
         );
     }
+}
+
+/// Measures the frame's `emitters`' occlusion for `system` (M6 U6), if its mix occludes anything: by the scene's
+/// rooms and listener, within its tier's rays, through the fight's scenery, for those heard or asked for by
+/// `cues` and the fight's lines and speech. After the frame's fixed steps, before the mixer's update.
+fn occlude<B: AudioBackend>(
+    occlusion: &mut Occlusion,
+    system: &AudioSystem<B>,
+    scene: &SceneSound,
+    fight: &CueSounds<'_>,
+    cues: &[CueRequest],
+    emitters: &mut [Emitter],
+) {
+    if !system.occludes() {
+        return;
+    }
+    let at = Measure {
+        world: fight.scenery,
+        listener: scene.listener.position,
+        rooms: scene.rooms(),
+        budget: occlusion_rays(scene.tier),
+        own: Some(CHARACTER),
+    };
+    occlusion.measure(&at, emitters, |id| heard_or_asked(system, id, cues, fight.lines, fight.speech));
 }
 
 /// The music `score` plays for `fight`, if there's both a score and a phase: a boss's named phase in place of
@@ -773,6 +821,7 @@ pub struct OfflineAudio {
     random: CueRng,
     score: Option<AssetId>,
     emitters: Vec<Emitter>,
+    occlusion: Occlusion,
     /// A frame's samples, interleaved, which nothing reads.
     block: Vec<f32>,
 }
@@ -796,7 +845,8 @@ impl OfflineAudio {
             system,
             random: CueRng::new(CUE_SEED),
             score,
-            emitters: Vec::with_capacity(8),
+            emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
+            occlusion: Occlusion::new(),
             block: vec![0.0; OFFLINE_RATE as usize],
         })
     }
@@ -821,6 +871,7 @@ impl OfflineAudio {
         self.emitters.clear();
         self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
         self.emitters.extend_from_slice(fight.emitters);
+        occlude(&mut self.occlusion, &self.system, &scene, &fight, fight.requests, &mut self.emitters);
         let frame = AudioFrame {
             dt,
             listener: scene.listener,
@@ -866,8 +917,9 @@ impl OfflineAudio {
         stopwatch.elapsed()
     }
 
+    /// What the mixer counted, with the occlusion measured beside it, as the device's.
     pub fn stats(&self) -> AudioStats {
-        self.system.stats()
+        AudioStats { occlusion: self.occlusion.stats(), ..self.system.stats() }
     }
 }
 

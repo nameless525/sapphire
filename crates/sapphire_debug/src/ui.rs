@@ -759,6 +759,20 @@ fn audio(ui: &mut Ui, stats: &sapphire_audio::AudioStats) {
             ),
         );
         row(ui, "  Decoded", format!("{} KiB of sound", stats.decoded_bytes / 1024));
+        let occlusion = &stats.occlusion;
+        row(
+            ui,
+            "  Occlusion",
+            format!(
+                "{} of {} rays last frame; {} rays, {} waited, {} closed by room, {} tests",
+                occlusion.rays_last_frame,
+                occlusion.budget,
+                occlusion.rays,
+                occlusion.rays_skipped,
+                occlusion.closed_by_room,
+                occlusion.narrow_tests
+            ),
+        );
         row(
             ui,
             "  Music, lines",

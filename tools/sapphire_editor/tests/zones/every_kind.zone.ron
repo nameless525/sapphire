@@ -21,6 +21,7 @@
             schedule: [(from: 0.0, states: [(state: "clear")])],
             regions: [(name: "drizzle", position: (6.0, 1.0, 16.0), shape: Box(half_extents: (2.0, 1.0, 2.0), yaw: 30.0), state: "rain")],
         )),
+        wind_volumes: [(id: "gust", name: "gust", position: (26.0, 1.0, 4.0), shape: Sphere(radius: 1.5), kind: Directional(velocity: (0.0, 0.0, 2.0)))],
         water: [(name: "pond", shape: Lake(outline: [(10.0, 14.0), (14.0, 14.0), (14.0, 18.0), (10.0, 18.0)], height: 0.0))],
         rooms: [(name: "cellar", position: (20.0, 1.0, 16.0), volume: Box(half_extents: (1.5, 1.0, 1.5)), reverb: "shelter")],
         ambient: Some((

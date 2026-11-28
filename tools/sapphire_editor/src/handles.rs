@@ -348,6 +348,11 @@ impl Grip {
                 positioned(&mut grip, volume.position);
                 grip.shape(&field("shape"), &volume.shape);
             }
+            ObjectKind::WindVolume => {
+                let volume = document.wind_volumes.get(index)?;
+                positioned(&mut grip, volume.position);
+                grip.shape(&field("shape"), &volume.shape);
+            }
             ObjectKind::WeatherRegion => {
                 let region = document.weather_plan.as_ref()?.regions.get(index)?;
                 positioned(&mut grip, region.position);

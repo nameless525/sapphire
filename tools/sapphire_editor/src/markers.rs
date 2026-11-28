@@ -2,8 +2,8 @@
 //! debug draws that mark it in the viewport and the handles a click or a box picks it by.
 //!
 //! An object is one entry of one of the document's lists, named by a keyed path (M6 T8a): a placement, an
-//! instance, a light or an atmosphere volume by its ID (`instances["3fa91c07"]`), every other by its name
-//! (`spawners["player_start"]`). A part of an entry that stands somewhere of its own is an object too: a reflection
+//! instance, a light, an atmosphere volume or a wind volume by its ID (`instances["3fa91c07"]`), every other by its
+//! name (`spawners["player_start"]`). A part of an entry that stands somewhere of its own is an object too: a reflection
 //! probe's parallax box (`reflections["hall"].parallax`) and the probe a cook places over a water body that names
 //! none (`water["pond"].probe`). [`ZoneObjects::of`] makes them all from a document, in [`ObjectKind::ALL`]'s order
 //! and each list's own, once a revision of it: what the viewport draws, what the [pick index](crate::pick) is
@@ -18,7 +18,7 @@
 //!
 //! **A kind is added in one place:** a variant of [`ObjectKind`] (its name, color and list) and its arm in
 //! [`ZoneObjects::of`], which says where its handles are and what it draws. The kinds whose packages haven't
-//! landed (fog volumes, wind volumes, effect placements, ambience emitters) each become one of those. A zone's
+//! landed (fog volumes, effect placements, ambience emitters) each become one of those. A zone's
 //! navigation bounds and seeds are T11's to draw, with what the cook makes of them.
 
 use std::f32::consts::TAU;
@@ -26,12 +26,14 @@ use std::f32::consts::TAU;
 use sapphire_core::debug_draw::{self as dd, Color, Shape, Style};
 use sapphire_document::{PropertyPath, Step};
 use sapphire_math::{Quat, Vec3};
-use sapphire_zone::{LightShape, Volume, WaterShape, ZoneDocument, ZoneShape};
+use sapphire_zone::{LightShape, Volume, WaterShape, WindKind, ZoneDocument, ZoneShape};
 
 /// How far over the top of its door's volume an exit's mark stands, in metres.
 const EXIT_LIFT: f32 = 1.0;
 /// How large a mark of a point is: an instance's box, a light's or a probe's ball, in metres.
 const POINT_SIZE: f32 = 0.25;
+/// How far a wind volume's marks of its air reach, as a share of its radius.
+const WIND_MARK: f32 = 0.6;
 /// How many lines an ellipse of an ellipsoid takes: debug draw has no ellipse, so each is a call of its own, and a
 /// zone of many costs that many calls of its thread's buffer.
 const ELLIPSE_SEGMENTS: usize = 12;
@@ -52,6 +54,8 @@ pub enum ObjectKind {
     Exit,
     AtmosphereVolume,
     WeatherRegion,
+    /// A sphere of local air (M6 Y1b): a draught, a vortex or a burst.
+    WindVolume,
     WaterBody,
     /// The probe a cook places over a water body that names none.
     WaterProbe,
@@ -64,7 +68,7 @@ pub enum ObjectKind {
 
 impl ObjectKind {
     /// Every kind, in the order the pane lists them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Placement,
         Self::Instance,
         Self::Light,
@@ -77,6 +81,7 @@ impl ObjectKind {
         Self::Exit,
         Self::AtmosphereVolume,
         Self::WeatherRegion,
+        Self::WindVolume,
         Self::WaterBody,
         Self::WaterProbe,
         Self::Room,
@@ -100,6 +105,7 @@ impl ObjectKind {
             Self::Exit => "Exits",
             Self::AtmosphereVolume => "Atmosphere volumes",
             Self::WeatherRegion => "Weather regions",
+            Self::WindVolume => "Wind volumes",
             Self::WaterBody => "Water",
             Self::WaterProbe => "Water probes",
             Self::Room => "Rooms",
@@ -124,6 +130,7 @@ impl ObjectKind {
             Self::Exit => "an exit",
             Self::AtmosphereVolume => "an atmosphere volume",
             Self::WeatherRegion => "a weather region",
+            Self::WindVolume => "a wind volume",
             Self::WaterBody => "a water body",
             Self::WaterProbe => "a water probe",
             Self::Room => "a room",
@@ -153,6 +160,7 @@ impl ObjectKind {
             Self::Exit => "exits",
             Self::AtmosphereVolume => "volumes",
             Self::WeatherRegion => "weather_plan",
+            Self::WindVolume => "wind_volumes",
             Self::WaterBody | Self::WaterProbe => "water",
             Self::Room => "rooms",
             Self::AmbientPost | Self::AmbientWalk => "ambient",
@@ -175,6 +183,7 @@ impl ObjectKind {
             Self::Exit => Color::rgb(255, 120, 200),
             Self::AtmosphereVolume => Color::rgb(150, 120, 255),
             Self::WeatherRegion => Color::rgb(170, 210, 255),
+            Self::WindVolume => Color::rgb(200, 240, 230),
             Self::WaterBody => Color::BLUE,
             Self::WaterProbe => Color::rgb(90, 170, 255),
             Self::Room => Color::rgb(220, 170, 90),
@@ -329,6 +338,14 @@ impl ZoneObjects {
         for (index, region) in regions.enumerate() {
             let at = Vec3::from(region.position);
             add(ObjectKind::WeatherRegion, &region.name, index, vec![at], zone_shape(at, &region.shape));
+        }
+        for (index, placed) in document.wind_volumes.iter().enumerate() {
+            let at = Vec3::from(placed.position);
+            let mut shapes = zone_shape(at, &placed.shape);
+            if let ZoneShape::Sphere { radius } = placed.shape {
+                shapes.extend(air(at, radius * WIND_MARK, &placed.kind));
+            }
+            add(ObjectKind::WindVolume, &placed.id, index, vec![at], shapes);
         }
         for (index, body) in document.water.iter().enumerate() {
             let (handles, closed) = match &body.shape {
@@ -489,6 +506,35 @@ fn zone_shape(at: Vec3, shape: &ZoneShape) -> Vec<Shape> {
     }
 }
 
+/// What a wind volume's air does, drawn about its centre `at` to `reach` (M6 Y1b): a draught's arrow downwind, a
+/// vortex's ring about its axis with an arrow up the axis (a sink's ring lies flat, with none), and a burst's four
+/// arrows outward along the ground (inward if it draws in). Only directions: what the strengths are is the
+/// Properties pane's to show.
+fn air(at: Vec3, reach: f32, kind: &WindKind) -> Vec<Shape> {
+    match *kind {
+        WindKind::Directional { velocity } => {
+            let along = Vec3::from(velocity).normalize_or_zero();
+            vec![Shape::Arrow { from: at - along * reach, to: at + along * reach }]
+        }
+        WindKind::Vortex { axis, .. } => {
+            let axis = Vec3::from(axis).normalize_or_zero();
+            let normal = if axis == Vec3::ZERO { Vec3::Y } else { axis };
+            let mut shapes = vec![Shape::Circle { center: at, normal, radius: reach }];
+            if axis != Vec3::ZERO {
+                shapes.push(Shape::Arrow { from: at, to: at + axis * reach });
+            }
+            shapes
+        }
+        WindKind::Burst { speed } => {
+            let (near, far) = if speed < 0.0 { (reach, reach * 0.4) } else { (reach * 0.4, reach) };
+            [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z]
+                .into_iter()
+                .map(|out| Shape::Arrow { from: at + out * near, to: at + out * far })
+                .collect()
+        }
+    }
+}
+
 /// Lines from point to point, and back to the first if it's `closed`.
 fn polyline(points: &[Vec3], closed: bool) -> Vec<Shape> {
     let mut shapes: Vec<Shape> =
@@ -534,6 +580,7 @@ mod tests {
                 r#"exits["door"]"#,
                 r#"volumes["haze"]"#,
                 r#"weather_plan?.regions["drizzle"]"#,
+                r#"wind_volumes["gust"]"#,
                 r#"water["pond"]"#,
                 r#"water["pond"].probe"#,
                 r#"rooms["cellar"]"#,
@@ -574,5 +621,64 @@ mod tests {
         let exit = &objects.objects[objects.find(&keyed(ObjectKind::Exit, "door")).expect("listed")];
         assert_eq!(exit.at(), None, "with no place");
         assert!(objects.find(&keyed(ObjectKind::Trigger, "door")).is_some());
+    }
+
+    /// A wind volume (M6 Y1b) is picked at its centre and drawn as its sphere with what its air does: a draught's
+    /// arrow downwind, a vortex's ring about its axis and the axis's arrow, a burst's four arrows outward.
+    #[test]
+    fn a_wind_volume_is_its_sphere_and_its_air() {
+        let mut document = every_kind();
+        let gust = document.wind_volumes[0].clone();
+        let at = Vec3::from(gust.position);
+        let objects = ZoneObjects::of(&document);
+        let object = &objects.objects[objects.find(&keyed(ObjectKind::WindVolume, "gust")).expect("listed")];
+        assert_eq!(object.at(), Some(at));
+        let ZoneShape::Sphere { radius } = gust.shape else { panic!("a sphere") };
+        assert_eq!(object.shapes[0], Shape::Sphere { center: at, radius });
+        let WindKind::Directional { velocity } = gust.kind else { panic!("a draught") };
+        let along = Vec3::from(velocity).normalize();
+        let Shape::Arrow { from, to } = object.shapes[1] else { panic!("an arrow") };
+        assert!((to - from).normalize().abs_diff_eq(along, 1e-6), "downwind");
+        assert_eq!(object.shapes.len(), 2);
+
+        let kinds = [
+            WindKind::Vortex { axis: [0.0, 2.0, 0.0], speed: 2.0, inflow: 0.0 },
+            WindKind::Vortex { axis: [0.0; 3], speed: 0.0, inflow: 1.0 },
+            WindKind::Burst { speed: 1.5 },
+        ];
+        document.wind_volumes = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, &kind)| sapphire_zone::ZoneWindVolume {
+                id: format!("air-{index}"),
+                name: format!("air_{index}"),
+                kind,
+                ..gust.clone()
+            })
+            .collect();
+        let objects = ZoneObjects::of(&document);
+        let marks = |key: &str| {
+            &objects.objects[objects.find(&keyed(ObjectKind::WindVolume, key)).expect("there")].shapes
+        };
+        let reach = radius * WIND_MARK;
+        assert_eq!(
+            marks("air-0")[1..],
+            [
+                Shape::Circle { center: at, normal: Vec3::Y, radius: reach },
+                Shape::Arrow { from: at, to: at + Vec3::Y * reach },
+            ],
+            "a vortex turns about its axis"
+        );
+        assert_eq!(
+            marks("air-1")[1..],
+            [Shape::Circle { center: at, normal: Vec3::Y, radius: reach }],
+            "a sink has no axis"
+        );
+        let burst = &marks("air-2")[1..];
+        assert_eq!(burst.len(), 4);
+        for shape in burst {
+            let Shape::Arrow { from, to } = *shape else { panic!("arrows") };
+            assert!((to - at).length() > (from - at).length(), "outward");
+        }
     }
 }

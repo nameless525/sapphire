@@ -39,6 +39,7 @@ const ZONE: &str = r#"// What the gizmo's tests take hold of.
         checkpoints: [(name: "start", position: (12.0, 0.0, 12.0), volume: Sphere(radius: 1.0))],
         splines: [(name: "rail", points: [(0.0, 0.0, 12.0), (2.0, 0.0, 12.0)])],
         volumes: [(id: "haze", name: "haze", position: (0.0, 1.0, 18.0), shape: Ellipsoid(radii: (2.0, 1.0, 2.0)), look: "haze.ron", blend: 1.0)],
+        wind_volumes: [(id: "eddy", name: "eddy", position: (-6.0, 1.0, 18.0), shape: Sphere(radius: 2.0), kind: Vortex(axis: (0.0, 1.0, 0.0), speed: 2.0))],
         weather_plan: Some((
             states: "presets.weather.ron",
             seed: 1,
@@ -480,6 +481,13 @@ fn a_radius_and_a_range_move_out() {
     zone.drag("Range", center + Vec3::X * 3.0, center + Vec3::X * 4.0);
     assert_eq!(zone.value().lights[0].range, 4.0);
     assert_eq!(zone.editor.current().expect("open").undo_label(), Some("set the range of a light"));
+    zone.undo_is_the_files();
+    // A wind volume's sphere (M6 Y1b), by the same ball.
+    zone.select(r#"wind_volumes["eddy"]"#);
+    let center = Vec3::new(-6.0, 1.0, 18.0);
+    zone.drag("Radius", center + Vec3::X * 2.0, center + Vec3::X * 3.5);
+    assert_eq!(zone.value().wind_volumes[0].shape, ZoneShape::Sphere { radius: 3.5 });
+    assert_eq!(zone.editor.current().expect("open").undo_label(), Some("resize a wind volume"));
     zone.undo_is_the_files();
 }
 

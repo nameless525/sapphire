@@ -2590,6 +2590,11 @@ mod zone_picks {
     }
 
     #[test]
+    fn a_click_picks_a_wind_volume() {
+        a_click_picks(ObjectKind::WindVolume, "gust");
+    }
+
+    #[test]
     fn a_click_picks_a_water_body() {
         a_click_picks(ObjectKind::WaterBody, "pond");
     }
@@ -2746,7 +2751,7 @@ mod zone_picks {
         let (dir, mut editor) = every_kind();
         let first = editor.zone_objects().expect("the zone reads");
         let built = editor.zone_index_built().expect("built");
-        assert_eq!((built.handles, first.objects.len()), (23, 17), "every handle of every object");
+        assert_eq!((built.handles, first.objects.len()), (24, 18), "every handle of every object");
         let (camera, rect) = view();
         let at = camera.to_screen(Vec3::new(12.0, 0.0, 8.0), rect).expect("in view");
         run(&mut editor, &dir, &click_at(at, false));

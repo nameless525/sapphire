@@ -48,7 +48,7 @@ use super::{
 };
 use crate::AssetId;
 use crate::graph::{
-    Blink, Eyes, GraphError, GraphMask, Impact, MAX_BLEND_SAMPLES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
+    Blink, Eyes, Fit, GraphError, GraphMask, Impact, MAX_BLEND_SAMPLES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
     MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY, MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS,
     MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
 };
@@ -102,6 +102,7 @@ pub struct GraphProgram {
     pub blink: Option<Blink>,
     pub eyes: Option<Eyes>,
     pub impact: Option<Impact>,
+    pub fit: Option<Fit>,
     pub cost: GraphCost,
     /// Where it was compiled to run.
     pub target: Target,
@@ -112,7 +113,8 @@ impl Versioned for GraphProgram {
     /// 2: [`GraphProgram::target`] (M6 A5b).
     /// 3: [`GraphProgram::eyes`] (M6 A22).
     /// 4: [`GraphProgram::impact`] (M6 A8).
-    const VERSION: u32 = 4;
+    /// 5: [`GraphProgram::fit`] (M6 A7).
+    const VERSION: u32 = 5;
 }
 
 /// Where a program runs, which says what its compile refuses.
@@ -139,9 +141,10 @@ impl Target {
     /// run is refused in every graph, by its path, until the cook has a list of what a simulation binds,
     /// unless it's a presentation-only table: one the fixed step skips, which a fixed body never binds
     /// ([`GraphProgram::for_fixed_step`] leaves it out) and presentation plays. They are
-    /// [`GraphProgram::eyes`] (M6 A22), [`GraphProgram::impact`] and a move's side variants
+    /// [`GraphProgram::eyes`] (M6 A22), [`GraphProgram::impact`], a move's side variants
     /// ([`ProgramMove::variants`], M6 A8, where the fixed step plays the row's clip, the one the move's
-    /// tables are baked from). A table of the kind joins `for_fixed_step`, and the list here.
+    /// tables are baked from) and [`GraphProgram::fit`] (M6 A7). A table of the kind joins `for_fixed_step`,
+    /// and the list here.
     pub const COOKED: Self = Self::Simulation;
 }
 
@@ -819,17 +822,19 @@ impl GraphProgram {
                     && impact.degrees.iter().all(|degrees| (0.0..=MAX_IMPACT_DEGREES).contains(degrees))
             }),
             "the impact",
-        )
+        )?;
+        // What the fit scales and turns by, as `check_fit` holds them.
+        fits(self.fit.as_ref().is_none_or(Fit::is_valid), "the fit")
     }
 
     /// The program as the fixed step plays it: without its presentation-only tables ([`Target::COOKED`]
-    /// lists them: the eyes, the impact and each move's side variants) and without a clip nothing left
+    /// lists them: the eyes, the impact, each move's side variants and the fit) and without a clip nothing left
     /// names, the rest renumbered in their order. What a fixed body binds and its fingerprint hashes, so a
     /// graph that gains, loses or retunes one of those tables keeps every fixed body's checksums and
     /// fingerprint.
     #[must_use]
     pub fn for_fixed_step(&self) -> Self {
-        let mut program = Self { eyes: None, impact: None, ..self.clone() };
+        let mut program = Self { eyes: None, impact: None, fit: None, ..self.clone() };
         for row in &mut program.moves {
             row.variants = [None; 4];
         }
@@ -901,15 +906,17 @@ mod tests {
     /// or a variant that grows the archive fails here first, where an rkyv enum grown under an unchanged
     /// version would read old bytes wrongly.
     #[test]
-    fn the_archived_layout_is_version_4s() {
-        use crate::graph::{ArchivedEyes, ArchivedImpact, ArchivedImpactJoint};
-        assert_eq!(GraphProgram::VERSION, 4);
+    fn the_archived_layout_is_version_5s() {
+        use crate::graph::{ArchivedEyes, ArchivedFit, ArchivedImpact, ArchivedImpactJoint};
+        assert_eq!(GraphProgram::VERSION, 5);
         assert_eq!(size_of::<ArchivedEyes>(), 24);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedEyes>>(), 28);
         assert_eq!(size_of::<ArchivedImpactJoint>(), 8);
         assert_eq!(size_of::<ArchivedImpact>(), 28);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedImpact>>(), 32);
-        assert_eq!(size_of::<ArchivedGraphProgram>(), 256);
+        assert_eq!(size_of::<ArchivedFit>(), 12);
+        assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedFit>>(), 16);
+        assert_eq!(size_of::<ArchivedGraphProgram>(), 272);
     }
 
     #[test]

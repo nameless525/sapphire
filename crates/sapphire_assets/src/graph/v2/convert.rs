@@ -261,6 +261,7 @@ pub(crate) fn convert(old: &v1::AnimGraph) -> AnimGraph {
         blink: old.blink.clone(),
         eyes: None,
         impact: None,
+        fit: None,
     }
 }
 

@@ -336,6 +336,49 @@ pub struct ImpactJoint {
     pub share: f32,
 }
 
+/// The narrowest and widest a [`Fit`]'s stride may scale a planted foot's travel.
+pub const FIT_STRIDE_RANGE: [f32; 2] = [0.25, 4.0];
+/// The furthest a [`Fit`] may turn the lower body toward the motion, in degrees.
+pub const MAX_FIT_ORIENT_DEGREES: f32 = 60.0;
+
+/// How the feet fit the controller (M6 A7): the locomotion blend's legs warped so a planted foot keeps
+/// pace with the ground the character covers. Presentation only: the fixed step never warps them, and a
+/// fixed body binds none.
+#[derive(
+    Reflect,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fit {
+    /// The least and most the feet's travel along the motion is scaled by, about the hips' place on the
+    /// ground, so that it matches the controller's speed: a ratio outside it is held at its edge, and the
+    /// rest slides. Within [`FIT_STRIDE_RANGE`], the least at most 1 and the most at least 1.
+    pub stride: [f32; 2],
+    /// The most the lower body turns toward the motion where the blend's feet travel another way, in
+    /// degrees, with the spine turned back as far so the chest keeps its facing. 0 turns nothing.
+    pub orient: f32,
+}
+
+impl Fit {
+    /// Whether it's one a compile lets through: the stride's least from [`FIT_STRIDE_RANGE`]'s low end to 1,
+    /// its most from 1 to the high end, and the turn 0 to [`MAX_FIT_ORIENT_DEGREES`].
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let ([least, most], [floor, ceiling]) = (self.stride, FIT_STRIDE_RANGE);
+        (floor..=1.0).contains(&least)
+            && (1.0..=ceiling).contains(&most)
+            && (0.0..=MAX_FIT_ORIENT_DEGREES).contains(&self.orient)
+    }
+}
+
 /// A graph that can't be read.
 #[derive(Debug, thiserror::Error)]
 pub enum GraphError {

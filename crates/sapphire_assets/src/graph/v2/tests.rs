@@ -767,16 +767,62 @@ fn an_impact_compiles_into_the_program_and_what_cant_play_is_refused() {
     }
 }
 
-/// What the fixed step plays of a program (M6 A8): its presentation-only tables left out, the eyes, the impact
-/// and the side variants, with the clips only they name, so it's the program of the same graph without them.
+const FIT_LINE: &str = "fit: Some((stride: (0.5, 2.5), orient: 35.0)),";
+
+/// The fit (M6 A7) as a document says it, each refusal by its path, a cooked program held to the same; a graph
+/// with none compiles to none.
+#[test]
+fn a_fit_compiles_into_the_program_and_what_cant_play_is_refused() {
+    let text = document().replacen(BLINK_LINE, &format!("{BLINK_LINE}\n        {FIT_LINE}"), 1);
+    let mut graph = AnimGraph::from_document(&text).expect("a good document");
+    graph.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
+    let program = graph.compile().unwrap_or_else(|error| panic!("{error}"));
+    let fit = program.fit.clone().expect("a fit");
+    assert_eq!((fit.stride, fit.orient), ([0.5, 2.5], 35.0));
+    let read = GraphProgram::read(&program.to_cooked().expect("it cooks")).expect("it reads");
+    assert_eq!(read.fit, Some(fit));
+    let broken: [&dyn Fn(&mut GraphProgram); 3] = [
+        &|program| program.fit.as_mut().expect("a fit").stride[0] = 1.5,
+        &|program| program.fit.as_mut().expect("a fit").stride[1] = f32::NAN,
+        &|program| program.fit.as_mut().expect("a fit").orient = 90.0,
+    ];
+    for (case, breaking) in broken.iter().enumerate() {
+        let mut bad = program.clone();
+        breaking(&mut bad);
+        let error = GraphProgram::read(&bad.to_cooked().expect("it cooks")).expect_err("it's refused");
+        assert!(error.to_string().contains("the fit"), "case {case}: {error}");
+    }
+    assert_eq!(self::graph().compile().expect("it compiles").fit, None, "none said, none compiled");
+    let rows: &[(&str, &str, &str)] = &[
+        ("stride: (0.1, 2.0), orient: 30.0", "fit.stride", "from 0.25 to 1"),
+        ("stride: (0.5, 0.9), orient: 30.0", "fit.stride", "from 1 to 4"),
+        ("stride: (0.5, 9.0), orient: 30.0", "fit.stride", "from 1 to 4"),
+        ("stride: (0.5, 2.0), orient: -1.0", "fit.orient", "0 to 60 degrees"),
+        ("stride: (0.5, 2.0), orient: 75.0", "fit.orient", "0 to 60 degrees"),
+    ];
+    for (fit, path, word) in rows {
+        let issues = issues_with(BLINK_LINE, &format!("{BLINK_LINE}\n        fit: Some(({fit})),"));
+        assert!(
+            issues.iter().any(|issue| issue.path == *path && issue.to_string().contains(word)),
+            "`{fit}` gave {issues:?}, wanting `{path}` saying `{word}`",
+        );
+    }
+}
+
+/// What the fixed step plays of a program (M6 A8): its presentation-only tables left out, the eyes, the impact,
+/// the fit (M6 A7) and the side variants, with the clips only they name, so it's the program of the same graph without them.
 #[test]
 fn the_fixed_steps_program_is_the_graphs_without_its_presentation_only_tables() {
     let eyes = "eyes: Some((reach: (40.0, 20.0), hold: (30, 150), speed: 12.0)),";
-    let text = document().replacen(BLINK_LINE, &format!("{}\n        {eyes}", with_impact(IMPACT)), 1);
+    let text = document().replacen(
+        BLINK_LINE,
+        &format!("{}\n        {eyes}\n        {FIT_LINE}", with_impact(IMPACT)),
+        1,
+    );
     let mut full = AnimGraph::from_document(&text).expect("a good document");
     full.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
     let full = full.compile().unwrap_or_else(|error| panic!("{error}"));
-    // The same graph never given them: no variant, no clip for it, no eyes and no impact.
+    // The same graph never given them: no variant, no clip for it, no eyes, no impact and no fit.
     let plain = document().replacen(r#", variants: [(from: Behind, clip: "jab_behind")]"#, "", 1).replacen(
         &format!(r#"(name: "jab_behind", source: "{TARGET}", target: "{SOURCE}"),"#),
         "",

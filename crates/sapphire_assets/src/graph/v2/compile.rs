@@ -21,9 +21,9 @@ use super::{
 };
 use crate::clip::MAX_EVENT_NAME;
 use crate::graph::{
-    Blink, Eyes, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS,
-    MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY, MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS,
-    MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
+    Blink, Eyes, FIT_STRIDE_RANGE, Fit, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_FIT_ORIENT_DEGREES,
+    MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS, MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY,
+    MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS, MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
 };
 
 /// One thing wrong with a document, by where it is.
@@ -223,6 +223,7 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
         blink: graph.blink.clone(),
         eyes: graph.eyes.clone(),
         impact: graph.impact.clone(),
+        fit: graph.fit.clone(),
         cost: GraphCost::default(),
         target,
     };
@@ -296,6 +297,9 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
     }
     if let Some(impact) = &graph.impact {
         check_impact(impact, &mut issues);
+    }
+    if let Some(fit) = &graph.fit {
+        check_fit(fit, &mut issues);
     }
 
     let registers = program
@@ -1046,6 +1050,19 @@ fn check_eyes(eyes: &Eyes, blink: Option<&Blink>, issues: &mut Issues) {
                 }
             }
         }
+    }
+}
+
+fn check_fit(fit: &Fit, issues: &mut Issues) {
+    let ([least, most], [floor, ceiling]) = (fit.stride, FIT_STRIDE_RANGE);
+    if !((floor..=1.0).contains(&least) && (1.0..=ceiling).contains(&most)) {
+        issues.push(
+            "fit.stride",
+            format!("({least}, {most}) isn't a least from {floor} to 1 and a most from 1 to {ceiling}"),
+        );
+    }
+    if !(0.0..=MAX_FIT_ORIENT_DEGREES).contains(&fit.orient) {
+        issues.push("fit.orient", format!("{} isn't 0 to {MAX_FIT_ORIENT_DEGREES} degrees", fit.orient));
     }
 }
 

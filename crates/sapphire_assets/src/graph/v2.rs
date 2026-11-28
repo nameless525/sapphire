@@ -63,6 +63,8 @@
 //!             joints: [(bone: Spine, share: 0.3), (bone: Chest, share: 0.4), (bone: Head, share: 0.3)],
 //!             frequency: 3.0, damping: 0.3, degrees: (4.0, 7.0, 11.0),
 //!         )),
+//!         // The feet fitted to the controller's speed and heading (M6 A7).
+//!         fit: Some((stride: (0.5, 2.5), orient: 35.0)),
 //!     ),
 //! )
 //! ```
@@ -93,7 +95,7 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use super::{BlendSample, GraphError};
-pub use super::{Blink, EntrySample, Eyes, GraphClip, GraphMask, Impact, ImpactJoint, MaskBone};
+pub use super::{Blink, EntrySample, Eyes, Fit, GraphClip, GraphMask, Impact, ImpactJoint, MaskBone};
 use crate::AssetId;
 pub use compile::{CompileError, GraphIssue};
 pub use program::{GraphProgram, Target};
@@ -131,6 +133,9 @@ pub struct AnimGraph {
     /// How the body takes a blow (M6 A8); none, and a hit swings nothing but what its move plays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<Impact>,
+    /// How the feet fit the controller (M6 A7); none, and the blend's feet travel as its clips do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<Fit>,
 }
 
 impl Versioned for AnimGraph {
@@ -138,8 +143,8 @@ impl Versioned for AnimGraph {
     /// 2: the node graph (M6 A5a). Version 1 reads, converted ([`convert`]). An upgrade can't refuse
     /// what it decodes, so [`AnimGraph::from_document`] reads a version 1 document through version 1's
     /// own check first: one that check refuses never converts. [`AnimGraph::eyes`] (M6 A22) and
-    /// [`AnimGraph::impact`] (M6 A8) are optional and read as none where they're left out, so they came in at
-    /// version 2.
+    /// [`AnimGraph::impact`] (M6 A8) and [`AnimGraph::fit`] (M6 A7) are optional and read as none where
+    /// they're left out, so they came in at version 2.
     const VERSION: u32 = 2;
 
     fn upgrade<D: sapphire_reflect::Decoder>(

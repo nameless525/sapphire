@@ -458,6 +458,31 @@ mod tests {
         assert_eq!(triggers()[0].event, fight.starts_on);
     }
 
+    /// What the district's fight stands on faces out, as a ragdoll's ground must (M6 A11; `ColliderShape::Mesh`
+    /// says why): its ground and blocks are boxes, closed shapes with no winding, and any mesh among them is
+    /// ground, wound counter-clockwise seen from above, each triangle's front up as a height field's are (a
+    /// flat ground mesh too). A mesh that isn't ground (a wall, an arch) needs its own rule when it comes.
+    #[test]
+    fn every_collider_the_fight_stands_on_faces_out() {
+        let document = colliders();
+        let mut boxes = 0;
+        for entry in &document.colliders {
+            match &entry.shape {
+                ColliderShape::Box { .. } => boxes += 1,
+                ColliderShape::Mesh { vertices, indices } => {
+                    let corner = |index: u32| Vec3::from(vertices[index as usize]);
+                    for &[a, b, c] in indices {
+                        let (a, b, c) = (corner(a), corner(b), corner(c));
+                        let front = (b - a).cross(c - a);
+                        assert!(front.y > 0.0, "{}: a ground triangle faces down", entry.name);
+                    }
+                }
+                other => panic!("{}: {other:?} isn't a shape the district stands on", entry.name),
+            }
+        }
+        assert!(boxes > 0, "the district's ground is a box");
+    }
+
     #[test]
     fn only_an_even_count_from_four_is_a_district() {
         assert!(check_cells(4).is_ok() && check_cells(8).is_ok());

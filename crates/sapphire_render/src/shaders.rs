@@ -2801,15 +2801,19 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
     #[test]
     fn wgsl_shadow_constants_match_rust() {
         use crate::shadows::{
-            FACE_WORKGROUP, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS, MAX_SPOT_SHADOWS,
-            override_constant,
+            CAPSULE_ENTRIES, FACE_WORKGROUP, MAX_CAPSULES, MAX_CASCADES, MAX_CHARACTER_MAPS,
+            MAX_SPOT_SHADOWS, ShadowUniforms, override_constant,
         };
+        // 3,040 bytes before M6 P1's tail, 3,296 with it: far under the 16 KiB uniform binding the
+        // phones' limits allow.
+        assert_eq!(size_of::<ShadowUniforms>(), 3296);
         let character = validate(Program::AnimeCharacter);
         let shadows = validate(Program::Shadows);
         for module in [&character, &shadows] {
             assert_eq!(wgsl_u32(module, "MAX_SHADOW_CASCADES") as usize, MAX_CASCADES);
             assert_eq!(wgsl_u32(module, "MAX_CHARACTER_SHADOW_MAPS") as usize, MAX_CHARACTER_MAPS);
             assert_eq!(wgsl_u32(module, "MAX_SHADOW_CAPSULES") as usize, MAX_CAPSULES);
+            assert_eq!(wgsl_u32(module, "SHADOW_CAPSULE_ENTRIES") as usize, CAPSULE_ENTRIES);
             assert_eq!(wgsl_u32(module, "CAPSULE_BIN_WORDS") as usize, crate::lights::capsule_bins::WORDS);
             assert_eq!(wgsl_u32(module, "MAX_SPOT_SHADOWS") as usize, MAX_SPOT_SHADOWS);
             for constant in [override_constant::SHADOWS, override_constant::TENT, override_constant::SPOTS] {

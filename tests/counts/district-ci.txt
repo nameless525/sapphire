@@ -91,6 +91,7 @@ desktop-high-dusk | probe dispatches | not exercised
 desktop-high-dusk | reads held | not exercised
 desktop-high-dusk | received capsule slots | p50 0 p95 2 worst 4 total 271
 desktop-high-dusk | received map slots | not exercised
+desktop-high-dusk | received slots traded | not exercised
 desktop-high-dusk | run instances | p50 165 p95 565 worst 740 total 100970
 desktop-high-dusk | runs | p50 75 p95 245 worst 330 total 45560
 desktop-high-dusk | scene instances | p50 172 p95 172 worst 172 total 91504
@@ -209,6 +210,7 @@ desktop-high-night | probe dispatches | not exercised
 desktop-high-night | reads held | not exercised
 desktop-high-night | received capsule slots | p50 0 p95 2 worst 4 total 211
 desktop-high-night | received map slots | not exercised
+desktop-high-night | received slots traded | not exercised
 desktop-high-night | run instances | p50 130 p95 615 worst 790 total 92880
 desktop-high-night | runs | p50 60 p95 270 worst 350 total 42525
 desktop-high-night | scene instances | p50 172 p95 172 worst 172 total 91504
@@ -327,6 +329,7 @@ desktop-low-dusk | probe dispatches | not exercised
 desktop-low-dusk | reads held | not exercised
 desktop-low-dusk | received capsule slots | p50 0 p95 2 worst 2 total 237
 desktop-low-dusk | received map slots | not exercised
+desktop-low-dusk | received slots traded | not exercised
 desktop-low-dusk | run instances | p50 140 p95 645 worst 730 total 95235
 desktop-low-dusk | runs | p50 65 p95 285 worst 325 total 43130
 desktop-low-dusk | scene instances | p50 172 p95 172 worst 172 total 91420
@@ -445,6 +448,7 @@ desktop-low-night | probe dispatches | not exercised
 desktop-low-night | reads held | not exercised
 desktop-low-night | received capsule slots | p50 0 p95 2 worst 2 total 184
 desktop-low-night | received map slots | not exercised
+desktop-low-night | received slots traded | not exercised
 desktop-low-night | run instances | p50 120 p95 565 worst 750 total 86115
 desktop-low-night | runs | p50 60 p95 250 worst 335 total 39585
 desktop-low-night | scene instances | p50 172 p95 172 worst 172 total 91420
@@ -563,6 +567,7 @@ mobile-high-dusk | probe dispatches | not exercised
 mobile-high-dusk | reads held | not exercised
 mobile-high-dusk | received capsule slots | p50 0 p95 2 worst 2 total 167
 mobile-high-dusk | received map slots | not exercised
+mobile-high-dusk | received slots traded | not exercised
 mobile-high-dusk | run instances | p50 170 p95 540 worst 765 total 109600
 mobile-high-dusk | runs | p50 80 p95 240 worst 345 total 51075
 mobile-high-dusk | scene instances | p50 142 p95 142 worst 142 total 75544
@@ -681,6 +686,7 @@ mobile-high-night | probe dispatches | not exercised
 mobile-high-night | reads held | not exercised
 mobile-high-night | received capsule slots | p50 0 p95 1 worst 2 total 126
 mobile-high-night | received map slots | not exercised
+mobile-high-night | received slots traded | not exercised
 mobile-high-night | run instances | p50 165 p95 580 worst 815 total 109700
 mobile-high-night | runs | p50 80 p95 255 worst 365 total 51220
 mobile-high-night | scene instances | p50 142 p95 142 worst 142 total 75544
@@ -799,6 +805,7 @@ mobile-low-dusk | probe dispatches | not exercised
 mobile-low-dusk | reads held | not exercised
 mobile-low-dusk | received capsule slots | p50 0 p95 2 worst 2 total 168
 mobile-low-dusk | received map slots | not exercised
+mobile-low-dusk | received slots traded | not exercised
 mobile-low-dusk | run instances | p50 175 p95 490 worst 620 total 109460
 mobile-low-dusk | runs | p50 85 p95 225 worst 300 total 51455
 mobile-low-dusk | scene instances | p50 142 p95 142 worst 142 total 75544
@@ -917,6 +924,7 @@ mobile-low-night | probe dispatches | not exercised
 mobile-low-night | reads held | not exercised
 mobile-low-night | received capsule slots | p50 0 p95 1 worst 2 total 127
 mobile-low-night | received map slots | not exercised
+mobile-low-night | received slots traded | not exercised
 mobile-low-night | run instances | p50 170 p95 510 worst 645 total 108155
 mobile-low-night | runs | p50 80 p95 230 worst 310 total 50855
 mobile-low-night | scene instances | p50 142 p95 142 worst 142 total 75544
@@ -1035,6 +1043,7 @@ nature-desktop-high-dusk | probe dispatches | not exercised
 nature-desktop-high-dusk | reads held | not exercised
 nature-desktop-high-dusk | received capsule slots | not exercised
 nature-desktop-high-dusk | received map slots | not exercised
+nature-desktop-high-dusk | received slots traded | not exercised
 nature-desktop-high-dusk | run instances | p50 122 p95 659 worst 831 total 247471
 nature-desktop-high-dusk | runs | p50 19 p95 42 worst 52 total 25365
 nature-desktop-high-dusk | scene instances | p50 1032 p95 1214 worst 1258 total 1141543
@@ -1153,6 +1162,7 @@ nature-desktop-low-dusk | probe dispatches | not exercised
 nature-desktop-low-dusk | reads held | not exercised
 nature-desktop-low-dusk | received capsule slots | not exercised
 nature-desktop-low-dusk | received map slots | not exercised
+nature-desktop-low-dusk | received slots traded | not exercised
 nature-desktop-low-dusk | run instances | p50 176 p95 628 worst 728 total 231726
 nature-desktop-low-dusk | runs | p50 19 p95 40 worst 48 total 24865
 nature-desktop-low-dusk | scene instances | p50 1032 p95 1214 worst 1258 total 1141543
@@ -1271,6 +1281,7 @@ nature-mobile-high-dusk | probe dispatches | not exercised
 nature-mobile-high-dusk | reads held | not exercised
 nature-mobile-high-dusk | received capsule slots | not exercised
 nature-mobile-high-dusk | received map slots | not exercised
+nature-mobile-high-dusk | received slots traded | not exercised
 nature-mobile-high-dusk | run instances | p50 27 p95 241 worst 258 total 83006
 nature-mobile-high-dusk | runs | p50 5 p95 12 worst 16 total 6822
 nature-mobile-high-dusk | scene instances | p50 608 p95 707 worst 723 total 657915
@@ -1389,6 +1400,7 @@ nature-mobile-low-dusk | probe dispatches | not exercised
 nature-mobile-low-dusk | reads held | not exercised
 nature-mobile-low-dusk | received capsule slots | not exercised
 nature-mobile-low-dusk | received map slots | not exercised
+nature-mobile-low-dusk | received slots traded | not exercised
 nature-mobile-low-dusk | run instances | p50 24 p95 193 worst 203 total 78104
 nature-mobile-low-dusk | runs | p50 5 p95 12 worst 14 total 6622
 nature-mobile-low-dusk | scene instances | p50 608 p95 707 worst 723 total 657915

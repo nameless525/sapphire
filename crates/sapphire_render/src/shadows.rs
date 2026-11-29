@@ -200,14 +200,15 @@
 //!   that draws one but ranks past them is read by its body's capsule instead, about 40
 //!   operations and no texture read against the map's nine taps: another character's shadow is
 //!   a soft darkening the two-tone split already blurs. The last caster read by its map and the
-//!   first read by its capsule yield as the last chosen does, their weights falling to 0 as
-//!   their ranks come within half a metre, so the two trade forms at weight 0 and neither pops;
-//!   as at the slots' end, two casters as far along the light as each other there both read
-//!   faint until one draws ahead.
+//!   first read by its capsule each fade against the cap's edge, the other side's rank taken over
+//!   every caster ranked, their weights falling to 0 as their ranks come within a quarter metre,
+//!   so the two trade forms at weight 0 and none pops; as at the slots' end, two casters as far
+//!   along the light as each other there both read faint until one draws ahead.
 //!   A caster read by its capsule that draws a map has no capsule casting onto the world, so the
-//!   planner packs one for it past those that cast (`ShadowUniforms::capsules` beyond
-//!   `counts.z`, which the world's loop and the capsule bins never read); where the
-//!   [`MAX_CAPSULES`] entries are full, it is read by its map past the cap rather than dropped.
+//!   planner packs one for each map in a tail past the casting ones (`ShadowUniforms::capsules`
+//!   at `MAX_CAPSULES + map`, [`CAPSULE_ENTRIES`] in all), which only received slots read: the
+//!   world's loops stop at `counts.z` and the capsule bins are built from those. Its index never
+//!   depends on how many capsules cast, so a full list (the district fight's 64) changes nothing.
 //! - **Where it's read:** each character's entry carries its slots (`GpuReceived`: a caster index
 //!   and a weight each, 32 bytes, in R4's `CharacterShadow` after the face pass's visibility, so
 //!   `drive` stays last), which the `characters` module takes from the plan before it uploads
@@ -342,6 +343,10 @@ pub const MAX_CHARACTER_MAPS: usize = 8;
 /// capsule bins on (M5 L18); 16 with them off
 /// ([`UNBINNED_CAPSULES`](crate::lights::capsule_bins::UNBINNED_CAPSULES)).
 pub const MAX_CAPSULES: usize = crate::lights::capsule_bins::BINNED_CAPSULES;
+/// The entries of `ShadowUniforms::capsules` (WGSL `SHADOW_CAPSULE_ENTRIES`): the [`MAX_CAPSULES`]
+/// that cast, then a tail of one for each character map (M6 P1), which only a receiver's slots read,
+/// for a map caster read past [`ShadowSettings::received_maps`].
+pub const CAPSULE_ENTRIES: usize = MAX_CAPSULES + MAX_CHARACTER_MAPS;
 /// The most other characters' shadows a character receives (M5 L12): the slots of its entry's
 /// `received` ([`ShadowSettings::others`] per tier).
 pub const MAX_OTHERS: usize = 4;
@@ -691,9 +696,12 @@ pub struct ShadowStats {
     /// Other characters' shadows the characters receive this frame (M5 L12): receiver and caster
     /// pairs, at most [`ShadowSettings::others`] a receiver, those read from the caster's map and
     /// those read from its capsule (M6 P1), at most [`ShadowSettings::received_maps`] a receiver from
-    /// maps while the capsules have room.
+    /// maps.
     pub received_from_maps: u32,
     pub received_from_capsules: u32,
+    /// Of those, the slots the form trade dims this frame (M6 P1): a map caster near the cap's edge,
+    /// on either side of it.
+    pub received_traded: u32,
     /// Mesh draws in this frame's shadow passes, every cascade drawn and every character map: the
     /// instances they draw, which runs (M5 D2) draw in fewer calls.
     pub caster_draws: u32,
@@ -803,7 +811,9 @@ pub(crate) struct ShadowUniforms {
     pub atlas: [f32; 4],
     pub cascades: [GpuCascade; MAX_CASCADES],
     pub characters: [GpuCharacterMap; MAX_CHARACTER_MAPS],
-    pub capsules: [GpuCapsule; MAX_CAPSULES],
+    /// The capsules that cast, `..counts.z` of the first [`MAX_CAPSULES`], then each map caster's
+    /// own at `MAX_CAPSULES + map` (M6 P1), read only by received slots.
+    pub capsules: [GpuCapsule; CAPSULE_ENTRIES],
     /// Each spot tile's (M5 L16), by tile.
     pub spots: [GpuSpotShadow; MAX_SPOT_SHADOWS],
 }

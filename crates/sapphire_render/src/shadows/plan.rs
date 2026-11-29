@@ -33,6 +33,12 @@ const FALLS_ON_BAND: f32 = 0.25;
 /// Over how many meters of rank a receiver's last chosen caster yields its slot to the first left
 /// out: it fades out as their ranks meet, so they trade places at weight 0 (M5 L12).
 const YIELD_BAND: f32 = 0.5;
+/// Over how many meters of rank a caster read by its map past the cap's edge trades forms with the
+/// first read by its capsule (M6 P1): each fades out as their ranks meet, so the two trade forms at
+/// weight 0. Half L12's band, the narrowest of the fades: a shadow changing form shows far less than
+/// one appearing, and the dip it buys falls between a receiver's second and third casters, the
+/// common case in a party.
+const TRADE_BAND: f32 = 0.25;
 /// What a caster's rank grows by as its weight falls from 1 to 0: past any distance along the
 /// light, so a caster only beginning to fall on a receiver ranks behind every whole one.
 const UNSURE_RANK: f32 = 1.0e4;
@@ -215,9 +221,6 @@ pub(crate) struct ShadowPlan {
     pub received: Vec<GpuReceived>,
     /// A receiver's casters as [`Self::receive`] ranks them.
     candidates: Vec<Candidate>,
-    /// The groups drawing a map that some receiver reads by its capsule this frame (M6 P1), each
-    /// packed into the capsules past those that cast, in this order.
-    spares: Vec<u32>,
     /// The spot layer's tiles as last drawn (M5 L16): what each holds, kept across frames.
     tiles: [SpotTile; MAX_SPOT_SHADOWS],
     /// This frame's spots, nearest the camera first, each with its tile.
@@ -885,17 +888,14 @@ impl ShadowPlan {
     /// whose shadows can fall on it ([`falls_on`]), nearest along the light first, each weighted by
     /// how surely, and the last chosen yielding its slot to the first left out as their ranks meet,
     /// so no caster's shadow on a receiver ever pops as characters move. Of those drawing a map, the
-    /// first `settings.received_maps` are read by it and the rest by their capsules (M6 P1, "Maps,
-    /// then capsules"), the last read by its map and the first by its capsule yielding alike.
+    /// first `settings.received_maps` are read by it and the rest by their capsules in the tail
+    /// (M6 P1, "Maps, then capsules"), each fading against the cap's edge as its rank nears it.
     fn receive(&mut self, settings: &ShadowSettings, light: LightSpace) {
         self.received.clear();
         self.received.resize(self.groups.len(), GpuReceived::default());
-        self.spares.clear();
         let slots = (settings.others as usize).min(MAX_OTHERS);
         let maps = (settings.received_maps as usize).min(slots);
-        // A spare capsule goes past the capsules that cast, which take 0.. in order.
-        let cast = self.groups.iter().filter(|group| matches!(group.cast, Cast::Capsule(_))).count();
-        let (mut from_maps, mut from_capsules) = (0, 0);
+        let (mut from_maps, mut from_capsules, mut traded) = (0, 0, 0);
         if slots > 0 {
             let reach = settings.distance as f32;
             for (index, receiver) in self.groups.iter().enumerate() {
@@ -905,32 +905,39 @@ impl ShadowPlan {
                 rank_casters(index, &self.groups, light, &mut self.candidates);
                 let chosen = &self.candidates[..slots.min(self.candidates.len())];
                 let next = self.candidates.get(slots).map(|left_out| left_out.rank);
-                // The last caster read by its map and the first past the cap trade forms at weight 0.
-                let mut drawing = chosen.iter().filter(|candidate| candidate.draws_map());
+                // The cap's edge, over every caster ranked and not only those chosen, so it never
+                // jumps as one enters or leaves the slots: the last read by its map and the first
+                // past it. With the cap at the slots there is none, and the pick is L12's.
+                let mut drawing = self.candidates.iter().filter(|candidate| candidate.draws_map());
                 let (last, past) = match maps {
-                    0 => (None, None),
+                    _ if maps >= slots => (None, None),
+                    0 => (None, drawing.next()),
                     _ => (drawing.nth(maps - 1), drawing.next()),
                 };
-                let trades = match (last, past) {
-                    (Some(last), Some(past)) => smoothstep(0.0, YIELD_BAND, past.rank - last.rank),
-                    _ => 1.0,
-                };
+                let (last, past) = (last.map(|last| last.rank), past.map(|past| past.rank));
                 let received = &mut self.received[index];
                 let mut seen = 0;
                 for (slot, candidate) in chosen.iter().enumerate() {
                     let yields = next.map_or(1.0, |next| smoothstep(0.0, YIELD_BAND, next - candidate.rank));
                     let (mut caster, mut trade) = (candidate.caster, 1.0);
-                    if candidate.draws_map() {
+                    if candidate.draws_map() && maps < slots {
                         seen += 1;
-                        if seen == maps || seen == maps + 1 {
-                            trade = trades;
-                        }
-                        if seen > maps {
-                            caster = spare(&mut self.spares, cast, candidate.group).unwrap_or(caster);
-                        }
+                        // Each fades against the edge's other side, so the two trade forms at 0.
+                        trade = match seen <= maps {
+                            true => {
+                                past.map_or(1.0, |past| smoothstep(0.0, TRADE_BAND, past - candidate.rank))
+                            }
+                            false => {
+                                caster = tail(candidate.caster);
+                                last.map_or(1.0, |last| smoothstep(0.0, TRADE_BAND, candidate.rank - last))
+                            }
+                        };
                     }
                     received.casters[slot] = caster;
                     received.weights[slot] = candidate.weight * yields * trade;
+                    if trade < 1.0 && candidate.weight * yields > 0.0 {
+                        traded += 1;
+                    }
                     if received.weights[slot] > 0.0 {
                         if caster & RECEIVED_CAPSULE != 0 {
                             from_capsules += 1;
@@ -943,6 +950,7 @@ impl ShadowPlan {
         }
         self.stats.received_from_maps = from_maps;
         self.stats.received_from_capsules = from_capsules;
+        self.stats.received_traded = traded;
     }
 
     /// Leaves out the cascades picked this frame that nothing casts into while their maps hold
@@ -1025,14 +1033,18 @@ impl ShadowPlan {
             };
             count += 1;
         }
-        // The capsules of casters drawing a map that a receiver reads by its capsule (M6 P1): past
-        // `count`, so the world's loop and the capsule bins never read them.
-        for (spare, &group) in uniforms.capsules[count as usize..].iter_mut().zip(&self.spares) {
-            let body = self.groups[group as usize].body;
-            *spare = GpuCapsule {
-                base: body.base.extend(body.radius).to_array(),
-                top: body.top.extend(0.0).to_array(),
-            };
+        // Each map caster's capsule in the tail past the casting ones' 64 (M6 P1), where only a
+        // received slot reads it: the world's loops stop at `count`, and the bins are built from
+        // those. Only while the cap is below the slots, so the arm's uniforms are as before.
+        if (settings.received_maps as usize) < (settings.others as usize).min(MAX_OTHERS) {
+            for group in &self.groups {
+                let Cast::Map(map) = group.cast else { continue };
+                let body = group.body;
+                uniforms.capsules[MAX_CAPSULES + usize::from(map)] = GpuCapsule {
+                    base: body.base.extend(body.radius).to_array(),
+                    top: body.top.extend(0.0).to_array(),
+                };
+            }
         }
         uniforms.counts = [settings.cascades, self.maps.len() as u32, count, entries];
         uniforms.atlas = [1.0 / width as f32, 1.0 / height as f32, tile, 0.0];
@@ -1163,19 +1175,11 @@ impl Candidate {
     }
 }
 
-/// The capsule a receiver reads group `group` by past the cap, a group drawing a map (M6 P1), as a
-/// [`GpuReceived`] slot names it: its place in `spares` past the `cast` capsules that cast, taken
-/// if it has none yet. None where the capsules are full.
-fn spare(spares: &mut Vec<u32>, cast: usize, group: u32) -> Option<u32> {
-    let place = match spares.iter().position(|&spare| spare == group) {
-        Some(place) => place,
-        None if cast + spares.len() < MAX_CAPSULES => {
-            spares.push(group);
-            spares.len() - 1
-        }
-        None => return None,
-    };
-    Some((cast + place) as u32 | RECEIVED_CAPSULE)
+/// The capsule a receiver reads map `map`'s caster by past the cap (M6 P1), as a [`GpuReceived`]
+/// slot names it: its entry in the tail past the casting capsules' [`MAX_CAPSULES`], one a map, so
+/// it never depends on how many capsules cast or on another receiver's pick.
+fn tail(map: u32) -> u32 {
+    (MAX_CAPSULES as u32 + map) | RECEIVED_CAPSULE
 }
 
 /// Ranks the casters whose shadows can fall on group `receiver` of `groups` into `candidates`, the
@@ -2461,12 +2465,8 @@ mod tests {
     /// read by its capsule (M6 P1: for a group drawing a map, the spare packed for it).
     fn read_by(plan: &ShadowPlan, receiver: usize, group: usize) -> (f32, f32) {
         let received = plan.received[receiver];
-        let cast = plan.groups.iter().filter(|group| matches!(group.cast, Cast::Capsule(_))).count();
         let (map, capsule) = match plan.groups[group].cast {
-            Cast::Map(map) => {
-                let spare = plan.spares.iter().position(|&spare| spare as usize == group);
-                (Some(u32::from(map)), spare.map(|place| (cast + place) as u32 | RECEIVED_CAPSULE))
-            }
+            Cast::Map(map) => (Some(u32::from(map)), Some(tail(u32::from(map)))),
             Cast::Capsule(capsule) => (None, Some(u32::from(capsule) | RECEIVED_CAPSULE)),
             Cast::Nothing => (None, None),
         };
@@ -2617,14 +2617,13 @@ mod tests {
         assert_eq!(plan.maps.len(), 5, "a map each");
         let read: Vec<_> = (0..5).map(|group| read_by(&plan, 0, group)).collect();
         assert_eq!(read, [(0.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 1.0)], "maps, then capsules");
-        let received = plan.received[0];
-        assert_eq!(
-            received.casters[2..],
-            [RECEIVED_CAPSULE, 1 | RECEIVED_CAPSULE],
-            "past the casting capsules"
-        );
         assert_eq!(plan.uniforms.counts[2], 0, "none of them casts onto the world");
-        for (spare, group) in plan.uniforms.capsules.iter().zip([3, 4]) {
+        for group in [3, 4] {
+            let Cast::Map(map) = plan.groups[group].cast else { panic!("{group} draws a map") };
+            let caster = tail(u32::from(map));
+            assert!(plan.received[0].casters.contains(&caster), "{group} by its tail capsule");
+            assert!(caster & !RECEIVED_CAPSULE >= MAX_CAPSULES as u32, "past the casting capsules");
+            let spare = plan.uniforms.capsules[MAX_CAPSULES + usize::from(map)];
             let body = packet.characters[group].body;
             assert_eq!(spare.base, body.base.extend(body.radius).to_array(), "{group}'s body");
             assert_eq!(spare.top, body.top.extend(0.0).to_array());
@@ -2661,7 +2660,6 @@ mod tests {
         for received_maps in [4, 5] {
             let mut plan = ShadowPlan::default();
             update(&mut plan, &ShadowSettings { received_maps, ..SETTINGS }, &packet, &mut slots);
-            assert!(plan.spares.is_empty(), "{received_maps}");
             assert!(plan.uniforms.capsules.iter().all(|capsule| *capsule == GpuCapsule::default()));
             for (receiver, received) in plan.received.iter().enumerate() {
                 assert!(
@@ -2715,10 +2713,11 @@ mod tests {
         assert_eq!(least, 0.0, "they trade at weight 0");
     }
 
-    /// M6 P1 at the capsules' limit: where those that cast fill every entry, a caster past the cap is
-    /// read by its map rather than dropped.
+    /// M6 P1 at the capsules' limit (review findings 2 and 3): where those that cast fill all 64, as in
+    /// the district fight, a caster past the cap is still read by its capsule in the tail, at the
+    /// weight it has with room, and the casting count moving changes no receiver's slots.
     #[test]
-    fn with_the_capsules_full_a_caster_past_the_cap_keeps_its_map() {
+    fn with_the_capsules_full_a_caster_past_the_cap_is_read_by_its_tail_capsule() {
         let sun = Vec3::new(-1.0, -0.35, 0.0);
         let light = LightSpace::new(fit::quantize(-sun));
         let first = Vec3::new(0.0, 0.8, -3.0);
@@ -2729,18 +2728,96 @@ mod tests {
         for character in &mut packet.characters[3..] {
             character.body = character.body.with_role(ShadowRole::Ambient);
         }
-        let none = ShadowSettings { received_maps: 0, ..SETTINGS };
         let mut plan = ShadowPlan::default();
-        update(&mut plan, &none, &packet, &mut slots);
-        assert_eq!(plan.uniforms.counts[2] as usize, MAX_CAPSULES, "the crowd's capsules fill them");
-        assert!(plan.spares.is_empty());
-        assert_eq!(weights(&plan, 0)[..3], [0.0, 1.0, 1.0]);
-        assert_eq!([1, 2].map(|group| read_by(&plan, 0, group)), [(1.0, 0.0); 2], "by their maps");
-        // One capsule fewer leaves room for one spare: the nearest past the cap takes it.
-        packet.characters.pop();
-        update(&mut plan, &none, &packet, &mut slots);
-        assert_eq!(plan.spares.len(), 1);
-        assert_eq!([1, 2].map(|group| read_by(&plan, 0, group)), [(0.0, 1.0), (1.0, 0.0)]);
+        for (received_maps, read) in [(0, [(0.0, 1.0); 2]), (1, [(1.0, 0.0), (0.0, 1.0)])] {
+            let capped = ShadowSettings { received_maps, ..SETTINGS };
+            update(&mut plan, &capped, &packet, &mut slots);
+            assert_eq!(plan.uniforms.counts[2] as usize, MAX_CAPSULES, "the crowd's capsules fill them");
+            assert_eq!(weights(&plan, 0)[..3], [0.0, 1.0, 1.0], "{received_maps}: as with room");
+            assert_eq!([1, 2].map(|group| read_by(&plan, 0, group)), read, "{received_maps}");
+            let before = plan.received.clone();
+            // One casting capsule fewer moves no receiver's slots.
+            let mut fewer = packet.clone();
+            fewer.characters.pop();
+            update(&mut plan, &capped, &fewer, &mut slots);
+            assert_eq!(plan.uniforms.counts[2] as usize, MAX_CAPSULES - 1);
+            assert_eq!(plan.received[..3], before[..3], "{received_maps}");
+        }
+    }
+
+    /// M6 P1, review finding 1: on Desktop-High's shape (two maps of four slots), each caster fades
+    /// against the cap's edge, never by its place among those drawing maps, so no weight pops as map
+    /// casters pass each other near the edge, or as a caster crosses the slots' end with capsules
+    /// between it and the cap. Each walk holds every weight, by map and capsule together, to a smooth
+    /// fade's step, and the two at the edge trade forms at weight 0.
+    #[test]
+    fn casters_passing_each_other_at_the_caps_edge_never_pop() {
+        let sun = Vec3::new(-1.0, -0.35, 0.0);
+        let light = LightSpace::new(fit::quantize(-sun));
+        let receiver = Vec3::new(0.0, 0.8, -3.0);
+        let settings = ShadowSettings { received_maps: 2, ..SETTINGS };
+        // Two fades multiplied: their slopes add, smoothstep's 1.5 over the narrowest band each.
+        let most = 2.0 * 1.5 / FALLS_ON_BAND.min(TRADE_BAND) * 0.01 * 1.2;
+        let at = |along: f32, across: f32| toward(light, receiver, along, across);
+        let walk = |name: &str, place: &dyn Fn(f32) -> Vec<Vec3>, crowd: &[usize], steps: usize| {
+            let mut plan = ShadowPlan::default();
+            let mut before: Option<Vec<f32>> = None;
+            let mut least = f32::MAX;
+            for step in 0..=steps {
+                let (mut packet, mut slots, _) = party(&place(step as f32 * 0.01), sun);
+                for &group in crowd {
+                    packet.characters[group].body =
+                        packet.characters[group].body.with_role(ShadowRole::Ambient);
+                }
+                update(&mut plan, &settings, &packet, &mut slots);
+                let now = weights(&plan, 0);
+                if let Some(before) = &before {
+                    for (caster, (was, is)) in before.iter().zip(&now).enumerate() {
+                        assert!(
+                            (was - is).abs() <= most,
+                            "{name}, step {step}: caster {caster} {was} to {is}"
+                        );
+                    }
+                }
+                least = least.min(now.iter().skip(1).copied().fold(f32::MAX, f32::min));
+                before = Some(now);
+            }
+            least
+        };
+        // (a) The first and second map casters swap: A walks back past B, C past the cap.
+        walk("a", &|walked| vec![receiver, at(1.8 + walked, 0.0), at(2.0, 0.05), at(2.2, -0.05)], &[], 40);
+        // (b) The third and fourth swap: D walks in past C.
+        let least = walk(
+            "b",
+            &|walked| vec![receiver, at(1.0, 0.0), at(2.0, 0.05), at(2.2, -0.05), at(2.5 - walked, 0.1)],
+            &[],
+            40,
+        );
+        assert!(least < 1.0, "the walk reaches the edge's band");
+        // (c) Crowd capsules between the cap and the slots' end: map caster E walks into the slots.
+        walk(
+            "c",
+            &|walked| {
+                vec![
+                    receiver,
+                    at(1.0, 0.0),
+                    at(2.0, 0.05),
+                    at(2.1, -0.05),
+                    at(2.2, 0.1),
+                    at(2.6 - walked, -0.1),
+                ]
+            },
+            &[3, 4],
+            50,
+        );
+        // Two map casters level at the edge both read faint: they trade forms at weight 0.
+        let least = walk(
+            "level",
+            &|walked| vec![receiver, at(1.0, 0.0), at(2.1 - walked, 0.05), at(2.0, -0.05)],
+            &[],
+            20,
+        );
+        assert!(least < 1e-3, "they trade at weight 0: {least}");
     }
 
     #[test]

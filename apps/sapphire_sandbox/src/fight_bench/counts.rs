@@ -153,6 +153,7 @@ pub(crate) struct Counted {
     /// and caster pairs read from the caster's map, and from its capsule.
     pub received_from_maps: u32,
     pub received_from_capsules: u32,
+    pub received_traded: u32,
     /// Spot lights' shadow tiles (M5 L16, `ShadowStats`): drawn again this frame, sampled as
     /// drawn before, and the spot layer's bytes the spot pass loaded.
     pub spot_tiles_redrawn: u32,
@@ -293,6 +294,7 @@ impl Counted {
             capsule_fullest: render.capsule_bins.fullest,
             received_from_maps: render.shadows.received_from_maps,
             received_from_capsules: render.shadows.received_from_capsules,
+            received_traded: render.shadows.received_traded,
             spot_tiles_redrawn: render.shadows.spot_tiles_drawn,
             spot_tiles_cached: render.shadows.spot_tiles_cached,
             spot_load_bytes: render.shadows.spot_load_bytes,
@@ -407,7 +409,7 @@ const GROUPS: [&str; 15] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6) and the effects' pixels (M6 B5).
-pub(crate) const COUNT_ROWS: [CountRow; 111] = [
+pub(crate) const COUNT_ROWS: [CountRow; 112] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -436,6 +438,7 @@ pub(crate) const COUNT_ROWS: [CountRow; 111] = [
     // receiver, and from capsules, each a lookup with no read.
     row(PASSES, "received map slots", |c| u64::from(c.received_from_maps)),
     row(PASSES, "received capsule slots", |c| u64::from(c.received_from_capsules)),
+    row(PASSES, "received slots traded", |c| u64::from(c.received_traded)),
     // Kept cascades (M5 D8): a still view redraws none, and a cached one is drawn again under its
     // fit only for what changed in it.
     row(PASSES, "cascades drawn", |c| u64::from(c.cascades_drawn)),

@@ -854,6 +854,9 @@ struct SpotShadow {
 const MAX_SHADOW_CASCADES: u32 = 4u;
 const MAX_CHARACTER_SHADOW_MAPS: u32 = 8u;
 const MAX_SHADOW_CAPSULES: u32 = 64u;
+// The capsules' entries: the 64 that cast, then a tail of one a character map that only received
+// slots read (M6 P1: a map caster read by its capsule past the cap, at 64 + its map).
+const SHADOW_CAPSULE_ENTRIES: u32 = 72u;
 const MAX_SPOT_SHADOWS: u32 = 4u;
 
 struct ShadowUniforms {
@@ -869,7 +872,7 @@ struct ShadowUniforms {
     atlas: vec4<f32>,
     cascades: array<ShadowCascade, MAX_SHADOW_CASCADES>,
     characters: array<CharacterShadowMap, MAX_CHARACTER_SHADOW_MAPS>,
-    capsules: array<ShadowCapsule, MAX_SHADOW_CAPSULES>,
+    capsules: array<ShadowCapsule, SHADOW_CAPSULE_ENTRIES>,
     spots: array<SpotShadow, MAX_SPOT_SHADOWS>,
 }
 

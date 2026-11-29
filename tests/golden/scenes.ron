@@ -4637,6 +4637,21 @@
                        "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.7"],
                 ci_seconds: (lavapipe: 4.1, warp: 13.1),
             ),
+            // A defeat that falls (M6 A11): the graph's defeat lands (about tick 24) and the body goes over
+            // as a ragdoll, thrown as a heavy blow from in front throws a fighter (the shipped death fall's
+            // numbers); the image is where it lies at the last frame, on its back on the paving about 2 m behind
+            // where it stood. Drawn as `lookdev-ragdoll-floor` is, 45 frames 4 ticks apart, since a ragdoll
+            // steps only on frames the stage evaluates. Lavapipe and WARP from the line's first CI run: on x86-64
+            // the body comes to rest further back and turned, its arms spread, where Apple silicon's lies
+            // straight, since a ragdoll's float steps aren't exact across architectures; each family keeps its own.
+            (
+                name: "lookdev-ragdoll-fall",
+                ticks: 200,
+                args: ["--springs", "off", "--look-dev", "down", "--graph", "defeat", "--ragdoll-drop", "floor",
+                       "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
+                       "--capture-step", "4"],
+                ci_seconds: (lavapipe: 17.8, warp: 71.8),
+            ),
         ],
     ),
 )

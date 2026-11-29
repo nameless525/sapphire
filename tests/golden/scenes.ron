@@ -1719,6 +1719,7 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "hit-behind",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "31",
                        "--capture-step", "1", "--local-air", "off"],
+                ci_seconds: (lavapipe: 45.5, warp: 60.8),
             ),
             // Aster's skirt worn as cloth (M5 C4, `--playable hero`: her own motion's closed sheet of twelve
             // panels), pinned as the graph scenes are, every frame drawn: half a second into the controller's run,

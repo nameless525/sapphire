@@ -303,6 +303,9 @@
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as
 //!   `<name>.playable.ron` rather than the heroine (M5 C4): `hero` is Aster, whose skirt the golden scenes
 //!   `lookdev-cloth-*` show. `--graph turn` runs and turns sharply round at tick 40.
+//! - `--look <n>` (with `--capture`, `--bench` or `--contact-sheet`): the character's playable kind wears its `n`th
+//!   look, counting from 1 in the order its document lists them (M6 W19): the heroine's first is `dusk`, which the
+//!   golden scene `lookdev-look-dusk` shows beside `lookdev-look-own`. 0 is its own.
 //! - `--contact-sheet <clip> <png>`: the clip at evenly spaced ticks, from the front and the side, as
 //!   one image (M2 O2, `contact_sheet.rs`). A mode of its own, like `--capture`. `--sheet-cells <n>`
 //!   and `--size <cell>` set the grid, `--sheet-ticks <a,b,..>` and `--sheet-views <yaw,yaw,..>` name

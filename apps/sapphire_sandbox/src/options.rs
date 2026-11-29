@@ -485,6 +485,11 @@ pub(crate) struct Options {
     /// `--playable <name>`: the look-dev character draws as the playable kind this build holds as
     /// `<name>.playable.ron`, rather than the heroine (M5 C4): Aster is `hero`. Needs `--look-dev`.
     pub playable: Option<sapphire_assets::AssetId>,
+    /// `--look <n>`: the character's kind wears its `n`th look (M6 W19), counting from 1 in the order its
+    /// document lists them (`Playable::looks`); 0 is its own. Needs `--capture`, `--bench` or `--contact-sheet`:
+    /// a window wears none, and `--offscreen`'s serve remakes the renderer at a tier change, which draws the
+    /// kind's own.
+    pub look: Option<usize>,
     /// `--arena`: the combat stage (M2 O5, [`game_combat::arena`]), the look-dev town's square as a place
     /// to fight, framed by this shot (`--arena-shot`). A scene of its own, as `--look-dev` is: it
     /// excludes what that excludes, and `--look-dev` too.
@@ -1619,6 +1624,7 @@ impl Options {
                         .map_err(|error| format!("--playable {raw}: {error}"))?;
                     options.playable = Some(kind.kind);
                 }
+                "--look" => options.look = Some(number(&value("--look")?, "--look")?),
                 "--graph" => {
                     let raw = value("--graph")?;
                     options.graph = Some(GraphScript::from_name(&raw).ok_or_else(|| {
@@ -2518,6 +2524,15 @@ impl Options {
                     .to_owned()
             );
         }
+        // Only a capture, a bench or a contact sheet wears a look (M6 W19): a window wears none, and serve remakes
+        // its renderer at a tier change, which puts the kind's own mesh back with no word.
+        if options.look.is_some() && matches!(mode, None | Some(OffscreenMode::Serve)) {
+            return Err(
+                "--look wears a look for a capture, a bench or a contact sheet: it needs --capture, \
+                        --bench or --contact-sheet"
+                    .to_owned(),
+            );
+        }
         if options.party && options.combat.is_none() {
             return Err("--party needs --replay, --record or --fight: it draws a fight's party".to_owned());
         }
@@ -3065,6 +3080,28 @@ mod tests {
             let args: Vec<&str> = mode.iter().copied().chain(["--cue", "hit"]).collect();
             let error = parse(&args).unwrap_err();
             assert!(error.contains("--cue") && error.contains(mode[0]), "{error}");
+        }
+    }
+
+    /// `--look` (M6 W19) is worn only by a capture, a bench or a contact sheet: a window wears none, and
+    /// `--offscreen`'s serve remakes its renderer at a tier change, which would put the kind's own mesh back with no
+    /// word.
+    #[test]
+    fn a_look_is_worn_only_where_the_renderer_stays() {
+        for mode in
+            [&["--look-dev", "hero", "--capture", "x.png"][..], &["--look-dev", "hero", "--bench", "4"]]
+        {
+            let args: Vec<&str> = ["--look", "1"].into_iter().chain(mode.iter().copied()).collect();
+            assert_eq!(parse(&args).unwrap().0.look, Some(1), "{mode:?}");
+        }
+        let sheet = parse(&["--contact-sheet", "Hit_A", "x.png", "--look", "1"]).unwrap().0;
+        assert_eq!(sheet.look, Some(1), "a contact sheet");
+        for refused in [
+            &["--look-dev", "hero", "--look", "1"][..],
+            &["--look-dev", "hero", "--look", "1", "--offscreen"],
+        ] {
+            let error = parse(refused).unwrap_err();
+            assert!(error.contains("--look") && error.contains("--contact-sheet"), "{refused:?}: {error}");
         }
     }
 

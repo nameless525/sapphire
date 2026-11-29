@@ -297,6 +297,27 @@ fn scene_stage(host: &Host, options: &Options) -> Result<SceneStage, AppInitErro
 /// A stage of the sandbox's scenes, with nothing over its frames.
 type SceneStage = sapphire_stage::Stage<ShownFight>;
 
+/// Dresses the character's playable kind in its `look`th look (`--look`, M6 W19), counting from 1 in its
+/// document's order; 0 is its own. A party's members drawn as the kind draw it too (`--party`,
+/// `FightShow::follow_look`), so a swap keeps it, as the game's wardrobe does.
+fn wear_look(stage: &mut SceneStage, look: usize) -> Result<(), AppInitError> {
+    let kind = (stage.content.character_kind())
+        .ok_or_else(|| AppInitError::msg("--look needs the character drawn as a playable kind"))?;
+    let worn = match look.checked_sub(1) {
+        None => None,
+        Some(at) => {
+            let looks = stage.content.playable(kind).map_or(&[][..], |playable| &playable.looks);
+            let worn = looks.get(at).copied().ok_or_else(|| {
+                AppInitError::msg(format!("--look {look}: the character's kind lists {} looks", looks.len()))
+            })?;
+            Some(worn)
+        }
+    };
+    stage.wear(kind, worn)?;
+    stage.show.fight.show.follow_look(&mut stage.scene, &stage.content, stage.character);
+    Ok(())
+}
+
 /// The sandbox's flags over a stage as it stands, each at its point: once the stage is made; in the town or
 /// elsewhere; at the hour; and in what it declares. `--look-dev` stands through the look-dev stage's one path
 /// (`sapphire_stage::lookdev::stand_with`, M6 T15a), which leaves these points (`LookDevSteps`), and every other
@@ -606,6 +627,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
     /// the fight, before what it draws is declared.
     fn at_hour(&mut self, stage: &mut SceneStage) -> Result<(), AppInitError> {
         let options = self.options;
+        // The look the character's kind wears (M6 W19), before what's shown of it is placed and declared.
+        if let Some(look) = options.look {
+            wear_look(stage, look)?;
+        }
         let sapphire_stage::Stage { scene, content, renderer, gpu, quality, show, .. } = stage;
         // Last of what stands, so `--view` holds whatever framing the scene chose.
         options.apply_to(scene).map_err(AppInitError::msg)?;

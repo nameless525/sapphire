@@ -158,6 +158,9 @@
 // The cloth scenes (M5 C4) alone stand a playable kind other than the heroine on the look-dev stage
 // (`--playable`), Aster, whose own motion wears her skirt as cloth, and only `lookdev-cloth-turn` runs
 // `--graph turn`. No earlier scene's character wears cloth, so none sees it.
+//
+// The look scenes (M6 W19) alone pass `--look`, a playable kind's look by its place in its document: no earlier
+// scene wears one, and `--look 0`, the kind's own, draws as no `--look` does.
 (
     type: "sapphire::testkit::GoldenScenes",
     version: 1,
@@ -1823,6 +1826,23 @@
                        "--zoom", "1.4", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "30", "--capture-step", "1"],
                 ci_seconds: (lavapipe: 23.8, warp: 55.3),
+            ),
+            // The heroine's looks (M6 W19, `--look`): her own, and her dusk look, a costume variant over the same
+            // mesh's bytes, her top in a cool blue and her back hair's shell hidden (her strands cover it). From behind her left shoulder at
+            // midday, on her top and the back of her head, pinned as the other look-dev scenes are. Metal only.
+            (
+                name: "lookdev-look-own",
+                ticks: 90,
+                args: ["--look-dev", "hero", "--view", "150,15", "--zoom", "1.4", "--time-of-day", "13",
+                       "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32", "--look", "0"],
+                ci_seconds: (lavapipe: 32.7, warp: 70.5),
+            ),
+            (
+                name: "lookdev-look-dusk",
+                ticks: 90,
+                args: ["--look-dev", "hero", "--view", "150,15", "--zoom", "1.4", "--time-of-day", "13",
+                       "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32", "--look", "1"],
+                ci_seconds: (lavapipe: 32.7, warp: 87.1),
             ),
             // The enemy (M2 O4) squaring up to the character in the square at midday, pinned as the other
             // look-dev scenes are: bone in its lavender shade, dark plate with a painted sheen, a wine

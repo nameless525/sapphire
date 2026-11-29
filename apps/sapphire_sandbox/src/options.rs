@@ -512,7 +512,8 @@ pub(crate) struct Options {
     pub ik: Option<sapphire_stage::ik::IkOptions>,
     /// `--ragdoll-drop floor|step|wall`: the look-dev character falls as a ragdoll as its clip starts (M6
     /// A10, [`sapphire_stage::ragdolls`]): onto IK's paving, onto IK's step, or back against a wall. Needs
-    /// `--look-dev` and `--clip`, and stands on its own bed, so not with `--ik on`.
+    /// `--look-dev`, and `--clip` or `--graph defeat` (whose defeat falls, M6 A11), and stands on its own
+    /// bed, so not with `--ik on`.
     pub ragdoll_drop: Option<sapphire_stage::ragdolls::RagdollBed>,
     /// `--cloud-cover <0..1>`: both cloud layers' coverage instead of time of day's; 0 is a
     /// clear sky.
@@ -780,6 +781,13 @@ pub(crate) struct Options {
     /// `--quit-on-stdin-eof`: `--offscreen` quits, as a quit request does, once its standard input ends (M6 T19),
     /// so a game the editor started goes when the editor does, however it goes. Only `dev` builds have it.
     pub quit_on_stdin_eof: bool,
+    /// `--defeat-burst <tick>[,<tick>...]`: every enemy standing that neither holds a fall nor lies as one
+    /// fell falls as a ragdoll at the first frame on or past each of the fight's `tick`s, defeated or not,
+    /// each once a run (M6 A11): what drops ragdolls at a tier's cap in a fight that plays too few defeats
+    /// to, those past it refused and counted, and a later burst what falls once the first have come to
+    /// rest. Each enemy a burst asks is marked fallen, refused or not, so one refused that is defeated later
+    /// plays its authored defeat. With `--arena` and a fight. Only `dev` builds have it. Empty for none.
+    pub defeat_burst: Vec<u64>,
 }
 
 /// How live link takes connections (`--live-link`), in `dev` builds.
@@ -2155,6 +2163,16 @@ impl Options {
                     options.watch_documents.push(path);
                 }
                 "--fight" => fight = true,
+                "--defeat-burst" => {
+                    let ticks: Vec<u64> = number_list(&value("--defeat-burst")?, "--defeat-burst")?;
+                    if cfg!(not(feature = "dev")) {
+                        return Err(
+                            "--defeat-burst is a dev tool, which only `dev` builds have (`--features dev`)"
+                                .to_owned(),
+                        );
+                    }
+                    options.defeat_burst = ticks;
+                }
                 _ => {
                     unknown.push(arg.clone());
                     continue;
@@ -2395,9 +2413,19 @@ impl Options {
         options.ik = ik
             .then(|| sapphire_stage::ik::IkOptions { ground: ik_ground.unwrap_or_default(), look: ik_look });
         if options.ragdoll_drop.is_some() {
-            if options.arena.is_some() || options.look_dev.is_none() || options.clip.is_none() {
+            if options.arena.is_some()
+                || options.look_dev.is_none()
+                || (options.clip.is_none() && options.graph.is_none())
+            {
                 return Err(
-                    "--ragdoll-drop drops the look-dev character: it needs --look-dev and --clip".to_owned()
+                    "--ragdoll-drop drops the look-dev character: it needs --look-dev, and --clip or \
+                            --graph (whose defeat falls)"
+                        .to_owned(),
+                );
+            }
+            if options.graph.is_some_and(|script| script != GraphScript::Defeat) {
+                return Err(
+                    "--ragdoll-drop under a graph drops its defeat: it needs --graph defeat".to_owned()
                 );
             }
             if options.ik.is_some() {
@@ -2671,6 +2699,9 @@ impl Options {
             if given && !capturing {
                 return Err(format!("{flag} needs {CAPTURE_FLAG}"));
             }
+        }
+        if !options.defeat_burst.is_empty() && (options.arena.is_none() || options.combat.is_none()) {
+            return Err("--defeat-burst drops a fight's enemies: it needs --arena and a fight".to_owned());
         }
         if options.capture_through_trips
             && !matches!(options.combat, Some(CombatOption::Replay { to_end: false, .. }))
@@ -3338,6 +3369,27 @@ mod tests {
         );
         let with_ik = ["--look-dev", "hero", "--clip", "idle", "--ik", "on", "--ragdoll-drop", "step"];
         assert!(parse(&with_ik).unwrap_err().contains("--ik on"));
+        // A graph's defeat falls (M6 A11).
+        let graph = ["--look-dev", "down", "--graph", "defeat", "--ragdoll-drop", "floor"];
+        assert_eq!(parse(&graph).unwrap().0.ragdoll_drop, Some(RagdollBed::Floor));
+        // Only the defeat script defeats the character, so another would never drop.
+        let walk = ["--look-dev", "down", "--graph", "walk", "--ragdoll-drop", "floor"];
+        assert!(parse(&walk).unwrap_err().contains("--graph defeat"));
+    }
+
+    /// A burst of defeats drops a fight's enemies, in `dev` builds (M6 A11).
+    #[test]
+    fn a_defeat_burst_needs_a_fight_in_the_arena() {
+        let burst = ["--bench", "1", "--arena", "--replay", "a", "--defeat-burst", "400"];
+        if cfg!(feature = "dev") {
+            assert_eq!(parse(&burst).unwrap().0.defeat_burst, [400]);
+            let twice = ["--bench", "1", "--arena", "--replay", "a", "--defeat-burst", "400,900"];
+            assert_eq!(parse(&twice).unwrap().0.defeat_burst, [400, 900]);
+            let alone = parse(&["--look-dev", "hero", "--defeat-burst", "400"]).unwrap_err();
+            assert!(alone.contains("--arena and a fight"), "{alone}");
+        } else {
+            assert!(parse(&burst).unwrap_err().contains("dev"));
+        }
     }
 
     #[test]

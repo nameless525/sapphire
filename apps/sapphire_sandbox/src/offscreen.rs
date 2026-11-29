@@ -418,6 +418,7 @@ impl Flags<'_> {
                     .ik_on(world.clone(), None, content, player.player.pose())
                     .map_err(AppInitError::msg)?;
                 let enemy = fight.enemy_driver(content, world)?;
+                fight.set_defeat_burst(&options.defeat_burst);
                 fight.play_fighters(
                     scene,
                     player.with_springs_on(options.springs != Some(false)).with_ik(solver),
@@ -606,10 +607,22 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                     scene.start_ik(ik, block, content, driver.player.pose()).map_err(AppInitError::msg)?;
                 driver = driver.with_ik(solver);
             }
+            // Its defeat falls onto the bed (M6 A11), when no clip drops it.
+            let fall = match options.ragdoll_drop.filter(|_| options.clip.is_none()) {
+                Some(bed) => {
+                    let block = sapphire_stage::studio::upload_block(renderer)?;
+                    let pose = driver.player.pose();
+                    Some(scene.start_ragdoll_drop(bed, block, content, pose).map_err(AppInitError::msg)?)
+                }
+                None => None,
+            };
             scene.play_graph(
                 driver.with_springs_on(options.springs != Some(false)),
                 sapphire_stage::anim_graph::GraphShow::new(script),
             );
+            if let Some(fall) = fall {
+                scene.fall_on_defeat(fall);
+            }
             set_motion_tier(scene, quality.active().id, options);
         }
         if let Some(model) = options.model {

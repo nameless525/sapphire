@@ -337,10 +337,23 @@ impl App for SandboxApp {
                         .map_err(AppInitError::msg)?;
                     driver = driver.with_ik(solver);
                 }
+                // Its defeat falls onto the bed (M6 A11), when no clip drops it.
+                let bed = options.ragdoll_drop.filter(|_| options.clip.is_none());
+                let fall = match (bed, renderer.ik_block) {
+                    (Some(bed), Some(block)) => Some(
+                        scene
+                            .start_ragdoll_drop(bed, block, &content, driver.player.pose())
+                            .map_err(AppInitError::msg)?,
+                    ),
+                    _ => None,
+                };
                 scene.play_graph(
                     driver.with_springs_on(options.springs != Some(false)),
                     sapphire_stage::anim_graph::GraphShow::new(script),
                 );
+                if let Some(fall) = fall {
+                    scene.fall_on_defeat(fall);
+                }
                 set_motion_tier(&mut scene, quality.active().id, &options);
             }
             if let Some(meshes) = renderer.enemy {
@@ -403,6 +416,7 @@ impl App for SandboxApp {
                     .ik_on(world.clone(), None, &content, player.player.pose())
                     .map_err(AppInitError::msg)?;
                 let enemy = show.fight.show.enemy_driver(&content, world)?;
+                show.fight.show.set_defeat_burst(&options.defeat_burst);
                 show.fight.show.play_fighters(
                     &mut scene,
                     player.with_springs_on(options.springs != Some(false)).with_ik(solver),

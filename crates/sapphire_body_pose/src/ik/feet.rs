@@ -429,7 +429,8 @@ impl FootState {
         const FREE_SLIP: f32 = 0.025;
         const RELEASE_SLIP: f32 = 0.10;
 
-        let (plant_height, release_height) = if rolling { (0.016, 0.046) } else { (0.025, 0.065) };
+        let (plant_height, release_height) =
+            if rolling { (ROLLING_PLANT_HEIGHT, 0.046) } else { (0.025, 0.065) };
         let low = usize::from(lifts[1] < lifts[0]);
         if self.anchor.is_some_and(|anchor| anchor.rolling != rolling) {
             self.anchor = None;
@@ -444,7 +445,7 @@ impl FootState {
         } else if rolling
             && let Some(anchor) = &mut self.anchor
             && anchor.pivot != low
-            && lifts[anchor.pivot] > plant_height + 0.006
+            && lifts[anchor.pivot] > plant_height + PIVOT_HANDOVER
             && lifts[low] <= plant_height
         {
             // Transfer the last displayed translation. Re-solving the old pivot would oppose
@@ -470,6 +471,11 @@ impl FootState {
 }
 
 const FLAT: Plane = Plane { normal: Vec3::Y, offset: 0.0 };
+
+/// How near the ground, metres, a rolling sole's lower end plants; the turn's rolled catch reads it too.
+pub(super) const ROLLING_PLANT_HEIGHT: f32 = 0.016;
+/// How far above that, metres, a rolling sole's held end rises before the other takes the hold.
+pub(super) const PIVOT_HANDOVER: f32 = 0.006;
 
 /// One character's foot placement. See the `feet` module's docs.
 #[derive(Clone, Debug, PartialEq)]
@@ -927,9 +933,17 @@ impl FootPlacement {
                     if let Some(gather) = self.gather.as_mut().filter(|_| uses_gather) {
                         if advance {
                             gather.rebase_turn_interrupt(side, world, foot.last_sole);
+                            // The trigger reads the clip's heights over its floor, never the pins' world
+                            // heights.
+                            gather.roll_turn_catch(
+                                side,
+                                world,
+                                model.map(|point| (point.y - self.floor) * scale),
+                                foot.last_sole,
+                            );
                         }
                         if turning && advance {
-                            gather.begin_turn_departure(side, world, sole_lift * scale, foot.last_sole);
+                            gather.begin_turn_departure(side, sole_lift * scale, foot.last_sole);
                         }
                         let ground_shift = moves[side].y * scale;
                         let other = 1 - side;

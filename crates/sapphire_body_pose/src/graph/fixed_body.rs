@@ -636,7 +636,10 @@ impl<C: ClipSource> FixedBody<C> {
     }
 
     /// Dynamic body state plus the graph and the published endpoint history. A package checksum
-    /// must separately bind the rig, clip, ground and body policy data.
+    /// must separately bind the rig, clip, ground and body policy data. The leading `5` doesn't mark
+    /// the layout: the program's fingerprint does. A change to what this writes (as M6 A7c's to the
+    /// gather's turn) comes with the IK it records, so it bumps `GraphProgram::VERSION`, which moves every
+    /// fixed body's fingerprint, and no recording of the older layout is compared.
     pub fn write_canonical(&self, sink: &mut impl FnMut(&[u8])) {
         sink(&5_u32.to_le_bytes());
         self.graph.write_canonical(sink);

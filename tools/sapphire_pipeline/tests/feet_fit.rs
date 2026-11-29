@@ -523,9 +523,9 @@ fn cases() -> Vec<Drive> {
 }
 
 /// The cases brought under 2 cm, by name: the steady strides from 1 to 6 m/s and the step back (A7), the
-/// start and the stop (A7b). What's left over the line is printed with the rest, held to no worse than
+/// start and the stop (A7b), and the 160° turn (A7c's turn step). What's left over the line is printed with the rest, held to no worse than
 /// before and under its [`HELD`] ceiling.
-const UNDER_THE_LINE: [&str; 12] = [
+const UNDER_THE_LINE: [&str; 13] = [
     "1 m/s",
     "1.5 m/s",
     "2 m/s",
@@ -538,6 +538,7 @@ const UNDER_THE_LINE: [&str; 12] = [
     "1 m/s back",
     "start 0 to 4",
     "stop 4 to 0",
+    "160° turn at 4",
 ];
 
 /// What's still over the line, by name, and the most its worst span may slide, millimetres: what A7b
@@ -546,8 +547,7 @@ const UNDER_THE_LINE: [&str; 12] = [
 /// rolling ball late in the stance, and the turn's step lets go of a planted ball. The slow walk alone (M6
 /// A7c) slides the strafes 45.7 and 37.3 mm, the walk's long stance bleeding further into the diagonal's,
 /// so they're held 5 mm over those until the crossing share brings them under the line.
-const HELD: [(&str, f32); 4] =
-    [("0.5 m/s", 75.0), ("3 m/s at 60°", 50.7), ("3 m/s at 90°", 42.3), ("160° turn at 4", 65.0)];
+const HELD: [(&str, f32); 3] = [("0.5 m/s", 75.0), ("3 m/s at 60°", 50.7), ("3 m/s at 90°", 42.3)];
 
 /// The least planted spans a steady case's feet make over its window, both feet together: the slowest
 /// stride the line holds, 0.5 m/s, plays the slow walk, stepping about every 1.4 s a foot (M6 A7c; 6 while 1 m/s

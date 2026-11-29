@@ -58,10 +58,11 @@ pub const MAX_REGISTERS: usize = 8;
 /// The most clips one evaluation of one character's layers may sample, worst case: what a graph's cost
 /// is capped at. A frame may evaluate more than once (the module's "Cost" says when).
 ///
-/// Spec §5.13's decision says 8. The heroine's shipped graph needs 10 an evaluation converted as it
-/// plays today (a 7-clip ground blend with its footwork's phrase, or a 4-clip landing sampled again for
-/// its catch, then breathing and a reaction), since v1's 2D blend can weigh every sample in at once; 12
-/// holds every shipped graph with room for two more samples, until the maintainer settles it.
+/// Spec §5.13's decision says 8. The heroine's shipped graph needs 11 an evaluation converted as it
+/// plays today (an 8-clip ground blend, with A7c's slow walk, and its footwork's phrase, or a 4-clip
+/// landing sampled again for its catch, then breathing and a reaction), since v1's 2D blend can weigh
+/// every sample in at once; 12 holds every shipped graph with room for one more sample, until the
+/// maintainer settles it.
 pub const MAX_CLIPS_SAMPLED: usize = 12;
 
 /// A graph compiled. See the [module docs](self).
@@ -115,7 +116,10 @@ impl Versioned for GraphProgram {
     /// 4: [`GraphProgram::impact`] (M6 A8).
     /// 5: [`GraphProgram::fit`] (M6 A7).
     /// 6: the fit's [`lean`](crate::graph::Fit::lean) (M6 A7b).
-    const VERSION: u32 = 6;
+    /// 7: no layout change: the feet's IK a fixed body runs through a turn's step (M6 A7c), so each fixed
+    /// body's fingerprint moves once. The heroine's moves for her graph's bytes too, since her fixed step's
+    /// ground blend plays A7c's slow walk below 2 m/s.
+    const VERSION: u32 = 7;
 }
 
 /// Where a program runs, which says what its compile refuses.
@@ -903,13 +907,13 @@ impl ArchivedGraphProgram {
 mod tests {
     use super::*;
 
-    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 6's sizes, so a field
-    /// or a variant that grows the archive fails here first, where an rkyv enum grown under an unchanged
-    /// version would read old bytes wrongly.
+    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 7's sizes (and 6's:
+    /// 7 changed no layout), so a field or a variant that grows the archive fails here first, where an rkyv
+    /// enum grown under an unchanged version would read old bytes wrongly.
     #[test]
-    fn the_archived_layout_is_version_6s() {
+    fn the_archived_layout_is_version_7s() {
         use crate::graph::{ArchivedEyes, ArchivedFit, ArchivedFitLean, ArchivedImpact, ArchivedImpactJoint};
-        assert_eq!(GraphProgram::VERSION, 6);
+        assert_eq!(GraphProgram::VERSION, 7);
         assert_eq!(size_of::<ArchivedEyes>(), 24);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedEyes>>(), 28);
         assert_eq!(size_of::<ArchivedImpactJoint>(), 8);

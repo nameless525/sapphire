@@ -2,6 +2,7 @@
 
 use sapphire_math::Vec3;
 
+use crate::ik::feet::{PIVOT_HANDOVER, ROLLING_PLANT_HEIGHT};
 use crate::pose_math::PoseMath;
 use sapphire_math::ease::smoothstep;
 
@@ -9,6 +10,11 @@ pub(super) const TURN_CATCH_LIFT: f32 = 0.065;
 pub(super) const TURN_RELEASE_CLEARANCE: f32 = 0.035;
 const TURN_RELEASE_SECONDS: f32 = 3.0 / 60.0;
 const GUARD_STEP_MIN_DISTANCE: f32 = 0.11;
+/// Through this much of a turn's departure the old support only rises off the ground, its planted ball kept
+/// where it held (M6 A7c): by then its arc has it 3.5 cm up, clear of the floor, and only then does it travel
+/// to its gait. Carrying the offset it had as it began, fixed while its clip moved, the ball moved 6 cm in a
+/// tick while still 2.4 cm up.
+const TURN_DEPARTURE_LIFTS_FIRST: f32 = 0.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SoleHistory {
@@ -107,7 +113,8 @@ struct TurnStep {
     in_flight: bool,
     guard_swing: Option<GuardSwing>,
     caught: Option<Anchor>,
-    departure: Option<(f32, Vec3)>,
+    /// The phase the old support began to leave at.
+    departure: Option<f32>,
     departing_shoe: Option<DepartingShoe>,
     retain_catch: bool,
     reach_release: Option<TurnRelease>,
@@ -164,6 +171,11 @@ impl Anchor {
 }
 
 impl Gather {
+    /// The gather's part of a fixed body's canonical history. Its layout is guarded by the program's
+    /// fingerprint (a bump of `GraphProgram::VERSION` moves every fixed body's), not by the leading tag
+    /// [`FixedBody::write_canonical`](crate::graph::FixedBody::write_canonical) writes: M6 A7c wrote the
+    /// turn's departure as one `f32` where it was an `f32` and a `Vec3`, with the tag left at 5 and the
+    /// version taken to 7.
     pub(super) fn write_canonical(self, out: &mut History<'_, impl FnMut(&[u8])>) {
         for anchor in self.anchor {
             out.optional(anchor, |out, anchor| anchor.write_canonical(out));
@@ -184,10 +196,7 @@ impl Gather {
                 out.f32(guard.began);
             });
             out.optional(turn.caught, |out, anchor| anchor.write_canonical(out));
-            out.optional(turn.departure, |out, (phase, point)| {
-                out.f32(phase);
-                out.vec3(point);
-            });
+            out.optional(turn.departure, History::f32);
             out.optional(turn.departing_shoe, |out, shoe| {
                 out.len(shoe.pivot);
                 out.f32(shoe.elapsed);
@@ -424,6 +433,35 @@ impl Gather {
         }
     }
 
+    /// A caught heel the gait has taken over rolls onto its ball as the gait's heel rises (M6 A7c): once the
+    /// clip's heel stands the pins' handover above its ball over the clip's own floor (`lifts`, so a slope under
+    /// a level sole never reads as a roll) and the ball is within a rolling plant's height, the catch moves to
+    /// the ball where it's shown (`world`), on the ball's own ground under the last solved sole. Kept on the heel,
+    /// it pinned a rising heel to the floor, pressed the ball 5 cm through it, and dragged the ball back 5 cm as
+    /// the hold let go.
+    pub(super) fn roll_turn_catch(
+        &mut self,
+        side: usize,
+        world: [Vec3; 2],
+        lifts: [f32; 2],
+        solved: Option<SoleHistory>,
+    ) {
+        if side == self.supporting {
+            return;
+        }
+        let Some(solved) = solved else { return };
+        if let Some(turn) = &mut self.turning
+            && turn.retain_catch
+            && let Some(catch) = &mut turn.caught
+            && catch.pivot == 0
+            && lifts[0] >= lifts[1] + PIVOT_HANDOVER
+            && lifts[1] <= ROLLING_PLANT_HEIGHT
+        {
+            let carried = (catch.world - world[0]).with_y(0.0);
+            *catch = Anchor { pivot: 1, world: (world[1] + carried).with_y(solved.ground[1]) };
+        }
+    }
+
     pub(super) fn forefoot_weight(self, side: usize) -> f32 {
         let Some(turn) = self.turning else { return 0.0 };
         let anchor = if side == self.supporting { self.anchor[side] } else { turn.caught };
@@ -439,13 +477,7 @@ impl Gather {
         }
     }
 
-    pub(super) fn begin_turn_departure(
-        &mut self,
-        side: usize,
-        world: [Vec3; 2],
-        lift: f32,
-        solved: Option<SoleHistory>,
-    ) {
+    pub(super) fn begin_turn_departure(&mut self, side: usize, lift: f32, solved: Option<SoleHistory>) {
         if side == self.supporting
             && self.phase >= 1.0
             && let Some(turn) = &mut self.turning
@@ -453,7 +485,7 @@ impl Gather {
             && (turn.caught.is_some() || lift > 0.035 || self.phase >= 1.2)
             && let Some(anchor) = self.anchor[side]
         {
-            turn.departure = Some((self.phase, anchor.world - world[anchor.pivot]));
+            turn.departure = Some(self.phase);
             if turn.guard_swing.is_some() && turn.caught.is_some() && solved.is_some() {
                 turn.departing_shoe =
                     Some(DepartingShoe { pivot: anchor.pivot, elapsed: 0.0, arrived: false });
@@ -540,11 +572,14 @@ impl Gather {
         let Some(anchor) = self.anchor[side] else { return Vec3::ZERO };
         let difference = anchor.world - world[anchor.pivot];
         if side == self.supporting {
-            if let Some((started, offset)) = self.turning.and_then(|turn| turn.departure) {
+            if let Some(started) = self.turning.and_then(|turn| turn.departure) {
                 let progress = ((self.phase - started) / (1.45 - started).max(0.1)).clamp(0.0, 1.0);
+                // It rises as it always has, and holds where it was planted until it's clear.
                 let release = 1.0 - smoothstep(0.0, 1.0, progress);
+                let hold = 1.0 - smoothstep(TURN_DEPARTURE_LIFTS_FIRST, 1.0, progress);
                 let clearance = (0.06 * math.sin(std::f32::consts::PI * progress) - lift.max(0.0)).max(0.0);
-                return (offset.with_y(difference.y - ground_shift) * release + Vec3::Y * clearance)
+                return ((difference * hold).with_y((difference.y - ground_shift) * release)
+                    + Vec3::Y * clearance)
                     * self.weight;
             }
             return difference.with_y(difference.y - ground_shift) * self.support_weight();
@@ -647,6 +682,106 @@ fn release_weight(elapsed: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn's old support rises off the floor before its planted ball travels (M6 A7c): with the turn's clip
+    /// 40 cm on, the shown ball holds where it was planted as the departure begins and hardly moves while it
+    /// rises, and it's with its clip by the turn's end.
+    #[test]
+    fn a_turns_old_support_rises_before_its_ball_travels() {
+        let planted = [Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.15)];
+        let free = [Vec3::new(-0.1, 0.05, -0.2), Vec3::new(-0.1, 0.06, -0.05)];
+        let history = |points| Some(SoleHistory::new(points, [0.0; 2], None, 1.0 / 60.0));
+        let mut step = Gather::begin_turn([history(planted), history(free)], 1.0, None).expect("a support");
+        assert_eq!(step.supporting, 0);
+        let anchor = step.anchor[0].expect("planted");
+        step.begin_turn_departure(0, 0.05, None);
+        let clip = planted.map(|point| point + Vec3::Z * 0.4);
+        let shown = |step: &Gather| clip[anchor.pivot] + step.correction(0, clip, 0.0, 0.0, PoseMath::Legacy);
+        assert!(shown(&step).abs_diff_eq(anchor.world, 1e-6), "held at the start: {}", shown(&step));
+        assert!(step.advance(Some(1.1), 1.0 / 60.0));
+        let rising = shown(&step);
+        assert!(rising.y > 0.03, "clear of the floor: {rising}");
+        assert!(rising.with_y(0.0).distance(anchor.world.with_y(0.0)) < 0.002, "still held: {rising}");
+        assert!(step.advance(Some(1.45), 1.0 / 60.0));
+        assert!(shown(&step).abs_diff_eq(clip[anchor.pivot], 1e-6), "with its clip: {}", shown(&step));
+    }
+
+    /// A caught heel the gait has taken over hands its hold to the ball as the gait's heel rises (M6 A7c): the
+    /// ball is held where it's shown, with no jump, and stays there as the clip rolls on; a heel still down
+    /// or a ball already up keeps the catch where it is.
+    #[test]
+    fn a_caught_heel_rolls_its_hold_onto_the_ball() {
+        let planted = [Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.15)];
+        let free = [Vec3::new(-0.3, 0.0, 0.2), Vec3::new(-0.3, 0.0, 0.35)];
+        let history = |points| Some(SoleHistory::new(points, [0.0; 2], None, 1.0 / 60.0));
+        let mut step = Gather::begin_turn([history(planted), history(free)], 1.0, None).expect("a support");
+        assert_eq!(step.supporting, 0);
+        let heel = Anchor { pivot: 0, world: free[0] };
+        step.anchor[1] = Some(heel);
+        let turn = step.turning.as_mut().expect("turning");
+        turn.retain_catch = true;
+        turn.caught = Some(heel);
+        let caught = |step: &Gather| step.turning.and_then(|turn| turn.caught).expect("caught");
+        let rolling = [Vec3::new(-0.28, 0.01, 0.25), Vec3::new(-0.28, 0.0, 0.40)];
+        let lifted = |heel: f32, ball: f32| [rolling[0].with_y(heel), rolling[1].with_y(ball)];
+        for points in [lifted(0.004, 0.0), lifted(0.05, 0.03)] {
+            step.roll_turn_catch(1, points, points.map(|point| point.y), history(points));
+            assert_eq!(caught(&step), heel, "{points:?}");
+        }
+        let before = rolling[1] + step.correction(1, rolling, 0.0, 0.0, PoseMath::Legacy);
+        step.roll_turn_catch(1, rolling, rolling.map(|point| point.y), history(rolling));
+        assert_eq!(caught(&step).pivot, 1);
+        let after = rolling[1] + step.correction(1, rolling, 0.0, 0.0, PoseMath::Legacy);
+        // Across the ground, no jump; and the ball the heel's hold pressed a centimetre into the floor is up.
+        assert!(after.with_y(0.0).abs_diff_eq(before.with_y(0.0), 1e-6), "no jump: {before} to {after}");
+        assert!(before.y < -0.009 && after.y.abs() < 1e-6, "{before} to {after}");
+        let on = rolling.map(|point| point + Vec3::new(0.0, 0.004, 0.03));
+        let held = on[1] + step.correction(1, on, 0.0, 0.0, PoseMath::Legacy);
+        assert!(held.with_y(0.0).abs_diff_eq(after.with_y(0.0), 1e-6), "held: {held}");
+    }
+
+    /// A 160° turn's caught heel on a slope (M6 A7c): the clip's sole is level in her root's frame, 20 cm ahead
+    /// of her root on a 10° `slope` (positive up), so its heel's ground and ball's ground lie at 20 and 35 cm
+    /// along it. Returns the turn, caught on the heel, with the clip's level sole.
+    fn caught_on(slope: f32) -> (Gather, [Vec3; 2], [f32; 2]) {
+        let rise = sapphire_math::det::tan(slope.to_radians());
+        let ground = [0.2 * rise, 0.35 * rise];
+        let planted = [Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.15)];
+        let free = [Vec3::new(-0.3, ground[0], 0.2), Vec3::new(-0.3, ground[1], 0.35)];
+        let on = |points, ground| Some(SoleHistory::new(points, ground, None, 1.0 / 60.0));
+        let mut step =
+            Gather::begin_turn([on(planted, [0.0; 2]), on(free, ground)], 1.0, None).expect("a support");
+        let heel = Anchor { pivot: 0, world: free[0] };
+        step.anchor[1] = Some(heel);
+        let turn = step.turning.as_mut().expect("turning");
+        turn.retain_catch = true;
+        turn.caught = Some(heel);
+        (step, [Vec3::new(-0.3, 0.0, 0.2), Vec3::new(-0.3, 0.0, 0.35)], ground)
+    }
+
+    /// Up and down a 10° slope the caught heel rolls when its clip's heel rises, and only then (M6 A7c), and
+    /// the rolled catch sits on the ball's own ground. Read from the sole over its solved ground, the level
+    /// sole rolled up the rise at once (its heel 2.6 cm over its ball) and never rolled down the fall (its ball
+    /// 6 cm over its ground).
+    #[test]
+    fn a_turns_caught_heel_rolls_with_its_clip_up_and_down_a_slope() {
+        for slope in [10.0_f32, -10.0] {
+            let (mut step, level, ground) = caught_on(slope);
+            let solved = Some(SoleHistory::new(level, ground, None, 1.0 / 60.0));
+            let caught = |step: &Gather| step.turning.and_then(|turn| turn.caught).expect("caught");
+            step.roll_turn_catch(1, level, [0.0; 2], solved);
+            assert_eq!(caught(&step).pivot, 0, "{slope}°: a level clip sole keeps its heel");
+            let rolling = [level[0] + Vec3::Y * 0.01, level[1]];
+            step.roll_turn_catch(1, rolling, [0.01, 0.0], solved);
+            let rolled = caught(&step);
+            assert_eq!(rolled.pivot, 1, "{slope}°: the clip's heel rose");
+            assert!(
+                (rolled.world.y - ground[1]).abs() < 1e-6,
+                "{slope}°: on the ball's ground: {}",
+                rolled.world
+            );
+        }
+    }
 
     #[test]
     fn the_grounded_sole_holds_while_the_other_clears_then_sets_down() {
@@ -784,7 +919,7 @@ mod tests {
         turn.caught = Some(catch);
         let target = pair(drawn + Vec3::Z * 0.8);
         let dt = 1.0 / 60.0;
-        step.begin_turn_departure(0, target, 0.0, history(drawn));
+        step.begin_turn_departure(0, 0.0, history(drawn));
         let space = |dt| DepartureSpace { outward: Vec3::X, opposite_ball: None, scale: 1.0, dt };
         let frozen = step.departing_correction(0, target, 0.0, history(drawn), space(0.0)).unwrap();
         let crossing = pair(drawn - Vec3::X * 0.1);

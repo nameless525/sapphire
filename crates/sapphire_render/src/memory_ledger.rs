@@ -46,19 +46,24 @@ pub struct MemoryLedger {
     /// The decoded samples the mixer holds (M6 U1, `sapphire_audio::AudioStats::decoded_bytes`): 0 where nothing
     /// plays sound. The asset server's resident bytes hold the same sounds again, cooked.
     pub audio_decoded: u64,
+    /// The streamed sounds' cooked Ogg Vorbis bytes the mixer holds (M6 U8b,
+    /// `sapphire_audio::StreamStats::encoded_bytes`), its one copy of them: the asset server lets its own go.
+    pub audio_encoded: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
 
 impl MemoryLedger {
     /// The ledger from the counters that keep it: the renderer's, the transient pool's, the asset
-    /// server's, the textures the app uploaded, the decoded sound its mixer holds and the process's footprint.
+    /// server's, the textures the app uploaded, the decoded sound its mixer holds and the cooked sound it streams
+    /// from, and the process's footprint.
     pub fn of(
         render: &RenderStats,
         transients: &TransientStats,
         assets: &AssetStats,
         textures: u64,
         audio_decoded: u64,
+        audio_encoded: u64,
         process: u64,
     ) -> Self {
         Self {
@@ -74,6 +79,7 @@ impl MemoryLedger {
             staging: render.mip_streaming.staging_bytes,
             decoded_waiting: assets.decoded_waiting,
             audio_decoded,
+            audio_encoded,
             process,
         }
     }
@@ -89,7 +95,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 12] = [
+pub const LEDGER_ROWS: [LedgerRow; 13] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -109,6 +115,11 @@ pub const LEDGER_ROWS: [LedgerRow; 12] = [
         read: |ledger| ledger.decoded_waiting,
     },
     LedgerRow { field: "audio_decoded_mib", name: "Decoded audio", read: |ledger| ledger.audio_decoded },
+    LedgerRow {
+        field: "audio_encoded_mib",
+        name: "Streamed audio, cooked",
+        read: |ledger| ledger.audio_encoded,
+    },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -137,7 +148,7 @@ mod tests {
             ..RenderStats::default()
         };
         let transients = TransientStats { bytes: 19_000, memoryless_bytes: 23_000, ..Default::default() };
-        let ledger = MemoryLedger::of(&render, &transients, &assets, 29_000, 37_000, 31_000);
+        let ledger = MemoryLedger::of(&render, &transients, &assets, 29_000, 37_000, 41_000, 31_000);
 
         let every_kind: u64 = (0..AssetKind::ALL.len()).map(|index| 1u64 << index).sum();
         let textures = (1 << AssetKind::Texture.index()) + (1 << AssetKind::TextureLevel.index());
@@ -156,6 +167,7 @@ mod tests {
                 ("staging_mib", 17_000),
                 ("decoded_waiting_mib", 7_000),
                 ("audio_decoded_mib", 37_000),
+                ("audio_encoded_mib", 41_000),
                 ("process_mib", 31_000),
             ]
         );

@@ -836,7 +836,15 @@ fn walk_the_ward(
         if decoded.is_none()
             && let Some(ready) = sounds.take()
         {
-            decoded = Some((frame, ready?.sounds()));
+            let ready = ready?;
+            // One resident copy (M6 U8b): the read let every streamed sound's cooked copy go.
+            if ready.kept_in_server() > 0 {
+                return Err(AppInitError::msg(format!(
+                    "{} streamed sounds' cooked copies stay in the asset server after the read",
+                    ready.kept_in_server()
+                )));
+            }
+            decoded = Some((frame, ready.sounds(), ready.streamed()));
         }
         if fades_in.is_none() && !walk.stage.show.play_waits() {
             fades_in = Some(frame);
@@ -846,10 +854,10 @@ fn walk_the_ward(
         "zero_hitches: the title's fades built off the frame by its frame {}",
         fades_in.expect("built")
     );
-    let (frame, count) = decoded.expect("decoded");
+    let (frame, count, streamed) = decoded.expect("decoded");
     eprintln!(
-        "zero_hitches: the title's sounds read in {:.1} ms on its first frame, {count} decoded off the frame by its \
-         frame {frame}",
+        "zero_hitches: the title's sounds read in {:.1} ms on its first frame, {count} ready off the frame by its \
+         frame {frame} ({streamed} of them to stream, never decoded)",
         read.as_secs_f64() * 1e3
     );
     assert!(matches!(state(walk), FlowState::Title { .. }), "{:?}", state(walk));

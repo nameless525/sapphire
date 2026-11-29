@@ -3032,6 +3032,25 @@ impl Content {
         Ok((cue, sounds))
     }
 
+    /// Lets the asset server's cooked copies of `sounds` go (M6 U8b), once a mixer holds its own to stream from, so
+    /// one copy of their bytes is resident, not two: `parents` first (voice lines before their cues, then the cues and
+    /// the score), which hold their sounds as dependencies, and whose reads copied out what they needed. How many of
+    /// `sounds` are gone afterwards, counted by residency after every unload: one something else still uses stays, and
+    /// one the server evicted during the read counts as gone, not kept.
+    pub(crate) fn let_go_audio(
+        &mut self,
+        parents: impl IntoIterator<Item = AssetId>,
+        sounds: &[AssetId],
+    ) -> usize {
+        for parent in parents {
+            self.server.unload(parent);
+        }
+        for &sound in sounds {
+            self.server.unload(sound);
+        }
+        sounds.iter().filter(|&&sound| !self.server.is_resident(sound)).count()
+    }
+
     /// Loads the score `id` (M3 A1) as [`Self::load_cue`] does a cue: the score, and a copy of each of its
     /// stems but for those in `read`.
     pub(crate) fn load_score(
@@ -3988,6 +4007,58 @@ pub(crate) mod new_renderer_tests {
         assert_eq!(content.load_effects(good).expect("loads"), shipped);
         let error = content.load_effects(bad).expect_err("a backward lifetime").to_string();
         assert!(error.contains(&bad.to_string()) && error.contains("lifetime"), "{error}");
+    }
+
+    /// M6 U8b, after its second review: a streamed stem the mixer holds its own copy of is let go by the asset
+    /// server only once the score that holds it as a dependency is: unloading the sound alone keeps it, and
+    /// [`Content::let_go_audio`] lets the parent go first, so the server holds none of its cooked bytes.
+    #[test]
+    fn a_streamed_sound_is_let_go_after_the_score_that_holds_it() {
+        let score_id = AssetId::from_bytes([0x5c; 16]);
+        let stem_id = AssetId::from_bytes([0x5d; 16]);
+        let vorbis = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../content/audio/generated/music/lantern_pulse.ogg"),
+        )
+        .expect("the stem is in the tree");
+        let stem = Sound::from_vorbis(vorbis).expect("cooks");
+        let score = Score {
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 4,
+            stems: vec![sapphire_assets::score::Stem { name: "pulse".to_owned(), sound: stem_id }],
+            phases: vec![sapphire_assets::score::Phase {
+                name: "running".to_owned(),
+                play: vec!["pulse".to_owned()],
+            }],
+            fade_beats: 1.0,
+            volume_db: 0.0,
+        };
+        let encode = |id, kind, bytes: &[u8], dependencies| {
+            PackAsset::encode(id, kind, Codec::Lz4, bytes, dependencies, 3).expect("encoded")
+        };
+        let assets = vec![
+            encode(stem_id, AssetKind::Sound, &stem.to_cooked().expect("cooked"), Vec::new()),
+            encode(score_id, AssetKind::Score, &score.to_cooked().expect("cooked"), vec![stem_id]),
+        ];
+        let mut content = content_sharing(MemoryPackSource::new(), assets);
+        let forever = || std::time::Duration::from_secs(10);
+        let handle = content.server.load_with::<Score>(score_id, LoadPriority::Critical);
+        let handle = handle.expect("loading");
+        content.server.finish_without_uploads(&handle, &forever).expect("the score and its stem load");
+        drop(handle);
+        assert!(content.server.is_resident(stem_id), "read, and held by the score");
+        let cooked = content.server.in_use(AssetKind::Sound);
+        assert!(cooked > 0, "the stem's cooked bytes");
+
+        assert_eq!(content.let_go_audio([], &[stem_id]), 0, "the score still holds it");
+        assert!(content.server.is_resident(stem_id));
+        assert_eq!(content.let_go_audio([score_id], &[stem_id]), 1, "the score first, then the stem");
+        assert!(!content.server.is_resident(stem_id) && !content.server.is_resident(score_id));
+        assert_eq!(content.server.in_use(AssetKind::Sound), 0, "none of its {cooked} cooked bytes stay");
+        // Counted by residency: one the server holds no copy of (evicted during the read, say) is gone, not kept.
+        let never_loaded = AssetId::from_bytes([0x5e; 16]);
+        assert_eq!(content.let_go_audio([], &[never_loaded]), 1, "not resident, so not kept");
     }
 
     /// A stand finds its zone while something else's upload is queued, as a boot's, a restart's or a trip's

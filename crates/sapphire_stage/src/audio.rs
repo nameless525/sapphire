@@ -15,6 +15,16 @@
 //! both through the scene's own clocks ([`Scene::sound`](crate::scene::Scene::sound)). A sound
 //! recooked while the app runs isn't picked up: the mixer holds what was decoded at startup.
 //!
+//! **What streams** (M6 U8b): a score's stems and the voice lines' sounds are handed to the mixer as their cooked
+//! files, never decoded, and each voice of one streams it through the audio-IO worker's rings; an effect's sound is
+//! decoded whole on the warm-up pool, as every sound was before. [`Holding::of`](sapphire_audio::Holding::of) is the
+//! rule (a sound under a second, or a loop whose lead-in a phone couldn't decode at a seam, is held whole too), and
+//! each stem's and line's choice is logged at load, by the use [`SoundUses`] gives it (an effect wins wherever a
+//! sound is also a line's or a stem's). The cooked bytes are a copy out of the asset server, which then lets its own
+//! go so one copy is resident, shared by an `Arc` between the mixer and each stream playing them, so a pack unmounted
+//! or deleted under them changes nothing that plays; to let a sound go, its voices are stopped and it's removed from
+//! the mixer, and the last stream's `Arc` goes with its ring.
+//!
 //! A fight's table can name a score and voice lines (M3 A1, [`ShowSounds`]): the score follows the
 //! fight's phase ([`CueSounds::music_phase`]), or a boss's named phase where the score has one of that name
 //! (M3 Z5a, [`CueSounds::boss_phase`]), and the lines are spoken in the voice language
@@ -55,8 +65,8 @@ use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::VoiceLines;
 use sapphire_audio::{
     AudioBackend, AudioFrame, AudioStats, AudioSystem, CpalOutput, CueRequest, CueRng, CueTarget, Emitter,
-    EmitterId, HeardLine, KiraBackend, LineRequest, Listener, MusicRequest, OfflineOutput, PAUSE_SNAPSHOT,
-    Room, Rooms, SpeechRequest, VoiceCaps,
+    EmitterId, HeardLine, Holding, KiraBackend, LineRequest, Listener, MusicRequest, OfflineOutput,
+    PAUSE_SNAPSHOT, Room, Rooms, SoundUse, SoundUses, SpeechRequest, UsedBy, VoiceCaps,
 };
 pub use sapphire_audio::{DynamicRange, Volumes};
 use sapphire_core::Name;
@@ -517,6 +527,9 @@ impl DeviceAudio {
             lines_missing = stats.lines_missing,
             phase_changes = stats.music_phase_changes,
             decoded_bytes = stats.decoded_bytes,
+            sound_streams = stats.streams.open,
+            stream_underruns = stats.streams.underruns,
+            stream_skipped = stats.streams.skipped,
             occlusion_rays = occlusion.rays,
             occlusion_skipped = occlusion.rays_skipped,
             occlusion_by_room = occlusion.closed_by_room,
@@ -647,22 +660,34 @@ impl DeviceOpening {
     }
 }
 
-/// A show's sounds, decoded, for [`DeviceAudio::open`].
+/// A show's sounds, decoded or to stream, for [`DeviceAudio::open`].
 pub struct ReadySounds {
     loaded: Loaded,
     score: Option<AssetId>,
 }
 
 impl ReadySounds {
-    /// How many sounds there are, decoded.
+    /// How many sounds there are, decoded or to stream.
     #[must_use]
     pub fn sounds(&self) -> usize {
-        let cues = self.loaded.cues.iter().map(|(_, _, sounds)| sounds.len());
-        cues.sum::<usize>() + self.loaded.score.as_ref().map_or(0, |(_, _, stems)| stems.len())
+        self.loaded.sounds().count()
+    }
+
+    /// How many of them stream (M6 U8b), never decoded.
+    #[must_use]
+    pub fn streamed(&self) -> usize {
+        self.loaded.sounds().filter(|held| matches!(held, Held::Streamed(_))).count()
+    }
+
+    /// How many streamed sounds' cooked copies the asset server still holds after the read (M6 U8b): 0, as the
+    /// mixer's copy is the one resident, unless something else uses one.
+    #[must_use]
+    pub fn kept_in_server(&self) -> usize {
+        self.loaded.kept
     }
 }
 
-/// Loads `sounds` and decodes theirs, the voice lines' cues with the table's: what a mixer holds from
+/// Loads `sounds` and decodes those held whole, the voice lines' cues with the table's: what a mixer holds from
 /// then on.
 fn load(
     sounds: &ShowSounds,
@@ -673,7 +698,7 @@ fn load(
     read(sounds, content, renderer, gpu)?.decode().map_err(AppInitError::msg)
 }
 
-/// [`load`]'s first half: `sounds` read, and a copy of each of theirs to decode.
+/// [`load`]'s first half: `sounds` read, and a copy of each of theirs to decode or stream.
 fn read(
     sounds: &ShowSounds,
     content: &mut Content,
@@ -687,77 +712,160 @@ fn read(
         .iter()
         .map(|&id| content.load_voice_lines(id, renderer, gpu))
         .collect::<Result<Vec<_>, _>>()?;
+    let lines: HashSet<AssetId> =
+        voices.iter().flat_map(|lines| lines.lines.iter().map(|line| line.cue)).collect();
     let mut cues = sounds.cues.clone();
-    cues.extend(voices.iter().flat_map(|lines| lines.lines.iter().map(|line| line.cue)));
+    cues.extend(lines.iter().copied());
     cues.sort_unstable();
     cues.dedup();
     let cues = cues
         .iter()
-        .map(|&id| content.load_cue(id, &mut read, renderer, gpu).map(|(cue, sounds)| (id, cue, sounds)))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|&id| {
+            let (cue, sounds) = content.load_cue(id, &mut read, renderer, gpu)?;
+            Ok((id, cue, sounds))
+        })
+        .collect::<Result<Vec<_>, AppInitError>>()?;
     let score = match sounds.score {
         Some(id) => {
             Some(content.load_score(id, &mut read, renderer, gpu).map(|(score, stems)| (id, score, stems))?)
         }
         None => None,
     };
+    // A cue the show's table names is an effect's, a line's too, and an effect wins wherever its sound is
+    // also a line's or a stem's: held whole.
+    let users = cues
+        .iter()
+        .map(|(id, cue, _)| (UsedBy::of_cue(sounds.cues.contains(id)), cue.sounds()))
+        .chain(score.iter().map(|(_, score, _)| {
+            (UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect::<Vec<_>>())
+        }));
+    let uses = SoundUses::of(users);
+    let mut streamed = Vec::new();
+    let mut tag = |sounds: Vec<(AssetId, Sound)>| -> Vec<(AssetId, Sound, SoundUse)> {
+        sounds
+            .into_iter()
+            .map(|(id, sound)| {
+                let used = uses.of_sound(id);
+                if uses.shared(id) {
+                    tracing::info!(
+                        target: LOG_TARGET,
+                        sound = %id,
+                        "a sound's holding: an effect's, which a line or a score uses too, held whole"
+                    );
+                }
+                if Holding::of(&sound, used).streams() {
+                    streamed.push(id);
+                }
+                (id, sound, used)
+            })
+            .collect()
+    };
+    let cues: Vec<ReadCue> = cues.into_iter().map(|(id, cue, sounds)| (id, cue, tag(sounds))).collect();
+    let score = score.map(|(id, score, stems)| (id, score, tag(stems)));
+    // The mixer streams from its own copies: the asset server lets its go, and first the voice lines, the line cues
+    // and the score that hold them as dependencies, all copied out by now (a later read loads them again).
+    let parents = sounds
+        .voices
+        .iter()
+        .copied()
+        .chain(cues.iter().map(|(id, _, _)| *id).filter(|id| !sounds.cues.contains(id)))
+        .chain(sounds.score);
+    let kept = streamed.len() - content.let_go_audio(parents, &streamed);
+    if kept > 0 {
+        tracing::warn!(
+            target: LOG_TARGET,
+            kept,
+            "streamed sounds' cooked copies stay in the asset server: something else uses them"
+        );
+    }
     let mix = sounds.mix.map(|id| content.load_mix(id, renderer, gpu)).transpose()?;
-    Ok(Read { cues, score, voices, mix, took: stopwatch.elapsed() })
+    Ok(Read { cues, score, voices, mix, kept, took: stopwatch.elapsed() })
 }
 
-/// What [`read`] read: the cues, the score, the voice lines and the mix, each sound still to decode.
+/// What [`read`] read: the cues, the score, the voice lines and the mix, each sound still to decode or stream.
 struct Read {
     cues: Vec<ReadCue>,
     score: Option<ReadScore>,
     voices: Vec<VoiceLines>,
     mix: Option<Mix>,
+    /// The streamed sounds whose cooked copies the asset server still holds after the read (M6 U8b): none, the
+    /// mixer's copy being the one resident.
+    kept: usize,
     /// How long reading them took.
     took: Duration,
 }
 
 impl Read {
-    /// Each sound decoded: [`load`]'s second half, wherever it runs.
+    /// Each sound held as [`Holding::of`] says, those held whole decoded: [`load`]'s second half, wherever it runs.
+    /// A streamed sound is never decoded; each stem's and line's choice is logged.
     fn decode(self) -> Result<Loaded, String> {
         let stopwatch = Stopwatch::start();
-        let decode = |sounds: Vec<(AssetId, Sound)>| {
+        let mut mouths = HashMap::new();
+        let mut hold = |sounds: Vec<(AssetId, Sound, SoundUse)>| {
             sounds
                 .into_iter()
-                .map(|(id, sound)| {
-                    sound
-                        .decode()
-                        .map(|decoded| (id, decoded))
-                        .map_err(|error| format!("the sound {id}: {error}"))
+                .map(|(id, mut sound, used)| {
+                    // The line's mouth is the mixer's to read, out of the sound either way.
+                    if let Some(mouth) = sound.mouth.take() {
+                        mouths.insert(id, mouth);
+                    }
+                    let holding = Holding::of(&sound, used);
+                    if used != SoundUse::Effect {
+                        let seconds = f64::from(sound.frames) / f64::from(sound.sample_rate.max(1));
+                        tracing::info!(
+                            target: LOG_TARGET,
+                            sound = %id,
+                            ?used,
+                            seconds = format_args!("{seconds:.2}"),
+                            ?holding,
+                            "a sound's holding"
+                        );
+                    }
+                    if holding.streams() {
+                        return Ok((id, Held::Streamed(Arc::new(sound))));
+                    }
+                    let decoded = sound.decode().map_err(|error| format!("the sound {id}: {error}"))?;
+                    Ok((id, Held::Whole(decoded)))
                 })
                 .collect::<Result<Vec<_>, String>>()
         };
-        let mut mouths = HashMap::new();
         let cues = self
             .cues
             .into_iter()
-            .map(|(id, cue, mut sounds)| {
-                mouths.extend(sounds.iter_mut().filter_map(|(id, sound)| Some((*id, sound.mouth.take()?))));
-                Ok((id, cue, decode(sounds)?))
-            })
+            .map(|(id, cue, sounds)| Ok((id, cue, hold(sounds)?)))
             .collect::<Result<Vec<_>, String>>()?;
-        let score =
-            self.score.map(|(id, score, stems)| Ok::<_, String>((id, score, decode(stems)?))).transpose()?;
-        let all =
-            cues.iter().flat_map(|(_, _, sounds)| sounds).chain(score.iter().flat_map(|(_, _, stems)| stems));
-        let (count, frames) =
-            all.fold((0, 0), |(count, frames), (_, sound)| (count + 1, frames + sound.frames()));
+        let score = self
+            .score
+            .map(|(id, score, stems)| {
+                // A score's stems loop whole, from their first frame.
+                Ok::<_, String>((id, score, hold(stems)?))
+            })
+            .transpose()?;
+        let loaded = Loaded { cues, score, voices: self.voices, mix: self.mix, mouths, kept: self.kept };
+        let (mut decoded, mut frames, mut streamed, mut streamed_frames) = (0, 0, 0, 0);
+        for held in loaded.sounds() {
+            match held {
+                Held::Whole(sound) => (decoded, frames) = (decoded + 1, frames + sound.frames()),
+                Held::Streamed(sound) => {
+                    (streamed, streamed_frames) = (streamed + 1, streamed_frames + sound.frames as usize);
+                }
+            }
+        }
         let (read, decode) = (self.took, stopwatch.elapsed());
         tracing::info!(
             target: LOG_TARGET,
-            cues = cues.len(),
-            score = score.is_some(),
-            languages = self.voices.len(),
-            sounds = count,
+            cues = loaded.cues.len(),
+            score = loaded.score.is_some(),
+            languages = loaded.voices.len(),
+            sounds = decoded,
             frames,
+            streamed,
+            streamed_frames,
             ?read,
             ?decode,
             "sounds ready"
         );
-        Ok(Loaded { cues, score, voices: self.voices, mix: self.mix, mouths })
+        Ok(loaded)
     }
 }
 
@@ -766,16 +874,20 @@ fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: Loaded) -> R
     if let Some(mix) = &loaded.mix {
         system.set_mix(mix).map_err(|error| AppInitError::msg(format!("the mix: {error}")))?;
     }
+    let add = |system: &mut AudioSystem<B>, sounds: Vec<(AssetId, Held)>| {
+        for (id, held) in sounds {
+            match held {
+                Held::Whole(sound) => system.add_sound(id, &sound),
+                Held::Streamed(sound) => system.add_streamed_sound(id, sound),
+            }
+        }
+    };
     for (id, cue, sounds) in loaded.cues {
         system.add_cue(id, cue);
-        for (id, sound) in &sounds {
-            system.add_sound(*id, sound);
-        }
+        add(system, sounds);
     }
     if let Some((id, score, stems)) = loaded.score {
-        for (id, stem) in &stems {
-            system.add_sound(*id, stem);
-        }
+        add(system, stems);
         system.add_score(id, score);
     }
     for lines in &loaded.voices {
@@ -804,22 +916,42 @@ struct Loaded {
     mix: Option<Mix>,
     /// The voice sounds' mouth curves, out of their sounds.
     mouths: HashMap<AssetId, MouthCurve>,
+    /// The streamed sounds the asset server still holds a copy of ([`Read`]'s).
+    kept: usize,
 }
 
-/// A cue and those of its sounds no cue before it brought, decoded.
-type LoadedCue = (AssetId, Cue, Vec<(AssetId, DecodedSound)>);
+impl Loaded {
+    /// Every sound, the cues' and then the stems'.
+    fn sounds(&self) -> impl Iterator<Item = &Held> {
+        let cues = self.cues.iter().flat_map(|(_, _, sounds)| sounds);
+        cues.chain(self.score.iter().flat_map(|(_, _, stems)| stems)).map(|(_, held)| held)
+    }
+}
 
-/// A score and its stems, decoded.
-type LoadedScore = (AssetId, Score, Vec<(AssetId, DecodedSound)>);
+/// A sound as the mixer is given it (M6 U8b): decoded whole, or its cooked file to stream.
+enum Held {
+    Whole(DecodedSound),
+    Streamed(Arc<Sound>),
+}
 
-/// A cue and those of its sounds no cue before it brought, read to decode.
-type ReadCue = (AssetId, Cue, Vec<(AssetId, Sound)>);
+/// A cue and those of its sounds no cue before it brought, held as they play.
+type LoadedCue = (AssetId, Cue, Vec<(AssetId, Held)>);
 
-/// A score and its stems, read to decode.
-type ReadScore = (AssetId, Score, Vec<(AssetId, Sound)>);
+/// A score and its stems, held as they play.
+type LoadedScore = (AssetId, Score, Vec<(AssetId, Held)>);
+
+/// A cue and those of its sounds no cue before it brought, read to decode or stream as they're used.
+type ReadCue = (AssetId, Cue, Vec<(AssetId, Sound, SoundUse)>);
+
+/// A score and its stems, read to stream or decode.
+type ReadScore = (AssetId, Score, Vec<(AssetId, Sound, SoundUse)>);
 
 /// The rate [`OfflineAudio`] mixes at: a phone's and most devices' own.
 const OFFLINE_RATE: u32 = 48_000;
+
+/// The most frames [`OfflineAudio::mix`] renders between fills of the streams' rings: a quarter of a stereo ring at
+/// 48 kHz, so a voice at up to four times its rate never empties one.
+const OFFLINE_BLOCK: usize = sapphire_audio::RING_SAMPLES / 2 / 4;
 
 /// A fight's sound through the real mixer and no device (`--bench` with `--cues`, M2 Z1): the update a
 /// frame pays, and the mix a phone pays on its callback, each measured where it happens, in a run that
@@ -917,12 +1049,22 @@ impl OfflineAudio {
         self.system.set_dynamic_range(range);
     }
 
-    /// Mixes `dt` seconds of sound, and says how long that took.
+    /// Mixes `dt` seconds of sound, and says how long that took: the mixing alone, in blocks of at most 2,048
+    /// frames, before each of which the audio-IO worker fills every stream's ring (M6 U8b). A
+    /// render runs faster than real time, so the worker is given the time a device's pace would give it, which isn't
+    /// the mix's.
     pub fn mix(&mut self, dt: f32) -> Duration {
         let samples = ((dt * OFFLINE_RATE as f32) as usize * 2).min(self.block.len());
-        let stopwatch = Stopwatch::start();
-        self.system.backend_mut().output_mut().render_into(&mut self.block[..samples]);
-        stopwatch.elapsed()
+        let backend = self.system.backend_mut();
+        let mut took = Duration::ZERO;
+        for block in self.block[..samples].chunks_mut(2 * OFFLINE_BLOCK) {
+            // False with nothing streamed; a worker that died has ended its streams, which play silence.
+            let _settled = backend.settle_streams();
+            let stopwatch = Stopwatch::start();
+            backend.output_mut().render_into(block);
+            took += stopwatch.elapsed();
+        }
+        took
     }
 
     /// What the mixer counted, with the occlusion measured beside it, as the device's.
@@ -1057,7 +1199,7 @@ mod tests {
                 hitstop: HitstopResponse::Ignore,
                 ..Cue::default()
             };
-            (id, cue, vec![(id, sound.clone())])
+            (id, cue, vec![(id, Held::Whole(sound.clone()))])
         };
         let voices = [("en", english), ("ja", japanese)].map(|(locale, cue)| VoiceLines {
             locale: locale.to_owned(),
@@ -1070,6 +1212,7 @@ mod tests {
             voices: voices.to_vec(),
             mix: None,
             mouths: HashMap::new(),
+            kept: 0,
         };
         add_loaded(&mut system, fight).unwrap();
         assert_eq!(system.voice_route().language(), Some("en"), "the default until the player's is read");
@@ -1132,9 +1275,12 @@ mod tests {
         };
         // Each frame: what the mouth read after the update, and the mix's power over the frame after it, for a
         // line asked for from `ASKED` on and held over `held`.
-        let play = |held: std::ops::Range<usize>| {
+        let streamed = Arc::new(Sound { mouth: None, ..sound.clone() });
+        let play_as = |held: std::ops::Range<usize>, stream: bool| {
+            let sound =
+                if stream { Held::Streamed(Arc::clone(&streamed)) } else { Held::Whole(decoded.clone()) };
             let loaded = Loaded {
-                cues: vec![(cue_id, cue.clone(), vec![(sound_id, decoded.clone())])],
+                cues: vec![(cue_id, cue.clone(), vec![(sound_id, sound)])],
                 score: None,
                 voices: vec![VoiceLines {
                     locale: "en".to_owned(),
@@ -1142,6 +1288,7 @@ mod tests {
                 }],
                 mix: None,
                 mouths: HashMap::from([(sound_id, curve.clone())]),
+                kept: 0,
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
             let mut heard = Vec::new();
@@ -1160,9 +1307,13 @@ mod tests {
                     audio.block[..samples].iter().map(|&sample| f64::from(sample).powi(2)).sum::<f64>();
                 heard.push((said, power / samples as f64));
             }
+            assert_eq!(audio.stats().streams.underruns, 0);
             heard
         };
+        let play = |held| play_as(held, false);
         let heard = play(0..0);
+        // M6 U8b: streamed, as the game holds a line, it's the same mouth and the same mix, frame for frame.
+        assert!(play_as(0..0, true) == heard, "a streamed line plays as the decoded one");
         // The line starts with a little silence, so the mix is first heard that far after the asking.
         let lead =
             decoded.samples.iter().position(|&sample| sample != 0.0).unwrap() / decoded.channels as usize;
@@ -1201,6 +1352,7 @@ mod tests {
         // fixed after its review), so it stops `STOP_FADE` past where the pause found it.
         const HELD: std::ops::Range<usize> = ASKED + 30..ASKED + 50;
         let paused = play(HELD);
+        assert!(play_as(HELD, true) == paused, "and held by a pause too");
         assert_eq!(paused[HELD.start].0.unwrap().mouth, heard[HELD.start].0.unwrap().mouth);
         let faded = sapphire_audio::STOP_FADE.as_secs_f32();
         let near = |said: MouthSample, at: f32| {

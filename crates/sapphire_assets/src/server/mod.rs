@@ -520,10 +520,12 @@ pub struct AssetStats {
     /// of the pools trimmed (M5 B4).
     pub evicted_bytes: u64,
     /// Bytes the app gave back of its own accord through [`AssetServer::unload`] since the server
-    /// started: a texture's levels it lowered (M5 M4), apart from what residency trimmed
-    /// ([`Self::evicted_bytes`]). A level read and decoded and not yet uploaded is in
-    /// [`Self::decoded_waiting`]; once uploaded, its kept bytes count in the texture pool until the
-    /// renderer raises the texture (`RenderStats::mip_streaming` there).
+    /// started: a texture's levels it lowered (M5 M4) and, since M6 U8b, the audio a stage's read
+    /// lets go once its mixer holds its own copy (its voice lines, line cues, score and streamed
+    /// sounds), apart from what residency trimmed ([`Self::evicted_bytes`]). A level read and
+    /// decoded and not yet uploaded is in [`Self::decoded_waiting`]; once uploaded, its kept bytes
+    /// count in the texture pool until the renderer raises the texture (`RenderStats::mip_streaming`
+    /// there).
     pub given_back: u64,
     pub reads_in_flight: u32,
     /// Packs mounted, and packs still having their header read ([`AssetServer::mount`]).
@@ -533,6 +535,8 @@ pub struct AssetStats {
     pub last_upload: UploadReport,
     /// Since the server started.
     pub loads: u64,
+    /// Since the server started: residency's trims and the app's own [`AssetServer::unload`]s
+    /// alike, which since M6 U8b include a stage's read letting its audio go at boot.
     pub unloads: u64,
     pub failures: u64,
     /// Ready assets loading a new version (hot reload).
@@ -1557,7 +1561,8 @@ impl AssetServer {
     /// kind would, with any bytes a version reloading holds against [admission](AssetServer#admission),
     /// and reports it through [`Self::take_unloaded`]. Returns whether it went. For what an app gives back
     /// of its own accord: a texture's levels it lowered ("Texture levels"), which the next load must read
-    /// and upload again.
+    /// and upload again, and since M6 U8b the audio a stage's read lets go once its mixer holds its own
+    /// copy.
     pub fn unload(&mut self, id: AssetId) -> bool {
         let Some(&key) = self.by_id.get(&id) else { return false };
         let evictable = Self::evictable(&self.slots[key]);

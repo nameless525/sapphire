@@ -274,7 +274,7 @@ mod tests {
     use sapphire_physics::{ColliderId, Pose, Shape, StaticCollider, StaticShape};
 
     use super::*;
-    use crate::audio::{CHARACTER, CueSounds, Loaded, OfflineAudio, SceneSound, occlude};
+    use crate::audio::{CHARACTER, CueSounds, Held, Loaded, OfflineAudio, SceneSound, occlude};
 
     const DT: f32 = 1.0 / 60.0;
     const HIT: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000e7");
@@ -648,11 +648,12 @@ mod tests {
         let emitters = [Emitter::new(ENEMY, BEHIND, false)];
         for (scenery, heard, rays) in [(Some(&walled), 1.0, 1), (None, 0.0, 0)] {
             let loaded = Loaded {
-                cues: vec![(HIT, looped(0.0), vec![(HIT, flat_sound())])],
+                cues: vec![(HIT, looped(0.0), vec![(HIT, Held::Whole(flat_sound()))])],
                 score: None,
                 voices: Vec::new(),
                 mix: Some(shipped()),
                 mouths: std::collections::HashMap::new(),
+                kept: 0,
             };
             let mut offline = OfflineAudio::with_loaded(loaded, None).unwrap();
             let fight = CueSounds { requests: &hit, emitters: &emitters, scenery, ..CueSounds::NONE };

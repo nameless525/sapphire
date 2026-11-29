@@ -998,7 +998,8 @@ impl LadderClock {
 }
 
 /// The memory ledger (M6 X2) from the counters that keep it, as [`MemoryLedger::of`] reads them, with the decoded
-/// sound the app's mixer holds from `audio`'s [`AudioStats::decoded_bytes`] (M6 U1), none where nothing plays
+/// sound the app's mixer holds from `audio`'s [`AudioStats::decoded_bytes`] (M6 U1) and the cooked sound it streams
+/// from (its `streams.encoded_bytes`, M6 U8b), none where nothing plays
 /// sound: what [`Stage::memory_ledger`] and an app's overlay both fill it with, since the renderer knows nothing
 /// of audio.
 pub fn memory_ledger(
@@ -1010,7 +1011,8 @@ pub fn memory_ledger(
     process: u64,
 ) -> MemoryLedger {
     let audio_decoded = audio.map_or(0, |stats| stats.decoded_bytes);
-    MemoryLedger::of(render, transients, assets, textures, audio_decoded, process)
+    let audio_encoded = audio.map_or(0, |stats| stats.streams.encoded_bytes);
+    MemoryLedger::of(render, transients, assets, textures, audio_decoded, audio_encoded, process)
 }
 
 #[cfg(test)]

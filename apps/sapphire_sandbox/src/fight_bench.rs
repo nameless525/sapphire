@@ -259,7 +259,10 @@ struct Traced {
     trip: Option<TripPhase>,
     /// What the engine held after it, by its own accounting.
     memory: zone::Held,
-    /// Allocations and bytes in the whole frame, the mix and the wait included.
+    /// Allocations and bytes in the whole frame, the mix and the wait included, the whole process's: with a cue
+    /// show, the audio-IO worker's decoding too (M6 U8b), since the mix has it fill the streams' rings before each
+    /// block, about 32 a frame for the ward's five streamed stems and some 7,500 on a frame a stem's seam falls on
+    /// (a file's headers read again). [`Self::step_allocations`] counts this thread's alone, and has none of it.
     allocations: u64,
     bytes: u64,
     /// What's held on the heap after it.

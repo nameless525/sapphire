@@ -12,6 +12,10 @@ use crate::pose_math::PoseMath;
 const HEEL: usize = 0;
 const BALL: usize = 1;
 const GAIT_JOIN_TICKS: f32 = 3.0;
+/// The share of a launch's first swing its stepping shoe only rises through, before it travels, where the
+/// pose is presentation's (`CharacterIk::set_launch_lifts_first`, M6 A7b): a fifth, about two ticks of
+/// [`LAUNCH_CATCH`]'s eight, by which its heel and ball are past 25 mm.
+pub(super) const LAUNCH_LIFT_FIRST: f32 = 0.2;
 
 type History<'a, F> = crate::graph::canonical::Canonical<'a, F>;
 
@@ -275,6 +279,7 @@ impl Footwork {
         displayed: Option<DisplayedShoe>,
         math: PoseMath,
         advance: bool,
+        lifts_first: bool,
     ) -> ShoeTarget {
         let t = self.elapsed;
         let initial = self.initial[side];
@@ -358,7 +363,7 @@ impl Footwork {
                         contact: receiver_pitch,
                         peak: (0.088 + 0.067 * vigor) * scale,
                         rise_by: 0.47,
-                        travel: [0.0, 1.0],
+                        travel: [if lifts_first { LAUNCH_LIFT_FIRST } else { 0.0 }, 1.0],
                     }
                     .sample(initial, t / LAUNCH_CATCH, math);
                 } else if let Some(ball) = *front_ball {

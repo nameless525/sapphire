@@ -177,6 +177,17 @@ impl CharacterIk {
         }
     }
 
+    /// Whether a start's stepping shoe clears the ground before it travels forward (M6 A7b): through the first
+    /// fifth of its swing it only rises, where otherwise it sets off at once and its toe drags across the
+    /// floor as it lifts. Presentation's alone, set by whoever poses
+    /// a character for the screen: a fixed step's body must never set it, since its canonical bytes don't hold
+    /// it, and resetting a fixed body's history turns it off. Off until set.
+    pub fn set_launch_lifts_first(&mut self, lifts: bool) {
+        if let Some(feet) = &mut self.feet {
+            feet.set_launch_lifts_first(lifts);
+        }
+    }
+
     /// Loads or rolls through the active support of a traveling jump.
     pub fn set_moving_takeoff(&mut self, phase: Option<f32>) {
         if let Some(feet) = &mut self.feet {

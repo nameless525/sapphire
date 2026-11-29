@@ -263,8 +263,11 @@ impl IkDriver {
         motion: &CharacterMotion,
         body: &BodyTuning,
     ) -> Self {
+        let mut ik = CharacterIk::new(rig, body.feet, body.look);
+        // What only the screen's pose takes (M6 A7b): a start's stepping shoe clears the floor first.
+        ik.set_launch_lifts_first(true);
         Self {
-            ik: CharacterIk::new(rig, body.feet, body.look),
+            ik,
             ground,
             controls,
             foot_contact: FootContact::default(),

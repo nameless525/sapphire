@@ -182,6 +182,8 @@ impl FootPlacement {
 
     pub(super) fn reset_body_history(&mut self) {
         self.reset();
+        // A fixed body's steps never lift first (M6 A7b): the switch is the screen's alone.
+        self.launch_lifts_first = false;
         self.drop = 0.0;
         self.drop_goal = 0.0;
         self.root_height = 0.0;
@@ -491,6 +493,9 @@ pub struct FootPlacement {
     gather: Option<Gather>,
     footwork: Option<Footwork>,
     prepared_release: bool,
+    /// Whether a launch's stepping shoe clears the ground before it travels ([`Self::set_launch_lifts_first`]):
+    /// presentation's alone, so no step's history holds it.
+    launch_lifts_first: bool,
     takeoff_phase: Option<f32>,
     takeoff_support: Option<TakeoffSupport>,
     takeoff_carry: Option<TakeoffCarry>,
@@ -529,6 +534,7 @@ impl FootPlacement {
             gather: None,
             footwork: None,
             prepared_release: false,
+            launch_lifts_first: false,
             takeoff_phase: None,
             takeoff_support: None,
             takeoff_carry: None,
@@ -538,6 +544,10 @@ impl FootPlacement {
 
     pub(super) fn set_prepared_release(&mut self, active: bool) {
         self.prepared_release = active;
+    }
+
+    pub(super) fn set_launch_lifts_first(&mut self, lifts: bool) {
+        self.launch_lifts_first = lifts;
     }
 
     pub(super) fn set_moving_takeoff(&mut self, phase: Option<f32>) {
@@ -869,7 +879,7 @@ impl FootPlacement {
                     sole: SoleHistory::new(raw, raw.map(|point| normal.height_at(point)), None, dt),
                     turns: leg.shoe_turns(pose, world_turn),
                 };
-                let goal = step.goal(side, raw, foot.displayed(), math, advance);
+                let goal = step.goal(side, raw, foot.displayed(), math, advance, self.launch_lifts_first);
                 leg.set_shoe_turns(pose, goal.turns, model_turn);
                 let world = leg.sole(pose, true).map(in_world);
                 let planar = (goal.point - world[goal.pivot]).with_y(0.0);

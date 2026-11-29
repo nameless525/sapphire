@@ -71,6 +71,14 @@
 //! the skinning pass applies them in the same dispatch that skins: each vertex walks its own
 //! deltas, deterministically, with no atomics and no pass per target. A vertex no target moves
 //! (all of a body, usually) costs one read of its two offsets.
+//!
+//! # Variants (M6 W19)
+//!
+//! A costume or skin variant of a mesh ([`MeshPool::share`], the `variants` module) is a record of its own
+//! over its base's ranges: the same streams and indices, its slots drawn with other materials and its hidden
+//! slots' submeshes left out of every level. It holds no range, so it adds nothing to the buffers, the live
+//! counts or a compaction's work: a compaction moves it with its base, a replaced base re-derives it, and a
+//! freed base waits for its variants to go before its ranges do.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -89,6 +97,10 @@ use crate::materials::MaterialHandle;
 use crate::pipelines::format_index;
 use crate::retire::{Retiring, new_generation};
 use uploads::Uploads;
+pub use variants::VariantSlot;
+pub(crate) use variants::{Sharing, SlotChoice};
+
+mod variants;
 
 const SHADING_BYTES: u64 = size_of::<VertexShading>() as u64;
 const SURFACE_BYTES: u64 = size_of::<VertexSurface>() as u64;
@@ -212,6 +224,8 @@ pub(crate) struct SlotRecord {
     /// The mesh embeds the material (`SlotMaterial::Embedded`), so the material is the mesh's
     /// own; otherwise it is a material asset's.
     pub embedded: bool,
+    /// Its submesh's place in each level's list ([`MeshRecord::lods`], in LOD0's order), if LOD0 draws it.
+    pub submesh: Option<u16>,
 }
 
 /// The ranges of the pool's buffers a mesh occupies, as `(start, length)`.
@@ -466,6 +480,9 @@ pub(crate) struct MeshPool {
     foliage_used: u32,
     /// Per handle: freed ones hold [`MeshRecord::gone`].
     records: Vec<MeshRecord>,
+    /// Per record: what a variant draws over its base's ranges ([`Self::share`]); `None` for a mesh with ranges
+    /// of its own, or none at all.
+    shared: Vec<Option<Sharing>>,
     /// Each record's current generation: a handle of any other names nothing.
     generations: Vec<u64>,
     /// Where a new mesh's record starts counting from: this pool's own (the `retire` module).
@@ -530,6 +547,7 @@ impl MeshPool {
             foliage_ranges: RangeAllocator::default(),
             foliage_used: 0,
             records: Vec::new(),
+            shared: Vec::new(),
             generations: Vec::new(),
             epoch: new_generation(),
             free_records: Vec::new(),
@@ -570,13 +588,21 @@ impl MeshPool {
         }
         let (record, moves) = self.place(device, queue, mesh, materials)?;
         self.count_live(&record, true);
+        Ok((self.add_record(record, None), moves))
+    }
+
+    /// Gives `record` a handle: a freed one's index, or a new one. `shared` says what it draws over another's
+    /// ranges, if it's a variant.
+    fn add_record(&mut self, record: MeshRecord, shared: Option<Sharing>) -> MeshHandle {
         let index = self.free_records.pop().unwrap_or_else(|| {
             self.records.push(MeshRecord::gone());
+            self.shared.push(None);
             self.generations.push(self.epoch);
             (self.records.len() - 1) as u32
         });
         self.records[index as usize] = record;
-        Ok((MeshHandle { index, generation: self.generations[index as usize] }, moves))
+        self.shared[index as usize] = shared;
+        MeshHandle { index, generation: self.generations[index as usize] }
     }
 
     /// Whether `handle` names a mesh of this pool: one uploaded and not yet retired.
@@ -614,7 +640,9 @@ impl MeshPool {
         }
         self.dying.sort_unstable_by_key(|handle| handle.index);
         let mut drawn = vec![false; self.dying.len()];
-        for mesh in live {
+        // A base outlives its variants, which draw from its ranges.
+        let owners = self.shared.iter().flatten().map(|sharing| sharing.owner);
+        for mesh in live.chain(owners) {
             if let Ok(at) = self.dying.binary_search_by_key(&mesh.index, |handle| handle.index)
                 && self.dying[at] == mesh
             {
@@ -630,8 +658,11 @@ impl MeshPool {
             let record = std::mem::replace(&mut self.records[handle.index()], MeshRecord::gone());
             self.generations[handle.index()] = new_generation();
             self.free_records.push(handle.index);
-            self.count_live(&record, false);
-            self.retired.push(last_read, RetiredRanges::of(&record, self.layouts));
+            // A variant's ranges are its base's, which go with the base.
+            if self.shared[handle.index()].take().is_none() {
+                self.count_live(&record, false);
+                self.retired.push(last_read, RetiredRanges::of(&record, self.layouts));
+            }
             self.freed += 1;
             gone(&record.slots);
             false
@@ -829,9 +860,17 @@ impl MeshPool {
                 .materials
                 .iter()
                 .zip(materials)
-                .map(|(slot, &material)| SlotRecord {
+                .enumerate()
+                .map(|(index, (slot, &material))| SlotRecord {
                     material,
                     embedded: matches!(slot.material, ArchivedSlotMaterial::Embedded(_)),
+                    submesh: mesh.lods.first().and_then(|lod0| {
+                        let at = lod0
+                            .submeshes
+                            .iter()
+                            .position(|submesh| submesh.material.to_native() == index as u32)?;
+                        u16::try_from(at).ok()
+                    }),
                 })
                 .collect(),
             bounds: {

@@ -128,7 +128,9 @@ impl MeshPool {
         part: usize,
         last_read: u64,
     ) -> u64 {
+        // A variant holds no range of its own: it moves with its base, below.
         let mut live: Vec<(usize, u32, u32)> = (self.records.iter().enumerate())
+            .filter(|&(index, _)| self.shared[index].is_none())
             .filter_map(|(index, record)| record.range(part).map(|(start, len)| (index, start, len)))
             .collect();
         live.sort_unstable_by_key(|&(_, start, _)| start);
@@ -144,6 +146,7 @@ impl MeshPool {
             end += len;
         }
         debug_assert_eq!(u64::from(end), self.live[part], "the live count is what the records hold");
+        self.move_variants(part);
         let mut made = 0;
         let mut old = Vec::with_capacity(3);
         for (buffer, stride) in self.buffers_mut(part) {
@@ -171,6 +174,16 @@ impl MeshPool {
         }
         self.layouts[part] += 1;
         made
+    }
+
+    /// Moves each variant's record of `part` to where its base's range of it is now, once its base's has
+    /// moved: a variant holds no range of its own (the `variants` module).
+    fn move_variants(&mut self, part: usize) {
+        for (index, owner) in self.owners() {
+            if let Some((start, _)) = self.records[owner.index()].range(part) {
+                self.records[index].move_to(part, start);
+            }
+        }
     }
 
     /// `part`'s buffers, each with its bytes per unit of the part's ranges.

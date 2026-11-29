@@ -53,7 +53,9 @@ use crate::lights::capsule_bins::{self, CapsuleBinStats};
 use crate::lights::{LightPath, LightStats, Lights};
 use crate::materials::{MaterialHandle, Materials};
 use crate::measure::{CharacterSwitches, MeasuredPixels, PixelCounter};
-use crate::mesh_pool::{MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SubmeshMaterial};
+use crate::mesh_pool::{
+    MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SlotChoice, SubmeshMaterial, VariantSlot,
+};
 use crate::mip_streaming::{MipStreaming, MipStreamingStats};
 use crate::outlines::OutlineCull;
 use crate::overlays::Overlays;
@@ -434,6 +436,17 @@ pub enum RenderError {
     UnknownMesh(MeshHandle),
     #[error("a mesh adoption names one handle more than once")]
     RepeatedMeshAdoption,
+    /// A variant draws its base's mesh (M6 W19, [`Renderer::upload_mesh_variant`]): replace the base, and the
+    /// variant follows it, or upload another variant.
+    #[error("{0:?} is a variant, which draws its base's mesh: replace its base instead")]
+    VariantReplaced(MeshHandle),
+    /// A mesh variants draw over can't be replaced by one with another number of material slots, which their
+    /// slots are by.
+    #[error("variants draw over this mesh's {slots} material slots, and its replacement has {found}")]
+    VariantSlots { slots: usize, found: usize },
+    /// A variant names a slot its base hasn't, or one twice.
+    #[error("a variant names slot {slot} of a mesh with {slots}, or names it twice")]
+    VariantSlot { slot: u32, slots: usize },
     #[error("a material adoption names one handle more than once")]
     RepeatedMaterialAdoption,
     #[error("a {from} material can't be updated into a {to} one")]
@@ -1887,7 +1900,13 @@ impl Renderer {
         if !self.meshes.is_current(handle) {
             return Err(RenderError::UnknownMesh(handle));
         }
+        if self.meshes.is_variant(handle) {
+            return Err(RenderError::VariantReplaced(handle));
+        }
         let old_slots = &self.meshes.records()[handle.index()].slots;
+        if old_slots.len() != mesh.materials.len() && !self.meshes.variants_of(handle).is_empty() {
+            return Err(RenderError::VariantSlots { slots: old_slots.len(), found: mesh.materials.len() });
+        }
         mesh.validate()?;
         // Every slot is resolved and checked before anything is uploaded or rewritten.
         let mut plans = Vec::with_capacity(mesh.materials.len());
@@ -1958,6 +1977,7 @@ impl Renderer {
             }
         }
         self.prepare_mesh(handle, &materials, moves);
+        self.rederive_variants(handle);
         self.lights.mesh_replaced();
         self.shadows.forget_maps();
         self.scene.mesh_replaced(handle);
@@ -1983,11 +2003,21 @@ impl Renderer {
             if handles().take(index).any(|previous| previous == handle) {
                 return Err(RenderError::RepeatedMeshAdoption);
             }
+            if self.meshes.is_variant(handle) {
+                return Err(RenderError::VariantReplaced(handle));
+            }
+        }
+        for &(existing, prepared) in replacements {
+            let slots = |handle: MeshHandle| self.meshes.records()[handle.index()].slots.len();
+            if slots(existing) != slots(prepared) && !self.meshes.variants_of(existing).is_empty() {
+                return Err(RenderError::VariantSlots { slots: slots(existing), found: slots(prepared) });
+            }
         }
         for &(existing, prepared) in replacements {
             self.meshes.swap_records(existing, prepared);
             self.scene.mesh_replaced(existing);
             self.meshes.free(prepared);
+            self.rederive_variants(existing);
         }
         if !replacements.is_empty() {
             self.lights.mesh_replaced();
@@ -1996,6 +2026,96 @@ impl Renderer {
             self.update_pool_stats();
         }
         Ok(())
+    }
+
+    /// Uploads a costume or skin variant of mesh `base` (M6 W19: C9's cooked `Variant`, which names the base's
+    /// slots by index): each of `slots` says what one slot of `base`, by its index, draws instead, another
+    /// material or nothing; a slot it doesn't name draws the base's. The variant shares the base's ranges of the
+    /// mesh pool: its streams, indices, skin and morphs are the base's, with no second copy, and each of its
+    /// instances is skinned from them as the base's are. A variant of a variant is one of its base, its slots
+    /// laid over the first's.
+    ///
+    /// **What it costs over its base:** no byte of the mesh pool's buffers; a record on the CPU (a copy of the
+    /// base's: its levels' draws, its bounds and its skin's reach, a few kilobytes for a character) and a use
+    /// of each material it draws with, whose parameter slot and textures are the material's own. An instance
+    /// draws the base's draws less one for each hidden slot (and its outline, prepass and shadow draws with
+    /// them). A static part on a joint (a variant's attachment) is a mesh of its own, drawn by an instance of
+    /// its own the caller places: its bytes and draws are that mesh's.
+    ///
+    /// Its materials' pipelines are built with it, as an upload's are, unless they were prewarmed (a load
+    /// declares every look its packs hold, `sapphire_assets::PipelineKey::of_variant`, so that switching builds
+    /// nothing). The base outlives it: freed while a variant is current, the base's ranges wait for the variant
+    /// to go too. Replacing the base ([`Self::update_mesh`], [`Self::adopt_meshes`]) makes each variant again
+    /// over the new one, which must have as many slots; a variant itself can't be replaced. Fails, changing
+    /// nothing, if `base` isn't current, a slot is past its base's or named twice, a material isn't this
+    /// renderer's or of a family meshes draw with, a foliage material is asked of a base that can't draw one, or
+    /// the pool has no room for a record.
+    pub fn upload_mesh_variant(
+        &mut self,
+        base: MeshHandle,
+        slots: &[(u32, VariantSlot)],
+    ) -> Result<MeshHandle, RenderError> {
+        if !self.meshes.is_current(base) {
+            return Err(RenderError::UnknownMesh(base));
+        }
+        let count = self.meshes.records()[base.index()].slots.len();
+        let mut choices = vec![SlotChoice::Base; count];
+        for (index, &(slot, choice)) in slots.iter().enumerate() {
+            let named_before = slots[..index].iter().any(|&(earlier, _)| earlier == slot);
+            let Some(entry) = choices.get_mut(slot as usize).filter(|_| !named_before) else {
+                return Err(RenderError::VariantSlot { slot, slots: count });
+            };
+            *entry = match choice {
+                VariantSlot::Hidden => SlotChoice::Hidden,
+                VariantSlot::Material(handle) => {
+                    let material = self.submesh_materials(&[handle])?[0];
+                    if self
+                        .materials
+                        .record(handle)
+                        .is_some_and(|record| record.family == MaterialFamily::Foliage)
+                    {
+                        let record = &self.meshes.records()[base.index()];
+                        if record.deform().is_some() {
+                            return Err(RenderError::DeformedFoliage);
+                        }
+                        if record.foliage.is_none() {
+                            return Err(RenderError::NoFoliageStream);
+                        }
+                    }
+                    SlotChoice::Material(material)
+                }
+            };
+        }
+        let handle = self.meshes.share(base, &choices)?;
+        let record = &self.meshes.records()[handle.index()];
+        let used: Vec<MaterialHandle> = record.slots.iter().map(|slot| slot.material.handle).collect();
+        let drawn: Vec<SubmeshMaterial> = record.lods[0].iter().map(|submesh| submesh.material).collect();
+        for material in used {
+            self.materials.add_use(material);
+        }
+        self.prepare_mesh(handle, &drawn, PoolMoves::default());
+        self.scene.meshes_changed();
+        self.update_pool_stats();
+        Ok(handle)
+    }
+
+    /// Makes each variant over mesh `owner` again from its record as it is now, after the base was replaced:
+    /// their material uses move to the new records' and their pipelines are built.
+    fn rederive_variants(&mut self, owner: MeshHandle) {
+        for variant in self.meshes.variants_of(owner) {
+            let old = self.meshes.rederive(variant);
+            let record = &self.meshes.records()[variant.index()];
+            let used: Vec<MaterialHandle> = record.slots.iter().map(|slot| slot.material.handle).collect();
+            let drawn: Vec<SubmeshMaterial> = record.lods[0].iter().map(|submesh| submesh.material).collect();
+            for material in used {
+                self.materials.add_use(material);
+            }
+            for slot in &old.slots {
+                self.materials.drop_use(slot.material.handle);
+            }
+            self.prepare_mesh(variant, &drawn, PoolMoves::default());
+            self.scene.mesh_replaced(variant);
+        }
     }
 
     /// The draw-side record of each of `materials`, which must be this renderer's and of a family

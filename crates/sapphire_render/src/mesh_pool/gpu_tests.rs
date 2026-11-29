@@ -18,9 +18,11 @@ use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgp
 use super::Placement;
 use crate::graph::{FrameGraph, GraphExecutor};
 use crate::{
-    AmbientLight, CameraData, DirectionalLight, FramePacketRing, InstanceId, MeshHandle, MeshInstance,
-    RenderError, RenderSettings, RenderStats, Renderer, SkyGradient, ViewData,
+    AmbientLight, CameraData, DirectionalLight, FramePacketRing, InstanceId, MaterialHandle, MeshHandle,
+    MeshInstance, PipelineInventory, RenderError, RenderSettings, RenderStats, Renderer, SkyGradient,
+    VariantSlot, ViewData,
 };
+use sapphire_assets::PipelineKey;
 use sapphire_assets::mesh::quantize_weights;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -832,4 +834,230 @@ fn a_frame_in_flight_when_the_pool_compacts_still_draws_from_the_old_buffers() {
     bench.settle();
     assert_eq!(bench.stats().mesh_pool.retired, 0);
     assert!(same(&bench.image(), &expected));
+}
+
+/// A [`square`] of 4 by 4 quads in two slots, its left half drawn with a flat `left` and its right with a flat
+/// `right`: a base for costume variants (M6 W19).
+fn halves(left: Vec3, right: Vec3) -> Mesh {
+    let quads = 4;
+    let row = quads + 1;
+    let vertices: Vec<Vertex> = (0..row * row)
+        .map(|n| {
+            let (u, v) = ((n % row) as f32 / quads as f32, (n / row) as f32 / quads as f32);
+            Vertex {
+                position: [u * 4.0 - 2.0, v * 4.0 - 2.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                outline_normal: [0.0, 0.0, 1.0],
+                uv: [u, v],
+                color: VERTEX_COLOR_NEUTRAL,
+                flags: VertexFlags::NONE,
+            }
+        })
+        .collect();
+    let mut sides: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    for z in 0..quads {
+        for x in 0..quads {
+            let at = z * row + x;
+            let side = &mut sides[usize::from(x >= quads / 2)];
+            side.extend_from_slice(&[at, at + 1, at + row, at + 1, at + row + 1, at + row]);
+        }
+    }
+    let first = sides[0].len() as u32;
+    let submeshes = vec![
+        Submesh { first_index: 0, index_count: first, material: 0 },
+        Submesh { first_index: first, index_count: sides[1].len() as u32, material: 1 },
+    ];
+    let slots =
+        vec![MaterialSlot::embedded("left", flat(left)), MaterialSlot::embedded("right", flat(right))];
+    Mesh::from_vertices(&vertices, sides.concat(), submeshes, slots, PositionFormat::Unorm16)
+}
+
+/// [`flat`], cut out where its alpha is under a half, which it never is: drawn the same, by other pipelines.
+fn cut_out(color: Vec3) -> Material {
+    let material = EnvironmentMaterial {
+        base_color: color.extend(1.0).to_array(),
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        specular_clamp: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        emission: color.to_array(),
+        ..EnvironmentMaterial::default()
+    };
+    let swizzles = [Swizzle::IDENTITY; EnvironmentMaterial::TEXTURE_SLOTS.len()];
+    Material::from_document(&material, &swizzles).expect("a valid material")
+}
+
+fn upload_material(renderer: &mut Renderer, material: &Material) -> MaterialHandle {
+    let bytes = material.to_cooked().expect("it cooks");
+    renderer.upload_material(Material::read(&bytes).expect("a valid material"), |_| None).expect("it uploads")
+}
+
+fn upload_halves(renderer: &mut Renderer, left: Vec3, right: Vec3) -> MeshHandle {
+    let bytes = halves(left, right).to_cooked().expect("it cooks");
+    renderer.upload_mesh_with_slots(Mesh::read(&bytes).expect("a valid mesh"), |_| None).expect("it uploads")
+}
+
+/// What the middle of the frame's left half and of its right half are, by [`color`].
+fn sides(image: &[u8]) -> [Option<Vec3>; 2] {
+    [SIDE / 4, SIDE * 3 / 4].map(|x| {
+        let at = ((SIDE * (SIDE / 2) + x) * 4) as usize;
+        color([image[at], image[at + 1], image[at + 2], image[at + 3]])
+    })
+}
+
+/// A costume variant (M6 W19) draws over its base's ranges with no byte of the pool its own: one slot in
+/// another material, another not at all, a draw fewer, while its base draws as it did.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_variant_draws_its_bases_ranges_in_its_own_slots_with_no_bytes_of_its_own() {
+    let mut bench = Bench::new();
+    let base = upload_halves(&mut bench.renderer, RED, GREEN);
+    let blue = upload_material(&mut bench.renderer, &flat(BLUE));
+    bench.frame(&[(1, base)], &[]);
+    assert_eq!(sides(&bench.image()), [Some(RED), Some(GREEN)]);
+    let (bytes, draws) = (bench.stats().mesh_pool_bytes, bench.stats().draws);
+
+    let variant = bench
+        .renderer
+        .upload_mesh_variant(base, &[(0, VariantSlot::Material(blue)), (1, VariantSlot::Hidden)])
+        .expect("a variant");
+    assert_eq!(bench.placement(variant), bench.placement(base), "its base's ranges");
+    bench.frame(&[(1, variant)], &[]);
+    assert_eq!(sides(&bench.image()), [Some(BLUE), None], "its slot in blue, the hidden one not drawn");
+    let stats = bench.stats();
+    assert_eq!(stats.mesh_pool_bytes, bytes, "no byte of its own");
+    assert_eq!(stats.draws, draws - 1, "a draw fewer for the hidden slot");
+    bench.frame(&[(1, base)], &[]);
+    assert_eq!(sides(&bench.image()), [Some(RED), Some(GREEN)], "the base as it was");
+
+    // A slot past the base's, or one named twice, is refused.
+    for slots in [&[(2, VariantSlot::Hidden)][..], &[(1, VariantSlot::Hidden), (1, VariantSlot::Hidden)]] {
+        let error = bench.renderer.upload_mesh_variant(base, slots).expect_err("refused");
+        assert!(matches!(error, RenderError::VariantSlot { slots: 2, .. }), "{error}");
+    }
+    // A variant of a variant is one of the base, its slots over the first's.
+    let over =
+        bench.renderer.upload_mesh_variant(variant, &[(1, VariantSlot::Material(blue))]).expect("a variant");
+    assert_eq!(bench.placement(over), bench.placement(base));
+    bench.frame(&[(1, over)], &[]);
+    assert_eq!(sides(&bench.image()), [Some(BLUE), Some(BLUE)]);
+    let error = bench.renderer.adopt_meshes(&[(variant, base)]).expect_err("a variant can't be replaced");
+    assert!(matches!(error, RenderError::VariantReplaced(_)), "{error}");
+}
+
+/// A look worn after the load builds no pipeline when the load declared its permutation, as the packs' variant
+/// keys do (`PipelineKey::of_variant`); undeclared, the same switch builds its pipelines as a first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_variant_builds_no_pipeline_when_its_worn() {
+    for declared in [false, true] {
+        let mut bench = Bench::new();
+        let base = upload_halves(&mut bench.renderer, RED, GREEN);
+        let bytes = cut_out(BLUE).to_cooked().expect("it cooks");
+        let material = Material::read(&bytes).expect("a valid material");
+        if declared {
+            let key = PipelineKey {
+                family: material.family,
+                flags: material.flags(),
+                format: PositionFormat::Unorm16,
+                reflection: material.reads_reflection(),
+            };
+            bench
+                .renderer
+                .prewarm(&PipelineInventory { meshes: [key].into(), ..PipelineInventory::default() });
+        }
+        bench.frame(&[(1, base)], &[]);
+        let before = bench.stats().pipelines.first_use_builds;
+        let blue = bench.renderer.upload_material(material, |_| None).expect("it uploads");
+        let variant =
+            bench.renderer.upload_mesh_variant(base, &[(0, VariantSlot::Material(blue))]).expect("a variant");
+        bench.frame(&[(1, variant)], &[]);
+        assert_eq!(sides(&bench.image()), [Some(BLUE), Some(GREEN)]);
+        let built = bench.stats().pipelines.first_use_builds - before;
+        if declared {
+            assert_eq!(built, 0, "declared, the switch builds nothing");
+        } else {
+            assert!(built > 0, "undeclared, the cut-out's pipelines are a first use");
+        }
+    }
+}
+
+/// A base outlives its variants: freed while a variant is current, its ranges stay for the variant, which a
+/// compaction moves with them; when the variant goes too, so do they. A base replaced in place makes its
+/// variant again over the new one.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_variant_draws_on_when_its_base_is_freed_compacted_or_replaced() {
+    let mut bench = Bench::new();
+    let grid = grid(&mut bench);
+    let base = upload_halves(&mut bench.renderer, RED, GREEN);
+    let blue = upload_material(&mut bench.renderer, &flat(BLUE));
+    let variant =
+        bench.renderer.upload_mesh_variant(base, &[(1, VariantSlot::Material(blue))]).expect("a variant");
+    for (mesh, ..) in &grid {
+        bench.renderer.free_mesh(*mesh);
+    }
+    bench.renderer.free_mesh(base);
+    // Frames until only the base is left retiring: it waits for its variant.
+    let settled = |bench: &mut Bench| {
+        for _ in 0..16 {
+            bench.wait();
+            bench.frame(&[], &[]);
+            if bench.stats().retiring == 1 {
+                return;
+            }
+        }
+        panic!("more than the base is still retiring: {}", bench.stats().retiring);
+    };
+    bench.frame(&[(100, variant)], &[]);
+    settled(&mut bench);
+    let expected = bench.image();
+    assert_eq!(sides(&expected), [Some(RED), Some(BLUE)], "drawn from its freed base's ranges");
+    let (placed, in_use) = (bench.placement(variant), bench.stats().mesh_pool_bytes);
+    assert!(in_use > 0);
+
+    bench.renderer.compact_meshes();
+    bench.frame(&[], &[]);
+    settled(&mut bench);
+    assert!(bench.stats().mesh_pool.compactions > 0, "{:?}", bench.stats().mesh_pool);
+    assert_ne!(bench.placement(variant), placed, "moved with its base's ranges");
+    assert_eq!(bench.stats().mesh_pool_bytes, in_use);
+    assert!(same(&bench.image(), &expected), "and draws as it did from them");
+
+    bench.renderer.free_mesh(variant);
+    bench.frame(&[], &[100]);
+    bench.settle();
+    bench.frame(&[], &[]);
+    bench.settle();
+    assert_eq!(bench.stats().mesh_pool_bytes, 0, "both gone, and their ranges");
+
+    let base = upload_halves(&mut bench.renderer, RED, GREEN);
+    let variant = bench.renderer.upload_mesh_variant(base, &[(1, VariantSlot::Hidden)]).expect("a variant");
+    let bytes = halves(GREEN, RED).to_cooked().expect("it cooks");
+    bench.renderer.update_mesh(base, Mesh::read(&bytes).expect("a valid mesh"), |_| None).expect("replaced");
+    bench.frame(&[(101, variant)], &[]);
+    assert_eq!(sides(&bench.image()), [Some(GREEN), None], "over the new base");
+    let one_slot = square(RED, 2).to_cooked().expect("it cooks");
+    let error = bench.renderer.update_mesh(base, Mesh::read(&one_slot).expect("a valid mesh"), |_| None);
+    assert!(matches!(error, Err(RenderError::VariantSlots { slots: 2, found: 1 })), "{error:?}");
+}
+
+/// A variant of a skinned base draws from the base's ranges in the deformable buffer, skinned as its base is.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_skinned_bases_variant_draws_from_its_skinning() {
+    let mut bench = Bench::new();
+    let bytes = skinned(RED).to_cooked().expect("it cooks");
+    let base = bench
+        .renderer
+        .upload_mesh_with_slots(Mesh::read(&bytes).expect("a valid mesh"), |_| None)
+        .expect("uploads");
+    let blue = upload_material(&mut bench.renderer, &flat(BLUE));
+    let variant =
+        bench.renderer.upload_mesh_variant(base, &[(0, VariantSlot::Material(blue))]).expect("a variant");
+    let in_use = bench.stats().mesh_pool_bytes;
+    bench.frame(&[(1, variant)], &[]);
+    assert_eq!(color(bench.pixel()), Some(BLUE));
+    assert_eq!(bench.stats().mesh_pool_bytes, in_use);
+    assert_eq!(bench.placement(variant), bench.placement(base));
 }

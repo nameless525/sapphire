@@ -1005,7 +1005,7 @@ pub use materials::MaterialHandle;
 #[doc(hidden)]
 pub use measure::{CharacterSwitches, HullShadow, MaterialRead, MeasuredPixels};
 pub use memory_ledger::{LEDGER_ROWS, LedgerRow, MemoryLedger};
-pub use mesh_pool::{MeshHandle, MeshPoolStats};
+pub use mesh_pool::{MeshHandle, MeshPoolStats, VariantSlot};
 pub use pipeline_builds::{
     FirstUseBuild, FirstUseReport, PipelineFamily, PipelineInventory, PipelineStats, PipelineWarmup,
     WarmUpBuilds, warm_up_builds,

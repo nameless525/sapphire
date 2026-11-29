@@ -50,10 +50,11 @@
 //! A character holding a climbable face ([`ControllerState::climb`], put there by a press of jump in
 //! front of one, [`crate::traversal`]) doesn't walk: the stick moves it in the face's plane at the profile's
 //! `climb_speed`, read against the face (up the stick climbs up it, its sides go along it), and a ray from
-//! its hands keeps it at the face, around its outside and inside corners, and stops it where the tagged face ends. Gravity has no hold
-//! on it. It lets go onto the ground its feet climb down to, when a move takes the stick (a top-out's mantle,
-//! an attack, a hit's reaction), when its stamina runs out, and on a press, and falls from there as anyone
-//! does. The module `climb`'s docs have the rules and what each tick casts.
+//! its hands keeps it at the face, carries it round the face's outside and inside corners over a few ticks
+//! (M6 A16c), and stops it where the tagged face ends. Gravity has no hold on it. It lets go onto the ground
+//! its feet climb down to, when a move takes the stick (a top-out's mantle, an attack, a hit's reaction), when
+//! its stamina runs out, and on a press, and falls from there as anyone does. The module `climb`'s docs have
+//! the rules and what each tick casts.
 //!
 //! # Gliding (M6 A17)
 //!
@@ -318,7 +319,8 @@ pub struct ControllerEvents {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClimbHold {
     /// Out of the face toward the character, from the face's own triangles as the hands' ray last met it:
-    /// the plane the stick moves it in, and what it faces.
+    /// the plane the stick moves it in, and what it faces. While a corner's [`Self::turn`] carries it, the normal
+    /// between the two faces' that it faces then.
     pub normal: Vec3,
     /// Whether its hands have come over the face's top.
     pub lip: Lip,
@@ -329,13 +331,54 @@ pub struct ClimbHold {
     /// The stick's direction when a corner turn latched [`Self::frame`], or zero while nothing is latched. The
     /// latch lets go when the stick is released or swings more than 45° from this.
     pub latched: Vec2,
+    /// The corner it's being carried round, while it is (M6 A16c): then [`Self::normal`] turns with the carry from
+    /// the face it left to the one it turns onto, and the stick moves nothing until the turn ends.
+    pub turn: Option<ClimbTurn>,
 }
 
 impl ClimbHold {
     /// A fresh hold on `normal`'s face, below its top, the stick read in its plane.
     #[must_use]
     pub const fn on(normal: Vec3) -> Self {
-        Self { normal, lip: Lip::Below, frame: normal, latched: Vec2::ZERO }
+        Self { normal, lip: Lip::Below, frame: normal, latched: Vec2::ZERO, turn: None }
+    }
+}
+
+/// A corner a climber is carried round (M6 A16c): a phase of its [`ClimbHold`], not a move, which the tick that
+/// finds the face round an outside corner or across an inside one starts and the ticks after it carry out. The
+/// module `climb`'s docs have the path and how long it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClimbTurn {
+    /// The face it turns from and the one it turns onto, each out of its face toward the climber: the hold's
+    /// normal goes from one to the other at an even rate, and the climber's yaw with it.
+    pub from: Vec3,
+    pub onto: Vec3,
+    /// Where the capsule's centre was when the turn began, and where it ends, at the hold's gap off the new face.
+    pub start: Vec3,
+    pub end: Vec3,
+    /// What the carry goes round, at the start's height: an outside corner's edge, or the centre of the arc that
+    /// cuts an inside corner. `None` when the climber turns where it is, already in an inside corner.
+    pub pivot: Option<Vec3>,
+    /// How long the turn takes, in the owner's time, and how much of it has passed.
+    pub lasts: SimDuration,
+    pub taken: SimDuration,
+}
+
+impl ClimbTurn {
+    fn write_canonical(&self, hasher: &mut StateHasher) {
+        let Self { from, onto, start, end, pivot, lasts, taken } = *self;
+        for v in [from, onto, start, end] {
+            hasher.vec3(v);
+        }
+        match pivot {
+            Some(pivot) => {
+                hasher.u8(1);
+                hasher.vec3(pivot);
+            }
+            None => hasher.u8(0),
+        }
+        hasher.u64(lasts.as_subticks());
+        hasher.u64(taken.as_subticks());
     }
 }
 
@@ -485,12 +528,17 @@ impl ControllerState {
         }
         // A climb's face and its stamina (M6 A16a), each only while it's set, so nothing that never climbs
         // moves a checksum.
-        if let Some(ClimbHold { normal, lip, frame, latched }) = climb {
+        if let Some(ClimbHold { normal, lip, frame, latched, turn }) = climb {
             hasher.u8(2);
             hasher.vec3(normal);
             hasher.u8(lip.code());
             hasher.vec3(frame);
             hasher.f32s(&[latched.x, latched.y]);
+            // A corner's turn (M6 A16c) only while it's carried, so a climb that turns none keeps its checksums.
+            if let Some(turn) = turn {
+                hasher.u8(4);
+                turn.write_canonical(hasher);
+            }
         }
         if stamina_spent != SimDuration::ZERO {
             hasher.u8(3);

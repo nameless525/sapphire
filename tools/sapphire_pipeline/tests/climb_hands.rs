@@ -1,8 +1,9 @@
 //! The heroine's hands on the face she climbs (M6 A16b), with no GPU and no cook read: `course-climb` played on
 //! the course, and her shipped graph posing her from what each step says of her, then her feet and her hands and
 //! feet on the face solved as the stage's IK solves them, against the course's own colliders. On every frame of
-//! the climb each held hand whose palm is over the face is within [`WITHIN`] of it, measured at its palm, and at
-//! least nine palms in ten frames are measured.
+//! the climb off a corner's turn each held hand whose palm is over the face is within [`WITHIN`] of it, measured at
+//! its palm, and at least nine palms in ten frames are measured; on a turn's frames, at most [`TURN_OVER`] are past
+//! it and none past [`TURN_OFF`].
 //!
 //! **A frame of the climb** is one on which she has held a face for [`SETTLED`] ticks, so her graph's blend into
 //! the climb and her limbs' ease onto the face have run.
@@ -12,19 +13,20 @@
 //! climbs, so the graph's wrist, before any IK and with her own travel taken out ([`moved_since`]), stays still,
 //! and a reaching one leaves it. A frame is decided a frame late: a hand is held where that wrist moves under
 //! [`STILL`] into the frame or out of it, so the frame it lands on its hold counts ([`FIRST`]) and so does the one
-//! it lifts from. The most a held wrist moves is 9.9 mm, at tick 981, seven ticks after her carry round the
-//! outside corner at 974 (before M6 A7c's slow walk, 9.9 mm at tick 606, as her graph came out of a blend between
-//! poses at ticks 604 and 605; `course-climb` holds no diagonal stick); the least a reaching hand moves, on a frame
-//! the other holds, is 1.15 cm, at tick 772. A reaching hand isn't measured. A held hand
+//! it lifts from. The most a held wrist moves is 9.9 mm, at tick 1052 (`course-climb` holds no diagonal stick); the
+//! least a reaching hand moves, on a frame the other holds, is 1.09 cm, at tick 977 as the outside corner's turn
+//! ends. A reaching hand isn't measured. A held hand
 //! counts where a ray back along the face's normal from its palm meets that face: one past an outside corner or
-//! over the lip has let go, as the IK lets it go (on `course-climb`, 10 past the outside corner, either side of
-//! her carry round it).
+//! over the lip has let go, as the IK lets it go: at most [`MISSED`], each near a turn. On a frame a corner's turn
+//! carries her, a palm is measured against the nearer of the turn's two faces its ray meets, since the hold's
+//! normal is then between them; the face IK lets go of a limb more than 45° off that normal, so those palms
+//! float with the clip and aren't held to the line, only to [`TURN_OFF`] (owed to the IK).
 //!
-//! **The frames with no hand held** go unmeasured, at most [`BARE`]: each is either between poses, as her graph
-//! blends from one climbing pose to another (the slower hand moving 1.2 cm to 3.3 cm a tick, the faster 2.5 cm to
-//! 4.9 cm), or within [`CARRIED`] ticks of the one the controller carries her round a corner in (her hands slipping
-//! 1.3 cm to 11 cm a tick after the outside one, until M6 A16c makes the corner a move). Their hands are counted
-//! apart, neither held nor reaching.
+//! **The frames with no hand held** go unmeasured, at most [`BARE`]: each is between poses, as her graph blends
+//! from one climbing pose to another (the slower hand moving 1.1 cm to 3.4 cm a tick, the faster 2.5 cm to 6.9 cm).
+//! Their hands are counted apart, neither held nor reaching. Round a corner (M6 A16c) the controller carries her
+//! over the turn's ticks at the climbing speed, so no frame from a turn's start to [`AFTER_TURN`] ticks past its
+//! end is bare, and the speed her graph reads never bursts past [`MOST_SPEED`] on any frame she holds a face.
 //!
 //! **The palm** is the point halfway from the hand joint (the wrist) to the middle finger's root (its proximal
 //! joint): the rig names no palm of its own, and that point is the middle of the hand's flat, the part of it
@@ -74,23 +76,43 @@ use sapphire_time::{SUBTICKS_PER_TICK, Stopwatch, TICK_HZ};
 const WITHIN: f32 = 0.03;
 /// The most a held hand's wrist, before any IK, moves in a tick: see [`moved_since`].
 const STILL: f32 = 0.01;
-/// The least number of held hands: `course-climb` has 570, so a held hand that slides while the other holds,
-/// called reaching and measured nowhere, turns it red. It had 572 before M6 A7c's slow walk joined her ground
-/// blend. Her climb enters at the phase her ground gait reached, since no transition into `climb` names one,
-/// so that shifts her climbing cycle by a tick at two blends between poses (ticks 606 and 991 join 604 and
-/// 605, and 989 and 990, as frames with no hand held). Every palm measured stays within [`WITHIN`] and as many
-/// are measured (565 with the slow walk alone; A7c's crossing share gave back 5).
-const HELD: u32 = 570;
+/// The least number of held hands: `course-climb` has 614, so a held hand that slides while the other holds,
+/// called reaching and measured nowhere, turns it red. Her climb enters at the phase her ground gait reached,
+/// since no transition into `climb` names one, so a change to her ground blend moves this count: M6 A7c's slow
+/// walk shifted her climbing cycle by a tick (572 held at A16b, 570 after it, tick 606 joining 604 and 605 as
+/// frames with no hand held), and M6 A16c's corner of several ticks keeps her on the faces longer.
+const HELD: u32 = 614;
 /// The least number of hands measured on their first frame on a hold, the frame each lands: `course-climb` has 49.
 const FIRST: u32 = 49;
-/// The most frames with no hand held: `course-climb` has 19, 11 while her graph is between poses (see
-/// [`ONE_SAMPLE`]) and 8 as she is carried round a corner (see [`CARRIED`]): the tick of the inside one, and the
-/// outside one's tick and the 6 after it.
-const BARE: usize = 19;
-/// The ticks from the one the controller carries her round a corner on, in a tick: her graph reads that tick's
-/// travel as a burst of speed (25 m/s round `course-climb`'s outside corner), and her cycle's hands slip after it
-/// until it has passed (6 ticks after the outside corner).
-const CARRIED: u32 = 7;
+/// The most frames with no hand held: `course-climb` has 14, all while her graph is between poses (see
+/// [`ONE_SAMPLE`]): three as the stick comes up off the face's start (the third, tick 606, since M6 A7c's slow
+/// walk shifts the phase her climb enters at), one as she lets go, three as she grabs it again, six as the stick
+/// turns from along the wing's south face to up it and one at the top-out.
+const BARE: usize = 14;
+/// The most a held hand's palm is off the nearer of a turn's two faces on a frame the turn carries her:
+/// `course-climb`'s worst is 27.4 cm, round the outside corner. The face IK holds a limb only within 45° of the
+/// carry's normal, so mid-turn a hand on either face is let go and floats with the clip (owed: the IK holding a
+/// limb on either of a turn's faces).
+const TURN_OFF: f32 = 0.3;
+/// The most held palms past [`WITHIN`] on each of `course-climb`'s turns, the inside corner's and then the outside
+/// one's: 2 and 15 (13 before M6 A7c's slow walk shifted her climbing cycle by a tick), where the IK let go of
+/// the hand.
+const TURN_OVER: [usize; 2] = [2, 15];
+/// The most held palms whose ray meets no face: `course-climb`'s 8 are all at the outside corner, reaching past
+/// its edge in the ticks before the turn (the IK lets them go, as past any outside corner) or still on the old
+/// face late in it.
+const MISSED: usize = 8;
+/// The ticks before a turn starts within which a held palm may miss: a hand reaching past an outside edge.
+const BEFORE_TURN: u32 = 8;
+/// The ticks past a corner's turn within which no frame is bare: A16a's corner, carried in one tick, left her
+/// hands slipping for 6.
+const AFTER_TURN: u32 = 7;
+/// The most speed her graph reads on a frame she holds a face, in m/s: the controller's `climb_speed`, 1.5, and
+/// a little. A16a's corner, a quarter turn carried in one tick, read 25 m/s round the outside one.
+const MOST_SPEED: f32 = 1.55;
+/// The least number of the climb's frames on which a corner's turn carries her: `course-climb`'s two take 15 and
+/// 22 ticks, and those past the climb's first ticks count.
+const TURNING: u32 = 30;
 /// A blend's sample over this weight is the pose it plays.
 const ONE_SAMPLE: f32 = 0.99;
 /// Ticks on a face before a frame is the climb's.
@@ -142,9 +164,8 @@ struct Frame {
     /// Whether her graph was between poses: a transition's offset still decaying, or the base layer's blend
     /// weighing no one sample over [`ONE_SAMPLE`].
     blending: bool,
-    /// How many ticks since the controller carried her round a corner, either one, in a tick: `None` before
-    /// she first turns on a face.
-    since_turn: Option<u32>,
+    /// Whether a corner's turn carried her on it.
+    turning: bool,
 }
 
 /// What the climb measured.
@@ -166,16 +187,16 @@ struct Measured {
     one_reaching: u32,
     bare: Vec<u32>,
     bare_hands: u32,
-    /// Over the frames with no hand held between poses, the least and the most the slower hand moved in a tick
-    /// (its smaller move, into the frame or out), and the same of the faster hand.
+    /// Over the frames with no hand held, the least and the most the slower hand moved in a tick (its smaller
+    /// move, into the frame or out), and the same of the faster hand; those frames not between poses.
     slower: (f32, f32),
     faster: (f32, f32),
-    /// Of the frames with no hand held, those within [`CARRIED`] ticks of a carry round a corner; over those after
-    /// the carry's own tick, the least and the most a hand moved into the frame; the frames neither carried nor
-    /// between poses.
-    carried: Vec<u32>,
-    slip: (f32, f32),
     unblended: Vec<u32>,
+    /// The climb's frames a corner's turn carried her on, and each turn's first and last of them.
+    turning: u32,
+    turns: Vec<(u32, u32)>,
+    /// The most speed her graph read on a frame she held a face, and on which tick.
+    fastest: (f32, u32),
     /// Held hands whose palm's ray met no face it holds, by tick and side.
     missed: Vec<(u32, usize)>,
     /// The most a held hand moved in a tick, and on which tick.
@@ -184,8 +205,10 @@ struct Measured {
     worst: (f32, u32, usize),
     /// The nearest.
     nearest: f32,
-    /// Hands over the line, by tick and side.
+    /// Hands over the line, by tick and side, off a turn's frames and on them, and the furthest on them.
     over: Vec<(u32, usize, f32, Vec3, Vec3)>,
+    turn_over: Vec<(u32, usize)>,
+    turn_worst: f32,
     /// Rays the limbs cast on the climb's frames, and what their solve took.
     rays: u32,
     solve: Vec<Duration>,
@@ -232,7 +255,12 @@ impl Measured {
             if off > self.worst.0 {
                 self.worst = (off, frame.tick, side);
             }
-            if off > WITHIN {
+            if frame.turning {
+                self.turn_worst = self.turn_worst.max(off);
+                if off > WITHIN {
+                    self.turn_over.push((frame.tick, side));
+                }
+            } else if off > WITHIN {
                 self.over.push((frame.tick, side, signed, frame.at, frame.normal));
             }
         }
@@ -242,23 +270,12 @@ impl Measured {
     fn bare(&mut self, frame: &Frame, after: [f32; 2]) {
         self.bare.push(frame.tick);
         self.bare_hands += 2;
-        match frame.since_turn {
-            Some(since) if since < CARRIED => {
-                self.carried.push(frame.tick);
-                if since > 0 {
-                    let [left, right] = frame.moved;
-                    self.slip = (self.slip.0.min(left.min(right)), self.slip.1.max(left.max(right)));
-                }
-            }
-            _ => {
-                let moves = [0, 1].map(|side| frame.moved[side].min(after[side]));
-                let (slower, faster) = (moves[0].min(moves[1]), moves[0].max(moves[1]));
-                self.slower = (self.slower.0.min(slower), self.slower.1.max(slower));
-                self.faster = (self.faster.0.min(faster), self.faster.1.max(faster));
-                if !frame.blending {
-                    self.unblended.push(frame.tick);
-                }
-            }
+        let moves = [0, 1].map(|side| frame.moved[side].min(after[side]));
+        let (slower, faster) = (moves[0].min(moves[1]), moves[0].max(moves[1]));
+        self.slower = (self.slower.0.min(slower), self.slower.1.max(slower));
+        self.faster = (self.faster.0.min(faster), self.faster.1.max(faster));
+        if !frame.blending {
+            self.unblended.push(frame.tick);
         }
     }
 }
@@ -278,7 +295,7 @@ fn moved_since(
 }
 
 #[test]
-fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
+fn each_held_hand_is_within_3_cm_of_the_face_off_a_corners_turn() {
     let content = repo().join("content");
     let vrm_bytes = std::fs::read(content.join("lookdev/character/character.vrm")).expect("the character");
     let rig = vrm::import_rig(&vrm_bytes, None).expect("its rig");
@@ -375,13 +392,11 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
         least_reach: (f32::MAX, 0),
         slower: (f32::MAX, 0.0),
         faster: (f32::MAX, 0.0),
-        slip: (f32::MAX, 0.0),
         ..Measured::default()
     };
     let mut before: Option<([Vec3; 2], Vec3)> = None;
     let mut pending: Option<Frame> = None;
     let mut snapshot = GraphSnapshot::new();
-    let (mut yaw, mut turned): (Option<f32>, Option<u32>) = (None, None);
     let scenery = QueryFilter::new(Group::World.mask());
     let mut tick = 0_u32;
     while replay.step() {
@@ -391,10 +406,15 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
         let view = simulation.actors().next().expect("the player");
         let state = view.controller.state;
         let face = state.climb.filter(|_| state.traversal == TraversalMode::Climbing).map(|hold| hold.normal);
+        let turn = state.climb.and_then(|hold| hold.turn);
+        let turning = turn.is_some();
         held = if face.is_some() { held + 1 } else { 0 };
         let observed = sapphire_gameplay::body::observe_motion(&view);
         history.observe(observed);
         let locomotion = history.input(observed);
+        if face.is_some() && locomotion.speed > measured.fastest.0 {
+            measured.fastest = (locomotion.speed, tick);
+        }
         let ticks = view.clock_now.as_subticks() as f64 / f64::from(SUBTICKS_PER_TICK);
         let input = GraphInput { ticks, locomotion, ..GraphInput::default() };
         let place = Mat4::from_rotation_translation(Quat::from_rotation_y(view.yaw), view.position);
@@ -424,10 +444,6 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
                 [f32::MAX; 2]
             };
             before = face.map(|_| (wrists, view.position));
-            if face.is_some() && yaw.is_some_and(|was: f32| (view.yaw - was).sin().abs() > 1e-4) {
-                turned = Some(tick);
-            }
-            yaw = face.map(|_| view.yaw);
             moved
         };
         if let Some(frame) = pending.take() {
@@ -459,26 +475,40 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
         let Some(normal) = face.filter(|_| held >= SETTLED) else { continue };
         assert_eq!(rays, 4, "a ray a limb on the face, both hands and both feet, tick {tick}");
         measured.frames += 1;
+        measured.turning += u32::from(turning);
+        if turning {
+            match measured.turns.last_mut() {
+                Some((_, last)) if *last + 1 == tick => *last = tick,
+                _ => measured.turns.push((tick, tick)),
+            }
+        }
         measured.rays += rays;
         measured.solve.push(took);
         let model = player.pose().model();
+        // Mid-corner the hold's normal is the carry's, between the two faces': a palm is measured against
+        // whichever of the turn's two faces its ray meets, the nearer if both.
+        let faces = turn.map_or([normal, normal], |turn| [turn.from, turn.onto]);
         let palms = [0, 1].map(|side| {
             let palm = (Vec3::from(model[hands[side]].translation)
                 + Vec3::from(model[middles[side]].translation))
                 * 0.5;
             let palm = world_from_model.transform_point3(palm);
-            world
-                .cast_ray(palm + normal * 0.3, -normal, 0.6, &scenery)
-                .filter(|hit| hit.distance > 0.0 && hit.normal.dot(normal) >= SAME_FACE)
-                .map(|hit| (palm - hit.point).dot(normal))
+            faces
+                .iter()
+                .filter_map(|&face| {
+                    world
+                        .cast_ray(palm + face * 0.3, -face, 0.6, &scenery)
+                        .filter(|hit| hit.distance > 0.0 && hit.normal.dot(face) >= SAME_FACE)
+                        .map(|hit| (palm - hit.point).dot(face))
+                })
+                .min_by(|a, b| a.abs().total_cmp(&b.abs()))
         });
         player.debug_snapshot(&mut snapshot);
         let blending = snapshot.decaying
             || snapshot.layers().first().is_some_and(|base| {
                 !base.weights().is_empty() && base.weights().iter().all(|&weight| weight < ONE_SAMPLE)
             });
-        let since_turn = turned.map(|at| tick - at);
-        pending = Some(Frame { tick, moved, palms, at: view.position, normal, blending, since_turn });
+        pending = Some(Frame { tick, moved, palms, at: view.position, normal, blending, turning });
     }
     if let Some(frame) = pending.take() {
         measured.decide(&frame, [f32::MAX; 2]);
@@ -492,10 +522,10 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
          measured at the palm ({} on their first frame on a hold), {:.4} m to {:.4} m off the face, the worst at \
          tick {} ({}), the palms missed at {:?} (tick, side); {} reaching hands not measured, the least moving \
          {:.4} m a tick (tick {}); held wrists moved at most {:.4} m a tick (tick {}); {} frames with no hand held \
-         and their {} hands, ticks {:?}; ticks {:?} as she was carried round a corner, the hands after the carry \
-         slipping {:.4} m to {:.4} m a tick; the rest between poses, the slower hand moving {:.4} m to {:.4} m a \
-         tick and the faster {:.4} m to {:.4} m; {:.2} limb rays a frame; the limbs' rays and solve {:.2} µs at \
-         the median, {:.2} at p99, {:.2} at worst; the graph samples at most {} clips an evaluation",
+         and their {} hands, ticks {:?}, the slower hand moving {:.4} m to {:.4} m a tick and the faster {:.4} m to \
+         {:.4} m; {} frames carried round a corner, {} held palms on them over the line, the worst {:.4} m off; \
+         her graph read {:.3} m/s at most on a face (tick {}); {:.2} limb rays a frame; the limbs' rays and solve \
+         {:.2} µs at the median, {:.2} at p99, {:.2} at worst; the graph samples at most {} clips an evaluation",
         measured.frames,
         measured.held_frames,
         measured.one_reaching,
@@ -515,13 +545,15 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
         measured.bare.len(),
         measured.bare_hands,
         measured.bare,
-        measured.carried,
-        measured.slip.0,
-        measured.slip.1,
         measured.slower.0,
         measured.slower.1,
         measured.faster.0,
         measured.faster.1,
+        measured.turning,
+        measured.turn_over.len(),
+        measured.turn_worst,
+        measured.fastest.0,
+        measured.fastest.1,
         f64::from(measured.rays) / f64::from(measured.frames.max(1)),
         micros(solve.len() / 2),
         micros(solve.len() * 99 / 100),
@@ -534,9 +566,43 @@ fn each_held_hand_is_within_3_cm_of_the_face_on_every_frame_of_the_climb() {
     assert!(measured.first >= FIRST, "hands measured on their first frame on a hold: {measured:?}");
     assert!(
         measured.unblended.is_empty(),
-        "frames with no hand held, neither carried nor between poses: {:?}",
+        "frames with no hand held not between poses: {:?}",
         measured.unblended
     );
+    assert!(measured.turning >= TURNING, "frames carried round a corner: {measured:?}");
+    assert_eq!(measured.turns.len(), 2, "both corners turned: {measured:?}");
+    let near_turn: Vec<u32> = measured
+        .bare
+        .iter()
+        .copied()
+        .filter(|&bare| measured.turns.iter().any(|&(start, end)| (start..=end + AFTER_TURN).contains(&bare)))
+        .collect();
+    assert!(near_turn.is_empty(), "frames with no hand held at a corner's turn: {near_turn:?}");
+    let near =
+        |tick: u32| measured.turns.iter().any(|&(start, end)| tick + BEFORE_TURN >= start && tick <= end);
+    assert!(measured.missed.len() <= MISSED, "held palms meeting no face: {:?}", measured.missed);
+    assert!(
+        measured.missed.iter().all(|&(tick, _)| near(tick)),
+        "held palms meeting no face away from a turn: {:?}",
+        measured.missed
+    );
+    let over_by_turn = measured.turns.iter().map(|&(start, end)| {
+        measured.turn_over.iter().filter(|&&(tick, _)| (start..=end).contains(&tick)).count()
+    });
+    let over_by_turn: Vec<usize> = over_by_turn.collect();
+    assert_eq!(over_by_turn.iter().sum::<usize>(), measured.turn_over.len(), "{:?}", measured.turn_over);
+    assert!(
+        over_by_turn.iter().zip(TURN_OVER).all(|(&over, most)| over <= most),
+        "held palms past {WITHIN} m on each turn: {over_by_turn:?}, {:?}",
+        measured.turn_over
+    );
+    assert!(
+        measured.turn_worst <= TURN_OFF,
+        "a held palm {} m off a turn's faces: {:?}",
+        measured.turn_worst,
+        measured.turn_over
+    );
+    assert!(measured.fastest.0 <= MOST_SPEED, "a burst of speed on a face: {:?}", measured.fastest);
     assert!(measured.bare.len() <= BARE, "frames with no hand held: {:?}", measured.bare);
     assert!(measured.one_reaching > measured.frames / 2, "she climbs a hand at a time: {measured:?}");
     assert!(measured.over.is_empty(), "hands past {WITHIN} m of the face: {:?}", measured.over);

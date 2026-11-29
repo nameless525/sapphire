@@ -450,7 +450,7 @@ fn every_state_field_is_in_the_checksum() {
 }
 
 /// A climb's hold (M6 A16a) is in the checksum only while it's set, and then every part of it: each of its
-/// normal's parts and each lip moves it from a climber's.
+/// normal's parts and each lip moves it from a climber's, and so does each part of a corner's turn (M6 A16c).
 #[test]
 fn every_part_of_a_climbs_hold_is_in_the_checksum() {
     let (mut sim, actors) = sim_with(vec![floor(1)], &[Vec3::ZERO]);
@@ -474,6 +474,29 @@ fn every_part_of_a_climbs_hold_is_in_the_checksum() {
         ClimbHold { latched: Vec2::new(1e-5, 0.0), ..hold },
         ClimbHold { latched: Vec2::new(0.0, 1e-5), ..hold },
     ];
+    // A corner's turn (M6 A16c), and every part of it.
+    let turn = ClimbTurn {
+        from: Vec3::NEG_Z,
+        onto: Vec3::X,
+        start: Vec3::new(3.01, 1.0, 0.68),
+        end: Vec3::new(3.32, 1.0, 1.05),
+        pivot: Some(Vec3::new(3.0, 1.0, 1.0)),
+        lasts: SimDuration::from_ticks(21),
+        taken: SimDuration::from_ticks(3),
+    };
+    let turning = |turn: ClimbTurn| ClimbHold { turn: Some(turn), ..hold };
+    let nudge = |v: Vec3| Vec3::new(f32::from_bits(v.x.to_bits() + 1), v.y, v.z);
+    let flips = flips.into_iter().chain([
+        turning(turn),
+        turning(ClimbTurn { from: nudge(turn.from), ..turn }),
+        turning(ClimbTurn { onto: nudge(turn.onto), ..turn }),
+        turning(ClimbTurn { start: nudge(turn.start), ..turn }),
+        turning(ClimbTurn { end: nudge(turn.end), ..turn }),
+        turning(ClimbTurn { pivot: turn.pivot.map(nudge), ..turn }),
+        turning(ClimbTurn { pivot: None, ..turn }),
+        turning(ClimbTurn { lasts: SimDuration::from_subticks(turn.lasts.as_subticks() + 1), ..turn }),
+        turning(ClimbTurn { taken: SimDuration::from_subticks(turn.taken.as_subticks() + 1), ..turn }),
+    ]);
     let mut seen = vec![base];
     for flipped in flips {
         let checksum = set(&mut sim, flipped);

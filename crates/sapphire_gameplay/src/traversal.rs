@@ -58,7 +58,8 @@
 //!   for higher, [`probe`] runs from where it hangs, as from the ground, and a ledge it finds forces the mantle
 //!   for its height (the heroine's lip is about 1.6 m over her feet: `mantle_high`). The move takes the stick,
 //!   which lets go of the face. A refused top-out marks the lip [`crate::Lip::Refused`], and it hangs there
-//!   until it climbs down or moves along the top. A16a reuses the set's mantles rather than adding a
+//!   until it climbs down or moves along the top. One waits while a corner's turn carries the climber
+//!   ([`crate::ClimbTurn`], M6 A16c): a top-out starts square to a face. A16a reuses the set's mantles rather than adding a
 //!   `climb_top` move: a hang's top is a mantle from the feet's height, which their warp already bends to,
 //!   and a new move would change every set's format for no new motion. A16b may key one for the look, with
 //!   the format's bump and every replay's re-stamp that brings. A set whose numbers can't top out from a hang
@@ -412,7 +413,11 @@ pub(crate) fn climb_and_glide(
             let_go(&mut controller.state);
             continue;
         }
-        if hold.lip != Lip::Reached || !wants_up(controls.current.stick.to_vec2(), &hold) {
+        // A top-out waits for a corner's turn to end (M6 A16c): it starts square to a face.
+        if hold.turn.is_some()
+            || hold.lip != Lip::Reached
+            || !wants_up(controls.current.stick.to_vec2(), &hold)
+        {
             continue;
         }
         let Some((profile, traversal, current)) = climber(&characters, &library, &runner, &controller) else {

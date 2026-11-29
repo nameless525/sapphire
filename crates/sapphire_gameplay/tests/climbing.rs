@@ -1,12 +1,13 @@
 //! Climbing (M6 A16a), on the heroine's moves and numbers, one case a test: a press of jump in front of a face in
 //! `Group::Climbable` grabs it; the stick climbs up and sideways at the profile's `climb_speed`, round an outside
-//! corner and an inside one; a climb to the top tops out by a mantle; a press lets go; a face that isn't tagged is
-//! never grabbed; stamina's end lets go, and stamina off never does; a party won't swap off a face. Each case says
-//! what its ticks cast: the probes for one climber, by count.
+//! corner and an inside one, square or open, each a turn over a few ticks (M6 A16c), which a press, stamina's end,
+//! a move or something in the way ends by letting go and a top-out waits for; a climb to the top tops out by a
+//! mantle; a press lets go; a face that isn't tagged is never grabbed; stamina's end lets go, and stamina off never
+//! does; a party won't swap off a face. Each case says what its ticks cast: the probes for one climber, by count.
 
 use sapphire_gameplay::{
-    ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, Lip, PartyTuning, SimConfig, Simulation, Stick,
-    TickActions, TraversalMode, replay,
+    ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, Lip, PartyTuning, Place, SimConfig, Simulation,
+    Stick, TickActions, TraversalMode, replay,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::MoveSet;
@@ -49,6 +50,24 @@ fn wall(height: f32, memberships: GroupMask) -> StaticCollider {
 /// in an inside corner at x 3.
 fn wing() -> StaticCollider {
     block(2, Vec3::new(3.0, 0.0, FACE_Z - 2.0), Vec3::new(5.0, 6.0, FACE_Z), climbable())
+}
+
+/// A climbable wing like [`wing`], its side opened `open` radians from square, away from the face: its side meets
+/// the face in the same inside corner at x 3 and faces back west and toward her, a turn of 90° less `open` from
+/// the face, as the inside of an octagonal room is.
+fn open_wing(open: f32) -> StaticCollider {
+    let (sin, cos) = det::sin_cos(open);
+    // The side's normal, and the way along it from the corner toward her.
+    let side = Vec3::new(-cos, 0.0, -sin);
+    let along = Vec3::new(sin, 0.0, -cos);
+    let corner = Vec3::new(3.0, 3.0, FACE_Z);
+    let center = corner + along - side;
+    StaticCollider {
+        id: ColliderId(2),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(1.0, 3.0, 1.0) }),
+        pose: Pose::new(center, det::quat_from_rotation_y(-open)),
+        memberships: climbable(),
+    }
 }
 
 /// The heroine's moves, her document's movement given `stamina` seconds if it's `Some`.
@@ -172,7 +191,8 @@ fn the_stick_toward_the_face_climbs_up_it() {
     assert!(climbing(&sim, actor));
 }
 
-/// The stick along the face moves along it, level, at the climbing speed.
+/// The stick along the face moves along it, level, at the climbing speed, each tick a sweep, the hold's ray and
+/// the ray ahead for an inside corner.
 #[test]
 fn the_stick_along_the_face_climbs_sideways() {
     let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], -2.0);
@@ -182,7 +202,7 @@ fn the_stick_along_the_face_climbs_sideways() {
     }
     let from = feet(&sim, actor);
     for _ in 0..60 {
-        assert_eq!(step(&mut sim, actor, Buttons::NONE, EAST), 2, "a sweep and the hold");
+        assert_eq!(step(&mut sim, actor, Buttons::NONE, EAST), 3, "a sweep, the hold and the ray ahead");
     }
     let to = feet(&sim, actor);
     assert!((to.x - from.x - CLIMB_SPEED).abs() < 0.01, "east by a second's climb: {from} to {to}");
@@ -192,8 +212,62 @@ fn the_stick_along_the_face_climbs_sideways() {
     );
 }
 
-/// Past the face's east end she goes round its outside corner onto the wall's east side, facing it, and holds it
-/// at the gap.
+/// Whether she's being carried round a corner (M6 A16c).
+fn turning(sim: &Simulation, actor: ActorId) -> bool {
+    sim.actor(actor).unwrap().controller.state.climb.is_some_and(|hold| hold.turn.is_some())
+}
+
+/// What a corner's turn did, from the tick that found the corner to the one that ended the turn.
+#[derive(Debug)]
+struct Turned {
+    /// What the tick that found the corner cast.
+    found: u64,
+    /// The ticks the turn took after it, through the one that ended it, and what they cast.
+    ticks: u32,
+    casts: u64,
+    /// The most her yaw turned on one of them, in radians, and the most and the least her feet moved, in metres.
+    most_turn: f32,
+    most_step: f32,
+    least_step: f32,
+    /// How far her feet went along the turn's path, tick by tick.
+    path: f32,
+}
+
+/// One tick's climb at the climbing speed, in metres.
+const CLIMB_TICK: f32 = CLIMB_SPEED / 60.0;
+/// The most a turn turns her a tick: 6°.
+const MOST_TURN: f32 = 6.0 * std::f32::consts::PI / 180.0;
+
+/// Steps with `stick` until a corner's turn starts, within 120 ticks, and then until it ends.
+fn turn_corner(sim: &mut Simulation, actor: ActorId, stick: Stick) -> Turned {
+    let mut found = None;
+    for _ in 0..120 {
+        let casts = step(sim, actor, Buttons::NONE, stick);
+        if turning(sim, actor) {
+            found = Some(casts);
+            break;
+        }
+    }
+    let found = found.expect("it found a corner");
+    let mut turned =
+        Turned { found, ticks: 0, casts: 0, most_turn: 0.0, most_step: 0.0, least_step: f32::MAX, path: 0.0 };
+    while turning(sim, actor) {
+        let (yaw, at) = (sim.actor(actor).unwrap().yaw, feet(sim, actor));
+        turned.casts += step(sim, actor, Buttons::NONE, stick);
+        turned.ticks += 1;
+        assert!(climbing(sim, actor), "it holds on through the turn: {turned:?}");
+        assert!(turned.ticks < 120, "the turn ends: {turned:?}");
+        let moved = (feet(sim, actor) - at).length();
+        turned.most_turn = turned.most_turn.max(det::wrap_angle(sim.actor(actor).unwrap().yaw - yaw).abs());
+        turned.most_step = turned.most_step.max(moved);
+        turned.least_step = turned.least_step.min(moved);
+        turned.path += moved;
+    }
+    turned
+}
+
+/// Past the face's east end she is carried round its outside corner onto the wall's east side over the turn's
+/// ticks, at the climbing speed and never more than 6° of turn a tick, and holds it at the gap, facing it.
 #[test]
 fn climbing_sideways_rounds_an_outside_corner() {
     let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], 2.0);
@@ -202,16 +276,19 @@ fn climbing_sideways_rounds_an_outside_corner() {
         step(&mut sim, actor, Buttons::NONE, TOWARD);
     }
     let height = feet(&sim, actor).y;
-    let mut corner = None;
-    for tick in 0..120 {
-        let casts = step(&mut sim, actor, Buttons::NONE, EAST);
-        if normal(&sim, actor).x > 0.5 {
-            corner = Some((tick, casts));
-            break;
-        }
-    }
-    let (_, casts) = corner.expect("it turned the corner");
-    assert!(casts <= 6, "a corner's tick: {casts}");
+    let turned = turn_corner(&mut sim, actor, EAST);
+    // The sweep along the face, the hold that misses, the corner's ray, the hold where the turn will end and the
+    // two sweeps round that find room there.
+    assert_eq!(turned.found, 6, "the tick finding the corner: {turned:?}");
+    // A quarter circle round the edge at the hold's distance off it, and on 5 cm onto the new face: about 0.55 m,
+    // 23 ticks at the climbing speed. Each a sweep, and the last the hold too.
+    assert_eq!(turned.ticks, 23, "{turned:?}");
+    assert_eq!(turned.casts, u64::from(turned.ticks) + 1, "{turned:?}");
+    assert!(turned.most_turn <= MOST_TURN + 1e-4, "never a quarter turn in a tick: {turned:?}");
+    assert!(
+        turned.most_step <= CLIMB_TICK * 1.01 && turned.least_step >= CLIMB_TICK * 0.9,
+        "at the climbing speed: {turned:?}"
+    );
     let view = sim.actor(actor).unwrap();
     assert!((normal(&sim, actor) - Vec3::X).length() < 1e-5);
     assert!(
@@ -238,7 +315,9 @@ fn climbing_sideways_rounds_an_outside_corner() {
     assert!(feet(&sim, actor).y < height, "{}", feet(&sim, actor));
 }
 
-/// Climbing east along the face into the wing standing out from it, she turns onto the wing's side, facing it.
+/// Climbing east along the face into the wing standing out from it, she is carried onto the wing's side along an
+/// arc that cuts the corner, over the turn's ticks at the climbing speed and no more than 6° a tick, facing it at
+/// the gap when it ends.
 #[test]
 fn climbing_sideways_turns_an_inside_corner() {
     let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable()), wing()], 1.5);
@@ -247,21 +326,24 @@ fn climbing_sideways_turns_an_inside_corner() {
         step(&mut sim, actor, Buttons::NONE, TOWARD);
     }
     let height = feet(&sim, actor).y;
-    let mut corner = None;
-    for tick in 0..120 {
-        let casts = step(&mut sim, actor, Buttons::NONE, EAST);
-        if normal(&sim, actor).x < -0.5 {
-            corner = Some((tick, casts));
-            break;
-        }
-    }
-    let (_, casts) = corner.expect("it turned the corner");
-    assert!(casts <= 3, "an inside corner's tick: {casts}");
+    let turned = turn_corner(&mut sim, actor, EAST);
+    // The sweep along the face, the hold, the ray ahead that meets the wing and the hold where the turn will end.
+    assert_eq!(turned.found, 4, "the tick finding the corner: {turned:?}");
+    // A quarter circle a little under 0.25 m across, as far as the wing was ahead: as long at the climbing speed as
+    // a quarter turn at 6° a tick. Each tick a sweep, and the last the hold too.
+    assert_eq!(turned.ticks, 15, "{turned:?}");
+    assert_eq!(turned.casts, u64::from(turned.ticks) + 1, "{turned:?}");
+    assert!(turned.most_turn <= MOST_TURN + 1e-4, "never a quarter turn in a tick: {turned:?}");
+    assert!(turned.most_step <= CLIMB_TICK * 1.01, "never faster than the climbing speed: {turned:?}");
+    assert!(turned.path > 0.3 && turned.path < 0.4, "round the arc: {turned:?}");
     let view = sim.actor(actor).unwrap();
     assert!((normal(&sim, actor) - Vec3::NEG_X).length() < 1e-5);
     assert!((view.position.x - (3.0 - HOLDS_AT)).abs() < 1e-3, "at the gap off the wing: {}", view.position);
-    assert!(view.position.z < FACE_Z - 0.3, "beside the face: {}", view.position);
+    let off = FACE_Z - HOLDS_AT - view.position.z;
+    assert!(off > 0.2 && off < 0.25, "off the face by the arc: {}", view.position);
     assert!((view.position.y - height).abs() < 1e-4, "level: {}", view.position);
+    let facing = det::direction_from_yaw(view.yaw);
+    assert!((facing - Vec3::X).length() < 1e-4, "facing the wing: {facing}");
     // The stick held east keeps the meaning it had on the face: on along the wing's side, away from the face,
     // level.
     let z = view.position.z;
@@ -276,6 +358,120 @@ fn climbing_sideways_turns_an_inside_corner() {
     assert!(feet(&sim, actor).y > height, "{}", feet(&sim, actor));
 }
 
+/// Climbing east into an open inside corner, a wing opened 30° to 44° from square (a turn of 60° down to 46°), she
+/// is carried onto the wing's side and holds it at the gap, facing it: the carry's path never meets the new face.
+#[test]
+fn climbing_sideways_turns_an_open_inside_corner() {
+    // How far open, and the least and most ticks its turn takes: the fillet's radius is as far as she was from
+    // meeting the side when the ray ahead found it, which is less than a quarter turn's 0.25 m at a square corner.
+    for (degrees, ticks) in [(30.0_f32, 13..=15), (35.0, 11..=14), (40.0, 9..=12), (44.0, 8..=10)] {
+        let open = degrees.to_radians();
+        let side = Vec3::new(-det::cos(open), 0.0, -det::sin(open));
+        let along = Vec3::new(det::sin(open), 0.0, -det::cos(open));
+        let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable()), open_wing(open)], 1.5);
+        grab(&mut sim, actor);
+        for _ in 0..20 {
+            step(&mut sim, actor, Buttons::NONE, TOWARD);
+        }
+        let height = feet(&sim, actor).y;
+        let turned = turn_corner(&mut sim, actor, EAST);
+        assert!(climbing(&sim, actor), "{degrees}°: it holds the wing: {turned:?}");
+        // Found ahead, and cut along the fillet: the sweep, the hold, the ray ahead and the hold where it ends.
+        assert_eq!(turned.found, 4, "{degrees}°: found ahead: {turned:?}");
+        assert!(ticks.contains(&turned.ticks), "{degrees}°: {turned:?}");
+        assert!(
+            turned.most_turn <= MOST_TURN + 1e-4,
+            "{degrees}°: never a quarter turn in a tick: {turned:?}"
+        );
+        assert!(turned.most_step <= CLIMB_TICK * 1.01, "{degrees}°: at the climbing speed: {turned:?}");
+        assert!(
+            (normal(&sim, actor) - side).length() < 1e-4,
+            "{degrees}°: on the wing: {}",
+            normal(&sim, actor)
+        );
+        let view = sim.actor(actor).unwrap();
+        // Her axis's distance off the wing's side, whose plane passes the corner.
+        let corner = Vec3::new(3.0, view.position.y, FACE_Z);
+        let off = (view.position - corner).dot(side);
+        assert!(
+            (off - HOLDS_AT).abs() < 1e-3,
+            "{degrees}°: at the gap off the wing: {off} at {}",
+            view.position
+        );
+        assert!((view.position.y - height).abs() < 1e-4, "{degrees}°: level: {}", view.position);
+        let facing = det::direction_from_yaw(view.yaw);
+        assert!((facing + side).length() < 1e-3, "{degrees}°: facing the wing: {facing}");
+        // And on along it, away from the corner.
+        let from = view.position.dot(along);
+        for _ in 0..20 {
+            step(&mut sim, actor, Buttons::NONE, EAST);
+        }
+        assert!(climbing(&sim, actor), "{degrees}°: still on the wing");
+        let on = feet(&sim, actor).dot(along);
+        assert!(on > from + 0.4, "{degrees}°: on along the wing: {from} to {on}");
+    }
+}
+
+/// Grabbing the face just short of an open inside corner, a wing opened 30° from square, her first tick east
+/// sweeps into the wing's side: she turns onto it where she is, from the sweep and the corner's ray, and holds it
+/// at the gap measured square to it.
+#[test]
+fn climbing_sideways_into_an_open_inside_corner_turns_where_it_is() {
+    let open = 30.0_f32.to_radians();
+    let side = Vec3::new(-det::cos(open), 0.0, -det::sin(open));
+    // 0.33 m square off the side once she holds the face, so the first tick's sweep meets it.
+    let x = 3.0 - (0.33 - HOLDS_AT * det::sin(open)) / det::cos(open);
+    let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable()), open_wing(open)], x);
+    grab(&mut sim, actor);
+    let height = feet(&sim, actor).y;
+    let turned = turn_corner(&mut sim, actor, EAST);
+    assert_eq!(turned.found, 2, "the sweep into the side and the corner's ray: {turned:?}");
+    assert!(climbing(&sim, actor), "it holds the wing: {turned:?}");
+    assert!(turned.most_turn <= MOST_TURN + 1e-4, "{turned:?}");
+    assert!((normal(&sim, actor) - side).length() < 1e-4, "on the wing: {}", normal(&sim, actor));
+    let view = sim.actor(actor).unwrap();
+    let off = (view.position - Vec3::new(3.0, view.position.y, FACE_Z)).dot(side);
+    assert!((off - HOLDS_AT).abs() < 1e-3, "at the gap off the wing: {off} at {}", view.position);
+    assert!((view.position.y - height).abs() < 1e-4, "level: {}", view.position);
+}
+
+/// A climb to the top of a 3 m wall with a 3 m wing at its east end: her hands at the lip, she goes east into
+/// the inside corner, and partway round it the stick turns up and east. The top-out waits for the turn's end,
+/// and comes once it has ended.
+#[test]
+fn a_top_out_waits_for_a_corners_turn() {
+    let short_wing = block(2, Vec3::new(3.0, 0.0, FACE_Z - 2.0), Vec3::new(5.0, 3.0, FACE_Z), climbable());
+    let (mut sim, actor) = heroine(vec![floor(), wall(3.0, climbable()), short_wing], 1.5);
+    grab(&mut sim, actor);
+    let mut reached = false;
+    for _ in 0..200 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+        let hold = sim.actor(actor).unwrap().controller.state.climb.expect("climbing");
+        if hold.lip == Lip::Reached {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "its hands reached the lip");
+    into_the_turn(&mut sim, actor, 2);
+    let up_east = Stick::new(127, 127);
+    let mut turned_at = None;
+    for tick in 0..60 {
+        step(&mut sim, actor, Buttons::NONE, up_east);
+        if turned_at.is_none() {
+            assert_eq!(sim.stats().climb_top_outs, 0, "tick {tick}: a top-out mid-turn");
+            if !turning(&sim, actor) {
+                turned_at = Some(tick);
+            }
+        }
+        if !climbing(&sim, actor) {
+            break;
+        }
+    }
+    let turned_at = turned_at.expect("the turn ended");
+    assert_eq!(sim.stats().climb_top_outs, 1, "it topped out once the turn ended, at {turned_at}");
+}
+
 /// A diagonal stick into an inside corner, up and toward the wing, turns onto the wing once and stays there:
 /// the stick keeps the meaning it had on the face, up and along away from it, so it never pushes her back.
 #[test]
@@ -284,11 +480,11 @@ fn a_diagonal_into_an_inside_corner_turns_once() {
     grab(&mut sim, actor);
     let start = feet(&sim, actor);
     let mut normals = vec![normal(&sim, actor)];
-    // About 70 ticks to the corner, and 60 held into it.
-    for _ in 0..130 {
+    // About 70 ticks to the corner, 15 turning and 60 held into it.
+    for _ in 0..145 {
         step(&mut sim, actor, Buttons::NONE, Stick::new(127, 127));
         let now = normal(&sim, actor);
-        if (now - *normals.last().unwrap()).length() > 1e-3 {
+        if !turning(&sim, actor) && (now - *normals.last().unwrap()).length() > 1e-3 {
             normals.push(now);
         }
     }
@@ -297,6 +493,207 @@ fn a_diagonal_into_an_inside_corner_turns_once() {
     let end = feet(&sim, actor);
     assert!(end.y > start.y + 0.5, "it climbed: {end}");
     assert!(end.z < FACE_Z - HOLDS_AT - 0.2, "along the wing, away from the face: {end}");
+}
+
+/// Steps east from the face's east end until the turn round the outside corner has run `ticks` ticks.
+fn into_the_turn(sim: &mut Simulation, actor: ActorId, ticks: u32) {
+    for _ in 0..120 {
+        if turning(sim, actor) {
+            break;
+        }
+        step(sim, actor, Buttons::NONE, EAST);
+    }
+    assert!(turning(sim, actor), "a turn started");
+    for _ in 0..ticks {
+        step(sim, actor, Buttons::NONE, EAST);
+    }
+    assert!(turning(sim, actor), "still turning");
+}
+
+/// Someone steps into the way round the outside corner once her turn has started: the carry's sweep meets their
+/// capsule and stops short, and she lets go there, clear of them, and falls to the floor.
+#[test]
+fn a_turn_stopped_short_lets_go() {
+    let mut sim = Simulation::new(SimConfig::default());
+    sim.set_physics_world(
+        PhysicsWorld::new(vec![floor(), wall(6.0, climbable())], sim.body_capacity()).unwrap(),
+    )
+    .unwrap();
+    let set = replay::player_moves().unwrap();
+    let profile = set.movement().copied().unwrap_or_default();
+    let controller = Some(sim.add_controller_profile(&profile).unwrap());
+    let moves = Some(sim.add_move_set(set));
+    let spawn = |sim: &mut Simulation, position: Vec3| {
+        sim.spawn(ActorSpawn { position, yaw: 0.0, moves, controller, ..ActorSpawn::default() }).unwrap()
+    };
+    let actor = spawn(&mut sim, Vec3::new(2.0, 0.0, FACE_Z - STANDS_OFF));
+    let bystander = spawn(&mut sim, Vec3::new(-2.0, 0.0, -3.0));
+    for _ in 0..10 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    grab(&mut sim, actor);
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    into_the_turn(&mut sim, actor, 1);
+    // Off the wall's east side, clear of her where she is, in the way of her path round the edge.
+    let there = Vec3::new(3.65, 0.0, FACE_Z);
+    sim.teleport(bystander, Place { position: there, yaw: 0.0 }).unwrap();
+    let mut on = 1;
+    while climbing(&sim, actor) {
+        step(&mut sim, actor, Buttons::NONE, EAST);
+        on += 1;
+        assert!(on < 40, "it never let go");
+    }
+    assert!(on > 2 && on < 20, "it let go partway round: {on} ticks");
+    let view = sim.actor(actor).unwrap();
+    assert_eq!(view.controller.state.traversal, TraversalMode::None);
+    let apart = Vec3::new(view.position.x - there.x, 0.0, view.position.z - there.z).length();
+    assert!(apart > 2.0 * 0.3, "clear of them: {}", view.position);
+    for _ in 0..90 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let view = sim.actor(actor).unwrap();
+    assert_eq!(view.controller.state.mode, GroundMode::Grounded);
+    assert!(view.position.y.abs() < 1e-3, "on the floor: {}", view.position);
+}
+
+/// A press of jump partway round a corner lets go there, as on a face: she falls, and stands on the floor.
+#[test]
+fn a_press_mid_corner_lets_go() {
+    let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], 2.0);
+    grab(&mut sim, actor);
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    into_the_turn(&mut sim, actor, 8);
+    assert_eq!(step(&mut sim, actor, Buttons::JUMP, EAST), 0, "a let-go casts nothing of a climb's");
+    assert!(!climbing(&sim, actor), "it let go");
+    for _ in 0..90 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let view = sim.actor(actor).unwrap();
+    assert_eq!(view.controller.state.mode, GroundMode::Grounded);
+    assert!(view.position.y.abs() < 1e-3, "on the floor: {}", view.position);
+}
+
+/// An attack pressed partway round a corner is a move taking the stick, which lets go there, as on a face.
+#[test]
+fn a_move_mid_corner_lets_go() {
+    let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], 2.0);
+    grab(&mut sim, actor);
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    into_the_turn(&mut sim, actor, 8);
+    for _ in 0..3 {
+        step(&mut sim, actor, Buttons::LIGHT, EAST);
+        if !climbing(&sim, actor) {
+            break;
+        }
+    }
+    assert!(!climbing(&sim, actor), "the move let go of the face");
+    for _ in 0..120 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let view = sim.actor(actor).unwrap();
+    assert_eq!(view.controller.state.mode, GroundMode::Grounded);
+    assert!(view.position.y.abs() < 1e-3, "on the floor: {}", view.position);
+}
+
+/// Stamina that runs out partway round a corner lets go there.
+#[test]
+fn staminas_end_mid_corner_lets_go() {
+    // Where the turn starts and how long it takes, with stamina off, from the grab.
+    let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], 2.0);
+    grab(&mut sim, actor);
+    let mut ticks = 2;
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    ticks += 20;
+    while !turning(&sim, actor) {
+        step(&mut sim, actor, Buttons::NONE, EAST);
+        ticks += 1;
+    }
+    // Out ten ticks into the turn.
+    let stamina = f64::from(ticks + 10) / 60.0;
+    let (mut sim, actor) = heroine_with(vec![floor(), wall(6.0, climbable())], 2.0, Some(stamina as f32));
+    grab(&mut sim, actor);
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    into_the_turn(&mut sim, actor, 5);
+    let mut on = 5;
+    while climbing(&sim, actor) {
+        assert!(turning(&sim, actor), "it let go before the turn ended");
+        step(&mut sim, actor, Buttons::NONE, EAST);
+        on += 1;
+        assert!(on < 21, "it never let go");
+    }
+    assert!(on >= 9, "it let go when its stamina ran out, {on} ticks into the turn");
+    assert_eq!(sim.actor(actor).unwrap().controller.state.traversal, TraversalMode::None);
+}
+
+/// The stick released partway round a corner: the turn carries on to its end, where it holds the east side, and
+/// the stick lets go of the meaning it had on the face, so pushed east again it climbs down the east side.
+#[test]
+fn the_stick_released_mid_corner_carries_on_and_lets_go_of_its_meaning() {
+    let (mut sim, actor) = heroine(vec![floor(), wall(6.0, climbable())], 2.0);
+    grab(&mut sim, actor);
+    for _ in 0..20 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+    }
+    let height = feet(&sim, actor).y;
+    into_the_turn(&mut sim, actor, 5);
+    let mut ticks = 0;
+    while turning(&sim, actor) {
+        step(&mut sim, actor, Buttons::NONE, Stick::CENTER);
+        ticks += 1;
+        assert!(ticks < 40, "the turn never ended");
+    }
+    assert!(climbing(&sim, actor), "it holds the east side");
+    assert!((normal(&sim, actor) - Vec3::X).length() < 1e-5);
+    let hold = sim.actor(actor).unwrap().controller.state.climb.unwrap();
+    assert_eq!(hold.latched, sapphire_math::Vec2::ZERO, "the latch let go");
+    assert!((feet(&sim, actor).y - height).abs() < 1e-4, "level through the turn");
+    step(&mut sim, actor, Buttons::NONE, EAST);
+    assert!(feet(&sim, actor).y < height, "east is away from the east side, down: {}", feet(&sim, actor));
+}
+
+/// A party won't swap its climber partway round a corner: the turn carries on and the press waits.
+#[test]
+fn a_party_swaps_nobody_mid_corner() {
+    let mut sim = Simulation::new(SimConfig::default());
+    sim.set_physics_world(
+        PhysicsWorld::new(vec![floor(), wall(6.0, climbable())], sim.body_capacity()).unwrap(),
+    )
+    .unwrap();
+    let set = replay::player_moves().unwrap();
+    let profile = set.movement().copied().unwrap_or_default();
+    let controller = Some(sim.add_controller_profile(&profile).unwrap());
+    let moves = Some(sim.add_move_set(set));
+    let at = Vec3::new(2.0, 0.0, FACE_Z - STANDS_OFF);
+    let members = [0, 1].map(|_| {
+        sim.spawn(ActorSpawn { position: at, yaw: 0.0, moves, controller, ..ActorSpawn::default() }).unwrap()
+    });
+    sim.form_party(&members, PartyTuning { swap_cooldown: 10, rest: 10 }).unwrap();
+    for _ in 0..30 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let party = members[0];
+    grab(&mut sim, party);
+    for _ in 0..20 {
+        step(&mut sim, party, Buttons::NONE, TOWARD);
+    }
+    into_the_turn(&mut sim, party, 3);
+    step(&mut sim, party, Buttons::SWAP, EAST);
+    for _ in 0..3 {
+        step(&mut sim, party, Buttons::NONE, EAST);
+    }
+    assert_eq!(sim.stats().swaps, 0, "refused partway round");
+    assert_eq!(sim.party().on_field(party), members[0]);
+    assert!(turning(&sim, members[0]), "and the turn carries on");
 }
 
 /// A tagged 2 m panel set into an untagged wall: a diagonal stick up and toward its side end brushes past the

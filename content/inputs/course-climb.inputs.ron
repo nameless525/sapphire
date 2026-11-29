@@ -5,13 +5,15 @@
 // held west carrying her on along it (M6 A16a's latched stick); south along that side round the outside corner
 // onto the wing's south face, the stick held south carrying her on along that; and up that to the top, where
 // the stick still up tops out with a mantle onto the wing's top. There she steps in from its edge and stands.
-// Legs fitted by running them: the replay's checksums say where it went.
+// Legs fitted by running them: the replay's checksums say where it went. Since M6 A16c each corner is a turn of
+// several ticks (15 along an arc cutting the inside one here, 22 round the outside one), so the leg south is 36 ticks
+// longer than A16a's.
 (
     type: "sapphire::gameplay::InputsDocument",
     version: 1,
     data: (
         about: "the traversal course's climbing wall grabbed, let go of and grabbed again, its inside and outside corners turned and topped out over by a mantle (M6 A16a)",
-        ticks: 1280,
+        ticks: 1316,
         tracks: [
             (
                 stick: Legs([
@@ -32,7 +34,7 @@
                     (stick: (0, -127), ticks: 40),
                     (stick: (-127, 0), ticks: 115),
                     // South along the wing's east side, round the outside corner onto its south face.
-                    (stick: (0, 127), ticks: 110),
+                    (stick: (0, 127), ticks: 146),
                     // Up the wing's south face to its top, and over it by a mantle.
                     (stick: (0, -127), ticks: 230),
                     // Standing on the wing's top once the mantle is done, a step west from its edge, and still.

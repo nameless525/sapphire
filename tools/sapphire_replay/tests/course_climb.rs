@@ -12,12 +12,15 @@ use sapphire_synthetic_zone::course;
 /// What a walk of the replay saw.
 #[derive(Debug, Default)]
 struct Walk {
-    /// The faces it held, by their normals, a new one each time the normal changed.
+    /// The faces it held, by their normals, a new one each time the normal changed with no corner turning it.
     faces: Vec<[f32; 3]>,
     /// It stood on the ground between two climbs.
     landed_between: bool,
     /// The most its feet rose on a face.
     highest_climbing: f32,
+    /// The corners it turned (M6 A16c), and the ticks it spent turning.
+    turns: u32,
+    turning: u32,
 }
 
 fn near(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -26,7 +29,7 @@ fn near(a: [f32; 3], b: [f32; 3]) -> bool {
 
 fn walk(player: &mut Player) -> Walk {
     let mut seen = Walk::default();
-    let mut climbed = false;
+    let (mut climbed, mut turned) = (false, false);
     while player.step() {
         let view = player.simulation().actors().next().expect("the player");
         let state = view.controller.state;
@@ -35,11 +38,16 @@ fn walk(player: &mut Player) -> Walk {
             state.climb.is_some(),
             "the mode and the hold agree"
         );
+        let turning = state.climb.is_some_and(|hold| hold.turn.is_some());
+        seen.turning += u32::from(turning);
+        seen.turns += u32::from(turning && !turned);
+        turned = turning;
         if let Some(hold) = state.climb {
             climbed = true;
             seen.highest_climbing = seen.highest_climbing.max(view.position.y);
             let normal = hold.normal.to_array();
-            if seen.faces.last().is_none_or(|face| !near(*face, normal)) {
+            // A corner's turn (M6 A16c) carries the normal between the two faces': the faces are those held.
+            if hold.turn.is_none() && seen.faces.last().is_none_or(|face| !near(*face, normal)) {
                 seen.faces.push(normal);
             }
         } else if climbed && state.mode == GroundMode::Grounded && view.position.y.abs() < 0.01 {
@@ -63,6 +71,9 @@ fn the_climb_grabs_lets_go_turns_both_corners_and_tops_out_over_the_wing() {
     let faces = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
     assert_eq!(seen.faces.len(), faces.len(), "{seen:?}");
     assert!(seen.faces.iter().zip(faces).all(|(seen, face)| near(*seen, face)), "{seen:?}");
+    // Each corner a turn of several ticks: 15 along the arc cutting the inside one and 22 round the outside one.
+    assert_eq!(seen.turns, 2, "{seen:?}");
+    assert_eq!(seen.turning, 15 + 22, "{seen:?}");
     assert!(seen.highest_climbing > course::TOWER_HEIGHT - 2.0, "it climbed near the top: {seen:?}");
     let ([x0, x1], out) = course::WING;
     let at = end.position;

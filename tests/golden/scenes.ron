@@ -1429,7 +1429,7 @@
             // Halfway up the climbing wing's south face, past its outside corner, hands and feet on the face (M6 A16b).
             (
                 name: "traverse-climb",
-                ticks: 1110,
+                ticks: 1146,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-climb.sreplay",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
                 dev: true,

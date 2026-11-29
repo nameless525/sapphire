@@ -9,7 +9,9 @@
 //!
 //! Decoding is load-time work (under 1/300 of a sound's length on an Apple M5 core, by
 //! `sapphire_audio`'s `tests/costs.rs`), done before the first play, and never on the audio callback.
-//! A mixer holds the decoded [`DecodedSound`], so playing costs no decoding at all.
+//! A mixer holds the decoded [`DecodedSound`], so playing costs no decoding at all; or, for a sound it streams
+//! (M6 U8a), it holds the cooked file and a worker decodes it a packet at a time as it plays, through
+//! [`VorbisPackets`], which [`decode_vorbis`] is built on, so a streamed sound plays the same samples.
 //!
 //! A voice sound also carries its mouth curve (M5 C6, [`Sound::mouth`]): what a face says it with, cooked
 //! from the decoded samples by [`MouthCurve::analyze`] when its sidecar asks, and read with the sound.
@@ -218,24 +220,107 @@ struct DecodedFormat {
 /// Cook and runtime validate every decoded packet together. The cook needs only the count; it
 /// must not retain the whole PCM buffer just to discard it after learning the stream's format.
 fn walk_vorbis(vorbis: &[u8], mut consume: impl FnMut(&[f32])) -> Result<DecodedFormat, SoundError> {
-    let decode_error = |error: lewton::VorbisError| SoundError::Decode(error.to_string());
-    let mut remaining = vorbis;
-    let mut serials = HashSet::new();
-    let mut format = None;
-    let mut frames = 0_u64;
-    // Decode each logical stream as a standalone file. Lewton 0.10.2's chaining path seeds its
-    // granule counter from the first audio packet's page end, even before that page has ended.
-    // A short, single-audio-page chain then loses its final packet. Independent readers preserve
-    // precisely the same samples as decoding the component files, including their end trimming.
-    loop {
-        let (stream, rest, serial) = logical_stream(remaining)?;
-        if !serials.insert(serial) {
+    let mut packets = VorbisPackets::new(vorbis);
+    while let Some(packet) = packets.next_packet()? {
+        consume(&packet);
+    }
+    let (sample_rate, channels) = packets.format.expect("a nonempty decoded stream has a format");
+    Ok(DecodedFormat { sample_rate, channels, frames: packets.frames as u32 })
+}
+
+/// An Ogg Vorbis file decoded a packet at a time (M6 U8a): [`decode_vorbis`]'s samples, packet for packet, and
+/// checked as it checks them, for a stream's worker that holds a few packets of a sound rather than all of it.
+/// `B` is the file's bytes, shared rather than copied (a slice, or an `Arc` the caller wraps).
+///
+/// Each logical stream of a chain is read by a reader of its own: lewton 0.10.2's chaining path seeds its granule
+/// counter from the first audio packet's page end, even before that page has ended, so a short, single-audio-page
+/// chain loses its final packet. Independent readers keep precisely the samples of decoding the component files,
+/// their end trimming included.
+pub struct VorbisPackets<B: AsRef<[u8]>> {
+    bytes: B,
+    /// Where the next logical stream begins, in `bytes`.
+    next: usize,
+    reader: Option<OggStreamReader<Cursor<Part<B>>>>,
+    serials: HashSet<u32>,
+    /// The sample rate and channels of the first logical stream, which every other must keep.
+    format: Option<(u32, u32)>,
+    /// Frames decoded so far.
+    frames: u64,
+}
+
+/// One logical stream of a file's bytes, as its reader reads them.
+#[derive(Clone)]
+struct Part<B> {
+    bytes: B,
+    range: std::ops::Range<usize>,
+}
+
+impl<B: AsRef<[u8]>> AsRef<[u8]> for Part<B> {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes.as_ref()[self.range.clone()]
+    }
+}
+
+impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
+    /// Ready to decode `bytes` from its first packet. Nothing is read until [`Self::next_packet`].
+    pub fn new(bytes: B) -> Self {
+        Self { bytes, next: 0, reader: None, serials: HashSet::new(), format: None, frames: 0 }
+    }
+
+    /// The next packet's samples, interleaved in the file's channels; `None` past the last. An error is the
+    /// file's: it can't be decoded, changes format, holds nothing or is too long.
+    pub fn next_packet(&mut self) -> Result<Option<Vec<f32>>, SoundError> {
+        let decode_error = |error: lewton::VorbisError| SoundError::Decode(error.to_string());
+        loop {
+            if let Some(reader) = &mut self.reader {
+                if let Some(packet) =
+                    reader.read_dec_packet_generic::<InterleavedSamples<f32>>().map_err(decode_error)?
+                {
+                    let (_, channels) = self.format.expect("a reader has its stream's format");
+                    if packet.channel_count as u32 != channels {
+                        return Err(SoundError::ChannelsChange {
+                            expected: channels,
+                            found: packet.channel_count as u32,
+                        });
+                    }
+                    self.frames += packet.samples.len() as u64 / u64::from(channels);
+                    if self.frames > u64::from(MAX_SOUND_FRAMES) {
+                        return Err(SoundError::TooLong { frames: self.frames });
+                    }
+                    return Ok(Some(packet.samples));
+                }
+                self.reader = None;
+            }
+            // Past the last logical stream, once one has opened.
+            if self.format.is_some() && self.next == self.bytes.as_ref().len() {
+                return if self.frames == 0 { Err(SoundError::Silent) } else { Ok(None) };
+            }
+            self.open_next()?;
+        }
+    }
+
+    /// The sample rate and channels decoded, once the first packet has been asked for.
+    pub fn format(&self) -> Option<(u32, u32)> {
+        self.format
+    }
+
+    /// Opens the logical stream at [`Self::next`], checking its format against the first's.
+    fn open_next(&mut self) -> Result<(), SoundError> {
+        let decode_error = |error: lewton::VorbisError| SoundError::Decode(error.to_string());
+        let (length, serial) = {
+            let remaining = &self.bytes.as_ref()[self.next..];
+            let (stream, _, serial) = logical_stream(remaining)?;
+            (stream.len(), serial)
+        };
+        if !self.serials.insert(serial) {
             return Err(SoundError::Decode("chained Ogg streams reuse a serial number".into()));
         }
-        let mut reader = OggStreamReader::new(Cursor::new(stream)).map_err(decode_error)?;
+        let part = Part { bytes: self.bytes.clone(), range: self.next..self.next + length };
+        self.next += length;
+        let reader = OggStreamReader::new(Cursor::new(part)).map_err(decode_error)?;
         let channels = u32::from(reader.ident_hdr.audio_channels);
         let sample_rate = reader.ident_hdr.audio_sample_rate;
-        if let Some((expected_rate, expected_channels)) = format {
+        if let Some((expected_rate, expected_channels)) = self.format {
             if channels != expected_channels {
                 return Err(SoundError::ChannelsChange { expected: expected_channels, found: channels });
             }
@@ -244,33 +329,11 @@ fn walk_vorbis(vorbis: &[u8], mut consume: impl FnMut(&[f32])) -> Result<Decoded
             }
         } else {
             check_format(sample_rate, channels)?;
-            format = Some((sample_rate, channels));
+            self.format = Some((sample_rate, channels));
         }
-        while let Some(packet) =
-            reader.read_dec_packet_generic::<InterleavedSamples<f32>>().map_err(decode_error)?
-        {
-            if packet.channel_count as u32 != channels {
-                return Err(SoundError::ChannelsChange {
-                    expected: channels,
-                    found: packet.channel_count as u32,
-                });
-            }
-            frames += packet.samples.len() as u64 / u64::from(channels);
-            if frames > u64::from(MAX_SOUND_FRAMES) {
-                return Err(SoundError::TooLong { frames });
-            }
-            consume(&packet.samples);
-        }
-        remaining = rest;
-        if remaining.is_empty() {
-            break;
-        }
+        self.reader = Some(reader);
+        Ok(())
     }
-    if frames == 0 {
-        return Err(SoundError::Silent);
-    }
-    let (sample_rate, channels) = format.expect("a nonempty decoded stream has a format");
-    Ok(DecodedFormat { sample_rate, channels, frames: frames as u32 })
 }
 
 /// Finds a complete, unmultiplexed logical stream using Ogg page framing only. Lewton still
@@ -412,6 +475,29 @@ mod tests {
             let sound = Sound::from_vorbis(chain).unwrap();
             assert_eq!(sound.frames as usize, decoded.frames());
             assert_eq!(Sound::read(&sound.to_cooked().unwrap()).unwrap().decode().unwrap(), decoded);
+        }
+    }
+
+    /// M6 U8a: a stream's worker reads the file a packet at a time from shared bytes, and gets the whole decode's
+    /// samples, bit for bit, chains included.
+    #[test]
+    fn packets_from_shared_bytes_are_the_whole_decode() {
+        let content = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../content/third_party/kenney_impact_sounds/Audio");
+        let bell = fs::read(content.join("impactBell_heavy_001.ogg")).unwrap();
+        let chain = [sample().as_slice(), bell.as_slice()].concat();
+        for file in [sample(), chain] {
+            let whole = decode_vorbis(&file).unwrap();
+            let mut packets = VorbisPackets::new(std::sync::Arc::<[u8]>::from(file));
+            let mut streamed = Vec::new();
+            while let Some(packet) = packets.next_packet().unwrap() {
+                streamed.extend(packet);
+            }
+            assert_eq!(
+                streamed.iter().map(|sample| sample.to_bits()).collect::<Vec<_>>(),
+                whole.samples.iter().map(|sample| sample.to_bits()).collect::<Vec<_>>()
+            );
+            assert!(packets.next_packet().unwrap().is_none(), "and past the end, nothing more");
         }
     }
 

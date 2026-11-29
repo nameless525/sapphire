@@ -84,7 +84,7 @@ use std::time::Duration;
 use sapphire_anim::{AuthoredFootMotion, GraphInput, HitTaken, MAX_HITS, ReactionInput};
 use sapphire_assets::AssetId;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
-use sapphire_colliders::{ArchivedColliderSet, ColliderError, Group};
+use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
 use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
@@ -93,7 +93,7 @@ use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
-    PARTY_SLOTS, Simulation, reaction_strength,
+    PARTY_SLOTS, Simulation, TraversalMode, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
@@ -313,6 +313,41 @@ impl FightPlace {
             }
         }
     }
+}
+
+/// The ground of the zone the scenario named `scenario` stands in, at `place`, and its box colliders as blocks to
+/// draw, each the transform of a unit box standing on its base's middle (M6 A16b): a look-dev stage for a zone
+/// code builds, which has no meshes, so its fight stands in the town's square on the zone's own colliders. Boxes
+/// whose tops are at or under the ground's level (the course's ground and its pool's floor) aren't drawn, as the
+/// square's paving stands there; nor are a zone's other shapes or its terrain.
+pub fn zone_blocks(scenario: &str, place: &FightPlace) -> Result<(ArenaGround, Vec<Mat4>), ArenaError> {
+    let fight = zone_fight_of(scenario)
+        .ok_or_else(|| ArenaError::Scenario(format!("{scenario} stands in no zone")))?
+        .map_err(|error| ArenaError::Scenario(error.to_string()))?;
+    // Boxes alone: a zone with terrain would stand on what this draws nothing of, and its statics wouldn't be the
+    // replay's (a stale cook, as the fight would say), so it's refused by name.
+    let zone =
+        sapphire_zone::Zone::read(&fight.zone).map_err(|error| ArenaError::Scenario(error.to_string()))?;
+    if zone.simulation.terrain.is_some() {
+        return Err(ArenaError::Scenario(format!(
+            "{scenario}'s zone has terrain, which --zone-blocks doesn't draw: it stands box colliders alone"
+        )));
+    }
+    let set = ColliderSet::read(&fight.colliders)?;
+    let ground = ArenaGround::at(set, None, place)?;
+    let blocks = set
+        .colliders
+        .iter()
+        .filter_map(|collider| {
+            let ArchivedCookedShape::Box { half_extents } = &collider.shape else { return None };
+            let half = Vec3::from(half_extents.map(|value| value.to_native()));
+            let middle = Vec3::from(collider.position.map(|value| value.to_native()));
+            let turn = Quat::from_array(collider.rotation.map(|value| value.to_native()));
+            let base = middle + turn * Vec3::new(0.0, -half.y, 0.0);
+            (middle.y + half.y > 0.01).then(|| Mat4::from_scale_rotation_translation(half * 2.0, turn, base))
+        })
+        .collect();
+    Ok((ground, blocks))
 }
 
 /// The world a fight stands on: the cooked collider `set`, and a zone's `terrain` beside it, past the set's IDs,
@@ -753,6 +788,15 @@ fn fighter_values(view: &ActorView, points: bool) -> FighterValues {
     }
 }
 
+/// The camera's rig for the field fighter's traversal mode (M6 A16b), which takes the view from the framing
+/// rigs while the mode lasts: one rig a mode, so the glide's and the swim's join here (A20).
+fn traversal_rig(mode: TraversalMode) -> Option<Rig> {
+    match mode {
+        TraversalMode::Climbing => Some(Rig::Climb),
+        TraversalMode::None | TraversalMode::Gliding | TraversalMode::Swimming => None,
+    }
+}
+
 /// `sapphire_camera`'s director as the arena runs it (M2 G5), and what the frame's clock and input
 /// have given it since its last frame.
 struct ArenaCamera {
@@ -1106,10 +1150,7 @@ impl ArenaActors {
     /// hands and feet hold.
     pub(crate) fn climb_face(&self, fighter: usize) -> Option<Vec3> {
         let state = &self.seen.get(fighter)?.as_ref()?.controller.state;
-        state
-            .climb
-            .filter(|_| state.traversal == sapphire_gameplay::TraversalMode::Climbing)
-            .map(|hold| hold.normal)
+        state.climb.filter(|_| state.traversal == TraversalMode::Climbing).map(|hold| hold.normal)
     }
 
     /// What `fighter` looks at: the head of whoever it's fighting, while they're up to look at. The player's
@@ -1510,7 +1551,15 @@ impl ArenaActors {
         });
         let bystanders = self.bystanders(framed, alpha);
         let player_yaw = self.fighters[0].root.yaw(alpha);
+        let state = self.seen[0].as_ref().map(|player| &player.controller.state);
+        let mode = state.map_or(TraversalMode::None, |state| state.traversal);
+        let face = state.and_then(|state| state.climb).filter(|_| mode == TraversalMode::Climbing);
         if let (Some(camera), Some(aspect)) = (&mut self.camera, aspect) {
+            // A traversal mode's rig takes the view while it lasts, from the framing rigs.
+            let traversing = traversal_rig(mode);
+            camera.director.set_rig(Rig::Climb, traversing == Some(Rig::Climb));
+            camera.director.set_rig(Rig::Combat, traversing.is_none());
+            camera.director.set_rig(Rig::LockOn, traversing.is_none() && self.locked_on);
             let profile = profile();
             let radius = profile.radius;
             let frame = CameraFrame {
@@ -1523,7 +1572,7 @@ impl ArenaActors {
                 look: std::mem::take(&mut camera.look),
                 zoom: std::mem::take(&mut camera.zoom),
                 aspect,
-                face: None,
+                face: face.map(|hold| hold.normal),
             };
             let pose = camera.director.update(&frame, &self.ground.world);
             let mut view = world.resource_mut::<OrbitCamera>();
@@ -2135,16 +2184,9 @@ mod tests {
             (&character, sapphire_gameplay::replay::player_moves().expect("it reads")),
             (&character, sapphire_gameplay::replay::test_moves().expect("it compiles")),
         ] {
-            // A set's traversal moves (M6 A15) have no clip yet and so no row: A16b adds both. Until then the
-            // graph player counts one running in `unmapped_moves` and plays locomotion under it.
-            let traversal: Vec<u32> = set.traversal().map_or_else(Vec::new, |moves| {
-                moves.mantles.iter().map(|mantle| mantle.at).chain(moves.vault).collect()
-            });
-            for (index, mv) in (0_u32..).zip(set.moves()) {
+            // A set's traversal moves (M6 A15) are held too: their rows play their clips in place (M6 A16b).
+            for mv in set.moves() {
                 let label = mv.label();
-                if traversal.contains(&index) {
-                    continue;
-                }
                 assert!(graph.move_row(label).is_some(), "no clip plays {label}");
             }
         }

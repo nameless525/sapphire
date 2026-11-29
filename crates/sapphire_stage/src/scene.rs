@@ -1703,6 +1703,16 @@ impl Scene {
         Ok(driver)
     }
 
+    /// Draws a stone block with `block` at each of `places`, each the transform of a unit box standing on its
+    /// base's middle, beside the IK ground's (M6 A16b): a zone code builds, drawn by its boxes, which has no
+    /// meshes of its own. [`Self::set_ik_block_mesh`] draws them again after a device loss.
+    pub fn stand_blocks(&mut self, block: MeshHandle, places: impl IntoIterator<Item = Mat4>) {
+        let world = self.ecs.world_mut();
+        for place in places {
+            self.ik_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
+        }
+    }
+
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
     pub fn set_ik_block_mesh(&mut self, mesh: MeshHandle) {
         for &block in &self.ik_blocks {

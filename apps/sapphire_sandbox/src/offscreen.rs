@@ -324,11 +324,20 @@ impl Flags<'_> {
             let scenario = self.combat.as_ref().map_or(game_combat::arena::FIGHT_SCENARIO, Combat::scenario);
             let place = game_combat::arena::FightPlace::of(scenario).map_err(AppInitError::msg)?;
             let (pose, figure) = sapphire_stage::lookdev::hold(content, playable, renderer, gpu)?;
-            let ground = fight.load_fight_ground(&place, content, renderer, gpu)?;
+            // `--zone-blocks` (M6 A16b): the zone's boxes in the town's square, on the zone's own colliders.
+            let ground = if options.zone_blocks {
+                let (ground, blocks) =
+                    game_combat::arena::zone_blocks(scenario, &place).map_err(AppInitError::msg)?;
+                scene.stand_blocks(sapphire_stage::studio::upload_block(renderer)?, blocks);
+                ground
+            } else {
+                fight.load_fight_ground(&place, content, renderer, gpu)?
+            };
             let world = ground.share();
             let enemy = fight.load_enemy(content, renderer, gpu)?;
             let held = fight.held_enemy(content)?;
-            if let Some((stem, at)) = place.zone {
+            let in_zone = place.zone.filter(|_| !options.zone_blocks);
+            if let Some((stem, at)) = in_zone {
                 let settings = options.stream.settings(quality.active().id).ok_or_else(|| {
                     AppInitError::msg("a fight in a zone needs it open: not with --stream off")
                 })?;
@@ -346,7 +355,7 @@ impl Flags<'_> {
                 }
             }
             if let Some(combat) = &self.combat {
-                let zone = place.zone.map(|(stem, _)| stem);
+                let zone = in_zone.map(|(stem, _)| stem);
                 fight.hold_timelines(combat.simulation(), zone, content, renderer, gpu)?;
             }
             // A party's members of other kinds, each drawn as itself (M5 C8).

@@ -74,6 +74,7 @@ Common options:
   --scenario <name>         Scenario for a recording or fight
   --script <name>           Script driving a recording or fight
   --fight                   Run a scripted fight
+  --zone-blocks             Stand a replay's zone in the arena as its colliders' boxes (offscreen runs only)
 
 Measuring the character pixel (dev builds; never a shipping look):
   --measure-no-rim               No depth-offset rim
@@ -491,6 +492,10 @@ pub(crate) struct Options {
     /// `--timeline <uuid>`: plays this timeline's presentation from the first frame (M3 Q1), its shots
     /// through the director and in the arena's own space. Needs `--arena`, on the director's shot.
     pub timeline: Option<sapphire_assets::AssetId>,
+    /// `--zone-blocks`: a replay's zone stands in the town's square as stone blocks, its box colliders, the fight
+    /// on the zone's own colliders (M6 A16b, [`game_combat::arena::zone_blocks`]): look-dev only, for a zone code
+    /// builds (the traversal course), which has no meshes. Needs `--arena` and `--replay` of a scenario in a zone.
+    pub zone_blocks: bool,
     /// `--party`: the arena's fight is a party's (M2 G7), so the player draws whoever's on the field, in
     /// that member's recolor (`game_combat::party_looks`). Needs the `party` scenario, which `--fight` then plays.
     pub party: bool,
@@ -1519,6 +1524,7 @@ impl Options {
                 }
                 "--arena" => arena_flag = true,
                 "--party" => options.party = true,
+                "--zone-blocks" => options.zone_blocks = true,
                 "--timeline" => {
                     let raw = value("--timeline")?;
                     let id = raw.parse().map_err(|error| format!("--timeline expects a UUID: {error}"))?;
@@ -2500,6 +2506,17 @@ impl Options {
             && !arena_colliders
         {
             return Err("--debug-draw's views of a fight need --replay or --record".to_owned());
+        }
+        if options.zone_blocks
+            && (options.arena.is_none()
+                || !matches!(options.combat, Some(CombatOption::Replay { .. }))
+                || mode.is_none())
+        {
+            return Err(
+                "--zone-blocks stands a replay's zone in the arena, offscreen: it needs --arena, --replay and \
+                 --capture, --bench or --offscreen"
+                    .to_owned()
+            );
         }
         if options.party && options.combat.is_none() {
             return Err("--party needs --replay, --record or --fight: it draws a fight's party".to_owned());

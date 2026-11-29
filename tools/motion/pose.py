@@ -454,7 +454,9 @@ class Move:
     def key(self, tick, say, ease='Smooth', root=None, root_turn=None, hips=None, body=None,
             L=None, R=None, knee_L=None, knee_R=None, look=None, neck_share=0.42, fingers=None,
             rh=None, elbow_r=None, blade=None, edge=None, lh=None, elbow_l=None, lhand=None, two_hands=False,
-            shoulder_r=None, shoulder_l=None, raw=None, arms_in_chest=False):
+            shoulder_r=None, shoulder_l=None, raw=None, arms_in_chest=False, hands=None):
+        # `hands` turns a hand in the model's space once its arm is solved, `{'Left': (rotation, weight)}`: by
+        # the weight, from the forearm's own turn (0) to `rotation` (1).
         previous = self.keys[-1] if self.keys else None
         pose = Pose()
         if previous:
@@ -525,6 +527,10 @@ class Move:
             short = solve_left_arm(pose, wrist, pole, hand=lhand)
             if short > 0.001:
                 problems.append(f"left arm short by {short*100:.1f} cm")
+        for side, (rotation, weight) in (hands or {}).items():
+            pose.fk()
+            held = qnorm(qmul(qinv(pose.rot[side + 'LowerArm']), rotation))
+            pose.turns[side + 'Hand'] = slerp(QI, held, weight)
         for bone, values in (raw or {}).items():
             pose.turns[bone] = turn(*values)
         pose.fk()

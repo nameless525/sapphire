@@ -1,9 +1,10 @@
-//! How far the heroine's planted feet slide over the ground (M6 A7), with no GPU and no cook read: the
+//! How far the heroine's planted feet slide over the ground (M6 A7, A7b), with no GPU and no cook read: the
 //! look-dev character and her key-pose clips cooked here in memory as the cooker cooks them, her shipped
 //! graph compiled as the cook compiles it (with its fit, and without), a real controller on a flat floor
 //! driven by a stick as the sandbox's `--graph` scripts drive one, and the graph, then foot IK on that
-//! floor, posed as `GraphDriver::pose_frame` poses her, on a zone's grounded rule (a rolling stance where
-//! the graph names no contact). The character stands where the controller is in the world, so a planted
+//! floor, posed as `GraphDriver::pose_frame` poses her (handed her facing, for the fit's lean) and as the
+//! stage's IK poses her (a start's stepping shoe clearing the floor first), on a zone's grounded rule (a
+//! rolling stance where the graph names no contact). The character stands where the controller is in the world, so a planted
 //! sole that keeps still in the world is one whose stride fits the speed.
 //!
 //! **A planted span** is read off the pose drawn: it starts when the lower of a sole's heel and ball comes
@@ -435,6 +436,8 @@ fn measure(
     let body = BodyTuning::shipped();
     let mut ik =
         CharacterIk::new(IkRig::from_cooked(player.pose(), rig, heroine.floor), body.feet, body.look);
+    // As the stage's IK poses her for the screen (M6 A7b): a start's stepping shoe clears the floor first.
+    ik.set_launch_lifts_first(true);
 
     let (mut simulation, actor) = controller(drive);
     let mut history = MotionHistory::default();
@@ -462,6 +465,8 @@ fn measure(
         // turn's step prepared, its receiving foot handed over and its chest lag applied, as the stage's
         // `GraphDriver::pose_frame` does.
         player.request_grounded_gather(drive.stick(tick) == Stick::CENTER);
+        // Where she faces, for the fit's lean into a turn, as `GraphDriver::pose_frame` hands it (M6 A7b).
+        player.set_facing(view.yaw);
         let (turning, receiving) =
             turn.prepare(&player, table, &input, place, || ik.feet().and_then(|feet| feet.turn_support()));
         let support = ik.feet().and_then(|feet| feet.ground_support());
@@ -517,19 +522,38 @@ fn cases() -> Vec<Drive> {
     cases
 }
 
-/// The cases the fit brings under 2 cm, by name: the steady strides from 1 to 6 m/s and the step back.
-/// What's left over the line (the slowest walk at 0.5 m/s, the strafes, the start, the stop and the sharp
-/// turn) is printed with the rest and held to no worse than before.
-const UNDER_THE_LINE: [&str; 10] =
-    ["1 m/s", "1.5 m/s", "2 m/s", "2.5 m/s", "3 m/s", "3.8 m/s", "4.5 m/s", "5 m/s", "6 m/s", "1 m/s back"];
+/// The cases brought under 2 cm, by name: the steady strides from 1 to 6 m/s and the step back (A7), the
+/// start and the stop (A7b). What's left over the line is printed with the rest, held to no worse than
+/// before and under its [`HELD`] ceiling.
+const UNDER_THE_LINE: [&str; 12] = [
+    "1 m/s",
+    "1.5 m/s",
+    "2 m/s",
+    "2.5 m/s",
+    "3 m/s",
+    "3.8 m/s",
+    "4.5 m/s",
+    "5 m/s",
+    "6 m/s",
+    "1 m/s back",
+    "start 0 to 4",
+    "stop 4 to 0",
+];
+
+/// What's still over the line, by name, and the most its worst span may slide, millimetres: what A7b
+/// measured with a little room (71.0 at 0.5 m/s, 30.3 at 60°, 30.7 at 90° and 60.2 for the turn), so
+/// what it brought down stays down. The slowest walk plays at its rate's clamp, the strafes drag a
+/// rolling ball late in the stance, and the turn's step lets go of a planted ball.
+const HELD: [(&str, f32); 4] =
+    [("0.5 m/s", 75.0), ("3 m/s at 60°", 35.0), ("3 m/s at 90°", 35.0), ("160° turn at 4", 65.0)];
 
 /// The least planted spans a steady case's feet make over its window, both feet together: the slowest
 /// stride the line holds, 1 m/s, steps about once a second a foot.
 const LEAST_SPANS: usize = 6;
 
 /// The table: each case's worst and median slide in millimetres before the fit and after, and the worst
-/// span's foot and tick after; each case in [`UNDER_THE_LINE`] slides under 2 cm, and none slides further
-/// than it did before.
+/// span's foot and tick after; each case in [`UNDER_THE_LINE`] slides under 2 cm, none slides further
+/// than it did before, and none past its [`HELD`] ceiling.
 #[test]
 fn the_heroines_planted_feet_keep_pace_with_the_controller() {
     let heroine = Heroine::load();
@@ -569,17 +593,27 @@ fn the_heroines_planted_feet_keep_pace_with_the_controller() {
             if worst(after) >= 0.02 {
                 over.push(format!("{name}: {:.1} mm", worst(after) * 1e3));
             }
-            // Its feet plant, about a span a foot a step, and as often as they did before: a sole that
-            // hovers past the plant's 5 mm slides nothing and would pass the line.
-            if count < LEAST_SPANS || count * 4 < before_count * 3 {
+            // Its feet plant, about a span a foot a step on a steady stride, and as often as they did
+            // before: a sole that hovers past the plant's 5 mm slides nothing and would pass the line.
+            let steady = matches!(drive, Drive::Steady { .. });
+            if (steady && count < LEAST_SPANS) || count * 4 < before_count * 3 {
                 over.push(format!("{name}: {count} planted spans after the fit, {before_count} before"));
             }
-        } else if worst(after) > worst(before) + 0.005 {
-            over.push(format!(
-                "{name}: {:.1} mm after the fit, {:.1} before",
-                worst(after) * 1e3,
-                worst(before) * 1e3
-            ));
+        } else {
+            if worst(after) > worst(before) + 0.005 {
+                over.push(format!(
+                    "{name}: {:.1} mm after the fit, {:.1} before",
+                    worst(after) * 1e3,
+                    worst(before) * 1e3
+                ));
+            }
+            match HELD.iter().find(|(held, _)| *held == name).map(|(_, most)| *most) {
+                Some(most) if worst(after) * 1e3 > most => {
+                    over.push(format!("{name}: {:.1} mm, past its {most} mm", worst(after) * 1e3));
+                }
+                Some(_) => {}
+                None => over.push(format!("{name}: neither under the line nor held")),
+            }
         }
     }
     assert!(over.is_empty(), "{over:?}");

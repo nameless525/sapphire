@@ -611,7 +611,12 @@
         // Her feet fitted to the controller (M6 A7): moving, the idle's share of the ground blend goes to her
         // gaits; where their feet still travel slower, faster or another way than she moves, her hips turn
         // toward the motion by up to 45 degrees, the spine turns back, and her stride scales by half to four
-        // times so a planted sole keeps pace. Presentation's alone: the fixed step never fits her feet.
-        fit: Some((stride: (0.5, 4.0), orient: 45.0)),
+        // times so a planted sole keeps pace; where she strafes past the forward diagonal the blend is read
+        // toward it, her hips making up the rest (M6 A7b). From the spine up she leans a degree for each m/s²
+        // she speeds up or slows by, and as much for each m/s² a turn pulls her inward (her speed times its
+        // rate, so a turn in place leans nothing: a run at 4 m/s turning two radians a second leans eight), at
+        // most ten (M6 A7b).
+        // Presentation's alone: the fixed step never fits her feet.
+        fit: Some((stride: (0.5, 4.0), orient: 45.0, lean: Some((accel: 1.0, turn: 1.0, most: 10.0)))),
     ),
 )

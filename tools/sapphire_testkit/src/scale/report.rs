@@ -515,6 +515,14 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 let cells: Vec<String> = variants.iter().map(|rounds| pair_cell(rounds, row)).collect();
                 let _ = writeln!(out, "| {} | {row} | {} |", title(&tier.name), cells.join(" | "));
             }
+            if run.read.contains(&Read::Cpu) {
+                let tails: Vec<Option<String>> = variants.iter().map(tails_cell).collect();
+                if tails.iter().any(Option::is_some) {
+                    let cells: Vec<String> =
+                        tails.into_iter().map(|cell| cell.unwrap_or_else(|| "not read".to_owned())).collect();
+                    let _ = writeln!(out, "| {} | {TAILS_ROW} | {} |", title(&tier.name), cells.join(" | "));
+                }
+            }
             for (variant, rounds) in run.variants.iter().zip(&variants) {
                 let what = format!("{} {}", title(&tier.name), variant.name);
                 load_note(&mut notes, manifest, rounds, &what);
@@ -1675,6 +1683,28 @@ fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tie
     let _ = writeln!(out);
 }
 
+/// A pair's row of its CPU frames over 4 ms (M6 J3's kill line), under its timed rows.
+const TAILS_ROW: &str = "frames over 4 ms";
+
+/// A pair's [`TAILS_ROW`] cell: each round's frames over 4 ms of CPU frame in its cpu phase, the efficiency cores'
+/// part beside it (`frames by core`), round by round, since the kill line reads the count on a valid round.
+/// `None` where no round counted them (a log from before M6 J3, or one with no core kinds).
+fn tails_cell(rounds: &Rounds) -> Option<String> {
+    let cells: Vec<String> = rounds
+        .rounds
+        .iter()
+        .filter_map(|round| {
+            let cpu = || round.log.by_core.iter().filter(|((phase, _), _)| phase == "cpu");
+            let total =
+                cpu().map(|(_, by)| by.over_4ms).sum::<Option<u64>>().filter(|_| cpu().next().is_some())?;
+            let efficiency: u64 =
+                cpu().filter(|((_, core), _)| core == "efficiency").filter_map(|(_, by)| by.over_4ms).sum();
+            Some(format!("{} ({} E) r{}", thousands(total), thousands(efficiency), round.round))
+        })
+        .collect();
+    (!cells.is_empty()).then(|| cells.join(", "))
+}
+
 /// A pair's cell: the row as a timed row (gpu, then cpu phase), a count row, or a plain bench's field.
 fn pair_cell(rounds: &Rounds, row: &str) -> String {
     if rounds.rounds.is_empty() {
@@ -2427,6 +2457,30 @@ mod tests {
              p95_us={p95:.1} p99_us={worst:.1} worst_us={worst:.1} worst_tick=1 budget_us=None proposed_us=None \
              over_p50=false over_worst=false\n"
         )
+    }
+
+    /// A pair's frames over 4 ms read round by round, the efficiency cores' part beside each (M6 J3's kill line),
+    /// from the cpu phase alone; a log from before J3 counts none.
+    #[test]
+    fn a_pairs_tail_frames_read_by_round_and_core() {
+        let by_core = |phase: &str, core: &str, tails: u32| {
+            format!(
+                "x INFO sapphire::sandbox: frames by core phase=\"{phase}\" core=\"{core}\" samples=800 share=0.500 \
+                 cpu_over_4ms={tails} cpu_us_p50=\"990.0\" cpu_us_p95=\"1400.0\" cpu_us_worst=\"9000.0\"\n"
+            )
+        };
+        let round = |performance: u32, efficiency: u32| {
+            [by_core("first", "efficiency", 99), by_core("cpu", "performance", performance)]
+                .into_iter()
+                .chain([by_core("cpu", "efficiency", efficiency)])
+                .collect::<String>()
+        };
+        let classed = rounds(&[&round(5, 21), &round(1_200, 3)]);
+        assert_eq!(tails_cell(&classed).as_deref(), Some("26 (21 E) r1, 1,203 (3 E) r2"));
+        let before = "x INFO sapphire::sandbox: frames by core phase=\"cpu\" core=\"performance\" samples=980 \
+                      share=0.980 cpu_us_p50=\"990.0\" cpu_us_p95=\"1400.0\" cpu_us_worst=\"9000.0\"\n";
+        assert_eq!(tails_cell(&rounds(&[before])), None);
+        assert_eq!(tails_cell(&rounds(&[""])), None);
     }
 
     /// Each span's wall time stands beside the thread's CPU time over it, both from the round the wall row is

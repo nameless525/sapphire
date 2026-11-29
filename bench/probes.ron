@@ -704,9 +704,9 @@
             // their pools' two shapes, one and three workers. The bench's own thread is user-interactive in every
             // arm.
             // The kill line reads the frames over 4 ms of CPU frame, by the kind of core each ended on (`frames by
-            // core`'s `cpu_over_4ms`, the report's table under the spans): if the count doesn't fall with the
-            // classes on, J3's classes are killed; the done when is that it falls on a valid round on Desktop-Low
-            // and on both phone shapes. `record` and `cpu frame` read beside it.
+            // core`'s `cpu_over_4ms`, each pair's `frames over 4 ms` row in the report): if the count doesn't
+            // fall with the classes on, J3's classes are killed; the done when is that it falls on a valid round
+            // on Desktop-Low and on both phone shapes. `record` and `cpu frame` read beside it.
             (
                 name: "worker-class",
                 about: "the district's fight on Desktop-Low with the job system's workers in their classes against unclassed",

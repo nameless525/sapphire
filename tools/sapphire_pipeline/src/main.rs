@@ -867,6 +867,11 @@ fn print_report(report: &CookReport, cook: Cook, source: &Path, out: &Path) {
     for waived in &report.waivers {
         eprintln!("waived {} for {}: {}", waived.rule, relative(&waived.source, source), waived.why);
     }
+    for asset in &report.assets {
+        if let Some(warning) = &asset.warning {
+            eprintln!("warning: {}: {warning}", relative(&asset.source, source));
+        }
+    }
     for Untranslated { locale, key, served_by } in &report.localization.untranslated {
         eprintln!("untranslated in {locale}: {key} (shows {served_by}'s)");
     }

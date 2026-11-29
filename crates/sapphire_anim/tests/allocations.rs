@@ -565,7 +565,7 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
-    let profile = RagdollProfile::humanoid(&pose, &bones).expect("a humanoid's ragdoll");
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
     let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
     let mut ground = RagdollGround::new();
     let rest = pose.rest().to_vec();
@@ -614,7 +614,7 @@ fn a_humanoid_ragdoll_and_its_ground_cost_what_they_say() {
     let bytes = skeleton.to_cooked().expect("cooked");
     let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
-    let profile = RagdollProfile::humanoid(&pose, &bones).expect("a humanoid's ragdoll");
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
     let (ragdoll, made) = alloc::count_in_scope(|| Ragdoll::new(&profile, &pose).expect("a valid profile"));
     let (ground, gathered) = alloc::count_in_scope(RagdollGround::new);
     if PER_THREAD_COUNTS {

@@ -291,7 +291,7 @@ pub(crate) fn falls(
     check_counts(skin, skeleton)?;
     let joints = rig_joints(skeleton)?;
     let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
-    let profile = sapphire_stage::ragdolls::humanoid_profile(&pose, &ik_bones(skeleton)?)?;
+    let profile = sapphire_stage::ragdolls::humanoid_profile(skeleton, &ik_bones(skeleton)?)?;
     (0..count).map(|_| RagdollDriver::new(&profile, &pose, Arc::clone(ground))).collect()
 }
 

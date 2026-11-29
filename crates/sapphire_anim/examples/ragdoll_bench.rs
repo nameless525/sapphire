@@ -101,8 +101,9 @@ fn main() {
     let rounds: usize = std::env::args().nth(1).and_then(|raw| raw.parse().ok()).unwrap_or(9).max(1);
     let (skeleton, bones): (Skeleton, _) = humanoid::humanoid(0);
     let bytes = skeleton.to_cooked().expect("cooked");
-    let pose = CharacterPose::new(Skeleton::read(&bytes).expect("a valid skeleton"), &[], &[], Vec::new());
-    let profile = RagdollProfile::humanoid(&pose, &bones).expect("the humanoid's ragdoll");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("the humanoid's ragdoll");
     let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
     let rest = pose.rest().to_vec();
     let mut ground = RagdollGround::new();

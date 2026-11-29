@@ -1703,8 +1703,10 @@ impl Scene {
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
         let bones = lookdev::humanoid_bones(content, kind)?;
+        let skeleton =
+            content.skeleton_of(kind).ok_or_else(|| format!("playable kind {kind} has no skeleton"))?;
         let ground = Arc::new(bed.world());
-        let driver = RagdollDriver::humanoid(pose, &bones, ground.clone())?;
+        let driver = RagdollDriver::humanoid(skeleton, pose, &bones, ground.clone())?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
         let world = self.ecs.world_mut();
         self.ik_blocks = bed

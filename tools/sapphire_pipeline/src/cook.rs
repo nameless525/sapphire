@@ -57,6 +57,10 @@
 //! - **Skeletons** cook beside every skinned mesh → `.sskel` (M2 N1): the import's joints, which
 //!   the mesh's skin names by a derived ID, as a clip does. A mesh or an animation source may share
 //!   another source's instead (`skeleton:`, `rig:`).
+//! - **Ragdoll profiles** cook beside every skinned source's own skeleton that has a humanoid map → `.sragdoll`
+//!   (M6 A13, [`ragdoll`]): bodies, masses and joint limits from that map and the skeleton's rest, changed by
+//!   the source's `<name>.ragdoll.ron` if it has one. They read the skeleton and the rig as this cook made
+//!   them, so they cook with the meshes sharing a skeleton.
 //! - **Clips** cook a glTF's or an FBX's animations and a VRMA's → `.sclip` when its sidecar asks
 //!   (M2 N1, [`clip`]), one per animation chosen (`run.glb` → `run.Walk.sclip`) and one more per rig
 //!   it retargets to, its target's ID in the file name (`run.Walk.6f8a81b6-29c4-485f-b161-847b001d561f.sclip`). Sources wanted
@@ -168,6 +172,7 @@ use sapphire_assets::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use sapphire_assets::mix::{MIX_EXTENSION, Mix};
 use sapphire_assets::motion::{MOTION_EXTENSION, Motion};
 use sapphire_assets::probes::{PROBE_GRID_EXTENSION, ProbeGrid};
+use sapphire_assets::ragdoll::CookedRagdoll;
 use sapphire_assets::reflections::{REFLECTIONS_EXTENSION, ReflectionProbes};
 use sapphire_assets::rig::{CharacterRig, HumanBone, RigError};
 use sapphire_assets::score::{SCORE_EXTENSION, Score};
@@ -241,6 +246,7 @@ use crate::nav;
 use crate::playable::{self, PlayableCookError};
 use crate::probes::{self, ProbeCookError, ProbeInput};
 use crate::procedural::{self, ProceduralError};
+use crate::ragdoll::{self, RagdollCookError};
 use crate::reflections::{self, ReflectionCookError};
 use crate::script::{self, ScriptCookError};
 use crate::skeleton::{self, JointCap};
@@ -919,6 +925,14 @@ pub enum CookError {
         path.display()
     )]
     PlayableLookBase { path: PathBuf, field: String, id: AssetId, base: AssetId, mesh: AssetId },
+    #[error("failed to cook the ragdoll profile of {}", path.display())]
+    Ragdoll {
+        /// The source's, or its override document's where that is to blame.
+        path: PathBuf,
+        /// Boxed, as material errors are.
+        #[source]
+        source: Box<RagdollCookError>,
+    },
     #[error("failed to cook variant {} on the {cook} cook", path.display())]
     Variant {
         path: PathBuf,
@@ -1167,6 +1181,10 @@ pub struct CookedAsset {
     /// which they're joined from and which its `.szone` no longer names, so they ship with their zone and not
     /// in the shared pack ([`crate::pack`]).
     pub ships_with: Vec<AssetId>,
+    /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
+    /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13). `cook`
+    /// prints it as `warning: <source>: <this>`.
+    pub warning: Option<String>,
 }
 
 /// The texture a cooked asset is, or holds a level of (M5 M3), and its class.
@@ -1188,6 +1206,7 @@ impl TextureOf {
             Part::MergedMap { kind, .. } => Some(Self { texture: id, class: *kind }),
             Part::Rig
             | Part::Skeleton
+            | Part::Ragdoll
             | Part::Clip { .. }
             | Part::KeyPose { .. }
             | Part::Cell(_)
@@ -1495,7 +1514,9 @@ fn cook_dir_through(
                     let file = format!("{}.merge.{group}.{}", file_stem(&source_relative), recipe.extension);
                     source_relative.with_file_name(file)
                 }
-                Part::Own | Part::Rig | Part::Skeleton => recipe.output_path(&source_relative),
+                Part::Own | Part::Rig | Part::Skeleton | Part::Ragdoll => {
+                    recipe.output_path(&source_relative)
+                }
             };
             let output = claim(&asset.path, &relative)?;
             plan.push(Planned { asset: asset.clone(), id, part, planned_from, skeleton, recipe, output });
@@ -1925,6 +1946,8 @@ enum Part {
     Rig,
     /// A skinned source's skeleton.
     Skeleton,
+    /// The ragdoll profile of a skinned source's own skeleton (M6 A13).
+    Ragdoll,
     /// A source's animation: its index in the file, its clip's unique name, the part of its output's
     /// file name that stands for that name, and the entry of the sidecar's `retarget` it's for,
     /// `None` for the source's own rig.
@@ -2008,6 +2031,35 @@ fn sub_assets(
         part: Part::Skeleton,
         recipe: recipe.skeleton(),
     };
+    // Its own skeleton's ragdoll (M6 A13).
+    let ragdoll = || PlannedPart {
+        id: CookedRagdoll::id(meta::sub_asset_id(meta.id, SKELETON)),
+        part: Part::Ragdoll,
+        recipe: ragdoll::RECIPE,
+    };
+    // A glTF's or an FBX's: where it cooks its own skeleton and has a humanoid map or an override document
+    // asks for one (which a source with no map refuses as it cooks). A document beside one that plans no
+    // profile is refused here, saying why.
+    let ragdoll_part = |skinned: bool, settings: &MeshSettings| -> Result<Option<PlannedPart>, CookError> {
+        let document = ragdoll::document_path(path).is_file();
+        let mapped = settings.clips.as_ref().is_some_and(|clips| !clips.humanoid.is_empty());
+        let why = match (skinned, settings.skeleton) {
+            (true, None) => return Ok((mapped || document).then(ragdoll)),
+            (false, _) => "has no skin".to_owned(),
+            (true, Some(shared)) => {
+                let owner = sources
+                    .values()
+                    .find(|source| source.meta.id == shared)
+                    .and_then(|source| source.path.file_name())
+                    .map_or_else(|| shared.to_string(), |name| name.to_string_lossy().into_owned());
+                format!("shares {owner}'s skeleton: its document is the owner's")
+            }
+        };
+        if !document {
+            return Ok(None);
+        }
+        Err(ragdoll_error(path, RagdollCookError::Unplanned { path: ragdoll::document_path(path), why }))
+    };
     let own = Recipe::for_settings(&meta.importer);
     match &meta.importer {
         ImportSettings::Vrm(settings) => {
@@ -2019,7 +2071,7 @@ fn sub_assets(
                 part: Part::Rig,
                 recipe: vrm::RIG.recipe,
             };
-            let mut parts = vec![rig, skeleton(own)];
+            let mut parts = vec![rig, skeleton(own), ragdoll()];
             parts.extend(merge_parts(asset, &settings.mesh, cook, sources)?);
             Ok(parts)
         }
@@ -2031,6 +2083,7 @@ fn sub_assets(
             if skinned && settings.skeleton.is_none() {
                 parts.push(skeleton(own));
             }
+            parts.extend(ragdoll_part(skinned, settings)?);
             if let Some(clips) = &settings.clips {
                 let (names, joints) = gltf::clips::plan(&bytes, |_| Ok(Vec::new())).map_err(import_error)?;
                 parts.extend(
@@ -2049,6 +2102,7 @@ fn sub_assets(
             if skinned && settings.skeleton.is_none() {
                 parts.push(skeleton(own));
             }
+            parts.extend(ragdoll_part(skinned, settings)?);
             if let Some(clips) = &settings.clips {
                 let (names, joints) = fbx::clips::plan(&bytes).map_err(import_error)?;
                 parts.extend(
@@ -2476,7 +2530,7 @@ impl Planned {
     /// Whether its cook reads skeletons or rigs that other assets cook.
     fn reads_rigs(&self) -> bool {
         let importer = &self.asset.meta.importer;
-        matches!(self.part, Part::Clip { .. } | Part::KeyPose { .. })
+        matches!(self.part, Part::Clip { .. } | Part::KeyPose { .. } | Part::Ragdoll)
             || matches!(importer, ImportSettings::KeyPose(_))
             || (self.part == Part::Own && importer.shared_rig().is_some())
     }
@@ -3044,6 +3098,8 @@ fn asset_key(
         Part::Terrain(cell) => {
             assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)
         }
+        // It reads the skeleton and the map as cooked, and its document, which its dependencies hold.
+        Part::Ragdoll => blake3::hash(b"ragdoll"),
         _ => source.hash,
     };
     // A navmesh and ambient characters read nothing of how a zone's meshes cook (its cells' levels and
@@ -3055,7 +3111,8 @@ fn asset_key(
         | Part::Scatter(_)
         | Part::Trunks
         | Part::Water(_)
-        | Part::Terrain(_) => &unread,
+        | Part::Terrain(_)
+        | Part::Ragdoll => &unread,
         _ => &meta.importer,
     };
     Ok(CacheKey::new(&KeyInputs {
@@ -3089,7 +3146,7 @@ fn finish_asset(
         Part::Trunks => assets.zones[path].document().colliders.into_iter().collect(),
         _ => Vec::new(),
     };
-    let done = |status, output_hash| CookedAsset {
+    let done = |status, output_hash, warning| CookedAsset {
         id: *id,
         source: path.clone(),
         output: output.clone(),
@@ -3099,6 +3156,7 @@ fn finish_asset(
         name: asset_name(path, part),
         texture: TextureOf::of(*id, &meta.importer, part),
         ships_with: ships_with.clone(),
+        warning,
     };
 
     let mut cached = None;
@@ -3106,7 +3164,14 @@ fn finish_asset(
         && let Some(hash) = cache.output_hash(&key)?
     {
         if current == Some(hash) {
-            return Ok(done(CookStatus::UpToDate, hash));
+            let warning = if *part == Part::Ragdoll {
+                let cooked =
+                    fs::read(output).map_err(|source| CookError::Read { path: output.clone(), source })?;
+                ragdoll_warning(path, meta.id, &cooked, assets)?
+            } else {
+                None
+            };
+            return Ok(done(CookStatus::UpToDate, hash, warning));
         }
         cached = cache.get(&key)?;
     }
@@ -3134,7 +3199,9 @@ fn finish_asset(
     if current != Some(hash) {
         write_atomically(output, &cooked)?;
     }
-    Ok(done(status, hash))
+    let warning =
+        if *part == Part::Ragdoll { ragdoll_warning(path, meta.id, &cooked, assets)? } else { None };
+    Ok(done(status, hash, warning))
 }
 
 /// Whether the clips a move set baked from would key now as they did when they cooked. A bake reads a
@@ -3207,6 +3274,54 @@ fn part_dependencies(
     dependencies
 }
 
+/// The ragdoll profile of the source `id` at `path` (M6 A13): from its skeleton and humanoid map as this cook
+/// made them, changed by its override document.
+fn cook_ragdoll(path: &Path, id: AssetId, assets: &Assets<'_>) -> Result<ragdoll::Cooked, CookError> {
+    let clip_error =
+        |source: ClipCookError| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
+    let rig = assets.shared_rig_source(id).map_err(clip_error)?;
+    let skeleton = rig.read_skeleton().map_err(clip_error)?;
+    let document_path = ragdoll::document_path(path);
+    let document = ragdoll::read_document(path).map_err(|source| {
+        ragdoll_error(path, RagdollCookError::Read { path: document_path.clone(), source })
+    })?;
+    match rig.map(&skeleton).map_err(clip_error)? {
+        Some(map) => {
+            let bones: Vec<_> = map.iter().map(|(bone, joint)| (bone, usize::from(joint))).collect();
+            let bytes = read_cooked(rig.skeleton)
+                .map_err(|source| CookError::Read { path: rig.skeleton.output.clone(), source })?;
+            let document = document.as_deref().map(|text| (document_path.as_path(), text));
+            ragdoll::cook(&bytes, &bones, document)
+        }
+        // A VRM whose rig names no humanoid bone: nothing to make a ragdoll of, and a document can't add one.
+        None if document.is_some() => Err(RagdollCookError::NoMap { path: document_path }),
+        None => ragdoll::Cooked::none("its rig names no humanoid bone"),
+    }
+    .map_err(|source| ragdoll_error(path, source))
+}
+
+/// The cook's warning for the ragdoll profile of the source `id` at `path`, `cooked` (M6 A13), if it is the
+/// cook's none: the source's own fault, with no document to blame, so its kinds play their authored defeats.
+/// The cache keeps a profile's bytes alone, and a none's bytes say nothing of why, so the why is made again
+/// from the skeleton and map its key covers, the same on a cook, from the cache or up to date; only a none pays.
+fn ragdoll_warning(
+    path: &Path,
+    id: AssetId,
+    cooked: &[u8],
+    assets: &Assets<'_>,
+) -> Result<Option<String>, CookError> {
+    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(cooked.len());
+    aligned.extend_from_slice(cooked);
+    let read = CookedRagdoll::read(&aligned)
+        .map_err(|source| ragdoll_error(path, RagdollCookError::Cooked(source)))?;
+    if !read.bodies.is_empty() {
+        return Ok(None);
+    }
+    Ok(cook_ragdoll(path, id, assets)?
+        .warning
+        .map(|why| format!("cooks no ragdoll profile, so its kinds play their authored defeats: {why}")))
+}
+
 /// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file.
 #[expect(clippy::too_many_arguments, reason = "a source, its part, and the tree it cooks in")]
 fn cook_source(
@@ -3271,6 +3386,7 @@ fn cook_source(
             Skeleton::read(&cooked).map_err(|error| clip_error(error.into()))?;
             return Ok(cooked.into_vec());
         }
+        Part::Ragdoll => return cook_ragdoll(path, id, assets).map(|cooked| cooked.bytes),
         Part::Clip { index, name, target, .. } => {
             let clips = settings.clips().expect("clips are planned from these settings");
             let input = ClipInput { path, bytes, importer: settings, clips, index: *index, name, skeleton };
@@ -4007,10 +4123,49 @@ fn dependencies(
     part: &Part,
     assets: &Assets<'_>,
 ) -> Result<Vec<Dependency>, CookError> {
+    if *part == Part::Ragdoll {
+        return ragdoll_dependencies(path, id, assets);
+    }
     let mut rigs = rig_dependencies(settings, part, assets)
         .map_err(|source| CookError::Clip { path: path.to_owned(), source: Box::new(source) })?;
     rigs.extend(source_dependencies(path, id, bytes, settings, part, assets)?);
     Ok(rigs)
+}
+
+/// What a source's ragdoll reads (M6 A13): its skeleton and its map as this cook made them, and its override
+/// document, if it has one.
+fn ragdoll_dependencies(path: &Path, id: AssetId, assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
+    let rig = assets
+        .shared_rig_source(id)
+        .map_err(|source| CookError::Clip { path: path.to_owned(), source: Box::new(source) })?;
+    let mut dependencies = rig.dependencies("own");
+    let document = ragdoll::read_document(path).map_err(|source| {
+        ragdoll_error(path, RagdollCookError::Read { path: ragdoll::document_path(path), source })
+    })?;
+    // Only a document that is there is keyed, so an empty one (which doesn't read) never shares a key with none.
+    if let Some(text) = document {
+        dependencies.push(Dependency::File {
+            path: "#ragdoll document".to_owned(),
+            hash: blake3::hash(text.as_bytes()),
+        });
+    }
+    Ok(dependencies)
+}
+
+/// A ragdoll's refusal, named by its document where that is to blame.
+fn ragdoll_error(path: &Path, source: RagdollCookError) -> CookError {
+    let path = if source.field().is_some()
+        || matches!(
+            source,
+            RagdollCookError::Document { .. }
+                | RagdollCookError::NoMap { .. }
+                | RagdollCookError::Unplanned { .. }
+        ) {
+        ragdoll::document_path(path)
+    } else {
+        path.to_owned()
+    };
+    CookError::Ragdoll { path, source: Box::new(source) }
 }
 
 /// The cooked skeletons and rigs a part of a source reads: the skeleton it shares, the map it reads

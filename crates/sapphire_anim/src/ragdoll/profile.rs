@@ -1,18 +1,25 @@
 //! What a ragdoll is made of: bodies on a skeleton's bones and the joints between them
-//! ([`RagdollProfile`]), and the one built from the humanoid map ([`RagdollProfile::humanoid`]).
-//! Cooking profiles from a rig and an override document for the rest are M6 A13's.
+//! ([`RagdollProfile`]), the one the cook generates from a humanoid map ([`RagdollProfile::humanoid`]), an
+//! override document's changes to it ([`RagdollProfile::apply`]), and its cooked form
+//! ([`sapphire_assets::ragdoll::CookedRagdoll`], M6 A13), which is what the stage drops.
 
 use std::f32::consts::PI;
 
+use sapphire_assets::ragdoll::{
+    ArchivedCookedRagdoll, BodyOverride, CookedBody, CookedJoint, CookedLimit, CookedRagdoll, CookedShape,
+    JointOverride, RagdollOverride,
+};
 use sapphire_assets::rig::HumanBone;
-use sapphire_body_pose::CharacterPose;
-use sapphire_math::det::{quat_conjugate, quat_from_rotation_arc, quat_mul, quat_rotate};
-use sapphire_math::{Quat, Vec3};
+use sapphire_assets::skeleton::ArchivedSkeleton;
+use sapphire_math::det::{
+    quat_conjugate, quat_from_rotation_arc, quat_mul, quat_normalize_as_neon, quat_rotate,
+};
+use sapphire_math::{Quat, Transform, Vec3};
 
 use super::maths::{Frame, unit};
 
 /// The most bodies a ragdoll has.
-pub const MAX_RAGDOLL_BODIES: usize = 24;
+pub const MAX_RAGDOLL_BODIES: usize = sapphire_assets::ragdoll::MAX_BODIES;
 
 /// A body's shape, in the body's own frame, about its middle, which is its centre of mass, in the
 /// skeleton's model units.
@@ -100,8 +107,11 @@ pub enum RagdollError {
     BadJoint(usize),
     #[error("the humanoid has no {} bone", .0.name())]
     MissingBone(HumanBone),
-    #[error("the humanoid's {} bone is joint {joint}, which the pose doesn't have", .bone.name())]
+    #[error("the humanoid's {} bone is joint {joint}, which the skeleton doesn't have", .bone.name())]
     BoneOutOfRange { bone: HumanBone, joint: usize },
+    /// An override document's change it can't take, by the document's field: `bodies.Chest.radius`.
+    #[error("`{field}`: {problem}")]
+    Override { field: String, problem: String },
 }
 
 impl RagdollProfile {
@@ -177,15 +187,39 @@ impl RagdollProfile {
         }
     }
 
-    /// A ragdoll for a humanoid, from `pose`'s rest and `bones`, which says which joint is which
+    /// A ragdoll for a humanoid, from `skeleton`'s rest and `bones`, which says which joint is which
     /// humanoid bone (as [`IkRig::new`](sapphire_body_pose::IkRig::new) takes it): a box for the hips,
     /// a capsule for the spine, a box for the chest (when the humanoid has one), a capsule each for the
     /// head, the upper and lower arms and legs, and a box for each foot; ball joints at the spine, neck,
     /// shoulders, hips and ankles, hinges at the elbows and knees. Sizes follow the legs' length,
     /// masses add to about 63 kg, and limits rest at the rest pose, a T-pose facing +Z. Hands and
-    /// fingers, eyes, toes and shoulders ride the bodies above them. Allocates.
-    pub fn humanoid(pose: &CharacterPose, bones: &[(HumanBone, usize)]) -> Result<Self, RagdollError> {
-        let joints = pose.joint_count();
+    /// fingers, eyes, toes and shoulders ride the bodies above them. Every bone of [`HumanBone::REQUIRED`] must be
+    /// mapped, as every humanoid map's are.
+    ///
+    /// The cook's generator (M6 A13): scalar maths alone, its rest rotations normalized as
+    /// [`quat_normalize_as_neon`] says, so every architecture's cook writes the same profile. The chest's box rides
+    /// `UpperChest` where the map has one, `Chest` where it doesn't. Allocates. A change to what it gives changes cooked profiles: bump
+    /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
+    pub fn humanoid(skeleton: &ArchivedSkeleton, bones: &[(HumanBone, usize)]) -> Result<Self, RagdollError> {
+        let joints = skeleton.len();
+        let parents: Vec<Option<usize>> = skeleton
+            .parents
+            .iter()
+            .map(|parent| parent.to_native())
+            .map(|parent| (parent != sapphire_assets::skeleton::NO_PARENT).then_some(usize::from(parent)))
+            .collect();
+        let locals: Vec<Transform> = skeleton
+            .rest
+            .iter()
+            .map(|joint| {
+                let joint = joint.to_native();
+                Transform {
+                    translation: Vec3::from(joint.translation),
+                    rotation: quat_normalize_as_neon(Quat::from_array(joint.rotation)),
+                    scale: Vec3::from(joint.scale),
+                }
+            })
+            .collect();
         let bone = |bone: HumanBone| -> Result<Option<usize>, RagdollError> {
             match bones.iter().find(|(named, _)| *named == bone) {
                 Some(&(_, joint)) if joint >= joints => Err(RagdollError::BoneOutOfRange { bone, joint }),
@@ -197,8 +231,8 @@ impl RagdollProfile {
         // The rest pose's joints in the model's space.
         let mut rest = vec![Frame::IDENTITY; joints];
         for joint in 0..joints {
-            let parent = pose.parent(joint).map_or(Frame::IDENTITY, |parent| rest[parent]);
-            rest[joint] = parent.then(&pose.rest()[joint]);
+            let parent = parents[joint].map_or(Frame::IDENTITY, |parent| rest[parent]);
+            rest[joint] = parent.then(&locals[joint]);
         }
         let at = |joint: usize| rest[joint].position;
 
@@ -381,6 +415,198 @@ impl RagdollProfile {
             let toward = toes[side].map_or(Vec3::Z, |toes| bone_of(feet[side], at(toes)));
             join(lower, foot, toward, cone(35.0, 15.0), Vec3::ZERO);
         }
+        profile.check(joints)?;
+        Ok(profile)
+    }
+}
+
+impl RagdollProfile {
+    /// Changes the bodies and joints `document` names (M6 A13): each body, by the humanoid bone it rides in
+    /// `bones`, takes the document's mass, its capsule's radius (its ends where they were, unless the radius is
+    /// past half its length: then a sphere, its middle kept) or its box's half extents; each joint, by the
+    /// bone of the body it holds, the document's limits in degrees, of the kind it has. What it leaves out stays as it was, and the result is checked against a skeleton of `joints`.
+    /// Refuses a bone with no body or joint, a radius for a box or extents for a capsule, and limits of the
+    /// other kind, by the document's field; a bone no body rides is refused naming the one that does, where
+    /// that is the chest's other bone. Allocates. A change to what it gives changes cooked profiles: bump
+    /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
+    pub fn apply(
+        &mut self,
+        document: &RagdollOverride,
+        bones: &[(HumanBone, usize)],
+        joints: usize,
+    ) -> Result<(), RagdollError> {
+        let refuse =
+            |field: String, problem: &str| RagdollError::Override { field, problem: problem.to_owned() };
+        let body_of = |bone: HumanBone| {
+            let (_, joint) = bones.iter().find(|(named, _)| *named == bone)?;
+            self.bodies.iter().position(|body| usize::from(body.joint) == *joint)
+        };
+        // The chest's box rides `UpperChest` where the map has one, `Chest` where it doesn't.
+        let rides = |bone: HumanBone| -> String {
+            let other = match bone {
+                HumanBone::Chest => Some(HumanBone::UpperChest),
+                HumanBone::UpperChest => Some(HumanBone::Chest),
+                _ => None,
+            };
+            match other.filter(|&other| body_of(other).is_some()) {
+                Some(other) => {
+                    format!("no body of this ragdoll rides that bone: the chest's box rides `{other:?}`")
+                }
+                None => "no body of this ragdoll rides that bone".to_owned(),
+            }
+        };
+        let mut changes = Vec::new();
+        for (&bone, change) in &document.bodies {
+            let field = format!("bodies.{bone:?}");
+            let body = body_of(bone).ok_or_else(|| refuse(field.clone(), &rides(bone)))?;
+            changes.push((field, body, *change));
+        }
+        let mut limits = Vec::new();
+        for (&bone, limit) in &document.joints {
+            let field = format!("joints.{bone:?}");
+            let joint = body_of(bone)
+                .and_then(|body| self.joints.iter().position(|joint| usize::from(joint.child) == body))
+                .ok_or_else(|| refuse(field.clone(), "no joint of this ragdoll holds that bone's body"))?;
+            limits.push((field, joint, *limit));
+        }
+        for (field, body, BodyOverride { mass, radius, half_extents }) in changes {
+            let body = &mut self.bodies[body];
+            if let Some(mass) = mass {
+                body.mass = mass;
+            }
+            match (&mut body.shape, radius, half_extents) {
+                (BodyShape::Capsule { half_height, radius: was }, Some(radius), None) => {
+                    *half_height = sapphire_math::det::max(*half_height + *was - radius, 0.0);
+                    *was = radius;
+                }
+                (BodyShape::Box { half_extents: was }, None, Some(half)) => *was = Vec3::from(half),
+                (_, None, None) => {}
+                (BodyShape::Box { .. }, Some(_), _) => {
+                    return Err(refuse(
+                        format!("{field}.radius"),
+                        "the body is a box: give its half extents",
+                    ));
+                }
+                (BodyShape::Capsule { .. }, _, Some(_)) => {
+                    return Err(refuse(
+                        format!("{field}.half_extents"),
+                        "the body is a capsule: give its radius",
+                    ));
+                }
+            }
+        }
+        let degrees = |degrees: f32| degrees * (PI / 180.0);
+        for (field, joint, limit) in limits {
+            let joint = &mut self.joints[joint];
+            joint.limit = match (joint.limit, limit) {
+                (JointLimit::ConeTwist { .. }, JointOverride::ConeTwist { swing, twist }) => {
+                    JointLimit::ConeTwist {
+                        swing: degrees(swing),
+                        twist_min: -degrees(twist),
+                        twist_max: degrees(twist),
+                    }
+                }
+                (JointLimit::Hinge { .. }, JointOverride::Hinge { min, max }) => {
+                    JointLimit::Hinge { min: degrees(min), max: degrees(max) }
+                }
+                (JointLimit::ConeTwist { .. }, JointOverride::Hinge { .. }) => {
+                    return Err(refuse(field, "the joint is a ball joint: give its `ConeTwist`"));
+                }
+                (JointLimit::Hinge { .. }, JointOverride::ConeTwist { .. }) => {
+                    return Err(refuse(field, "the joint is a hinge: give its `Hinge`"));
+                }
+            };
+        }
+        self.check(joints)
+    }
+
+    /// Its cooked form, number for number. A change to what it gives changes cooked profiles: bump
+    /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
+    #[must_use]
+    pub fn to_cooked(&self) -> CookedRagdoll {
+        let bodies = self
+            .bodies
+            .iter()
+            .map(|body| CookedBody {
+                joint: body.joint,
+                shape: match body.shape {
+                    BodyShape::Capsule { half_height, radius } => {
+                        CookedShape::Capsule { half_height, radius }
+                    }
+                    BodyShape::Box { half_extents } => {
+                        CookedShape::Box { half_extents: half_extents.to_array() }
+                    }
+                },
+                mass: body.mass,
+                offset: body.offset.to_array(),
+                turn: body.turn.to_array(),
+            })
+            .collect();
+        let joints = self
+            .joints
+            .iter()
+            .map(|joint| CookedJoint {
+                parent: joint.parent,
+                child: joint.child,
+                anchor_in_parent: joint.anchor_in_parent.to_array(),
+                anchor_in_child: joint.anchor_in_child.to_array(),
+                axis_in_parent: joint.axis_in_parent.to_array(),
+                axis_in_child: joint.axis_in_child.to_array(),
+                reference_in_parent: joint.reference_in_parent.to_array(),
+                reference_in_child: joint.reference_in_child.to_array(),
+                limit: match joint.limit {
+                    JointLimit::ConeTwist { swing, twist_min, twist_max } => {
+                        CookedLimit::ConeTwist { swing, twist_min, twist_max }
+                    }
+                    JointLimit::Hinge { min, max } => CookedLimit::Hinge { min, max },
+                },
+            })
+            .collect();
+        CookedRagdoll { bodies, joints }
+    }
+
+    /// The profile `cooked` holds, checked against a skeleton of `joints` joints: what the stage drops, from
+    /// the profile cooked beside that skeleton. Allocates.
+    pub fn from_cooked(cooked: &ArchivedCookedRagdoll, joints: usize) -> Result<Self, RagdollError> {
+        let CookedRagdoll { bodies, joints: links } = cooked.to_native();
+        let profile = Self {
+            bodies: bodies
+                .into_iter()
+                .map(|body| RagdollBody {
+                    joint: body.joint,
+                    shape: match body.shape {
+                        CookedShape::Capsule { half_height, radius } => {
+                            BodyShape::Capsule { half_height, radius }
+                        }
+                        CookedShape::Box { half_extents } => {
+                            BodyShape::Box { half_extents: Vec3::from(half_extents) }
+                        }
+                    },
+                    mass: body.mass,
+                    offset: Vec3::from(body.offset),
+                    turn: Quat::from_array(body.turn),
+                })
+                .collect(),
+            joints: links
+                .into_iter()
+                .map(|joint| RagdollJoint {
+                    parent: joint.parent,
+                    child: joint.child,
+                    anchor_in_parent: Vec3::from(joint.anchor_in_parent),
+                    anchor_in_child: Vec3::from(joint.anchor_in_child),
+                    axis_in_parent: Vec3::from(joint.axis_in_parent),
+                    axis_in_child: Vec3::from(joint.axis_in_child),
+                    reference_in_parent: Vec3::from(joint.reference_in_parent),
+                    reference_in_child: Vec3::from(joint.reference_in_child),
+                    limit: match joint.limit {
+                        CookedLimit::ConeTwist { swing, twist_min, twist_max } => {
+                            JointLimit::ConeTwist { swing, twist_min, twist_max }
+                        }
+                        CookedLimit::Hinge { min, max } => JointLimit::Hinge { min, max },
+                    },
+                })
+                .collect(),
+        };
         profile.check(joints)?;
         Ok(profile)
     }

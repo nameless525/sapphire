@@ -117,6 +117,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::PlayableReference { path, .. }
         | E::PlayableLookBase { path, .. }
         | E::Variant { path, .. }
+        | E::Ragdoll { path, .. }
         | E::TerrainLayers { path, .. }
         | E::HeldJointCut { path, .. }
         | E::Motion { path, .. }
@@ -169,6 +170,9 @@ fn source_of(error: &CookError) -> Option<&Path> {
 fn field_of(error: &CookError) -> Option<String> {
     match error {
         CookError::Material { source, .. } if let Some(field) = source.field() => {
+            return Some(field.to_owned());
+        }
+        CookError::Ragdoll { source, .. } if let Some(field) = source.field() => {
             return Some(field.to_owned());
         }
         CookError::EnemyReference { field, .. } => {

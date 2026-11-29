@@ -211,7 +211,7 @@ fn humanoid() -> Dropped {
     let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let bones: Vec<_> = bones.into_iter().collect();
     let profile =
-        RagdollProfile::humanoid(&pose, &bones).expect("the humanoid has every bone a ragdoll needs");
+        RagdollProfile::humanoid(cooked, &bones).expect("the humanoid has every bone a ragdoll needs");
     let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
     Dropped { pose, ragdoll }
 }
@@ -524,4 +524,64 @@ fn bits(transform: &Transform) -> [u32; 10] {
     let [rx, ry, rz, rw] = transform.rotation.to_array();
     let [sx, sy, sz] = transform.scale.to_array();
     [tx, ty, tz, rx, ry, rz, rw, sx, sy, sz].map(f32::to_bits)
+}
+
+/// A profile cooked (M6 A13) reads back number for number, and is checked as it reads: against a skeleton
+/// with fewer joints than its bodies ride it is refused. An override changes the bodies and joints it names
+/// alone, and one naming a bone no body rides is refused by its field.
+#[test]
+fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names() {
+    use sapphire_anim::ragdoll::{BodyShape, CookedRagdoll, JointLimit, RagdollError, RagdollOverride};
+    use sapphire_assets::ragdoll::{BodyOverride, JointOverride};
+    use sapphire_assets::rig::HumanBone;
+
+    let (skeleton, bones): (Skeleton, _) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let bones: Vec<_> = bones.into_iter().collect();
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+    let written = profile.to_cooked().to_cooked().expect("it writes");
+    let read = CookedRagdoll::read(&written).expect("it reads");
+    assert_eq!(RagdollProfile::from_cooked(read, cooked.len()).expect("it checks"), profile);
+    let ridden = profile.bodies.iter().map(|body| usize::from(body.joint)).max().expect("bodies");
+    assert!(RagdollProfile::from_cooked(read, ridden).is_err(), "a skeleton missing a joint a body rides");
+
+    let mut document = RagdollOverride::default();
+    document
+        .bodies
+        .insert(HumanBone::Head, BodyOverride { mass: Some(6.0), radius: Some(0.08), half_extents: None });
+    document.joints.insert(HumanBone::LeftLowerLeg, JointOverride::Hinge { min: 0.0, max: 90.0 });
+    let mut changed = profile.clone();
+    changed.apply(&document, &bones, cooked.len()).expect("it takes it");
+    let head =
+        bones.iter().find(|(bone, _)| *bone == HumanBone::Head).map(|&(_, joint)| joint).expect("a head");
+    for (body, (before, after)) in profile.bodies.iter().zip(&changed.bodies).enumerate() {
+        if usize::from(before.joint) != head {
+            assert_eq!(before, after, "body {body}");
+            continue;
+        }
+        let (BodyShape::Capsule { half_height: was, radius: r0 }, BodyShape::Capsule { half_height, radius }) =
+            (before.shape, after.shape)
+        else {
+            panic!("the head is a capsule");
+        };
+        assert_eq!((after.mass, radius), (6.0, 0.08));
+        assert!((half_height + radius - (was + r0)).abs() < 1e-6, "its ends stay where they were");
+    }
+    let knees: Vec<_> =
+        (0..profile.joints.len()).filter(|&j| profile.joints[j] != changed.joints[j]).collect();
+    assert_eq!(knees.len(), 1);
+    assert_eq!(
+        changed.joints[knees[0]].limit,
+        JointLimit::Hinge { min: 0.0, max: std::f32::consts::FRAC_PI_2 }
+    );
+
+    let mut document = RagdollOverride::default();
+    document
+        .bodies
+        .insert(HumanBone::LeftThumbProximal, BodyOverride { mass: Some(1.0), ..BodyOverride::default() });
+    match profile.clone().apply(&document, &bones, cooked.len()) {
+        Err(RagdollError::Override { field, .. }) => assert_eq!(field, "bodies.LeftThumbProximal"),
+        other => panic!("{other:?}"),
+    }
 }

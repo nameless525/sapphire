@@ -2,8 +2,10 @@
 //! M6 A10). Presentation only: nothing here reaches a hit volume, the simulation or a checksum.
 //!
 //! - **[`RagdollProfile`]** says what a ragdoll is made of: capsules and boxes on bones, with masses,
-//!   joined by cone-twist and hinge joints with limits. [`RagdollProfile::humanoid`] builds one from the
-//!   humanoid map; cooking them from a rig is M6 A13's.
+//!   joined by cone-twist and hinge joints with limits. The cook builds one from a skinned source's
+//!   humanoid map with [`RagdollProfile::humanoid`], changes it by the source's override document
+//!   ([`RagdollProfile::apply`]) and writes it as a [`CookedRagdoll`] beside the skeleton (M6 A13), which
+//!   the stage reads back with [`RagdollProfile::from_cooked`].
 //! - **[`Ragdoll`]** is one character's, made once from a profile (which allocates); after that nothing
 //!   allocates. [`Ragdoll::start`] takes it from a pose and the pose before it, so it falls at the
 //!   pose's own velocity; [`Ragdoll::update`] steps it over a frame of the owner's clock against a
@@ -104,6 +106,9 @@ pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
 pub use profile::{
     BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,
+};
+pub use sapphire_assets::ragdoll::{
+    ArchivedCookedRagdoll, CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollOverride,
 };
 
 use sapphire_body_pose::{CharacterPose, Transform};

@@ -41,7 +41,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub use sapphire_anim::RagdollThrow;
 use sapphire_anim::ragdoll::{MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile};
 use sapphire_anim::{
-    ArchivedClip, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, RagdollWork,
+    ArchivedClip, ArchivedSkeleton, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape,
+    RagdollWork,
 };
 use sapphire_assets::rig::HumanBone;
 use sapphire_math::det::{quat_conjugate, quat_rotate};
@@ -321,14 +322,14 @@ fn reach(shape: &RagdollShape) -> (Vec3, Vec3) {
     }
 }
 
-/// The ragdoll profile of a humanoid character posed as `pose` is, whose rig's humanoid map is `bones`: the
-/// one function every ragdoll the stage and a game make reads its profile through, look-dev's and a fight's
+/// The ragdoll profile of a humanoid character of `skeleton`, whose rig's humanoid map is `bones`: the one
+/// function every ragdoll the stage and a game make reads its profile through, look-dev's and a fight's
 /// alike, so a cooked profile (M6 A13) replaces [`RagdollProfile::humanoid`] here alone. Allocates.
 pub fn humanoid_profile(
-    pose: &CharacterPose,
+    skeleton: &ArchivedSkeleton,
     bones: &[(HumanBone, usize)],
 ) -> Result<RagdollProfile, String> {
-    RagdollProfile::humanoid(pose, bones).map_err(|error| format!("the character's ragdoll: {error}"))
+    RagdollProfile::humanoid(skeleton, bones).map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
 /// A character's ragdoll: see the [module docs](self).
@@ -382,11 +383,12 @@ impl RagdollDriver {
 
     /// A ragdoll for a humanoid character, from its rig's humanoid map ([`RagdollProfile::humanoid`]).
     pub fn humanoid(
+        skeleton: &ArchivedSkeleton,
         pose: &CharacterPose,
         bones: &[(HumanBone, usize)],
         world: Arc<PhysicsWorld>,
     ) -> Result<Self, String> {
-        Self::new(&humanoid_profile(pose, bones)?, pose, world)
+        Self::new(&humanoid_profile(skeleton, bones)?, pose, world)
     }
 
     /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next

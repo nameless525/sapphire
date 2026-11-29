@@ -292,6 +292,23 @@ pub fn quat_normalize(q: Quat) -> Quat {
     quat_unit(q.to_array())
 }
 
+/// `q` at unit length as glam's NEON [`Quat::normalize`] gives it on AArch64 (the dot of its products as
+/// `(x + y) + (z + w)`, then each component times the length's reciprocal), in scalars, so every
+/// architecture gives those bits. A cook that must write what AArch64's run time made from a pose before
+/// (a ragdoll profile's rest rotations, M6 A13) uses it; anything new uses [`quat_normalize`]. A `q` with
+/// no length gives the identity. A change to what it gives changes cooked ragdoll profiles: bump
+/// `sapphire_pipeline::ragdoll::COOKER` with it.
+#[must_use]
+pub fn quat_normalize_as_neon(q: Quat) -> Quat {
+    let [x, y, z, w] = q.to_array();
+    let length = ((x * x + y * y) + (z * z + w * w)).sqrt();
+    if length == 0.0 {
+        return Quat::IDENTITY;
+    }
+    let reciprocal = 1.0 / length;
+    Quat::from_xyzw(x * reciprocal, y * reciprocal, z * reciprocal, w * reciprocal)
+}
+
 /// `a` after `b`: what `a * b` means for rotations, with its sums in one order on every architecture.
 #[must_use]
 pub fn quat_mul(a: Quat, b: Quat) -> Quat {

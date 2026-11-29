@@ -1642,6 +1642,7 @@
                        "--ragdoll-drop", "floor", "--time-of-day", "17",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
                        "--capture-step", "4"],
+                ci_seconds: (lavapipe: 18.2, warp: 72.3),
             ),
             // A defeat (M2 N4) through the graph, after its move has ended: the character is on its back
             // where `death_back` has left it, eyes shut, and nothing's breathing. Its whole body is past the

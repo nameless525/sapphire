@@ -276,7 +276,7 @@ fn scene_stage(host: &Host, options: &Options) -> Result<SceneStage, AppInitErro
         // The look-dev stage stands by its one path (M6 T15a), the other flags applied where it leaves them.
         let look = options.town_look.read().map_err(AppInitError::msg)?;
         let hour = options.time_of_day.unwrap_or(scene::DEFAULT_TIME_OF_DAY);
-        let desc = LookDevDesc { shot, hour, look, fog_cards: !options.fog_off, stage: desc };
+        let desc = LookDevDesc { shot, hour, look, fog_cards: !options.fog_off, effect: None, stage: desc };
         return sapphire_stage::lookdev::stand_with(gpu, desc, content, show, &mut flags);
     }
     let mut stage = sapphire_stage::Stage::new_with_content(gpu, desc, content)?.with_show(show);

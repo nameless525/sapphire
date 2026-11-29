@@ -174,7 +174,7 @@ use crate::studio::{self, Piece, StudioLayout, StudioMeshes, Subject};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
 use crate::turntable::{self, Turntable};
-use crate::vfx::{VfxPlayer, VfxShow};
+use crate::vfx::{EffectAt, EffectPlayer, VfxPlayer, VfxShow};
 
 /// World slow motion while toggled, in per-mille (perfect-dodge style, spec §4.5).
 const SLOW_MOTION: u32 = 200;
@@ -721,6 +721,8 @@ pub struct Scene {
     pushed_effects: PostVariants,
     /// The effects `--vfx` plays (M2 E2).
     vfx: Option<VfxPlayer>,
+    /// One effect still at a time (M6 T14, `--effect`, the editor's effects pane), drawn in place of `vfx`'s.
+    effect: Option<EffectPlayer>,
     /// Width over height of the last frame drawn, which puts a hit's point on screen.
     view_aspect: f32,
 }
@@ -887,6 +889,7 @@ impl Scene {
             character_lods: CharacterLods::On,
             pushed_effects: PostVariants::NONE,
             vfx: None,
+            effect: None,
             view_aspect: 16.0 / 9.0,
         }
     }
@@ -2895,6 +2898,20 @@ impl Scene {
         self.vfx = Some(VfxPlayer::new(show, budget));
     }
 
+    /// Shows one effect still at a time within `budget` (M6 T14, [`EffectAt`]), in place of what `--vfx` plays, or
+    /// none: the same effect at a later time steps on from where it is, an earlier one steps again from its start.
+    /// What it may draw is declared from its library ([`Self::declared_pipelines`]), so a live change to another
+    /// time or another of its effects needs nothing built. Fails, keeping what it shows, on an effect its library
+    /// doesn't have.
+    pub fn show_effect(&mut self, effect: Option<EffectAt>, budget: VfxBudget) -> Result<(), String> {
+        match (effect, &mut self.effect) {
+            (None, _) => self.effect = None,
+            (Some(effect), Some(player)) => player.show(effect, budget)?,
+            (Some(effect), None) => self.effect = Some(EffectPlayer::new(effect, budget)?),
+        }
+        Ok(())
+    }
+
     /// Whether the show's bends draw (`--distortion`, M5 L6): on where it starts. Off, they play unseen and
     /// nothing of them is declared, which keeps a frame that predates them as it was.
     pub fn set_vfx_distortion(&mut self, on: bool) {
@@ -2928,12 +2945,13 @@ impl Scene {
         let demo = self.debug_draw_demo.is_some();
         #[cfg(not(feature = "samples"))]
         let demo = false;
+        let effect = self.effect.as_ref().map_or((false, false, false), EffectPlayer::declares);
         let mut inventory = PipelineInventory {
             post: self.effect_variants(),
-            effects: self.vfx.is_some(),
-            effect_meshes: self.vfx.as_ref().is_some_and(VfxPlayer::has_meshes),
-            decals: self.vfx.as_ref().is_some_and(VfxPlayer::has_decals),
-            distortion: self.vfx.as_ref().is_some_and(VfxPlayer::has_distortion),
+            effects: self.vfx.is_some() || self.effect.is_some(),
+            effect_meshes: self.vfx.as_ref().is_some_and(VfxPlayer::has_meshes) || effect.0,
+            decals: self.vfx.as_ref().is_some_and(VfxPlayer::has_decals) || effect.1,
+            distortion: self.vfx.as_ref().is_some_and(VfxPlayer::has_distortion) || effect.2,
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,
             focus: self.focus.is_some_and(|focus| focus.drawn()),
@@ -2999,6 +3017,7 @@ impl Scene {
         let zone_stand = self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
         let vfx = &mut self.vfx;
+        let effect = &self.effect;
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3011,7 +3030,9 @@ impl Scene {
                 .get_mut(self.ecs.world_mut())
                 .expect("the scene inserts what a frame starts from");
             let packet = extract.begin();
-            if let Some(vfx) = vfx {
+            if let Some(effect) = effect {
+                effect.copy_into(&mut packet.vfx);
+            } else if let Some(vfx) = vfx {
                 vfx.write(&mut packet.vfx, alpha);
             }
             show.write_effects(&mut packet.vfx, alpha);

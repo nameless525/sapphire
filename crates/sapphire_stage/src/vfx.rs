@@ -25,6 +25,11 @@
 //! The `forces` show plays the shipped forces and ground (M6 N2) in a breeze: embers drifting off the paving
 //! behind the character through a moving noise, sparks thrown up beside it twice a second that bounce and skid
 //! on the floor, and a charge's motes spiralling into a point at the height of its hands.
+//!
+//! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
+//! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
+
+mod preview;
 
 use std::time::Duration;
 
@@ -38,6 +43,9 @@ use sapphire_vfx::{
 };
 
 use crate::ik::IkGround;
+
+pub(crate) use preview::EffectPlayer;
+pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
 
 /// Whose clock the attacker's effects run on, and the victim's.
 const ATTACKER: OwnerId = OwnerId(1);

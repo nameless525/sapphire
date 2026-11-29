@@ -5,7 +5,9 @@
 //!
 //! - **Who stands it:** the sandbox's `--look-dev` builds a description from its flags and stands it through
 //!   [`stand_with`], its other flags applied at the points [`LookDevSteps`] leaves, where they applied before the
-//!   stand was one; the editor's look pane stands it through [`stand`], and hands a live edit to [`show`].
+//!   stand was one; the editor's look pane stands it through [`stand`], and hands a live edit to [`show`]; the
+//!   editor's effects pane (M6 T14) stands it with an effect still at a time ([`LookDevDesc::effect`], the
+//!   sandbox's `--effect`), and hands another to [`Scene::show_effect`].
 //! - **What it holds:** the town and its far mountains, plants, lamps and fog cards around the character, held as its
 //!   playable kind stands, the town's zone open around it (its cells, streamed as the stage's tier streams them),
 //!   running on the description's look ([`Scene::set_town_look`]) at its hour, standing still there, with every
@@ -25,6 +27,7 @@ use sapphire_world::streaming::StreamSettings;
 
 use super::{SKY, Shot, hold};
 use crate::scene::{LookDev, Scene, TownLook, stream_settings};
+use crate::vfx::EffectAt;
 use crate::{
     CaptureTextures, Content, FrameHooks, PlayableLook, Readback, SceneShow, Stage, StageDesc, gpu_failure,
 };
@@ -41,6 +44,9 @@ pub struct LookDevDesc {
     pub look: Option<TownLook>,
     /// Whether the town's fog cards stand in it: frames that draw no fog (the sandbox's `--fog off`) have none.
     pub fog_cards: bool,
+    /// One effect still at a time in front of the character (M6 T14, the sandbox's `--effect`, the editor's
+    /// effects pane), within its tier's budget, or `None` for none.
+    pub effect: Option<EffectAt>,
     /// The stage it stands on: the tier's quality and render settings, the character as the playable kind it
     /// stands as, the town's sky ([`SKY`]), a copy of the character's mesh kept, which its held pose is derived
     /// from, and what its load builds counted as prewarmed.
@@ -64,7 +70,7 @@ impl LookDevDesc {
         stage.sky = SKY;
         stage.keep_character_mesh = true;
         stage.warm_load = true;
-        Self { shot, hour, look: Some(look), fog_cards: true, stage }
+        Self { shot, hour, look: Some(look), fog_cards: true, effect: None, stage }
     }
 }
 
@@ -120,9 +126,10 @@ pub fn stand(host: &Host, gpu: Arc<GpuContext>, desc: LookDevDesc) -> Result<Sta
 
 /// The look-dev stage `desc` describes on `gpu` with `content`, mounted for its character and sky, and `show`
 /// playing on it, `steps` added where they come: the stage made, its textures whole; the town placed round the
-/// character held in its pose, running on the description's look; the town's zone opened; the hour; then what it
-/// draws, declared and built, so no frame builds any of it. It stands still at its hour, with no tick run: every
-/// frame drawn after it, with nothing changed, draws what a capture's frame as far into its run does.
+/// character held in its pose, running on the description's look; the town's zone opened; the hour; its effect, if
+/// it has one; then what it draws, declared and built, so no frame builds any of it. It stands still at its hour,
+/// with no tick run: every frame drawn after it, with nothing changed, draws what a capture's frame as far into its
+/// run does.
 pub fn stand_with<S: SceneShow>(
     gpu: Arc<GpuContext>,
     desc: LookDevDesc,
@@ -130,7 +137,7 @@ pub fn stand_with<S: SceneShow>(
     show: S,
     steps: &mut impl LookDevSteps<S>,
 ) -> Result<Stage<S>, AppInitError> {
-    let LookDevDesc { shot, hour, look, fog_cards, stage: desc } = desc;
+    let LookDevDesc { shot, hour, look, fog_cards, effect, stage: desc } = desc;
     let kind = desc.character;
     let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
     stage.capture_textures = CaptureTextures::Whole;
@@ -155,6 +162,9 @@ pub fn stand_with<S: SceneShow>(
     steps.in_town(&mut stage, &playable)?;
     stage.scene.set_day(hour, None);
     steps.at_hour(&mut stage)?;
+    if effect.is_some() {
+        stage.scene.show_effect(effect, crate::vfx::budget(tier)).map_err(AppInitError::msg)?;
+    }
     let Stage { scene, renderer, show, .. } = &mut stage;
     let mut declared = scene.declared_pipelines(&**show);
     steps.declared(&mut declared);

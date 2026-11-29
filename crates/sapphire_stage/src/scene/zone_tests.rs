@@ -465,6 +465,8 @@ struct RoomLook {
     fog: Option<ZoneFog>,
     /// Its weather plan (M6 W8a).
     weather_plan: Option<CookedWeatherPlan>,
+    /// Its atmosphere volumes (M6 V1).
+    atmosphere: sapphire_zone::CookedAtmosphere,
 }
 
 /// The look-dev day, which a room may name as its own.
@@ -510,6 +512,7 @@ impl RoomLook {
             presentation.weather = look.weather;
             presentation.fog = look.fog;
             presentation.weather_plan.clone_from(&look.weather_plan);
+            presentation.atmosphere.clone_from(&look.atmosphere);
         };
         (assets, dress)
     }
@@ -529,6 +532,26 @@ fn dressed_room(zone: SyntheticZone, room: u32, rooms: u32, look: &RoomLook) -> 
     };
     let (extra, dress) = look.assets(room);
     zone.dressed_room_pack(room, vec![exit], extra, dress).expect("a pack")
+}
+
+/// `count` atmosphere volumes, spheres of 4 m 8 m apart along +X from the room's middle, each lifting the
+/// exposure, cooked.
+fn atmosphere(count: usize) -> sapphire_zone::CookedAtmosphere {
+    let volumes: Vec<String> = (0..count)
+        .map(|at| {
+            let x = 16.0 + 8.0 * at as f32;
+            format!(r#"(name: "lift_{at}", position: ({x:?}, 0.0, 16.0), shape: Sphere(radius: 4.0), look: "lift_day.ron", blend: 2.0)"#)
+        })
+        .collect();
+    let document = sapphire_zone::ZoneDocument::from_ron(&format!(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 32.0), volumes: [{}]))"#,
+        volumes.join(", ")
+    ))
+    .expect("a zone");
+    let lift =
+        r#"(type: "sapphire::world::TodTimeline", version: 1, data: (keys: [(time: 0.0, exposure: 3.0)]))"#;
+    let geometry = sapphire_zone::ZoneGeometry { volume_looks: vec![lift.to_owned()], ..Default::default() };
+    document.cook(geometry).expect("cooks").presentation.atmosphere
 }
 
 /// A one-brick probe grid baked under `hours`, every probe open, its light all the same.
@@ -1259,6 +1282,28 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     assert!(arrived.weather.wetness > 0.0, "the storm wets it: {:?}", arrived.weather);
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "the override's wet surfaces built as the zone came");
+}
+
+/// A trip keeps the volumes of the zone it arrives in. An arrival takes the next zone's look before it closes the
+/// last, so the close mustn't take them again: V1 left that in every trip, so a trip into a zone with atmosphere
+/// volumes arrived with none.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_keeps_the_volumes_of_the_zone_it_arrives_in() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook { atmosphere: atmosphere(2), ..RoomLook::default() },
+        RoomLook { atmosphere: atmosphere(1), ..RoomLook::default() },
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    for (to, volumes) in [(0, 2), (1, 1), (0, 2)] {
+        walk.trip(to, settings);
+        walk.frame();
+        assert_eq!(walk.scene.time_of_day().volumes().len(), volumes, "room {to}'s atmosphere volumes");
+    }
+    assert!(walk.scene.close_zone(&mut walk.content).is_some(), "a zone was open");
+    assert_eq!(walk.scene.time_of_day().volumes().len(), 0, "a close takes them");
 }
 
 /// A stage that asks for no probe grids (`--no-probe-grid`, M6 B4) brings none on a trip: the zone's grid is

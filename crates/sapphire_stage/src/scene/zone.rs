@@ -1200,6 +1200,12 @@ impl Scene {
     /// wipe (M3 W4). What's unused of its assets goes with the call, and what the app holds unloads as
     /// it lets go.
     pub fn close_zone(&mut self, content: &mut Content) -> Option<Result<UnmountReport, MountError>> {
+        // Its atmosphere volumes lie in its space, so they go with it, whether or not it got as far as opening. Not
+        // in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with it.
+        let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
+        for id in self.zone_air.volumes.drain(..) {
+            time_of_day.remove_volume(id);
+        }
         self.close_zone_keeping(content, &[])
     }
 
@@ -1209,11 +1215,6 @@ impl Scene {
         content: &mut Content,
         kept: &[String],
     ) -> Option<Result<UnmountReport, MountError>> {
-        // Its atmosphere volumes lie in its space, so they go with it, whether or not it got as far as opening.
-        let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
-        for id in self.zone_air.volumes.drain(..) {
-            time_of_day.remove_volume(id);
-        }
         let ZoneStage { streamer, pack, stand: _, held_focus: _ } = self.zone.take()?;
         let (server, _) = content.streaming_parts();
         let mut host = Host { world: self.ecs.world_mut(), find: &|_| None, to_world: Mat4::IDENTITY };

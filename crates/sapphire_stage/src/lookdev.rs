@@ -975,12 +975,6 @@ pub(crate) fn ik_rig(content: &Content, kind: AssetId, pose: &CharacterPose) -> 
     Ok(IkRig::from_cooked(pose, rig, mesh.streams.bounds.min[1].max(0.0)))
 }
 
-/// A kind's humanoid bones and the joints they are, as its ragdoll is built from (M6 A10).
-pub(crate) fn humanoid_bones(content: &Content, kind: AssetId) -> Result<Vec<(HumanBone, usize)>, String> {
-    let Parts { rig, .. } = Parts::of(content, kind)?;
-    Ok(rig.humanoid.iter().map(|entry| (entry.bone, usize::from(entry.joint.to_native()))).collect())
-}
-
 /// The morph defaults of the expression `rest` a kind's face rests on, in the cooked mesh's channel order.
 fn body_rest_weights(
     count: usize,

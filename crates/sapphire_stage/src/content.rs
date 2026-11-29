@@ -107,6 +107,7 @@ use sapphire_assets::motion::Motion;
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::pack;
 use sapphire_assets::probes::{ArchivedProbeGrid, ProbeGrid};
+use sapphire_assets::ragdoll::{ArchivedCookedRagdoll, CookedRagdoll};
 use sapphire_assets::reflections::ReflectionProbes;
 use sapphire_assets::rig::{ArchivedCharacterRig, CharacterRig};
 use sapphire_assets::score::Score;
@@ -1261,7 +1262,8 @@ fn character_mesh(server: &mut AssetServer, character: AssetId) -> Result<AssetI
 }
 
 /// A playable kind [`Content::load_playable`] loaded: its look, its own mesh if it isn't the character's, its
-/// rig and skeleton, and the versions of its mesh, rig and skeleton the scene last knew of
+/// rig, skeleton and the skeleton's ragdoll profile, and the versions of its mesh, rig and skeleton the scene
+/// last knew of
 /// ([`Content::take_character_changed`]).
 struct HeldPlayable {
     look: PlayableLook,
@@ -1271,6 +1273,8 @@ struct HeldPlayable {
     rig: Handle<CharacterRig>,
     /// The skeleton its kept mesh's skin names, if it has one.
     skeleton: Option<Handle<Skeleton>>,
+    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one: what its drops read.
+    ragdoll: Option<Handle<CookedRagdoll>>,
     versions: (u32, u32, u32),
     /// Its springs' clearance fit, kept while the character draws as another kind ([`Content::keep_fit`]).
     fit: Option<KeptFit>,
@@ -2783,6 +2787,12 @@ impl Content {
         Ok(sapphire_gameplay::body::BodyGraphAssets { graph, skeleton_id, skeleton, clips })
     }
 
+    /// Whether a mounted pack holds the asset `id`: what a kind of enemy asks before holding its skeleton's
+    /// ragdoll profile, which a skeleton with no humanoid map doesn't cook (M6 A13).
+    pub fn contains(&self, id: AssetId) -> bool {
+        self.server.contains(id)
+    }
+
     /// Reads a held asset, while it's resident.
     pub fn read<T: Asset>(&self, handle: &Handle<T>) -> Option<T::View<'_>> {
         self.server.get(handle)
@@ -2841,6 +2851,9 @@ impl Content {
         let loaded = self.server.finish(&rig, |upload| assets.upload(upload, renderer, gpu));
         let kept = if mesh.is_some() { self.mesh_copy(look.mesh) } else { self.character_mesh() };
         let skeleton = kept.and_then(|mesh| mesh.skin.as_ref()?.skeleton);
+        // Its skeleton's ragdoll profile, CPU data, where the cook made one (M6 A13): a kind with none plays
+        // its authored defeat.
+        let ragdoll_id = skeleton.map(CookedRagdoll::id);
         let (skeleton, skeleton_loaded) = match skeleton {
             Some(id) => {
                 let skeleton =
@@ -2848,6 +2861,14 @@ impl Content {
                 let assets = &mut self.gpu;
                 let loaded = self.server.finish(&skeleton, |upload| assets.upload(upload, renderer, gpu));
                 (Some(skeleton), loaded)
+            }
+            None => (None, Ok(())),
+        };
+        let (ragdoll, ragdoll_loaded) = match ragdoll_id.filter(|&id| self.server.contains(id)) {
+            Some(id) => {
+                let ragdoll = self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                let loaded = self.server.finish(&ragdoll, |_| Ok(()));
+                (Some(ragdoll), loaded)
             }
             None => (None, Ok(())),
         };
@@ -2878,8 +2899,17 @@ impl Content {
             }
             None => None,
         };
-        let mut held =
-            HeldPlayable { look: look.clone(), mesh, rig, skeleton, versions, fit: None, motion, worn: None };
+        let mut held = HeldPlayable {
+            look: look.clone(),
+            mesh,
+            rig,
+            skeleton,
+            ragdoll,
+            versions,
+            fit: None,
+            motion,
+            worn: None,
+        };
         match self.playables.iter_mut().find(|held| held.look.kind == look.kind) {
             Some(loaded) => {
                 // Loaded again, it keeps the look it wears while its document still lists it.
@@ -2891,6 +2921,9 @@ impl Content {
         loaded.map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
         skeleton_loaded
             .map_err(|error| AppInitError::msg(format!("the character's skeleton didn't load: {error}")))?;
+        ragdoll_loaded.map_err(|error| {
+            AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
+        })?;
         // Its weapon's socket is on one of its own joints, which only its cooked skeleton says (M5 C8).
         if let Some(skeleton) = self.skeleton_of(look.kind) {
             look.weapon_joint(skeleton).map_err(AppInitError::msg)?;
@@ -3638,6 +3671,12 @@ impl Content {
     /// The skeleton of the playable kind `kind`, which [`Self::load_playable`] loaded.
     pub(crate) fn skeleton_of(&self, kind: AssetId) -> Option<&ArchivedSkeleton> {
         self.server.get(self.held_playable(kind)?.skeleton.as_ref()?)
+    }
+
+    /// The cooked ragdoll profile of the playable kind `kind`'s skeleton (M6 A13), which
+    /// [`Self::load_playable`] loaded, if the cook made one.
+    pub(crate) fn ragdoll_of(&self, kind: AssetId) -> Option<&ArchivedCookedRagdoll> {
+        self.server.get(self.held_playable(kind)?.ragdoll.as_ref()?)
     }
 
     /// The mesh of the playable kind `kind` as last uploaded: its own, or the character's
@@ -6502,6 +6541,7 @@ mod tests {
                     mesh: None,
                     rig,
                     skeleton: Some(skeleton),
+                    ragdoll: None,
                     versions: (0, 0, 0),
                     fit: None,
                     motion: None,

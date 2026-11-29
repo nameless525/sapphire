@@ -1702,11 +1702,11 @@ impl Scene {
         pose: &sapphire_anim::CharacterPose,
     ) -> Result<RagdollDriver, String> {
         let kind = lookdev::character_kind(content)?;
-        let bones = lookdev::humanoid_bones(content, kind)?;
-        let skeleton =
-            content.skeleton_of(kind).ok_or_else(|| format!("playable kind {kind} has no skeleton"))?;
+        let none = || format!("playable kind {kind}'s skeleton cooked no ragdoll profile");
+        let cooked = content.ragdoll_of(kind).ok_or_else(none)?;
         let ground = Arc::new(bed.world());
-        let driver = RagdollDriver::humanoid(skeleton, pose, &bones, ground.clone())?;
+        // The cook's none (no bodies) is no profile, as no file is.
+        let driver = RagdollDriver::cooked(cooked, pose, ground.clone())?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
         let world = self.ecs.world_mut();
         self.ik_blocks = bed

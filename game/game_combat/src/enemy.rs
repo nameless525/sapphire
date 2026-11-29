@@ -29,6 +29,7 @@
 
 use std::sync::Arc;
 
+use sapphire_anim::ragdoll::ArchivedCookedRagdoll;
 use sapphire_anim::{ArchivedSkeleton, CharacterPose, GraphBinding, GraphPlayer, IkRig};
 use sapphire_anim::{BodyTuning, CharacterMotion};
 use sapphire_assets::AssetId;
@@ -279,19 +280,24 @@ pub(crate) fn driver(
     Ok(GraphDriver::new(GraphPlayer::new(binding, pose, GRAPH_SEED), figure).with_ik(ik))
 }
 
-/// `count` ragdolls of the warrior's kind posed on `skin` and `skeleton`, gathering their ground from
-/// `ground` (M6 A11): one profile ([`sapphire_stage::ragdolls::humanoid_profile`], from the same humanoid
-/// map its IK and its simulated body read), so each costs its solver's room and nothing more.
+/// `count` ragdolls of a kind of enemy posed on `skin` and `skeleton`, gathering their ground from `ground`
+/// (M6 A11): one profile, `cooked` for that skeleton (M6 A13, from its mesh's sidecar's humanoid map, the
+/// same bones its IK and its simulated body read, and its override document) and read through
+/// [`sapphire_stage::ragdolls::cooked_profile`], so each costs its solver's room and nothing more. None for
+/// the cook's none (a profile with no bodies, whose why the cook warned of): the kind plays its authored defeat.
 pub(crate) fn falls(
     skin: &Skin,
     skeleton: &ArchivedSkeleton,
+    cooked: &ArchivedCookedRagdoll,
     ground: &Arc<PhysicsWorld>,
     count: usize,
 ) -> Result<Vec<RagdollDriver>, String> {
     check_counts(skin, skeleton)?;
     let joints = rig_joints(skeleton)?;
     let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
-    let profile = sapphire_stage::ragdolls::humanoid_profile(skeleton, &ik_bones(skeleton)?)?;
+    let Some(profile) = sapphire_stage::ragdolls::cooked_profile(cooked, &pose)? else {
+        return Ok(Vec::new());
+    };
     (0..count).map(|_| RagdollDriver::new(&profile, &pose, Arc::clone(ground))).collect()
 }
 
@@ -452,6 +458,30 @@ mod tests {
         assert!(error.contains("no \"spine\""), "{error}");
         let error = held(&skin_over(1), skeleton, &Look::warrior()).expect_err("no joints");
         assert!(error.contains("no \"handslot.r\""), "{error}");
+    }
+
+    /// A kind whose skeleton cooked the cook's none (a profile with no bodies) has no falls and no error, so
+    /// the fight plays its authored defeat without a warning at every restock; a damaged profile is an error.
+    #[test]
+    fn the_cooks_none_makes_no_falls_and_no_error() {
+        use sapphire_assets::ragdoll::{CookedBody, CookedRagdoll, CookedShape};
+        let bytes = sapphire_anim::Skeleton::new(&rig()).to_cooked().expect("cooked");
+        let skeleton = sapphire_anim::Skeleton::read(&bytes).expect("a valid skeleton");
+        let skin = skin_over(skeleton.len());
+        let ground = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+        let none = CookedRagdoll::default().to_cooked().expect("cooks");
+        let none = CookedRagdoll::read(&none).expect("the cook's none reads");
+        assert!(falls(&skin, skeleton, none, &ground, 2).expect("not an error").is_empty());
+        let body = CookedBody {
+            joint: u16::MAX,
+            shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
+            mass: 1.0,
+            offset: [0.0; 3],
+            turn: [0.0, 0.0, 0.0, 1.0],
+        };
+        let damaged = CookedRagdoll { bodies: vec![body], joints: Vec::new() }.to_cooked().expect("cooks");
+        let damaged = CookedRagdoll::read(&damaged).expect("sound by itself");
+        assert!(falls(&skin, skeleton, damaged, &ground, 2).is_err(), "a body past the skeleton's joints");
     }
 
     /// A new version of the mesh or the skeleton can land before the other.

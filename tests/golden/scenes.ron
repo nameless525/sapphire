@@ -4646,9 +4646,9 @@
             // as a ragdoll, thrown as a heavy blow from in front throws a fighter (the shipped death fall's
             // numbers); the image is where it lies at the last frame, on its back on the paving about 2 m behind
             // where it stood. Drawn as `lookdev-ragdoll-floor` is, 45 frames 4 ticks apart, since a ragdoll
-            // steps only on frames the stage evaluates. Lavapipe and WARP from the line's first CI run: on x86-64
-            // the body comes to rest further back and turned, its arms spread, where Apple silicon's lies
-            // straight, since a ragdoll's float steps aren't exact across architectures; each family keeps its own.
+            // steps only on frames the stage evaluates. Lavapipe and WARP from CI: before M6 A13 the profile was
+            // built at run time and x86-64's own normalize put the body further back and turned, arms spread;
+            // A13 cooks it once, the same bytes on every architecture, and each family now lies as Metal's does.
             (
                 name: "lookdev-ragdoll-fall",
                 ticks: 200,

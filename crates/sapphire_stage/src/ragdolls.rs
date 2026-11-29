@@ -20,8 +20,12 @@
 //!   character stood when it was last evaluated, and the graph poses nothing while the ragdoll holds it. A
 //!   slot is taken on the frame's thread before any job runs ([`RagdollDriver::take_slot`]), so a job steps
 //!   only its own driver. A drop lost in the air hands the pose back to the graph on that same frame, at its
-//!   defeat's end. Its profile comes from [`humanoid_profile`] alone, the one function a cooked profile
-//!   replaces.
+//!   defeat's end.
+//! - **Its profile is cooked (M6 A13):** [`cooked_profile`] reads the profile the cook made for the
+//!   character's skeleton ([`CookedRagdoll`](sapphire_anim::ragdoll::CookedRagdoll), from its humanoid map
+//!   and its `<name>.ragdoll.ron`) and checks it against the pose's joints, the one function every ragdoll
+//!   the stage and a game make reads its profile through. A character whose skeleton cooked none has no
+//!   ragdoll: it keeps its authored motion.
 //! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
 //!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
 //!   tallies, into a [`RagdollGround`]:
@@ -39,12 +43,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub use sapphire_anim::RagdollThrow;
-use sapphire_anim::ragdoll::{MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile};
+use sapphire_anim::ragdoll::{ArchivedCookedRagdoll, MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile};
 use sapphire_anim::{
-    ArchivedClip, ArchivedSkeleton, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape,
-    RagdollWork,
+    ArchivedClip, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, RagdollWork,
 };
-use sapphire_assets::rig::HumanBone;
 use sapphire_math::det::{quat_conjugate, quat_rotate};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_physics::{
@@ -322,14 +324,22 @@ fn reach(shape: &RagdollShape) -> (Vec3, Vec3) {
     }
 }
 
-/// The ragdoll profile of a humanoid character of `skeleton`, whose rig's humanoid map is `bones`: the one
-/// function every ragdoll the stage and a game make reads its profile through, look-dev's and a fight's
-/// alike, so a cooked profile (M6 A13) replaces [`RagdollProfile::humanoid`] here alone. Allocates.
-pub fn humanoid_profile(
-    skeleton: &ArchivedSkeleton,
-    bones: &[(HumanBone, usize)],
-) -> Result<RagdollProfile, String> {
-    RagdollProfile::humanoid(skeleton, bones).map_err(|error| format!("the character's ragdoll: {error}"))
+/// The ragdoll profile `cooked` is, cooked for the skeleton a character posed as `pose` is (M6 A13), checked
+/// against the pose's joints: the one function every ragdoll the stage and a game make reads its profile
+/// through, look-dev's and a fight's alike. The cook generated it ([`RagdollProfile::humanoid`], then the
+/// source's override document); nothing at run time does. `None` for the cook's none, a profile with no
+/// bodies, whose why the cook warned of: the character keeps its authored motion. Only a profile that doesn't
+/// fit the pose is an error. Allocates.
+pub fn cooked_profile(
+    cooked: &ArchivedCookedRagdoll,
+    pose: &CharacterPose,
+) -> Result<Option<RagdollProfile>, String> {
+    if cooked.bodies.is_empty() {
+        return Ok(None);
+    }
+    RagdollProfile::from_cooked(cooked, pose.joint_count())
+        .map(Some)
+        .map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
 /// A character's ragdoll: see the [module docs](self).
@@ -381,14 +391,14 @@ impl RagdollDriver {
         })
     }
 
-    /// A ragdoll for a humanoid character, from its rig's humanoid map ([`RagdollProfile::humanoid`]).
-    pub fn humanoid(
-        skeleton: &ArchivedSkeleton,
+    /// A ragdoll of the profile cooked for the character's skeleton ([`cooked_profile`]), or `None` for the
+    /// cook's none.
+    pub fn cooked(
+        cooked: &ArchivedCookedRagdoll,
         pose: &CharacterPose,
-        bones: &[(HumanBone, usize)],
         world: Arc<PhysicsWorld>,
-    ) -> Result<Self, String> {
-        Self::new(&humanoid_profile(skeleton, bones)?, pose, world)
+    ) -> Result<Option<Self>, String> {
+        cooked_profile(cooked, pose)?.map(|profile| Self::new(&profile, pose, world)).transpose()
     }
 
     /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next
@@ -735,7 +745,39 @@ fn collider_of(view: StaticView<'_>) -> StaticCollider {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_assets::ragdoll::{CookedBody, CookedRagdoll, CookedShape};
+    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
+
     use super::*;
+
+    /// The cook's none (no bodies) reads as no profile, so a kind with one plays its authored defeat and
+    /// nothing warns at run time; a profile that doesn't fit the pose's joints is still an error.
+    #[test]
+    fn the_cooks_none_reads_as_no_profile_and_only_a_damaged_one_fails() {
+        let joints = [Joint { name: "hips".to_owned(), parent: None, rest: JointTransform::IDENTITY }];
+        let skeleton = Skeleton::new(&joints).to_cooked().expect("cooks");
+        let pose = CharacterPose::new(Skeleton::read(&skeleton).expect("reads"), &[], &[], Vec::new());
+        let none = CookedRagdoll::default().to_cooked().expect("cooks");
+        let none = CookedRagdoll::read(&none).expect("the cook's none reads");
+        assert!(cooked_profile(none, &pose).expect("not an error").is_none());
+        let world = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+        assert!(RagdollDriver::cooked(none, &pose, world).expect("not an error").is_none());
+        let past = CookedRagdoll {
+            bodies: vec![CookedBody {
+                joint: 5,
+                shape: CookedShape::Capsule { half_height: 0.1, radius: 0.05 },
+                mass: 1.0,
+                offset: [0.0; 3],
+                turn: [0.0, 0.0, 0.0, 1.0],
+            }],
+            joints: Vec::new(),
+        }
+        .to_cooked()
+        .expect("cooks");
+        let past = CookedRagdoll::read(&past).expect("its bytes are sound by themselves");
+        let error = cooked_profile(past, &pose).expect_err("a body on a joint the pose hasn't");
+        assert!(error.starts_with("the character's ragdoll: "), "{error}");
+    }
 
     #[test]
     fn caps_hold_on_every_tier() {

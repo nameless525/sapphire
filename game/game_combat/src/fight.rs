@@ -18,6 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use sapphire_anim::Skeleton;
+use sapphire_anim::ragdoll::CookedRagdoll;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
@@ -327,6 +328,10 @@ struct KindAssets {
     /// The skeleton its model's skin names, and that skeleton's ID.
     skeleton: Option<Handle<Skeleton>>,
     skeleton_id: Option<AssetId>,
+    /// That skeleton's cooked ragdoll profile (M6 A13), if the cook made one, and the version its falls were
+    /// last made from: a kind with none plays its authored defeat.
+    ragdoll: Option<Handle<CookedRagdoll>>,
+    ragdoll_version: u32,
     /// Its meshes on the renderer.
     meshes: EnemyMeshes,
     /// The versions of its mesh and skeleton last seen ([`FightShow::take_kind_changed`]).
@@ -689,7 +694,18 @@ impl FightShow {
         let (Some(skin), Some(skeleton)) = (skin, skeleton) else {
             return Err("its skin or skeleton isn't loaded".to_owned());
         };
-        enemy::falls(skin, skeleton, &ground, falls::PER_KIND)
+        let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
+        let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
+        enemy::falls(skin, skeleton, cooked, &ground, falls::PER_KIND)
+    }
+
+    /// Whether the ragdoll profile of the kind at `place` has a new version since its falls were last made
+    /// (M6 A13): its falls are made again from it. Allocates nothing.
+    fn take_ragdoll_changed(&mut self, place: usize, content: &Content) -> bool {
+        let Some(kind) = self.assets.kinds.get_mut(place) else { return false };
+        let Some(ragdoll) = &kind.ragdoll else { return false };
+        let version = content.version_of(ragdoll);
+        std::mem::replace(&mut kind.ragdoll_version, version) != version
     }
 
     /// Asks every enemy standing that neither holds a fall nor lies as one fell to fall as a ragdoll at the
@@ -2168,6 +2184,14 @@ fn load_kind(
     let skeleton_id: Option<AssetId> =
         content.mesh_copy(look.mesh).and_then(|mesh| mesh.skin.as_ref()?.skeleton);
     let skeleton = skeleton_id.map(|id| content.hold(id, renderer, gpu)).transpose().map_err(failed)?;
+    // Its skeleton's ragdoll profile, CPU data, where the cook made one (M6 A13).
+    let ragdoll: Option<Handle<CookedRagdoll>> = skeleton_id
+        .map(CookedRagdoll::id)
+        .filter(|&id| content.contains(id))
+        .map(|id| content.hold(id, renderer, gpu))
+        .transpose()
+        .map_err(failed)?;
+    let ragdoll_version = ragdoll.as_ref().map_or(0, |ragdoll| content.version_of(ragdoll));
     let on_renderer = |id| content.mesh_on_renderer(id).expect("a ready mesh was uploaded here");
     let meshes = EnemyMeshes {
         warrior: on_renderer(look.mesh),
@@ -2184,6 +2208,8 @@ fn load_kind(
         _held: held,
         skeleton,
         skeleton_id,
+        ragdoll,
+        ragdoll_version,
         meshes,
         versions: (0, 0),
         graph_slot,
@@ -2309,6 +2335,17 @@ impl SceneShow for FightShow {
             let waits = self.assets.kinds[kind].waits;
             if self.take_kind_changed(kind, content) || (waits && changes.graphs) {
                 self.replace_kind(scene, content, kind);
+                // Its falls were made again, from the profile resident now.
+                let _ = self.take_ragdoll_changed(kind, content);
+            } else if !waits && self.take_ragdoll_changed(kind, content) {
+                // Its falls made again from the new profile, as a new version of its skeleton makes them, and
+                // those falling or lying as they fell stood up to their graph's defeat end. Not while it waits
+                // for the rest of a new version: its fighters pose the old joints, a fall made from the
+                // resident skeleton would be for others, and `replace_kind` restocks once it fits.
+                self.stock_falls(kind, content, Some(scene.ragdoll_slots_mut()));
+                if let Some(arena) = &mut self.arena {
+                    arena.stand_kind_up(kind);
+                }
             }
         }
         if !self.fighters_posed || !(changes.character || changes.graphs) {

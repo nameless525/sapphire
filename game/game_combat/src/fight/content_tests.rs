@@ -113,6 +113,51 @@ const ENEMY_SKELETON: AssetId = AssetId::from_bytes([0x63; 16]);
 /// [`SWING`], for the enemy.
 const ENEMY_SWING: AssetId = AssetId::from_bytes([0x64; 16]);
 
+/// The enemy's skeleton's ragdoll profile, as a cook names it (M6 A13).
+fn enemy_ragdoll_id() -> AssetId {
+    CookedRagdoll::id(ENEMY_SKELETON)
+}
+
+/// A ragdoll profile of the enemy's skeleton as a cook writes it: `bodies` boxes up its chain from the
+/// root, each joined to the one below, for any skeleton with as many joints.
+fn enemy_ragdoll(bodies: usize) -> Vec<u8> {
+    use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+    let profile = sapphire_anim::RagdollProfile {
+        bodies: (0..bodies)
+            .map(|joint| RagdollBody {
+                joint: joint as u16,
+                shape: BodyShape::Box { half_extents: Vec3::new(0.1, 0.05, 0.1) },
+                mass: 5.0,
+                offset: Vec3::new(0.0, 0.05, 0.0),
+                turn: sapphire_math::Quat::IDENTITY,
+            })
+            .collect(),
+        joints: (1..bodies)
+            .map(|child| RagdollJoint {
+                parent: (child - 1) as u16,
+                child: child as u16,
+                anchor_in_parent: Vec3::new(0.0, 0.1, 0.0),
+                anchor_in_child: Vec3::ZERO,
+                axis_in_parent: Vec3::Y,
+                axis_in_child: Vec3::Y,
+                reference_in_parent: Vec3::Z,
+                reference_in_child: Vec3::Z,
+                limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
+            })
+            .collect(),
+    };
+    profile.to_cooked().to_cooked().expect("cooked").into_vec()
+}
+
+/// `assets` with the enemy's skeleton's ragdoll profile of `bodies` boxes, or none.
+fn with_ragdoll(mut assets: Vec<PackAsset>, bodies: Option<usize>) -> Vec<PackAsset> {
+    assets.retain(|asset| asset.id != enemy_ragdoll_id());
+    if let Some(bodies) = bodies {
+        assets.push(packed(enemy_ragdoll_id(), AssetKind::Ragdoll, &enemy_ragdoll(bodies)));
+    }
+    assets
+}
+
 /// A pack with the look-dev character, its first vertex at `x`, its rig and its skeleton: every
 /// required humanoid bone a joint of its own under the root, and `extra` joints more.
 /// What draws the enemy: the warrior's look, as its kind's document has it.
@@ -251,6 +296,8 @@ fn pack_assets(x: f32, extra: usize, graph: GraphProgram, clip: AssetId, recover
             &enemy_graph.to_cooked().expect("cooked"),
             vec![ENEMY_SWING],
         ),
+        // Its skeleton's ragdoll profile (M6 A13): two boxes.
+        packed(enemy_ragdoll_id(), AssetKind::Ragdoll, &enemy_ragdoll(2)),
     ]
 }
 
@@ -520,6 +567,33 @@ impl Stage {
         self.content.remount(PACK).expect("the new pack");
     }
 
+    /// The pack as [`pack_assets`] makes it with `extra` joints more, `late` as the first pack has them, and
+    /// the enemy's ragdoll profile of `bodies` boxes, or none.
+    fn recook_with_ragdoll(&mut self, late: &[AssetId], extra: usize, bodies: Option<usize>) {
+        let first = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let mut assets = pack_assets(0.0, extra, swing_graph(5), SWING, 0);
+        assets.retain(|asset| !late.contains(&asset.id));
+        assets.extend(first.into_iter().filter(|asset| late.contains(&asset.id)));
+        self.source.insert(PACK, write_pack(with_ragdoll(assets, bodies)).expect("a pack"));
+        self.content.remount(PACK).expect("the new pack");
+    }
+
+    /// The enemy kind's falls stocked, as a fight's kinds are once its fighters play.
+    fn stock_enemy_falls(&mut self) {
+        self.show.stock_falls(0, &self.content, None);
+    }
+
+    /// The enemy kind's falls: each one's skeleton's joints and its bodies.
+    fn enemy_falls(&self) -> Vec<(usize, usize)> {
+        self.show.falls.of_kind(0)
+    }
+
+    /// The bodies of the enemy kind's ragdoll profile, as resident.
+    fn resident_bodies(&self) -> Option<usize> {
+        let held = self.show.assets.kinds[0].ragdoll.as_ref()?;
+        Some(self.content.read(held)?.bodies.len())
+    }
+
     /// Frames until `landed` says so.
     fn frames_until(&mut self, landed: impl Fn(&Self) -> bool) {
         for _ in 0..10_000 {
@@ -617,6 +691,82 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
     }
     let hand = stage.show.arena.as_deref_mut().expect("an arena").blade_hand(1).expect("a blade");
     assert_eq!(enemy::joint_names(Some(&held.joint))[hand], held.joint);
+}
+
+/// A new ragdoll profile for the enemy's skeleton, landing on its own while its kind waits for the rest of
+/// a new version (a skeleton with a joint more, its mesh still to come): its falls are kept, made for the joints its
+/// fighters still pose, and none is made from the resident skeleton, whose joints are others; once the
+/// mesh lands its falls are made from the profile resident then, on the new joints (M6 A13).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_new_profile_waits_with_its_kind_and_falls_once_it_fits() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let _fight = stage.start_fight();
+    stage.stock_enemy_falls();
+    let joints = stage.enemy_joints();
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND], "made from the first profile");
+    let stocked = stage.show.falls.stocked();
+
+    // The skeleton with a joint more lands, its mesh still to come: the kind waits.
+    stage.recook_with_ragdoll(&[look().mesh], 1, Some(2));
+    stage.frames_until(|stage| stage.show.assets.kinds[0].waits);
+    for _ in 0..10 {
+        stage.frame();
+    }
+    // Then a new profile, a frame of its own: the kind still waits.
+    stage.recook_with_ragdoll(&[look().mesh], 1, Some(3));
+    stage.frames_until(|stage| stage.resident_bodies() == Some(3));
+    for _ in 0..10 {
+        stage.frame();
+    }
+    assert!(stage.show.assets.kinds[0].waits, "it waits for its mesh");
+    assert_eq!(stage.enemy_joints(), joints, "its fighters pose the old joints");
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND], "its falls are kept");
+    assert_eq!(stage.show.falls.stocked(), stocked, "nothing is restocked while it waits");
+
+    stage.recook_with_ragdoll(&[], 1, Some(3));
+    stage.frames_until(|stage| stage.enemy_joints() == joints + 1);
+    assert!(!stage.show.assets.kinds[0].waits);
+    assert_eq!(stage.enemy_falls(), vec![(joints + 1, 3); falls::PER_KIND], "from the resident profile");
+}
+
+/// A new profile for a kind standing (M6 A13): its falls are made again from it, and its fighter lying as
+/// it fell stands up to its graph's defeat end, still fallen. A kind whose skeleton has no profile has no
+/// falls, so its defeats play as authored.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_new_profile_restocks_falls_and_none_plays_the_authored_defeat() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let _fight = stage.start_fight();
+    stage.stock_enemy_falls();
+    let joints = stage.enemy_joints();
+    assert_eq!(stage.enemy_falls(), vec![(joints, 2); falls::PER_KIND]);
+    let stocked = stage.show.falls.stocked();
+    let arena = stage.show.arena.as_deref_mut().expect("an arena");
+    assert!(arena.take_fall(1, true).is_some(), "it can fall");
+    arena.lie_down(1);
+
+    stage.recook_with_ragdoll(&[], 0, Some(3));
+    stage.frames_until(|stage| stage.enemy_falls().first().is_some_and(|&(_, bodies)| bodies == 3));
+    assert_eq!(stage.enemy_falls(), vec![(joints, 3); falls::PER_KIND], "made again from the new profile");
+    assert_eq!(stage.show.falls.stocked(), stocked + 1, "once");
+    let arena = stage.show.arena.as_deref().expect("an arena");
+    assert!(!arena.lies(1) && arena.has_fallen(1), "stood up from lying, still fallen");
+
+    // No profile: a kind loaded from a pack with none holds none and has no falls.
+    drop(stage);
+    let mut bare = Stage::over_pack(
+        write_pack(with_ragdoll(pack_assets(0.0, 0, swing_graph(5), SWING, 0), None)).expect("a pack"),
+    );
+    bare.play_fighters();
+    let _fight = bare.start_fight();
+    bare.stock_enemy_falls();
+    assert!(bare.show.assets.kinds[0].ragdoll.is_none(), "its skeleton has no profile");
+    assert!(!bare.show.falls.has_kind(0), "no falls: its defeat plays as authored");
+    let Err(error) = bare.show.make_falls(0, &bare.content) else { panic!("none to make") };
+    assert!(error.contains("cooked no ragdoll profile"), "{error}");
 }
 
 /// A skeleton with a joint more, then a clip and a graph for it, with the mesh still to come, as a cook's

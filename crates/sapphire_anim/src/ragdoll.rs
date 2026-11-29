@@ -945,6 +945,12 @@ impl Ragdoll {
         self.started
     }
 
+    /// How many joints the skeleton it was made for has: the pose it reads and writes.
+    #[must_use]
+    pub fn joint_count(&self) -> usize {
+        self.parents.len()
+    }
+
     /// Its bodies' middles and turns, in the world's space, in the profile's order.
     pub fn bodies(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
         self.bodies.iter().map(|body| (body.position, body.rotation))

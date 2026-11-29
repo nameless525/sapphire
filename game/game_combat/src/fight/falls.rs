@@ -64,6 +64,9 @@ pub(crate) struct Falls {
     gone: usize,
     /// The last tick seen, which a restart goes back from.
     last_tick: u64,
+    /// How many times a kind's falls were stocked.
+    #[cfg(all(test, feature = "dev"))]
+    stocked: u32,
 }
 
 impl Falls {
@@ -90,6 +93,25 @@ impl Falls {
         }
         self.pool.retain(|fall| fall.kind != kind);
         self.pool.extend(drivers.into_iter().map(|driver| Fall { kind, fighter: None, driver }));
+        #[cfg(all(test, feature = "dev"))]
+        {
+            self.stocked += 1;
+        }
+    }
+
+    /// How many times a kind's falls were stocked.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn stocked(&self) -> u32 {
+        self.stocked
+    }
+
+    /// Each of the kind at `kind`'s falls: the joints of the skeleton it was made for and its bodies.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn of_kind(&self, kind: usize) -> Vec<(usize, usize)> {
+        let falls = self.pool.iter().filter(|fall| fall.kind == kind);
+        falls
+            .map(|fall| (fall.driver.ragdoll().joint_count(), fall.driver.ragdoll().bodies().len()))
+            .collect()
     }
 
     /// A zone trip: every fall goes back, and every ragdoll gathers its ground from `world` from now on.

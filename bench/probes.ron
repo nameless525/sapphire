@@ -786,6 +786,47 @@
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["Y3"],
             ),
+            // P3: the character shader's cleanups (M6 P3: a face's key light in head space from the CPU, hair's
+            // highlight style's coordinate alone on a branch, one ramp row at full night) against the three paths
+            // before them (`--character-cleanups off`), on the arena's party fight by `pk-switches`' exact
+            // arguments on all four tiers, and on the district's fight at night, where the ramp's night row is
+            // the frame's, by `df-switches`' on Desktop-High. The kill line reads `on` against `off`: the bundle
+            // moving `gpu main` by under 0.05 ms, with the offline compilers' register counts not falling (m6-plan
+            // §7 item 10), retires the arm and keeps the cleanups.
+            (
+                name: "character-cleanups",
+                about: "the arena's party fight with the character shader's cleanups against the paths before them",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Count(600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--character-cleanups", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["P3"],
+            ),
+            (
+                name: "character-cleanups-district",
+                about: "the district's fight at night on Desktop-High with the character shader's cleanups against the paths before them",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "on", args: []),
+                    (name: "off", args: ["--character-cleanups", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["P3"],
+            ),
         ],
     ),
 )

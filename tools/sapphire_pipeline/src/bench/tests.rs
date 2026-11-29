@@ -314,3 +314,13 @@ fn the_districts_simulation_half_is_m5s() {
         PINNED.iter().map(|&(preset, hash)| (preset, hash.to_owned())).collect();
     assert!(found == pinned, "the district's simulation half hashes otherwise; found:\n{found:#?}");
 }
+
+/// The district's fight at night stands in the district under this day at 23:00 (`--time-of-day 23`, the hour
+/// held), so `bench/probes.ron`'s `character-cleanups-district` (M6 P3) prices the ramp's night row alone only
+/// while that key is full night: at a factor below 1 the ramp reads both rows in either arm.
+#[test]
+fn the_districts_night_key_is_full_night() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/district").join(district::DAY);
+    let day = sapphire_tod::TodTimeline::from_ron(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(day.evaluate(23.0).day_night, 1.0);
+}

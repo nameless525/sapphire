@@ -28,6 +28,11 @@
                 name: "preparing_jump",
                 from: Locomotion(PreparingJump),
             ),
+            // The controller's traversal mode (M6 A16b), which the fixed step reads as presentation does.
+            (
+                name: "mode",
+                from: Traversal(Mode),
+            ),
         ],
         // Half the gap to the character's velocity in 3 ticks: quick enough not to lag a stop.
         smoothing: 3.0,
@@ -190,6 +195,44 @@
                 name: "ultimate",
                 source: "9f178fb9-f64d-4d78-9854-2fb5fed80dd9",
             ),
+            // Traversal (M6 A16b, `tools/motion/traversal.py`): the climb's hang and cycles, the glide, and the
+            // mantles' and the vault's looks, which play in place while A15's tables drive the root.
+            (
+                name: "climb_hang",
+                source: "aa627355-56d4-4b89-a236-cf5fdf7c664d",
+            ),
+            (
+                name: "climb_up",
+                source: "560e9094-d95d-4a62-bfe8-3f1238e68634",
+            ),
+            (
+                name: "climb_down",
+                source: "6f561be3-ff9c-497f-bcbf-cfdf019766f0",
+            ),
+            (
+                name: "climb_left",
+                source: "5d4c1586-3d48-4a7d-9a0c-34f752ecfba2",
+            ),
+            (
+                name: "climb_right",
+                source: "82cf458a-9b8f-4120-bf42-c600fcfbdf6f",
+            ),
+            (
+                name: "glide",
+                source: "32a5bcee-e3c5-4482-80a7-762dbe39c1b2",
+            ),
+            (
+                name: "mantle_low",
+                source: "2946e382-e8ae-498b-b0a5-ba7f4c256d5e",
+            ),
+            (
+                name: "mantle_high",
+                source: "340f12a1-6eef-41a2-b9d3-598718c474b5",
+            ),
+            (
+                name: "vault",
+                source: "2d0522dd-72a9-4cf2-83d2-dbaf5d94f6f3",
+            ),
             // Cutscene poses (`content/zones/`, M3 Q3), which a timeline's character track plays.
             (
                 name: "court_guard",
@@ -307,6 +350,59 @@
                             carry: true,
                         )),
                     ),
+                    // On a climbable face (M6 A16b): the climb's velocity in the face's plane, across to her left
+                    // and up the face, as the smoothed velocity reads it while she climbs. Each cycle is keyed at the
+                    // controller's 1.5 m/s and synced by phase, so a hand that holds stays where it took hold. There
+                    // are no diagonal cycles: a diagonal climb blends two at half weight each, and a held hand
+                    // slides along the face at about 0.44 m/s, 30% of the climb's speed (a known limit).
+                    (
+                        name: "climb",
+                        plays: Blend2D((
+                            x: "velocity_x",
+                            y: "velocity_z",
+                            samples: [
+                                (
+                                    clip: "climb_hang",
+                                    at: (0.0, 0.0),
+                                    phase: 0.0,
+                                    sync: false,
+                                ),
+                                (
+                                    clip: "climb_up",
+                                    at: (0.0, 1.5),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                                (
+                                    clip: "climb_down",
+                                    at: (0.0, -1.5),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                                (
+                                    clip: "climb_left",
+                                    at: (1.5, 0.0),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                                (
+                                    clip: "climb_right",
+                                    at: (-1.5, 0.0),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                            ],
+                            rate: (0.5, 1.6),
+                        )),
+                    ),
+                    // Gliding (M6 A17's mode).
+                    (
+                        name: "glide",
+                        plays: Clip(
+                            clip: "glide",
+                            looping: true,
+                        ),
+                    ),
                     (
                         name: "land",
                         plays: Landing((
@@ -332,6 +428,68 @@
                     ),
                 ],
                 transitions: [
+                    // Onto a face and into a glide from wherever she is: before the air's, since a climber's feet
+                    // are off the ground.
+                    (
+                        from: "ground",
+                        to: "climb",
+                        when: "mode == Climbing",
+                        decay: 6,
+                    ),
+                    (
+                        from: "jump_prepare",
+                        to: "climb",
+                        when: "mode == Climbing",
+                        decay: 6,
+                    ),
+                    (
+                        from: "air",
+                        to: "climb",
+                        when: "mode == Climbing",
+                        decay: 6,
+                    ),
+                    (
+                        from: "land",
+                        to: "climb",
+                        when: "mode == Climbing",
+                        decay: 6,
+                    ),
+                    (
+                        from: "glide",
+                        to: "climb",
+                        when: "mode == Climbing",
+                        decay: 6,
+                    ),
+                    (
+                        from: "air",
+                        to: "glide",
+                        when: "mode == Gliding",
+                        decay: 10,
+                    ),
+                    (
+                        from: "climb",
+                        to: "ground",
+                        when: "mode != Climbing && grounded",
+                        decay: 8,
+                    ),
+                    (
+                        from: "climb",
+                        to: "air",
+                        when: "mode != Climbing",
+                        decay: 8,
+                    ),
+                    (
+                        from: "glide",
+                        to: "ground",
+                        when: "grounded",
+                        decay: 6,
+                    ),
+                    (
+                        from: "glide",
+                        to: "air",
+                        when: "mode != Gliding",
+                        decay: 8,
+                    ),
                     (
                         from: "ground",
                         to: "air",
@@ -477,6 +635,23 @@
                         (
                             move: "ultimate",
                             clip: "ultimate",
+                        ),
+                        // Traversal's moves (M6 A15, A16b): each plays its clip in place while the move's own table
+                        // drives the root, so the table, keyed by hand, stays the one the simulation reads.
+                        (
+                            move: "mantle_low",
+                            clip: "mantle_low",
+                            decay: Some(3),
+                        ),
+                        (
+                            move: "mantle_high",
+                            clip: "mantle_high",
+                            decay: Some(3),
+                        ),
+                        (
+                            move: "vault",
+                            clip: "vault",
+                            decay: Some(3),
                         ),
                         // A party's assist. A swap cuts to it, so there's nothing to blend from.
                         (

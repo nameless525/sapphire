@@ -10,6 +10,7 @@
 use std::alloc::System;
 use std::sync::Arc;
 
+use sapphire_assets::graph::v2::TraversalMode;
 use sapphire_assets::graph::v2::program::Target;
 use sapphire_assets::graph::v2::{LayerMotion, Side, Variant};
 use sapphire_assets::graph::{Eyes, Fit, Impact, ImpactJoint};
@@ -122,4 +123,88 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
         "{snapshot:?}"
     );
     assert!(player.stats().transitions >= 20, "{:?}", player.stats());
+}
+
+/// The content heroine's graph, which reads traversal's mode (M6 A16b): the session climbs, still and up, left,
+/// right and down, lets go, glides and lands, on presentation's maths and the fixed step's, with no allocation.
+/// Presentation and the fixed history's own player each play `climb` on every frame that climbs and `glide` on
+/// every one that glides, by their snapshots, so the fixed step's program reads the mode; against the same session
+/// with the mode left at `None`, the history's bytes are the same on every frame before the first that climbs and
+/// differ on every frame that climbs or glides. `graph/canonical.rs` pins the mode's own byte.
+#[test]
+fn the_content_heroine_climbs_and_glides_with_no_allocation_and_the_mode_in_her_history() {
+    let (_, text) = humanoid::shipped()
+        .into_iter()
+        .find(|(name, _)| name == "lookdev/character/character.animgraph.ron")
+        .expect("the heroine's graph");
+    let graph = humanoid::read(&text);
+    let fixture = humanoid::Humanoid::new(graph.clips.iter().map(|clip| clip.id));
+    let presentation = fixture.bind(&graph.compile().expect("it compiles"));
+    let simulation =
+        fixture.bind(&graph.compile_for(Target::Simulation).expect("it compiles for the fixed step"));
+    let steps = humanoid::session(&graph);
+    let climbing =
+        steps.iter().filter(|step| step.input.locomotion.traversal == TraversalMode::Climbing).count();
+    let gliding =
+        steps.iter().filter(|step| step.input.locomotion.traversal == TraversalMode::Gliding).count();
+    assert!(climbing >= 100 && gliding >= 60, "the session climbs {climbing} frames and glides {gliding}");
+    let source = fixture.source();
+    let clips = source.as_slice();
+    let history = || {
+        FixedGraphHistory::try_new(Arc::clone(&simulation), fixture.pose(), 11, clips).expect("it runs fixed")
+    };
+    let mut player = GraphPlayer::new(Arc::clone(&presentation), fixture.pose(), 11);
+    let (mut first, mut second) = (history(), history());
+    let mut bytes: [Vec<u8>; 2] = [Vec::with_capacity(1 << 16), Vec::with_capacity(1 << 16)];
+    let (mut snapshot, mut fixed) = (GraphSnapshot::new(), GraphSnapshot::new());
+    let mut traversed = false;
+    let (_, counts) = alloc::count_in_scope(|| {
+        let mut generation = 0;
+        for (frame, step) in steps.iter().enumerate() {
+            if step.replace {
+                player.replace(Arc::clone(&presentation));
+            }
+            player.evaluate_with_support(&step.input, clips, 0, step.turn, step.ground);
+            player.finish();
+            player.debug_snapshot(&mut snapshot);
+            let mode = step.input.locomotion.traversal;
+            if step.input.cut {
+                generation += 1;
+            }
+            let stamp = GraphStepStamp {
+                step: frame as u64,
+                owner_now: SimTime::from_subticks((step.input.ticks * f64::from(SUBTICKS_PER_TICK)) as u64),
+                generation,
+            };
+            let mut modeless = step.input;
+            modeless.locomotion.traversal = TraversalMode::None;
+            first.advance(stamp, step.input, step.turn).expect("a step forward");
+            second.advance(stamp, modeless, step.turn).expect("a step forward");
+            first.current().expect("it has stepped").1.debug_snapshot(&mut fixed);
+            let state = match mode {
+                TraversalMode::Climbing => Some("climb"),
+                TraversalMode::Gliding => Some("glide"),
+                _ => None,
+            };
+            if let Some(state) = state {
+                for (who, snapshot) in [("presentation", &snapshot), ("the fixed step", &fixed)] {
+                    let playing = snapshot.layers().iter().any(|layer| layer.state == Name::new(state));
+                    assert!(playing, "frame {frame}: {who} plays {state}: {snapshot:?}");
+                }
+            }
+            for (history, out) in [&first, &second].into_iter().zip(bytes.iter_mut()) {
+                out.clear();
+                history.write_canonical(&mut |chunk| out.extend_from_slice(chunk));
+            }
+            traversed |= mode != TraversalMode::None;
+            if mode != TraversalMode::None {
+                assert!(bytes[0] != bytes[1], "frame {frame}'s mode is in its history");
+            } else if !traversed {
+                assert!(bytes[0] == bytes[1], "the histories part before any climb, at frame {frame}");
+            }
+        }
+    });
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "{counts:?}");
+    }
 }

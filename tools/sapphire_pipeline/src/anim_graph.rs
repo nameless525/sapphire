@@ -387,7 +387,7 @@ mod tests {
             ("combat/hero/hero.animgraph.ron", [7, 3, 5, 0]),
             ("combat/lancer/lancer.animgraph.ron", [6, 2, 3, 0]),
             ("combat/wren/wren.animgraph.ron", [7, 3, 5, 0]),
-            ("lookdev/character/character.animgraph.ron", [10, 3, 8, 6]),
+            ("lookdev/character/character.animgraph.ron", [10, 3, 10, 7]),
         ];
         for (name, expected) in pinned {
             let found = costs.iter().find(|(path, _)| path == name).unwrap_or_else(|| panic!("{name} ships"));
@@ -405,7 +405,20 @@ mod tests {
         let graph = v2::AnimGraph::from_document(std::str::from_utf8(&bytes).expect("UTF-8")).expect("reads");
         let none = v2::TransitionRules::default();
         let rebound = v2::TransitionRules { rebound: true, ..none };
+        // Traversal's transitions come first (M6 A16b): each keys on the controller's traversal `mode`,
+        // which v1 had no condition for, so none carries a rule, and the first that holds wins over the
+        // ground's own.
         let expected = [
+            ("ground", "climb", none),
+            ("jump_prepare", "climb", none),
+            ("air", "climb", none),
+            ("land", "climb", none),
+            ("glide", "climb", none),
+            ("air", "glide", none),
+            ("climb", "ground", none),
+            ("climb", "air", none),
+            ("glide", "ground", none),
+            ("glide", "air", none),
             ("ground", "air", none),
             ("ground", "jump_prepare", rebound),
             ("jump_prepare", "air", none),

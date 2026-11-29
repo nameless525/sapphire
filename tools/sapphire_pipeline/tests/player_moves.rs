@@ -29,8 +29,9 @@ use sapphire_pipeline::{meta, moves};
 /// What a hit forces, with no clip of their own: the character's graph draws them.
 const REACTIONS: [&str; 5] = ["flinch", "stagger", "knockdown", "dazed", "defeat"];
 
-/// The moves a document's `traversal` names (M6 A15): keyed by hand, a root table and no clip, until A16b
-/// gives them clips and graph rows. Neither the clip-of-its-name rule nor the clip route holds them till then.
+/// The moves a document's `traversal` names (M6 A15): keyed by hand, a root table and no clip. Their looks are
+/// the graph's (M6 A16b): each one's row plays a clip of its name in place while the table drives the root, so
+/// neither the clip-of-its-name rule nor the clip route holds the move itself.
 fn traversal_moves(document: &MoveSetDocument) -> Vec<String> {
     document.traversal.as_ref().map_or_else(Vec::new, |traversal| {
         let mantles = traversal.mantles.iter().map(|mantle| mantle.target.clone());
@@ -263,8 +264,8 @@ fn every_moves_timing_can_be_saved_with_no_cook() {
     assert_eq!(bytes(&same.set), bytes(&player.set));
 
     let mut document = player.document.clone();
-    // A traversal move's root is keyed by hand, the route a cook bakes rather than a clip's, which is what
-    // this tests: its timing moves with the clip A16b gives it.
+    // A traversal move's root is keyed by hand, not the clip route this tests: the clip its graph row plays
+    // (M6 A16b) is presentation's, and bakes nothing.
     let keyed = traversal_moves(&player.document);
     for mv in document
         .moves
@@ -333,7 +334,7 @@ fn each_move_plays_the_clip_of_its_name() {
     let keyed = traversal_moves(&player.document);
     for mv in &player.document.moves {
         if keyed.contains(&mv.name) {
-            // Keyed by hand until A16b gives it a clip of its name.
+            // Keyed by hand: its graph row plays the clip of its name in place (M6 A16b).
             assert!(mv.motion.clip.is_none(), "{}: a keyed root, no clip", mv.name);
             continue;
         }

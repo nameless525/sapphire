@@ -831,8 +831,9 @@ impl GpuAssets {
 
 /// What sees each upload as the renderer takes it, and makes copies of its own on that renderer: a game's
 /// recolors of its character. Given to [`crate::StageDesc`], or to [`Content::watch_uploads`] before the character
-/// loads.
-pub trait UploadWatcher: std::any::Any {
+/// loads. It's `Send`, as the rest of a [`Content`] is (held below at compile time), so a content can be made off
+/// the frame and handed to one (the editor's thumbnails' stage, M6 T10).
+pub trait UploadWatcher: std::any::Any + Send {
     /// Prepares material copies without changing published handles or generations. The caller
     /// adopts the returned `(existing, prepared)` pairs together with the primary material.
     fn prepare_material<'t>(
@@ -873,6 +874,13 @@ pub trait UploadWatcher: std::any::Any {
     /// One with nothing made yet, for a new renderer.
     fn for_new_renderer(&self) -> Box<dyn UploadWatcher>;
 }
+
+// A content is made on the warm-up pool and handed to a frame (M6 T10): a field that isn't `Send` fails here, in
+// this crate, not in the editor that relies on it.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<Content>();
+};
 
 /// What one renderer holds of loaded assets, set aside while a new renderer is tried
 /// ([`Content::renderer_rebuilt`]).

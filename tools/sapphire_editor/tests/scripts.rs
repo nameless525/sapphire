@@ -1065,6 +1065,40 @@ mod ui {
         assert_same(&text_of(&gone), &theirs, "the file's");
         assert!(!gone.is_dirty());
     }
+
+    /// The twin of the browser's kittest: "where used" lists the zone, which opens; nothing is placed.
+    #[test]
+    fn a_prefabs_row_drags_a_ghost_and_lists_where_its_used() {
+        const ZONE: &str = r#"(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        placements: [(id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 0.0, 0.0))],
+    ),
+)
+"#;
+        let dir = TestDir::new("browser_place");
+        let zone = dir.write("place.zone.ron", ZONE);
+        dir.write("post.assembly.ron", "(\n    type: \"sapphire::pipeline::Assembly\",\n    version: 1,\n    data: (kits: {}, slots: [], surfaces: [], place: []),\n)\n");
+        dir.write(
+            "post.assembly.ron.meta",
+            "(\n    type: \"sapphire::assets::AssetMeta\",\n    version: 1,\n    data: (\n        id: \"2c0ce8b4-10c6-4cdd-b546-4249a9601188\",\n        importer: Assembly(()),\n    ),\n)\n",
+        );
+        let mut editor = editor(&dir, Some(&zone));
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("post.assembly.ron"), WhereUsed("2c0ce8b4-10c6-4cdd-b546-4249a9601188")"#,
+        );
+        let users: Vec<PathBuf> =
+            editor.where_used().expect("listed").users.iter().map(|user| user.path.clone()).collect();
+        assert_eq!(users.len(), 1, "{users:?}");
+        assert!(users[0].ends_with("place.zone.ron"), "{users:?}");
+        run(&mut editor, &dir, r#"Open("place.zone.ron")"#);
+        assert_eq!(editor.current().expect("a file").file_name(), "place.zone.ron");
+        assert_same(&text_of(&editor), ZONE, "nothing placed");
+    }
 }
 
 mod panes {

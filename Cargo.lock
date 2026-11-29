@@ -4500,6 +4500,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "bevy_reflect",
+ "blake3",
  "egui",
  "egui-wgpu",
  "egui_kittest",
@@ -4517,6 +4518,7 @@ dependencies = [
  "sapphire_document",
  "sapphire_gameplay",
  "sapphire_input",
+ "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_look",
  "sapphire_math",
@@ -4535,6 +4537,7 @@ dependencies = [
  "sapphire_ui",
  "sapphire_zone",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]

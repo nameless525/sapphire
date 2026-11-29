@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+# A mesh's thumbnail is kept by a hash of its cooked bytes (M6 T10).
+blake3.workspace = true
 bevy_reflect.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
@@ -39,6 +41,8 @@ sapphire_document.workspace = true
 sapphire_gameplay.workspace = true
 # A run's bindings, as the game's documents name them.
 sapphire_input.workspace = true
+# The browser's thumbnail stage is made on the warm-up pool (M6 T10).
+sapphire_jobs.workspace = true
 # The interface a screen draws, as the stage hands it over.
 sapphire_look.workspace = true
 # Save and push.
@@ -67,6 +71,8 @@ sapphire_ui.workspace = true
 # A zone's placements, and the names of the shapes an editor's cook makes of them.
 sapphire_zone.workspace = true
 serde.workspace = true
+# The cook's asset index, `index.json`, which the browser reads (M6 T10).
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

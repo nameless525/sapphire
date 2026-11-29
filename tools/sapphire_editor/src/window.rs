@@ -9,6 +9,7 @@ use std::time::Duration;
 use sapphire_editor::cli::Launch;
 use sapphire_editor::input::WindowInput;
 use sapphire_editor::recovery::Recovery;
+use sapphire_editor::thumbs::ThumbnailView;
 use sapphire_editor::viewport::StageView;
 use sapphire_editor::{Editor, Options};
 use sapphire_platform::{
@@ -30,6 +31,8 @@ struct Device {
     surface: RenderSurface,
     /// The viewport, on this device, which goes with it.
     view: StageView,
+    /// The browser's thumbnails, on this device, which go with it.
+    thumbs: ThumbnailView,
     renderer: egui_wgpu::Renderer,
     gpu: Arc<GpuContext>,
 }
@@ -56,7 +59,7 @@ impl Device {
             ..egui_wgpu::RendererOptions::default()
         };
         let renderer = egui_wgpu::Renderer::new(gpu.device(), format, options);
-        Ok(Self { surface, view: StageView::default(), renderer, gpu })
+        Ok(Self { surface, view: StageView::default(), thumbs: ThumbnailView::default(), renderer, gpu })
     }
 }
 
@@ -225,7 +228,7 @@ impl EditorApp {
     fn draw(&mut self, now: f64, primitives: &[egui::ClippedPrimitive], pixels_per_point: f32) {
         let window = &self.window;
         let Some(device) = self.device.device(now, || Device::new(window)) else { return };
-        let Device { surface, view, renderer, gpu } = device;
+        let Device { surface, view, thumbs, renderer, gpu } = device;
         let mut drew = false;
         let lost = match surface.acquire() {
             SurfaceAcquire::Frame(frame) => {
@@ -244,6 +247,7 @@ impl EditorApp {
                 self.to_free.extend(self.textures.free.drain());
                 // Where the pass just put the pane, before what it laid out is painted.
                 view.draw(gpu, renderer, self.editor.viewport_frame());
+                thumbs.draw(gpu, renderer, self.editor.thumbnail_frame());
                 let mut encoder =
                     gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
                 renderer.update_buffers(gpu.device(), gpu.queue(), &mut encoder, primitives, &screen);
@@ -287,6 +291,7 @@ impl EditorApp {
             self.textures.clear();
             self.ctx = egui::Context::default();
             self.editor.viewport().forget_gpu();
+            self.editor.forget_thumbnails();
         }
     }
 }

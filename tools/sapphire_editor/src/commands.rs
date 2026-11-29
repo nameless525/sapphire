@@ -17,6 +17,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use egui_tiles::LinearDir;
+use sapphire_assets::AssetId;
 use sapphire_render::quality::TierId;
 use serde::{Deserialize, Serialize};
 
@@ -206,6 +207,20 @@ pub enum Command {
     DuplicateAs(Vec<String>),
     /// Takes out each entry of the current zone selected, and the colliders only they name, as one step.
     DeleteObjects,
+    /// Puts a new placement of the prefab `prefab`, an assembly by its sidecar's ID, in the current zone where a ray
+    /// from `from` toward `toward` first meets the zone's colliders (on a top there; off a side, at its foot), or
+    /// its origin's level (y = 0) if it meets none, with its x and z on the gizmo's grid, as one step, and selects
+    /// it alone (M6 T10): what a drag from the browser ends in. Refused if nothing under the roots is that
+    /// assembly, if the ray meets neither, meets an underside or starts inside a collider, or if the point on the
+    /// grid has no top under it.
+    PlaceAt { prefab: AssetId, from: [f32; 3], toward: [f32; 3] },
+    /// [`Command::PlaceAt`] with the placement's ID given: what a session records for one, with the ID it drew, so a
+    /// replay makes the same placement. Refused if the zone has the ID.
+    PlaceAtAs { prefab: AssetId, from: [f32; 3], toward: [f32; 3], id: String },
+    /// Lists in the browser every source that uses the asset `id` (M6 T10, [`crate::browse::where_used`]): those
+    /// whose text names it and those the cook's index says reach it. A row that's a document the editor edits
+    /// opens it with a click; any other is listed only.
+    WhereUsed(AssetId),
     /// Goes to a field of a document, as the document's RON spells its path, opening the document if it isn't
     /// open: Properties marks the field's row. What a problem's row runs (M6 T6).
     SelectField(Picked),
@@ -361,6 +376,9 @@ impl Command {
             Self::Duplicate => "Duplicate",
             Self::DuplicateAs(_) => "DuplicateAs",
             Self::DeleteObjects => "DeleteObjects",
+            Self::PlaceAt { .. } => "PlaceAt",
+            Self::PlaceAtAs { .. } => "PlaceAtAs",
+            Self::WhereUsed(_) => "WhereUsed",
             Self::SelectField(_) => "SelectField",
             Self::SetShared { .. } => "SetShared",
             Self::Scrub(_) => "Scrub",
@@ -497,6 +515,14 @@ const COMMANDS: &[Registered] = registry! {
     "Duplicate", "Duplicate", None, "Copies what's selected in the zone, with its colliders";
     "DuplicateAs", r#"DuplicateAs(["3fa91c07"])"#, None, "Copies what's selected in the zone, with the IDs given";
     "DeleteObjects", "DeleteObjects", None, "Takes out what's selected in the zone, with the colliders only it names";
+    "PlaceAt",
+        r#"PlaceAt(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (0.0, 10.0, 0.0), toward: (0.0, -1.0, 0.0))"#,
+        None, "Places a prefab in the zone where a ray meets the ground, as a drag from the browser does";
+    "PlaceAtAs",
+        r#"PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (0.0, 10.0, 0.0), toward: (0.0, -1.0, 0.0), id: "3fa91c07")"#,
+        None, "Places a prefab in the zone where a ray meets the ground, with the ID given";
+    "WhereUsed", r#"WhereUsed("2c0ce8b4-10c6-4cdd-b546-4249a9601188")"#, None,
+        "Lists every document that uses an asset, in the browser";
     "SelectField", r#"SelectField((document: "content/", path: ""))"#, None,
         "Goes to a field of a document, opening it if it isn't, as a problem's row does";
     "SetShared", r#"SetShared(path: "", value: "")"#, None,

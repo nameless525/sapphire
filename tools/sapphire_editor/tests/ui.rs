@@ -1994,3 +1994,66 @@ impl Drop for FakeDevice {
         }
     }
 }
+
+/// A zone and a prefab beside it, for the browser's tests (M6 T10).
+const PLACE_ZONE: &str = r#"(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        placements: [(id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 0.0, 0.0))],
+    ),
+)
+"#;
+const POST: &str = "(\n    type: \"sapphire::pipeline::Assembly\",\n    version: 1,\n    data: (kits: {}, slots: [], surfaces: [], place: []),\n)\n";
+const POST_META: &str = "(\n    type: \"sapphire::assets::AssetMeta\",\n    version: 1,\n    data: (\n        id: \"2c0ce8b4-10c6-4cdd-b546-4249a9601188\",\n        importer: Assembly(()),\n    ),\n)\n";
+
+/// A prefab's row drags a ghost saying what it places, which places nothing let go off a zone's viewport; a click
+/// picks it, whose "Where used" lists the zone that names it, and a click there opens the zone (M6 T10).
+#[test]
+fn a_prefabs_row_drags_a_ghost_and_lists_where_its_used() {
+    let dir = TestDir::new("browser_place");
+    let zone = dir.write("place.zone.ron", PLACE_ZONE);
+    dir.write("post.assembly.ron", POST);
+    dir.write("post.assembly.ron.meta", POST_META);
+    let mut harness = harness(&zone);
+    harness.run_steps(2);
+    let _ = harness.get(By::new().role(Role::Label).label("Prefabs"));
+    // With no cook beside it there's no index, and the prefab's thumbnail says so.
+    let why = harness.get(By::new().role(Role::Image).label_contains("No thumbnails: "));
+    assert!(
+        why.accesskit_node().label().is_some_and(|label| label.contains("index") || label.contains("cook"))
+    );
+    let row = browser_row(&harness, "post.assembly.ron").rect().center();
+    let away = row + egui::vec2(160.0, 40.0);
+    harness.hover_at(row);
+    harness.run_steps(2);
+    harness.drag_at(row);
+    harness.step();
+    for part in 1..=4 {
+        harness.hover_at(row.lerp(away, part as f32 / 4.0));
+        harness.step();
+    }
+    let _ = harness.get_by_label("Place post.assembly.ron");
+    harness.drop_at(away);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Place post.assembly.ron").is_none(), "the ghost goes with the drag");
+    assert_eq!(text_of(&harness), PLACE_ZONE, "let go off the viewport, it places nothing");
+    assert_eq!(harness.state().current().expect("a file").file_name(), "place.zone.ron");
+
+    browser_row(&harness, "post.assembly.ron").click();
+    harness.run_steps(2);
+    harness.get_by_label("Where used").click();
+    harness.run_steps(2);
+    let listed = harness.state().where_used().expect("listed");
+    let users: Vec<String> = listed
+        .users
+        .iter()
+        .filter_map(|user| Some(user.path.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(users, ["place.zone.ron"], "the zone names it; its own file isn't a user");
+    harness.get_by_label("place.zone.ron (names it)").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().current().expect("a file").file_name(), "place.zone.ron");
+    assert_eq!(text_of(&harness), PLACE_ZONE);
+}

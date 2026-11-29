@@ -116,6 +116,9 @@ impl Editor {
             // An entry added with an ID drawn at random is kept with that ID, so a replay makes the same one.
             let command = match (command, self.drawn_id.take()) {
                 (Command::AddEntry(path), Some(id)) => Command::AddEntryAs { path, id },
+                (Command::PlaceAt { prefab, from, toward }, Some(id)) => {
+                    Command::PlaceAtAs { prefab, from, toward, id }
+                }
                 (Command::Duplicate, _) if !self.drawn_ids.is_empty() => {
                     Command::DuplicateAs(std::mem::take(&mut self.drawn_ids))
                 }
@@ -349,6 +352,11 @@ impl Editor {
             Command::Duplicate => self.duplicate(&[]),
             Command::DuplicateAs(ids) => self.duplicate(ids),
             Command::DeleteObjects => self.delete_objects(),
+            Command::PlaceAt { prefab, from, toward } => self.place_at(*prefab, *from, *toward, None),
+            Command::PlaceAtAs { prefab, from, toward, id } => {
+                self.place_at(*prefab, *from, *toward, Some(id))
+            }
+            Command::WhereUsed(id) => self.show_where_used(*id),
             Command::SelectField(picked) => self.select_field(picked),
             Command::SetShared { path, value } => match path.parse::<PropertyPath>() {
                 Ok(path) => {

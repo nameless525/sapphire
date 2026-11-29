@@ -351,7 +351,7 @@ pub(super) fn zone_shown<'a>(
 }
 
 /// A ray a command carries, or `None` if it isn't numbers.
-fn ray_of(from: [f32; 3], toward: [f32; 3]) -> Option<Ray> {
+pub(super) fn ray_of(from: [f32; 3], toward: [f32; 3]) -> Option<Ray> {
     let (origin, direction) = (Vec3::from(from), Vec3::from(toward));
     (origin.is_finite() && direction.is_finite())
         .then(|| direction.try_normalize())
@@ -366,7 +366,7 @@ fn number_at(zone: &ZoneDocument, path: &PropertyPath) -> Option<f32> {
 
 impl Editor {
     /// The current document, if it's a zone.
-    fn current_zone(&self) -> Option<AssetId> {
+    pub(super) fn current_zone(&self) -> Option<AssetId> {
         let id = self.current?;
         self.documents.get::<ZoneDocument>(id).map(|_| id)
     }

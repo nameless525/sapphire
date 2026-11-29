@@ -4,8 +4,8 @@
 //! a placement standing in its own collider would otherwise land on its own roof. Never the cooked pack, which can
 //! be older than the document.
 //!
-//! [`Ground::below`] is what [`crate::commands::Command::SnapToGround`] drops an object by; [`Ground::hit`] is a
-//! ray's first hit, for a drag from the browser to place at (T10).
+//! [`Ground::below`] is what [`crate::commands::Command::SnapToGround`] drops an object by; [`Ground::meet`] is
+//! where a ray first meets it, and on which face, for a drag from the browser to place at (T10).
 
 //!
 //! Only colliders in [`Group::World`] are ground, as [`PhysicsWorld::floor_below`] has it: a camera's or a
@@ -25,6 +25,17 @@ pub const LIFT: f32 = 0.05;
 
 /// How far a ray for the ground reaches, in metres.
 pub const REACH: f32 = 10_000.0;
+
+/// Where a ray meets the ground: [`Ground::meet`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Meeting {
+    /// It meets no collider within [`REACH`].
+    Nothing,
+    /// It starts inside a collider.
+    Inside,
+    /// It first meets one at `point`, on a face whose outward normal is `normal`.
+    At { point: Vec3, normal: Vec3 },
+}
 
 /// A zone's colliders, for rays (see the [module docs](self)).
 pub struct Ground {
@@ -53,21 +64,33 @@ impl Ground {
         Ok(Self { world: Some(world) })
     }
 
-    /// Where `ray` first meets the ground, within [`REACH`]; None for a ray that starts inside a collider, which
-    /// would meet it where it starts.
+    /// Where `ray` first meets the ground, within [`REACH`]: a ray that starts inside a collider meets it where
+    /// it starts, which is told apart from a hit.
     #[must_use]
-    pub fn hit(&self, ray: Ray) -> Option<Vec3> {
-        let world = self.world.as_ref()?;
+    pub fn meet(&self, ray: Ray) -> Meeting {
+        let Some(world) = &self.world else { return Meeting::Nothing };
         let ground = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);
-        let hit = world.cast_ray(ray.origin, ray.direction, REACH, &ground)?;
-        (hit.distance > 0.0).then_some(hit.point)
+        match world.cast_ray(ray.origin, ray.direction, REACH, &ground) {
+            None => Meeting::Nothing,
+            Some(hit) if hit.distance <= 0.0 => Meeting::Inside,
+            Some(hit) => Meeting::At { point: hit.point, normal: hit.normal },
+        }
     }
 
     /// The top of the first collider under `point`, looking down from [`LIFT`] over it. None where that's inside
     /// a collider: what's sunk deeper is the person's to lift, never a snap's.
     #[must_use]
     pub fn below(&self, point: Vec3) -> Option<Vec3> {
-        self.hit(Ray { origin: point + Vec3::Y * LIFT, direction: Vec3::NEG_Y })
+        match self.under(point) {
+            Meeting::At { point, .. } => Some(point),
+            Meeting::Nothing | Meeting::Inside => None,
+        }
+    }
+
+    /// What [`Self::below`] finds under `point`, telling a point inside a collider apart from one over nothing.
+    #[must_use]
+    pub fn under(&self, point: Vec3) -> Meeting {
+        self.meet(Ray { origin: point + Vec3::Y * LIFT, direction: Vec3::NEG_Y })
     }
 }
 

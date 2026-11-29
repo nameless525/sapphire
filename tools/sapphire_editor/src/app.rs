@@ -24,6 +24,7 @@ mod in_game;
 mod inspector;
 mod look;
 mod palette;
+mod place;
 mod problems;
 mod properties;
 mod screen;
@@ -65,6 +66,7 @@ use crate::play::{PlayRequest, Snapshot};
 use crate::preview::{self, FigureCache, Overlays, PosedFigure, View};
 use crate::run::{Frame, Run, Setup};
 use crate::shell::{Pane, PaneUi, Shell};
+use crate::thumbs::{ThumbnailFrame, Thumbnails};
 use crate::timeline::{self, Action, Drag, Part, PhaseEdge, Problem, TimelineView};
 use crate::viewport::{ViewportFrame, ViewportPane};
 
@@ -227,6 +229,10 @@ pub struct Editor {
     /// tidies the tree, which is no change anyone made.
     layout: Option<(PathBuf, Option<egui_tiles::Tree<Pane>>)>,
     browser: browser::Browser,
+    /// The browser's thumbnails (M6 T10).
+    thumbnails: Thumbnails,
+    /// Whether the pointer, a button or a scroll moved in the last pass: a thumbnail's frame then draws fewer.
+    input_moving: bool,
     properties: properties::PropertiesPanel,
     cvar_panel: cvars::CvarPanel,
     zone: zone::ZonePanel,
@@ -400,6 +406,8 @@ impl Editor {
             shell: Shell::new(),
             layout: None,
             browser: browser::Browser::default(),
+            thumbnails: Thumbnails::default(),
+            input_moving: false,
             properties: properties::PropertiesPanel::default(),
             cvar_panel: cvars::CvarPanel::default(),
             zone: zone::ZonePanel::default(),
@@ -954,6 +962,40 @@ impl Editor {
             Ok(snapshot) => self.viewport.ask(PlayRequest { snapshot, script }),
             Err(why) => self.viewport.refuse(format!("Can't play {why}")),
         }
+    }
+
+    /// What the browser's thumbnails take from a pass that's just run (M6 T10): drawn only while the viewport
+    /// shows no change and nothing's dragged.
+    pub fn thumbnail_frame(&mut self) -> ThumbnailFrame<'_> {
+        let idle =
+            !self.viewport.is_settling() && !self.documents.in_gesture() && self.browser.carried.is_none();
+        let per_frame = if self.input_moving { 1 } else { crate::thumbs::PER_FRAME };
+        let open = self.shell.is_open(Pane::Browser);
+        ThumbnailFrame {
+            thumbnails: &mut self.thumbnails,
+            content: self.content.as_deref(),
+            idle,
+            per_frame,
+            open,
+        }
+    }
+
+    /// Draws every thumbnail again on the next device: the last one went, and its textures with it.
+    pub fn forget_thumbnails(&mut self) {
+        self.thumbnails.forget_gpu();
+    }
+
+    /// The browser's thumbnails, as rows have asked for them.
+    #[must_use]
+    pub fn thumbnails(&self) -> &Thumbnails {
+        &self.thumbnails
+    }
+
+    /// Asks for `id`'s thumbnail as its row would, following the cook first: what a test does with no browser
+    /// showing.
+    pub fn ask_thumbnail(&mut self, id: AssetId, ctx: &egui::Context) -> Option<egui::TextureId> {
+        self.thumbnails.follow(self.content.as_deref(), self.cooks_landed(), &self.documents);
+        self.thumbnails.of(id, ctx)
     }
 
     /// The viewport's pane, which holds nothing of the GPU's but a texture's name.
@@ -1778,6 +1820,10 @@ impl Editor {
         ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
         egui::Panel::top("editor top").show(ui, |ui| self.top_bar(ui));
         self.cvar_panel.drawn = false;
+        self.viewport.begin_pass();
+        self.input_moving = ui.input(|input| {
+            input.pointer.is_moving() || input.pointer.any_down() || input.smooth_scroll_delta != Vec2::ZERO
+        });
         egui::CentralPanel::no_frame().show(ui, |ui| {
             // Out of the way of the panes it draws, which are the rest of `self`.
             let mut shell = std::mem::replace(&mut self.shell, Shell::taken());
@@ -1792,6 +1838,7 @@ impl Editor {
             *saved = Some(self.shell.tree.clone());
         }
         self.link.want_cvars(self.cvar_panel.drawn);
+        self.settle_carried(ui);
         self.settle_gesture(ui);
         self.settle_typed(ui);
     }

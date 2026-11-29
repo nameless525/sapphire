@@ -1,0 +1,642 @@
+//! The browser's thumbnails (M6 T10): a row's picture, drawn from what [`crate::browse::Thumbnailing`] says it's
+//! drawn from, on the device the viewport uses.
+//!
+//! There are two halves, as the viewport has. [`Thumbnails`] is the editor's, with no GPU: what each asset's
+//! thumbnail is (waiting, shown, none or failed, and why, which the row's hover says), which rows ask for as they
+//! show, and a mesh's PNG read back as an egui image once it's been drawn. [`ThumbnailView`] is the window's, on
+//! its device: each frame the viewport is idle (nothing settling, no gesture, nothing carried) it draws at most
+//! [`PER_FRAME`] of those waiting, one while the pointer, a button or a scroll moves, and takes or starts the
+//! making of its stage (below). Any other frame only polls the stage's warm-ups.
+//!
+//! - **A texture** is its index's tail level, its blocks uploaded as the renderer would upload them (a texture of
+//!   the cooked format, one level), and drawn by egui as a texture of the device's. A device that can't sample
+//!   the format ([`sapphire_render::texture::check_format`]) has none, and says why.
+//! - **A mesh** (a prefab's or a mesh's own) is drawn by a stage of its own at [`SIZE`] a side, written to its PNG
+//!   ([`crate::browse::Subject::Mesh`]) and read back from there, so it's drawn once for what it draws from. The
+//!   stage is the zone stage's, with temporal AA off (a thumbnail is one frame) and 4x MSAA. **It's made off the
+//!   frame:** when the first mesh waits on an idle frame, a worker of the warm-up pool loads its content (the
+//!   character and the sky), mounts every pack a thumbnail can draw from, makes its renderer (whose base pipelines
+//!   it builds) and starts a warm-up of every mesh key of those packs ([`Renderer::warm`]); a later frame that finds
+//!   them ready hands them to [`Stage::new_with_renderer`], which uploads the character and the sky's material on
+//!   that frame, and warms what the scene declares the same way. Only an idle frame takes it or starts a make; any
+//!   other only polls, and no mesh is drawn on it until every warm-up is done. A make let go (the pane closed, a
+//!   cook, a lost device) stops at its next step (after the load, a pack's mount or the renderer, never starting
+//!   its warm-up); the step under way runs on, so a cook landing mid-make can briefly overlap a new make with the
+//!   old one's step. A thumbnail then lays out its one mesh
+//!   ([`Scene::lay_out_zone`](sapphire_stage::scene::Scene::lay_out_zone)), whose pack's prewarm finds everything
+//!   built, and draws it. The mesh stands at [`STANDS_AT`], a kilometre off the stage's character at the origin,
+//!   framed whole from above and aside. A stand that fails fails every mesh waiting, once a cook.
+//! - **The stage stays** while rows keep asking, and goes [`QUIET`] after nothing has waited, when the browser's pane
+//!   closes, with a new cook or with a lost device: a cook stands it again rather than re-laying its packs, since its
+//!   renderer's packs are the old cook's. While it stands it holds a second renderer, with its own copy of what it
+//!   draws through, the character and sky, and the meshes of the last pack it laid out.
+//!
+//! A drawn mesh's PNG is read back the next time its row asks; nothing looks on disk for a waiting one each frame.
+//!
+//! Each is a step that holds the frame for its own length: a texture's upload, or a mesh's frame and its readback,
+//! which waits for that frame on the GPU (one frame of 128 by 128 pixels), and its PNG's write. [`ThumbnailCounts`]
+//! says how many are shown, waiting, none and failed, on the top bar, and how many the stage has drawn in all.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+
+use sapphire_assets::AssetId;
+use sapphire_assets::mesh::Mesh;
+use sapphire_assets::texture::TextureFormat;
+use sapphire_document::DocumentSet;
+use sapphire_math::{Mat4, Vec3};
+use sapphire_platform::Host;
+use sapphire_render::quality::QualitySettings;
+use sapphire_render::{Msaa, RenderSettings, Renderer, WarmUpRequest};
+use sapphire_rhi::{GpuContext, wgpu};
+use sapphire_stage::scene::LaidOut;
+use sapphire_stage::{CaptureTextures, Content, Readback, Stage, StageDesc};
+use sapphire_time::Stopwatch;
+
+use crate::browse::{Missing, Subject, Thumbnailing};
+use crate::capture::Capture;
+use crate::viewport::{OutsideView, VIEWPORT_FORMAT, ViewShow};
+
+/// A thumbnail's side, in pixels.
+pub const SIZE: u32 = 128;
+
+/// How many thumbnails a frame draws at most, and only a frame the viewport is idle.
+pub const PER_FRAME: usize = 2;
+
+/// How long the stage stays with nothing waiting before it's let go of: long enough that a browser scrolled in
+/// steps, with pauses, keeps it.
+pub const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long [`stand_thumbnail_stage`] waits for the stage's warm-up.
+const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long a thumbnail waits for its mesh's bytes on the CPU, for its bounds.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Where a mesh stands to be drawn: far from the stage's character, at the origin, and behind the camera.
+pub const STANDS_AT: Vec3 = Vec3::new(0.0, 0.0, -1000.0);
+
+/// What a thumbnail is now.
+#[derive(Clone, Debug)]
+pub enum State {
+    /// Drawn from this, once a frame has room.
+    Waiting(Subject),
+    /// Shown by egui.
+    Shown(Shown),
+    /// None for its kind (a sound, a skinned mesh), and why: nothing's wrong.
+    None(String),
+    /// Drawn to its PNG, which its row reads back the next time it asks.
+    Drawn(PathBuf),
+    /// Never drawn, though it should have been, and why.
+    Failed(String),
+}
+
+/// A thumbnail egui has.
+#[derive(Clone)]
+pub enum Shown {
+    /// A texture of the window's device, which [`ThumbnailView`] holds.
+    Native(egui::TextureId),
+    /// A PNG read back.
+    Image(egui::TextureHandle),
+}
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Native(id) => f.debug_tuple("Native").field(id).finish(),
+            Self::Image(handle) => f.debug_tuple("Image").field(&handle.id()).finish(),
+        }
+    }
+}
+
+impl Shown {
+    #[must_use]
+    pub fn id(&self) -> egui::TextureId {
+        match self {
+            Self::Native(id) => *id,
+            Self::Image(handle) => handle.id(),
+        }
+    }
+}
+
+/// How the thumbnails stand (R9): the top bar's counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThumbnailCounts {
+    pub shown: u32,
+    pub waiting: u32,
+    /// Rows of a kind that has no thumbnail: not a failure.
+    pub none: u32,
+    pub failed: u32,
+    /// Meshes the stage has drawn since the editor started: a thumbnail read back from its PNG isn't one.
+    pub drawn: u32,
+}
+
+/// The editor's half (see the [module docs](self)).
+#[derive(Debug, Default)]
+pub struct Thumbnails {
+    /// The cook's folder and its landed cooks' count it was made for, and what it said.
+    source: Option<(Option<PathBuf>, u64, Result<Thumbnailing, String>)>,
+    /// Made anew each time [`Self::source`] is: what the window's half lets go of its textures and its stage by.
+    generation: u64,
+    states: BTreeMap<AssetId, State>,
+    drawn: u32,
+}
+
+impl Thumbnails {
+    /// Follows the cook in `packs` with `cooked` of the editor's own landed in it: a new one starts every thumbnail
+    /// over, since a cooked mesh's hash names its PNG, and the index its texture's level.
+    pub fn follow(&mut self, packs: Option<&Path>, cooked: u64, documents: &DocumentSet) {
+        let same =
+            self.source.as_ref().is_some_and(|(was, count, _)| was.as_deref() == packs && *count == cooked);
+        if same {
+            return;
+        }
+        let made =
+            packs.map_or_else(|| Err("no cook".to_owned()), |packs| Thumbnailing::of(packs, documents));
+        self.source = Some((packs.map(Path::to_owned), cooked, made));
+        self.generation += 1;
+        self.states.clear();
+    }
+
+    /// Starts every thumbnail over: the device went, and the textures on it.
+    pub fn forget_gpu(&mut self) {
+        self.generation += 1;
+        self.states.clear();
+    }
+
+    /// What the thumbnails are drawn from, if the cook said.
+    #[must_use]
+    pub fn thumbnailing(&self) -> Option<&Thumbnailing> {
+        self.source.as_ref()?.2.as_ref().ok()
+    }
+
+    /// The cook's index, if there is one.
+    #[must_use]
+    pub fn index(&self) -> Option<&crate::browse::CookIndex> {
+        self.thumbnailing().map(Thumbnailing::index)
+    }
+
+    /// Why there are no thumbnails, if there aren't.
+    #[must_use]
+    pub fn why_none(&self) -> Option<&str> {
+        self.source.as_ref()?.2.as_ref().err().map(String::as_str)
+    }
+
+    /// `id`'s thumbnail, asked for by a row that shows: looked up once, waiting until it's drawn, then read back
+    /// if it was drawn to a PNG. `None` while there's none to show.
+    pub fn of(&mut self, id: AssetId, ctx: &egui::Context) -> Option<egui::TextureId> {
+        let thumbnailing = self.source.as_ref()?.2.as_ref().ok()?;
+        let state = self.states.entry(id).or_insert_with(|| match thumbnailing.subject(id) {
+            // Drawn before, for the same key: read back rather than drawn again.
+            Ok(Subject::Mesh { png, .. }) if png.is_file() => State::Drawn(png),
+            Ok(subject) => State::Waiting(subject),
+            Err(Missing::None(why)) => State::None(why),
+            Err(Missing::Failed(why)) => State::Failed(why),
+        });
+        if let State::Drawn(png) = state {
+            *state = match read_png(png) {
+                Ok(image) => State::Shown(Shown::Image(ctx.load_texture(
+                    format!("thumbnail {id}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ))),
+                Err(why) => State::Failed(why),
+            };
+        }
+        match state {
+            State::Shown(shown) => Some(shown.id()),
+            _ => None,
+        }
+    }
+
+    /// Why `id`'s row shows no thumbnail, for its hover: its state's reason, or why the browser has none at all.
+    /// `None` once it's shown.
+    #[must_use]
+    pub fn why(&self, id: AssetId) -> Option<String> {
+        match self.states.get(&id) {
+            Some(State::Shown(_) | State::Drawn(_)) => None,
+            Some(State::Waiting(_)) => Some("Waiting to be drawn, while the viewport is still".to_owned()),
+            Some(State::None(why)) => Some(format!("No thumbnail: {why}")),
+            Some(State::Failed(why)) => Some(format!("No thumbnail, though there should be: {why}")),
+            None => self.why_none().map(|why| format!("No thumbnails: {why}")),
+        }
+    }
+
+    /// `id`'s thumbnail's state, if a row has asked for it.
+    #[must_use]
+    pub fn state(&self, id: AssetId) -> Option<&State> {
+        self.states.get(&id)
+    }
+
+    #[must_use]
+    pub fn counts(&self) -> ThumbnailCounts {
+        let mut counts = ThumbnailCounts { drawn: self.drawn, ..ThumbnailCounts::default() };
+        for state in self.states.values() {
+            match state {
+                State::Waiting(_) => counts.waiting += 1,
+                // Drawn, and read back the next time its row shows.
+                State::Shown(_) | State::Drawn(_) => counts.shown += 1,
+                State::None(_) => counts.none += 1,
+                State::Failed(_) => counts.failed += 1,
+            }
+        }
+        counts
+    }
+}
+
+/// A PNG's pixels, for egui.
+fn read_png(path: &Path) -> Result<egui::ColorImage, String> {
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or("a PNG too large")?];
+    let info = reader.next_frame(&mut pixels).map_err(|error| format!("{}: {error}", path.display()))?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err(format!("{}: not 8-bit RGBA", path.display()));
+    }
+    let size = [info.width as usize, info.height as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, &pixels[..info.buffer_size()]))
+}
+
+/// What the window's half takes from the editor each frame: [`crate::Editor::thumbnail_frame`].
+pub struct ThumbnailFrame<'a> {
+    pub thumbnails: &'a mut Thumbnails,
+    /// The cook's folder.
+    pub content: Option<&'a Path>,
+    /// Nothing in the viewport is settling and nothing's being dragged: a thumbnail's frame can't hold up one
+    /// that shows a change.
+    pub idle: bool,
+    /// How many it may draw: [`PER_FRAME`], or one while input moves.
+    pub per_frame: usize,
+    /// The browser's pane is open: closed, the stage goes.
+    pub open: bool,
+}
+
+/// The window's half (see the [module docs](self)): what's on the device.
+#[derive(Default)]
+pub struct ThumbnailView {
+    /// Stood when the first mesh waits, on every pack a thumbnail can draw from.
+    stage: Option<Stage<ViewShow>>,
+    /// The stage's content and renderer, being made on the warm-up pool.
+    making: Option<Making>,
+    /// What the stage's renderer is building off the frame: no mesh is drawn until it's empty.
+    warming: Vec<WarmUpRequest>,
+    /// Why the stage couldn't stand, for this cook: every mesh waiting fails with it.
+    stand_failed: Option<String>,
+    /// Since when nothing has waited, while the stage stands.
+    quiet: Option<Stopwatch>,
+    /// The textures egui draws a texture's thumbnail from, which this holds.
+    textures: Vec<(egui::TextureId, wgpu::Texture)>,
+    generation: u64,
+}
+
+impl ThumbnailView {
+    /// The stage meshes are drawn on, once one's been drawn.
+    pub fn stage(&mut self) -> Option<&mut Stage<ViewShow>> {
+        self.stage.as_mut()
+    }
+
+    /// Whether the stage stands and is warm: a mesh can be drawn on it.
+    #[must_use]
+    pub fn is_warm(&self) -> bool {
+        self.stage.is_some() && self.warming.is_empty()
+    }
+
+    /// Whether the stage's content and renderer are being made on the warm-up pool.
+    #[must_use]
+    pub fn is_making(&self) -> bool {
+        self.making.is_some()
+    }
+
+    /// Draws at most the frame's number of the thumbnails waiting, if the frame's idle: textures at once, meshes
+    /// once the stage is warm, and takes a made stage or starts a make. Otherwise it only polls the stage's warm-ups.
+    pub fn draw(
+        &mut self,
+        gpu: &Arc<GpuContext>,
+        painter: &mut egui_wgpu::Renderer,
+        frame: ThumbnailFrame<'_>,
+    ) {
+        let ThumbnailFrame { thumbnails, content, idle, per_frame, open } = frame;
+        if thumbnails.generation != self.generation {
+            self.forget(painter);
+            self.generation = thumbnails.generation;
+        }
+        if !open {
+            self.let_the_stage_go();
+            return;
+        }
+        // What waits, looked at once: a drawn mesh is `Drawn`, so nothing here looks on disk.
+        let waiting: Vec<(AssetId, Subject)> = (thumbnails.states.iter())
+            .filter_map(|(id, state)| match state {
+                State::Waiting(subject) => Some((*id, subject.clone())),
+                _ => None,
+            })
+            .collect();
+        if waiting.is_empty() {
+            let quiet = self.quiet.get_or_insert_with(Stopwatch::start);
+            if quiet.elapsed() >= QUIET {
+                self.let_the_stage_go();
+            }
+            return;
+        }
+        self.quiet = None;
+        let meshes_wait = waiting.iter().any(|(_, subject)| matches!(subject, Subject::Mesh { .. }));
+        // Only an idle frame takes a made stage (which uploads the character and the sky's material) or starts a
+        // make, the take first, so a make is never taken on the frame that starts it.
+        if idle {
+            self.take_made(gpu, content);
+        }
+        if meshes_wait && self.stage.is_none() && self.making.is_none() && self.stand_failed.is_none() && idle
+        {
+            let packs = thumbnails.thumbnailing().map(Thumbnailing::packs).unwrap_or_default();
+            match content {
+                Some(content) => self.making = Some(make_off_the_frame(content, gpu, packs)),
+                None => self.stand_failed = Some("no cook to draw from".to_owned()),
+            }
+        }
+        if let Some(why) = &self.stand_failed {
+            for state in thumbnails.states.values_mut() {
+                if matches!(state, State::Waiting(Subject::Mesh { .. })) {
+                    *state = State::Failed(why.clone());
+                }
+            }
+        }
+        if let Some(stage) = &mut self.stage {
+            stage.renderer.take_in_warm_up();
+            let renderer = &stage.renderer;
+            self.warming.retain(|request| renderer.owns_warm_up(*request) && !renderer.is_warm(*request));
+        }
+        if !idle {
+            return;
+        }
+        let warm = self.is_warm();
+        let drawing: Vec<(AssetId, Subject)> = (waiting.into_iter())
+            .filter(|(_, subject)| warm || matches!(subject, Subject::Texture { .. }))
+            .take(per_frame)
+            .collect();
+        for (id, subject) in drawing {
+            let state = match subject {
+                Subject::Texture { .. } => match self.upload(gpu, painter, &subject) {
+                    Ok(shown) => State::Shown(shown),
+                    Err(why) => State::Failed(why),
+                },
+                Subject::Mesh { ref pack, mesh, ref png } => match self.draw_mesh(pack, mesh, png) {
+                    Ok(()) => {
+                        thumbnails.drawn += 1;
+                        State::Drawn(png.clone())
+                    }
+                    Err(why) => State::Failed(why),
+                },
+            };
+            thumbnails.states.insert(id, state);
+        }
+    }
+
+    /// The stage, once the warm-up pool has made its content and renderer: put together on this frame, which
+    /// uploads the character and the sky's material, and what its scene declares warmed off the frame.
+    fn take_made(&mut self, gpu: &Arc<GpuContext>, content: Option<&Path>) {
+        let Some(making) = &self.making else { return };
+        let made = match making.made.try_recv() {
+            Ok(made) => made,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("making it panicked".to_owned()),
+        };
+        self.making = None;
+        let stood = made.and_then(|made| {
+            let content = content.ok_or("no cook to draw from")?;
+            finish_thumbnail_stage(&Host::with_content_at(content), gpu, made)
+        });
+        match stood {
+            Ok((stage, warming)) => {
+                self.stage = Some(stage);
+                self.warming.extend(warming);
+            }
+            Err(why) => self.stand_failed = Some(format!("the thumbnails' stage didn't stand: {why}")),
+        }
+    }
+
+    /// Lets go of the stage and anything being made for it: the pane closed, or nothing's waited for [`QUIET`].
+    fn let_the_stage_go(&mut self) {
+        self.stage = None;
+        self.making = None;
+        self.warming.clear();
+    }
+
+    /// Lets go of everything on the device: a new cook, or a lost device.
+    pub fn forget(&mut self, painter: &mut egui_wgpu::Renderer) {
+        for (id, _) in self.textures.drain(..) {
+            painter.free_texture(&id);
+        }
+        self.stage = None;
+        self.making = None;
+        self.warming.clear();
+        self.stand_failed = None;
+        self.quiet = None;
+    }
+
+    /// A texture's thumbnail: its level's blocks in a texture of its own, for egui.
+    fn upload(
+        &mut self,
+        gpu: &GpuContext,
+        painter: &mut egui_wgpu::Renderer,
+        subject: &Subject,
+    ) -> Result<Shown, String> {
+        let Subject::Texture { file, vk_format, width, height, offset, bytes } = subject else {
+            return Err("not a texture".to_owned());
+        };
+        let cooked = TextureFormat::from_vk_format(*vk_format)
+            .ok_or_else(|| format!("a cooked format of no kind the editor knows ({vk_format})"))?;
+        sapphire_render::texture::check_format(gpu, cooked).map_err(|error| error.to_string())?;
+        let format = sapphire_render::texture::wgpu_format(cooked);
+        let tail = sapphire_assets::texture::TAIL_SIZE;
+        if !(1..=tail).contains(width) || !(1..=tail).contains(height) {
+            return Err(format!("a level of {width} by {height}, where a tail's is 1 to {tail} a side"));
+        }
+        let (block_width, block_height) = format.block_dimensions();
+        if width % block_width != 0 || height % block_height != 0 {
+            return Err(format!("a level of {width} by {height} isn't whole blocks of {format:?}"));
+        }
+        let block_bytes = format.block_copy_size(None).ok_or("a format of no block size")?;
+        let rows = height / block_height;
+        let row_bytes = (width / block_width).checked_mul(block_bytes).ok_or("a level too wide")?;
+        let level_bytes = rows.checked_mul(row_bytes).ok_or("a level too large")?;
+        if u64::from(level_bytes) != *bytes {
+            return Err(format!("the index's {bytes} bytes aren't a level of {width} by {height}"));
+        }
+        let read = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let start = usize::try_from(*offset).map_err(|_| "an offset past the file")?;
+        let level = start
+            .checked_add(level_bytes as usize)
+            .and_then(|end| read.get(start..end))
+            .ok_or_else(|| format!("{} is shorter than the index says", file.display()))?;
+        let size = wgpu::Extent3d { width: *width, height: *height, depth_or_array_layers: 1 };
+        let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: gpu.label("browser thumbnail"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue().write_texture(
+            texture.as_image_copy(),
+            level,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes),
+                rows_per_image: Some(rows),
+            },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let id = painter.register_native_texture(gpu.device(), &view, wgpu::FilterMode::Linear);
+        self.textures.push((id, texture));
+        Ok(Shown::Native(id))
+    }
+
+    /// Draws the mesh `mesh` of pack `pack` on the warm stage and writes it to `png`.
+    fn draw_mesh(&mut self, pack: &str, mesh: AssetId, png: &Path) -> Result<(), String> {
+        let stage = self.stage.as_mut().ok_or("no stage to draw on")?;
+        let capture = draw_thumbnail(stage, pack, mesh)?;
+        if let Some(folder) = png.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        }
+        capture.write_png(png).map_err(|error| format!("{}: {error}", png.display()))
+    }
+}
+
+/// What the warm-up pool makes of the thumbnails' stage: its content, with the packs mounted, its renderer, and
+/// the warm-up of the packs' mesh keys it started.
+type Made = Result<(Box<Content>, Box<Renderer>, WarmUpRequest), String>;
+
+/// A make on the warm-up pool, while the frame waits for it. Let go (the pane closed, a cook landed, a lost device),
+/// it tells the worker, which stops at its next step: after the load, a pack's mount or the renderer, never
+/// starting the warm-up. A step under way runs to its end.
+struct Making {
+    made: mpsc::Receiver<Made>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The stage's description: the zone stage's, temporal AA off and 4x MSAA.
+fn thumbnail_desc(host: &Host, gpu: &GpuContext) -> StageDesc {
+    let mut desc = StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default());
+    desc.settings = RenderSettings { msaa: Msaa::X4, temporal: false, ..desc.settings };
+    desc
+}
+
+/// Makes the stage's content and renderer for the cook in `content` on a worker of the warm-up pool, with each of
+/// `packs` mounted and a warm-up of their mesh keys started: what [`ThumbnailView::draw`] polls for.
+fn make_off_the_frame(content: &Path, gpu: &Arc<GpuContext>, packs: Vec<String>) -> Making {
+    let (sender, made) = mpsc::channel();
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let (content, gpu, stop) = (content.to_owned(), Arc::clone(gpu), Arc::clone(&abandoned));
+    sapphire_jobs::spawn_warm_up(move || {
+        let host = Host::with_content_at(&content);
+        let desc = thumbnail_desc(&host, &gpu);
+        let go_on = || if stop.load(Ordering::Relaxed) { Err("let go".to_owned()) } else { Ok(()) };
+        let make = || -> Made {
+            let mut content =
+                Content::new(&host, desc.character, desc.sky).map_err(|error| error.to_string())?;
+            for pack in &packs {
+                go_on()?;
+                content.mount_pack(pack).map_err(|error| error.to_string())?;
+            }
+            go_on()?;
+            let mut renderer =
+                Box::new(Renderer::new(&gpu, desc.format, desc.settings).map_err(|error| error.to_string())?);
+            go_on()?;
+            let warming = renderer.warm(&content.pipeline_inventory());
+            Ok((Box::new(content), renderer, warming))
+        };
+        let _ = sender.send(make());
+    });
+    Making { made, abandoned }
+}
+
+/// The stage from what the warm-up pool made ([`Stage::new_with_renderer`]), and the warm-ups it waits on: the
+/// packs' mesh keys, and what its scene declares.
+fn finish_thumbnail_stage(
+    host: &Host,
+    gpu: &Arc<GpuContext>,
+    (content, renderer, packs_warming): (Box<Content>, Box<Renderer>, WarmUpRequest),
+) -> Result<(Stage<ViewShow>, Vec<WarmUpRequest>), String> {
+    let desc = thumbnail_desc(host, gpu);
+    let mut stage = Stage::new_with_renderer(Arc::clone(gpu), desc, content, renderer)
+        .map_err(|error| error.to_string())?
+        .with_show(ViewShow::default());
+    stage.capture_textures = CaptureTextures::Whole;
+    let Stage { show, scene, renderer, .. } = &mut stage;
+    let declared = renderer.warm(&scene.declared_pipelines(&**show));
+    Ok((stage, vec![packs_warming, declared]))
+}
+
+/// The thumbnails' stage on the cook in `content`, made as [`ThumbnailView::draw`] makes it, on the warm-up pool,
+/// waited on until it's made and warm: for a test, or a tool with no frame to keep.
+pub fn stand_thumbnail_stage(
+    content: &Path,
+    gpu: &Arc<GpuContext>,
+    packs: &[String],
+) -> Result<Stage<ViewShow>, String> {
+    let making = make_off_the_frame(content, gpu, packs.to_vec());
+    let made = (making.made)
+        .recv_timeout(WARM_WAIT)
+        .map_err(|error| format!("the stage wasn't made: {error}"))??;
+    let (mut stage, warming) = finish_thumbnail_stage(&Host::with_content_at(content), gpu, made)?;
+    let waited = Stopwatch::start();
+    while !warming.iter().all(|request| stage.renderer.is_warm(*request)) {
+        if waited.elapsed() > WARM_WAIT {
+            return Err(format!("the stage wasn't warm after {WARM_WAIT:?}"));
+        }
+        stage.renderer.take_in_warm_up();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    Ok(stage)
+}
+
+/// The mesh `mesh` of pack `pack`, alone at [`STANDS_AT`], drawn whole from above and aside at [`SIZE`] a side.
+pub fn draw_thumbnail(stage: &mut Stage<ViewShow>, pack: &str, mesh: AssetId) -> Result<Capture, String> {
+    let Stage { scene, content, renderer, gpu, show, .. } = stage;
+    // Its pack mounted with nothing laid out, then its bytes held on the CPU before the renderer takes them,
+    // which lets go of them once it has: its bounds frame it.
+    scene.lay_out_zone(content, pack, &[], renderer, gpu).map_err(|error| error.to_string())?;
+    let remaining = || READ_WAIT;
+    let cooked = content.preload_cpu::<Mesh>(mesh, &remaining).map_err(|error| format!("{mesh}: {error}"))?;
+    let bounds = cooked.view().streams.bounds.to_native();
+    let laid = [LaidOut { mesh, transform: Mat4::from_translation(STANDS_AT) }];
+    let layout =
+        scene.lay_out_zone(content, pack, &laid, renderer, gpu).map_err(|error| error.to_string())?;
+    drop(cooked);
+    if !layout.missing.is_empty() {
+        return Err(format!("{pack} has no mesh {mesh}"));
+    }
+    let (min, max) = (Vec3::from(bounds.min), Vec3::from(bounds.max));
+    let radius = ((max - min).length() * 0.5).max(0.05);
+    let fov_y: f32 = 0.6;
+    show.outside = Some(OutsideView {
+        focus: STANDS_AT + (min + max) * 0.5,
+        yaw: 0.6,
+        pitch: 0.45,
+        distance: radius / (fov_y * 0.5).sin() * 1.05,
+        fov_y,
+    });
+    let target = stage.target(SIZE, SIZE, wgpu::TextureUsages::COPY_SRC);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let readback = Readback::new(&stage.gpu, SIZE, SIZE);
+    stage
+        .render(&view, 1.0, |graph, target| readback.record(graph, target))
+        .map_err(|error| error.to_string())?;
+    stage.check_gpu().map_err(|error| error.to_string())?;
+    let pixels = readback.read(&stage.gpu)?;
+    Ok(Capture { width: SIZE, height: SIZE, pixels })
+}

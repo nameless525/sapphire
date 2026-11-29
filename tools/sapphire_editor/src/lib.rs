@@ -23,6 +23,7 @@
 //! (`docs/development-iteration.md`).
 
 pub mod app;
+pub mod browse;
 pub mod capture;
 pub mod cli;
 pub mod commands;
@@ -47,6 +48,7 @@ pub mod run;
 pub mod screen;
 pub mod sequence;
 pub mod shell;
+pub mod thumbs;
 pub mod timeline;
 pub mod viewport;
 

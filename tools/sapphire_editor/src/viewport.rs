@@ -560,6 +560,8 @@ pub struct ViewportPane {
     wanted: Option<(u32, u32)>,
     /// Where that pass put them.
     rect: Option<egui::Rect>,
+    /// Whether the pane drew in the pass going on (M6 T10).
+    drawn_this_pass: bool,
     /// What egui knows the frame by, once there is one.
     texture: Option<egui::TextureId>,
     /// Why there's nothing to show, or what's wrong with what is.
@@ -621,6 +623,7 @@ impl ViewportPane {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Viewport"));
         self.rect = Some(rect);
+        self.drawn_this_pass = true;
         self.wanted = (size.0 > 0 && size.1 > 0).then_some(size);
         let taken = self.texture.is_some() && pointer(&response, self.camera.as_ref(), rect);
         if response.dragged() && !taken {
@@ -690,6 +693,18 @@ impl ViewportPane {
     #[must_use]
     pub fn rect(&self) -> Option<egui::Rect> {
         self.rect
+    }
+
+    /// Starts a pass: the pane hasn't drawn in it yet (M6 T10).
+    pub fn begin_pass(&mut self) {
+        self.drawn_this_pass = false;
+    }
+
+    /// Whether the pane drew in this pass, so its rect and camera are what's on the screen, rather than a pane
+    /// behind a tab or closed (M6 T10).
+    #[must_use]
+    pub fn drawn_this_pass(&self) -> bool {
+        self.drawn_this_pass
     }
 
     /// Why there's nothing to show, or what's wrong with what is.

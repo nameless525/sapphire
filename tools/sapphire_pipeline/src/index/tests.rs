@@ -126,3 +126,13 @@ fn bumping_a_stage_the_index_holds_or_changing_a_row_misses_the_kept_index() {
     assert!(key(&STAGES, &changed, Cook::Desktop, &assets, &sidecars) != kept, "a changed row");
     assert!(key(&STAGES, &rows, Cook::Mobile, &assets, &sidecars) != kept, "each cook its own index");
 }
+
+/// The editor reads this index with a reader of its own, which can't link the pipeline
+/// (`sapphire_editor::browse::INDEX_VERSION`, M6 T10): a new version here is one there too, in the same change.
+#[test]
+fn the_editors_reader_is_at_this_version() {
+    assert_eq!(
+        VERSION, 1,
+        "the index's version changed: change sapphire_editor::browse::INDEX_VERSION and its reader with it"
+    );
+}

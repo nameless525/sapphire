@@ -68,6 +68,15 @@ impl Editor {
             ui.label(words);
             ui.separator();
             self.cook_status(ui);
+            let counts = self.thumbnails.counts();
+            if counts.shown + counts.waiting + counts.failed > 0 {
+                ui.separator();
+                let text = format!(
+                    "thumbnails {} shown, {} waiting, {} failed",
+                    counts.shown, counts.waiting, counts.failed
+                );
+                ui.label(RichText::new(text).small().color(Color32::from_gray(150)));
+            }
         });
         if self.quit == Quit::Asking {
             ui.horizontal_wrapped(|ui| {

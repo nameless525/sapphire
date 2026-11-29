@@ -668,6 +668,31 @@
                 rows: ["gpu frame", "gpu main", "received map slots", "received capsule slots"],
                 settles: ["P1"],
             ),
+            // P2: an outline hull's shadow in one compare read of the cascade (M6 P2), on the district's fight by
+            // `df-switches`' exact arguments, on both desktop tiers: the one read against the path before it
+            // (`--hull-shadow both`: the cascades' tent and the received slots, both computed and one selected)
+            // and against no hull shadow at all (B6's switch). The kill line reads `no-hull-shadow` against `both`
+            // on Desktop-High (main under 0.03 ms kills it, and P2 lands as cleanup with P3), the done when `one`
+            // against `both` (main p50 and p95), the share it recovers of the switch's.
+            (
+                name: "hull-shadow",
+                about: "the district's fight on both desktop tiers with the hulls' shadow in one read, against the path before it and against none",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "one", args: []),
+                    (name: "both", args: ["--hull-shadow", "both"]),
+                    (name: "no-hull-shadow", args: ["--measure-no-hull-shadow"]),
+                ],
+                rows: ["gpu frame", "gpu main"],
+                settles: ["P2"],
+            ),
         ],
     ),
 )

@@ -11,9 +11,9 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     CascadeCache, CharacterSwitches, ColorVision, CullPose, CullingMode, CullingThresholds, DebugView,
-    DrawRuns, EffectScale, FoliageSettings, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath,
-    LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings,
-    ShadowSettings, Upscaler, Weather, Wind,
+    DrawRuns, EffectScale, FoliageSettings, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch,
+    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants,
+    RenderSettings, ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -80,6 +80,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-one-received-slot    Another character's shadow from the first slot alone
   --measure-no-hull-shadow       Outline hulls take no shadow
   --measure-unlit-hulls          Outline hulls unlit
+  --hull-shadow one|both         Hulls' shadow: one read, or the path before P2
   --measure-one-ramp-row         One ramp row at full night
   --measure-material-read <how>  two-levels, fractional or whole
   --measure-one-hair-style       Hair's own highlight style alone
@@ -1823,6 +1824,18 @@ impl Options {
                         "--measure-control-unbound" => switches.control_unbound = true,
                         _ => options.measure_pixels = true,
                     }
+                }
+                "--hull-shadow" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the hulls' shadow, which only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.character_switches.hull_shadow = match value(name)?.as_str() {
+                        "one" => HullShadow::One,
+                        "both" => HullShadow::Both,
+                        other => return Err(format!("{name} expects one or both, got {other:?}")),
+                    };
                 }
                 "--measure-unfolded-overlays" => {
                     if cfg!(not(feature = "dev")) {
@@ -4895,17 +4908,18 @@ mod tests {
         );
     }
 
-    /// M6 B6: each `--measure-*` flag sets its one switch in a dev build, the default is the shipping pixel, and
+    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`) sets its one switch in a dev build, the default is the shipping pixel, and
     /// a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 13] = [
+        let flags: [&[&str]; 14] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
             &["--measure-one-received-slot"],
             &["--measure-no-hull-shadow"],
             &["--measure-unlit-hulls"],
+            &["--hull-shadow", "both"],
             &["--measure-one-ramp-row"],
             &["--measure-material-read", "whole"],
             &["--measure-one-hair-style"],
@@ -4948,6 +4962,9 @@ mod tests {
             assert!(parse(&["--measure-material-read", "bilinear"]).unwrap_err().contains("fractional"));
             let both = switches(&["--measure-no-rim", "--measure-unlit-hulls"]);
             assert!(both.no_rim && both.unlit_hulls && !both.no_hull_shadow);
+            assert!(switches(&["--hull-shadow", "one"]).is_shipping(), "one read is the shipping line");
+            assert_eq!(switches(&["--hull-shadow=both"]).hull_shadow, HullShadow::Both);
+            assert!(parse(&["--hull-shadow", "two"]).unwrap_err().contains("one or both"));
         }
     }
 }

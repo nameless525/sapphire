@@ -792,6 +792,7 @@ Read against the plan's order:
 | `light-latch` | DH, DL | held, latched | S1's done when (latched shadows within 0.3 ms of held at p95), S2's measure first | | | |
 | `received-slots` | DH | base (two maps), four-maps, own-shadows | P1's kill line (own-shadows against four-maps) and done when (base against four-maps) | | | |
 | `received-slots-party` | DH | base (two maps), four-maps | P1: what the cap takes in the party fight | | | |
+| `hull-shadow` | DH, DL | one (the hulls' one read), both (the path before P2), no-hull-shadow | P2's kill line (no-hull-shadow against both, DH main) and done when (one against both, main p50 and p95) | | | |
 
 **The batch's runs that settle a package** (named by their `settles` in `bench/scale.ron`), read from the batch's own report:
 

@@ -568,6 +568,9 @@
 //! - `--measure-one-received-slot`: another character's shadow from the first received slot alone (P1).
 //! - `--measure-no-hull-shadow`: outline hulls take no cast or received shadow (P2); `--measure-unlit-hulls`:
 //!   they are their line's color, unlit.
+//! - `--hull-shadow one|both`: how outline hulls take their shadow (P2's arm): `one`, the default and the
+//!   shipping line, one compare read of the cascade (a face's line its face's shadow, no other character's);
+//!   `both` the line before P2, the cascades' tent and the received slots computed and one selected.
 //! - `--measure-one-ramp-row`: a frame at full night reads one ramp row (P3).
 //! - `--measure-material-read two-levels|fractional|whole`: how material textures are read: the shipping two
 //!   whole levels, one read at the fractional level or one at the nearest whole level (P4).

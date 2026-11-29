@@ -13,6 +13,7 @@ use sapphire_gameplay::replay::{
     CINEMATIC, CUTSCENE, Player, Recording, Replay, SCENARIOS, Scenario, ScenarioError, ScenarioSetup,
     StepAllocated, add_melee_buttons, find_scenario, find_script, melee,
 };
+use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterController, CharacterWorld,
     CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId, INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep,
@@ -382,6 +383,59 @@ fn mantles_and_their_probes_in_the_step_do_not_allocate_from_the_first_tick() {
     let stats = sim.stats();
     assert_eq!(stats.mantles_started, 2, "a low mantle and a high one: {stats:?}");
     assert!(stats.ledges_refused > 0 && stats.ledge_casts > 0, "and the wall refused: {stats:?}");
+}
+
+/// The heroine on a zone's terrain (M6 W12b), counted from the first step: over its hills, against its cliff
+/// pressing jump, and a second character dropped into its hole, every move, probe and cast of them a walk over
+/// height fields.
+#[test]
+fn characters_on_terrain_do_not_allocate_from_the_first_tick() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let cooked = support::terrain::cooked();
+    let statics = zone_statics(None, Some(support::terrain::archived(&cooked))).expect("good");
+    let mut sim = Simulation::new(SimConfig::default());
+    sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds")).expect("room");
+    let set = sapphire_gameplay::replay::player_moves().expect("the heroine's moves");
+    let profile = set.movement().copied().unwrap_or_default();
+    let controller = Some(sim.add_controller_profile(&profile).expect("a good one"));
+    let moves = Some(sim.add_move_set(set));
+    let on_ground = |x: f32, z: f32| Vec3::new(x, support::terrain::ground(x, z) + 0.3, z);
+    let heroine = sim
+        .spawn(ActorSpawn { position: on_ground(14.0, 14.0), moves, controller, ..ActorSpawn::default() })
+        .expect("room");
+    let hole = Vec3::new(5.5, 0.0, 5.0);
+    let faller = sim
+        .spawn(ActorSpawn { position: on_ground(hole.x, hole.z), controller, ..ActorSpawn::default() })
+        .expect("room");
+    let stick = sapphire_gameplay::Stick::new;
+    // East to the cliff, north, west over the hills, south: each leg's last tick and its stick.
+    let legs = [(90, stick(127, 0)), (200, stick(0, 127)), (330, stick(-127, 0)), (450, stick(0, -127))];
+    let ticks: Vec<TickActions> = (0..450u32)
+        .map(|tick| {
+            let (_, stick) = legs.iter().copied().find(|(end, _)| tick < *end).expect("a leg");
+            let buttons = if tick % 40 == 39 { Buttons::JUMP } else { Buttons::NONE };
+            let mut actions = TickActions::NEUTRAL;
+            actions.set(heroine, ActorActions { buttons, stick }).expect("room");
+            actions
+        })
+        .collect();
+
+    let ((), counts) = alloc::count_in_scope(|| {
+        for actions in &ticks {
+            sim.step(actions);
+            let _ = sim.checksum();
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "450 steps allocated {} times", counts.allocations);
+    assert_eq!(sim.stats().allocations, 0, "and the stat agrees");
+    let at = |actor: ActorId| sim.actor(actor).expect("there").position;
+    // Her legs go round and come most of the way back.
+    assert!(at(heroine).distance(on_ground(14.0, 14.0)) > 3.0, "she went somewhere: {}", at(heroine));
+    let fallen = support::terrain::ground(hole.x, hole.z) - at(faller).y;
+    assert!(fallen > 20.0, "through the hole: {} m under the ground", fallen);
 }
 
 /// A climbable wall 3 m tall, its face at z 1 facing −Z across x −3 to 3, with a climbable wing standing out from

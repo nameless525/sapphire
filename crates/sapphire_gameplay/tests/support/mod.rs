@@ -2,6 +2,7 @@
 //! content's moves, with buttons that slow clocks and spawn actors, on a fixed schedule.
 
 pub mod mesh_arena;
+pub mod terrain;
 
 use sapphire_gameplay::replay;
 use sapphire_gameplay::{ActorActions, ActorId, Buttons, SimConfig, Simulation, Stick, TickActions};

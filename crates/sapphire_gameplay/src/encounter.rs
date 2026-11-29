@@ -51,6 +51,7 @@ use crate::party::Party;
 use crate::resolve::Fighter;
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
+use crate::zone::zone_statics;
 
 /// What a zone's spawners and encounters stand on, from whoever gives a simulation the zone.
 #[derive(Clone, Copy, Debug)]
@@ -471,15 +472,25 @@ impl SimZone {
         })
     }
 
-    /// The physics world a zone's `colliders` make, if it names any.
+    /// The physics world a zone's `colliders` and terrain make ([`zone_statics`]), if it has either.
     pub(crate) fn physics_of<'a>(
         zone: &ArchivedZone,
         capacity: usize,
         read: &mut impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<Option<PhysicsWorld>, ZoneStartError> {
-        let Some(id) = zone.simulation.colliders.as_ref().copied() else { return Ok(None) };
-        let bytes = read(id).ok_or(ZoneError::NotLoaded { what: "collider set", id })?;
-        Ok(Some(PhysicsWorld::from_cooked(ColliderSet::read(bytes)?, capacity)?))
+        let simulation = &zone.simulation;
+        let set = match simulation.colliders.as_ref().copied() {
+            Some(id) => {
+                let bytes = read(id).ok_or(ZoneError::NotLoaded { what: "collider set", id })?;
+                Some(ColliderSet::read(bytes)?)
+            }
+            None => None,
+        };
+        let terrain = simulation.terrain.as_ref();
+        if set.is_none() && terrain.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(PhysicsWorld::new(zone_statics(set, terrain)?, capacity)?))
     }
 
     /// How many times the triggers whose event is `event` have fired, all told, in this run in this zone:

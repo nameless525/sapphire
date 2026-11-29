@@ -40,7 +40,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetId, UnmountReport};
 use sapphire_colliders::ColliderSet;
 use sapphire_core::Name;
-use sapphire_gameplay::zone::ZoneId;
+use sapphire_gameplay::zone::{ZoneId, zone_statics};
 use sapphire_physics::PhysicsWorld;
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::{Scene, ZoneLoad, ZoneTarget};
@@ -461,20 +461,20 @@ impl Fight {
     }
 }
 
-/// What the stage stands on in zone `zone`: its colliders, as the simulation's are, or none.
+/// What the stage stands on in zone `zone`: its colliders and its terrain, as the simulation's are, or none.
 fn zone_ground(content: &Content, zone: AssetId) -> Result<Arc<PhysicsWorld>, String> {
     let bytes = content.cooked_bytes(zone).ok_or_else(|| format!("zone {zone} isn't loaded"))?;
     let read = sapphire_zone::Zone::read(bytes).map_err(|error| error.to_string())?;
-    let world = match read.simulation.colliders.as_ref().copied() {
+    let set = match read.simulation.colliders.as_ref().copied() {
         Some(id) => {
             let bytes =
                 content.cooked_bytes(id).ok_or_else(|| format!("zone {zone}'s colliders aren't loaded"))?;
-            let set = ColliderSet::read(bytes).map_err(|error| error.to_string())?;
-            PhysicsWorld::from_cooked(set, 0).map_err(|error| error.to_string())?
+            Some(ColliderSet::read(bytes).map_err(|error| error.to_string())?)
         }
-        None => PhysicsWorld::new(Vec::new(), 0).map_err(|error| error.to_string())?,
+        None => None,
     };
-    Ok(Arc::new(world))
+    let statics = zone_statics(set, read.simulation.terrain.as_ref()).map_err(|error| error.to_string())?;
+    Ok(Arc::new(PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?))
 }
 
 #[cfg(test)]

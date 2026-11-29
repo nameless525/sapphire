@@ -7485,6 +7485,8 @@ mod animation_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod terrain_ground_tests;
+#[cfg(test)]
 mod terrain_tests;
 #[cfg(test)]
 mod zone_tests;

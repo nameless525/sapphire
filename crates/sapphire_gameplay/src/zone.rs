@@ -1,6 +1,7 @@
 //! Zones in the simulation (M3 W4): what a transition does to the fixed step.
 //!
-//! A zone is simulation data as well as cells: its colliders, its navmesh and the spawners it arrives at.
+//! A zone is simulation data as well as cells: its colliders and its terrain's field ([`zone_statics`], M6
+//! W12b), its navmesh and the spawners it arrives at.
 //! [`ZoneGround`] is those, built from a zone's cooked bytes between steps. A simulation holds what it might
 //! enter on its shelf ([`Simulation::add_zone`](crate::Simulation::add_zone)), and
 //! [`Simulation::enter_zone`](crate::Simulation::enter_zone) swaps one in, between two steps:
@@ -25,13 +26,16 @@
 //!
 //! Nothing here runs in a step, so the shelf and a swap may allocate.
 
-use sapphire_colliders::ColliderError;
+use sapphire_colliders::{ArchivedColliderSet, ColliderError};
 use sapphire_ecs::prelude::*;
 use sapphire_math::Vec3;
 use sapphire_navmesh::NavMeshError;
-use sapphire_physics::{ColliderSet, PhysicsWorld, WorldError};
+use sapphire_physics::{
+    ColliderId, ColliderSet, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticShape, WorldError,
+};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
+use sapphire_zone::terrain::ArchivedCookedTerrainField;
 use sapphire_zone::{Zone, ZoneError};
 
 use crate::actions::Controls;
@@ -48,6 +52,57 @@ use crate::navigation::{SimNavigation, WalkPath};
 use crate::party::Party;
 use crate::resolve::Fighter;
 use crate::timeline::TimelineRun;
+
+/// The static colliders a zone stands on: its collider set's, each by its place in the set, then its terrain's
+/// ([`terrain_colliders`]), with IDs after the set's. A zone with no terrain is its set's alone, exactly as
+/// [`PhysicsWorld::from_cooked`] builds it, so its statics' digest and every replay on it stay as they were.
+pub fn zone_statics(
+    set: Option<&ArchivedColliderSet>,
+    terrain: Option<&ArchivedCookedTerrainField>,
+) -> Result<Vec<StaticCollider>, WorldError> {
+    let mut statics = match set {
+        Some(set) => StaticCollider::from_cooked(set)?,
+        None => Vec::new(),
+    };
+    if let Some(field) = terrain {
+        let first = ColliderId(statics.len() as u32);
+        statics.extend(terrain_colliders(field, first));
+    }
+    Ok(statics)
+}
+
+/// A terrain's field in the collision world (M6 W12b): a [`HeightField`] a cell, in the field's cell order, with
+/// IDs from `first`, each in [`Group::World`] alone, so no climb cast ever takes it for a face
+/// (`Group::Climbable` is a tag on scenery a document chooses). A cell's collider stands at its −X −Z corner,
+/// unrotated, with every sample's height and the holes as cooked: the field's 16-bit values are copied, never
+/// decoded here, and [`HeightField::height`] decodes them by the cook's own rule
+/// ([`sapphire_zone::terrain::metres`]). One collider a cell, so the statics' tree culls cells and a sweep walks
+/// only the squares of the cells it reaches.
+pub fn terrain_colliders(
+    field: &ArchivedCookedTerrainField,
+    first: ColliderId,
+) -> impl Iterator<Item = StaticCollider> + '_ {
+    let (side, spacing) = (field.side.to_native(), field.spacing.to_native());
+    let size = (side - 1) as f32 * spacing;
+    let (height_min, height_max) = (field.height_min.to_native(), field.height_max.to_native());
+    field.cells.iter().zip(first.0..).map(move |(cell, id)| {
+        let [x, z] = cell.coord();
+        StaticCollider {
+            id: ColliderId(id),
+            shape: StaticShape::HeightField(HeightField {
+                spacing,
+                columns: side,
+                rows: side,
+                height_min,
+                height_max,
+                heights: cell.heights.iter().map(|value| value.to_native()).collect(),
+                holes: cell.holes.iter().map(|word| word.to_native()).collect(),
+            }),
+            pose: Pose::at(Vec3::new(x as f32 * size, 0.0, z as f32 * size)),
+            memberships: Group::World.mask(),
+        }
+    })
+}
 
 /// A row of a simulation's shelf: what [`Simulation::add_zone`](crate::Simulation::add_zone) gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,13 +225,14 @@ impl ZoneGround {
         let archived = Zone::read(zone)?;
         let digest = archived.simulation_digest(&mut read)?;
         let simulation = &archived.simulation;
-        let physics = match simulation.colliders.as_ref().copied() {
+        let set = match simulation.colliders.as_ref().copied() {
             Some(id) => {
                 let bytes = read(id).ok_or(ZoneLoadError::NotLoaded { what: "colliders", id })?;
-                PhysicsWorld::from_cooked(ColliderSet::read(bytes)?, 0)?
+                Some(ColliderSet::read(bytes)?)
             }
-            None => PhysicsWorld::new(Vec::new(), 0)?,
+            None => None,
         };
+        let physics = PhysicsWorld::new(zone_statics(set, simulation.terrain.as_ref())?, 0)?;
         let navigation = match simulation.navigation.as_ref().copied() {
             Some(id) => {
                 let bytes = read(id).ok_or(ZoneLoadError::NotLoaded { what: "navmesh", id })?;

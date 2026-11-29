@@ -56,6 +56,8 @@ sapphire_rhi.workspace = true
 sapphire_sequencer.workspace = true
 sapphire_time.workspace = true
 sapphire_ui.workspace = true
+# The effects library `--effect-library` reads (M6 T14).
+sapphire_vfx.workspace = true
 sapphire_world.workspace = true
 png.workspace = true
 profiling.workspace = true

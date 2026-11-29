@@ -70,6 +70,9 @@ Common options:
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
+  --effect <name>@<seconds> One effect still at a time in front of the look-dev character (offscreen)
+  --effect-library <file>   The effects library --effect names, in place of the shipped one
+  --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -275,6 +278,55 @@ impl TownLookFiles {
     }
 }
 
+/// `--effect`, `--effect-library` and `--effect-place`: the effect the look-dev stage shows still (M6 T14).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EffectFlags {
+    /// The effect's name in its library.
+    pub name: String,
+    /// Ticks of the fixed step since it started.
+    pub ticks: u32,
+    /// The library's document, or `None` for the shipped one.
+    pub library: Option<PathBuf>,
+    pub place: sapphire_stage::vfx::EffectPlace,
+}
+
+impl EffectFlags {
+    /// `<name>@<seconds>`, at the nearest tick.
+    fn parse(raw: &str) -> Result<Self, String> {
+        let wrong = |why: String| format!("--effect expects <name>@<seconds>, got {raw:?}: {why}");
+        let (name, seconds) = raw.rsplit_once('@').ok_or_else(|| wrong("no @".to_owned()))?;
+        if name.is_empty() {
+            return Err(wrong("no name".to_owned()));
+        }
+        let seconds: f32 = seconds.parse().map_err(|_| wrong(format!("{seconds:?} isn't a number")))?;
+        let ticks = sapphire_stage::vfx::EffectAt::ticks_of(seconds).map_err(wrong)?;
+        Ok(Self { name: name.to_owned(), ticks, ..Self::default() })
+    }
+
+    /// The effect as the look-dev stage takes it, its library read: a document that can't be read, isn't valid or
+    /// hasn't the effect says which and why.
+    pub fn read(&self) -> Result<sapphire_stage::vfx::EffectAt, String> {
+        let library = match &self.library {
+            None => sapphire_vfx::EffectLibrary::default_effects(),
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| format!("--effect-library {}: {error}", path.display()))?;
+                sapphire_vfx::EffectLibrary::from_ron(&text)
+                    .map_err(|error| format!("--effect-library {}: {error}", path.display()))?
+            }
+        };
+        if library.find(&self.name).is_none() {
+            return Err(format!("--effect {}: the library has no such effect", self.name));
+        }
+        Ok(sapphire_stage::vfx::EffectAt {
+            library: std::sync::Arc::new(library),
+            effect: self.name.clone(),
+            place: self.place,
+            ticks: self.ticks,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Options {
     /// Exit after this many presented frames.
@@ -394,6 +446,11 @@ pub(crate) struct Options {
     /// A partial day (a biome's) lies over the town's day instead ([`scene::TownLook::take_day`]). Needs
     /// `--look-dev`.
     pub town_look: TownLookFiles,
+    /// `--effect <name>@<seconds>`, `--effect-library <file>` and `--effect-place ground|hit`: one effect of a
+    /// library, the shipped one unless it names another, still at a time in front of the look-dev character (M6 T14,
+    /// [`sapphire_stage::vfx::EffectAt`]), as the editor's effects pane shows it. Needs `--look-dev` and an offscreen
+    /// mode, and not `--vfx` or `--cues`, whose effects it would replace.
+    pub effect: Option<EffectFlags>,
     /// `--hud fixed|live`, `--hud-insets`, `--hud-scale`, `--hud-paused` and `--hud-energy`: the combat HUD over the scene
     /// (M2 I2).
     pub hud: Option<HudOptions>,
@@ -1285,6 +1342,21 @@ impl Options {
                 }
                 "--day" => options.town_look.day = Some(PathBuf::from(value("--day")?)),
                 "--light-rigs" => options.town_look.light_rigs = Some(PathBuf::from(value("--light-rigs")?)),
+                "--effect" => {
+                    let parsed = EffectFlags::parse(&value("--effect")?)?;
+                    let flags = options.effect.get_or_insert_with(EffectFlags::default);
+                    (flags.name, flags.ticks) = (parsed.name, parsed.ticks);
+                }
+                "--effect-library" => {
+                    let path = PathBuf::from(value("--effect-library")?);
+                    options.effect.get_or_insert_with(EffectFlags::default).library = Some(path);
+                }
+                "--effect-place" => {
+                    let raw = value("--effect-place")?;
+                    let place = sapphire_stage::vfx::EffectPlace::from_name(&raw)
+                        .ok_or_else(|| format!("--effect-place expects ground or hit, got {raw:?}"))?;
+                    options.effect.get_or_insert_with(EffectFlags::default).place = place;
+                }
                 "--character-rig" => options.character_rig = Some(value("--character-rig")?),
                 "--shade-hue" => options.shade_hue = Some(parse_shade_hue(&value("--shade-hue")?)?),
                 "--camera-rim" => {
@@ -2643,6 +2715,26 @@ impl Options {
         if options.zone.is_some() && mode.is_none() {
             return Err("--zone draws offscreen: with --capture, --bench or --offscreen".to_owned());
         }
+        if let Some(effect) = &options.effect {
+            if effect.name.is_empty() {
+                return Err(
+                    "--effect-library and --effect-place say of --effect's effect: they need --effect"
+                        .to_owned(),
+                );
+            }
+            if options.look_dev.is_none() || mode.is_none() {
+                return Err(
+                    "--effect stands on the look-dev stage offscreen: it needs --look-dev and --capture, \
+                     --bench or --offscreen"
+                        .to_owned(),
+                );
+            }
+            if options.vfx.is_some() || options.cues {
+                return Err(
+                    "--effect shows one effect in place of what plays: not with --vfx or --cues".to_owned()
+                );
+            }
+        }
         let benching = matches!(mode, Some(OffscreenMode::Bench { .. }));
         let fight = matches!(options.combat, Some(CombatOption::Replay { .. } | CombatOption::Fight { .. }));
         let bench_of_a_load = benching && (fight || options.zone.is_some());
@@ -3379,6 +3471,39 @@ mod tests {
         let (options, _) = parse(&["--look-dev", "hero", "--day", "no/such_day.ron"]).expect("flags");
         let error = options.town_look.read().expect_err("no such file");
         assert!(error.contains("--day no/such_day.ron"), "{error}");
+    }
+
+    /// An effect still at a time is the look-dev stage's, offscreen, by name and seconds, from the shipped library or
+    /// another, on the ground or at a hit (M6 T14).
+    #[test]
+    fn an_effect_is_named_at_a_time_on_the_look_dev_stage() {
+        use sapphire_stage::vfx::EffectPlace;
+        let flags = |extra: &[&str]| {
+            let mut args = vec!["--look-dev", "hero", "--capture", "a.png"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let (options, _) = flags(&["--effect", "hit_spark@0.25", "--effect-place", "hit"]).expect("flags");
+        let effect = options.effect.expect("an effect");
+        assert_eq!((effect.name.as_str(), effect.ticks, effect.place), ("hit_spark", 15, EffectPlace::Hit));
+        let shown = effect.read().expect("the shipped library has it");
+        assert_eq!((shown.effect.as_str(), shown.ticks), ("hit_spark", 15));
+        let (options, _) = flags(&["--effect", "nothing@1"]).expect("flags");
+        assert!(options.effect.expect("an effect").read().unwrap_err().contains("no such effect"));
+        let (options, _) =
+            flags(&["--effect", "dust_puff@1", "--effect-library", "no/such.effects.ron"]).unwrap();
+        assert!(options.effect.expect("an effect").read().unwrap_err().contains("--effect-library no/such"));
+        assert_eq!(flags(&[]).unwrap().0.effect, None);
+        for wrong in ["hit_spark", "@1", "hit_spark@-1", "hit_spark@soon", "hit_spark@61"] {
+            assert!(flags(&["--effect", wrong]).is_err(), "{wrong}");
+        }
+        assert!(flags(&["--effect-place", "hit"]).unwrap_err().contains("need --effect"));
+        assert!(flags(&["--effect", "hit_spark@0", "--effect-place", "sky"]).is_err());
+        assert!(flags(&["--effect", "hit_spark@0", "--vfx", "dust"]).unwrap_err().contains("--vfx"));
+        assert!(parse(&["--look-dev", "hero", "--effect", "hit_spark@0"]).unwrap_err().contains("offscreen"));
+        assert!(
+            parse(&["--capture", "a.png", "--effect", "hit_spark@0"]).unwrap_err().contains("--look-dev")
+        );
     }
 
     /// A ragdoll drop is the look-dev character's, over a clip, on its own bed (M6 A10).

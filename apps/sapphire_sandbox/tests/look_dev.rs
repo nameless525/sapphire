@@ -118,3 +118,106 @@ fn a_look_dev_capture_of_a_day_draws_the_typed_stands_capture_at_every_tier() {
     // As two look-dev captures of one day agree: by a code or two in at most a few pixels.
     assert!(apart.iter().all(|(_, _, most, differ)| *most <= 4 && *differ <= 24), "{apart:?}");
 }
+
+/// `sapphire_sandbox --look-dev hero --effect <name>@<seconds> --effect-library <file> --capture` (M6 T14) draws, at
+/// every tier, what the typed stand with that effect at that time draws ([`LookDevDesc::effect`]), as two look-dev
+/// captures agree: the capture the editor's effects pane is held to, of a library edited as the pane saves one.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+#[allow(clippy::print_stdout, reason = "the counts are for a person reading --nocapture")]
+fn a_look_dev_capture_of_an_effect_draws_the_typed_stands_capture_at_every_tier() {
+    use sapphire_stage::vfx::{EffectAt, EffectPlace};
+    use sapphire_vfx::EffectLibrary;
+    let workspace = workspace();
+    let cook = workspace.join("target").join("content").join("desktop");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("look_dev_effect");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("a folder");
+    // The shipped library with its first flash's size key moved, as a drag in the effects pane saves it.
+    let shipped =
+        fs::read_to_string(workspace.join("crates/sapphire_vfx/default_effects.ron")).expect("the library");
+    let (was, now) =
+        ("size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]", "size: [(0.0, 0.04), (0.4, 0.4), (1.0, 0.07)]");
+    assert_eq!(shipped.matches(was).count(), 1, "hit_spark's flash");
+    let text = shipped.replace(was, now);
+    let file = dir.join("edited.effects.ron");
+    fs::write(&file, &text).expect("a library");
+    let library = Arc::new(EffectLibrary::from_ron(&text).expect("a library"));
+    // 0.05 s is 3 ticks of the fixed step, with the flash still up.
+    let ticks = 3;
+    let host = Host::with_content_at(&cook);
+    let gpu = Arc::new(headless_gpu().expect("a GPU"));
+    let mut apart = Vec::new();
+    for tier in TierId::ALL {
+        let png = dir.join(format!("effect_{}.png", tier.key()));
+        let output = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
+            .current_dir(&workspace)
+            .args(["--look-dev", "hero", "--tier", tier.key(), "--time-of-day", "13"])
+            .args(["--effect", "hit_spark@0.05", "--effect-library"])
+            .arg(&file)
+            .arg("--capture")
+            .arg(&png)
+            .args(["--capture-ticks", "0", "--capture-frames", &FRAMES.to_string()])
+            .args(["--size", &format!("{}x{}", SIZE.0, SIZE.1)])
+            .env("SAPPHIRE_CONTENT_DIR", &cook)
+            .env_remove("RUST_LOG")
+            .output()
+            .expect("the sandbox runs");
+        assert!(output.status.success(), "{}: {}", tier.name(), String::from_utf8_lossy(&output.stderr));
+        let sandbox = read_png(&png);
+        let typed = |effect: Option<EffectAt>| {
+            let mut desc = LookDevDesc::new(
+                &host,
+                &gpu,
+                (Shot::Hero, tier, 13.0),
+                TownLook::default(),
+                game_combat::playable::KIND,
+            );
+            desc.effect = effect;
+            let mut stage = lookdev::stand(&host, Arc::clone(&gpu), desc).expect("the typed stand");
+            assert_eq!(stage.quality.active().id, tier);
+            let pixels = lookdev::capture(&mut stage, SIZE, FRAMES).expect("its capture");
+            let built = stage.renderer.stats().pipelines;
+            assert_eq!(
+                (built.first_use_builds, built.frame_thread_builds, built.frame_waits),
+                (0, 0, 0),
+                "{}: {}",
+                tier.name(),
+                stage.renderer.first_use_report()
+            );
+            pixels
+        };
+        let effect = EffectAt {
+            library: Arc::clone(&library),
+            effect: "hit_spark".to_owned(),
+            place: EffectPlace::Ground,
+            ticks,
+        };
+        let with = typed(Some(effect.clone()));
+        let apart_of = |one: &[u8], other: &[u8]| {
+            let (mut most, mut differ) = (0_u8, 0_usize);
+            for (a, b) in one.as_chunks::<4>().0.iter().zip(other.as_chunks::<4>().0) {
+                let by = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+                most = most.max(by);
+                differ += usize::from(by > 0);
+            }
+            (most, differ)
+        };
+        let (most, differ) = apart_of(&sandbox, &with);
+        // The effect shows, or agreeing proves nothing of it.
+        let (_, shows) = apart_of(&with, &typed(None));
+        println!("{}: {differ} pixels differ, by at most {most}; the effect covers {shows}", tier.name());
+        // By more than the 24 pixels two captures may differ in.
+        assert!(shows > 24, "{}: the effect draws", tier.name());
+        // And the edit: a sandbox that drew the shipped library, not `--effect-library`'s, would agree only if the
+        // edit didn't show, which this rules out.
+        if tier == TierId::DesktopHigh {
+            let library = Arc::new(EffectLibrary::from_ron(&shipped).expect("the shipped library"));
+            let (_, edit_shows) = apart_of(&with, &typed(Some(EffectAt { library, ..effect })));
+            println!("the edit moves {edit_shows} pixels of the shipped library's capture");
+            assert!(edit_shows > 24, "the edit draws: {edit_shows}");
+        }
+        apart.push((tier, most, differ));
+    }
+    assert!(apart.iter().all(|(_, most, differ)| *most <= 4 && *differ <= 24), "{apart:?}");
+}

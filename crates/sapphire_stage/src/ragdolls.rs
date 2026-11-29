@@ -14,6 +14,14 @@
 //!   transform does. A drop [`LOST_AFTER`] in the air (through a terrain's hole, off the world's edge),
 //!   or whose pose went to NaN, is ended: its slot goes back, the clip has the pose again at once, and
 //!   it is counted ([`RagdollSlots::take_lost`]).
+//! - **Under a graph (M6 A11),** [`RagdollDriver::frame_posed`] is the same frame for a character a graph
+//!   poses ([`GraphEvaluation::with_ragdoll`](crate::anim_graph::GraphEvaluation::with_ragdoll)): the drop
+//!   starts from this frame's graph pose and the last one ([`RagdollDriver::keep_before`]) and where the
+//!   character stood when it was last evaluated, and the graph poses nothing while the ragdoll holds it. A
+//!   slot is taken on the frame's thread before any job runs ([`RagdollDriver::take_slot`]), so a job steps
+//!   only its own driver. A drop lost in the air hands the pose back to the graph on that same frame, at its
+//!   defeat's end. Its profile comes from [`humanoid_profile`] alone, the one function a cooked profile
+//!   replaces.
 //! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
 //!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
 //!   tallies, into a [`RagdollGround`]:
@@ -30,6 +38,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub use sapphire_anim::RagdollThrow;
 use sapphire_anim::ragdoll::{MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile};
 use sapphire_anim::{
     ArchivedClip, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, RagdollWork,
@@ -143,6 +152,11 @@ impl RagdollSlots {
     /// Drops ended [`LOST_AFTER`] in the air since the last call, which starts the count again.
     pub fn take_lost(&mut self) -> u32 {
         std::mem::take(&mut self.lost)
+    }
+
+    /// Counts a drop a driver ended in the air ([`RagdollDriver::take_lost`]), for [`Self::take_lost`].
+    pub fn note_lost(&mut self) {
+        self.lost += 1;
     }
 }
 
@@ -307,11 +321,14 @@ fn reach(shape: &RagdollShape) -> (Vec3, Vec3) {
     }
 }
 
-/// How a drop starts moving: a blow's velocity and spin, in the world's space.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct RagdollThrow {
-    pub velocity: Vec3,
-    pub spin: Vec3,
+/// The ragdoll profile of a humanoid character posed as `pose` is, whose rig's humanoid map is `bones`: the
+/// one function every ragdoll the stage and a game make reads its profile through, look-dev's and a fight's
+/// alike, so a cooked profile (M6 A13) replaces [`RagdollProfile::humanoid`] here alone. Allocates.
+pub fn humanoid_profile(
+    pose: &CharacterPose,
+    bones: &[(HumanBone, usize)],
+) -> Result<RagdollProfile, String> {
+    RagdollProfile::humanoid(pose, bones).map_err(|error| format!("the character's ragdoll: {error}"))
 }
 
 /// A character's ragdoll: see the [module docs](self).
@@ -334,6 +351,8 @@ pub struct RagdollDriver {
     drawn_at: Mat4,
     /// Scratch: the pose a frame before a drop.
     before: Vec<sapphire_anim::Transform>,
+    /// A drop ended in the air or gone to NaN since [`Self::take_lost`], its slot given back.
+    lost: bool,
 }
 
 impl RagdollDriver {
@@ -357,6 +376,7 @@ impl RagdollDriver {
             placed: None,
             drawn_at: Mat4::IDENTITY,
             before: pose.rest().to_vec(),
+            lost: false,
         })
     }
 
@@ -366,36 +386,63 @@ impl RagdollDriver {
         bones: &[(HumanBone, usize)],
         world: Arc<PhysicsWorld>,
     ) -> Result<Self, String> {
-        let profile = RagdollProfile::humanoid(pose, bones)
-            .map_err(|error| format!("the character's ragdoll: {error}"))?;
-        Self::new(&profile, pose, world)
+        Self::new(&humanoid_profile(pose, bones)?, pose, world)
     }
 
-    /// Asks for a drop on the next frame the character's clip is evaluated, moving as its clip moves and
-    /// thrown by `throw` besides; or, while it holds the pose already, throws it at once (a second blow
-    /// on a falling body), waking it if it slept.
+    /// Asks for a drop on the next frame the character's clip is evaluated (or, posed by a graph, the next
+    /// with time passing), moving as its pose moves and thrown by `throw` besides; or, while it holds the
+    /// pose already, throws it at once (a second blow on a falling body), waking it if it slept.
     pub fn ask(&mut self, throw: RagdollThrow) {
-        if self.slot.is_some() {
+        if self.is_active() {
             self.ragdoll.throw(throw.velocity, throw.spin);
         } else {
             self.asked = Some(throw);
         }
     }
 
+    /// Takes a slot from `slots` for the drop asked for, on the thread that owns them, before the frame
+    /// that starts it: whether it holds one. Past the cap the request is refused, counted and forgotten,
+    /// and the character keeps its authored motion. Allocates nothing.
+    pub fn take_slot(&mut self, slots: &mut RagdollSlots) -> bool {
+        if self.asked.is_some() && self.slot.is_none() {
+            match slots.take() {
+                Some(slot) => self.slot = Some(slot),
+                None => self.asked = None,
+            }
+        }
+        self.slot.is_some()
+    }
+
     /// Whether it holds the pose: started, with a slot.
     pub fn is_active(&self) -> bool {
-        self.slot.is_some()
+        self.slot.is_some() && self.asked.is_none()
+    }
+
+    /// Whether a drop holds its slot and waits for a frame with time passing to start.
+    pub fn waits(&self) -> bool {
+        self.slot.is_some() && self.asked.is_some()
+    }
+
+    /// Whether a drop ended in the air, or with its pose gone to NaN, since the last call: its slot is back
+    /// already, and whoever counts the stage's ragdolls counts it ([`RagdollSlots::note_lost`]).
+    pub fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
     }
 
     /// Whether it has work this frame, the character standing at `world_from_model`: a drop asked for,
     /// or a slot held and awake, or asleep with the character moved since its pose was written.
     pub fn is_due(&self, world_from_model: &Mat4) -> bool {
         self.asked.is_some()
-            || (self.slot.is_some() && (!self.ragdoll.is_asleep() || self.drawn_at != *world_from_model))
+            || (self.is_active() && (!self.ragdoll.is_asleep() || self.drawn_at != *world_from_model))
     }
 
     pub fn ragdoll(&self) -> &Ragdoll {
         &self.ragdoll
+    }
+
+    /// The world it gathers its ground from.
+    pub fn world(&self) -> &Arc<PhysicsWorld> {
+        &self.world
     }
 
     /// Gathers its ground from `world` from now on (the stage's world after a zone change), at once.
@@ -404,14 +451,18 @@ impl RagdollDriver {
         self.gathered = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     }
 
-    /// Notes where the character stands at `ticks`, each frame it is evaluated.
-    pub(crate) fn note_place(&mut self, ticks: f64, world_from_model: &Mat4) {
+    /// Notes where the character stands at `ticks`, each frame it is evaluated, or (a fight's pooled
+    /// ragdoll, lent only from the frame its drop is asked for) where it stood a step before, so the drop
+    /// starts with the character's own travel.
+    pub fn note_place(&mut self, ticks: f64, world_from_model: &Mat4) {
         self.placed = Some((ticks, *world_from_model));
     }
 
-    /// Hands its pose back to its clip, and its slot to `slots`, and forgets a drop asked for.
+    /// Hands its pose back to its clip, and its slot to `slots`, and forgets a drop asked for and where the
+    /// character stood (a fight's pooled ragdoll drops another fighter next).
     pub fn release(&mut self, slots: &mut RagdollSlots) {
         self.asked = None;
+        self.placed = None;
         if let Some(slot) = self.slot.take() {
             slots.give_back(slot);
         }
@@ -432,12 +483,11 @@ impl RagdollDriver {
         quality: RagdollQuality,
         slots: &mut RagdollSlots,
     ) -> (bool, RagdollWork) {
-        if let (Some(throw), Some(position)) = (self.asked, position)
-            && self.slot.is_none()
-        {
+        if let (Some(throw), Some(position)) = (self.asked, position) {
+            if !self.take_slot(slots) {
+                return (false, RagdollWork::default());
+            }
             self.asked = None;
-            let Some(slot) = slots.take() else { return (false, RagdollWork::default()) };
-            self.slot = Some(slot);
             // The pose now and a key before (or as far back as the clip goes), as the clip plays them.
             let back = position.clamp(0.0, 1.0);
             pose.sample(clip, position);
@@ -453,18 +503,92 @@ impl RagdollDriver {
                 }
                 _ => *world_from_model,
             };
-            self.ragdoll.start_moving(pose.locals(), &self.before, seconds, world_from_model, &placed_before);
-            self.ragdoll.throw(throw.velocity, throw.spin);
-            self.seen = ticks;
-            let (low, high) = self.ragdoll.swept_bounds(MAX_FRAME_SECONDS);
-            if low.is_finite() && high.is_finite() {
-                self.gather(low, high);
-            }
-            self.ragdoll.write_pose(pose.locals_mut());
-            self.drawn_at = *world_from_model;
+            self.start(pose, throw, seconds, ticks, world_from_model, &placed_before);
             return (true, RagdollWork::default());
         }
-        if self.slot.is_none() {
+        let stepped = self.step(pose, ticks, world_from_model, quality);
+        if self.take_lost() {
+            slots.note_lost();
+        }
+        stepped
+    }
+
+    /// Before a graph poses the character's frame (M6 A11): keeps the pose it has, the last the graph made,
+    /// as the pose a frame before a drop that waits to start. Allocates nothing.
+    pub fn keep_before(&mut self, pose: &CharacterPose) {
+        if self.waits() {
+            self.before.copy_from_slice(pose.locals());
+        }
+    }
+
+    /// A frame of a character its graph poses (M6 A11), `ticks` on its clock, standing at
+    /// `world_from_model`, after the graph's frame (`evaluated` if it made a pose) or in its place while
+    /// the ragdoll holds the pose. A drop holding its slot starts on the first frame with time passing
+    /// since the graph last posed, from this frame's pose and the one [`Self::keep_before`] kept, with the
+    /// character's travel between them carried into the fall; then it steps as a clip's does. A lost drop
+    /// gives its slot back and says so ([`Self::take_lost`]), and the graph has the pose again. Returns
+    /// whether it wrote the pose, which then needs finishing, and what the ragdoll did. It never touches
+    /// the stage's slots, so a job may run it. Allocates nothing.
+    pub fn frame_posed(
+        &mut self,
+        pose: &mut CharacterPose,
+        evaluated: bool,
+        ticks: f64,
+        world_from_model: &Mat4,
+        quality: RagdollQuality,
+    ) -> (bool, RagdollWork) {
+        if let Some(throw) = self.asked.filter(|_| self.slot.is_some()) {
+            let (seconds, placed_before) = match self.placed {
+                Some((at, placed)) if ticks > at => (((ticks - at) / f64::from(TICK_HZ)) as f32, placed),
+                // A frozen clock: the drop waits for it to move.
+                Some(_) => return (false, RagdollWork::default()),
+                None => (0.0, *world_from_model),
+            };
+            self.asked = None;
+            self.start(pose, throw, seconds, ticks, world_from_model, &placed_before);
+            return (true, RagdollWork::default());
+        }
+        if !self.is_active() {
+            if evaluated {
+                self.note_place(ticks, world_from_model);
+            }
+            return (false, RagdollWork::default());
+        }
+        self.step(pose, ticks, world_from_model, quality)
+    }
+
+    /// Starts the drop from `pose` and the pose kept before it, `seconds` earlier with the character
+    /// placed at `placed_before`, thrown by `throw`, and writes the pose's locals as its bodies lie.
+    fn start(
+        &mut self,
+        pose: &mut CharacterPose,
+        throw: RagdollThrow,
+        seconds: f32,
+        ticks: f64,
+        world_from_model: &Mat4,
+        placed_before: &Mat4,
+    ) {
+        self.ragdoll.start_moving(pose.locals(), &self.before, seconds, world_from_model, placed_before);
+        self.ragdoll.throw(throw.velocity, throw.spin);
+        self.seen = ticks;
+        let (low, high) = self.ragdoll.swept_bounds(MAX_FRAME_SECONDS);
+        if low.is_finite() && high.is_finite() {
+            self.gather(low, high);
+        }
+        self.ragdoll.write_pose(pose.locals_mut());
+        self.drawn_at = *world_from_model;
+    }
+
+    /// Steps the ragdoll that holds the pose over the frame to `ticks` and writes the pose's locals as its
+    /// bodies lie, on frames it moved or the character's transform did.
+    fn step(
+        &mut self,
+        pose: &mut CharacterPose,
+        ticks: f64,
+        world_from_model: &Mat4,
+        quality: RagdollQuality,
+    ) -> (bool, RagdollWork) {
+        if !self.is_active() {
             return (false, RagdollWork::default());
         }
         let seconds = ((ticks - self.seen) / TICK_HZ as f64) as f32;
@@ -475,8 +599,7 @@ impl RagdollDriver {
             // never gathered. A pose gone to NaN steps nothing and is ended as a lost drop is.
             let (low, high) = self.ragdoll.swept_bounds(seconds);
             if !(low.is_finite() && high.is_finite()) {
-                self.release(slots);
-                slots.lost += 1;
+                self.lose();
                 return (false, work);
             }
             if !(low.cmpge(self.gathered.0).all() && high.cmple(self.gathered.1).all()) {
@@ -484,9 +607,8 @@ impl RagdollDriver {
             }
             work = self.ragdoll.update(seconds, &self.ground, quality);
             if self.ragdoll.seconds_aloft() >= LOST_AFTER {
-                // Falling past everything: the slot goes back, and the clip has the pose again.
-                self.release(slots);
-                slots.lost += 1;
+                // Falling past everything: the slot goes back, and the clip or graph has the pose again.
+                self.lose();
                 return (false, work);
             }
         }
@@ -498,6 +620,13 @@ impl RagdollDriver {
             self.drawn_at = *world_from_model;
         }
         (wrote, work)
+    }
+
+    /// Ends a lost drop: its slot goes back at once (dropping it does), counted when taken.
+    fn lose(&mut self) {
+        self.asked = None;
+        self.slot = None;
+        self.lost = true;
     }
 
     /// Gathers the ground round the box from `low` to `high` (all a frame can reach), with room to fall.

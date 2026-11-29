@@ -41,8 +41,8 @@ use std::time::Duration;
 
 use sapphire_anim::{
     ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceLayer, GraphInput, GraphPlayer, GroundTurn,
-    HitTaken, LocomotionInput, MAX_HITS, ReactionInput, SpringBones, SpringFrame, SpringPace, SpringWork,
-    graph_foot_contact,
+    HitTaken, LocomotionInput, MAX_HITS, RagdollQuality, RagdollWork, ReactionInput, SpringBones,
+    SpringFrame, SpringPace, SpringWork, graph_foot_contact,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
@@ -63,6 +63,7 @@ use crate::animate::{SpringKey, SpringView};
 use crate::extract::{RenderPose, RenderTransform};
 use crate::ik::{IkControls, IkDriver};
 use crate::lookdev::FigureJoints;
+use crate::ragdolls::RagdollDriver;
 use crate::scene::Figure;
 
 /// The moves the scripts play, as the character's graph names them.
@@ -757,6 +758,13 @@ pub struct GraphEvaluation<'a> {
     pub evaluated: bool,
     pub spring_work: SpringWork,
     pub spring_time: Duration,
+    /// Its ragdoll, for a character that can fall as one (M6 A11, [`Self::with_ragdoll`]), and how it steps.
+    pub(crate) ragdoll: Option<&'a mut RagdollDriver>,
+    pub(crate) ragdoll_quality: RagdollQuality,
+    /// What its ragdoll did, and whether it wrote the pose.
+    pub ragdoll_work: RagdollWork,
+    pub ragdoll_time: Duration,
+    pub ragdoll_wrote: bool,
 }
 
 impl<'a> GraphEvaluation<'a> {
@@ -787,14 +795,48 @@ impl<'a> GraphEvaluation<'a> {
             evaluated: false,
             spring_work: SpringWork::default(),
             spring_time: Duration::ZERO,
+            ragdoll: None,
+            ragdoll_quality: RagdollQuality::DESKTOP_HIGH,
+            ragdoll_work: RagdollWork::default(),
+            ragdoll_time: Duration::ZERO,
+            ragdoll_wrote: false,
         }
     }
 
-    /// Evaluates the graph, runs the springs and hands over what changed. Allocates nothing.
+    /// This frame, with the character's ragdoll stepped at `quality` (M6 A11): a drop asked for, holding its
+    /// slot, starts from the graph's pose, and while it holds the pose the graph and its IK wait.
+    #[must_use]
+    pub fn with_ragdoll(self, ragdoll: Option<&'a mut RagdollDriver>, quality: RagdollQuality) -> Self {
+        Self { ragdoll, ragdoll_quality: quality, ..self }
+    }
+
+    /// Evaluates the graph, or steps the ragdoll that holds the pose instead, runs the springs and hands over
+    /// what changed. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
+    /// cut, where its defeat has got to. Allocates nothing.
     pub fn run(&mut self, clips: &ClipTable<'_>) {
         let driver = &mut *self.driver;
-        self.evaluated = driver.pose_frame(&self.input, clips, self.place);
-        if self.evaluated {
+        if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
+            ragdoll.keep_before(driver.player.pose());
+        }
+        let held = self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active);
+        self.evaluated = !held && driver.pose_frame(&self.input, clips, self.place);
+        if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
+            let started = Stopwatch::start();
+            // Where it's drawn: a treadmill's travel is the springs', not the ground's.
+            let (pose, ticks) = (driver.player.pose_mut(), self.input.ticks);
+            let (wrote, work) =
+                ragdoll.frame_posed(pose, self.evaluated, ticks, &self.place, self.ragdoll_quality);
+            if wrote {
+                driver.player.finish();
+            }
+            (self.ragdoll_wrote, self.ragdoll_work, self.ragdoll_time) = (wrote, work, started.elapsed());
+            if held && !ragdoll.is_active() {
+                self.input.cut = true;
+                self.evaluated = driver.pose_frame(&self.input, clips, self.place);
+            }
+        }
+        let posed = self.evaluated || self.ragdoll_wrote;
+        if posed {
             let figure = driver.joints.moving(driver.player.pose());
             *self.figure = figure;
             self.rig.head = figure.head;
@@ -802,7 +844,7 @@ impl<'a> GraphEvaluation<'a> {
         let frame = SpringFrame {
             world_from_model: self.world_from_model,
             ticks: self.input.ticks,
-            pose_moved: self.evaluated,
+            pose_moved: posed,
             active: self.springs_run,
         };
         let floor = self.floor.then_some(self.place);
@@ -811,9 +853,9 @@ impl<'a> GraphEvaluation<'a> {
         // `Extract` watches the pose: a frame with nothing to do must not touch it. A face that moved on
         // its own clock is something to do (M5 C5).
         let face_moved = driver.take_face_moved();
-        if self.evaluated || self.spring_work.wrote_pose || face_moved {
+        if posed || self.spring_work.wrote_pose || face_moved {
             let render = &mut *self.render;
-            if self.evaluated || self.spring_work.wrote_pose {
+            if posed || self.spring_work.wrote_pose {
                 driver.player.pose().write_palette(&mut render.palette);
             }
             driver.write_morphs(&mut render.morph_weights);

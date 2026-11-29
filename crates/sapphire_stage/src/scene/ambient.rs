@@ -1105,6 +1105,12 @@ impl Scene {
                 evaluated: false,
                 spring_work: sapphire_anim::SpringWork::default(),
                 spring_time: Duration::ZERO,
+                // People never fall as ragdolls.
+                ragdoll: None,
+                ragdoll_quality: sapphire_anim::RagdollQuality::DESKTOP_HIGH,
+                ragdoll_work: sapphire_anim::RagdollWork::default(),
+                ragdoll_time: Duration::ZERO,
+                ragdoll_wrote: false,
             };
             work.push(AmbientJob { evaluation, first, clips: table });
         }

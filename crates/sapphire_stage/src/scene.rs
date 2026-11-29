@@ -101,12 +101,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AnimStats, ArchivedClip, RagdollWork, SpringQuality, SpringWork};
+use sapphire_anim::{AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollWork, SpringQuality, SpringWork};
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
-use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
+use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_physics::PhysicsWorld;
 use sapphire_render::color_vision::COLOR_VISION;
 use sapphire_render::quality::TierId;
@@ -627,6 +627,10 @@ pub struct Scene {
     tier: TierId,
     /// The ragdolls held against the tier's cap (M6 A10).
     ragdoll_slots: RagdollSlots,
+    /// The ragdoll the look-dev character's graph falls as when its defeat lands (`--graph defeat
+    /// --ragdoll-drop`, M6 A11), and whether its defeat has asked for it.
+    graph_fall: Option<RagdollDriver>,
+    graph_fell: bool,
     /// Frames animated, which turn the rotation of who steps their springs (M5 C2): a count, never a clock.
     spring_turn: u64,
     /// Whether springs lie on the ground under the feet ([`Self::set_spring_floor`]).
@@ -829,6 +833,8 @@ impl Scene {
             spring_quality: SpringQuality::DESKTOP_HIGH,
             tier: TierId::DesktopHigh,
             ragdoll_slots: RagdollSlots::new(ragdoll_cap(TierId::DesktopHigh)),
+            graph_fall: None,
+            graph_fell: false,
             spring_turn: 0,
             spring_floor: true,
             spring_turns: 0,
@@ -1713,6 +1719,18 @@ impl Scene {
         }
     }
 
+    /// Has the look-dev character's graph fall as `fall` when its defeat lands (M6 A11), thrown as a
+    /// heavy blow from in front throws a fighter ([`DeathFall::throw`]): give it the driver
+    /// [`Self::start_ragdoll_drop`] made, after [`Self::play_graph`].
+    pub fn fall_on_defeat(&mut self, fall: RagdollDriver) {
+        // Read now, so the defeat's frame allocates nothing.
+        let _ = DeathFall::shipped();
+        if let Some(mut old) = self.graph_fall.replace(fall) {
+            old.release(&mut self.ragdoll_slots);
+        }
+        self.graph_fell = false;
+    }
+
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
     pub fn set_ik_block_mesh(&mut self, mesh: MeshHandle) {
         for &block in &self.ik_blocks {
@@ -1776,6 +1794,12 @@ impl Scene {
         self.character_plays_graph = false;
         self.character_waits = false;
         self.graph_show = Some(Box::new(show));
+        // A new graph stands the character anew: a fall it had gives its slot back and waits for this
+        // graph's defeat.
+        if let Some(fall) = &mut self.graph_fall {
+            fall.release(&mut self.ragdoll_slots);
+        }
+        self.graph_fell = false;
         self.extract_poses();
     }
 
@@ -1965,6 +1989,16 @@ impl Scene {
                     ik.set_controls(IkControls { look_target: target, ..ik.controls() });
                 }
                 let springs_run = driver.springs_run(&view, &transform, &figure, key);
+                // Its defeat falls, with `--ragdoll-drop` (M6 A11): thrown as a heavy blow from in front
+                // throws a fighter, the script having no blow of its own.
+                if let Some(fall) = &mut self.graph_fall
+                    && input.defeated
+                    && !std::mem::replace(&mut self.graph_fell, true)
+                {
+                    let blow = HitTaken::new(Vec2::Y, None, 2, input.ticks);
+                    fall.ask(DeathFall::shipped().throw(blow.as_ref(), &transform.0));
+                    fall.take_slot(&mut self.ragdoll_slots);
+                }
                 let mut job = GraphEvaluation {
                     driver,
                     render,
@@ -1978,6 +2012,11 @@ impl Scene {
                     evaluated: false,
                     spring_work: SpringWork::default(),
                     spring_time: Duration::ZERO,
+                    ragdoll: self.graph_fall.as_mut(),
+                    ragdoll_quality: ragdoll_quality(self.tier),
+                    ragdoll_work: RagdollWork::default(),
+                    ragdoll_time: Duration::ZERO,
+                    ragdoll_wrote: false,
                 };
                 job.run(clips);
                 stats.teleports = job.driver.player.teleports();
@@ -1987,8 +2026,15 @@ impl Scene {
                     stats.ik = u32::from(job.driver.has_ik());
                 }
                 stats.count_springs(job.spring_work, job.spring_time);
+                stats.count_ragdoll(job.ragdoll_work, job.ragdoll_time);
             }
         }
+        if self.graph_fall.as_mut().is_some_and(RagdollDriver::take_lost) {
+            self.ragdoll_slots.note_lost();
+        }
+        stats.ragdolls = self.ragdoll_slots.held();
+        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
+        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
         stats.time = started.elapsed();
         self.anim_stats = stats;
     }
@@ -2090,6 +2136,18 @@ impl Scene {
         self.spring_quality = spring_quality(tier);
         self.anim_levels = anim_levels(tier);
         self.set_ambient_tier(tier);
+    }
+
+    /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
+    /// ragdolls outside the scene's own paths (a fight's, M6 A11): its slots are taken on the frame's thread.
+    pub fn ragdoll_slots_mut(&mut self) -> &mut RagdollSlots {
+        &mut self.ragdoll_slots
+    }
+
+    /// How the tier steps its ragdolls.
+    #[must_use]
+    pub fn ragdoll_quality(&self) -> sapphire_anim::RagdollQuality {
+        ragdoll_quality(self.tier)
     }
 
     /// Thins a crowd's animation by `levels` from the next frame on (M5 C1).
@@ -4406,6 +4464,87 @@ mod tests {
             if sapphire_core::alloc::PER_THREAD_COUNTS {
                 assert_eq!(counts.allocations, 0, "{counts:?}");
             }
+        }
+
+        /// A graph's defeat falls as a ragdoll (M6 A11): the drop takes its slot, starts from the graph's
+        /// pose and steps, the graph poses nothing while it lies there, and none of its frames allocates,
+        /// the one it starts on and the one it lands on among them.
+        #[test]
+        fn a_graphs_defeat_falls_and_allocates_nothing() {
+            use crate::ragdolls::RagdollBed;
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
+            scene.fall_on_defeat(ragdoll(Arc::new(RagdollBed::Floor.world())));
+            scene.step();
+            scene.animate_graph(&table, 1.0);
+            let mut frames = Vec::with_capacity(120);
+            let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
+                for _ in 0..120 {
+                    scene.step();
+                    scene.animate_graph(&table, 0.5);
+                    frames.push(scene.anim_stats());
+                }
+            });
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "{counts:?}");
+            }
+            // The drop starts from the pose the graph made on its first frame, and holds it from the next.
+            let first = frames.iter().position(|stats| stats.ragdolls == 1).expect("its defeat fell");
+            assert_eq!(frames[first].evaluated, 1);
+            for (frame, stats) in frames.iter().enumerate().skip(first + 1) {
+                assert_eq!((stats.ragdolls, stats.evaluated), (1, 0), "frame {frame}: {stats:?}");
+            }
+            assert!(frames[first..].iter().any(|stats| stats.ragdolls_stepped == 1));
+            assert!(frames.iter().all(|stats| stats.ragdolls_refused == 0 && stats.ragdolls_lost == 0));
+        }
+
+        /// A graph's drop lost in the air (a world with nothing in it) gives its slot back, is counted once,
+        /// and the graph poses its defeat's end again on that same frame (M6 A11).
+        #[test]
+        fn a_lost_drop_gives_its_slot_back_on_the_graph_path() {
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
+            let empty = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+            scene.fall_on_defeat(ragdoll(empty));
+            let (mut fell, mut lost) = (false, None);
+            for tick in 0..(TICK_HZ * 6) {
+                scene.step();
+                scene.animate_graph(&table, 1.0);
+                let stats = scene.anim_stats();
+                fell |= stats.ragdolls == 1;
+                if stats.ragdolls_lost > 0 {
+                    assert_eq!(
+                        (stats.ragdolls_lost, stats.ragdolls, stats.evaluated),
+                        (1, 0, 1),
+                        "{stats:?}"
+                    );
+                    lost = Some(tick);
+                    break;
+                }
+            }
+            assert!(fell && lost.is_some(), "fell {fell}, lost at {lost:?}");
+            assert_eq!(scene.ragdoll_slots_mut().held(), 0);
+            // It doesn't fall again until it stands anew.
+            for _ in 0..30 {
+                scene.step();
+                scene.animate_graph(&table, 1.0);
+                let stats = scene.anim_stats();
+                assert_eq!((stats.ragdolls, stats.ragdolls_lost, stats.ragdolls_refused), (0, 0, 0));
+            }
+            // A new graph stands it anew, and its defeat falls again.
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Defeat));
+            let again = (0..TICK_HZ * 2).any(|_| {
+                scene.step();
+                scene.animate_graph(&table, 1.0);
+                scene.anim_stats().ragdolls == 1
+            });
+            assert!(again, "a new graph's defeat fell");
         }
 
         /// Springs under a graph: they run while the clock does and write the pose, a stopped clock

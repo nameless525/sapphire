@@ -1554,7 +1554,8 @@ fn ward_stage() -> Staged {
     let place = FightPlace::of("ward-court").expect("a zone's fight");
     let cooked =
         sapphire_gameplay::replay::zone_fight("ward-court").expect("in a zone").expect("it is").colliders;
-    let ground = ArenaGround::at(ColliderSet::read(&cooked).expect("it reads"), &place).expect("it stands");
+    let ground =
+        ArenaGround::at(ColliderSet::read(&cooked).expect("it reads"), None, &place).expect("it stands");
     let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
     let enemy = EnemyMeshes { warrior: MeshHandle::from_raw(2), blade: Some(MeshHandle::from_raw(3)) };
     let held = enemy::Held {

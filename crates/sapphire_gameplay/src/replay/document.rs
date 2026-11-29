@@ -766,7 +766,8 @@ impl ScenarioDocument {
         let stem =
             self.zone_name().ok_or_else(|| invalid("zone", "it doesn't stand in a zone of its own"))?;
         let ZoneWithGround { zone, colliders, fought, .. } = self.zone_with_ground(zones)?;
-        let (document, _) = zone.ok_or_else(|| invalid("zone", "it doesn't stand in a zone of its own"))?;
+        let (document, cooked) =
+            zone.ok_or_else(|| invalid("zone", "it doesn't stand in a zone of its own"))?;
         let point = |name: &str| {
             let spawner = document.spawners.iter().find(|spawner| spawner.name == name);
             let spawner =
@@ -799,6 +800,7 @@ impl ScenarioDocument {
             // A zone's patrols are its own document's (M3 P3), not the arena's.
             spawns: crate::arena::ArenaSpawns { player, enemy, crowd, patrols: Vec::new() },
             colliders,
+            zone: cooked,
             exits: document.exits.len(),
         })
     }
@@ -1035,6 +1037,15 @@ fn give_zone(
     sim.set_zone(zone, cast, |id| {
         bytes.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.as_slice())
     })?;
+    // A zone that names no set stands on the scenario's, which the simulation already has; with terrain
+    // (M6 W12b), `set_zone` stands the terrain alone, so the scenario's set goes back beside it, its IDs first,
+    // as `zone_statics` stands a zone's own set with its terrain. A zone without terrain keeps the set as it was.
+    if document.colliders.is_none()
+        && let Some(terrain) = zone.simulation.terrain.as_ref()
+    {
+        let statics = crate::zone::zone_statics(Some(ColliderSet::read(colliders)?), Some(terrain))?;
+        sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity())?)?;
+    }
     Ok(())
 }
 
@@ -1070,9 +1081,19 @@ fn zone_of(path: &str) -> Result<(ZoneDocument, AlignedVec), ScenarioError> {
 
 /// What the simulation reads of a zone `document`, archived as a cook archives it, with no presentation but a
 /// bare surface for each water body, which a cooked zone pairs with each body's volume (M6 W1: the nature zone's
-/// lake, river and pond): nothing the simulation reads.
+/// lake, river and pond), and a bare tile for each cell of terrain, which a cooked zone pairs with its field
+/// (M6 W12a): nothing the simulation reads.
 fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
-    let (mut simulation, cell_size) = (document.simulation()?, document.grid.cell_size);
+    archive(document, document.simulation()?)
+}
+
+/// [`archived`], from what `document`'s simulation reads, which a test can give terrain that no document can name
+/// ([`ZoneDocument::simulation`] refuses one that names terrain: its cook makes the field).
+fn archive(
+    document: &ZoneDocument,
+    mut simulation: sapphire_zone::ZoneSimulation,
+) -> Result<AlignedVec, ScenarioError> {
+    let cell_size = document.grid.cell_size;
     // Each body's surface as a cook pairs it with its volume, its material and margin the document's; with no
     // reflection probes in this archive, it reflects none.
     let water = document
@@ -1080,6 +1101,22 @@ fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
         .into_iter()
         .map(|surface| CookedWaterSurface { probe: None, ..surface })
         .collect();
+    // A tile for each of its field's cells, as a cook pairs them, naming no tile: only a test gives it a field.
+    let terrain = simulation.terrain.as_ref().map(|field| sapphire_zone::terrain::CookedZoneTerrain {
+        layers: AssetId::from_bytes([0; 16]),
+        spacing: field.spacing,
+        side: field.side,
+        height_min: field.height_min,
+        height_max: field.height_max,
+        cells: field
+            .cells
+            .iter()
+            .map(|cell| sapphire_zone::terrain::CookedTerrainCell {
+                coord: cell.coord,
+                tile: AssetId::from_bytes([0; 16]),
+            })
+            .collect(),
+    });
     // An exit's pack is the pack of the zone it leads to, which a cook finds by its ID (M3 W4).
     for exit in &mut simulation.exits {
         let pack = zone_pack(exit.to)?;
@@ -1108,7 +1145,7 @@ fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
             weather_plan: None,
             foliage: None,
             atmosphere: Default::default(),
-            terrain: None,
+            terrain,
             wind_volumes: Vec::new(),
         },
     };
@@ -1562,5 +1599,67 @@ mod tests {
         assert_eq!(sim.return_to_checkpoint(plaza).expect("someone's playing"), cast[1]);
         let back = sim.actors().find(|actor| actor.id == cast[1]).expect("there");
         assert_eq!(back.position, place.position);
+    }
+
+    /// A zone that names terrain but no collider set stands the scenario's set beside its terrain, the set's IDs
+    /// first, rather than the terrain alone (M6 W12b); one without terrain stands on the set as before. No
+    /// document can name terrain yet ([`ZoneDocument::simulation`] refuses it), so this archives the square's zone,
+    /// which names no set, without its encounter and with a field of two flat cells put into what its simulation
+    /// reads, and gives it to a simulation standing on the arena's set, as `set_up_from` does.
+    #[test]
+    fn a_zone_with_terrain_and_no_set_keeps_the_scenarios_set_beside_it() {
+        use sapphire_physics::ColliderId;
+        use sapphire_serialize::rkyv::{self, rancor};
+        use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+
+        let mut document =
+            ZoneDocument::from_ron(named("content/zones/square/square.zone.ron").expect("held"))
+                .expect("reads");
+        assert!(document.colliders.is_none(), "it stands on the scenario's set");
+        document.encounters.clear();
+        let colliders =
+            ColliderDocument::from_ron(named(crate::arena::COLLIDERS_PATH).expect("held")).expect("reads");
+        let colliders = colliders.cook().expect("cooks").to_cooked().expect("writes");
+        let set = ColliderSet::read(&colliders).expect("it reads");
+        let side = 17;
+        let cell =
+            |coord| CookedFieldCell { coord, heights: vec![0; 17 * 17], holes: vec![0; hole_words(side)] };
+        let field = CookedTerrainField {
+            spacing: 1.0,
+            side,
+            height_min: 0.0,
+            height_max: 32.0,
+            cells: vec![cell([20, 20]), cell([21, 20])],
+        };
+        let field_bytes = rkyv::to_bytes::<rancor::Error>(&field).expect("a field writes");
+        let terrain =
+            rkyv::access::<sapphire_zone::terrain::ArchivedCookedTerrainField, rancor::Error>(&field_bytes)
+                .expect("a field reads");
+
+        let stand = |terrain: Option<CookedTerrainField>| {
+            let mut simulation = document.simulation().expect("the town reads");
+            simulation.terrain = terrain;
+            let cooked = archive(&document, simulation).expect("it archives");
+            let mut sim = Simulation::new(arena_fight().config());
+            sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity()).expect("stands"))
+                .expect("between steps");
+            let cast = ZoneCast { moves: &[], controller: None };
+            give_zone(&mut sim, &document, &cooked, &colliders, Vec::new(), cast).expect("it takes the zone");
+            sim
+        };
+        let alone = PhysicsWorld::from_cooked(set, 0).expect("stands").statics_digest();
+        assert_eq!(stand(None).physics().statics_digest(), alone, "no terrain: the set as before");
+
+        let sim = stand(Some(field));
+        let both = PhysicsWorld::new(crate::zone::zone_statics(Some(set), Some(terrain)).expect("both"), 0)
+            .expect("stands");
+        assert_eq!(sim.physics().statics_digest(), both.statics_digest(), "the set and the terrain");
+        assert_ne!(both.statics_digest(), alone);
+        // The terrain's first cell, past the set's colliders, under a ray down onto its flat ground.
+        let filter = sapphire_physics::QueryFilter::new(sapphire_physics::Group::World.mask());
+        let hit = sim.physics().cast_ray(Vec3::new(328.0, 5.0, 328.0), Vec3::NEG_Y, 10.0, &filter);
+        let hit = hit.expect("the terrain is there");
+        assert_eq!(hit.target, sapphire_physics::HitTarget::Static(ColliderId(set.colliders.len() as u32)));
+        assert!((hit.distance - 5.0).abs() < 1e-3, "{}", hit.distance);
     }
 }

@@ -14,6 +14,9 @@ pub struct ZoneFight {
     pub player_at: &'static str,
     pub spawns: ArenaSpawns,
     pub colliders: sapphire_serialize::cooked::AlignedVec,
+    /// What the simulation reads of its zone, archived: the terrain it has beside its colliders, if any
+    /// (M6 W12b), which the stage holds its pack's ground to as well.
+    pub zone: sapphire_serialize::cooked::AlignedVec,
     /// How many ways out its zone has: a party crossing one is unproven on a stage (M5 B5), which refuses it.
     pub exits: usize,
 }

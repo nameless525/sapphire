@@ -850,7 +850,8 @@ impl FightShow {
     }
 
     /// As [`Self::load_arena_ground`], for a fight at `place` (M3 Q3): in a zone, its ground is the colliders
-    /// the zone names, found through the zone by its stem, and held to the ones the simulation stands on.
+    /// the zone names, found through the zone by its stem, with the zone's terrain beside them (M6 W12b), and
+    /// held to the ground the simulation stands on.
     pub fn load_fight_ground(
         &mut self,
         place: &FightPlace,
@@ -870,7 +871,9 @@ impl FightShow {
         let set = content
             .read(&handle)
             .ok_or_else(|| AppInitError::msg(format!("zone {stem}'s colliders aren't resident")))?;
-        let ground = ArenaGround::at(set, place).map_err(AppInitError::msg)?;
+        // Its terrain, if it has one, stands beside the set, as the simulation stands it (M6 W12b).
+        let terrain = content.read(&zone).and_then(|zone| zone.simulation.terrain.as_ref());
+        let ground = ArenaGround::at(set, terrain, place).map_err(AppInitError::msg)?;
         self.assets.colliders = Some(handle);
         Ok(ground)
     }

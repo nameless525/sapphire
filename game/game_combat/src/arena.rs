@@ -90,17 +90,19 @@ use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
+use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorId, ActorView, Buttons, CueEvent, Faction, HitCue, HitOutcome, MoveLibrary, MoveSetId, OUTCOME_CUES,
     PARTY_SLOTS, Simulation, reaction_strength,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_moves::{PER_MILLE, RootSample, Weight};
-use sapphire_physics::{ColliderSet, HitTarget, PhysicsWorld, Pose, QueryFilter, WorldError};
+use sapphire_physics::{ColliderId, ColliderSet, HitTarget, PhysicsWorld, Pose, QueryFilter, WorldError};
 use sapphire_time::{SimDuration, TICK_HZ};
 use sapphire_ui::{
     BossBar, FighterValues, HudValues, OtherFoes, PartyMember, PartyValues, SkillValues, UltimateValues,
 };
+use sapphire_zone::terrain::ArchivedCookedTerrainField;
 
 use crate::combat_views::{self, Canvas};
 use crate::enemy;
@@ -281,8 +283,8 @@ pub(crate) fn zone_fight_of(scenario: &str) -> Option<Result<ZoneFight, Scenario
 }
 
 /// Where a fight stands (M3 Q3): the town's square, or a zone a scenario names, whose ground is that zone's
-/// colliders and whose fighters stand at its spawners. Either way the stage holds its pack's colliders to the
-/// ones the simulation stands on, which the build holds.
+/// colliders, with its terrain beside them (M6 W12b), and whose fighters stand at its spawners. Either way the
+/// stage holds its pack's ground to the one the simulation stands on, which the build holds.
 pub struct FightPlace {
     /// The zone, by its stem, and the spawner the player stands at in it, or none for the square.
     pub zone: Option<(&'static str, &'static str)>,
@@ -297,18 +299,37 @@ impl FightPlace {
     pub fn of(scenario: &str) -> Result<Self, ArenaError> {
         match zone_fight_of(scenario) {
             Some(fight) => {
-                let ZoneFight { stem, player_at, spawns, colliders, .. } =
+                let ZoneFight { stem, player_at, spawns, colliders, zone, .. } =
                     fight.map_err(|error| ArenaError::Scenario(error.to_string()))?;
-                Ok(Self { zone: Some((stem, player_at)), spawns, statics: statics_digest(&colliders)? })
+                let zone = sapphire_zone::Zone::read(&zone)
+                    .map_err(|error| ArenaError::Scenario(error.to_string()))?;
+                let terrain = zone.simulation.terrain.as_ref();
+                let statics = statics_digest(ColliderSet::read(&colliders)?, terrain)?;
+                Ok(Self { zone: Some((stem, player_at)), spawns, statics })
             }
-            None => Ok(Self { zone: None, spawns: spawns(), statics: statics_digest(&cooked_colliders()?)? }),
+            None => {
+                let statics = statics_digest(ColliderSet::read(&cooked_colliders()?)?, None)?;
+                Ok(Self { zone: None, spawns: spawns(), statics })
+            }
         }
     }
 }
 
-/// The digest of the statics in cooked colliders, as the simulation's checksum takes it.
-fn statics_digest(cooked: &[u8]) -> Result<u64, ArenaError> {
-    Ok(PhysicsWorld::from_cooked(ColliderSet::read(cooked)?, 0)?.statics_digest())
+/// The world a fight stands on: the cooked collider `set`, and a zone's `terrain` beside it, past the set's IDs,
+/// as the simulation's [`zone_statics`] stands them. With no terrain, it's the set's alone, as before M6 W12b.
+fn fight_world(
+    set: &ArchivedColliderSet,
+    terrain: Option<&ArchivedCookedTerrainField>,
+) -> Result<PhysicsWorld, ArenaError> {
+    Ok(PhysicsWorld::new(zone_statics(Some(set), terrain)?, 0)?)
+}
+
+/// The digest of the statics of [`fight_world`], as the simulation's checksum takes it.
+fn statics_digest(
+    set: &ArchivedColliderSet,
+    terrain: Option<&ArchivedCookedTerrainField>,
+) -> Result<u64, ArenaError> {
+    Ok(fight_world(set, terrain)?.statics_digest())
 }
 
 /// Why the stage can't stand on its cooked colliders.
@@ -345,17 +366,23 @@ impl ArenaGround {
     /// Builds the square's world from the cooked `set`, holds it to this build's own document, and checks
     /// the spawn points stand on it.
     pub fn new(set: &ArchivedColliderSet) -> Result<Self, ArenaError> {
-        Self::at(set, &FightPlace::of(SCENARIO)?)
+        Self::at(set, None, &FightPlace::of(SCENARIO)?)
     }
 
-    /// As [`Self::new`], for the fight at `place`.
-    pub fn at(set: &ArchivedColliderSet, place: &FightPlace) -> Result<Self, ArenaError> {
-        let world = PhysicsWorld::from_cooked(set, 0)?;
+    /// As [`Self::new`], for the fight at `place`, on its zone's `terrain` beside the set, if it has one
+    /// (M6 W12b).
+    pub fn at(
+        set: &ArchivedColliderSet,
+        terrain: Option<&ArchivedCookedTerrainField>,
+        place: &FightPlace,
+    ) -> Result<Self, ArenaError> {
+        let world = fight_world(set, terrain)?;
         let spawns = place.spawns.clone();
-        check_spawn(&world, set, "player", spawns.player)?;
-        check_spawn(&world, set, "enemy", spawns.enemy)?;
+        let names = StaticNames { set, terrain };
+        check_spawn(&world, names, "player", spawns.player)?;
+        check_spawn(&world, names, "enemy", spawns.enemy)?;
         for &spawn in &spawns.crowd {
-            check_spawn(&world, set, "crowd", spawn)?;
+            check_spawn(&world, names, "crowd", spawn)?;
         }
         if place.statics != world.statics_digest() {
             return Err(ArenaError::StaleCook);
@@ -403,10 +430,30 @@ impl ArenaGround {
     }
 }
 
+/// What a fight's statics are called, by ID: the set's colliders by their names, then the terrain's cells by
+/// their coordinates, in the order [`fight_world`] stands them.
+#[derive(Clone, Copy)]
+struct StaticNames<'a> {
+    set: &'a ArchivedColliderSet,
+    terrain: Option<&'a ArchivedCookedTerrainField>,
+}
+
+impl StaticNames<'_> {
+    /// The name of static `id`, such as `wall_north` or `terrain cell [0, -1]`.
+    fn name(self, id: ColliderId) -> String {
+        let index = id.0 as usize;
+        if let Some(collider) = self.set.colliders.get(index) {
+            return collider.name.to_string();
+        }
+        let cell = self.terrain.and_then(|field| field.cells.get(index - self.set.colliders.len()));
+        cell.map_or_else(|| format!("static {}", id.0), |cell| format!("terrain cell {:?}", cell.coord()))
+    }
+}
+
 /// Whether a character fits at `spawn`: on the ground, in nothing.
 fn check_spawn(
     world: &PhysicsWorld,
-    set: &ArchivedColliderSet,
+    names: StaticNames<'_>,
     who: &'static str,
     spawn: SpawnPoint,
 ) -> Result<(), ArenaError> {
@@ -416,11 +463,10 @@ fn check_spawn(
     let capsule = profile.capsule();
     let pose = Pose::at(feet + profile.feet_to_center());
     let everything = QueryFilter::new(Group::World.mask() | Group::CharacterBlocker.mask());
-    let mut hits = [HitTarget::Static(sapphire_physics::ColliderId(0)); 1];
+    let mut hits = [HitTarget::Static(ColliderId(0)); 1];
     if world.overlap(&capsule, pose, &everything, &mut hits).written > 0 {
         let HitTarget::Static(id) = hits[0] else { unreachable!("this world holds no bodies") };
-        let collider = set.colliders[id.0 as usize].name.to_string();
-        return Err(ArenaError::Overlapping { who, collider });
+        return Err(ArenaError::Overlapping { who, collider: names.name(id) });
     }
     let ground = QueryFilter::new(Group::World.mask());
     let over = feet + Vec3::Y;
@@ -1693,6 +1739,57 @@ mod tests {
             Ok(_) => panic!("the spawn point is inside it"),
         };
         assert!(error.contains("moved_here"), "{error}");
+    }
+
+    /// A fight's ground is its set with its zone's terrain beside it (M6 W12b): the stage's world and the digest
+    /// it's held to both stand the terrain past the set's IDs, as the simulation does, and a spawn point sunk
+    /// into the terrain is named by its cell. No scenario can stand in a zone with terrain yet (a zone document
+    /// that names terrain doesn't read as the simulation's), so this gives `ArenaGround::at` a field of two flat
+    /// cells at height 0, far from the square's colliders, written as a cook writes one.
+    #[test]
+    fn a_fights_ground_stands_its_zones_terrain_beside_its_set() {
+        use sapphire_serialize::rkyv::{self, rancor};
+        use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+
+        let cooked = document().cook().expect("it cooks").to_cooked().expect("it writes");
+        let set = ColliderSet::read(&cooked).expect("it reads");
+        let cell =
+            |coord| CookedFieldCell { coord, heights: vec![0; 17 * 17], holes: vec![0; hole_words(17)] };
+        let cells = vec![cell([20, 20]), cell([21, 20])];
+        let field = CookedTerrainField { spacing: 1.0, side: 17, height_min: 0.0, height_max: 32.0, cells };
+        let bytes = rkyv::to_bytes::<rancor::Error>(&field).expect("a field writes");
+        let field = rkyv::access::<ArchivedCookedTerrainField, rancor::Error>(&bytes).expect("a field reads");
+        let terrain = Some(field);
+
+        let both = statics_digest(set, terrain).expect("it stands");
+        let alone = statics_digest(set, None).expect("it stands");
+        assert_ne!(both, alone);
+        let simulation =
+            PhysicsWorld::new(zone_statics(Some(set), terrain).expect("both"), 0).expect("stands");
+        assert_eq!(both, simulation.statics_digest(), "the simulation's statics");
+        assert_eq!(alone, PhysicsWorld::from_cooked(set, 0).expect("stands").statics_digest(), "as before");
+
+        let point = |position| SpawnPoint { position, yaw_degrees: 0.0 };
+        let on = |feet: f32, statics| FightPlace {
+            zone: None,
+            spawns: ArenaSpawns {
+                player: point([328.0, feet, 328.0]),
+                enemy: point([340.0, 0.0, 328.0]),
+                crowd: Vec::new(),
+                patrols: Vec::new(),
+            },
+            statics,
+        };
+        let ground = ArenaGround::at(set, terrain, &on(0.0, both)).expect("it stands on the terrain");
+        assert_eq!(ground.world.statics_digest(), both);
+        let at = |feet, terrain, statics| match ArenaGround::at(set, terrain, &on(feet, statics)) {
+            Ok(_) => panic!("it shouldn't stand"),
+            Err(error) => error,
+        };
+        let ArenaError::Overlapping { who, collider } = at(-0.5, terrain, both) else { panic!("sunk in it") };
+        assert_eq!((who, collider.as_str()), ("player", "terrain cell [20, 20]"));
+        assert!(matches!(at(0.0, terrain, alone), ArenaError::StaleCook), "held to the set alone");
+        assert!(matches!(at(0.0, None, alone), ArenaError::NoGround { who: "player" }), "the set alone");
     }
 
     /// Actors with entities of a world of their own, and that world.

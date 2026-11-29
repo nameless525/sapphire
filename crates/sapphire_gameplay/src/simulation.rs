@@ -906,9 +906,16 @@ impl Simulation {
     ///
     /// # Errors
     ///
-    /// If the bytes aren't a good navmesh, in which case it keeps what it had.
+    /// If the bytes aren't a good navmesh, in which case it keeps what it had; and
+    /// [`NavMeshError::GroundHeights`] for a navmesh baked over terrain (M6 W12c), whose ground polygons read
+    /// their heights from the terrain's field, which only its zone's load hands in
+    /// ([`ZoneGround::from_cooked`](crate::ZoneGround::from_cooked)).
     pub fn set_navigation(&mut self, cooked: &[u8]) -> Result<(), NavMeshError> {
         let navigation = SimNavigation::new(cooked)?;
+        let ground = navigation.ground_polygons();
+        if ground > 0 {
+            return Err(NavMeshError::GroundHeights { ground });
+        }
         self.ecs.world_mut().insert_resource(navigation);
         Ok(())
     }

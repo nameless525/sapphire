@@ -362,7 +362,7 @@ pub fn field_cell(corner: [f32; 2], holes: &[(u32, u32)]) -> HeightField {
         height_min: FIELD_RANGE[0],
         height_max: FIELD_RANGE[1],
         heights,
-        holes: words,
+        holes: words.into(),
     }
 }
 

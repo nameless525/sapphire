@@ -29,8 +29,8 @@ fn a_fields_heights_decode_as_the_cooked_terrains_every_value() {
             rows: 256,
             height_min: min,
             height_max: max,
-            heights: heights.clone(),
-            holes: vec![0; HeightField::hole_words(256, 256)],
+            heights: heights.clone().into(),
+            holes: vec![0; HeightField::hole_words(256, 256)].into(),
         };
         for value in 0..=u16::MAX {
             let (i, j) = (u32::from(value) % 256, u32::from(value) / 256);

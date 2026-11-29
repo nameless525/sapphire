@@ -1,5 +1,7 @@
 //! A cooked mesh in world positions, and where a point is on it.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use sapphire_navmesh::{ArchivedNavMesh, NO_NEIGHBOUR};
 
@@ -41,6 +43,25 @@ impl Reach {
     pub const CHARACTER: Self = Self { across: 0.75, vertical: 1.0 };
 }
 
+/// Where the ground is, for polygons a navmesh flags as the ground's (`sapphire_navmesh`'s `NavMesh::ground`):
+/// a terrain's, which a polygon's plane can stand metres off over a hill's crown or a valley's floor (M6 W12c).
+/// Whatever answers must answer the same on every machine, since a path's corners and a located point's height
+/// reach the simulation's state.
+pub trait GroundHeights: Send + Sync {
+    /// The ground's height at `(x, z)` in metres, or `None` where there's none: a hole, or off the ground.
+    fn height_at(&self, x: f32, z: f32) -> Option<f32>;
+}
+
+/// A [`GroundHeights`] as a graph holds it.
+#[derive(Clone)]
+struct Heights(Arc<dyn GroundHeights>);
+
+impl std::fmt::Debug for Heights {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("GroundHeights")
+    }
+}
+
 /// A zone's polygons, built once at load and only read after that.
 #[derive(Clone, Debug)]
 pub struct NavGraph {
@@ -53,6 +74,10 @@ pub struct NavGraph {
     /// Each polygon's bounds, as (min x, min z, max x, max z).
     bounds: Vec<[f32; 4]>,
     grid: Grid,
+    /// Which polygons are the ground's, a flag each.
+    ground: Vec<bool>,
+    /// Where the ground is, if the zone handed it in ([`NavGraph::with_ground_heights`]).
+    heights: Option<Heights>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +125,22 @@ impl NavGraph {
             bounds.push(bound);
         }
         let grid = Grid::new(&bounds);
-        Self { positions, starts, corners, neighbours, middles, bounds, grid }
+        let ground = (0..bounds.len()).map(|polygon| mesh.is_ground(polygon)).collect();
+        Self { positions, starts, corners, neighbours, middles, bounds, grid, ground, heights: None }
+    }
+
+    /// This graph reading the height of each polygon its mesh flags as the ground's from `heights`, not from
+    /// its plane: where `heights` has none (a hole), the plane's. Other polygons, a collider's, keep their
+    /// planes, so a bridge over the ground still tells its floor from the ground's.
+    #[must_use]
+    pub fn with_ground_heights(mut self, heights: Arc<dyn GroundHeights>) -> Self {
+        self.heights = Some(Heights(heights));
+        self
+    }
+
+    /// Whether polygon `polygon` is the ground's: its height is the ground's, where the graph has heights.
+    pub fn is_ground(&self, polygon: u32) -> bool {
+        self.ground[polygon as usize]
     }
 
     /// How many polygons there are: what a [`PathSearch`](crate::PathSearch)'s pool holds.
@@ -174,9 +214,37 @@ impl NavGraph {
         true
     }
 
-    /// The polygon's height at `point`, which must be over it: the fan of triangles from its first
-    /// corner, since a polygon needn't be flat.
-    fn height_over(&self, polygon: u32, point: Vec3) -> f32 {
+    /// The polygon's height at `point`: the ground's, for a ground polygon of a graph with heights; else the
+    /// fan of triangles from its first corner, since a polygon needn't be flat. `point` must be over the
+    /// polygon, edges included, as every caller has found it: off it, the plane's answer is the first
+    /// corner's height, and the ground's is the ground's there, not the polygon's.
+    pub(crate) fn height_over(&self, polygon: u32, point: Vec3) -> f32 {
+        match self.ground_height(polygon, point) {
+            Some(height) => height,
+            None => self.plane_height_over(polygon, point),
+        }
+    }
+
+    /// `point` at the ground's height, for a ground polygon of a graph with heights that has one there; else
+    /// `point` as it is. `point` must be over the polygon or on its outline. What a ground polygon's off-mesh
+    /// fallback, path corners and partial goal stand at (M6 W12c), where a collider's keep the vertices'.
+    pub(crate) fn onto_ground(&self, polygon: u32, point: Vec3) -> Vec3 {
+        match self.ground_height(polygon, point) {
+            Some(height) => Vec3::new(point.x, height, point.z),
+            None => point,
+        }
+    }
+
+    fn ground_height(&self, polygon: u32, point: Vec3) -> Option<f32> {
+        let Heights(heights) = self.heights.as_ref()?;
+        if !self.ground[polygon as usize] {
+            return None;
+        }
+        heights.height_at(point.x, point.z)
+    }
+
+    /// The polygon's plane's height at `point`: the fan of triangles from its first corner.
+    fn plane_height_over(&self, polygon: u32, point: Vec3) -> f32 {
         let range = self.corner_range(polygon);
         let first = self.positions[self.corners[range.start] as usize];
         for corner in range.start + 1..range.end - 1 {
@@ -303,7 +371,12 @@ impl NavGraph {
                         continue;
                     }
                     let (on, distance) = self.closest_on_outline(polygon, point);
-                    if distance > limit || (on.y - point.y).abs() > reach.vertical {
+                    if distance > limit {
+                        continue;
+                    }
+                    // A ground polygon's outline stands at the ground, not on the chord between its corners.
+                    let on = self.onto_ground(polygon, on);
+                    if (on.y - point.y).abs() > reach.vertical {
                         continue;
                     }
                     // A polygon large enough to span cells comes up once per cell, and with the same
@@ -555,6 +628,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn scaled_squares(columns: i32, rows: i32, walled: &[(i32, i32)], size: f32) -> AlignedVec {
+        square_mesh(columns, rows, walled, size).to_cooked().expect("it writes")
+    }
+
+    /// [`scaled_squares`]' mesh, before it's cooked.
+    pub(crate) fn square_mesh(columns: i32, rows: i32, walled: &[(i32, i32)], size: f32) -> NavMesh {
         let vertex = |x: i32, z: i32| (x + z * (columns + 1)) as u32;
         let square = |x: i32, z: i32| z * columns + x;
         let mut mesh =
@@ -593,11 +671,57 @@ pub(crate) mod tests {
                 mesh.polygon_starts.push(mesh.corners.len() as u32);
             }
         }
-        mesh.to_cooked().expect("it writes")
+        mesh
     }
 
     pub(crate) fn graph(bytes: &AlignedVec) -> NavGraph {
         NavGraph::new(NavMesh::read(bytes).expect("it reads"))
+    }
+
+    /// A bowl's ground: `(x² + z²) / 8` metres, nothing past 8 m out.
+    struct Bowl;
+
+    impl GroundHeights for Bowl {
+        fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+            (x.abs() <= 8.0 && z.abs() <= 8.0).then(|| (x * x + z * z) / 8.0)
+        }
+    }
+
+    #[test]
+    fn a_ground_polygons_height_is_the_grounds_and_a_colliders_its_planes() {
+        // One quad 16 m a side over the bowl, its corners on the bowl's rim, 16 m up; a plane 16 m over the
+        // bowl's floor at its middle.
+        let quad = |ground: bool| {
+            let mut mesh = exceptional_quad(
+                1.0,
+                1.0,
+                [-8.0, 0.0, -8.0],
+                vec![[0, 16, 0], [0, 16, 16], [16, 16, 16], [16, 16, 0]],
+            );
+            mesh.set_ground(0, ground);
+            mesh.to_cooked().expect("writes")
+        };
+        let (ground, collider) = (quad(true), quad(false));
+        let graph = |bytes: &[u8]| NavGraph::new(NavMesh::read(bytes).expect("reads"));
+        let middle = Vec3::new(1.0, 0.125, 0.0);
+        let on_ground = graph(&ground).with_ground_heights(Arc::new(Bowl));
+        let at = on_ground.locate(middle, Reach::CHARACTER).expect("on the bowl's floor");
+        assert_eq!(at.position.y, 0.125, "the ground's height, not the plane's 16 m");
+        assert!(on_ground.is_ground(0));
+        // Without heights, or for a collider's polygon, the plane: 16 m off, past a character's reach.
+        assert!(graph(&ground).locate(middle, Reach::CHARACTER).is_none());
+        let bridge = graph(&collider).with_ground_heights(Arc::new(Bowl));
+        assert!(bridge.locate(middle, Reach::CHARACTER).is_none());
+        assert_eq!(
+            bridge.locate(Vec3::new(1.0, 16.0, 0.0), Reach::CHARACTER).expect("on it").position.y,
+            16.0
+        );
+        // Just off its outline, at (8.2, 0), the nearest point of the outline is (8, 0): at the ground's 8 m,
+        // not its corners' chord at 16 m.
+        let beside = Vec3::new(8.2, 8.0, 0.0);
+        let at = on_ground.locate(beside, Reach::CHARACTER).expect("beside the ground");
+        assert_eq!(at.position, Vec3::new(8.0, 8.0, 0.0));
+        assert!(graph(&ground).locate(beside, Reach::CHARACTER).is_none(), "the chord is 8 m over it");
     }
 
     fn exceptional_quad(size: f32, height: f32, origin: [f32; 3], vertices: Vec<[i32; 3]>) -> NavMesh {
@@ -609,6 +733,7 @@ pub(crate) mod tests {
             polygon_starts: vec![0, 4],
             corners: vec![0, 1, 2, 3],
             neighbours: vec![NO_NEIGHBOUR; 4],
+            ground: Vec::new(),
         }
     }
 

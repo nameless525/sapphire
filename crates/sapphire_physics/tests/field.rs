@@ -388,7 +388,7 @@ fn a_field_cell_off_its_world_origin_and_a_bad_one_are_told_apart() {
     assert!((sample - height).abs() <= SAME, "{sample} against {height}");
     // A field the world can't use is refused by its collider, by what's wrong with it.
     let mut bad = cells()[0].1.clone();
-    bad.heights.pop();
+    bad.heights = bad.heights[..bad.heights.len() - 1].into();
     let refused = PhysicsWorld::new(
         vec![StaticCollider {
             id: ColliderId(7),

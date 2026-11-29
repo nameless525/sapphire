@@ -79,11 +79,17 @@ pub fn straighten(
     if out.add(to) { (out.written, FunnelEnd::Whole) } else { (out.written, FunnelEnd::Filled) }
 }
 
-/// The edge from `from` into `into`, as (left, right) walking across it.
+/// The edge from `from` into `into`, as (left, right) walking across it: between two ground polygons, its ends
+/// stand at the ground's heights (M6 W12c), so a path's corners over terrain stand on it; elsewhere, at the
+/// vertices'.
 fn portal(graph: &NavGraph, from: u32, into: u32) -> (Vec3, Vec3) {
     for corner in graph.corner_range(from) {
         if graph.neighbour(corner) == Some(into) {
-            return graph.edge(from, corner);
+            let (left, right) = graph.edge(from, corner);
+            if graph.is_ground(into) {
+                return (graph.onto_ground(from, left), graph.onto_ground(from, right));
+            }
+            return (left, right);
         }
     }
     // A corridor is a search's, and a search only crosses edges that exist.
@@ -150,6 +156,49 @@ mod tests {
                 Vec3::new(2.0 * scale, 0.0, scale),
                 Vec3::new(2.0 * scale, 0.0, 2.0 * scale),
                 Vec3::new(to.0, 0.0, to.1),
+            ]
+        );
+    }
+
+    /// A rising ground's heights.
+    struct Rising;
+
+    impl crate::GroundHeights for Rising {
+        fn height_at(&self, x: f32, _: f32) -> Option<f32> {
+            Some(10.0 + x)
+        }
+    }
+
+    /// Over ground polygons the corners stand at the ground's heights, not the vertices' (M6 W12c).
+    #[test]
+    fn a_paths_corners_over_the_ground_stand_on_it() {
+        let mut mesh = crate::graph::tests::square_mesh(5, 3, &[(0, 1), (1, 1), (2, 1), (3, 1)], 1.0);
+        for polygon in 0..mesh.polygon_count() {
+            mesh.set_ground(polygon, true);
+        }
+        let bytes = mesh.to_cooked().expect("it writes");
+        let graph = graph(&bytes).with_ground_heights(std::sync::Arc::new(Rising));
+        let mut search = PathSearch::new(&graph, 1024);
+        let mut corridor = [0; 128];
+        let at = |x: f32, z: f32| graph.locate(Vec3::new(x, 10.5, z), Reach::CHARACTER).expect("on the mesh");
+        let (from, to) = (at(0.5, 0.5), at(0.5, 2.5));
+        let found = search.find(&graph, from, to, &mut corridor);
+        let mut corners = [Vec3::ZERO; 32];
+        let (count, end) = straighten(
+            &graph,
+            &corridor[..found.polygons as usize],
+            from.position,
+            to.position,
+            &mut corners,
+        );
+        assert_eq!(end, FunnelEnd::Whole);
+        assert_eq!(
+            corners[..count as usize],
+            [
+                Vec3::new(0.5, 10.5, 0.5),
+                Vec3::new(4.0, 14.0, 1.0),
+                Vec3::new(4.0, 14.0, 2.0),
+                Vec3::new(0.5, 10.5, 2.5)
             ]
         );
     }

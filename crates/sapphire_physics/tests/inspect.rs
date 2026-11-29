@@ -89,8 +89,8 @@ fn a_height_field_reads_as_it_went_in() {
         rows: 2,
         height_min: -1.0,
         height_max: 3.0,
-        heights: vec![0, 100, 200, 300, 400, u16::MAX],
-        holes: vec![0b10],
+        heights: vec![0, 100, 200, 300, 400, u16::MAX].into(),
+        holes: vec![0b10].into(),
     };
     let collider = StaticCollider {
         id: ColliderId(4),

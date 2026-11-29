@@ -6,8 +6,10 @@
 //! so that a search for somewhere on a roof fails at the nearest street rather than spending a tick's
 //! nodes on finding no way.
 
+use std::sync::Arc;
+
 use glam::Vec3;
-use sapphire_nav::{NavGraph, Reach};
+use sapphire_nav::{GroundHeights, NavGraph, Reach};
 use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
 
 use super::NavBakeError;
@@ -30,13 +32,21 @@ pub struct IslandStats {
 
 /// `mesh` with only what can be walked to from a seed. Polygons and vertices keep their relative
 /// order, so this adds no order of its own. A seed nothing lies under fails, by its field, so a spawner
-/// off the mesh is a failed cook rather than an enemy that stands still in a shipped build.
-pub fn keep_seeded(mesh: &NavMesh, seeds: &[Seed]) -> Result<(NavMesh, IslandStats), NavBakeError> {
+/// off the mesh is a failed cook rather than an enemy that stands still in a shipped build. A seed over a ground
+/// polygon is found by the ground's height, from `heights`, as the runtime finds it (M6 W12c).
+pub fn keep_seeded(
+    mesh: &NavMesh,
+    seeds: &[Seed],
+    heights: Option<Arc<dyn GroundHeights>>,
+) -> Result<(NavMesh, IslandStats), NavBakeError> {
     if mesh.polygon_count() == 0 {
         return Err(NavBakeError::Nothing);
     }
     let cooked = mesh.to_cooked()?;
-    let graph = NavGraph::new(NavMesh::read(&cooked)?);
+    let mut graph = NavGraph::new(NavMesh::read(&cooked)?);
+    if let Some(heights) = heights {
+        graph = graph.with_ground_heights(heights);
+    }
 
     let count = mesh.polygon_count();
     let mut kept = vec![false; count];
@@ -72,6 +82,7 @@ pub fn keep_seeded(mesh: &NavMesh, seeds: &[Seed]) -> Result<(NavMesh, IslandSta
         polygon_starts: vec![0],
         corners: Vec::new(),
         neighbours: Vec::new(),
+        ground: Vec::new(),
     };
     for (polygon, _) in kept.iter().enumerate().filter(|(_, kept)| **kept) {
         let range = mesh.polygon_starts[polygon] as usize..mesh.polygon_starts[polygon + 1] as usize;
@@ -91,6 +102,7 @@ pub fn keep_seeded(mesh: &NavMesh, seeds: &[Seed]) -> Result<(NavMesh, IslandSta
             });
         }
         pruned.polygon_starts.push(pruned.corners.len() as u32);
+        pruned.set_ground(pruned.polygon_count() - 1, mesh.is_ground(polygon));
     }
     let stats = IslandStats {
         polygons_kept: polygons_kept as usize,
@@ -154,7 +166,7 @@ mod tests {
 
     #[test]
     fn what_a_seed_cant_walk_to_goes_and_what_stays_still_reads() {
-        let (kept, stats) = keep_seeded(&three_islands(), &[seed(11.5)]).expect("it prunes");
+        let (kept, stats) = keep_seeded(&three_islands(), &[seed(11.5)], None).expect("it prunes");
         assert_eq!(stats, IslandStats { polygons_kept: 3, polygons_dropped: 3, islands_dropped: 2 });
         assert_eq!(kept.vertices.len(), 12, "no vertex of what went is left");
         assert_eq!(kept.neighbours[2], 1, "the first square's neighbour, by its new ID");
@@ -164,7 +176,7 @@ mod tests {
 
     #[test]
     fn two_seeds_keep_two_islands_in_their_first_order() {
-        let (kept, stats) = keep_seeded(&three_islands(), &[seed(20.5), seed(0.5)]).expect("it prunes");
+        let (kept, stats) = keep_seeded(&three_islands(), &[seed(20.5), seed(0.5)], None).expect("it prunes");
         assert_eq!(stats, IslandStats { polygons_kept: 3, polygons_dropped: 3, islands_dropped: 1 });
         assert_eq!(kept.vertices[0], [0, 0, 0], "polygons keep their order, whichever seed came first");
         assert_eq!(kept.vertices[8], [20, 0, 0]);
@@ -172,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_seed_off_the_mesh_says_which() {
-        let refused = keep_seeded(&three_islands(), &[seed(0.5), seed(15.5)]);
+        let refused = keep_seeded(&three_islands(), &[seed(0.5), seed(15.5)], None);
         let Err(NavBakeError::OffMesh { field, position }) = refused else {
             panic!("{refused:?}");
         };
@@ -182,6 +194,6 @@ mod tests {
     #[test]
     fn a_seed_a_floor_away_is_off_the_mesh() {
         let high = Seed { field: "navigation.seeds[0]".to_owned(), position: [0.5, 5.0, 0.5] };
-        assert!(matches!(keep_seeded(&three_islands(), &[high]), Err(NavBakeError::OffMesh { .. })));
+        assert!(matches!(keep_seeded(&three_islands(), &[high], None), Err(NavBakeError::OffMesh { .. })));
     }
 }

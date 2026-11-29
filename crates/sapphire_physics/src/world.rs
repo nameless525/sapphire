@@ -472,10 +472,10 @@ fn build_static(collider: StaticCollider, digest: &mut Xxh3) -> Result<StaticEnt
             sink(&shape.columns.to_le_bytes());
             sink(&shape.rows.to_le_bytes());
             write_floats(&[shape.height_min, shape.height_max], &mut sink);
-            for height in &shape.heights {
+            for height in shape.heights.iter() {
                 sink(&height.to_le_bytes());
             }
-            for word in &shape.holes {
+            for word in shape.holes.iter() {
                 sink(&word.to_le_bytes());
             }
             let aabb = field.aabb(&pose);

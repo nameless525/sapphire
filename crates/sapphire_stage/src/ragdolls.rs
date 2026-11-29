@@ -674,7 +674,7 @@ mod tests {
             height_min: 0.0,
             height_max: 2.0,
             heights,
-            holes,
+            holes: holes.into(),
         };
         let world = PhysicsWorld::new(
             vec![StaticCollider {
@@ -755,7 +755,7 @@ mod tests {
             height_min: -0.2,
             height_max: 0.2,
             heights,
-            holes: vec![0_u32; sapphire_physics::HeightField::hole_words(side, side)],
+            holes: vec![0_u32; sapphire_physics::HeightField::hole_words(side, side)].into(),
         };
         colliders.push(StaticCollider {
             id: sapphire_physics::ColliderId(0),

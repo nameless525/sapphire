@@ -316,6 +316,7 @@ pub fn navmesh() -> NavMesh {
         polygon_starts: vec![0],
         corners: Vec::new(),
         neighbours: Vec::new(),
+        ground: Vec::new(),
     };
     for z in 0..n {
         for x in 0..n {

@@ -24,7 +24,11 @@
 //! differs at says so if it's in another. A simulation with an empty shelf hashes what it always did, so no
 //! recorded replay moved for any of this.
 //!
-//! Nothing here runs in a step, so the shelf and a swap may allocate.
+//! Nothing here runs in a step, so the shelf and a swap may allocate, but for [`TerrainHeights::height_at`],
+//! which a navmesh's ground polygons read in the step (M6 W12c) and which allocates nothing: a binary search
+//! of the cells and four decodes.
+
+use std::sync::Arc;
 
 use sapphire_colliders::{ArchivedColliderSet, ColliderError};
 use sapphire_ecs::prelude::*;
@@ -74,8 +78,9 @@ pub fn zone_statics(
 /// A terrain's field in the collision world (M6 W12b): a [`HeightField`] a cell, in the field's cell order, with
 /// IDs from `first`, each in [`Group::World`] alone, so no climb cast ever takes it for a face
 /// (`Group::Climbable` is a tag on scenery a document chooses). A cell's collider stands at its −X −Z corner,
-/// unrotated, with every sample's height and the holes as cooked: the field's 16-bit values are copied, never
-/// decoded here, and [`HeightField::height`] decodes them by the cook's own rule
+/// unrotated, with every sample's height and the holes as cooked: the field's 16-bit values are copied once,
+/// into the shared lists a navmesh's [`TerrainHeights`] reads too (M6 W12c), never decoded here, and
+/// [`HeightField::height`] decodes them by the cook's own rule
 /// ([`sapphire_zone::terrain::metres`]). One collider a cell, so the statics' tree culls cells and a sweep walks
 /// only the squares of the cells it reaches.
 pub fn terrain_colliders(
@@ -95,13 +100,68 @@ pub fn terrain_colliders(
                 rows: side,
                 height_min,
                 height_max,
-                heights: cell.heights.iter().map(|value| value.to_native()).collect(),
-                holes: cell.holes.iter().map(|word| word.to_native()).collect(),
+                heights: cell.heights.iter().map(|value| value.to_native()).collect::<Arc<[u16]>>(),
+                holes: cell.holes.iter().map(|word| word.to_native()).collect::<Arc<[u32]>>(),
             }),
             pose: Pose::at(Vec3::new(x as f32 * size, 0.0, z as f32 * size)),
             memberships: Group::World.mask(),
         }
     })
+}
+
+/// A terrain zone's ground heights for its navmesh's ground polygons (M6 W12c), read from the collision world's
+/// own fields: it holds a clone of each cell's [`HeightField`] from [`terrain_colliders`], whose heights and
+/// holes are shared, so it adds no copy of them, keeps none of the zone's bytes and reads nothing unchecked.
+/// [`Self::height_at`] answers what the cooked field's own `height_at`
+/// ([`ArchivedCookedTerrainField::height_at`]) answers, to the bit (held by `sapphire_pipeline`'s terrain tests).
+#[derive(Clone, Debug)]
+pub struct TerrainHeights {
+    /// A cell's size, in metres: its samples less one, times the spacing.
+    size: f32,
+    /// By coordinate `[x, z]`, ascending, as the cook sorts the field's cells.
+    cells: Vec<([i32; 2], HeightField)>,
+}
+
+impl TerrainHeights {
+    /// From the statics [`zone_statics`] made of a zone's colliders and its terrain `field`: the field's cells
+    /// are the last of them, in its cell order. `None` if they aren't the field's height fields, which
+    /// `zone_statics` never gives; a zone loading with `None` and ground polygons is refused by
+    /// [`ZoneGround::from_cooked`], as one without terrain is.
+    #[must_use]
+    pub fn new(field: &ArchivedCookedTerrainField, statics: &[StaticCollider]) -> Option<Self> {
+        let size = (field.side.to_native() - 1) as f32 * field.spacing.to_native();
+        let first = statics.len().checked_sub(field.cells.len())?;
+        let cells = field
+            .cells
+            .iter()
+            .zip(&statics[first..])
+            .map(|(cell, collider)| match &collider.shape {
+                StaticShape::HeightField(shape) => Some((cell.coord(), shape.clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { size, cells })
+    }
+
+    /// The ground's height at `(x, z)`, in metres, on the cell's squares' triangles; `None` over a hole, off
+    /// the terrain, or where `x` or `z` isn't finite. The cooked field's arithmetic, step for step: the cell by
+    /// `floor(x / size)`, then [`HeightField::height_at`] at the point less the cell's corner.
+    #[must_use]
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let (cx, cz) = ((x / self.size).floor(), (z / self.size).floor());
+        let fits = |value: f32| value.is_finite() && value >= i32::MIN as f32 && value < i32::MAX as f32;
+        if !(fits(cx) && fits(cz)) {
+            return None;
+        }
+        let index = self.cells.binary_search_by_key(&[cx as i32, cz as i32], |(coord, _)| *coord).ok()?;
+        self.cells[index].1.height_at(x - cx * self.size, z - cz * self.size)
+    }
+}
+
+impl sapphire_nav::GroundHeights for TerrainHeights {
+    fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        TerrainHeights::height_at(self, x, z)
+    }
 }
 
 /// A row of a simulation's shelf: what [`Simulation::add_zone`](crate::Simulation::add_zone) gave.
@@ -232,11 +292,27 @@ impl ZoneGround {
             }
             None => None,
         };
-        let physics = PhysicsWorld::new(zone_statics(set, simulation.terrain.as_ref())?, 0)?;
+        let statics = zone_statics(set, simulation.terrain.as_ref())?;
+        // Over terrain, its navmesh's ground polygons stand at the collision world's own heights.
+        let ground = simulation.terrain.as_ref().and_then(|field| TerrainHeights::new(field, &statics));
+        debug_assert!(
+            simulation.terrain.is_none() || ground.is_some(),
+            "zone_statics puts the field's cells last"
+        );
+        let physics = PhysicsWorld::new(statics, 0)?;
         let navigation = match simulation.navigation.as_ref().copied() {
             Some(id) => {
                 let bytes = read(id).ok_or(ZoneLoadError::NotLoaded { what: "navmesh", id })?;
-                Some(SimNavigation::new(bytes)?)
+                let navigation = SimNavigation::new(bytes)?;
+                Some(match ground {
+                    Some(ground) => navigation.with_ground_heights(Arc::new(ground)),
+                    // No heights (a zone without terrain): ground polygons would stand on their planes, which
+                    // `Simulation::set_navigation` refuses too.
+                    None => match navigation.ground_polygons() {
+                        0 => navigation,
+                        ground => return Err(NavMeshError::GroundHeights { ground }.into()),
+                    },
+                })
             }
             None => None,
         };
@@ -298,6 +374,13 @@ impl ZoneGround {
     #[must_use]
     pub fn zone(&self) -> Option<&SimZone> {
         self.zone.as_ref()
+    }
+
+    /// Its navigation, while it waits on the shelf: over terrain, its ground polygons stand at the field's
+    /// heights (M6 W12c).
+    #[must_use]
+    pub fn navigation(&self) -> Option<&SimNavigation> {
+        self.navigation.as_ref()
     }
 
     /// The zone asset it came from.
@@ -569,5 +652,72 @@ pub(crate) fn forget_who_stayed(world: &mut World, actor: ActorId) {
     }
     if let Some(mut brain) = entry.get_mut::<Brain>() {
         *brain = Brain::default();
+    }
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    use sapphire_core::alloc;
+    use sapphire_nav::{Path, Reach, Steer};
+    use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
+    use sapphire_serialize::rkyv;
+    use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+
+    use super::*;
+
+    /// Over terrain, a walk's paths and locations read the ground polygons' heights from the collision world's
+    /// fields in the step ([`TerrainHeights::height_at`]), and allocate nothing once warm (M6 W12c).
+    #[test]
+    fn a_walk_over_terrain_allocates_nothing() {
+        if !alloc::PER_THREAD_COUNTS {
+            return;
+        }
+        // One 16 m cell rising along X, about a metre a sample.
+        let side = 17;
+        let heights = (0..side).flat_map(|_| (0..side).map(|i| (i * 1_000) as u16)).collect();
+        let cell = CookedFieldCell { coord: [0, 0], heights, holes: vec![0; hole_words(side)] };
+        let field =
+            CookedTerrainField { spacing: 1.0, side, height_min: 0.0, height_max: 64.0, cells: vec![cell] };
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).expect("archives");
+        let archived =
+            rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).expect("reads");
+        let statics = zone_statics(None, Some(archived)).expect("good");
+        let ground = TerrainHeights::new(archived, &statics).expect("a field a cell");
+        // Two ground quads side by side over it, their planes flat at 0 m, metres under the rising ground.
+        let mut mesh =
+            NavMesh { cell_size: 1.0, cell_height: 1.0, polygon_starts: vec![0, 4, 8], ..NavMesh::default() };
+        mesh.vertices.extend([[1, 0, 1], [1, 0, 15], [8, 0, 15], [8, 0, 1], [15, 0, 15], [15, 0, 1]]);
+        mesh.corners.extend([0, 1, 2, 3, 3, 2, 4, 5]);
+        mesh.neighbours.extend([
+            NO_NEIGHBOUR,
+            NO_NEIGHBOUR,
+            1,
+            NO_NEIGHBOUR,
+            0,
+            NO_NEIGHBOUR,
+            NO_NEIGHBOUR,
+            NO_NEIGHBOUR,
+        ]);
+        mesh.set_ground(0, true);
+        mesh.set_ground(1, true);
+        let cooked = mesh.to_cooked().expect("writes");
+        let mut navigation =
+            SimNavigation::new(&cooked).expect("reads").with_ground_heights(Arc::new(ground.clone()));
+        let at = |x: f32| Vec3::new(x, ground.height_at(x, 8.0).expect("ground"), 8.0);
+        let (mut path, to) = (Path::new(), at(14.0));
+        let warm = navigation.navigation_mut().follow(&mut path, at(2.0), to);
+        assert!(matches!(warm, Steer::Walk(_)), "{warm:?}");
+        let (found, counts) = alloc::count_in_scope(|| {
+            let mut found = 0;
+            for k in 0..=10 {
+                let here = at(2.0 + k as f32);
+                let _ = navigation.navigation_mut().follow(&mut path, here, to);
+                let location = navigation.navigation().graph().locate(here, Reach::CHARACTER);
+                found += usize::from(location.is_some_and(|location| location.position.y == here.y));
+            }
+            found
+        });
+        assert_eq!(found, 11, "every point is found at the ground's height");
+        assert_eq!(counts.allocations, 0, "a walk over terrain allocated");
     }
 }

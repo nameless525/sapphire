@@ -234,6 +234,7 @@ pub fn navmesh() -> NavMesh {
         // West, south (+Z), east, north, as the district's are wound.
         corners: vec![0, 1, 2, 3],
         neighbours: vec![NO_NEIGHBOUR; 4],
+        ground: Vec::new(),
     }
 }
 

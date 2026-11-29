@@ -15,6 +15,14 @@
 //! - Baking and stitching: `sapphire_pipeline`'s `nav` module, on `rerecast`.
 //! - Point location and paths: `sapphire_nav`.
 //!
+//! # Ground polygons (M6 W12c)
+//!
+//! A polygon a terrain's field gives is flagged as the ground's ([`NavMesh::ground`]): its corners say where it
+//! is on the XZ plane, and its height anywhere is the field's, which `sapphire_nav` reads from a height source
+//! the zone hands in. A polygon over rolling ground is wide, and its plane can stand metres off a valley's
+//! floor; a collider's polygons keep their planes, so a bridge over terrain still tells its floor from the
+//! ground's.
+//!
 //! # Determinism
 //!
 //! Vertices are whole cells, so nothing in the graph's shape is a float. A vertex's position is
@@ -58,11 +66,19 @@ pub struct NavMesh {
     /// Beside [`Self::corners`]: the polygon across the edge from this corner to the next, or
     /// [`NO_NEIGHBOUR`].
     pub neighbours: Vec<u32>,
+    /// Which polygons are the ground's, a bit each (polygon `p` is bit `p % 32` of word `p / 32`), whose
+    /// height is a terrain's rather than their plane's ([crate docs](self)); empty when none is.
+    pub ground: Vec<u32>,
 }
 
 impl Versioned for NavMesh {
-    /// 1: M3 P0.
-    const VERSION: u32 = 1;
+    /// 1: M3 P0. 2: M6 W12c, [`NavMesh::ground`]; every navmesh moves by the version alone.
+    const VERSION: u32 = 2;
+}
+
+/// Whether polygon `polygon`'s bit is set in a [`NavMesh::ground`] list of `words`.
+fn ground_bit(words: impl Fn(usize) -> Option<u32>, polygon: usize) -> bool {
+    words(polygon / 32).is_some_and(|word| word >> (polygon % 32) & 1 == 1)
 }
 
 /// Cooked bytes that can't be walked.
@@ -90,6 +106,17 @@ pub enum NavMeshError {
     OneWay { polygon: usize, neighbour: u32 },
     #[error("{corners} corners with {neighbours} neighbours")]
     Lengths { corners: usize, neighbours: usize },
+    #[error("{words} words of ground bits for {polygons} polygons: none, or a bit a polygon and no more")]
+    Ground { words: usize, polygons: usize },
+    /// A navmesh baked over terrain, given without the terrain's heights (M6 W12c): its ground polygons would
+    /// stand on their planes, which leave the ground by metres. What a simulation's `set_navigation` says of a
+    /// navmesh given alone, and `ZoneGround::from_cooked` of one in a zone without terrain; the load of the zone
+    /// baked over that terrain hands the heights in.
+    #[error(
+        "{ground} of its polygons are a terrain's ground and it has no height source: only the zone baked over \
+         that terrain hands its heights in, so load it with that zone"
+    )]
+    GroundHeights { ground: usize },
 }
 
 impl NavMesh {
@@ -109,12 +136,40 @@ impl NavMesh {
     pub fn polygon_count(&self) -> usize {
         self.polygon_starts.len().saturating_sub(1)
     }
+
+    /// Whether polygon `polygon` is the ground's ([`Self::ground`]).
+    pub fn is_ground(&self, polygon: usize) -> bool {
+        ground_bit(|word| self.ground.get(word).copied(), polygon)
+    }
+
+    /// Flags polygon `polygon` as the ground's, or not, growing [`Self::ground`] to hold every polygon's bit
+    /// the first time one is.
+    pub fn set_ground(&mut self, polygon: usize, ground: bool) {
+        if !ground && self.ground.is_empty() {
+            return;
+        }
+        let words = self.polygon_count().max(polygon + 1).div_ceil(32);
+        if self.ground.len() < words {
+            self.ground.resize(words, 0);
+        }
+        let bit = 1 << (polygon % 32);
+        if ground {
+            self.ground[polygon / 32] |= bit;
+        } else {
+            self.ground[polygon / 32] &= !bit;
+        }
+    }
 }
 
 impl ArchivedNavMesh {
     /// How many polygons there are.
     pub fn polygon_count(&self) -> usize {
         self.polygon_starts.len().saturating_sub(1)
+    }
+
+    /// Whether polygon `polygon` is the ground's ([`NavMesh::ground`]).
+    pub fn is_ground(&self, polygon: usize) -> bool {
+        ground_bit(|word| self.ground.get(word).map(|word| word.to_native()), polygon)
     }
 
     /// Where cell `[0, 0, 0]` is, in metres.
@@ -160,6 +215,14 @@ impl ArchivedNavMesh {
             });
         }
         let polygons = self.polygon_count();
+        let words = self.ground.len();
+        let past = self.ground.last().map_or(0, |word| {
+            let used = polygons % 32;
+            if used == 0 { 0 } else { word.to_native() >> used }
+        });
+        if words != 0 && (words != polygons.div_ceil(32) || past != 0) {
+            return Err(NavMeshError::Ground { words, polygons });
+        }
         let mut previous_end = 0;
         for polygon in 0..polygons {
             let start = self.polygon_starts[polygon].to_native() as usize;
@@ -269,6 +332,7 @@ mod tests {
                 NO_NEIGHBOUR,
                 NO_NEIGHBOUR,
             ],
+            ground: Vec::new(),
         }
     }
 
@@ -301,6 +365,26 @@ mod tests {
         mesh.vertices[4][0] += 9;
         mesh.vertices[5][0] += 9;
         assert!(matches!(NavMesh::read(&mesh.to_cooked().expect("write")), Err(NavMeshError::OneWay { .. })));
+    }
+
+    #[test]
+    fn ground_bits_are_none_or_one_a_polygon() {
+        let mut mesh = two_squares();
+        assert!(!NavMesh::read(&mesh.to_cooked().expect("write")).expect("reads").is_ground(1));
+        mesh.set_ground(1, true);
+        assert_eq!(mesh.ground, [0b10]);
+        let cooked = mesh.to_cooked().expect("write");
+        let read = NavMesh::read(&cooked).expect("reads");
+        assert!(!read.is_ground(0) && read.is_ground(1));
+        mesh.set_ground(1, false);
+        assert_eq!(mesh.ground, [0]);
+        for ground in [vec![0b100], vec![0, 0]] {
+            let mesh = NavMesh { ground, ..two_squares() };
+            assert!(matches!(
+                NavMesh::read(&mesh.to_cooked().expect("write")),
+                Err(NavMeshError::Ground { .. })
+            ));
+        }
     }
 
     #[test]

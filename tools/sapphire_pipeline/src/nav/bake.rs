@@ -20,7 +20,7 @@ use crate::cache::{Cache, CacheKey, Stage};
 
 /// One tile's bake, for its entry in the cache. Bump the version whenever a tile's bake changes for the
 /// same triangles and settings. `rerecast`'s version is in here by being pinned (`nav_bake`'s test).
-pub const TILE_BAKER: Stage = Stage { name: "nav tile", version: 1 };
+pub const TILE_BAKER: Stage = Stage { name: "nav tile", version: 2 };
 
 /// How many threads a bake's tiles take at most, as a cook's own assets do.
 const WORKERS: usize = 4;
@@ -96,6 +96,13 @@ const MAX_SIMPLIFICATION_ERROR: f32 = 1.3;
 /// triangulates, which wraps past about 181 cells on a side.
 pub const MAX_TILE_CELLS: i32 = 180;
 const MAX_EDGE_CELLS_PER_RADIUS: u16 = 8;
+/// The area ground kept off rasterizes as ([`Ground::kept_off`]): walkable to `rerecast`'s filters, so it stands
+/// as ground through them, and unwalkable from the compact field on, before the walkable area's erosion. Below
+/// [`AreaType::DEFAULT_WALKABLE`], so a column walkable ground shares with it merges walkable.
+const KEPT_OFF: AreaType = AreaType(1);
+/// The area rolling ground bakes as ([`Ground::rolling`]): an area of its own, so its regions, and so its
+/// polygons, never take in a collider's floor, and each polygon it gives is the ground's ([`TilePolygon::ground`]).
+const ROLLING: AreaType = AreaType(2);
 const MAX_CORNERS_PER_POLYGON: u16 = 6;
 
 /// One tile's polygons, in whole cells from the bake's origin.
@@ -114,6 +121,9 @@ pub struct TilePolygon {
     pub corners: Vec<[i32; 3]>,
     /// Beside `corners`: what's across the edge from this corner to the next.
     pub across: Vec<Across>,
+    /// Whether it's rolling ground's ([`Ground::rolling`]): its height is the terrain's, not its corners' plane
+    /// (`sapphire_navmesh`'s `NavMesh::ground`).
+    pub ground: bool,
 }
 
 impl TilePolygon {
@@ -160,9 +170,56 @@ pub fn tile_range(triangle: &Triangle, settings: &BakeSettings) -> ([i32; 2], [i
     ([x.0, z.0], [x.1, z.1])
 }
 
-/// Bakes one tile from the triangles that reach it. `None` if nothing in it can be walked on.
+/// What a bake reads, as triangles, each list in the order it was made (M6 W12c split it in three).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ground {
+    /// Walkable where their slope allows: a zone's colliders.
+    pub solids: Vec<Triangle>,
+    /// Walkable where their slope allows, and curved: a terrain's squares. A polygon has no heights but its
+    /// corners', so over a hill's crown or a valley's floor one wide polygon's plane stands metres off the ground.
+    /// Rolling ground bakes as an area of its own, and each polygon it gives is flagged as the ground's, whose
+    /// height the runtime reads from the terrain (`sapphire_nav`'s height source), not from its plane. Colliders'
+    /// floors and ramps are flat, so a polygon's corners hold their heights, and they bake as they always did.
+    pub rolling: Vec<Triangle>,
+    /// Solid, never walked: a terrain's no-navigation squares. They rasterize as an area of their own, so they
+    /// stand in the voxels as the collision world's ground does, hiding what's under them, leaving no ledge
+    /// beside them, and never taken for a curb over ground a climb below (`rerecast`'s low-hanging-obstacle
+    /// filter would make an unwalkable span there walkable); then, before erosion, they're unwalkable. No polygon
+    /// is made over them, and erosion holds the polygons round them about a character's radius off, as off a
+    /// wall: rather than left out, which would open a hole onto whatever lies under them.
+    pub kept_off: Vec<Triangle>,
+}
+
+impl Ground {
+    /// Solids alone, as colliders are.
+    pub fn solids(triangles: &[Triangle]) -> Self {
+        Self { solids: triangles.to_vec(), ..Self::default() }
+    }
+
+    /// How many triangles, in all three lists.
+    pub fn len(&self) -> usize {
+        self.solids.len() + self.rolling.len() + self.kept_off.len()
+    }
+
+    /// Whether it has none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every triangle with its area, as `rerecast` rasterizes it, in the lists' order.
+    fn marked(&self, slope_cos: f32) -> impl Iterator<Item = (&Triangle, AreaType)> + '_ {
+        let walkable = move |triangle: &Triangle, area: AreaType| {
+            if is_walkable(triangle, slope_cos) { area } else { AreaType::NOT_WALKABLE }
+        };
+        (self.solids.iter().map(move |triangle| (triangle, walkable(triangle, AreaType::DEFAULT_WALKABLE))))
+            .chain(self.rolling.iter().map(move |triangle| (triangle, walkable(triangle, ROLLING))))
+            .chain(self.kept_off.iter().map(move |triangle| (triangle, walkable(triangle, KEPT_OFF))))
+    }
+}
+
+/// Bakes one tile from the ground that reaches it. `None` if nothing in it can be walked on.
 pub fn bake_tile(
-    triangles: &[Triangle],
+    ground: &Ground,
     coord: [i32; 2],
     settings: &BakeSettings,
 ) -> Result<Option<Tile>, NavBakeError> {
@@ -178,13 +235,12 @@ pub fn bake_tile(
 
     let mut trimesh = TriMesh::default();
     let mut any_walkable = false;
-    for (index, triangle) in triangles.iter().enumerate() {
+    for (index, (triangle, area)) in ground.marked(settings.slope_cos).enumerate() {
         let first = index as u32 * 3;
         trimesh.vertices.extend(triangle.iter().map(|&corner| Vec3A::from_array(corner)));
         trimesh.indices.push(UVec3::new(first, first + 1, first + 2));
-        let walkable = is_walkable(triangle, settings.slope_cos);
-        any_walkable |= walkable;
-        trimesh.area_types.push(if walkable { AreaType::DEFAULT_WALKABLE } else { AreaType::NOT_WALKABLE });
+        any_walkable |= area == AreaType::DEFAULT_WALKABLE || area == ROLLING;
+        trimesh.area_types.push(area);
     }
     if !any_walkable {
         return Ok(None);
@@ -211,6 +267,11 @@ pub fn bake_tile(
 
     let mut compact =
         heightfield.into_compact(height, climb).map_err(|error| failed("compact heightfield")(&error))?;
+    for area in compact.areas.iter_mut() {
+        if *area == KEPT_OFF {
+            *area = AreaType::NOT_WALKABLE;
+        }
+    }
     compact.erode_walkable_area(radius);
     compact.build_distance_field();
     compact
@@ -305,7 +366,7 @@ fn tile_from(
                 }
             })
             .collect();
-        polygons.push(TilePolygon { corners, across });
+        polygons.push(TilePolygon { corners, across, ground: mesh.areas[polygon] == ROLLING });
     }
     Tile { coord, polygons, cell_exact, holes_lost }
 }
@@ -321,6 +382,7 @@ pub struct Baked {
 /// What a bake read and made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BakeStats {
+    /// Every triangle read, of all three kinds of [`Ground`].
     pub triangles: usize,
     /// Tiles something reached, and tiles that came out with polygons.
     pub tiles_read: usize,
@@ -336,48 +398,67 @@ pub struct BakeStats {
 /// ground drawn past that can go on for kilometres.
 pub type TileBounds = ([i32; 2], [i32; 2]);
 
-/// What a tile's bake is keyed by: its place, what it's for and every bit of what reaches it.
-fn tile_key(coord: [i32; 2], triangles: &[Triangle], settings: &BakeSettings) -> CacheKey {
+/// What a tile's bake is keyed by: its place, what it's for and every bit of what reaches it. Rolling ground and
+/// ground kept off add to the hash only where a tile has some, so a tile of solids alone keys as it did before
+/// there were any.
+fn tile_key(coord: [i32; 2], ground: &Ground, settings: &BakeSettings) -> CacheKey {
     let mut hash = blake3::Hasher::new();
     hash.update(&coord[0].to_le_bytes());
     hash.update(&coord[1].to_le_bytes());
     hash.update(&postcard::to_allocvec(settings).expect("settings always encode"));
-    for value in triangles.iter().flatten().flatten() {
+    for value in ground.solids.iter().flatten().flatten() {
         hash.update(&value.to_bits().to_le_bytes());
+    }
+    for (tag, triangles) in [(&b"rolling"[..], &ground.rolling), (&b"kept off"[..], &ground.kept_off)] {
+        if !triangles.is_empty() {
+            hash.update(tag);
+            hash.update(&(triangles.len() as u64).to_le_bytes());
+            for value in triangles.iter().flatten().flatten() {
+                hash.update(&value.to_bits().to_le_bytes());
+            }
+        }
     }
     CacheKey::tile(&hash.finalize(), TILE_BAKER)
 }
 
-/// Bakes triangles into one graph, a tile at a time, within `bounds`, baking every tile.
+/// Bakes solids into one graph, a tile at a time, within `bounds`, baking every tile.
 pub fn bake(
     triangles: &[Triangle],
     bounds: TileBounds,
     settings: &BakeSettings,
 ) -> Result<Baked, NavBakeError> {
-    bake_cached(triangles, bounds, settings, None)
+    bake_cached(&Ground::solids(triangles), bounds, settings, None)
 }
 
-/// A tile for the workers.
+/// A tile for the workers: the ground that reaches it.
 struct TileJob {
     coord: [i32; 2],
-    triangles: Vec<Triangle>,
+    ground: Ground,
 }
 
-/// [`bake`], taking from `cache` every tile whose triangles it has seen, and filling it with the rest. The
-/// stitch always runs, and takes a millisecond or so.
+/// [`bake`] of any [`Ground`], taking from `cache` every tile whose triangles it has seen, and filling it with the
+/// rest. The stitch always runs, and takes a millisecond or so.
 pub fn bake_cached(
-    triangles: &[Triangle],
+    ground: &Ground,
     bounds: TileBounds,
     settings: &BakeSettings,
     cache: Option<&Cache>,
 ) -> Result<Baked, NavBakeError> {
     // By (z, x), and each tile's triangles in the input's order, so nothing depends on a hash.
-    let mut by_tile: BTreeMap<(i32, i32), Vec<Triangle>> = BTreeMap::new();
-    for triangle in triangles {
-        let (low, high) = tile_range(triangle, settings);
-        for z in low[1].max(bounds.0[1])..=high[1].min(bounds.1[1]) {
-            for x in low[0].max(bounds.0[0])..=high[0].min(bounds.1[0]) {
-                by_tile.entry((z, x)).or_default().push(*triangle);
+    let mut by_tile: BTreeMap<(i32, i32), Ground> = BTreeMap::new();
+    type List = fn(&mut Ground) -> &mut Vec<Triangle>;
+    let lists: [(&[Triangle], List); 3] = [
+        (&ground.solids, |ground| &mut ground.solids),
+        (&ground.rolling, |ground| &mut ground.rolling),
+        (&ground.kept_off, |ground| &mut ground.kept_off),
+    ];
+    for (triangles, list) in lists {
+        for triangle in triangles {
+            let (low, high) = tile_range(triangle, settings);
+            for z in low[1].max(bounds.0[1])..=high[1].min(bounds.1[1]) {
+                for x in low[0].max(bounds.0[0])..=high[0].min(bounds.1[0]) {
+                    list(by_tile.entry((z, x)).or_default()).push(*triangle);
+                }
             }
         }
     }
@@ -387,29 +468,28 @@ pub fn bake_cached(
     let tiles_read = by_tile.len();
     let mut found: BTreeMap<(i32, i32), Option<Tile>> = BTreeMap::new();
     let mut jobs = Vec::new();
-    for ((z, x), triangles) in by_tile {
-        if let Some(&y) =
-            triangles.iter().flatten().map(|corner| &corner[1]).find(|y| !(ROWS.0..=ROWS.1).contains(*y))
-        {
+    for ((z, x), tile) in by_tile {
+        let corners = tile.solids.iter().chain(&tile.rolling).chain(&tile.kept_off).flatten();
+        if let Some(&y) = corners.map(|corner| &corner[1]).find(|y| !(ROWS.0..=ROWS.1).contains(*y)) {
             return Err(NavBakeError::OutOfRows { y, low: ROWS.0, high: ROWS.1 });
         }
         if let Some(cache) = cache
-            && let Some(bytes) = cache.get(&tile_key([x, z], &triangles, settings))?
+            && let Some(bytes) = cache.get(&tile_key([x, z], &tile, settings))?
             && let Ok(tile) = postcard::from_bytes(&bytes)
         {
             found.insert((z, x), tile);
             continue;
         }
-        jobs.push(TileJob { coord: [x, z], triangles });
+        jobs.push(TileJob { coord: [x, z], ground: tile });
     }
     let tiles_cached = found.len();
     let keys: Option<Vec<CacheKey>> =
-        cache.map(|_| jobs.iter().map(|job| tile_key(job.coord, &job.triangles, settings)).collect());
+        cache.map(|_| jobs.iter().map(|job| tile_key(job.coord, &job.ground, settings)).collect());
     let coords: Vec<[i32; 2]> = jobs.iter().map(|job| job.coord).collect();
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get()).min(WORKERS);
     let on_threads = *settings;
     let baked = with_limit(jobs, workers, STALL_LIMIT, move |job: &TileJob| {
-        bake_tile(&job.triangles, job.coord, &on_threads)
+        bake_tile(&job.ground, job.coord, &on_threads)
     })
     .map_err(|stopped| match stopped {
         Stopped::Stalled { index } => {
@@ -427,7 +507,7 @@ pub fn bake_cached(
     }
     let tiles: Vec<Tile> = found.into_values().flatten().collect();
     let stats = BakeStats {
-        triangles: triangles.len(),
+        triangles: ground.len(),
         tiles_read,
         tiles_kept: tiles.len(),
         tiles_cached,
@@ -445,14 +525,14 @@ mod tests {
     #[test]
     fn a_tile_past_what_rerecast_can_triangulate_is_refused() {
         let settings = BakeSettings { tile_cells: MAX_TILE_CELLS + 1, ..BakeSettings::CHARACTER };
-        let refused = bake_tile(&[], [0, 0], &settings);
+        let refused = bake_tile(&Ground::default(), [0, 0], &settings);
         assert!(matches!(refused, Err(NavBakeError::TileTooLarge { .. })), "{refused:?}");
     }
 
     #[test]
     fn rows_too_fine_for_16_bits_are_refused() {
         let settings = BakeSettings { cell_height: 1.0 / 64.0, ..BakeSettings::CHARACTER };
-        let refused = bake_tile(&[], [0, 0], &settings);
+        let refused = bake_tile(&Ground::default(), [0, 0], &settings);
         assert!(matches!(refused, Err(NavBakeError::RowsTooFine { .. })), "{refused:?}");
     }
 
@@ -482,11 +562,13 @@ mod tests {
         let settings = BakeSettings::CHARACTER;
         let bounds = ([-4, -4], [3, 3]);
         let mut triangles = ground(64.0, 0.0);
-        let first = bake_cached(&triangles, bounds, &settings, Some(&cache)).expect("it bakes");
+        let first =
+            bake_cached(&Ground::solids(&triangles), bounds, &settings, Some(&cache)).expect("it bakes");
         assert_eq!(first.stats.tiles_cached, 0);
         assert_eq!(first.stats.tiles_read, 64);
 
-        let again = bake_cached(&triangles, bounds, &settings, Some(&cache)).expect("it bakes");
+        let again =
+            bake_cached(&Ground::solids(&triangles), bounds, &settings, Some(&cache)).expect("it bakes");
         assert_eq!(again.stats.tiles_cached, 64, "nothing changed, and nothing bakes");
         assert_eq!(again.mesh, first.mesh);
 
@@ -495,7 +577,8 @@ mod tests {
         let top = 2.0;
         let (a, b, c, d) = ([low, top, low], [low, top, high], [high, top, high], [high, top, low]);
         triangles.extend([[a, b, c], [a, c, d]]);
-        let edited = bake_cached(&triangles, bounds, &settings, Some(&cache)).expect("it bakes");
+        let edited =
+            bake_cached(&Ground::solids(&triangles), bounds, &settings, Some(&cache)).expect("it bakes");
         assert_eq!(edited.stats.tiles_cached, 63, "only what the platform reaches");
         assert_eq!(edited.mesh, bake(&triangles, bounds, &settings).expect("it bakes").mesh);
         assert_ne!(edited.mesh, first.mesh);
@@ -507,12 +590,150 @@ mod tests {
     fn a_tiles_key_holds_its_place_its_settings_and_its_triangles() {
         let settings = BakeSettings::CHARACTER;
         let triangles = ground(1.0, 0.0);
-        let key = tile_key([0, 0], &triangles, &settings);
-        assert_eq!(key, tile_key([0, 0], &triangles, &settings));
-        assert_ne!(key, tile_key([1, 0], &triangles, &settings));
-        assert_ne!(key, tile_key([0, 1], &triangles, &settings));
-        assert_ne!(key, tile_key([0, 0], &ground(1.0, 0.5), &settings));
-        assert_ne!(key, tile_key([0, 0], &triangles, &BakeSettings { climb: 0.2, ..settings }));
+        let solids = Ground::solids(&triangles);
+        let key = tile_key([0, 0], &solids, &settings);
+        assert_eq!(key, tile_key([0, 0], &solids, &settings));
+        assert_ne!(key, tile_key([1, 0], &solids, &settings));
+        assert_ne!(key, tile_key([0, 1], &solids, &settings));
+        assert_ne!(key, tile_key([0, 0], &Ground::solids(&ground(1.0, 0.5)), &settings));
+        assert_ne!(key, tile_key([0, 0], &solids, &BakeSettings { climb: 0.2, ..settings }));
+        // The same triangles rolling or kept off, rather than solid, or split between them, are other tiles.
+        let [first, second] = [vec![triangles[0]], vec![triangles[1]]];
+        let keys = [
+            key,
+            tile_key([0, 0], &Ground { rolling: triangles.clone(), ..Ground::default() }, &settings),
+            tile_key([0, 0], &Ground { kept_off: triangles.clone(), ..Ground::default() }, &settings),
+            tile_key(
+                [0, 0],
+                &Ground { solids: first.clone(), kept_off: second.clone(), ..Ground::default() },
+                &settings,
+            ),
+            tile_key(
+                [0, 0],
+                &Ground { solids: first.clone(), rolling: second.clone(), ..Ground::default() },
+                &settings,
+            ),
+            tile_key([0, 0], &Ground { rolling: first, kept_off: second, ..Ground::default() }, &settings),
+        ];
+        for (index, key) in keys.iter().enumerate() {
+            assert!(!keys[..index].contains(key), "key {index}");
+        }
+    }
+
+    /// Ground kept off stands where it is, unwalked: a square of it in a floor has no polygon over it, and hides
+    /// the floor under it, where the same square left out of the floor lets that floor through.
+    #[test]
+    fn ground_kept_off_is_solid_and_walked_round() {
+        let settings = BakeSettings::CHARACTER;
+        let bounds = ([-1, -1], [0, 0]);
+        // A floor of 1 m squares, 12 m a side, and a lower floor 0.25 m under all of it.
+        let square = |i: i32, j: i32, y: f32| {
+            let (x, z) = (i as f32, j as f32);
+            let (a, b, c, d) = ([x, y, z], [x, y, z + 1.0], [x + 1.0, y, z + 1.0], [x + 1.0, y, z]);
+            [[a, b, c], [a, c, d]]
+        };
+        let kept = |i: i32, j: i32| (-2..1).contains(&i) && (-2..1).contains(&j);
+        let (mut floor, mut kept_off) = (Vec::new(), Vec::new());
+        for j in -6..6 {
+            for i in -6..6 {
+                let into = if kept(i, j) { &mut kept_off } else { &mut floor };
+                into.extend(square(i, j, 0.0));
+            }
+        }
+        let under: Vec<Triangle> = ground(6.0, -0.25);
+        let walked: Vec<Triangle> = floor.iter().chain(&under).copied().collect();
+        let ground = Ground { solids: walked.clone(), kept_off, ..Ground::default() };
+        let baked = bake_cached(&ground, bounds, &settings, None).expect("it bakes");
+        assert_eq!(baked.stats.triangles, ground.len());
+        let bytes = baked.mesh.to_cooked().expect("it writes");
+        let mesh = NavMesh::read(&bytes).expect("it reads");
+        let graph = sapphire_nav::NavGraph::new(mesh);
+        // No polygon reaches over the 3 m square of kept-off ground, [-2, 1] on both axes, nor stands on the floor
+        // under it. Its edge's cells may go either way, and erosion holds the rest a radius off.
+        let edge = 0.01;
+        for polygon in 0..graph.polygon_count() as u32 {
+            let corners: Vec<Vec3> = graph.polygon(polygon).collect();
+            assert!(
+                corners.iter().all(|corner| corner.y > -0.1),
+                "{polygon} is under the floor: {corners:?}"
+            );
+            let over = (0..=60).flat_map(|k| (0..=60).map(move |l| (k, l))).find(|&(k, l)| {
+                let at = |n: i32| -2.0 + edge + (3.0 - 2.0 * edge) * n as f32 / 60.0;
+                over_xz(&corners, at(k), at(l))
+            });
+            assert!(over.is_none(), "polygon {polygon} reaches over the ground kept off: {corners:?}");
+        }
+        // Left out of the floor rather than kept off, the square opens onto the floor under it, a climb down.
+        let opened = bake(&walked, bounds, &settings).expect("it bakes");
+        let low = opened.mesh.vertices.iter().map(|vertex| vertex[1]).min().expect("it has corners");
+        let floor = baked.mesh.vertices.iter().map(|vertex| vertex[1]).min().expect("it has corners");
+        assert!(low < floor, "a hole shows the ground under it, where ground kept off doesn't");
+    }
+
+    /// Rolling ground's polygons are flagged as the ground's, and a collider's beside it aren't; over a bowl, a
+    /// plane's height stands metres off the ground, which is why the flag's there.
+    #[test]
+    fn rolling_ground_bakes_polygons_flagged_as_the_grounds() {
+        let settings = BakeSettings::CHARACTER;
+        let bounds = ([-1, -1], [0, 0]);
+        // A bowl 28 m across and 4 m deep, in 1 m squares, each cut on its −X −Z to +X +Z diagonal.
+        let height = |x: f32, z: f32| (x * x + z * z) / 49.0;
+        let corner = |x: i32, z: i32| [x as f32, height(x as f32, z as f32), z as f32];
+        let mut bowl = Vec::new();
+        for z in -14..14 {
+            for x in -14..14 {
+                let (a, b, c, d) = (corner(x, z), corner(x, z + 1), corner(x + 1, z + 1), corner(x + 1, z));
+                bowl.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        let farthest = |ground: &Ground| {
+            let baked = bake_cached(ground, bounds, &settings, None).expect("it bakes");
+            let bytes = baked.mesh.to_cooked().expect("it writes");
+            let mesh = NavMesh::read(&bytes).expect("it reads");
+            let flagged = (0..mesh.polygon_count()).filter(|&polygon| mesh.is_ground(polygon)).count();
+            let graph = sapphire_nav::NavGraph::new(mesh);
+            let mut farthest = 0.0f32;
+            for k in -50..=50 {
+                for l in -50..=50 {
+                    let (x, z) = (k as f32 * 0.25, l as f32 * 0.25);
+                    let reach = sapphire_nav::Reach { across: 0.0, vertical: 1000.0 };
+                    if let Some(on) = graph.locate(Vec3::new(x, height(x, z), z), reach) {
+                        farthest = farthest.max((on.position.y - height(x, z)).abs());
+                    }
+                }
+            }
+            (farthest, graph.polygon_count(), flagged)
+        };
+        let (planes, polygons, flagged) = farthest(&Ground { rolling: bowl.clone(), ..Ground::default() });
+        assert_eq!(flagged, polygons, "every rolling polygon is the ground's");
+        assert!(planes > 1.0, "a plane stands {planes} m off the bowl");
+        let (_, polygons, flagged) = farthest(&Ground::solids(&bowl));
+        assert!(polygons > 0 && flagged == 0, "no solid's polygon is");
+        // A box on rolling ground: its top is a collider's floor, not the ground's.
+        let top = |x: f32, z: f32| [x, 6.0, z];
+        let lid = vec![
+            [top(-3.0, -3.0), top(-3.0, 3.0), top(3.0, 3.0)],
+            [top(-3.0, -3.0), top(3.0, 3.0), top(3.0, -3.0)],
+        ];
+        let both = Ground { solids: lid, rolling: bowl, ..Ground::default() };
+        let baked = bake_cached(&both, bounds, &settings, None).expect("it bakes");
+        let bytes = baked.mesh.to_cooked().expect("it writes");
+        let mesh = NavMesh::read(&bytes).expect("it reads");
+        let graph = sapphire_nav::NavGraph::new(mesh);
+        let reach = sapphire_nav::Reach { across: 0.0, vertical: 0.5 };
+        let on_lid = graph.locate(Vec3::new(0.0, 6.0, 0.0), reach).expect("the lid is walked");
+        assert!(!mesh.is_ground(on_lid.polygon as usize), "the lid's polygon is a collider's");
+    }
+
+    /// Whether `(x, z)` is inside a convex polygon on the XZ plane, whichever way it winds.
+    fn over_xz(corners: &[Vec3], x: f32, z: f32) -> bool {
+        let sides: Vec<f32> = (0..corners.len())
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)
+            })
+            .collect();
+        sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
     }
 
     #[test]
@@ -522,6 +743,7 @@ mod tests {
             polygons: vec![TilePolygon {
                 corners: vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]],
                 across: vec![Across::Wall, Across::Polygon(7), Across::Seam(Seam::HighZ)],
+                ground: true,
             }],
             cell_exact: true,
             holes_lost: 2,

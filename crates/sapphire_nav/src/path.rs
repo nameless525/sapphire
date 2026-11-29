@@ -280,6 +280,14 @@ impl Navigation {
         }
     }
 
+    /// Its ground polygons reading their heights from `heights` ([`NavGraph::with_ground_heights`]): what a stage
+    /// hands in with a terrain zone's field (M6 W12c).
+    #[must_use]
+    pub fn with_ground_heights(mut self, heights: std::sync::Arc<dyn crate::GroundHeights>) -> Self {
+        self.graph = self.graph.with_ground_heights(heights);
+        self
+    }
+
     #[must_use]
     pub fn graph(&self) -> &NavGraph {
         &self.graph
@@ -422,12 +430,14 @@ impl Navigation {
         path.at = 0;
         path.searched = Searched::Ended(route.end);
         path.searched_for = target;
-        // A route that stops short walks as far as it goes: to the middle of its last polygon.
+        // A route that stops short walks as far as it goes: to the middle of its last polygon, on the ground
+        // for a ground polygon.
         let arrives = route.end == RouteEnd::Reached && route.polygons as usize != CORRIDOR_POLYGONS;
         path.goal = if arrives {
             goal.position
         } else {
-            self.graph.centre(self.scratch[route.polygons as usize - 1])
+            let last = self.scratch[route.polygons as usize - 1];
+            self.graph.onto_ground(last, self.graph.centre(last))
         };
         path.straighten(&self.graph, here.position);
     }

@@ -187,6 +187,7 @@ pub fn stitch(tiles: &[Tile], settings: &BakeSettings) -> Result<(NavMesh, SeamR
                 return Err(NavBakeError::TooManyCorners { corners });
             }
             mesh.polygon_starts.push(mesh.corners.len() as u32);
+            mesh.set_ground(id as usize, polygon.ground);
         }
     }
     Ok((mesh, report))
@@ -256,7 +257,7 @@ mod tests {
             Seam::HighX => across[2] = Across::Seam(Seam::HighX),
             _ => unreachable!("these tests' seams run along z"),
         }
-        TilePolygon { corners, across }
+        TilePolygon { corners, across, ground: false }
     }
 
     fn sides(left: Vec<TilePolygon>, right: Vec<TilePolygon>) -> (NavMesh, SeamReport) {

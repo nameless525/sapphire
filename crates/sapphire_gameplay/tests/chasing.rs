@@ -500,3 +500,23 @@ fn walking_allocates_nothing() {
     room.steps(1200);
     assert_eq!(room.sim.stats().allocations, before, "rule R6");
 }
+
+/// A navmesh baked over terrain stands its ground polygons at the terrain's heights, which only its zone's load
+/// hands in, so a simulation given one alone refuses it, by how many polygons are the ground's, and keeps what
+/// it had (M6 W12c).
+#[test]
+fn a_navmesh_over_terrain_is_refused_without_its_zone() {
+    let mut sim = Simulation::new(SimConfig { seed: 3, max_actors: 4, ..SimConfig::default() });
+    let mut mesh =
+        NavMesh { cell_size: 1.0, cell_height: 1.0, polygon_starts: vec![0], ..NavMesh::default() };
+    mesh.vertices.extend([[0, 0, 8], [0, 0, 18], [10, 0, 18], [10, 0, 8]]);
+    mesh.corners.extend([0, 1, 2, 3]);
+    mesh.neighbours.extend([NO_NEIGHBOUR; 4]);
+    mesh.polygon_starts.push(4);
+    mesh.set_ground(0, true);
+    let refused = sim.set_navigation(&mesh.to_cooked().expect("it writes")).expect_err("no heights");
+    assert!(matches!(refused, sapphire_navmesh::NavMeshError::GroundHeights { ground: 1 }), "{refused}");
+    assert!(sim.navigation().is_none(), "it keeps what it had");
+    mesh.set_ground(0, false);
+    sim.set_navigation(&mesh.to_cooked().expect("it writes")).expect("no ground polygon needs no heights");
+}

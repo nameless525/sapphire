@@ -211,7 +211,7 @@ pub use timeline::{
     CinematicError, TimelineEvent, TimelineId, TimelineLibrary, TimelinePlayError, TimelineProgress,
     TimelineRun,
 };
-pub use zone::{ZoneEntry, ZoneEntryError, ZoneGround, ZoneId, ZoneLoadError};
+pub use zone::{TerrainHeights, ZoneEntry, ZoneEntryError, ZoneGround, ZoneId, ZoneLoadError};
 
 #[doc(hidden)]
 pub use hits::overhead::{

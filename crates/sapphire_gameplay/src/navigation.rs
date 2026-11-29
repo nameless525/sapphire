@@ -30,11 +30,27 @@ pub struct SimNavigation {
 }
 
 impl SimNavigation {
+    /// Its ground polygons reading their heights from `heights`, a terrain zone's field (M6 W12c): what
+    /// [`ZoneGround::from_cooked`](crate::zone::ZoneGround::from_cooked) hands in. The digest stays the navmesh's
+    /// bytes': the field is in the zone's own digest.
+    pub(crate) fn with_ground_heights(
+        self,
+        heights: std::sync::Arc<dyn sapphire_nav::GroundHeights>,
+    ) -> Self {
+        Self { navigation: self.navigation.with_ground_heights(heights), ..self }
+    }
+
     /// From a cook's bytes, which must start 16-byte aligned.
     pub(crate) fn new(cooked: &[u8]) -> Result<Self, NavMeshError> {
         let mut hasher = StateHasher::new();
         hasher.bytes(cooked);
         Ok(Self { navigation: Navigation::new(NavMesh::read(cooked)?), digest: hasher.finish() })
+    }
+
+    /// How many of its polygons are a terrain's ground (M6 W12c), whose heights a zone's load hands in.
+    pub(crate) fn ground_polygons(&self) -> usize {
+        let graph = self.navigation.graph();
+        (0..graph.polygon_count() as u32).filter(|&polygon| graph.is_ground(polygon)).count()
     }
 
     /// A hash of the cooked navmesh. Its bytes are the same on every architecture, which

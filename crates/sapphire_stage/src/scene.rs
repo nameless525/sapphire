@@ -3962,7 +3962,7 @@ mod tests {
                 height_min: 0.0,
                 height_max: 6.5535,
                 heights,
-                holes: vec![0; HeightField::hole_words(columns, rows)],
+                holes: vec![0; HeightField::hole_words(columns, rows)].into(),
             };
             let world = PhysicsWorld::new(
                 vec![StaticCollider {

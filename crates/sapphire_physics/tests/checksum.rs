@@ -13,6 +13,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{Script, world};
 use glam::Vec3;
 use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticShape};
@@ -138,9 +140,9 @@ fn a_height_fields_digest_sees_each_height_and_hole() {
     let base = digest(|_| {});
     assert_eq!(base, digest(|_| {}), "the same field, built twice");
     let moved = [
-        digest(|field| field.heights[500] += 1),
-        digest(|field| field.heights[0] -= 1),
-        digest(|field| field.holes[0] ^= 1 << 7),
+        digest(|field| Arc::make_mut(&mut field.heights)[500] += 1),
+        digest(|field| Arc::make_mut(&mut field.heights)[0] -= 1),
+        digest(|field| Arc::make_mut(&mut field.holes)[0] ^= 1 << 7),
         digest(|field| field.height_max += 1.0),
         digest(|field| field.height_min -= 1.0),
         digest(|field| field.spacing = 1.5),

@@ -1037,6 +1037,25 @@ mod tests {
     use super::super::is_valid_name;
     use super::*;
 
+    /// A zone without terrain has no heights for ground polygons, so its load refuses a navmesh with any, as
+    /// `Simulation::set_navigation` does, rather than stand them on their planes (M6 W12c).
+    #[test]
+    fn a_zone_without_terrain_refuses_a_navmesh_with_ground_polygons() {
+        use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
+        let baked = BAKED_ZONES.first().expect("a baked zone");
+        baked.load().expect("its own navmesh loads");
+        let mut mesh =
+            NavMesh { cell_size: 1.0, cell_height: 1.0, polygon_starts: vec![0, 4], ..NavMesh::default() };
+        mesh.vertices.extend([[0, 0, 8], [0, 0, 18], [10, 0, 18], [10, 0, 8]]);
+        mesh.corners.extend([0, 1, 2, 3]);
+        mesh.neighbours.extend([NO_NEIGHBOUR; 4]);
+        mesh.set_ground(0, true);
+        let navmesh: &'static [u8] =
+            Box::leak(mesh.to_cooked().expect("writes").into_vec().into_boxed_slice());
+        let refused = BakedZone { navmesh, ..*baked }.load().expect_err("no heights for its ground");
+        assert!(format!("{refused:?}").contains("GroundHeights { ground: 1 }"), "{refused:?}");
+    }
+
     #[test]
     fn reset_preflights_party_edits_and_restarts_from_the_latest_valid_revisions() {
         let prepared = PreparedFight::new(true).expect("prepares");

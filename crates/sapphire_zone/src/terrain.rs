@@ -482,6 +482,97 @@ pub struct CookedFieldCell {
     pub holes: Vec<u32>,
 }
 
+impl CookedTerrainField {
+    /// The ground's height at world `(x, z)` in metres, on the triangle of its square that holds it
+    /// ([`SQUARE_TRIANGLES`], a cell's −X −Z corner at its coordinate times its size, as the collision world
+    /// stands it), its corners by [`metres`]; `None` over a hole or off the terrain. The cook's navmesh checks
+    /// read a ground polygon's height here (M6 W12c); the simulation reads the same bits from its collision
+    /// world's fields (`sapphire_gameplay::TerrainHeights`). It reaches the
+    /// simulation's checksum, and every machine answers the same: corners by [`metres`] (`f64`, narrowed once),
+    /// then plain `f32` `+ - * /`, `floor` and `clamp`, each IEEE-exact, with no fused multiply-add (Rust never
+    /// contracts one on its own); `floor` may be the C library's `floorf` (x86-64's baseline has no
+    /// rounding instruction), which is exact in every library.
+    #[must_use]
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let shape =
+            FieldShape { side: self.side, spacing: self.spacing, min: self.height_min, max: self.height_max };
+        shape.height_at(x, z, |coord| {
+            let key = [coord.x, coord.z];
+            self.cells.binary_search_by_key(&key, |cell| cell.coord).ok().map(|index| &self.cells[index])
+        })
+    }
+}
+
+/// What [`FieldShape::height_at`] reads of a cell, owned or archived.
+trait FieldCellRead {
+    fn height(&self, index: usize) -> u16;
+    fn hole(&self, side: u32, i: u32, j: u32) -> bool;
+}
+
+impl FieldCellRead for CookedFieldCell {
+    fn height(&self, index: usize) -> u16 {
+        self.heights[index]
+    }
+
+    fn hole(&self, side: u32, i: u32, j: u32) -> bool {
+        let square = (j * (side - 1) + i) as usize;
+        self.holes[square / 32] >> (square % 32) & 1 == 1
+    }
+}
+
+impl FieldCellRead for ArchivedCookedFieldCell {
+    fn height(&self, index: usize) -> u16 {
+        self.heights[index].to_native()
+    }
+
+    fn hole(&self, side: u32, i: u32, j: u32) -> bool {
+        self.is_hole(side, i, j)
+    }
+}
+
+/// A field's samples a side, spacing and range, for [`CookedTerrainField::height_at`].
+struct FieldShape {
+    side: u32,
+    spacing: f32,
+    min: f32,
+    max: f32,
+}
+
+impl FieldShape {
+    fn height_at<'a, C: FieldCellRead + 'a>(
+        &self,
+        x: f32,
+        z: f32,
+        cell_at: impl Fn(CellCoord) -> Option<&'a C>,
+    ) -> Option<f32> {
+        let (side, spacing) = (self.side, self.spacing);
+        let size = (side - 1) as f32 * spacing;
+        let (cx, cz) = ((x / size).floor(), (z / size).floor());
+        let fits = |value: f32| value.is_finite() && value >= i32::MIN as f32 && value < i32::MAX as f32;
+        if !(fits(cx) && fits(cz)) {
+            return None;
+        }
+        let cell = cell_at(CellCoord { x: cx as i32, z: cz as i32 })?;
+        // Where in the cell, in squares: the far edge belongs to the last square.
+        let along = |at: f32, corner: f32| ((at - corner * size) / spacing).clamp(0.0, (side - 1) as f32);
+        let (u, v) = (along(x, cx), along(z, cz));
+        let (i, j) = ((u.floor() as u32).min(side - 2), (v.floor() as u32).min(side - 2));
+        if cell.hole(side, i, j) {
+            return None;
+        }
+        let (u, v) = (u - i as f32, v - j as f32);
+        let height =
+            |di: u32, dj: u32| metres(cell.height(((j + dj) * side + i + di) as usize), self.min, self.max);
+        // The diagonal runs from (0, 0) to (1, 1): the first triangle holds v >= u, the second u >= v.
+        let (h00, h11) = (height(0, 0), height(1, 1));
+        Some(if v >= u {
+            h00 + v * (height(0, 1) - h00) + u * (h11 - height(0, 1))
+        } else {
+            h00 + u * (height(1, 0) - h00) + v * (h11 - height(1, 0))
+        })
+    }
+}
+
 /// A square's two triangles (see "The diagonal" in the [module docs](self#the-diagonal)), each by its corners as
 /// `[di, dj]` from the square's −X −Z sample `(i, j)`: the diagonal runs from `[0, 0]` to `[1, 1]`, and each
 /// triangle is counter-clockwise seen from above, so its normal points up. A square with its hole bit set has
@@ -518,6 +609,18 @@ impl ArchivedCookedTerrainField {
     #[must_use]
     pub fn metres(&self, value: u16) -> f32 {
         metres(value, self.height_min.to_native(), self.height_max.to_native())
+    }
+
+    /// The ground's height at world `(x, z)` in metres ([`CookedTerrainField::height_at`]).
+    #[must_use]
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let shape = FieldShape {
+            side: self.side.to_native(),
+            spacing: self.spacing.to_native(),
+            min: self.height_min.to_native(),
+            max: self.height_max.to_native(),
+        };
+        shape.height_at(x, z, |coord| self.cell(coord))
     }
 
     /// Checks what a reader leans on, against the zone's `grid`: the spacing, a side the grid's cells give, a

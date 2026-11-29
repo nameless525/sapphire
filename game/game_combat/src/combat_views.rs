@@ -1261,8 +1261,8 @@ mod tests {
             rows: side,
             height_min: 0.0,
             height_max: 8.0,
-            heights: vec![0; (side * side) as usize],
-            holes: vec![0; HeightField::hole_words(side, side)],
+            heights: vec![0; (side * side) as usize].into(),
+            holes: vec![0; HeightField::hole_words(side, side)].into(),
         };
         let collider = StaticCollider {
             id: ColliderId(0),

@@ -12,7 +12,9 @@ mod nav_support;
 
 use std::path::PathBuf;
 
-use sapphire_pipeline::nav::{BakeSettings, TileBounds, Triangle, bake, bake_tile, stitch, tile_range};
+use sapphire_pipeline::nav::{
+    BakeSettings, Ground, TileBounds, Triangle, bake, bake_tile, stitch, tile_range,
+};
 use sapphire_time::Stopwatch;
 
 /// The tiles covering a square of `half` metres around the origin.
@@ -74,7 +76,7 @@ fn one_tile(triangles: &[Triangle], half: f32, settings: &BakeSettings) {
                 .copied()
                 .collect();
             let begun = Stopwatch::start();
-            let tile = bake_tile(&reaches, [x, z], settings).expect("it bakes");
+            let tile = bake_tile(&Ground::solids(&reaches), [x, z], settings).expect("it bakes");
             let time = begun.elapsed().as_secs_f64() * 1000.0;
             if time > worst.0 {
                 worst = (time, [x, z], reaches.len());

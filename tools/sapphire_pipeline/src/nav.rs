@@ -7,10 +7,13 @@
 //! every bake ([`ROWS`]), so adding a building doesn't shift every other tile.
 //!
 //! **What it bakes is what the simulation collides with:** a zone's cooked colliders, world and
-//! character blockers, read from the same `.scol` bytes the simulation reads ([`bake_colliders`]). Two
-//! things follow. A saved kit piece doesn't touch a navmesh at all, since a prefab carries no colliders.
-//! And its input is bit-exact on every platform by construction: the collider cook goes through
-//! `sapphire_math::det`, and its triangles from there in `+ - *`. A mesh's triangles wouldn't be, since
+//! character blockers, read from the same `.scol` bytes the simulation reads ([`bake_colliders`]), and its
+//! terrain's squares as the collision world cuts them (M6 W12c, [`bake_ground`]; the zone's cook makes them,
+//! since this module sees triangles, never a zone). Two things follow. A saved kit piece doesn't touch a
+//! navmesh at all, since a prefab carries no colliders. And its input is bit-exact on every platform by
+//! construction: the collider cook goes through `sapphire_math::det`, and its triangles from there in
+//! `+ - *`; a terrain's corners are whole samples times the spacing and heights decoded by one correctly
+//! rounded rule (`sapphire_zone::terrain::metres`). A mesh's triangles wouldn't be, since
 //! `assembly` shapes its geometry with `std`'s transcendentals, whose low bits follow each platform's
 //! C library, and a bake's bytes go in a replay's digest. `nav_bake`'s pinned digests hold this.
 //!
@@ -47,7 +50,7 @@ mod limit;
 mod stitch;
 
 pub use bake::{
-    Across, BakeSettings, BakeStats, Baked, MAX_TILE_CELLS, ROWS, Seam, TILE_BAKER, Tile, TileBounds,
+    Across, BakeSettings, BakeStats, Baked, Ground, MAX_TILE_CELLS, ROWS, Seam, TILE_BAKER, Tile, TileBounds,
     TilePolygon, bake, bake_cached, bake_tile, tile_range,
 };
 pub use contours::merge_holes;
@@ -99,10 +102,24 @@ pub fn bake_colliders(
     cache: Option<&Cache>,
 ) -> Result<(Baked, IslandStats), NavBakeError> {
     let set: ColliderSet = ColliderSet::from_cooked(colliders)?;
-    let bounds = tiles_over(area.0, area.1, settings)?;
     let triangles = colliders_to_triangles(&set, solid_groups());
-    let mut baked = bake_cached(&triangles, bounds, settings, cache)?;
-    let (mesh, islands) = keep_seeded(&baked.mesh, seeds)?;
+    bake_ground(&Ground::solids(&triangles), None, area, seeds, settings, cache)
+}
+
+/// A navmesh from what stops a character, as triangles ([`Ground`]: its colliders' solids, a terrain's rolling
+/// ground and the squares kept off it, M6 W12c), baked over the tiles of `min` to `max` and pruned to what
+/// `seeds` can walk to, a seed over the ground found by `heights` (a terrain's field) as the runtime finds it.
+pub fn bake_ground(
+    ground: &Ground,
+    heights: Option<std::sync::Arc<dyn sapphire_nav::GroundHeights>>,
+    area: ([f32; 2], [f32; 2]),
+    seeds: &[Seed],
+    settings: &BakeSettings,
+    cache: Option<&Cache>,
+) -> Result<(Baked, IslandStats), NavBakeError> {
+    let bounds = tiles_over(area.0, area.1, settings)?;
+    let mut baked = bake_cached(ground, bounds, settings, cache)?;
+    let (mesh, islands) = keep_seeded(&baked.mesh, seeds, heights)?;
     baked.mesh = mesh;
     Ok((baked, islands))
 }

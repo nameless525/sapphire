@@ -43,9 +43,13 @@
 //!
 //! Two narrow tests a square reached; a sweep counts them in [`PhysicsStats::narrow_tests`] as a mesh's
 //! triangles count, and a ray counts its field once, as it counts a mesh. Memory is the heights and the holes:
-//! a 65 × 65 field (a 64 m cell at 1 m) is 8,450 bytes of heights and 512 of holes.
+//! a 65 × 65 field (a 64 m cell at 1 m) is 8,450 bytes of heights and 512 of holes. Both are shared (`Arc`), so
+//! a clone of a field adds none: a terrain zone's navmesh reads its ground's heights from the collision world's
+//! own fields ([`HeightField::height_at`], M6 W12c).
 //!
 //! [`PhysicsStats::narrow_tests`]: crate::PhysicsStats::narrow_tests
+
+use std::sync::Arc;
 
 use glam::Vec3;
 use parry3d::bounding_volume::Aabb;
@@ -87,11 +91,13 @@ pub struct HeightField {
     pub height_min: f32,
     /// What a height of 65,535 is, in metres: above `height_min`.
     pub height_max: f32,
-    /// `columns × rows`, row after row along +Z, each along +X from sample (0, 0).
-    pub heights: Vec<u16>,
+    /// `columns × rows`, row after row along +Z, each along +X from sample (0, 0). Shared, so a clone of the
+    /// field reads the same heights rather than copying them.
+    pub heights: Arc<[u16]>,
     /// A bit a square, `(columns − 1) × (rows − 1)` of them in the heights' order by each square's −X −Z
-    /// sample: bit `q % 32` of word `q / 32`, set where the ground has a hole. Spare bits are clear.
-    pub holes: Vec<u32>,
+    /// sample: bit `q % 32` of word `q / 32`, set where the ground has a hole. Spare bits are clear. Shared, as
+    /// the heights are.
+    pub holes: Arc<[u32]>,
 }
 
 impl HeightField {
@@ -113,6 +119,38 @@ impl HeightField {
     pub fn is_hole(&self, i: u32, j: u32) -> bool {
         let square = (j * (self.columns - 1) + i) as usize;
         self.holes[square / 32] >> (square % 32) & 1 == 1
+    }
+
+    /// The ground's height at `(x, z)` in the collider's space, in metres, on the square's triangles
+    /// ([`Self::square`]'s cut); `None` over a hole, or where `x` or `z` isn't finite. A point past an edge reads
+    /// the edge's height, as the cooked terrain's own `height_at` reads a point at its cell's far edge: a caller
+    /// finds the field first. It's that function's arithmetic exactly, so the two answer the same bits (M6 W12c,
+    /// held by `sapphire_pipeline`'s terrain tests): corners by [`Self::height`] (`f64`, narrowed once), then
+    /// plain `f32` `+ - * /`, `floor` and `clamp`, each IEEE-exact, with no fused multiply-add (Rust never
+    /// contracts one on its own); `floor` may be the C library's `floorf` (x86-64's baseline has no rounding
+    /// instruction), which is exact in every library, so every machine answers the same.
+    #[must_use]
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        if !(x.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let spacing = self.spacing;
+        // Where in the field, in squares: the far edge belongs to the last square.
+        let along = |at: f32, samples: u32| (at / spacing).clamp(0.0, (samples - 1) as f32);
+        let (u, v) = (along(x, self.columns), along(z, self.rows));
+        let (i, j) = ((u.floor() as u32).min(self.columns - 2), (v.floor() as u32).min(self.rows - 2));
+        if self.is_hole(i, j) {
+            return None;
+        }
+        let (u, v) = (u - i as f32, v - j as f32);
+        let height = |di: u32, dj: u32| self.height(i + di, j + dj);
+        // The diagonal runs from (0, 0) to (1, 1): the first triangle holds v >= u, the second u >= v.
+        let (h00, h11) = (height(0, 0), height(1, 1));
+        Some(if v >= u {
+            h00 + v * (height(0, 1) - h00) + u * (h11 - height(0, 1))
+        } else {
+            h00 + u * (height(1, 0) - h00) + v * (h11 - height(1, 0))
+        })
     }
 
     /// The square whose −X −Z sample is `(i, j)`, as its two triangles in the collider's space,
@@ -476,8 +514,29 @@ mod tests {
             height_min: -1.0,
             height_max: 64.0,
             heights,
-            holes: vec![0b10],
+            holes: vec![0b10].into(),
         }
+    }
+
+    /// A height inside a square is on its triangles, the diagonal's two sides each on its own; a hole has none,
+    /// and a point past an edge reads the edge's.
+    #[test]
+    fn a_height_is_on_the_squares_triangles() {
+        let field = field();
+        let at = |i: u32, j: u32| field.height(i, j);
+        assert_eq!(field.height_at(4.0, 2.0), Some(at(2, 1)), "a sample");
+        // Square (2, 1) spans x 4..6, z 2..4: a point a quarter in along X and three quarters along Z is on
+        // the first triangle (v >= u), one the other way round on the second.
+        let first = at(2, 1) + 0.75 * (at(2, 2) - at(2, 1)) + 0.25 * (at(3, 2) - at(2, 2));
+        assert_eq!(field.height_at(4.5, 3.5), Some(first));
+        let second = at(2, 1) + 0.75 * (at(3, 1) - at(2, 1)) + 0.25 * (at(3, 2) - at(3, 1));
+        assert_eq!(field.height_at(5.5, 2.5), Some(second));
+        assert_eq!(field.height_at(3.0, 1.0), None, "the hole");
+        let near =
+            |x: f32, z: f32, height: f32| (field.height_at(x, z).expect("ground") - height).abs() < 1e-4;
+        assert!(near(6.0, 4.0, at(3, 2)), "the far corner");
+        assert!(near(9.0, -1.0, at(3, 0)), "past an edge, the edge's");
+        assert_eq!(field.height_at(f32::NAN, 1.0), None);
     }
 
     #[test]
@@ -497,12 +556,12 @@ mod tests {
     #[test]
     fn heights_decode_by_the_cooked_rule_exactly_at_both_ends() {
         let mut field = field();
-        field.heights[0] = 0;
-        field.heights[1] = u16::MAX;
+        Arc::make_mut(&mut field.heights)[0] = 0;
+        Arc::make_mut(&mut field.heights)[1] = u16::MAX;
         assert_eq!(field.height(0, 0), -1.0);
         assert_eq!(field.height(1, 0), 64.0);
         // One step: 65 m over 65,535.
-        field.heights[1] = 1;
+        Arc::make_mut(&mut field.heights)[1] = 1;
         assert_eq!(field.height(1, 0), (-1.0f64 + 65.0 / 65_535.0) as f32);
     }
 
@@ -515,9 +574,9 @@ mod tests {
         };
         assert!(refused(|f| f.spacing = 0.0).contains("spacing"));
         assert!(refused(|f| f.columns = 1).contains("less than a square"));
-        assert!(refused(|f| f.heights.truncate(3)).contains("heights"));
-        assert!(refused(|f| f.holes.push(0)).contains("holes"));
-        assert!(refused(|f| f.holes[0] = 1 << 6).contains("spare bit"));
+        assert!(refused(|f| f.heights = f.heights[..3].into()).contains("heights"));
+        assert!(refused(|f| f.holes = [&f.holes[..], &[0]].concat().into()).contains("holes"));
+        assert!(refused(|f| Arc::make_mut(&mut f.holes)[0] = 1 << 6).contains("spare bit"));
         assert!(refused(|f| f.height_max = f.height_min).contains("span"));
         assert!(refused(|f| f.spacing = 10_000.0).contains("reach past"));
         assert!(Field::new(field()).is_ok());
@@ -525,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_walk_visits_each_square_a_moving_box_meets_once_nearest_line_first() {
-        let field = Field::new(HeightField { holes: vec![0], ..field() }).expect("builds");
+        let field = Field::new(HeightField { holes: vec![0].into(), ..field() }).expect("builds");
         // A box with no width moving along +X through the middle of the second row, from under the field's
         // lowest height to over its highest, so no square is passed over or under.
         let start = Aabb::new(Vec3::new(0.5, -2.0, 3.0), Vec3::new(0.5, 70.0, 3.0));

@@ -389,3 +389,39 @@ fn a_square_is_two_triangles_on_one_diagonal_facing_up() {
     }
     assert_eq!(area, 1.0, "the two cover the square once");
 }
+
+#[test]
+fn a_fields_height_is_its_squares_triangles_and_none_over_a_hole_or_off_it() {
+    let mut tile = sloped(17);
+    tile.control[(3 * 17 + 15) as usize] |= Control::HOLE;
+    // A peak at sample (5, 6), so the two triangles of the squares round it differ.
+    tile.heights[(6 * 17 + 5) as usize] = 40_000;
+    let cell = field_cell(CellCoord { x: 2, z: -1 }, &tile);
+    let field =
+        CookedTerrainField { spacing: 1.0, side: 17, height_min: 0.0, height_max: 100.0, cells: vec![cell] };
+    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&field).unwrap();
+    let archived = rkyv::access::<ArchivedCookedTerrainField, rkyv::rancor::Error>(&bytes).unwrap();
+    let (x0, z0) = (32.0, -16.0);
+    let sample = |i: u32, j: u32| archived.metres(tile.heights[(j * 17 + i) as usize]);
+    // On a sample, the sample's own height, bit for bit.
+    for (i, j) in [(0, 0), (5, 6), (4, 6), (5, 7)] {
+        assert_eq!(archived.height_at(x0 + i as f32, z0 + j as f32), Some(sample(i, j)), "({i}, {j})");
+    }
+    // The far edge is the next cell's −X −Z edge, which this field hasn't; just short of it, the last square's.
+    assert_eq!(archived.height_at(x0 + 16.0, z0 + 16.0), None);
+    let corner = archived.height_at(x0 + 15.999, z0 + 15.999).expect("the last square");
+    assert!((corner - sample(16, 16)).abs() < 0.1, "{corner} by {}", sample(16, 16));
+    // Inside square (4, 5), whose (1, 1) corner is the peak: on the triangle with v >= u, then u >= v.
+    let (a, b, c, d) = (sample(4, 5), sample(4, 6), sample(5, 6), sample(5, 5));
+    assert_eq!(archived.height_at(x0 + 4.25, z0 + 5.75), Some(a + 0.75 * (b - a) + 0.25 * (c - b)));
+    assert_eq!(archived.height_at(x0 + 4.75, z0 + 5.25), Some(a + 0.75 * (d - a) + 0.25 * (c - d)));
+    assert_eq!(archived.height_at(x0 + 15.5, z0 + 3.5), None, "the hole");
+    assert_eq!(archived.height_at(x0 - 0.5, z0 + 3.5), None, "off the terrain");
+    assert_eq!(archived.height_at(f32::NAN, 0.0), None);
+    // The owned field reads the same.
+    for (x, z) in
+        [(x0 + 4.25, z0 + 5.75), (x0 + 4.75, z0 + 5.25), (x0 + 15.5, z0 + 3.5), (x0 + 9.1, z0 + 0.3)]
+    {
+        assert_eq!(field.height_at(x, z), archived.height_at(x, z));
+    }
+}

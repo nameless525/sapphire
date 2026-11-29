@@ -46,10 +46,12 @@ use sapphire_render::quality::TierId;
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
 use sapphire_stage::scene::TownLook;
+use sapphire_stage::vfx::{EffectAt, EffectPlace};
 use sapphire_stage::{Content, Readback, Stage, headless_gpu, lookdev};
 use sapphire_time::Stopwatch;
 use sapphire_tod::TodTimeline;
 use sapphire_tod::light_rig::LightRigLibrary;
+use sapphire_vfx::EffectLibrary;
 
 /// Moves that name no clip.
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
@@ -2987,4 +2989,254 @@ fn a_scripted_placement_from_the_browser_draws_after_its_cook() {
     assert_eq!(harness.state().current().expect("the zone").text(), original, "one undo is the file's bytes");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The shipped effects library, which the effects pane's tests edit a copy of (M6 T14).
+const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
+
+/// What a plain look-dev capture of `library`'s `effect` at `ticks` draws at `tier`, at `size`: the hero shot of the
+/// typed stand with that effect ([`LookDevDesc::effect`]), which `sapphire_sandbox --look-dev hero --effect
+/// <name>@<seconds> --effect-library <file> --capture` stands too. It builds nothing on a frame.
+fn effect_capture(
+    gpu: &Arc<GpuContext>,
+    library: &str,
+    (effect, ticks): (&str, u32),
+    tier: TierId,
+    size: (u32, u32),
+) -> Image {
+    let at = EffectAt {
+        library: Arc::new(EffectLibrary::from_ron(library).expect("a library")),
+        effect: effect.to_owned(),
+        place: EffectPlace::Ground,
+        ticks,
+    };
+    look_dev_capture(gpu, Some(at), tier, size)
+}
+
+/// The same capture with no effect playing, or with `effect`.
+fn look_dev_capture(
+    gpu: &Arc<GpuContext>,
+    effect: Option<EffectAt>,
+    tier: TierId,
+    size: (u32, u32),
+) -> Image {
+    let host = host();
+    let mut desc = LookDevDesc::new(
+        &host,
+        gpu,
+        (Shot::Hero, tier, sapphire_editor::effects::HOUR),
+        TownLook::default(),
+        game_combat::playable::KIND,
+    );
+    desc.effect = effect;
+    let mut stage = lookdev::stand(&host, Arc::clone(gpu), desc).expect("the typed stand");
+    assert_eq!(stage.quality.active().id, tier);
+    let pixels = lookdev::capture(&mut stage, size, SETTLING_FRAMES).expect("its capture");
+    assert_eq!(builds_on_frames(&stage), (0, 0, 0), "a capture: {}", stage.renderer.first_use_report());
+    Image { width: size.0, pixels }
+}
+
+/// The effects pane, settled, against a plain capture of `library` with its effect at its playhead, at its tier:
+/// held to what two look-dev captures agree to ([`assert_look_runs_agree`]). Its stage built nothing on a frame, at
+/// the tier asked for, and counted what the effect draws. And the effect shows: its capture differs from the same
+/// capture with no effect playing by more than the 24 pixels two captures may differ in, or the pane's agreeing
+/// with it proves nothing of the effect (one off the frame, behind the camera or dropped by the budget would agree).
+fn effect_against(
+    (harness, view, gpu, painter): (&mut Harness<'_, Editor>, &mut StageView, &Arc<GpuContext>, &Painter),
+    library: &str,
+    name: &str,
+) -> (u8, usize) {
+    settle_look(harness, view, gpu, painter);
+    let at = harness.state().effects_view().clone();
+    let status = harness.state_mut().viewport().look_status().map(str::to_owned);
+    let stage = view.look_stage().expect("the look-dev stage");
+    assert_eq!(stage.quality.active().id, at.tier, "{name}: {status:?}");
+    assert_eq!(builds_on_frames(stage), (0, 0, 0), "{name}: {}", stage.renderer.first_use_report());
+    assert_eq!(harness.state_mut().viewport().note(), None, "{name}");
+    let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
+    assert!(drawn.sprites + drawn.ribbon_points + drawn.meshes + drawn.decals > 0, "{name}: {drawn:?}");
+    let shell = painter.paint(gpu, harness);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, size) = on_pixels(rect, 1.0);
+    let effect = at.effect.clone().unwrap_or_else(|| "hit_spark".to_owned());
+    let frame = effect_capture(gpu, library, (&effect, at.ticks), at.tier, size);
+    is_a_picture(&frame, &format!("effect_{name}"));
+    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+    let none = look_dev_capture(gpu, None, at.tier, size);
+    let (_, shows, _) = differences(&none, &frame, egui::Rect::ZERO, 1.0, 0);
+    println!(
+        "{name} ({status:?}): {count} of {all} pixels differ from an effect's capture, by at most {most}; the \
+         effect moves {shows}"
+    );
+    assert_look_runs_agree(most, count, name);
+    assert!(shows > 24, "{name}: the effect moves {shows} pixels of a capture with none");
+    (most, count)
+}
+
+/// The effects pane on a library (M6 T14): stood on an effect at a time, then a curve key moved by a script and
+/// saved, each tier after it a change in place built off the frame, and a scrub forward and back. Each, settled,
+/// draws what a plain capture of the saved library with that effect at that time does, as two captures agree; so a
+/// scrub back, which steps the effect again from its start, draws what playing forward to that time does. Nothing
+/// builds a pipeline on a frame or waits on one, and undo gives the bytes back.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn the_effects_pane_draws_a_capture_of_the_saved_library_at_every_tier() {
+    let gpu = device();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("effects_pane");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("default_effects.ron");
+    std::fs::write(&path, EFFECTS).expect("a library");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &path);
+    let mut view = StageView::default();
+    let mut apart = Vec::new();
+    let mut against = |harness: &mut Harness<'_, Editor>, view: &mut StageView, library: &str, name: &str| {
+        apart.push((name.to_owned(), effect_against((harness, view, &gpu, &painter), library, name)));
+    };
+    harness.state_mut().run(Command::PickEffect("hit_spark".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(4)).expect("a time");
+    against(&mut harness, &mut view, EFFECTS, "stood");
+    let edit = r#"(version: 1, commands: [Begin("move a curve's key"),
+        MoveCurveKey(curve: "effects[0].emitters[0].size", key: 1, at: 0.4, value: [0.4]), End, Save])"#;
+    harness.state_mut().run_script(&Script::parse(edit).expect("a script")).expect("runs");
+    let saved = std::fs::read_to_string(&path).expect("saved");
+    assert_ne!(saved, EFFECTS);
+    against(&mut harness, &mut view, &saved, "saved");
+    for tier in [TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow, TierId::DesktopHigh] {
+        harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+        against(&mut harness, &mut view, &saved, tier.key());
+    }
+    // Forward to a later time, and back: the stage steps again from the effect's start.
+    harness.state_mut().run(Command::EffectTime(9)).expect("a time");
+    against(&mut harness, &mut view, &saved, "forward");
+    harness.state_mut().run(Command::EffectTime(4)).expect("a time");
+    against(&mut harness, &mut view, &saved, "back");
+    harness.state_mut().run(Command::Undo).expect("undo");
+    assert_eq!(harness.state().current().expect("the library").text(), EFFECTS, "undo gives the bytes back");
+    // And the frame: what stood before the edit, a capture of the library as shipped.
+    against(&mut harness, &mut view, EFFECTS, "undone");
+    // Every other kind of layer, at every tier: the scorch's ring bend, column haze and decal a quarter second in,
+    // and the sword's trail mid-swing. Mobile-Low draws no bend, and shortens the decal's life.
+    for (effect, ticks) in [("scorch_mark", 15), ("sword_trail", 6)] {
+        harness.state_mut().run(Command::PickEffect(effect.to_owned())).expect("an effect");
+        harness.state_mut().run(Command::EffectTime(ticks)).expect("a time");
+        for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+            harness.state_mut().run(Command::EffectsTier(tier)).expect("a tier");
+            against(&mut harness, &mut view, EFFECTS, &format!("{effect}_{}", tier.key()));
+        }
+    }
+    harness.state_mut().run(Command::EffectsTier(TierId::DesktopHigh)).expect("a tier");
+    assert_eq!(view.stands(), 1, "every change was handed to the stage it stood");
+    // The edit and the time each show, or a pane's agreeing with a capture proves nothing of them: by more than
+    // the 24 pixels two captures may differ in.
+    let size = (480, 270);
+    let at = |library: &str, ticks: u32| {
+        effect_capture(&gpu, library, ("hit_spark", ticks), TierId::DesktopHigh, size)
+    };
+    let (shipped, edited, later) = (at(EFFECTS, 4), at(&saved, 4), at(&saved, 9));
+    let (_, edit_shows, _) = differences(&shipped, &edited, egui::Rect::ZERO, 1.0, 0);
+    let (_, time_shows, _) = differences(&edited, &later, egui::Rect::ZERO, 1.0, 0);
+    println!("{apart:?}; the edit moves {edit_shows} pixels, five ticks on {time_shows}");
+    assert!(edit_shows > 24 && time_shows > 24, "{edit_shows}, {time_shows}");
+    // The scorch's decal shows on its own at every tier, or the bends' pixels would stand for it: a copy of the
+    // library whose scorch has no mesh layer (Mobile-Low draws no bend anyway), against no effect.
+    let mut effects = EffectLibrary::from_ron(EFFECTS).expect("shipped").effects().to_vec();
+    let scorch = effects.iter_mut().find(|effect| effect.name == "scorch_mark").expect("the scorch");
+    scorch.meshes.clear();
+    let decal_only = EffectLibrary::new(effects).expect("a library").to_ron().expect("its text");
+    for tier in TierId::ALL {
+        let decal = effect_capture(&gpu, &decal_only, ("scorch_mark", 15), tier, size);
+        let none = look_dev_capture(&gpu, None, tier, size);
+        let (_, shows, _) = differences(&none, &decal, egui::Rect::ZERO, 1.0, 0);
+        println!("the scorch's decal alone on {}: it moves {shows} pixels", tier.name());
+        assert!(shows > 24, "{}: the decal moves {shows}", tier.name());
+    }
+}
+
+/// A library that draws no mesh, decal or bend, then someone else's save that does, taken (M6 T14): the pane
+/// declares what the new text draws and builds it off the frame before it draws a frame of it, so the scorch's
+/// layers draw what a capture of the new library does, with nothing built on a frame.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
+    let gpu = device();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("effects_pane_declares");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let shipped = EffectLibrary::from_ron(EFFECTS).expect("shipped");
+    let plain: Vec<_> = shipped
+        .effects()
+        .iter()
+        .filter(|effect| effect.meshes.is_empty() && effect.decals.is_empty())
+        .cloned()
+        .collect();
+    let plain = EffectLibrary::new(plain).expect("a library").to_ron().expect("its text");
+    assert!(!EffectLibrary::from_ron(&plain).expect("reads").has_meshes());
+    let path = dir.join("plain.effects.ron");
+    std::fs::write(&path, &plain).expect("a library");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &path);
+    let mut view = StageView::default();
+    harness.state_mut().run(Command::EffectTime(4)).expect("a time");
+    effect_against((&mut harness, &mut view, &gpu, &painter), &plain, "plain");
+    std::fs::write(&path, EFFECTS).expect("someone else's save");
+    let waited = Stopwatch::start();
+    while harness.state().current().expect("the library").text() != EFFECTS {
+        assert!(waited.elapsed() < Duration::from_secs(60), "never took the save");
+        harness.step();
+        let _ = harness.state_mut().run(Command::TakeFile);
+    }
+    harness.state_mut().run(Command::PickEffect("scorch_mark".to_owned())).expect("an effect");
+    harness.state_mut().run(Command::EffectTime(15)).expect("a time");
+    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "meshes");
+    let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
+    // The scorch's two meshes only bend what's behind them, with no colour, so they count as distortions.
+    assert!(drawn.decals > 0 && drawn.distortions == 2, "{drawn:?}");
+    assert_eq!(view.stands(), 1);
+}
+
+/// A tier the effects pane picks that can't be built (M6 T14): the effects pane's picker goes back to the tier that
+/// draws, and the look pane's is left as it was.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_tier_refused_on_the_effects_pane_goes_back_there() {
+    let gpu = device();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("effects_pane_refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("default_effects.ron");
+    std::fs::write(&path, EFFECTS).expect("a library");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &path);
+    let mut view = StageView::default();
+    settle_look(&mut harness, &mut view, &gpu, &painter);
+    harness.state_mut().run(Command::LookTier(TierId::MobileLow)).expect("the look pane's tier");
+    let pass = |harness: &mut Harness<'_, Editor>, view: &mut StageView| {
+        harness.step();
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+    };
+    view.look_stage().expect("the look-dev stage").slow_tier_builds(u32::MAX);
+    harness.state_mut().run(Command::EffectsTier(TierId::MobileHigh)).expect("a tier");
+    pass(&mut harness, &mut view);
+    assert!(view.look_stage().expect("the look-dev stage").tier_change_coming(), "building");
+    let errors = gpu.errors();
+    // A validation error, as a device that refused what the build made would report: a buffer with no use.
+    drop(gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::empty(),
+        mapped_at_creation: false,
+    }));
+    assert!(gpu.errors() > errors, "the device reported it");
+    view.look_stage().expect("the look-dev stage").slow_tier_builds(0);
+    settle_look(&mut harness, &mut view, &gpu, &painter);
+    pass(&mut harness, &mut view);
+    assert_eq!(harness.state().effects_view().tier, TierId::DesktopHigh, "the effects picker went back");
+    assert_eq!(harness.state().look_view().tier, TierId::MobileLow, "the look pane's is its own");
+    let stage = view.look_stage().expect("the look-dev stage");
+    assert_eq!(stage.quality.active().id, TierId::DesktopHigh);
+    // The budget line and the stage agree: the tier that draws, with its budget.
+    let status = harness.state_mut().viewport().look_status().map(str::to_owned);
+    assert_eq!(status.as_deref(), Some("Mobile-High can't be built here: Desktop-High draws on"));
 }

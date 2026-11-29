@@ -46,7 +46,8 @@ pub struct AnimStats {
     /// Characters whose pose was evaluated: those with a clip whose position moved.
     pub evaluated: u32,
     /// Characters whose pose a level held this frame (M5 C1): off screen, or between the updates of a
-    /// band farther than the nearest. Nothing of theirs was evaluated or stepped.
+    /// band farther than the nearest; and since M6 A11 a fight's fighters lying as their falls came to
+    /// rest. Nothing of theirs was evaluated or stepped.
     pub held: u32,
     /// Characters posed by a level below full this frame, held or updated: past the nearest band, on an
     /// interval, or with their IK or springs off by distance.
@@ -86,6 +87,12 @@ pub struct AnimStats {
     /// Drops ended this frame after too long in the air (falling past everything), their slots given
     /// back.
     pub ragdolls_lost: u32,
+    /// Pairs of held ragdolls whose boxes met this frame (M6 A11): ragdolls pass through each other, so
+    /// each is a pair that may have.
+    pub ragdolls_meeting: u32,
+    /// Falls that came to rest this frame and gave their ragdolls back (M6 A11): each fighter lies as it
+    /// fell, its pose held, and the slot is free for the next defeat.
+    pub ragdolls_rested: u32,
     /// The bodies of the ragdolls that stepped; their sub-steps, contacts found and joint solves (a joint's
     /// anchors and its limits one each), all ragdolls and sub-steps together; and the most contacts one
     /// ragdoll found in one sub-step.

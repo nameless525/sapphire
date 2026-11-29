@@ -13,7 +13,8 @@ pub use character::{AnimStats, evaluate_all, reuse_list};
 pub use face::{FaceLayer, FaceOrder, Mouth};
 pub use motion::{CharacterMotion, CharacterMotionError};
 pub use ragdoll::{
-    Ragdoll, RagdollError, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape, RagdollWork,
+    DeathFall, Ragdoll, RagdollError, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape,
+    RagdollThrow, RagdollWork,
 };
 pub use sapphire_body_pose::graph::{FixedGraphHistory, GraphStepStamp};
 pub use sapphire_body_pose::{

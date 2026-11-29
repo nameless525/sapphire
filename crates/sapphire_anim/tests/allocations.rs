@@ -582,3 +582,20 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
         assert_eq!(counts.allocations, 0, "{counts:?}");
     }
 }
+
+/// What making a humanoid's ragdoll and its ground costs (M6 A11): a fight keeps four a kind of enemy, not
+/// one a fighter, by these bytes: 25,062 in 12 blocks and 9,728 on aarch64, held under 40 KiB together.
+#[test]
+fn a_humanoid_ragdoll_and_its_ground_cost_what_they_say() {
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let profile = RagdollProfile::humanoid(&pose, &bones).expect("a humanoid's ragdoll");
+    let (ragdoll, made) = alloc::count_in_scope(|| Ragdoll::new(&profile, &pose).expect("a valid profile"));
+    let (ground, gathered) = alloc::count_in_scope(RagdollGround::new);
+    if PER_THREAD_COUNTS {
+        assert!(made.bytes + gathered.bytes < 40 * 1024, "{made:?}, {gathered:?}");
+    }
+    drop((ragdoll, ground));
+}

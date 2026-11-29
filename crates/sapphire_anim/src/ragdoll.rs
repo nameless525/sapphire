@@ -95,10 +95,12 @@
 //! - The ground stands still: it is gathered as the ragdoll starts and when it falls out of what was
 //!   gathered, and a sleeping ragdoll doesn't wake if the ground moves.
 
+mod fall;
 mod ground;
 mod maths;
 mod profile;
 
+pub use fall::{DeathFall, DeathFallError, RagdollThrow};
 pub use ground::{MAX_GROUND_SHAPES, RagdollGround, RagdollShape};
 pub use profile::{
     BodyShape, JointLimit, MAX_RAGDOLL_BODIES, RagdollBody, RagdollError, RagdollJoint, RagdollProfile,

@@ -1,0 +1,20 @@
+// How a defeating blow throws the body it fells (M6 A11): `sapphire_anim::ragdoll::DeathFall`, compiled in as
+// `DeathFall::shipped`. Presentation's only, so no replay takes these. Each list is by the blow's weight: light,
+// medium, heavy. The throw adds to the pose's own motion as the fall starts, so a body already reeling from its
+// defeat's reaction keeps going the way it was.
+(
+    type: "sapphire::anim::DeathFall",
+    version: 1,
+    data: (
+        // Metres a second along the blow's push, across the ground: a heavy blow carries the body about a
+        // metre before it lands.
+        push: (1.5, 2.5, 3.5),
+        // Metres a second up: enough that the feet leave the ground and the body goes over rather than
+        // folding where it stood.
+        lift: (0.3, 0.6, 1.0),
+        // Radians a second, tipping the body over the way it was pushed.
+        tip: (1.0, 1.5, 2.5),
+        // Radians a second about up, turning the body away from a blow from its left or its right.
+        twist: 1.5,
+    ),
+)

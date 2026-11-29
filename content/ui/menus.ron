@@ -185,6 +185,20 @@
                     (node: "skill-attack", does: Nothing),
                     (node: "skill-dodge", does: Nothing),
                     (node: "skill-art", does: Nothing),
+                    // The wardrobe (M6 W19, decided 11-29): a look is the character's, so it opens from here.
+                    (node: "wardrobe", does: Open("wardrobe")),
+                    (node: "back", does: Nothing),
+                ],
+            ),
+            // The wardrobe (M6 W19): each row wears the character's look at its place in her playable document's
+            // `looks`, 0 her own, and the inset shows her in it.
+            (
+                name: "wardrobe",
+                document: "254b8858-27d3-4d75-873b-fdbb10860e3b",
+                model: Character,
+                rows: [
+                    (node: "own", does: Command(Wear(0))),
+                    (node: "dusk", does: Command(Wear(1))),
                     (node: "back", does: Nothing),
                 ],
             ),

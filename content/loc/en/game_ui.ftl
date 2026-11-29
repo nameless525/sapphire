@@ -197,6 +197,12 @@ character-detail-attack = Press to strike, again to carry on. Hold to wind up a 
 character-detail-dodge = Slip out of the way. Timed just as a blow lands, the world slows for a moment.
 character-detail-art = A strong strike with a wait before it comes back. The HUD counts the seconds down.
 character-back = Back
+character-wardrobe = Wardrobe
+
+wardrobe-title = Wardrobe
+wardrobe-own = Her own look
+wardrobe-dusk = Dusk blue
+wardrobe-back = Back
 
 dialogue-next = Next
 dialogue-sample-keeper = Harbor Keeper

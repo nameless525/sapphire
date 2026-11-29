@@ -8,7 +8,7 @@ use crate::flow::{Banner, Flow, FlowCommand};
 
 /// What a menu's command asks of the flow: `None` for what's the interface's own (a setting moved), the
 /// dialogue runner's (a line read, an answer chosen, which it ends with [`FlowCommand::DialogueEnded`]) or a
-/// playtest's (a mark, M4 F1, whose resume reaches the flow as the pause's end).
+/// playtest's (a mark, M4 F1, whose resume reaches the flow as the pause's end), or the stage's (a look worn, M6 W19).
 #[must_use]
 pub const fn flow_command(command: MenuCommand) -> Option<FlowCommand> {
     Some(match command {
@@ -23,7 +23,8 @@ pub const fn flow_command(command: MenuCommand) -> Option<FlowCommand> {
         | MenuCommand::DialogueNext
         | MenuCommand::DialogueChose(_)
         | MenuCommand::Mark
-        | MenuCommand::FlashNoticeRead => {
+        | MenuCommand::FlashNoticeRead
+        | MenuCommand::Wear(_) => {
             return None;
         }
     })
@@ -94,6 +95,7 @@ mod tests {
             MenuCommand::DialogueNext,
             MenuCommand::DialogueChose(1),
             MenuCommand::Mark,
+            MenuCommand::Wear(1),
         ] {
             assert_eq!(flow_command(command), None, "{command:?}");
         }

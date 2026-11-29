@@ -250,6 +250,11 @@ impl Drawn {
         self.kinds[self.slot]
     }
 
+    /// The playable kind of each member.
+    pub(crate) fn kinds(self) -> [AssetId; SLOTS] {
+        self.kinds
+    }
+
     /// The same member's mesh on a new renderer's `meshes`, for after device loss or a tier change.
     pub(crate) fn on_new_renderer(self, meshes: [MeshHandle; PARTY_SLOTS]) -> Self {
         Self { meshes, ..self }
@@ -269,6 +274,43 @@ impl Drawn {
         self.slot = slot;
         same.then(|| self.mesh())
     }
+}
+
+/// Each member's mesh in a party of several kinds, given what the party's looks draw (`looks`: the character's
+/// mesh, then its recolors) and each member's kind's own mesh (`own`): a member whose kind's own mesh is the
+/// `character`'s draws its slot's look, recolored or not, and any other draws its kind's own. What a kind wears
+/// is [`wear_looks`]'s alone (M6 W19).
+pub(crate) fn of_kinds(
+    looks: [MeshHandle; PARTY_SLOTS],
+    own: [MeshHandle; PARTY_SLOTS],
+    character: MeshHandle,
+) -> [MeshHandle; PARTY_SLOTS] {
+    let mut meshes = looks;
+    for (mesh, own) in meshes.iter_mut().zip(own) {
+        if own != character {
+            *mesh = own;
+        }
+    }
+    meshes
+}
+
+/// Each member drawn as its kind's own mesh (`own`, `None` for a kind not on the renderer) draws what its kind
+/// wears instead (`worn`, `None` for a kind in its own look), so a swap away and back keeps the look; a member
+/// drawn as a recolor keeps its recolor (M6 W19).
+pub(crate) fn wear_looks(
+    mut meshes: [MeshHandle; PARTY_SLOTS],
+    kinds: [AssetId; SLOTS],
+    own: [Option<MeshHandle>; PARTY_SLOTS],
+    worn: impl Fn(AssetId) -> Option<MeshHandle>,
+) -> [MeshHandle; PARTY_SLOTS] {
+    for ((mesh, kind), own) in meshes.iter_mut().zip(kinds).zip(own) {
+        if own == Some(*mesh)
+            && let Some(worn) = worn(kind)
+        {
+            *mesh = worn;
+        }
+    }
+    meshes
 }
 
 #[cfg(test)]
@@ -499,5 +541,28 @@ mod tests {
         assert_eq!(drawn.follow(sim.party()), None, "another kind's mesh comes with her kind");
         assert_eq!((drawn.kind(), drawn.mesh()), (kinds[1], meshes[1]));
         assert_eq!(drawn.follow(sim.party()), None, "once");
+    }
+
+    /// A party of two kinds with two members of the character's, the second recolored, once the character's kind
+    /// wears a look (M6 W19): the member drawn as the character draws the look, the recolor keeps its recolor,
+    /// and the member of the other kind keeps that kind's own mesh.
+    #[test]
+    fn a_worn_look_reaches_only_the_members_drawn_as_their_kind() {
+        let (heroine, other) = (AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16]));
+        let [character, recolor, unused, other_own, dusk] = [0, 1, 2, 3, 4].map(MeshHandle::from_raw);
+        let kinds = [heroine, heroine, other];
+        let own = [character, character, other_own];
+
+        let meshes = of_kinds([character, recolor, unused], own, character);
+        assert_eq!(meshes, [character, recolor, other_own], "the kinds' meshes alone, before any look");
+
+        let worn = |kind| (kind == heroine).then_some(dusk);
+        let worn_meshes = wear_looks(meshes, kinds, own.map(Some), worn);
+        assert_eq!(worn_meshes, [dusk, recolor, other_own]);
+
+        let nothing_worn = wear_looks(meshes, kinds, own.map(Some), |_| None);
+        assert_eq!(nothing_worn, meshes, "a kind in its own look changes nothing");
+        let not_loaded = wear_looks(meshes, kinds, [None, None, Some(other_own)], worn);
+        assert_eq!(not_loaded, meshes, "a kind not on the renderer changes nothing");
     }
 }

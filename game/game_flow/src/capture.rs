@@ -145,6 +145,8 @@ pub fn capture_with(
     };
     // A capture sees every texture whole, as its load left it before textures streamed (M5 M4).
     stage.capture_textures = sapphire_stage::CaptureTextures::Whole;
+    // In the look its save keeps (M6 W19), as a game standing does.
+    crate::wardrobe::wear_saved_look(&mut stage);
     if let Some(command) = capture.choose {
         // A booted game's play waits on its title for what its fades draw through (M4 C7), as a player's does.
         while stage.show.play_waits() {

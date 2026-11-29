@@ -276,7 +276,7 @@
                 look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
                 focus: (
                     up: "skill-dodge",
-                    down: "back",
+                    down: "wardrobe",
                     focused: (
                         shape: Slice(sprite: Button, corner: 8),
                         fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
@@ -312,7 +312,43 @@
             (
                 name: "foot",
                 parent: "side",
-                layout: (direction: Column, shrink: 0, padding: (left: 2, right: 2)),
+                layout: (direction: Column, gap: 6, shrink: 0, padding: (left: 2, right: 2)),
+            ),
+            (
+                name: "wardrobe",
+                parent: "foot",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    justify: SpaceBetween,
+                    gap: 16,
+                    min_height: Points(40),
+                    padding: (left: 16, right: 16, top: 4, bottom: 4),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "skill-art",
+                    down: "back",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "wardrobe-text",
+                parent: "wardrobe",
+                text: (
+                    key: "character-wardrobe",
+                    style: "stat",
+                    color: (240, 246, 255, 255),
+                ),
             ),
             (
                 name: "back",
@@ -328,7 +364,7 @@
                 ),
                 look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
                 focus: (
-                    up: "skill-art",
+                    up: "wardrobe",
                     fires: "back",
                     focused: (
                         shape: Slice(sprite: Button, corner: 8),
@@ -377,6 +413,10 @@
             (
                 name: "focus-skill-art",
                 tracks: [(node: "skill-art", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-wardrobe",
+                tracks: [(node: "wardrobe", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
             ),
             (
                 name: "focus-back",

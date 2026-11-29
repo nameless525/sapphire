@@ -299,6 +299,8 @@ impl App for GameApp {
             }
             Game::Stood(stage) => stage,
         };
+        // What the wardrobe asked the character to wear (M6 W19), between frames.
+        game_flow::wardrobe::follow_wardrobe(stage);
 
         let steps = stage.show.advance(&stage.scene, &mut self.driver, frame_time);
         for _ in 0..steps.count {
@@ -427,6 +429,8 @@ impl GameApp {
         let window_size = self.window.size();
         stage.show.controls.input_mut().set_window_size(window_size.width as f32, window_size.height as f32);
         name_window(&self.window, &stage.show);
+        // The content stood every kind in its own look: the save may keep another (M6 W19).
+        game_flow::wardrobe::wear_saved_look(stage);
         // The boot paced its own frames: the game's first tells the platform again.
         self.tiers.stood();
         let Stage { show, content, renderer, gpu, .. } = &mut **stage;

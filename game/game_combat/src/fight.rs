@@ -75,7 +75,7 @@ use sapphire_stage::{RenderMesh, RenderPose, RenderTransform};
 
 use crate::documents::FightDocuments;
 use crate::faces::DialogueFaces;
-use crate::party_looks::{Drawn, PartyLooks};
+use crate::party_looks::{self, Drawn, PartyLooks};
 use crate::timeline::{self, TimelineShow};
 use sapphire_stage::scene::{
     CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, LookDev, NearFade, Scene, ZoneShow, ZoneStanding,
@@ -1093,9 +1093,23 @@ impl FightShow {
         scene.set_character_mesh(drawn.mesh());
     }
 
+    /// After the kind on the field put on another look, or its own again (M6 W19, the wardrobe): each member
+    /// drawn as its kind's own mesh draws what its kind now wears, so a swap away and back keeps the look; a member
+    /// drawn as a recolor keeps its recolor. This is the one place a party takes a worn look: [`Self::party_meshes`]
+    /// gives each member its kind's own. `base` is the character's own mesh, which the party's recolors are of.
+    /// Nothing without a party.
+    pub fn follow_look(&mut self, scene: &mut Scene, content: &Content, base: MeshHandle) {
+        let Some(drawn) = self.party_looks else { return };
+        let Some(meshes) = self.party_meshes(content, base) else { return };
+        let kinds = drawn.kinds();
+        let own = kinds.map(|kind| own_mesh(content, kind));
+        let worn = |kind| content.worn(kind).and_then(|_| content.playable_mesh_on_renderer(kind));
+        self.set_party_meshes(scene, party_looks::wear_looks(meshes, kinds, own, worn));
+    }
+
     /// Each party member's mesh, given the character's, with `--party` and once the character has loaded:
     /// the recolor of its slot for a member of the character's kind, and its kind's own for one of another
-    /// ([`Self::load_party`], M5 C8).
+    /// ([`Self::load_party`], M5 C8). Never what a kind wears: [`Self::follow_look`] puts that on.
     pub fn party_meshes(
         &self,
         content: &Content,
@@ -1120,14 +1134,9 @@ impl FightShow {
             }
         };
         let Some(party) = party.filter(|party| party.is_mixed()) else { return Some(looks) };
-        let mut meshes = looks;
-        for (mesh, kind) in meshes.iter_mut().zip(party.kinds()) {
-            let own = content.playable_mesh_on_renderer(kind)?;
-            if own != character {
-                *mesh = own;
-            }
-        }
-        Some(meshes)
+        let own = party.kinds().map(|kind| own_mesh(content, kind));
+        let [first, second, third] = own;
+        Some(party_looks::of_kinds(looks, [first?, second?, third?], character))
     }
 
     /// Loads each playable kind `party`'s members draw as beside the character's (M5 C8): its document, its
@@ -3095,6 +3104,11 @@ fn shown_bends(frame: &mut VfxFrame, on: bool, motion: f32) {
             bend.strength *= motion;
         }
     }
+}
+
+/// The playable kind `kind`'s own mesh on the renderer, whatever look it wears, once it's loaded and there.
+fn own_mesh(content: &Content, kind: AssetId) -> Option<MeshHandle> {
+    content.playable(kind).and_then(|look| content.mesh_on_renderer(look.mesh))
 }
 
 #[cfg(test)]

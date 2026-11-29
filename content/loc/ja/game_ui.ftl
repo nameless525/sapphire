@@ -178,6 +178,12 @@ character-detail-attack = 押すと斬りつけ、続けて押すと連撃にな
 character-detail-dodge = 攻撃をかわす。当たる瞬間に合わせると、一瞬だけ世界が遅くなる。
 character-detail-art = 強力な一撃。使うと再使用まで待ち時間があり、残り秒数は HUD に表示される。
 character-back = 戻る
+character-wardrobe = 着がえ
+
+wardrobe-title = 着がえ
+wardrobe-own = 普段着
+wardrobe-dusk = 夕色の装い
+wardrobe-back = 戻る
 
 dialogue-next = 次へ
 dialogue-sample-keeper = 港の番人

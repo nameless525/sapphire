@@ -704,6 +704,9 @@ pub enum MenuCommand {
     /// The photosensitivity notice was read (M4 A3). The menus keep it themselves: they mark it in the
     /// settings and say [`Self::SettingsChanged`] the first time, so it isn't shown again.
     FlashNoticeRead,
+    /// The wardrobe's row (M6 W19): the character's kind wears its look at this place in its document's list
+    /// of looks, from 1, or its own for 0. Whoever holds the stage wears it, and a game keeps it in the save.
+    Wear(u8),
 }
 
 /// What a row does, with the screen it opens found: what [`GameMenus`] acts on with nothing to allocate but a

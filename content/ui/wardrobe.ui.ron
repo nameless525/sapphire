@@ -1,0 +1,229 @@
+// The wardrobe (M6 W19): the character in the inset, in the look she wears, and a row for each of her looks.
+// A row's `Wear(n)` in `menus.ron` names a look by its place in her playable document's `looks`, 0 her own;
+// the stage wears it and the save keeps it. It reads the character screen's model for her name, and the inset
+// is the character screen's: a showcase stands in it while a screen on that model is up.
+(
+    type: "sapphire::assets::UiDocument",
+    version: 2,
+    data: (
+        model: "character.model.ron",
+        styles: [
+            (name: "name", role: "body", size: 24, weight: 700),
+            (name: "heading", role: "body", size: 20, weight: 700),
+            (name: "row", role: "body", size: 16, weight: 500),
+        ],
+        nodes: [
+            (
+                name: "root",
+                layout: (direction: Column, align: Center, justify: Center, safe_area: true),
+                look: (fill: Color((6, 8, 14, 190))),
+            ),
+            (
+                name: "panel",
+                parent: "root",
+                layout: (direction: Row, gap: 20, width: Percent(94), max_width: Points(1000), height: Percent(90), padding: (left: 24, right: 24, top: 16, bottom: 16)),
+                look: (shape: Slice(sprite: Button, corner: 16),
+                    fill: Color((20, 26, 60, 255)),
+                    outline: (color: (120, 190, 255, 255), width: 1.5),),
+            ),
+            (
+                name: "plate",
+                parent: "panel",
+                layout: (direction: Column, align: Center, justify: Center, gap: 8, width: Percent(40), shrink: 0, padding: (left: 8, right: 8)),
+                look: (shape: Slice(sprite: Button, corner: 12),
+                    fill: Gradient(from: (14, 34, 92, 255), to: (58, 30, 92, 255), angle: 70),),
+            ),
+            (
+                name: "showcase",
+                parent: "plate",
+                layout: (grow: 1, width: Percent(100), min_height: Points(0)),
+                inset: (inset: 0, look_at: 1.0, distance: 4.4, backdrop: (0.06, 0.08, 0.2)),
+            ),
+            (
+                name: "name",
+                parent: "plate",
+                layout: (max_width: Percent(100)),
+                text: (
+                    key: "character-name-wanderer",
+                    style: "name",
+                    color: (240, 246, 255, 255),
+                    wrap: true,
+                    key_from: (path: "name", prefix: "character-name-"),
+                    shadow: (color: (0, 0, 0, 180), offset: (2, 2)),
+                ),
+            ),
+            (
+                name: "side",
+                parent: "panel",
+                layout: (direction: Column, gap: 8, grow: 1, shrink: 1, min_width: Points(0)),
+            ),
+            (
+                name: "title",
+                parent: "side",
+                text: (
+                    key: "wardrobe-title",
+                    style: "heading",
+                    color: (240, 246, 255, 255),
+                ),
+            ),
+            (
+                name: "looks",
+                parent: "side",
+                layout: (direction: Column, gap: 6, grow: 1, shrink: 1, min_height: Points(44), padding: (bottom: 2)),
+                mask: true,
+                scroll: Vertical,
+            ),
+            (
+                name: "own",
+                parent: "looks",
+                layout: (
+                    direction: Row,
+                    margin: (left: 2, right: 2),
+                    align: Center,
+                    gap: 16,
+                    min_height: Points(40),
+                    padding: (left: 16, right: 16, top: 4, bottom: 4),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    first: true,
+                    down: "dusk",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "own-text",
+                parent: "own",
+                text: (
+                    key: "wardrobe-own",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                ),
+            ),
+            (
+                name: "dusk",
+                parent: "looks",
+                layout: (
+                    direction: Row,
+                    margin: (left: 2, right: 2),
+                    align: Center,
+                    gap: 16,
+                    min_height: Points(40),
+                    padding: (left: 16, right: 16, top: 4, bottom: 4),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "own",
+                    down: "back",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "dusk-text",
+                parent: "dusk",
+                text: (
+                    key: "wardrobe-dusk",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                ),
+            ),
+            (
+                name: "foot",
+                parent: "side",
+                layout: (direction: Column, shrink: 0, padding: (left: 2, right: 2)),
+            ),
+            (
+                name: "back",
+                parent: "foot",
+                layout: (
+                    direction: Row,
+                    align: Center,
+                    gap: 16,
+                    min_height: Points(40),
+                    padding: (left: 16, right: 16, top: 4, bottom: 4),
+                    shrink: 0,
+                ),
+                look: (shape: Slice(sprite: Button, corner: 8), fill: Color((36, 44, 92, 255))),
+                focus: (
+                    up: "dusk",
+                    fires: "back",
+                    focused: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Gradient(from: (64, 104, 196, 255), to: (116, 68, 188, 255), angle: 0),
+                        outline: (color: (230, 240, 255, 255), width: 2),
+                    ),
+                    pressed: (
+                        shape: Slice(sprite: Button, corner: 8),
+                        fill: Color((180, 204, 250, 255)),
+                    ),
+                ),
+            ),
+            (
+                name: "back-text",
+                parent: "back",
+                text: (
+                    key: "wardrobe-back",
+                    style: "row",
+                    color: (240, 246, 255, 255),
+                ),
+            ),
+        ],
+        timelines: [
+            (name: "gone", tracks: [(node: "panel", property: Opacity, keys: [(at: 0, value: 0)])]),
+            (
+                name: "enter",
+                tracks: [
+                    (node: "panel", property: Opacity, keys: [(at: 0, value: 0), (at: 0.22, value: 1, ease: Out)]),
+                    (node: "panel", property: Y, keys: [(at: 0, value: 24), (at: 0.22, value: 0, ease: Back)]),
+                ],
+            ),
+            (
+                name: "leave",
+                tracks: [
+                    (node: "panel", property: Opacity, keys: [(at: 0, value: 1), (at: 0.16, value: 0, ease: In)]),
+                ],
+            ),
+            (
+                name: "focus-own",
+                tracks: [(node: "own", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-dusk",
+                tracks: [(node: "dusk", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+            (
+                name: "focus-back",
+                tracks: [(node: "back", property: Scale, keys: [(at: 0, value: 1.03), (at: 0.14, value: 1, ease: Out)])],
+            ),
+        ],
+        states: [
+            (name: "hidden", play: "gone"),
+            (name: "entering", play: "enter", then: "open"),
+            (name: "open", input: true),
+            (name: "leaving", play: "leave", then: "hidden"),
+        ],
+        transitions: [
+            (from: "hidden", on: "open", to: "entering"),
+            (from: "open", on: "back", to: "leaving"),
+            (from: "open", on: "close", to: "leaving"),
+        ],
+    ),
+)

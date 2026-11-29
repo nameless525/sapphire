@@ -45,6 +45,7 @@ use sapphire_platform::{AppInitError, ContentFs, Event, GamepadEvent, Os, Timest
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
+use sapphire_serialize::AssetId;
 use sapphire_stage::audio::{CueSounds, Heard};
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
@@ -131,6 +132,8 @@ pub struct GameShow {
     offscreen: OffscreenDisplay,
     /// Whether the pause's mark was chosen since [`Self::take_mark`] last asked.
     mark_asked: bool,
+    /// The look the wardrobe last asked for since [`Self::take_wear`] last asked (M6 W19).
+    wear_asked: Option<u8>,
     /// The runs that ended since [`Self::take_ended_runs`] last asked, once [`Self::keep_ended_runs`] has
     /// asked for them.
     ended_runs: Option<Vec<RunSoFar>>,
@@ -210,6 +213,7 @@ impl GameShow {
             beat_dialogue: None,
             offscreen: OffscreenDisplay::default(),
             mark_asked: false,
+            wear_asked: None,
             ended_runs: None,
             run_standing: None,
             play_waits: false,
@@ -263,6 +267,14 @@ impl GameShow {
     #[must_use]
     pub fn game(&self) -> Option<&Game> {
         self.game.as_ref()
+    }
+
+    /// Keeps in the game's save that the playable kind `kind` wears `look` (M6 W19): [`Game::wear`], where
+    /// this is a game's show.
+    pub fn keep_look(&mut self, kind: AssetId, look: Option<AssetId>) {
+        if let Some(game) = &mut self.game {
+            game.wear(kind, look);
+        }
     }
 
     /// The score's phase the game's flow asks for, where it has a say (M3 G1): at the title, in a defeat and
@@ -349,6 +361,13 @@ impl GameShow {
     /// held its steps, and the mark resumes it only as this frame's menus end.
     pub fn take_mark(&mut self) -> bool {
         std::mem::take(&mut self.mark_asked)
+    }
+
+    /// The look the wardrobe's rows last asked the character to wear since this last asked (M6 W19), by its
+    /// place in the kind's list of looks, from 1, or 0 for its own: for whoever holds the stage to wear
+    /// ([`sapphire_stage::Stage::wear`]) and the game to keep ([`Game::wear`]).
+    pub fn take_wear(&mut self) -> Option<u8> {
+        self.wear_asked.take()
     }
 
     /// Keeps each run's file and checksums as it ends, from now on, for [`Self::take_ended_runs`]: a run
@@ -840,6 +859,7 @@ impl GameShow {
                 }
                 MenuCommand::Pause => self.controls.set_paused(true),
                 MenuCommand::SettingsChanged => self.follow_settings(),
+                MenuCommand::Wear(place) => self.wear_asked = Some(place),
                 command @ (MenuCommand::DialogueNext | MenuCommand::DialogueChose(_)) => {
                     let fight = &mut self.shown.fight;
                     if let Some(combat) = &mut fight.combat {

@@ -26,6 +26,8 @@
 //!   the sandbox's `--game`.
 //! - **The boot** ([`boot`]): [`Boot`](boot::Boot), from the game's first frame to the title, its screen drawing
 //!   while the renderer and what the game draws through build where no frame waits (M4 H2).
+//! - **The wardrobe** ([`wardrobe`]): the look the wardrobe's rows ask the character to wear, worn on the stage
+//!   and kept in the save, and the saved look worn as the game stands (M6 W19).
 //! - **Patches** ([`update`]): [`Patches`](update::Patches), which release the game starts on, a staged one
 //!   installed first, and the boot's check for the next, downloaded and installed under its screen (M4 P4).
 //!
@@ -42,6 +44,7 @@ pub mod menus;
 pub mod progress;
 pub mod show;
 pub mod update;
+pub mod wardrobe;
 
 /// Where the flow logs.
 pub(crate) const LOG_TARGET: &str = "game::flow";

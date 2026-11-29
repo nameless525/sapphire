@@ -111,6 +111,9 @@ impl PhysicsWorld {
         })
     }
 
+    /// The mesh a probe binds: only a mesh collider at the identity. A convex collider has no triangles to
+    /// witness, and a height field is never one of these meshes: they are a few metres of steel in a socket's
+    /// space, bounded within `MAX_MESH_COORDINATE`, and a field is ground, built in the world.
     fn axis_mesh(&self, id: ColliderId) -> Option<&TriMesh> {
         let index = self.statics.binary_search_by_key(&id, |entry| entry.id).ok()?;
         let entry = &self.statics[index];

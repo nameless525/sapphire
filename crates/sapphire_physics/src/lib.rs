@@ -57,6 +57,13 @@
 //! World space is metres, right-handed and Y up (`sapphire_math`). Capsules stand along local +Y.
 //! A hit's normal always points away from what was hit, toward what hit it, in world space.
 //!
+//! # Static shapes
+//!
+//! A static collider is a convex [`Shape`], a two-sided triangle mesh, or a [`HeightField`] (M6 W12b): a
+//! grid of 16-bit heights that keeps no triangles, cutting a square into two only when a query reaches it,
+//! by the one diagonal every terrain uses (the `field` module's docs). A zone's terrain is one a cell, which
+//! `sapphire_gameplay::zone` builds from the cooked field: this crate names no zone type.
+//!
 //! # Budget (rule R9)
 //!
 //! [`STEP_BUDGET_DESKTOP_LOW_US`] and [`STEP_BUDGET_MOBILE_LOW_US`] are §3.2's physics budget.
@@ -73,7 +80,7 @@
 //!   [`Group::Hurtbox`], [`QueryFilter::excluding_bodies`] and [`PhysicsWorld::cast_shape_all`].
 //! - Dynamic bodies, joints and ragdolls: no package needs them yet.
 //! - The document and cooked format: `sapphire_colliders`, which the cooker links without this
-//!   crate.
+//!   crate. Terrain's are `sapphire_zone::terrain`'s, and its rule for a square's diagonal.
 
 // `enhanced-determinism` anywhere in a build turns on glam's `scalar-math` for every crate in it, and
 // these are the layouts that changes: see the crate docs. This makes such a build fail to compile.
@@ -83,6 +90,7 @@ const _: () = {
     assert!(align_of::<glam::Mat4>() == 16);
 };
 
+mod field;
 mod inspect;
 mod mesh_axis;
 mod mover;
@@ -92,6 +100,7 @@ mod shape;
 mod stats;
 mod world;
 
+pub use field::HeightField;
 pub use inspect::{StaticGeometryView, StaticView};
 pub use mesh_axis::{MeshAxisBinding, MeshAxisError, MeshAxisProbe, MeshAxisWitness};
 pub use mover::{MAX_MOVE_HITS, MoveHit, MoveOptions, MoveOutcome};

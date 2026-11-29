@@ -9,6 +9,7 @@ use sapphire_colliders::document::{check_mesh, check_position};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, CollisionGroups, GroupMask};
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::field::{Field, HeightField};
 use crate::shape::{Convex, Pose, Shape};
 use crate::stats::{Counters, PhysicsStats};
 
@@ -44,6 +45,58 @@ pub struct StaticCollider {
     pub memberships: GroupMask,
 }
 
+impl StaticCollider {
+    /// A cooked set's colliders, which `ColliderSet::read` has checked, in its order: a collider's ID is its
+    /// place in the set. What [`PhysicsWorld::from_cooked`] builds, for a caller that adds colliders of its own
+    /// after them, as a zone adds its terrain's.
+    pub fn from_cooked(set: &ArchivedColliderSet) -> Result<Vec<Self>, WorldError> {
+        set.colliders
+            .iter()
+            .enumerate()
+            .map(|(index, collider)| {
+                let id = ColliderId(index as u32);
+                let shape = match &collider.shape {
+                    ArchivedCookedShape::Box { half_extents } => StaticShape::Convex(Shape::Box {
+                        half_extents: Vec3::from_array(half_extents.map(|v| v.to_native())),
+                    }),
+                    ArchivedCookedShape::Sphere { radius } => {
+                        StaticShape::Convex(Shape::Sphere { radius: radius.to_native() })
+                    }
+                    ArchivedCookedShape::Capsule { half_height, radius } => {
+                        StaticShape::Convex(Shape::Capsule {
+                            half_height: half_height.to_native(),
+                            radius: radius.to_native(),
+                        })
+                    }
+                    ArchivedCookedShape::Mesh { mesh } => {
+                        let mesh = set.meshes.get(mesh.to_native() as usize).ok_or_else(|| {
+                            WorldError::InvalidCollider {
+                                id,
+                                problem: "names a mesh the set lacks".to_owned(),
+                            }
+                        })?;
+                        StaticShape::Mesh {
+                            vertices: (0..mesh.vertices.len())
+                                .map(|i| Vec3::from_array(mesh.vertex(i)))
+                                .collect(),
+                            indices: (0..mesh.indices.len()).map(|i| mesh.triangle(i)).collect(),
+                        }
+                    }
+                };
+                Ok(Self {
+                    id,
+                    shape,
+                    pose: Pose::new(
+                        Vec3::from_array(collider.position()),
+                        Quat::from_array(collider.rotation()),
+                    ),
+                    memberships: GroupMask::from_bits(collider.memberships.to_native()),
+                })
+            })
+            .collect()
+    }
+}
+
 /// A static collider's geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StaticShape {
@@ -53,6 +106,9 @@ pub enum StaticShape {
         vertices: Vec<Vec3>,
         indices: Vec<[u32; 3]>,
     },
+    /// A grid of heights, in its collider's space, its sample (0, 0) at the collider's origin (M6 W12b): see
+    /// [`HeightField`].
+    HeightField(HeightField),
 }
 
 /// A kinematic body to add.
@@ -92,6 +148,8 @@ pub(crate) enum StaticGeometry {
     Convex(Convex),
     /// Boxed: a mesh's fields are far larger than a convex shape, which most colliders are.
     Mesh(Box<TriMesh>),
+    /// Boxed for the same reason.
+    Field(Box<Field>),
 }
 
 pub(crate) struct StaticEntry {
@@ -200,55 +258,10 @@ impl PhysicsWorld {
         })
     }
 
-    /// Builds a world from a cooked set, which `ColliderSet::read` has checked. A collider's ID is
-    /// its place in the set.
+    /// Builds a world from a cooked set, which `ColliderSet::read` has checked: [`StaticCollider::from_cooked`]'s
+    /// colliders.
     pub fn from_cooked(set: &ArchivedColliderSet, body_capacity: usize) -> Result<Self, WorldError> {
-        let statics = set
-            .colliders
-            .iter()
-            .enumerate()
-            .map(|(index, collider)| {
-                let id = ColliderId(index as u32);
-                let shape = match &collider.shape {
-                    ArchivedCookedShape::Box { half_extents } => StaticShape::Convex(Shape::Box {
-                        half_extents: Vec3::from_array(half_extents.map(|v| v.to_native())),
-                    }),
-                    ArchivedCookedShape::Sphere { radius } => {
-                        StaticShape::Convex(Shape::Sphere { radius: radius.to_native() })
-                    }
-                    ArchivedCookedShape::Capsule { half_height, radius } => {
-                        StaticShape::Convex(Shape::Capsule {
-                            half_height: half_height.to_native(),
-                            radius: radius.to_native(),
-                        })
-                    }
-                    ArchivedCookedShape::Mesh { mesh } => {
-                        let mesh = set.meshes.get(mesh.to_native() as usize).ok_or_else(|| {
-                            WorldError::InvalidCollider {
-                                id,
-                                problem: "names a mesh the set lacks".to_owned(),
-                            }
-                        })?;
-                        StaticShape::Mesh {
-                            vertices: (0..mesh.vertices.len())
-                                .map(|i| Vec3::from_array(mesh.vertex(i)))
-                                .collect(),
-                            indices: (0..mesh.indices.len()).map(|i| mesh.triangle(i)).collect(),
-                        }
-                    }
-                };
-                Ok(StaticCollider {
-                    id,
-                    shape,
-                    pose: Pose::new(
-                        Vec3::from_array(collider.position()),
-                        Quat::from_array(collider.rotation()),
-                    ),
-                    memberships: GroupMask::from_bits(collider.memberships.to_native()),
-                })
-            })
-            .collect::<Result<Vec<_>, WorldError>>()?;
-        Self::new(statics, body_capacity)
+        Self::new(StaticCollider::from_cooked(set)?, body_capacity)
     }
 
     /// How deep its tree of statics goes: past `MAX_TREE_DEPTH`, [`Self::new`] would have refused it.
@@ -450,6 +463,23 @@ fn build_static(collider: StaticCollider, digest: &mut Xxh3) -> Result<StaticEnt
                 .map_err(|error| invalid(format!("the mesh won't build: {error}")))?;
             let aabb = mesh.aabb(&pose);
             (StaticGeometry::Mesh(Box::new(mesh)), aabb)
+        }
+        StaticShape::HeightField(field) => {
+            let field = Field::new(field).map_err(invalid)?;
+            let shape = field.shape();
+            sink(&3_000u32.to_le_bytes());
+            write_floats(&[shape.spacing], &mut sink);
+            sink(&shape.columns.to_le_bytes());
+            sink(&shape.rows.to_le_bytes());
+            write_floats(&[shape.height_min, shape.height_max], &mut sink);
+            for height in &shape.heights {
+                sink(&height.to_le_bytes());
+            }
+            for word in &shape.holes {
+                sink(&word.to_le_bytes());
+            }
+            let aabb = field.aabb(&pose);
+            (StaticGeometry::Field(Box::new(field)), aabb)
         }
     };
     if !aabb.mins.is_finite() || !aabb.maxs.is_finite() {

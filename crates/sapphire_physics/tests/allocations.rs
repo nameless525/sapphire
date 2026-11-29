@@ -9,7 +9,8 @@ use common::{CHARACTERS, Script, world};
 use glam::Vec3;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_physics::{
-    BodyDesc, BodyId, CollisionGroups, Group, GroupMask, MoveOptions, Pose, QueryFilter, Shape,
+    BodyDesc, BodyId, CollisionGroups, Group, GroupMask, MoveOptions, Pose, QueryFilter, RayTally, Shape,
+    ShapeHit,
 };
 
 #[global_allocator]
@@ -117,4 +118,68 @@ fn bodies_come_and_go_without_allocating() {
     });
 
     assert_eq!(counts.allocations, 0, "{} bytes allocated by spawns", counts.bytes);
+}
+
+/// Every query and a capsule's moves over a height field (M6 W12b), whose triangles are made on the stack as
+/// a walk reaches them: sweeps of each shape, every hit along one, overlaps, the way out of the ground, rays
+/// counted both ways and the floor below.
+#[test]
+fn a_height_field_is_walked_without_allocating() {
+    assert!(alloc::is_installed());
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut world = common::field_world(4);
+    let walker = BodyDesc {
+        id: BodyId(1),
+        shape: common::CAPSULE,
+        pose: Pose::at(Vec3::new(0.0, common::field_ground(0.0, 0.0) + 1.0, 0.0)),
+        groups: CollisionGroups::new(Group::Character.mask(), Group::World.mask()),
+    };
+    world.add_body(walker).expect("it fits");
+    let everything = QueryFilter::new(GroupMask::ALL).excluding(BodyId(1));
+    let shapes =
+        [Shape::Sphere { radius: 0.5 }, Shape::Box { half_extents: Vec3::splat(0.4) }, common::CAPSULE];
+    let mut hits = [ShapeHit::NONE; 4];
+    let mut tally = RayTally::default();
+    let mut met = 0u32;
+
+    let ((), counts) = alloc::count_in_scope(|| {
+        for k in 0..200 {
+            let (x, z) = ((k % 20) as f32 * 1.5 - 15.0, (k / 20) as f32 * 3.0 - 14.0);
+            let at = Vec3::new(x, common::field_ground(x, z), z);
+            for shape in &shapes {
+                let above = Pose::at(at + Vec3::Y * 2.0);
+                let down = world.cast_shape(shape, above, Vec3::new(0.3, -1.0, 0.2), 6.0, &everything);
+                met += u32::from(down.is_some());
+                let along = world.cast_shape_all(
+                    shape,
+                    above,
+                    Vec3::new(1.0, -0.2, 0.0),
+                    8.0,
+                    &everything,
+                    &mut hits,
+                );
+                std::hint::black_box(along);
+                let low = Pose::at(at + Vec3::Y * 0.2);
+                met += u32::from(world.overlap(shape, low, &everything, &mut []).found > 0);
+                std::hint::black_box(world.penetration(shape, low, &everything));
+            }
+            let from = at + Vec3::Y * 3.0;
+            met += u32::from(world.cast_ray(from, Vec3::new(0.2, -1.0, 0.1), 10.0, &everything).is_some());
+            met +=
+                u32::from(world.cast_ray_tallied(from, Vec3::NEG_Y, 10.0, &everything, &mut tally).is_some());
+            met += u32::from(world.floor_below(from, 10.0).is_some());
+            let motion = Vec3::new(0.12, -0.15, 0.05);
+            std::hint::black_box(
+                world.move_and_collide(BodyId(1), motion, &MoveOptions::default()).expect("it moves"),
+            );
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "{} bytes allocated over a height field", counts.bytes);
+    assert!(met > 1_000, "the queries must meet the field: {met}");
+    let stats = world.take_stats();
+    assert_eq!(stats.moves, 200);
+    assert!(stats.move_hits > 100, "the capsule must walk on it: {stats:?}");
 }

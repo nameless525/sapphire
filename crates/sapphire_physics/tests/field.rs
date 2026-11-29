@@ -1,0 +1,408 @@
+//! Height fields (M6 W12b) against the same ground as a triangle mesh: every query, and a body's moves, answer
+//! alike over both, and a hole is nothing at all.
+
+mod common;
+
+use common::field_ground as ground;
+use glam::Vec3;
+use sapphire_physics::{
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
+    PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape, WorldError,
+};
+
+const ALL: QueryFilter = QueryFilter::new(GroupMask::ALL);
+/// How far a field's answer may stand from its mesh's: the row's 1e-5 m.
+const SAME: f32 = 1e-5;
+
+/// The same ground as a mesh: each sample a vertex, each square that isn't a hole its two triangles, by
+/// [`HeightField::square`]'s diagonal.
+fn as_mesh(field: &HeightField) -> StaticShape {
+    let vertices = (0..field.rows)
+        .flat_map(|j| (0..field.columns).map(move |i| (i, j)))
+        .map(|(i, j)| Vec3::new(i as f32 * field.spacing, field.height(i, j), j as f32 * field.spacing))
+        .collect::<Vec<_>>();
+    let mut indices = Vec::new();
+    for j in 0..field.rows - 1 {
+        for i in 0..field.columns - 1 {
+            let Some(square) = field.square(i, j) else { continue };
+            let at = |di: u32, dj: u32| (j + dj) * field.columns + i + di;
+            let triangles = [[at(0, 0), at(0, 1), at(1, 1)], [at(0, 0), at(1, 1), at(1, 0)]];
+            for (triangle, corners) in triangles.into_iter().zip(square) {
+                assert_eq!(
+                    triangle.map(|k| vertices[k as usize]),
+                    corners,
+                    "the mesh is the field's triangles"
+                );
+            }
+            indices.extend(triangles);
+        }
+    }
+    StaticShape::Mesh { vertices, indices }
+}
+
+/// Two cells side by side along X, from x = −16, z = −16, the first with a 3 × 2 m hole by (4, 4).
+fn cells() -> Vec<(ColliderId, HeightField, Pose)> {
+    let hole: Vec<(u32, u32)> = (4..7).flat_map(|i| (4..6).map(move |j| (i, j))).collect();
+    [(-16.0, hole), (16.0, Vec::new())]
+        .into_iter()
+        .zip(1..)
+        .map(|((x, holes), id)| {
+            (ColliderId(id), common::field_cell([x, -16.0], &holes), Pose::at(Vec3::new(x, 0.0, -16.0)))
+        })
+        .collect()
+}
+
+fn hole_centre() -> Vec3 {
+    Vec3::new(-16.0 + 5.5, 0.0, -16.0 + 5.0)
+}
+
+/// The two cells as fields, or as meshes.
+fn world(meshes: bool) -> PhysicsWorld {
+    let statics = cells()
+        .into_iter()
+        .map(|(id, field, pose)| StaticCollider {
+            id,
+            shape: if meshes { as_mesh(&field) } else { StaticShape::HeightField(field) },
+            pose,
+            memberships: Group::World.mask(),
+        })
+        .collect();
+    PhysicsWorld::new(statics, 8).expect("the cells build")
+}
+
+#[track_caller]
+fn same(field: Vec3, mesh: Vec3, what: &str) {
+    assert!((field - mesh).abs().max_element() <= SAME, "{what}: the field says {field}, the mesh {mesh}");
+}
+
+/// How far a box's cast may stand from its mesh's, in metres. A sweep reads each triangle's distance only as far
+/// as the best hit so far (`narrow::sweep`), so where a shape meets two triangles at almost the same distance its
+/// answer moves, within GJK's own accuracy, with the order it meets them in; and a field's walk and a mesh's tree
+/// meet them in different orders. A round shape's distance stays within [`SAME`]; a box's flat face meeting an edge
+/// moves further (2.8e-5 m measured).
+const BOX_CAST: f32 = 1e-4;
+
+/// How far apart two hits' points may be, in metres: a point where a shape touches a nearly flat face is poorly
+/// held by its distance (3.7e-5 m apart for a capsule measured, its distance within [`SAME`]).
+const POINT: f32 = 1e-3;
+
+/// Whether two hits are the same: the same thing, as far within `tolerance`, facing the same way; at the same
+/// point too, within [`POINT`], for a round shape (a box's face meeting an edge touches it along a segment,
+/// anywhere on which a hit may be).
+#[track_caller]
+fn same_hit(field: Option<ShapeHit>, mesh: Option<ShapeHit>, tolerance: f32, what: &str) -> f32 {
+    match (field, mesh) {
+        (None, None) => 0.0,
+        (Some(field), Some(mesh)) => {
+            assert_eq!(
+                (field.target, field.started_overlapping),
+                (mesh.target, mesh.started_overlapping),
+                "{what}"
+            );
+            let apart = (field.distance - mesh.distance).abs();
+            assert!(apart <= tolerance, "{what}: {field:?} against {mesh:?}");
+            assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
+            if tolerance <= SAME {
+                let off = (field.point - mesh.point).abs().max_element();
+                assert!(off <= POINT, "{what}: {field:?} against {mesh:?}");
+            }
+            apart
+        }
+        _ => panic!("{what}: the field says {field:?}, the mesh {mesh:?}"),
+    }
+}
+
+/// An xorshift's places over both cells, a little past their edges, and directions mostly down.
+fn places(count: u32) -> impl Iterator<Item = (Vec3, Vec3)> {
+    let mut rng = common::Rng(0x5eed_f1e1);
+    (0..count).map(move |_| {
+        let x = rng.range(-18.0, 50.0);
+        let z = rng.range(-18.0, 18.0);
+        let at = Vec3::new(x, ground(x, z) + rng.range(-0.4, 3.0), z);
+        let along = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 0.3), rng.range(-1.0, 1.0));
+        (at, along)
+    })
+}
+
+#[test]
+fn rays_and_floors_meet_a_field_where_they_meet_its_mesh() {
+    let (fields, meshes) = (world(false), world(true));
+    let mut hits = 0;
+    for (at, along) in places(2_000) {
+        let [field, mesh] =
+            [&fields, &meshes].map(|world| world.cast_ray(at + Vec3::Y * 4.0, along, 40.0, &ALL));
+        match (field, mesh) {
+            (None, None) => {}
+            (Some(field), Some(mesh)) => {
+                hits += 1;
+                assert_eq!(field.target, mesh.target);
+                assert!((field.distance - mesh.distance).abs() <= SAME, "{field:?} against {mesh:?}");
+                same(field.normal, mesh.normal, "a ray's normal");
+            }
+            _ => panic!("from {at} along {along}: the field says {field:?}, the mesh {mesh:?}"),
+        }
+        let [field, mesh] = [&fields, &meshes].map(|world| world.floor_below(at + Vec3::Y * 4.0, 64.0));
+        assert_eq!(field.is_some(), mesh.is_some(), "the floor below {at}");
+        if let (Some(field), Some(mesh)) = (field, mesh) {
+            assert!((field - mesh).abs() <= SAME, "the floor below {at}: {field} against {mesh}");
+        }
+    }
+    // Those that miss go up, or off the cells, or leave 40 m along a shallow line first.
+    assert!(hits > 800, "plenty of them reach the ground: {hits}");
+    // Straight down onto a sample, the floor is its height as decoded, to a ray's rounding.
+    let field = &cells()[1].1;
+    let floor = fields.floor_below(Vec3::new(16.0 + 7.0, 30.0, -16.0 + 9.0), 64.0).expect("the ground");
+    assert!((floor - field.height(7, 9)).abs() <= SAME, "{floor} against {}", field.height(7, 9));
+}
+
+#[test]
+fn shapes_cast_onto_a_field_as_onto_its_mesh_once_a_cell() {
+    let (fields, meshes) = (world(false), world(true));
+    let shapes = [
+        Shape::Sphere { radius: 0.4 },
+        common::CAPSULE,
+        Shape::Box { half_extents: Vec3::new(0.4, 0.3, 0.5) },
+    ];
+    let (mut hits, mut largest) = (0, [0.0f32; 3]);
+    for (k, (at, along)) in places(600).enumerate() {
+        let shape = shapes[k % 3];
+        let pose = Pose::at(at + Vec3::Y * 1.5);
+        let [field, mesh] = [&fields, &meshes].map(|world| world.cast_shape(&shape, pose, along, 12.0, &ALL));
+        hits += usize::from(field.is_some());
+        let tolerance = if k % 3 == 2 { BOX_CAST } else { SAME };
+        let apart = same_hit(field, mesh, tolerance, &format!("{shape:?} from {at} along {along}"));
+        largest[k % 3] = largest[k % 3].max(apart);
+    }
+    eprintln!(
+        "casts onto a field stand from its mesh's by at most {largest:?} m: a sphere, a capsule, a box"
+    );
+    assert!(hits > 300, "most of them reach the ground: {hits}");
+
+    // Along the seam's line, a sphere crosses both cells and each reports its first hit once.
+    let mut out = [ShapeHit::NONE; 4];
+    let ball = Shape::Sphere { radius: 0.5 };
+    let start = Pose::at(Vec3::new(8.0, ground(8.0, 2.0) + 0.2, 2.0));
+    let [field, mesh] = [&fields, &meshes].map(|world| {
+        let mut out = out;
+        let found = world.cast_shape_all(&ball, start, Vec3::X, 30.0, &ALL, &mut out);
+        (found, out)
+    });
+    assert_eq!(field.0, mesh.0);
+    assert_eq!(field.0.found, 2, "both cells, once each: {:?}", field.1);
+    for k in 0..2 {
+        same_hit(Some(field.1[k]), Some(mesh.1[k]), SAME, "cast_shape_all");
+    }
+    assert_eq!(fields.cast_shape_all(&ball, start, Vec3::X, 30.0, &ALL, &mut out).found, 2);
+}
+
+/// Where a field's answer turns on a tie, against its mesh: rays landing exactly on a square's diagonal and on a
+/// sample, a ray running in a diagonal's own plane, rays landing exactly on the seam between the cells, and shapes
+/// swept along the seam. Both cells hold the seam's samples, from the same ground, so there the ground is either
+/// cell's at one distance; which of two equal hits a query keeps isn't the ground's to say, so on the seam this
+/// holds the distance, the normal and the point, and the cell to be one of the two.
+#[test]
+fn rays_on_a_diagonal_and_on_the_seam_and_sweeps_along_it_meet_the_mesh() {
+    const SEAM: f32 = 16.0;
+    let (fields, meshes) = (world(false), world(true));
+    let either = |target: HitTarget| matches!(target, HitTarget::Static(ColliderId(1 | 2)));
+
+    // Straight down: within a square on its diagonal (each cell), on a sample, then on the seam, on it at a
+    // sample, and on it by the cells' edge.
+    let down = [(-8.75, -12.75), (20.5, 7.5), (-8.0, -8.0), (SEAM, 3.3), (SEAM, 0.0), (SEAM, -15.5)];
+    // In a diagonal's own plane: x − z = 0 is every square's diagonal it crosses, through their samples.
+    let slanted = [(Vec3::new(-12.0, ground(-12.0, -12.0) + 3.0, -12.0), Vec3::new(1.0, -0.5, 1.0))];
+    let rays =
+        down.into_iter().map(|(x, z)| (Vec3::new(x, ground(x, z) + 5.0, z), Vec3::NEG_Y)).chain(slanted);
+    for (from, along) in rays {
+        let [field, mesh] = [&fields, &meshes].map(|world| world.cast_ray(from, along, 40.0, &ALL));
+        let (field, mesh) = (field.expect("the field's ground"), mesh.expect("the mesh's ground"));
+        if from.x == SEAM {
+            assert!(either(field.target) && either(mesh.target), "{field:?} against {mesh:?}");
+        } else {
+            assert_eq!(field.target, mesh.target, "from {from}");
+        }
+        assert!((field.distance - mesh.distance).abs() <= SAME, "{field:?} against {mesh:?}");
+        same(field.normal, mesh.normal, "a ray's normal");
+        assert!((field.point - mesh.point).abs().max_element() <= POINT, "{field:?} against {mesh:?}");
+        let [field, mesh] = [&fields, &meshes].map(|world| world.floor_below(from, 64.0));
+        let (field, mesh) = (field.expect("a floor"), mesh.expect("a floor"));
+        assert!((field - mesh).abs() <= SAME, "the floor below {from}: {field} against {mesh}");
+    }
+
+    // Along the seam's line, low over the ground as it rises along +Z, and sinking towards it.
+    let shapes = [
+        (Shape::Sphere { radius: 0.4 }, SAME),
+        (common::CAPSULE, SAME),
+        (Shape::Box { half_extents: Vec3::new(0.4, 0.3, 0.5) }, BOX_CAST),
+    ];
+    let mut hits = 0;
+    for (shape, tolerance) in shapes {
+        for (over, along) in
+            [(1.0, Vec3::Z), (2.5, Vec3::new(0.0, -0.15, 1.0)), (2.5, Vec3::new(0.0, -0.4, -1.0))]
+        {
+            let z = if along.z > 0.0 { -14.0 } else { 14.0 };
+            let pose = Pose::at(Vec3::new(SEAM, ground(SEAM, z) + over, z));
+            let [field, mesh] =
+                [&fields, &meshes].map(|world| world.cast_shape(&shape, pose, along.normalize(), 30.0, &ALL));
+            let what = format!("{shape:?} along the seam from {} along {along}", pose.position);
+            let (field, mesh) = match (field, mesh) {
+                (Some(field), Some(mesh)) => (field, mesh),
+                (None, None) => continue,
+                _ => panic!("{what}: the field says {field:?}, the mesh {mesh:?}"),
+            };
+            hits += 1;
+            assert!(either(field.target) && either(mesh.target), "{what}: {field:?} against {mesh:?}");
+            assert_eq!(field.started_overlapping, mesh.started_overlapping, "{what}");
+            assert!(
+                (field.distance - mesh.distance).abs() <= tolerance,
+                "{what}: {field:?} against {mesh:?}"
+            );
+            assert!(field.normal.dot(mesh.normal) > 0.999, "{what}: {field:?} against {mesh:?}");
+            if tolerance <= SAME {
+                assert!(
+                    (field.point - mesh.point).abs().max_element() <= POINT,
+                    "{what}: {field:?} against {mesh:?}"
+                );
+            }
+        }
+    }
+    assert!(hits >= 6, "most sweeps along the seam meet the ground: {hits}");
+}
+
+#[test]
+fn overlaps_and_penetrations_read_a_field_as_its_mesh() {
+    let (fields, meshes) = (world(false), world(true));
+    let mut deep = 0;
+    for (k, (at, _)) in places(800).enumerate() {
+        let shape = if k % 2 == 0 { Shape::Sphere { radius: 0.5 } } else { common::CAPSULE };
+        let pose = Pose::at(at - Vec3::Y * 0.6);
+        let [field, mesh] = [&fields, &meshes].map(|world| {
+            let mut out = [HitTarget::Static(ColliderId(0)); 4];
+            let found = world.overlap(&shape, pose, &ALL, &mut out);
+            (found, out)
+        });
+        assert_eq!(field, mesh, "{shape:?} at {pose:?}");
+        let box_shape = Shape::Box { half_extents: Vec3::splat(0.4) };
+        let [field, mesh] =
+            [&fields, &meshes].map(|world| world.overlap(&box_shape, pose, &ALL, &mut []).found);
+        assert_eq!(field, mesh, "a box at {pose:?}");
+        let [field, mesh] = [&fields, &meshes].map(|world| world.penetration(&shape, pose, &ALL));
+        match (field, mesh) {
+            (None, None) => {}
+            (Some(field), Some(mesh)) => {
+                deep += 1;
+                assert_eq!(field.target, mesh.target);
+                assert!((field.depth - mesh.depth).abs() <= SAME, "{field:?} against {mesh:?}");
+                same(field.normal, mesh.normal, "a way out");
+                same(field.point, mesh.point, "a way out's point");
+            }
+            _ => panic!("{shape:?} at {pose:?}: the field says {field:?}, the mesh {mesh:?}"),
+        }
+    }
+    assert!(deep > 200, "plenty of them start in the ground: {deep}");
+}
+
+fn walker(id: u32, at: Vec3) -> BodyDesc {
+    BodyDesc {
+        id: BodyId(id),
+        shape: common::CAPSULE,
+        pose: Pose::at(at),
+        groups: CollisionGroups::new(Group::Character.mask(), Group::World.mask()),
+    }
+}
+
+#[test]
+fn a_capsule_moves_over_a_field_as_over_its_mesh() {
+    let (mut fields, mut meshes) = (world(false), world(true));
+    let starts = [Vec3::new(2.0, 0.0, 2.0), Vec3::new(20.0, 0.0, -6.0), Vec3::new(-12.0, 0.0, -12.0)];
+    for (k, start) in starts.into_iter().enumerate() {
+        let at = start + Vec3::Y * (ground(start.x, start.z) + 1.2);
+        for world in [&mut fields, &mut meshes] {
+            world.add_body(walker(k as u32 + 1, at)).expect("it fits");
+        }
+    }
+    let mut rng = common::Rng(0xa11_0e5);
+    let mut largest = 0.0f32;
+    for tick in 0..600 {
+        // A heading held for a second at a time, at a run, with gravity's pull.
+        if tick % 60 == 0 {
+            rng.next();
+        }
+        let heading = (rng.0 % 8) as f32;
+        let run = Vec3::new(heading - 3.5, 0.0, (heading * 5.0) % 7.0 - 3.0).normalize_or_zero() * 0.1;
+        for k in 1..=3 {
+            let motion = run * k as f32 + Vec3::NEG_Y * 0.1;
+            let [field, mesh] = [&mut fields, &mut meshes].map(|world| {
+                world.move_and_collide(BodyId(k), motion, &MoveOptions::default()).expect("it moves")
+            });
+            largest = largest.max((field.position - mesh.position).abs().max_element());
+            same(field.position, mesh.position, &format!("body {k} at tick {tick}"));
+            assert_eq!(field.hits().len(), mesh.hits().len(), "body {k} at tick {tick}");
+        }
+    }
+    eprintln!("a field's walks stand at most {largest:e} m from its mesh's");
+}
+
+#[test]
+fn a_capsule_falls_through_a_hole_and_stands_beside_it() {
+    let mut world = world(false);
+    let hole = hole_centre();
+    let ground_there = ground(hole.x, hole.z);
+    // Over the hole, it falls 20 m clean through; two metres to the side of the hole's edge, it lands, stopped at
+    // the ground by its first sweep (the rest would slide it downhill).
+    let side = hole.x - 3.5;
+    world.add_body(walker(1, Vec3::new(hole.x, ground_there + 2.0, hole.z))).expect("fits");
+    world.add_body(walker(2, Vec3::new(side, ground(side, hole.z) + 2.0, hole.z))).expect("fits");
+    let fall = Vec3::NEG_Y * 20.0;
+    let through = world.move_and_collide(BodyId(1), fall, &MoveOptions::default()).expect("it moves");
+    assert_eq!(through.remaining, Vec3::ZERO, "nothing stops it: {through:?}");
+    assert!(through.hits().is_empty(), "{through:?}");
+    let first = MoveOptions { max_sweeps: 1, ..MoveOptions::default() };
+    let beside = world.move_and_collide(BodyId(2), fall, &first).expect("it moves");
+    assert!(!beside.hits().is_empty(), "the ground stops it: {beside:?}");
+    // Its lowest point rests a skin over the ground, a little more where the ground slopes under its round foot.
+    let feet = beside.position.y - 0.55 - 0.35;
+    assert!((feet - ground(side, hole.z)).abs() < 0.05, "it stands on the ground: {feet}");
+
+    // A ray, a cast and an overlap there meet no scenery (the first capsule is under it now), and there's no floor
+    // below it.
+    let scenery = QueryFilter::new(Group::World.mask());
+    let above = Vec3::new(hole.x, ground_there + 3.0, hole.z);
+    assert!(world.cast_ray(above, Vec3::NEG_Y, 40.0, &scenery).is_none());
+    assert_eq!(world.floor_below(above, 64.0), None);
+    let ball = Shape::Sphere { radius: 0.4 };
+    assert!(world.cast_shape(&ball, Pose::at(above), Vec3::NEG_Y, 40.0, &scenery).is_none());
+    let at_ground = Pose::at(Vec3::new(hole.x, ground_there, hole.z));
+    assert_eq!(world.overlap(&ball, at_ground, &scenery, &mut []).found, 0);
+    // Past its edge, the ground is back.
+    let edge = Vec3::new(hole.x + 2.0, ground(hole.x + 2.0, hole.z) + 3.0, hole.z);
+    assert!(world.floor_below(edge, 64.0).is_some());
+}
+
+#[test]
+fn a_field_cell_off_its_world_origin_and_a_bad_one_are_told_apart() {
+    // A field takes a pose like any collider: the second cell stands where its pose puts it.
+    let world = world(false);
+    let sample = world.floor_below(Vec3::new(16.0 + 3.0, 30.0, -16.0 + 5.0), 64.0).expect("the ground");
+    let height = cells()[1].1.height(3, 5);
+    assert!((sample - height).abs() <= SAME, "{sample} against {height}");
+    // A field the world can't use is refused by its collider, by what's wrong with it.
+    let mut bad = cells()[0].1.clone();
+    bad.heights.pop();
+    let refused = PhysicsWorld::new(
+        vec![StaticCollider {
+            id: ColliderId(7),
+            shape: StaticShape::HeightField(bad),
+            pose: Pose::IDENTITY,
+            memberships: Group::World.mask(),
+        }],
+        0,
+    );
+    match refused {
+        Err(WorldError::InvalidCollider { id, problem }) => {
+            assert_eq!(id, ColliderId(7));
+            assert!(problem.contains("heights"), "{problem}");
+        }
+        other => panic!("not refused as it should be: {:?}", other.map(|_| ())),
+    }
+}

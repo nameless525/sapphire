@@ -5,8 +5,8 @@ use std::alloc::System;
 use glam::{Quat, Vec3};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_physics::{
-    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, PhysicsStats, PhysicsWorld, Pose,
-    QueryFilter, Shape, StaticCollider, StaticGeometryView, StaticShape,
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, PhysicsStats, PhysicsWorld,
+    Pose, QueryFilter, Shape, StaticCollider, StaticGeometryView, StaticShape,
 };
 
 #[global_allocator]
@@ -77,6 +77,38 @@ fn statics_read_as_they_were_built_in_id_order() {
     };
     assert_eq!((vertices, triangles), (&TRIANGLE[..], &[[0, 1, 2]][..]));
     assert_eq!(statics[3].pose, Pose::at(Vec3::Y));
+}
+
+/// A height field reads as its grid, its heights and its holes (M6 W12b), from which a tool draws its triangles
+/// with [`HeightField::square`].
+#[test]
+fn a_height_field_reads_as_it_went_in() {
+    let field = HeightField {
+        spacing: 2.0,
+        columns: 3,
+        rows: 2,
+        height_min: -1.0,
+        height_max: 3.0,
+        heights: vec![0, 100, 200, 300, 400, u16::MAX],
+        holes: vec![0b10],
+    };
+    let collider = StaticCollider {
+        id: ColliderId(4),
+        shape: StaticShape::HeightField(field.clone()),
+        pose: turned(),
+        memberships: Group::World.mask(),
+    };
+    let world = PhysicsWorld::new(vec![collider], 0).unwrap();
+    let view = world.statics().next().expect("the field");
+    assert_eq!((view.id, view.pose), (ColliderId(4), turned()));
+    let StaticGeometryView::HeightField(seen) = view.geometry else {
+        panic!("{:?}", view.geometry);
+    };
+    assert_eq!(seen, &field);
+    assert!(seen.square(0, 0).is_some() && seen.square(1, 0).is_none(), "the second square is a hole");
+    let corner = Vec3::new(2.0, seen.height(1, 1), 2.0);
+    assert_eq!(seen.square(0, 0).unwrap()[0][2], corner, "the first square's +X +Z corner");
+    assert_eq!(seen.height(2, 1), 3.0, "the last sample, at the top of its range");
 }
 
 #[test]

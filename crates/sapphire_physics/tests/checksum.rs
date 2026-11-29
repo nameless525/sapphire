@@ -14,7 +14,8 @@
 mod common;
 
 use common::{Script, world};
-use sapphire_physics::PhysicsWorld;
+use glam::Vec3;
+use sapphire_physics::{ColliderId, Group, HeightField, PhysicsWorld, Pose, StaticCollider, StaticShape};
 use xxhash_rust::xxh3::Xxh3;
 
 /// arm64: an Apple M5, in both the test and release profiles. CI's macOS runners must agree.
@@ -117,4 +118,43 @@ fn canonical_state_sees_each_body_and_collider() {
     }
     assert_ne!(base, bytes(&smaller));
     assert_ne!(world().statics_digest(), smaller.statics_digest());
+}
+
+/// A height field's statics digest (M6 W12b) is its grid, its heights' range, every height and every hole:
+/// the same field built twice hashes alike, and one height moved by one step, one hole, or its range moves it.
+#[test]
+fn a_height_fields_digest_sees_each_height_and_hole() {
+    let digest = |edit: fn(&mut HeightField)| {
+        let mut field = common::field_cell([-16.0, -16.0], &[(4, 4)]);
+        edit(&mut field);
+        let collider = StaticCollider {
+            id: ColliderId(1),
+            shape: StaticShape::HeightField(field),
+            pose: Pose::at(Vec3::new(-16.0, 0.0, -16.0)),
+            memberships: Group::World.mask(),
+        };
+        PhysicsWorld::new(vec![collider], 0).expect("the field builds").statics_digest()
+    };
+    let base = digest(|_| {});
+    assert_eq!(base, digest(|_| {}), "the same field, built twice");
+    let moved = [
+        digest(|field| field.heights[500] += 1),
+        digest(|field| field.heights[0] -= 1),
+        digest(|field| field.holes[0] ^= 1 << 7),
+        digest(|field| field.height_max += 1.0),
+        digest(|field| field.height_min -= 1.0),
+        digest(|field| field.spacing = 1.5),
+    ];
+    for (k, digest) in moved.into_iter().enumerate() {
+        assert_ne!(digest, base, "edit {k} must move the digest");
+    }
+    // A field isn't the mesh of its triangles, whatever they answer.
+    let vertices = vec![Vec3::ZERO, Vec3::Z, Vec3::X];
+    let mesh = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::Mesh { vertices, indices: vec![[0, 1, 2]] },
+        pose: Pose::IDENTITY,
+        memberships: Group::World.mask(),
+    };
+    assert_ne!(base, PhysicsWorld::new(vec![mesh], 0).expect("builds").statics_digest());
 }

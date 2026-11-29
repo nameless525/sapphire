@@ -160,7 +160,7 @@ impl BvhLeafCost for LeafRay {
 /// What to start a best-first walk's bound at for a query's range to include its end. A walk keeps only
 /// what's strictly nearer than its bound, which is right for what it has already found, so a tie stays
 /// with whatever it reached first, and a float past the end is the one bound that also takes in the end.
-fn past(range: f32) -> f32 {
+pub(crate) fn past(range: f32) -> f32 {
     range.next_up()
 }
 
@@ -237,7 +237,15 @@ impl PhysicsWorld {
                         return None;
                     }
                     tests.set(tests.get() + 1);
-                    let hit = entry.shape().cast_ray_and_get_normal(&entry.pose, &ray, best, true)?;
+                    let hit = match &entry.geometry {
+                        StaticGeometry::Convex(convex) => {
+                            convex.shape().cast_ray_and_get_normal(&entry.pose, &ray, best, true)
+                        }
+                        StaticGeometry::Mesh(mesh) => {
+                            mesh.cast_ray_and_get_normal(&entry.pose, &ray, best, true)
+                        }
+                        StaticGeometry::Field(field) => field.cast_ray(&entry.pose, &ray, best),
+                    }?;
                     Some(LeafRay(hit.time_of_impact, hit.normal))
                 },
             )
@@ -296,8 +304,9 @@ impl PhysicsWorld {
     }
 
     /// Everything `shape` hits along a sweep, nearest first (ties by [`HitTarget`]), into `out`:
-    /// each collider or body once. A mesh collider reports its first triangle hit. A negative range
-    /// hits nothing, as with [`Self::cast_shape`], even in something a shape starts inside.
+    /// each collider or body once. A mesh or height field collider reports its first triangle hit, so
+    /// terrain reports once a cell. A negative range hits nothing, as with [`Self::cast_shape`], even in
+    /// something a shape starts inside.
     pub fn cast_shape_all(
         &self,
         shape: &Shape,
@@ -391,7 +400,12 @@ impl PhysicsWorld {
                 continue;
             }
             tests += 1;
-            if overlaps(&at, convex.shape(), &entry.pose, entry.shape()) {
+            let meets = match &entry.geometry {
+                StaticGeometry::Convex(target) => overlaps(&at, convex.shape(), &entry.pose, target.shape()),
+                StaticGeometry::Mesh(mesh) => overlaps(&at, convex.shape(), &entry.pose, mesh.as_ref()),
+                StaticGeometry::Field(field) => field.intersects(&entry.pose, &at, convex.shape()),
+            };
+            if meets {
                 keep(HitTarget::Static(entry.id));
             }
         }
@@ -518,6 +532,9 @@ impl PhysicsWorld {
                     let contact = deepest_in_mesh(mesh, &entry.pose, mover, &core, at, &mut tests);
                     consider(target, contact);
                 }
+                StaticGeometry::Field(field) => {
+                    consider(target, field.deepest(&entry.pose, mover, &core, at, &mut tests));
+                }
             }
         }
         for body in &self.bodies {
@@ -534,13 +551,6 @@ impl PhysicsWorld {
 }
 
 impl StaticEntry {
-    fn shape(&self) -> &dyn ParryShape {
-        match &self.geometry {
-            StaticGeometry::Convex(convex) => convex.shape(),
-            StaticGeometry::Mesh(mesh) => mesh.as_ref(),
-        }
-    }
-
     /// Sweeps `mover` against this collider, up to `reach`.
     fn sweep(
         &self,
@@ -563,6 +573,9 @@ impl StaticEntry {
             ),
             StaticGeometry::Mesh(mesh) => {
                 sweep_mesh(mesh, &self.pose, mover, start, direction, reach, separating_passes, tests)
+            }
+            StaticGeometry::Field(field) => {
+                field.sweep(&self.pose, mover, start, direction, reach, separating_passes, tests)
             }
         }
     }

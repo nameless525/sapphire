@@ -7,8 +7,8 @@
 
 use glam::{Quat, Vec3};
 use sapphire_physics::{
-    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HitTarget, MoveOptions, PhysicsWorld,
-    Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape,
+    BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, HitTarget, MoveOptions,
+    PhysicsWorld, Pose, QueryFilter, Shape, ShapeHit, StaticCollider, StaticShape,
 };
 
 pub const CAPSULE: Shape = Shape::Capsule { half_height: 0.55, radius: 0.35 };
@@ -324,4 +324,55 @@ impl Script {
             write_vec3(deepest.point, log);
         }
     }
+}
+
+/// The heights a [`field_cell`] spans, in metres.
+pub const FIELD_RANGE: [f32; 2] = [-8.0, 24.0];
+
+/// Samples a side of a [`field_cell`]: 32 squares of 1 m.
+pub const FIELD_SIDE: u32 = 33;
+
+/// Rolling ground at `(x, z)` in the world, with a cliff 3 m high along x = 24, in metres: what the height
+/// fields' tests stand on (M6 W12b).
+pub fn field_ground(x: f32, z: f32) -> f32 {
+    let hills = 0.004 * (x - 16.0) * (x - 16.0) - 0.003 * (z - 12.0) * (z - 12.0) + 0.1 * x - 0.05 * z;
+    hills + if x >= 24.0 { 3.0 } else { 0.0 }
+}
+
+/// A cell of [`field_ground`] with its −X −Z corner at `corner` on the XZ plane, its heights 16 bits over
+/// [`FIELD_RANGE`], and the squares `holes` cut from it.
+pub fn field_cell(corner: [f32; 2], holes: &[(u32, u32)]) -> HeightField {
+    let quantize = |height: f32| {
+        let unit = ((height - FIELD_RANGE[0]) / (FIELD_RANGE[1] - FIELD_RANGE[0])).clamp(0.0, 1.0);
+        (unit * f32::from(u16::MAX)).round() as u16
+    };
+    let heights = (0..FIELD_SIDE)
+        .flat_map(|j| (0..FIELD_SIDE).map(move |i| (i, j)))
+        .map(|(i, j)| quantize(field_ground(corner[0] + i as f32, corner[1] + j as f32)))
+        .collect();
+    let mut words = vec![0u32; HeightField::hole_words(FIELD_SIDE, FIELD_SIDE)];
+    for &(i, j) in holes {
+        let square = (j * (FIELD_SIDE - 1) + i) as usize;
+        words[square / 32] |= 1 << (square % 32);
+    }
+    HeightField {
+        spacing: 1.0,
+        columns: FIELD_SIDE,
+        rows: FIELD_SIDE,
+        height_min: FIELD_RANGE[0],
+        height_max: FIELD_RANGE[1],
+        heights,
+        holes: words,
+    }
+}
+
+/// A world of one [`field_cell`] from (−16, −16), as collider 1, with room for `bodies`.
+pub fn field_world(bodies: usize) -> PhysicsWorld {
+    let collider = StaticCollider {
+        id: ColliderId(1),
+        shape: StaticShape::HeightField(field_cell([-16.0, -16.0], &[(4, 4), (5, 4)])),
+        pose: Pose::at(Vec3::new(-16.0, 0.0, -16.0)),
+        memberships: Group::World.mask(),
+    };
+    PhysicsWorld::new(vec![collider], bodies).expect("the field builds")
 }

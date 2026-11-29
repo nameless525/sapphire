@@ -200,7 +200,9 @@ pub(crate) fn draw(
         }
     }
     if views.colliders {
-        statics(sim.physics(), canvas);
+        // Terrain is drawn round the first fighter on the field, the player in every fight the stage plays.
+        let near = sim.actors().find(|actor| !actor.off_field).map_or(Vec3::ZERO, |actor| actor.position);
+        statics(sim.physics(), near, canvas);
     }
 }
 
@@ -446,8 +448,14 @@ fn bodies(views: CombatViews, sim: &Simulation, canvas: &mut impl Canvas) {
     }
 }
 
-/// Every static collider, tested against the scene they're usually part of.
-pub(crate) fn statics(world: &PhysicsWorld, canvas: &mut impl Canvas) {
+/// How far from what it's drawn round, along X and along Z, the view draws a height field's squares, in metres. A
+/// zone's terrain is hundreds of cells of thousands of squares, millions of lines whole, which no frame's lines
+/// hold; this is 48 m across, 2,304 squares of 1 m at most.
+const FIELD_VIEW_REACH: f32 = 24.0;
+
+/// Every static collider, tested against the scene they're usually part of: a height field's squares only within
+/// [`FIELD_VIEW_REACH`] of `near` (M6 W12b), walking no others.
+pub(crate) fn statics(world: &PhysicsWorld, near: Vec3, canvas: &mut impl Canvas) {
     let fixed = Style::new(palette::STATIC);
     for collider in world.statics() {
         match collider.geometry {
@@ -460,6 +468,36 @@ pub(crate) fn statics(world: &PhysicsWorld, canvas: &mut impl Canvas) {
                     canvas.shape(Draw::Line { from: a, to: b }, fixed);
                     canvas.shape(Draw::Line { from: b, to: c }, fixed);
                     canvas.shape(Draw::Line { from: c, to: a }, fixed);
+                }
+            }
+            StaticGeometryView::HeightField(field) => {
+                let place = |point: Vec3| collider.pose.position + collider.pose.rotation * point;
+                // The squares within reach of `near`, in the cell's own frame, as `[first, past]` along each axis.
+                let local = collider.pose.rotation.inverse() * (near - collider.pose.position);
+                let squares = |at: f32, count: u32| {
+                    let index = |squares: f32| squares.clamp(0.0, count as f32) as u32;
+                    let [first, past] =
+                        [at - FIELD_VIEW_REACH, at + FIELD_VIEW_REACH].map(|m| m / field.spacing);
+                    [index(first.floor()), index(past.ceil())]
+                };
+                let ([i0, i1], [j0, j1]) =
+                    (squares(local.x, field.columns - 1), squares(local.z, field.rows - 1));
+                for j in j0..j1 {
+                    for i in i0..i1 {
+                        // A square's −Z and −X edges and its diagonal, and its +X and +Z edges where no square
+                        // past them draws them as its own: every edge a solid square has draws once.
+                        let Some([[p00, p01, p11], [_, _, p10]]) = field.square(i, j) else { continue };
+                        let open = |i: u32, j: u32| {
+                            i == field.columns - 1 || j == field.rows - 1 || field.is_hole(i, j)
+                        };
+                        let east = open(i + 1, j).then_some((p10, p11));
+                        let north = open(i, j + 1).then_some((p01, p11));
+                        for (from, to) in
+                            [(p00, p10), (p00, p01), (p00, p11)].into_iter().chain(east).chain(north)
+                        {
+                            canvas.shape(Draw::Line { from: place(from), to: place(to) }, fixed);
+                        }
+                    }
                 }
             }
         }
@@ -1208,5 +1246,44 @@ mod tests {
         if PER_THREAD_COUNTS {
             assert_eq!(allocations, 0);
         }
+    }
+
+    /// A height field draws only its squares near what the view is drawn round (M6 W12b): of a cell 64 m a side,
+    /// a 48 m square of them from its middle, a quarter of that from a corner, and none from far off.
+    #[test]
+    fn a_fields_squares_are_drawn_only_near_the_player() {
+        use sapphire_physics::{ColliderId, HeightField, StaticCollider, StaticShape};
+
+        let side = 65;
+        let field = HeightField {
+            spacing: 1.0,
+            columns: side,
+            rows: side,
+            height_min: 0.0,
+            height_max: 8.0,
+            heights: vec![0; (side * side) as usize],
+            holes: vec![0; HeightField::hole_words(side, side)],
+        };
+        let collider = StaticCollider {
+            id: ColliderId(0),
+            shape: StaticShape::HeightField(field),
+            pose: Pose::at(Vec3::new(-32.0, 0.0, -32.0)),
+            memberships: Group::World.mask(),
+        };
+        let world = PhysicsWorld::new(vec![collider], 0).expect("it builds");
+        let lines = |near: Vec3| {
+            let mut sketch = Sketch::default();
+            statics(&world, near, &mut sketch);
+            assert!(sketch.shapes.iter().all(|(shape, _)| matches!(shape, Draw::Line { .. })));
+            sketch.shapes.len()
+        };
+        // From the middle, 48 squares a side, three lines each: the field goes on past the reach, so the squares
+        // past it would draw its +X and +Z edges, and none is drawn.
+        assert_eq!(lines(Vec3::ZERO), 3 * 48 * 48, "of 64 a side");
+        // From the −X −Z corner, 24 squares a side, which the cell's −X and −Z edges bound.
+        assert_eq!(lines(Vec3::new(-32.0, 0.0, -32.0)), 3 * 24 * 24);
+        // From its +X +Z corner, 24 a side, closed by the cell's own +X and +Z edges.
+        assert_eq!(lines(Vec3::new(32.0, 0.0, 32.0)), 3 * 24 * 24 + 2 * 24);
+        assert_eq!(lines(Vec3::new(500.0, 0.0, 0.0)), 0, "too far off");
     }
 }

@@ -382,10 +382,10 @@ impl ArenaGround {
     /// Draws the spawn points, each a character's capsule and an arrow for which way it faces, and with
     /// `statics` every collider, as the combat views do.
     pub(crate) fn draw(&self, statics: bool, canvas: &mut impl Canvas) {
-        if statics {
-            combat_views::statics(&self.world, canvas);
-        }
         let spawns = &self.spawns;
+        if statics {
+            combat_views::statics(&self.world, spawns.player.position(), canvas);
+        }
         let profile = profile();
         let crowd = spawns.crowd.iter().map(|&spawn| (spawn, Color::YELLOW));
         for (spawn, color) in

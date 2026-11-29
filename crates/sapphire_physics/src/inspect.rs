@@ -7,6 +7,7 @@ use glam::Vec3;
 use parry3d::math::Pose as ParryPose;
 use sapphire_colliders::GroupMask;
 
+use crate::field::HeightField;
 use crate::shape::{Convex, Pose, Shape};
 use crate::world::{BodyDesc, ColliderId, PhysicsWorld, StaticEntry, StaticGeometry};
 
@@ -23,7 +24,12 @@ pub struct StaticView<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StaticGeometryView<'a> {
     Convex(Shape),
-    Mesh { vertices: &'a [Vec3], triangles: &'a [[u32; 3]] },
+    Mesh {
+        vertices: &'a [Vec3],
+        triangles: &'a [[u32; 3]],
+    },
+    /// The field as built: a tool draws it by its squares ([`HeightField::square`]), as every query meets it.
+    HeightField(&'a HeightField),
 }
 
 impl PhysicsWorld {
@@ -49,6 +55,7 @@ fn static_view(entry: &StaticEntry) -> StaticView<'_> {
         StaticGeometry::Mesh(mesh) => {
             StaticGeometryView::Mesh { vertices: mesh.vertices(), triangles: mesh.indices() }
         }
+        StaticGeometry::Field(field) => StaticGeometryView::HeightField(field.shape()),
     };
     StaticView { id: entry.id, geometry, pose: pose_of(entry.pose), memberships: entry.memberships }
 }

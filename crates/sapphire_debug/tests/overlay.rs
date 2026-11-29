@@ -71,6 +71,7 @@ impl App {
             render: Default::default(),
             quality: None,
             pacing: None,
+            workers: None,
             graph: &self.graph,
             gpu: &self.gpu,
             input_device: None,

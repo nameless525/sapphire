@@ -8,7 +8,9 @@ use sapphire_core::alloc::{self, AllocCounts};
 use sapphire_core::cvar::CvarRegistry;
 use sapphire_core::debug_draw::DebugLabel;
 use sapphire_input::DeviceKind;
-use sapphire_platform::{Event, FingerId, FramePacing, Scancode, Timestamp, TouchEvent, TouchPhase};
+use sapphire_platform::{
+    Event, FingerId, FramePacing, Scancode, Timestamp, TouchEvent, TouchPhase, WorkerClasses,
+};
 use sapphire_render::graph::{FrameGraph, GraphExecutor, TextureId};
 use sapphire_render::quality::QualityStats;
 use sapphire_render::{CameraData, CharacterInstance, MemoryLedger, RenderStats};
@@ -67,6 +69,9 @@ pub struct OverlayFrame<'a> {
     pub quality: Option<QualityStats>,
     /// How the platform paces frames and how evenly they come (M1 F7), if a display paces them.
     pub pacing: Option<FramePacing>,
+    /// The job system's workers that started in their classes, by kind (M6 J3,
+    /// `sapphire_platform::worker_classes`), shown beside the hint session's state.
+    pub workers: Option<WorkerClasses>,
     /// The executor that ran the previous frame: its stats, report and GPU timings.
     pub graph: &'a GraphExecutor,
     pub gpu: &'a GpuContext,

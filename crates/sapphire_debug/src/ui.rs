@@ -1036,6 +1036,19 @@ fn pacing(ui: &mut Ui, frame: &OverlayFrame<'_>) {
             ),
         );
         row(ui, "  last interval", format_ms(pacing.interval));
+        // The threads ADPF's hint session names beside its state, and the job system's workers' classes (M6 J3).
+        if let Some(hint) = pacing.hint {
+            let state = match (hint.live, hint.threads) {
+                (true, threads) => {
+                    format!("live: the frame thread and {} compute workers", threads.saturating_sub(1))
+                }
+                (false, _) => "not live (no frame with a budget yet, or the OS refused it)".to_owned(),
+            };
+            row(ui, "Hint session", state);
+        }
+        if let Some(workers) = frame.workers {
+            row(ui, "Worker classes", workers.to_string());
+        }
     });
 }
 

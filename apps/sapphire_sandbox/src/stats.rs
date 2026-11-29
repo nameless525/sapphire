@@ -145,6 +145,8 @@ impl FrameStats {
             // Whether the OS says it's throttling, and what else it says about heat and power (spec
             // §6.3): what M2's soak read, and what the quality ladder answers.
             thermal = %thermal,
+            // The threads the hint session names: the frame thread and the compute workers (M6 J3).
+            hint_threads = pacing.hint.map(|hint| hint.threads),
             "frame stats",
         );
         *self = Self {

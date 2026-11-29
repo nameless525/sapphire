@@ -398,6 +398,7 @@ impl DevTools {
             render: frame.render,
             quality: Some(frame.quality.stats()),
             pacing: self.pacing,
+            workers: Some(sapphire_platform::worker_classes()),
             graph: executor,
             gpu: frame.gpu,
             input_device: frame.input.and_then(SandboxInput::last_device),

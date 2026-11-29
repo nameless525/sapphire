@@ -663,9 +663,10 @@ pub(crate) fn run(
 }
 
 /// Logs the classes the OS schedules the bench's threads in as it was started, the main thread's and the compute
-/// pool's (a sample of its workers), and the kinds of core they were on; then asks for the main thread to be
-/// scheduled as user-interactive, as an app the user starts has its main thread, and logs whether it took. Where
-/// the OS has no classes, it logs that they're unknown.
+/// pool's (a sample of its workers, which since M6 J3 take their own as they start, unless `--worker-class off`),
+/// and the kinds of core they were on; then asks for the main thread to be scheduled as user-interactive, as an
+/// app the user starts has its main thread, whatever the workers' arm, and logs whether it took. Where the OS has
+/// no classes, it logs that they're unknown.
 fn schedule() {
     let class = |class: Option<sapphire_platform::ThreadClass>| class.map_or("unknown", |class| class.name());
     let core = |core: Option<sapphire_platform::CoreKind>| core.map_or("unknown", |core| core.name());
@@ -688,6 +689,7 @@ fn schedule() {
         main = class(main.0),
         main_core = core(main.1),
         workers = classes.trim_end(),
+        worker_classes = %sapphire_platform::worker_classes(),
         layout = ?sapphire_platform::core_layout(),
         set_user_interactive = took,
         now = class(sapphire_platform::thread_class()),

@@ -4,10 +4,12 @@
 //! - **Switches** ([`CharacterSwitches`]) each take one term of the character pixel away, or make it
 //!   cheaper, so a bench can price it against the shipping pixel: the rim, the local lights' loop and a
 //!   cap on it, the received character shadows past the first slot, the hull's shadow, the hull's shadow
-//!   as it was before M6 P2 (that package's arm, [`HullShadow::Both`]), the hull's light,
-//!   the second ramp row at full night, the material reads' second level, the hair styles not drawn,
-//!   `face_margin`'s maths and the control map. Each is a pipeline-overridable constant (`MEASURE_*` in
-//!   `anime_character.wgsl`) whose default is the shipping pipeline's, so a switch at its default
+//!   as it was before M6 P2 (that package's arm, [`HullShadow::Both`]), the hull's light, the material
+//!   reads' second level and the control map; and the character shader's three paths as they were before
+//!   M6 P3 (that package's arm, [`CharacterCleanups::Off`]), which prices exactly what B6's one ramp row,
+//!   one hair style and constant face light stood in for, so those three switches are gone. Each is a
+//!   pipeline-overridable constant (`MEASURE_*` in `anime_character.wgsl`) whose default is the shipping
+//!   pipeline's, so a switch at its default
 //!   compiles the shipping program: a uniform branch around the same code moved six goldens by up to 13
 //!   code values (M5 L4), and an override that is off when a pipeline is built leaves nothing to take.
 //!   A switch that is off isn't passed at all ([`CharacterSwitches::constants`] is empty at the
@@ -66,6 +68,20 @@ pub enum HullShadow {
     Both,
 }
 
+/// Whether the character shader takes M6 P3's cleanups ([`CharacterSwitches::cleanups`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CharacterCleanups {
+    /// The shipping pixel: a face reads its key light in head space from its entry, which the CPU fills
+    /// once a character; hair computes its material's highlight style's coordinate alone, on a branch; and
+    /// a frame at full night reads the ramp's night row alone.
+    #[default]
+    On,
+    /// The three paths before P3, for its probe's before: a face takes the key light into head space a
+    /// pixel (a cross product, three dots, a length, `atan2`, `asin` and a divide), hair computes all three
+    /// styles' coordinates and selects one, and a frame at full night reads both ramp rows and blends them.
+    Off,
+}
+
 /// The measurement switches for the anime character pixel (M6 B6). The default is the shipping pixel: every
 /// switch off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,15 +101,10 @@ pub struct CharacterSwitches {
     pub hull_shadow: HullShadow,
     /// Outline hulls are their line's color, unlit and unshadowed (m6-plan P2's next probe).
     pub unlit_hulls: bool,
-    /// A frame at full night reads the ramp's deep row alone (m6-plan P3).
-    pub one_ramp_row: bool,
     /// How material textures are read (m6-plan P4).
     pub material_read: MaterialRead,
-    /// Hair takes its material's highlight style's coordinate alone, on a branch (m6-plan P3).
-    pub one_hair_style: bool,
-    /// A face's light in head space is a constant, as if the CPU gave it: `face_margin`'s maths priced
-    /// away, both of the face map's taps kept (m6-plan P3). The face is lit as by a fixed light.
-    pub face_light_constant: bool,
+    /// Whether the character shader takes P3's cleanups (m6-plan P3's arm): `Off` is the pixel before P3.
+    pub cleanups: CharacterCleanups,
     /// The control map is never read, as if unbound: each pixel takes its vertex's region and the
     /// neutral highlight mask, shadow bias and threshold (m6-plan K4's probe). It acts on every character,
     /// so it stands for K4 only where every figure's control map is constant per region, as the
@@ -110,15 +121,13 @@ pub(crate) mod override_constant {
     pub const NO_HULL_SHADOW: &str = "MEASURE_NO_HULL_SHADOW";
     pub const UNLIT_HULLS: &str = "MEASURE_UNLIT_HULLS";
     pub const HULL_SHADOW_BOTH: &str = "MEASURE_HULL_SHADOW_BOTH";
-    pub const ONE_RAMP_ROW: &str = "MEASURE_ONE_RAMP_ROW";
     pub const MATERIAL_READ: &str = "MEASURE_MATERIAL_READ";
-    pub const ONE_HAIR_STYLE: &str = "MEASURE_ONE_HAIR_STYLE";
-    pub const FACE_LIGHT_CONSTANT: &str = "MEASURE_FACE_LIGHT_CONSTANT";
+    pub const CHARACTER_CLEANUPS_OFF: &str = "MEASURE_CHARACTER_CLEANUPS_OFF";
     pub const CONTROL_UNBOUND: &str = "MEASURE_CONTROL_UNBOUND";
 
     /// Every one, in the order [`super::CharacterSwitches::constants`] gives them.
     #[cfg(test)]
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 10] = [
         NO_RIM,
         NO_LOCAL_LIGHTS,
         LIGHT_CAP,
@@ -126,10 +135,8 @@ pub(crate) mod override_constant {
         NO_HULL_SHADOW,
         UNLIT_HULLS,
         HULL_SHADOW_BOTH,
-        ONE_RAMP_ROW,
         MATERIAL_READ,
-        ONE_HAIR_STYLE,
-        FACE_LIGHT_CONSTANT,
+        CHARACTER_CLEANUPS_OFF,
         CONTROL_UNBOUND,
     ];
 }
@@ -144,10 +151,8 @@ impl CharacterSwitches {
         no_hull_shadow: false,
         hull_shadow: HullShadow::One,
         unlit_hulls: false,
-        one_ramp_row: false,
         material_read: MaterialRead::TwoLevels,
-        one_hair_style: false,
-        face_light_constant: false,
+        cleanups: CharacterCleanups::On,
         control_unbound: false,
     };
 
@@ -167,9 +172,7 @@ impl CharacterSwitches {
             (name::NO_HULL_SHADOW, self.no_hull_shadow),
             (name::UNLIT_HULLS, self.unlit_hulls),
             (name::HULL_SHADOW_BOTH, self.hull_shadow == HullShadow::Both),
-            (name::ONE_RAMP_ROW, self.one_ramp_row),
-            (name::ONE_HAIR_STYLE, self.one_hair_style),
-            (name::FACE_LIGHT_CONSTANT, self.face_light_constant),
+            (name::CHARACTER_CLEANUPS_OFF, self.cleanups == CharacterCleanups::Off),
             (name::CONTROL_UNBOUND, self.control_unbound),
         ];
         let mut constants: Vec<_> =
@@ -559,10 +562,8 @@ mod tests {
             no_hull_shadow: true,
             hull_shadow: HullShadow::Both,
             unlit_hulls: true,
-            one_ramp_row: true,
             material_read: MaterialRead::Whole,
-            one_hair_style: true,
-            face_light_constant: true,
+            cleanups: CharacterCleanups::Off,
             control_unbound: true,
         }
     }
@@ -603,6 +604,8 @@ mod tests {
         assert_eq!(capped.constants(), [(override_constant::LIGHT_CAP, 8.0)]);
         let before = CharacterSwitches { hull_shadow: HullShadow::Both, ..CharacterSwitches::SHIPPING };
         assert_eq!(before.constants(), [(override_constant::HULL_SHADOW_BOTH, 1.0)]);
+        let before_p3 = CharacterSwitches { cleanups: CharacterCleanups::Off, ..CharacterSwitches::SHIPPING };
+        assert_eq!(before_p3.constants(), [(override_constant::CHARACTER_CLEANUPS_OFF, 1.0)]);
     }
 
     /// Every constant is one the programs that take them declare, as a bool or a u32 whose default is the

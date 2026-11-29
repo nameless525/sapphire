@@ -173,8 +173,8 @@
             ),
             // B6's switches on the arena's party fight, each against the shipping pipeline: the rim off, the local
             // lights' loop off, one received character shadow, the hull's shadow skipped, the hulls unlit, one
-            // material read at the fractional level and at a whole one, the control slot unbound, and P3's three
-            // (one ramp row at full night, one hair style, the face light constant) together, as P3 reads them.
+            // material read at the fractional level and at a whole one, and the control slot unbound. P3's three
+            // switches went with P3, whose arm (`character-cleanups`, at the end) prices the same paths exactly.
             (
                 name: "pk-switches",
                 about: "the arena's party fight with each of B6's switches for the character pixel against the shipping pipeline",
@@ -194,16 +194,12 @@
                     (name: "read-fractional", args: ["--measure-material-read", "fractional"]),
                     (name: "read-whole", args: ["--measure-material-read", "whole"]),
                     (name: "control-unbound", args: ["--measure-control-unbound"]),
-                    (
-                        name: "p3",
-                        args: ["--measure-one-ramp-row", "--measure-one-hair-style", "--measure-face-light-constant"],
-                    ),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses"],
-                settles: ["P1", "P2", "P3", "P4", "K4"],
+                settles: ["P1", "P2", "P4", "K4"],
             ),
             // The same on the district's fight at night on Desktop-High, where P1's, P2's, P4's and K4's kills read
-            // `gpu main`, and where one ramp row at full night is the night's.
+            // `gpu main`.
             (
                 name: "df-switches",
                 about: "the district's fight on Desktop-High with B6's switches for the character pixel against the shipping pipeline",
@@ -223,13 +219,9 @@
                     (name: "read-fractional", args: ["--measure-material-read", "fractional"]),
                     (name: "read-whole", args: ["--measure-material-read", "whole"]),
                     (name: "control-unbound", args: ["--measure-control-unbound"]),
-                    (
-                        name: "p3",
-                        args: ["--measure-one-ramp-row", "--measure-one-hair-style", "--measure-face-light-constant"],
-                    ),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses"],
-                settles: ["P1", "P2", "P3", "P4", "K4"],
+                settles: ["P1", "P2", "P4", "K4"],
             ),
             // P6's sweep: the character pixel's local lights capped at 64, 8 and none, and the loop off, on the
             // night tour, where the district's lamps are lit.

@@ -1566,7 +1566,8 @@ mod tests {
     /// Every run of the benches at scale and of M6's probes (`bench/scale.ron`, `bench/probes.ron`, M6 B9) is one
     /// this sandbox takes: each arm's arguments, after the runner's own, parse with nothing unknown on every tier
     /// it names, and each row a pair's table shows is a row a bench of a fight or a walk logs. A switch only `dev`
-    /// builds take (B6's `--measure-*`, P2's `--hull-shadow`) is held in a `dev` build alone.
+    /// builds take (B6's `--measure-*`, P2's `--hull-shadow`, P3's `--character-cleanups`) is held in a `dev`
+    /// build alone.
     #[test]
     fn every_benched_arm_is_a_flag_and_every_row_one_the_bench_logs() {
         use sapphire_serialize::ron::{Value, from_str};
@@ -1630,6 +1631,7 @@ mod tests {
                         let dev_only = |arg: &String| {
                             arg.starts_with("--measure-")
                                 || arg.starts_with("--hull-shadow")
+                                || arg.starts_with("--character-cleanups")
                                 || arg == "--max-encoders"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {

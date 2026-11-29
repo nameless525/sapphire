@@ -27,8 +27,8 @@
 //   it in the region's deep shade color. No ramp texture: cheapest on mobile.
 // - **Ramp mode** (Genshin, Star Rail, WuWa): the region's ramp rows, sampled at how far the
 //   point is into shadow (u = 0 where the split's input is -1, 1 at the threshold), its day and
-//   night rows
-//   blended by the frame's day/night factor, then mixed with the region's subsurface tint by the
+//   night rows blended by the frame's day/night factor (one row read at full day and at full
+//   night, M6 P3), then mixed with the region's subsurface tint by the
 //   material's ramp mix (WuWa's `_RampInt`; 1 is the ramp alone).
 //
 // The character light rig (M1 C2). Each instance reads its entry of the frame's characters
@@ -98,7 +98,10 @@
 // - The key light is the rig's, read once with the body's (`key_direction`, `key_radiance`):
 //   face code reads no light of its own.
 // - In head space (right = forward × up) the light has a horizontal angle (its yaw, faded as it
-//   rises) and a vertical one (its elevation). The map is sampled at u and mirrored at 1 - u:
+//   rises) and a vertical one (its elevation). Both are per character, so the CPU takes them
+//   when it packs the entry (M6 P3; `CharacterFace::light`, `face_sdf::HeadLight::new`), with
+//   the side the light is on and how much R reads that side alone, and a face pixel keeps only
+//   the map's two taps and the margin. The map is sampled at u and mirrored at 1 - u:
 //   R on the light's side (blending toward the darker side near the head's forward–up plane),
 //   G always unmirrored; the texel's margin is min(R - horizontal, G - vertical), lit while
 //   positive. A one-channel map's G reads 1.
@@ -129,8 +132,9 @@
 // Hair (M1 C5, the hair permutation). The hair mask (`character_maps::hair_mask`) occludes by its
 // B and reveals the highlight by its R; its G shifts the band. The highlight, in the material's
 // color and strength and the key light's radiance, dimmed on the shadow side, is a band edged by
-// the material's specular softness and a pixel over one of three coordinates, all computed and
-// one picked so the edge's derivative is taken once:
+// the material's specular softness and a pixel over one of three coordinates, the material's
+// style's alone on a branch every pixel of a draw takes alike (M6 P3), so the edge's derivative is
+// taken once, after it:
 // - painted band: N·H on the region's GI normals (rounded toward the head's sphere), plus the
 //   shift, above 1 − width (WuWa, ZZZ);
 // - angel ring: how near the view-space height of those normals is to the shift, the ring's
@@ -313,15 +317,13 @@ override MEASURE_NO_LOCAL_LIGHTS: bool = false;
 override MEASURE_LIGHT_CAP: u32 = 4294967295u;
 // Another character's shadow from the first received slot alone.
 override MEASURE_ONE_RECEIVED_SLOT: bool = false;
-// A frame at full night reads the ramp's deep row alone, not both rows.
-override MEASURE_ONE_RAMP_ROW: bool = false;
 // How a material texture is read: 0 two whole levels, blended (the shipping read); 1 one read at the
 // fractional level; 2 one read at the nearest whole level.
 override MEASURE_MATERIAL_READ: u32 = 0u;
-// Hair takes its material's highlight style's coordinate alone, on a branch, not all three and a select.
-override MEASURE_ONE_HAIR_STYLE: bool = false;
-// A face's light in head space is a constant (as if the CPU gave it), not `face_margin`'s maths a pixel.
-override MEASURE_FACE_LIGHT_CONSTANT: bool = false;
+// The three paths before M6 P3's cleanups: a face takes the key light into head space a pixel
+// (`face_margin`'s cross, dots, atan2 and asin), hair computes all three highlight coordinates and
+// selects one, and a frame at full night reads both ramp rows and blends them.
+override MEASURE_CHARACTER_CLEANUPS_OFF: bool = false;
 // Outline hulls skip their cast and received shadows (outline.wgsl).
 override MEASURE_NO_HULL_SHADOW: bool = false;
 // Outline hulls are their line color, unlit and unshadowed (outline.wgsl).
@@ -576,33 +578,29 @@ fn face_shadow(character: u32) -> f32 {
     return saturate(characters[character].shadow.visibility.x);
 }
 
-// How far the face map lights the point for a light toward `toward_light`, in threshold units
-// (light angle / 180°), positive while lit: `character_maps::face_sdf::lit_margin` for the light
-// in head space (`HeadLight::new`). Two taps of the face map: at uv, and mirrored.
+// How far the face map lights the point for the key light, in threshold units (light angle /
+// 180°), positive while lit: `character_maps::face_sdf::lit_margin` for the light in head space,
+// which the CPU took once for the character (`face.light`, `HeadLight::new`, M6 P3). Two taps of
+// the face map: at uv, and mirrored. `toward_light` is read only under
+// `MEASURE_CHARACTER_CLEANUPS_OFF`, which takes it into head space here, as before P3.
 fn face_margin(face: CharacterFace, toward_light: vec3<f32>, swizzles: vec4<u32>, uv: MaterialUv) -> f32 {
-    var l: vec3<f32>;
-    var horizontal: f32;
-    var vertical: f32;
-    var side: f32;
-    if MEASURE_FACE_LIGHT_CONSTANT {
-        // A light ahead and a little to the head's right, level with it (M6 B6): the maths below priced
-        // away, both taps kept (`side` blends them).
-        l = vec3<f32>(1.0, 0.0, 1.0);
-        horizontal = 0.25;
-        vertical = 0.0;
-        side = 0.5;
-    } else {
+    var horizontal = face.light.x;
+    var vertical = face.light.y;
+    var side = face.light.z;
+    var mirrored = face.light.w > 0.0;
+    if MEASURE_CHARACTER_CLEANUPS_OFF {
         let forward = face.forward.xyz;
         let up = face.up.xyz;
         // The character's own right: models face +Z with +Y up, so -X at rest.
         let right = cross(forward, up);
-        l = vec3<f32>(dot(toward_light, right), dot(toward_light, up), dot(toward_light, forward));
+        let l = vec3<f32>(dot(toward_light, right), dot(toward_light, up), dot(toward_light, forward));
         let level = length(l.xz);
         // Straight above or below, the yaw is undefined and fades out anyway.
         let yaw = select(0.0, atan2(abs(l.x), l.z), level > 1e-6);
         horizontal = yaw * level / PI;
         vertical = asin(saturate(l.y)) / PI;
         side = min(abs(l.x) / max(FACE_MIRROR_BLEND * abs(l.y), 1e-6), 1.0);
+        mirrored = l.x < 0.0;
     }
 
     let flip = vec2<f32>(-1.0, 1.0);
@@ -610,7 +608,7 @@ fn face_margin(face: CharacterFace, toward_light: vec3<f32>, swizzles: vec4<u32>
     let at_uv = sample_material(face_shadow_map, swizzles, CHARACTER_FACE_SHADOW, uv);
     let at_mirror = sample_material(face_shadow_map, swizzles, CHARACTER_FACE_SHADOW, mirrored_uv).r;
     // Maps are authored for light on the head's right; light on its left reads them mirrored.
-    let own = select(at_uv.r, at_mirror, l.x < 0.0);
+    let own = select(at_uv.r, at_mirror, mirrored);
     let both = min(at_uv.r, at_mirror);
     return min(mix(both, own, side) - horizontal, at_uv.g - vertical);
 }
@@ -777,9 +775,10 @@ fn shade_tint(surface: CharacterSurface, material: u32, x: f32, width: f32) -> v
         let u = saturate((x + 1.0) / max(surface.split.x + 1.0, 1e-4));
         let swizzles = materials[material].swizzles;
         var ramp: vec3<f32>;
-        // The whole frame takes this branch alike; a frame at full day or night samples once.
+        // The whole frame takes these branches alike: a frame at full day reads the day row alone,
+        // one at full night the night row alone (M6 P3), and one between them both rows, blended.
         let night = frame.day_night;
-        if MEASURE_ONE_RAMP_ROW && night >= 1.0 {
+        if night >= 1.0 && !MEASURE_CHARACTER_CLEANUPS_OFF {
             ramp = ramp_row(swizzles, u, surface.region.deep_shade.a);
         } else {
             ramp = ramp_row(swizzles, u, surface.region.shade.a);
@@ -1320,8 +1319,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     // The nose line's edge, a pixel wide, in uniform control flow.
     let nose_line_width = max(0.5 * fwidth(nose_line), MIN_FACE_EDGE);
 
-    // Hair (M1 C5): the mask, then the highlight band's coordinate for every style, one picked,
-    // so the band's edge is taken once in uniform control flow (see the top of this file).
+    // Hair (M1 C5): the mask, then the highlight band's coordinate for the material's style alone,
+    // so the band's edge is taken once after it, in uniform control flow (see the top of this file).
     var hair_mask = vec4<f32>(1.0, HAIR_MASK_NO_SHIFT, 1.0, 1.0);
     var band_input = 0.0;
     if PERMUTATION_HAIR {
@@ -1331,9 +1330,22 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         surface.occlusion *= hair_mask.b;
         let shift = materials[material].surface.z + hair_mask.g - HAIR_MASK_NO_SHIFT;
         let style = (modes.w >> 8u) & 0xffu;
-        if MEASURE_ONE_HAIR_STYLE {
-            // The material's style alone, on a branch (M6 B6): the block is the draw's, so the branch is
-            // uniform per draw.
+        if MEASURE_CHARACTER_CLEANUPS_OFF {
+            // Before M6 P3: every style's coordinate, one selected.
+            let rounded = spherized_normal(surface, rig, in.world_position);
+            let h = safe_normalize(key_direction + surface.view_dir);
+            let painted = dot(rounded, h) + shift;
+            let ring = 1.0 - abs((view.view_from_world * vec4<f32>(rounded, 0.0)).y - shift);
+            let strand = strand_direction(surface.normal, position_dx, position_dy, uv);
+            let t_dot_h = dot(safe_normalize(strand + shift * surface.normal), h);
+            let kajiya_kay = sqrt(saturate(1.0 - t_dot_h * t_dot_h));
+            band_input = select(painted, ring, style == CHARACTER_HIGHLIGHT_ANGEL_RING);
+            band_input = select(band_input, kajiya_kay, style == CHARACTER_HIGHLIGHT_KAJIYA_KAY);
+        } else {
+            // The style's coordinate alone, on a branch (M6 P3). The branch may differ between draws
+            // but never within one: the style is the draw's material's, so every pixel of a quad takes
+            // the same side. Nothing inside takes a derivative (the strands read the position's and
+            // the UV's, taken above), and `fwidth` reads the result after it.
             let h = safe_normalize(key_direction + surface.view_dir);
             if style == CHARACTER_HIGHLIGHT_KAJIYA_KAY {
                 let strand = strand_direction(surface.normal, position_dx, position_dy, uv);
@@ -1347,16 +1359,6 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
                     band_input = dot(rounded, h) + shift;
                 }
             }
-        } else {
-            let rounded = spherized_normal(surface, rig, in.world_position);
-            let h = safe_normalize(key_direction + surface.view_dir);
-            let painted = dot(rounded, h) + shift;
-            let ring = 1.0 - abs((view.view_from_world * vec4<f32>(rounded, 0.0)).y - shift);
-            let strand = strand_direction(surface.normal, position_dx, position_dy, uv);
-            let t_dot_h = dot(safe_normalize(strand + shift * surface.normal), h);
-            let kajiya_kay = sqrt(saturate(1.0 - t_dot_h * t_dot_h));
-            band_input = select(painted, ring, style == CHARACTER_HIGHLIGHT_ANGEL_RING);
-            band_input = select(band_input, kajiya_kay, style == CHARACTER_HIGHLIGHT_KAJIYA_KAY);
         }
     }
     let band_width = max(materials[material].terms.y, 0.5 * fwidth(band_input));

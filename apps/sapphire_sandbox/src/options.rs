@@ -10,10 +10,10 @@ use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
 use sapphire_render::{
-    CascadeCache, CharacterSwitches, ColorVision, CullPose, CullingMode, CullingThresholds, DebugView,
-    DrawRuns, EffectScale, FoliageSettings, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch,
-    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants,
-    RenderSettings, ShadowSettings, Upscaler, Weather, Wind,
+    CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
+    CullingThresholds, DebugView, DrawRuns, EffectScale, FoliageSettings, HullShadow, InsetSettings,
+    LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
+    MaterialRead, Msaa, PostVariants, RenderSettings, ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -85,10 +85,8 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-no-hull-shadow       Outline hulls take no shadow
   --measure-unlit-hulls          Outline hulls unlit
   --hull-shadow one|both         Hulls' shadow: one read, or the path before P2
-  --measure-one-ramp-row         One ramp row at full night
+  --character-cleanups on|off    Character shader's cleanups, or the paths before P3
   --measure-material-read <how>  two-levels, fractional or whole
-  --measure-one-hair-style       Hair's own highlight style alone
-  --measure-face-light-constant  A face's light a constant
   --measure-control-unbound      Control maps never read
   --measure-pixels               Count character, hull and flat upscale pixels
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
@@ -1870,10 +1868,7 @@ impl Options {
                 | "--measure-one-received-slot"
                 | "--measure-no-hull-shadow"
                 | "--measure-unlit-hulls"
-                | "--measure-one-ramp-row"
                 | "--measure-material-read"
-                | "--measure-one-hair-style"
-                | "--measure-face-light-constant"
                 | "--measure-control-unbound"
                 | "--measure-pixels" => {
                     if cfg!(not(feature = "dev")) {
@@ -1891,7 +1886,6 @@ impl Options {
                         "--measure-one-received-slot" => switches.one_received_slot = true,
                         "--measure-no-hull-shadow" => switches.no_hull_shadow = true,
                         "--measure-unlit-hulls" => switches.unlit_hulls = true,
-                        "--measure-one-ramp-row" => switches.one_ramp_row = true,
                         "--measure-material-read" => {
                             switches.material_read = match value(name)?.as_str() {
                                 "two-levels" => MaterialRead::TwoLevels,
@@ -1904,8 +1898,6 @@ impl Options {
                                 }
                             };
                         }
-                        "--measure-one-hair-style" => switches.one_hair_style = true,
-                        "--measure-face-light-constant" => switches.face_light_constant = true,
                         "--measure-control-unbound" => switches.control_unbound = true,
                         _ => options.measure_pixels = true,
                     }
@@ -1920,6 +1912,19 @@ impl Options {
                         "one" => HullShadow::One,
                         "both" => HullShadow::Both,
                         other => return Err(format!("{name} expects one or both, got {other:?}")),
+                    };
+                }
+                "--character-cleanups" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the character shader's cleanups, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.character_switches.cleanups = match value(name)?.as_str() {
+                        "on" => CharacterCleanups::On,
+                        "off" => CharacterCleanups::Off,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
                 "--measure-unfolded-overlays" => {
@@ -5181,11 +5186,11 @@ mod tests {
         );
     }
 
-    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`) sets its one switch in a dev build, the default is the shipping pixel, and
-    /// a build without `dev` refuses them all.
+    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow` and P3's `--character-cleanups`) sets its one
+    /// switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 14] = [
+        let flags: [&[&str]; 12] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5193,10 +5198,8 @@ mod tests {
             &["--measure-no-hull-shadow"],
             &["--measure-unlit-hulls"],
             &["--hull-shadow", "both"],
-            &["--measure-one-ramp-row"],
+            &["--character-cleanups", "off"],
             &["--measure-material-read", "whole"],
-            &["--measure-one-hair-style"],
-            &["--measure-face-light-constant"],
             &["--measure-control-unbound"],
             &["--measure-pixels"],
             &["--measure-unfolded-overlays"],
@@ -5238,6 +5241,9 @@ mod tests {
             assert!(switches(&["--hull-shadow", "one"]).is_shipping(), "one read is the shipping line");
             assert_eq!(switches(&["--hull-shadow=both"]).hull_shadow, HullShadow::Both);
             assert!(parse(&["--hull-shadow", "two"]).unwrap_err().contains("one or both"));
+            assert!(switches(&["--character-cleanups", "on"]).is_shipping(), "on is the shipping pixel");
+            assert_eq!(switches(&["--character-cleanups=off"]).cleanups, CharacterCleanups::Off);
+            assert!(parse(&["--character-cleanups", "some"]).unwrap_err().contains("on or off"));
         }
     }
 }

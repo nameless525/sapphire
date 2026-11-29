@@ -582,12 +582,11 @@
 //! - `--hull-shadow one|both`: how outline hulls take their shadow (P2's arm): `one`, the default and the
 //!   shipping line, one compare read of the cascade (a face's line its face's shadow, no other character's);
 //!   `both` the line before P2, the cascades' tent and the received slots computed and one selected.
-//! - `--measure-one-ramp-row`: a frame at full night reads one ramp row (P3).
+//! - `--character-cleanups on|off`: whether the character shader takes P3's cleanups (P3's arm): `on`, the
+//!   default and the shipping pixel; `off` the three paths before P3, a face's light taken into head space a
+//!   pixel, hair's three highlight coordinates and a select, and both ramp rows at full night.
 //! - `--measure-material-read two-levels|fractional|whole`: how material textures are read: the shipping two
 //!   whole levels, one read at the fractional level or one at the nearest whole level (P4).
-//! - `--measure-one-hair-style`: hair takes its own highlight style's coordinate alone, on a branch (P3).
-//! - `--measure-face-light-constant`: a face's light in head space is a constant, as if the CPU gave it (P3);
-//!   the face is lit as by a fixed light.
 //! - `--measure-control-unbound`: no control map is read, as if unbound (K4's probe); it acts on every character,
 //!   so it stands for K4 only where every figure's control map is constant per region, as the benchmark's are.
 //! - `--measure-pixels`: counts, on the GPU, the character and outline-hull pixels the main view shows and the

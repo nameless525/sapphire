@@ -83,6 +83,17 @@ use crate::score::{DocumentProblem, read_document};
 /// Conventional file extension for cooked mixes.
 pub const MIX_EXTENSION: &str = "smix";
 
+/// What a mix document's file name ends with: `game.mix.ron`.
+pub const MIX_DOCUMENT_SUFFIX: &str = ".mix.ron";
+
+/// Whether `path` names a mix document, in any case: the one rule the cook and the editor's audio pane read.
+#[must_use]
+pub fn is_mix_document(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(MIX_DOCUMENT_SUFFIX))
+}
+
 /// The most buses a mix may have, the five categories among them.
 pub const MAX_BUSES: usize = 64;
 

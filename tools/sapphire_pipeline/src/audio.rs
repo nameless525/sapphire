@@ -81,7 +81,7 @@ const SCORE_SOURCE_SUFFIX: &str = ".score.ron";
 /// What a voice-line document's file name ends with.
 const VOICE_SOURCE_SUFFIX: &str = ".voice.ron";
 /// What a mix document's file name ends with.
-const MIX_SOURCE_SUFFIX: &str = ".mix.ron";
+const MIX_SOURCE_SUFFIX: &str = sapphire_assets::mix::MIX_DOCUMENT_SUFFIX;
 
 /// Import settings for sounds: `importer: Sound(())` for most, and `Sound((mouth: true))` for a voice's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +180,7 @@ pub fn is_voice_source(path: &Path) -> bool {
 
 /// Whether `path` names a mix document.
 pub fn is_mix_source(path: &Path) -> bool {
-    ends_with(path, MIX_SOURCE_SUFFIX)
+    sapphire_assets::mix::is_mix_document(path)
 }
 
 fn ends_with(path: &Path, suffix: &str) -> bool {

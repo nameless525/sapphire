@@ -321,8 +321,6 @@ impl Editor {
 
     /// The current document's stem, if it's a zone: what `--zone` plays.
     fn current_zone_stem(&self) -> Option<String> {
-        let file = self.current()?;
-        let name = file.file_name();
-        (Kind::of(file.path()) == Some(Kind::Zone)).then(|| name.trim_end_matches(".zone.ron").to_owned())
+        Kind::Zone.stem(self.current()?.path()).map(str::to_owned)
     }
 }

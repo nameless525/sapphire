@@ -34,7 +34,7 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
-use sapphire_document::{Document, DocumentSet, ObjectId, PropertyPath, walk, write};
+use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, walk, write};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_zone::{IdList, ZoneDocument};
 
@@ -339,7 +339,7 @@ pub(super) fn zone_shown<'a>(
 ) -> Option<ZoneShown<'a>> {
     let id = current?;
     let file = documents.get::<ZoneDocument>(id)?;
-    let stem = documents.path(id)?.file_name()?.to_str()?.strip_suffix(".zone.ron")?;
+    let stem = Kind::Zone.stem(documents.path(id)?)?;
     let gizmo = camera.and_then(|camera| {
         let gripped = panel.gripped(documents, id, selection)?;
         Some(panel.gizmo_of(&gripped, camera))
@@ -581,8 +581,10 @@ impl Editor {
         let selected = cache.selected(&self.selection);
         let name_of = |prefab: AssetId| {
             let source = self.documents.sidecars().source_of(prefab);
-            let name = source.as_deref().and_then(|path| path.file_name()).and_then(|name| name.to_str());
-            name.map_or_else(|| prefab.to_string(), |name| name.trim_end_matches(".assembly.ron").to_owned())
+            let name = source
+                .as_deref()
+                .and_then(|path| Kind::Assembly.stem(path).or_else(|| path.file_name()?.to_str()));
+            name.map_or_else(|| prefab.to_string(), str::to_owned)
         };
         let height = ui.text_style_height(&egui::TextStyle::Body).max(ui.spacing().interact_size.y);
         let mut choose = None;

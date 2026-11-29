@@ -18,6 +18,7 @@ use sapphire_anim::{CharacterPose, Clip};
 use sapphire_assets::AssetId;
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::NO_PARENT;
+use sapphire_document::Kind;
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_moves::MoveDocument;
 use sapphire_serialize::cooked::AlignedVec;
@@ -184,8 +185,7 @@ impl Figures {
     /// For the document at `path`: a mesh named as it is, beside it, stands in for moves with no clip.
     pub fn for_document(path: &Path, cook: &Cook) -> Result<Self, String> {
         let mut figures = Self::default();
-        let stem =
-            path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".moves.ron"));
+        let stem = Kind::Moves.stem(path);
         let glb = stem.map(|stem| path.with_file_name(format!("{stem}.glb")));
         if let Some(mesh_id) = glb.and_then(|glb| sidecar_id(&glb))
             && let Some(mesh) = FigureMesh::read(cook, mesh_id)?

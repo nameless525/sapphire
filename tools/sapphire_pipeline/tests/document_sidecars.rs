@@ -190,3 +190,73 @@ fn a_cook_leaves_a_document_with_no_importer_alone() {
     }
     assert_eq!(fs::read(&sidecar).expect("reads"), before);
 }
+
+/// The editor's kind of a file is the cook's, kind by kind, case and all: for every kind the cook has a rule of
+/// its own for, `Kind::of_text` names a file that kind exactly when that rule takes it, over every kind's name in
+/// lower, upper and mixed case and bare. A day, a library of light rigs and a cue table have no rule of the cook's
+/// own, so the editor's is the only one.
+#[test]
+fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
+    use sapphire_pipeline::character_maps::MapKind;
+    use sapphire_pipeline::{
+        anim_graph, assembly, audio, colliders, dialogue, encounter, foliage, material, moves, terrain,
+        timeline, ui, zone,
+    };
+    type Rule = fn(&Path) -> bool;
+    let rules: [(Kind, &str, Rule); 16] = [
+        (Kind::Moves, ".moves.ron", moves::is_source),
+        (Kind::Graph, ".animgraph.ron", anim_graph::is_source),
+        (Kind::Cue, ".cue.ron", audio::is_cue_source),
+        (Kind::Timeline, ".timeline.ron", timeline::is_source),
+        (Kind::Ui, ".ui.ron", ui::is_source),
+        (Kind::Zone, ".zone.ron", zone::is_source),
+        (Kind::Ramp, ".ramp.ron", |path| MapKind::for_path(path) == Some(MapKind::Ramp)),
+        (Kind::Assembly, ".assembly.ron", assembly::is_source),
+        (Kind::Encounter, ".encounter.ron", encounter::is_source),
+        (Kind::Dialogue, ".dialogue.ron", dialogue::is_source),
+        (Kind::Colliders, ".colliders.ron", colliders::is_source),
+        (Kind::Foliage, ".foliage.ron", foliage::is_source),
+        (Kind::Terrain, ".terrain.ron", terrain::is_document_source),
+        (Kind::Effects, ".effects.ron", effects::is_source),
+        // Both materials share a suffix and are told apart by their envelope, read below.
+        (Kind::Material, ".material.ron", material::is_source),
+        (Kind::EnvironmentMaterial, ".material.ron", material::is_source),
+    ];
+    let mixed = |suffix: &str| -> String {
+        suffix
+            .chars()
+            .enumerate()
+            .map(|(at, c)| if at % 2 == 0 { c.to_ascii_uppercase() } else { c })
+            .collect()
+    };
+    let names: Vec<String> = rules
+        .iter()
+        .flat_map(|(_, suffix, _)| {
+            let lower = suffix.to_string();
+            let upper = suffix.to_ascii_uppercase();
+            let mixed = mixed(suffix);
+            [
+                format!("a{lower}"),
+                format!("A{upper}"),
+                format!("Town{mixed}"),
+                format!("town{}", &suffix[..suffix.len() - 4]) + ".RON",
+                lower,
+                upper,
+            ]
+        })
+        .collect();
+    for name in &names {
+        let path = Path::new("content").join(name);
+        let named = Kind::of_text(&path, || None);
+        // A material is a material by its name, and which by its envelope, here one that doesn't read.
+        let material =
+            Kind::why_none(&path, || Err("no text".to_owned())).contains("a material whose envelope");
+        for (kind, _, rule) in &rules {
+            let editor = match kind {
+                Kind::Material | Kind::EnvironmentMaterial => material,
+                _ => named == Some(*kind),
+            };
+            assert_eq!(editor, rule(&path), "{kind:?} of {name}: the editor says {editor}");
+        }
+    }
+}

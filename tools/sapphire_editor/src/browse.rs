@@ -196,7 +196,9 @@ impl Thumbnailing {
             if kind != Kind::Zone {
                 continue;
             }
-            let (Some(stem), Some(id)) = (zone_stem(path), source_id(documents, path)) else { continue };
+            let (Some(stem), Some(id)) = (Kind::Zone.stem(path), source_id(documents, path)) else {
+                continue;
+            };
             let Some(zone) =
                 std::fs::read_to_string(path).ok().and_then(|text| ZoneDocument::from_ron(&text).ok())
             else {
@@ -333,11 +335,6 @@ impl Thumbnailing {
         }
         Ok(())
     }
-}
-
-/// A zone document's stem, which names its pack: `lantern_ward` of `lantern_ward.zone.ron`.
-fn zone_stem(path: &Path) -> Option<&str> {
-    path.file_name()?.to_str()?.strip_suffix(".zone.ron")
 }
 
 /// The ID the sidecar beside `path` gives it, by the set's last look.

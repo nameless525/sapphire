@@ -15,11 +15,10 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
+use crate::kinds::Kind;
+
 /// What a graph's layout sidecar's file name ends with.
 pub const LAYOUT_SUFFIX: &str = ".animgraph.layout.ron";
-
-/// The graph document's suffix, which a layout's path replaces.
-const GRAPH_SUFFIX: &str = ".animgraph.ron";
 
 /// A graph's layout. See the [module docs](self).
 #[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,11 +86,11 @@ impl GraphLayout {
 }
 
 /// The layout sidecar of the graph at `graph`: `fighter.animgraph.ron` → `fighter.animgraph.layout.ron`.
-/// `None` for a path that isn't a graph's.
+/// `None` for a path that isn't a graph's. A graph is named as the cook names one ([`Kind::stem`]), in any
+/// case: `Fighter.ANIMGRAPH.RON`'s layout is `Fighter.animgraph.layout.ron`.
 #[must_use]
 pub fn layout_path(graph: &Path) -> Option<PathBuf> {
-    let name = graph.file_name()?.to_str()?;
-    let stem = name.strip_suffix(GRAPH_SUFFIX)?;
+    let stem = Kind::Graph.stem(graph)?;
     Some(graph.with_file_name(format!("{stem}{LAYOUT_SUFFIX}")))
 }
 
@@ -151,6 +150,11 @@ mod tests {
         assert_eq!(
             layout_path(Path::new("combat/fighter.animgraph.ron")),
             Some(PathBuf::from("combat/fighter.animgraph.layout.ron"))
+        );
+        assert_eq!(
+            layout_path(Path::new("combat/Fighter.ANIMGRAPH.Ron")),
+            Some(PathBuf::from("combat/Fighter.animgraph.layout.ron")),
+            "a graph in any case, as the cook names one"
         );
         assert_eq!(layout_path(Path::new("combat/fighter.ron")), None);
     }

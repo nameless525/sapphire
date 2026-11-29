@@ -403,23 +403,49 @@ impl Kind {
     }
 
     /// [`Self::of`], with a material's text from `text` rather than its file: an open document's, say, which
-    /// reads nothing. `text` is called only for a material.
+    /// reads nothing. `text` is called only for a material. A name is matched as the cook matches it, kind by kind
+    /// ([`Self::names`]): `Hit.CUE.RON` is a cue, and `Menu.UI.RON` is no screen.
     pub fn of_text(path: &Path, text: impl FnOnce() -> Option<String>) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
-        if name.ends_with(MATERIAL_SUFFIX) {
+        if name.to_ascii_lowercase().ends_with(MATERIAL_SUFFIX) {
             return Self::of_material(&text()?);
         }
         if sapphire_vfx::is_library_file(name) {
             return Some(Self::Effects);
         }
-        Self::ALL.into_iter().find(|kind| kind.suffix().is_some_and(|suffix| name.ends_with(suffix)))
+        Self::ALL.into_iter().find(|kind| kind.names(name))
+    }
+
+    /// Whether a file named `name` is of this kind by its name, as the cook's rule for the kind has it: in any
+    /// case but for a screen (the pipeline's `ui::is_source` matches `.ui.ron` exactly), and for a ramp or an
+    /// assembly only with a stem before the suffix. A material is known by its envelope and an effects library by
+    /// the effects crate's rule, so this names neither.
+    #[must_use]
+    pub fn names(self, name: &str) -> bool {
+        self.stem_of(name).is_some()
+    }
+
+    /// The file name at `path` without this kind's suffix, if the name is of this kind ([`Self::names`]): `Town`
+    /// of `Town.ZONE.RON`, as the cook names the zone's pack. The editor strips a suffix only by this.
+    #[must_use]
+    pub fn stem(self, path: &Path) -> Option<&str> {
+        self.stem_of(path.file_name()?.to_str()?)
+    }
+
+    fn stem_of(self, name: &str) -> Option<&str> {
+        let suffix = self.suffix()?;
+        let at = name.len().checked_sub(suffix.len())?;
+        let tail = name.get(at..)?;
+        let matches = if self == Self::Ui { tail == suffix } else { tail.eq_ignore_ascii_case(suffix) };
+        let stemmed = at > 0 || !matches!(self, Self::Ramp | Self::Assembly);
+        (matches && stemmed).then(|| &name[..at])
     }
 
     /// Why [`Self::of_text`] gives no kind for this file, for a refusal to say: a material of a family with no kind
     /// here, a material whose envelope doesn't read, or a name no kind ends with.
     pub fn why_none(path: &Path, text: impl FnOnce() -> Result<String, String>) -> String {
         let named = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if !named.ends_with(MATERIAL_SUFFIX) {
+        if !named.to_ascii_lowercase().ends_with(MATERIAL_SUFFIX) {
             return format!("{}: no kind of document this editor edits has a name like it", path.display());
         }
         match text().and_then(|text| {
@@ -651,4 +677,38 @@ where
     T: sapphire_reflect::Versioned + serde::de::DeserializeOwned + bevy_reflect::TypePath,
 {
     sapphire_serialize::from_ron(text).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name's kind is matched as the cook matches it: in any case but for a screen. The pipeline's
+    /// `document_sidecars` test holds every kind to the cook's own rule.
+    #[test]
+    fn a_kind_is_known_by_its_name_as_the_cook_knows_it() {
+        for (name, kind) in [
+            ("Hit.CUE.RON", Some(Kind::Cue)),
+            ("hit.Cue.ron", Some(Kind::Cue)),
+            ("Player.MOVES.RON", Some(Kind::Moves)),
+            ("Town_DAY.ron", Some(Kind::Day)),
+            ("Default_Cues.RON", Some(Kind::CueTable)),
+            ("Sparks.EFFECTS.ron", Some(Kind::Effects)),
+            ("menu.ui.ron", Some(Kind::Ui)),
+            ("Menu.ui.ron", Some(Kind::Ui)),
+            ("menu.UI.RON", None),
+            ("menu.Ui.ron", None),
+            (".ramp.ron", None),
+            (".assembly.ron", None),
+            (".zone.ron", Some(Kind::Zone)),
+            ("hit.cue.ron.meta", None),
+        ] {
+            assert_eq!(Kind::of_text(Path::new(name), || None), kind, "{name}");
+        }
+        assert_eq!(Kind::Zone.stem(Path::new("zones/Town.ZONE.RON")), Some("Town"));
+        assert_eq!(Kind::Zone.stem(Path::new("zones/town.zone.ron")), Some("town"));
+        assert_eq!(Kind::Zone.stem(Path::new("zones/town.cue.ron")), None);
+        assert_eq!(Kind::Ui.stem(Path::new("Menu.UI.RON")), None);
+        assert_eq!(Kind::Cue.stem(Path::new("h\u{e9}llo.Cue.Ron")), Some("h\u{e9}llo"));
+    }
 }

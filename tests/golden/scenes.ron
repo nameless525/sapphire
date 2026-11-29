@@ -1525,12 +1525,14 @@
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--face-said", "868d5969-ea82-4ac9-836e-8a63a5daef19@300"],
+                ci_seconds: (lavapipe: 30.5, warp: 69.0),
             ),
             (
                 name: "lookdev-face-said-ja",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--face-said", "87e3bd86-d202-4d31-ba26-4c7f18da2a8c@300"],
+                ci_seconds: (lavapipe: 30.6, warp: 55.7),
             ),
             // The eyes alive (M6 A22), on `lookdev-face`'s close-up with the heroine's graph standing her idle, every
             // frame drawn: at 8 ticks her gaze holds a little to one side, and at 60, a saccade later, it holds

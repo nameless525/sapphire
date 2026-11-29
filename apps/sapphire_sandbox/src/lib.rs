@@ -326,6 +326,9 @@
 //!   4 s after someone falls, or on `R` or the d-pad's down. With `--script <name>` and `--capture`,
 //!   `--bench` or `--offscreen` a script plays it, down the same path, for agents; each fight's log line
 //!   says how it went.
+//! - `--zone-blocks` (with `--arena` and `--replay`): stands the replay's zone in the square as stone
+//!   blocks, its box colliders, for look-dev (M6 A16b). The traversal course is a zone code builds, so
+//!   its replays (`tests/replays/course-*.sreplay`) set up only in a `dev` build.
 //! - `--graph <script>` (with `--look-dev`, without `--clip`): plays the animation graph on the
 //!   character from a scripted input (M2 N3, `anim_graph.rs`): `stand`, `walk`, `run`, `strafe`, `back`,
 //!   `jump`, `cancel`, `hitstop`, `flinch` or `cut`, at fixed ticks, with a controller and a simulation

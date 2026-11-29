@@ -20,7 +20,7 @@ use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::actors::ActorTable;
 use crate::simulation::view;
-use crate::{ActorId, ActorView, CharacterWorld, GroundMode, MoveLibrary, StateHasher, Stick};
+use crate::{ActorId, ActorView, CharacterWorld, GroundMode, MoveLibrary, StateHasher, Stick, TraversalMode};
 
 /// Converts controller state once into the common pose observation.
 #[must_use]
@@ -35,6 +35,8 @@ pub fn observe_motion(view: &ActorView) -> MotionObservation {
         jumped: state.events.jumped,
         left_ground: state.events.left_ground,
         landed: state.events.landed,
+        traversal: state.traversal,
+        face: state.climb.filter(|_| state.traversal == TraversalMode::Climbing).map(|hold| hold.normal),
     }
 }
 

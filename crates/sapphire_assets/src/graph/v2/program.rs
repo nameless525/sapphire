@@ -127,9 +127,9 @@ pub enum Target {
     /// The fixed step, for a graph bound to a `FixedBody`, on the deterministic maths. What
     /// only presentation may run is refused, by path: an event (it goes to presentation's notifies,
     /// never the simulation), a parameter bound to a game slot (presentation fills those, and the fixed
-    /// step reads nothing presentation wrote) and a parameter bound to traversal's mode (nothing binds it for
-    /// the fixed step until A15 and A16 do, and they lift the refusal). A presentation-only table is carried,
-    /// not refused, since the fixed step skips it ([`GraphProgram::for_fixed_step`]).
+    /// step reads nothing presentation wrote). Traversal's mode is the controller's own, which the fixed step
+    /// reads as presentation does (M6 A16b). A presentation-only table is carried, not refused, since the
+    /// fixed step skips it ([`GraphProgram::for_fixed_step`]).
     Simulation,
 }
 

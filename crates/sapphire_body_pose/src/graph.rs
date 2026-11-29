@@ -119,7 +119,7 @@ use sapphire_assets::AssetId;
 use sapphire_assets::clip::{ArchivedClip, ClipError, DEFAULT_RATE};
 use sapphire_assets::graph::v2::program::{ConditionOp, Span, Target};
 use sapphire_assets::graph::v2::{
-    self, MAX_GAME_SLOTS, MAX_LAYERS, MAX_MACHINE_DEPTH, MAX_PARAMETERS, TransitionRules,
+    self, MAX_GAME_SLOTS, MAX_LAYERS, MAX_MACHINE_DEPTH, MAX_PARAMETERS, TransitionRules, TraversalMode,
 };
 use sapphire_assets::graph::{GraphMask, MAX_ADDITIVE_LAYERS, MAX_BLEND_SAMPLES};
 use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
@@ -191,6 +191,10 @@ pub struct LocomotionInput {
     pub departure_speed: Option<f32>,
     /// Forward controller speed on the fixed step that touched down, when available.
     pub touchdown_forward_speed: Option<f32>,
+    /// How it's getting about, the controller's own mode (M6 A16b): what a `Traversal(Mode)` parameter
+    /// reads. While it climbs, [`Self::speed`] and [`Self::direction`] are its velocity in the held face's
+    /// plane, a quarter turn toward its left and none straight up the face ([`crate::MotionObservation`]).
+    pub traversal: TraversalMode,
 }
 
 impl Default for LocomotionInput {
@@ -204,6 +208,7 @@ impl Default for LocomotionInput {
             moving_jump_preparation: None,
             departure_speed: None,
             touchdown_forward_speed: None,
+            traversal: TraversalMode::None,
         }
     }
 }
@@ -2760,7 +2765,7 @@ impl Layers {
                 Value::Locomotion(L::Grounded) => truth(locomotion.grounded),
                 Value::Locomotion(L::Landed) => truth(locomotion.landed),
                 Value::Locomotion(L::PreparingJump) => truth(locomotion.preparing_jump),
-                Value::Mode => 0.0,
+                Value::Mode => f32::from(locomotion.traversal.code()),
                 Value::Slot(slot) => slots[usize::from(slot)],
             };
         }

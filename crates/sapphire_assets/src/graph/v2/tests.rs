@@ -947,9 +947,9 @@ fn too_many_of_a_thing_is_refused_by_its_list() {
 fn everything_wrong_is_named_at_once() {
     let text = document().replace(r#"start: "ground""#, r#"start: "x""#).replace("exit: 12", "exit: 999");
     let issues = AnimGraph::from_document(&text).expect("parses").check();
-    // The two, and the four nodes only presentation runs, which the cook refuses as the check does (a side
-    // variant is a presentation-only table, carried: M6 A8).
-    assert_eq!(issues.len(), 6, "{issues:?}");
+    // The two, and the three nodes only presentation runs, which the cook refuses as the check does (a side
+    // variant is a presentation-only table, carried: M6 A8; traversal's mode is the fixed step's too: A16b).
+    assert_eq!(issues.len(), 5, "{issues:?}");
 }
 
 #[test]
@@ -1222,8 +1222,8 @@ fn an_additive_machine_layer_of_several_clips_compiles_at_twice_their_cost() {
     assert_eq!(added.cost.clips_sampled, program().cost.clips_sampled + 2);
 }
 
-/// An editor's check reports what the cook refuses, as the cook reports it: an event, a game slot and
-/// traversal's mode are issues by their paths, not a cook's failure later (M6 A5c).
+/// An editor's check reports what the cook refuses, as the cook reports it: an event and a game slot are
+/// issues by their paths, not a cook's failure later (M6 A5c).
 #[test]
 fn the_check_reports_what_the_cook_refuses() {
     let graph = graph();
@@ -1245,20 +1245,11 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
         panic!("it holds presentation's nodes")
     };
     let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        [
-            r#"parameters["mode"].from"#,
-            r#"parameters["aim"].from"#,
-            r#"events["footstep"]"#,
-            r#"events["swish"]"#,
-        ]
-    );
+    assert_eq!(paths, [r#"parameters["aim"].from"#, r#"events["footstep"]"#, r#"events["swish"]"#,]);
     assert_eq!(graph.compile().expect("presentation runs them").target, Target::Presentation);
-    // Without them, it compiles for the fixed step, and says so.
+    // Without them, it compiles for the fixed step, and says so. Traversal's mode stays: the fixed step reads
+    // the controller's (M6 A16b).
     let text = document()
-        .replacen(r#"(name: "mode", from: Traversal(Mode)),"#, "", 1)
-        .replacen("grounded && mode != Swimming", "grounded", 1)
         .replacen(r#"(name: "aim", from: Game("aim")),"#, r#"(name: "aim", from: Locomotion(Speed)),"#, 1)
         .replacen(
             r#"(name: "footstep", from: Foot((foot: Left, contact: Down))),

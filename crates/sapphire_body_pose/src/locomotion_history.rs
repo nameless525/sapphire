@@ -1,5 +1,6 @@
 //! Controller observations shared by the presentation adapter and the fixed body owner.
 
+use sapphire_assets::graph::v2::TraversalMode;
 use sapphire_math::Vec3;
 
 use crate::{LocomotionInput, pose_math::PoseMath};
@@ -15,6 +16,10 @@ pub struct MotionObservation {
     pub jumped: bool,
     pub left_ground: bool,
     pub landed: bool,
+    /// The controller's traversal mode (M6 A16b).
+    pub traversal: TraversalMode,
+    /// While it climbs, the held face's normal, out of the face toward the climber, which it faces into.
+    pub face: Option<Vec3>,
 }
 
 impl MotionObservation {
@@ -25,15 +30,30 @@ impl MotionObservation {
     }
 
     fn input(self, math: PoseMath) -> LocomotionInput {
-        let across = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
-        let speed = across.length();
-        let direction = if speed > 1e-3 { math.atan2(across.x, across.z) - self.yaw } else { 0.0 };
+        let (speed, direction) = match self.face {
+            // On a face, its velocity in the face's plane against the climber facing into it: across to its
+            // left (+X, as a quarter turn of direction is on the ground) and up the face (+Z, as ahead is), so
+            // a blend over the smoothed velocity reads a climb's sideways and upward speeds.
+            Some(normal) => {
+                let left = normal.cross(Vec3::Y).normalize_or_zero();
+                let up = left.cross(normal);
+                let (x, z) = (self.velocity.dot(left), self.velocity.dot(up));
+                let speed = (x * x + z * z).sqrt();
+                (speed, if speed > 1e-3 { math.atan2(x, z) } else { 0.0 })
+            }
+            None => {
+                let across = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
+                let speed = across.length();
+                (speed, if speed > 1e-3 { math.atan2(across.x, across.z) - self.yaw } else { 0.0 })
+            }
+        };
         LocomotionInput {
             speed,
             direction,
             grounded: self.grounded,
             preparing_jump: self.preparing_jump,
             moving_jump_preparation: self.moving_jump_preparation,
+            traversal: self.traversal,
             ..LocomotionInput::default()
         }
     }

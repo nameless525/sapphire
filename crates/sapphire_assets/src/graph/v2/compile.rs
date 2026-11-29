@@ -361,11 +361,6 @@ fn check_parameters<'a>(
                 );
             }
         }
-        // Nothing binds traversal's mode until A14 adds the modes and A15 and A16 play them: it reads
-        // none, so a condition on it would be dead in the checksum's step.
-        if target == Target::Simulation && matches!(parameter.from, ParameterSource::Traversal(_)) {
-            issues.push(format!("{at}.from"), "traversal's mode isn't bound for the fixed step yet");
-        }
         if sources.contains(&&parameter.from) {
             issues.push(format!("{at}.from"), "another parameter is bound to this already");
         } else {

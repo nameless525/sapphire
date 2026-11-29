@@ -290,6 +290,7 @@ pub const STILL: LocomotionInput = LocomotionInput {
     moving_jump_preparation: None,
     departure_speed: None,
     touchdown_forward_speed: None,
+    traversal: v2::TraversalMode::None,
 };
 
 pub fn moving_at(speed: f32, direction: f32) -> LocomotionInput {
@@ -501,6 +502,31 @@ pub fn session(graph: &v2::AnimGraph) -> Vec<Step> {
         script.hold(5, STILL);
         script.react(Name::intern(&row.name));
         script.hold(40, moving_at(1.0, 0.0));
+    }
+    // Climbing and gliding (M6 A16b), for a graph that reads the controller's mode, so no graph frozen before it
+    // plays a frame more: hanging, up, along both ways, down, let go into a fall, a glide and down.
+    let reads_mode = graph
+        .parameters
+        .iter()
+        .any(|parameter| matches!(parameter.from, v2::ParameterSource::Traversal(v2::TraversalValue::Mode)));
+    if reads_mode {
+        let climbing = |speed: f32, direction: f32| LocomotionInput {
+            grounded: false,
+            traversal: v2::TraversalMode::Climbing,
+            ..moving_at(speed, direction)
+        };
+        script.hold(20, climbing(0.0, 0.0));
+        script.hold(40, climbing(1.5, 0.0));
+        script.hold(30, climbing(1.5, std::f32::consts::FRAC_PI_2));
+        script.hold(30, climbing(1.5, -std::f32::consts::FRAC_PI_2));
+        script.hold(30, climbing(1.5, std::f32::consts::PI));
+        script.hold(10, LocomotionInput { grounded: false, ..STILL });
+        let gliding =
+            LocomotionInput { grounded: false, traversal: v2::TraversalMode::Gliding, ..moving_at(5.0, 0.0) };
+        script.hold(60, gliding);
+        script.hold(10, LocomotionInput { grounded: false, ..moving_at(5.0, 0.0) });
+        script.frame(1.0, LocomotionInput { landed: true, ..moving_at(2.0, 0.0) });
+        script.hold(20, STILL);
     }
     // A replacement under a moving character, and a cut.
     script.hold(5, moving_at(2.0, 0.0));

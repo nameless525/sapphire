@@ -559,6 +559,24 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         }
     }
 
+    /// Dresses the playable kind `kind` in `look`, a variant its document lists, or `None` for its own (M6 W19,
+    /// [`Content::wear`]), and draws the scene's character in it from the next frame if it draws as `kind`. A
+    /// look the packs hold builds no pipeline when a stage prewarmed them, and nothing the simulation reads
+    /// changes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Content::wear`]'s: the character wears what it wore.
+    pub fn wear(&mut self, kind: AssetId, look: Option<AssetId>) -> Result<(), AppInitError> {
+        self.content.wear(kind, look, &mut self.renderer, &self.gpu)?;
+        if self.content.character_kind() == Some(kind)
+            && let Some(mesh) = self.content.playable_mesh_on_renderer(kind)
+        {
+            self.scene.set_character_mesh(mesh);
+        }
+        Ok(())
+    }
+
     /// One fixed step and the end of a frame's: each step here is a frame's worth, as it is on any tier
     /// that draws every tick.
     pub fn step(&mut self) {
@@ -782,7 +800,14 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
             self.content.set_texture_streaming(false);
         }
         let held = self.scene.textures_kept_whole().iter().copied();
-        self.content.keep_textures_whole(std::iter::once(self.character).chain(held));
+        // A look the character wears (M6 W19) is a mesh of its own over the base, whose slots it re-materials:
+        // its textures are held whole with the base's, which draws the rest of her.
+        // Only a worn look: a kind in its own look is held as it was before W19.
+        let worn = (self.content.character_kind())
+            .filter(|&kind| self.content.worn(kind).is_some())
+            .and_then(|kind| self.content.playable_mesh_on_renderer(kind))
+            .filter(|&mesh| mesh != self.character);
+        self.content.keep_textures_whole(std::iter::once(self.character).chain(worn).chain(held));
     }
 
     /// A frame with nothing to draw into, for a window whose surface gave no image: still loaded, animated

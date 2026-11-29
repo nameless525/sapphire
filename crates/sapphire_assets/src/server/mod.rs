@@ -1568,6 +1568,26 @@ impl AssetServer {
         evictable
     }
 
+    /// [`Self::unload`], and then each of its dependencies that nothing else uses or pins once it's gone, and
+    /// theirs: for what an app lets go of whole, as a look a character no longer wears (M6 W19), whose
+    /// materials and textures would otherwise stay cached until their kinds are trimmed. Returns whether `id`
+    /// went.
+    pub fn unload_with_dependencies(&mut self, id: AssetId) -> bool {
+        let Some(&first) = self.by_id.get(&id) else { return false };
+        if !Self::evictable(&self.slots[first]) {
+            return false;
+        }
+        let mut next = vec![first];
+        while let Some(key) = next.pop() {
+            // A dependency two of them shared is met twice, and a dependency still used elsewhere stays.
+            let Some(slot) = self.slots.get(key).filter(|slot| Self::evictable(slot)) else { continue };
+            next.extend(slot.children.iter().map(|child| child.key()));
+            self.given_back += slot.resident_size();
+            self.remove(key);
+        }
+        true
+    }
+
     /// Unloads every asset nothing uses or pins, dependencies freed by that included: the
     /// response to `LowMemory` (spec §6.3).
     pub fn unload_unused(&mut self) {

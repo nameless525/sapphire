@@ -313,8 +313,9 @@ impl AssetKind {
     /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
     /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
     /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a character variant, a terrain tile or a
-    /// terrain layer table is ready once it and its dependencies are decoded.
+    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a terrain tile or a terrain
+    /// layer table is ready once it and its dependencies are decoded. A character variant uploads (M6 W19): it
+    /// becomes a mesh of the renderer's over its base's ranges.
     pub const fn uploads(self) -> bool {
         !matches!(
             self,
@@ -324,7 +325,6 @@ impl AssetKind {
                 | Self::Foliage
                 | Self::Scatter
                 | Self::WaterMesh
-                | Self::Variant
                 | Self::TerrainTile
                 | Self::TerrainLayers
                 | Self::Rig

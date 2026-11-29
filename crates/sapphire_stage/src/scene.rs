@@ -3209,7 +3209,7 @@ impl Scene {
         self.time_of_day_mut().set_timeline(timeline).map_err(|error| error.to_string())
     }
 
-    /// Sets the mesh the character draws: at startup, and again after GPU device loss.
+    /// Sets the mesh the character draws: at startup, again after GPU device loss, and for another look (M6 W19).
     pub fn set_character_mesh(&mut self, mesh: MeshHandle) {
         self.ecs.world_mut().entity_mut(self.character).insert(RenderMesh(mesh));
     }

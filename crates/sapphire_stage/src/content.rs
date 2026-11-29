@@ -114,6 +114,7 @@ use sapphire_assets::sound::{AUDIO_PACK, Sound};
 use sapphire_assets::texture::TextureTail;
 use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::ui::{UI_PACK, UiDocument};
+use sapphire_assets::variant::Variant;
 use sapphire_assets::voice::{self, VoiceLines};
 use sapphire_assets::{
     Asset, AssetBudgets, AssetId, AssetKind, AssetServer, AssetSlot, AssetStats, CpuResident, Handle,
@@ -131,7 +132,7 @@ use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     MaterialHandle, MeshHandle, PipelineInventory, ReflectionProbesHandle, Renderer, StreamedTops,
-    WarmUpProgress, WarmUpRequest, texture_streams,
+    VariantSlot, WarmUpProgress, WarmUpRequest, texture_streams,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
@@ -293,6 +294,9 @@ struct GpuAssets {
     material_textures: HashMap<AssetId, Vec<(AssetId, bool)>>,
     /// Meshes, with their bounds.
     meshes: HashMap<AssetId, Held<GpuMesh>>,
+    /// Costume and skin variants (M6 W19), each a mesh on the renderer over its base's
+    /// (`Renderer::upload_mesh_variant`).
+    variants: HashMap<AssetId, Held<MeshHandle>>,
     /// The material assets each mesh on the renderer binds in its slots: what holding a mesh's textures
     /// whole holds ([`Content::keep_textures_whole`], M5 M5).
     mesh_materials: HashMap<MeshHandle, Vec<AssetId>>,
@@ -364,6 +368,7 @@ impl GpuAssets {
             materials: HashMap::new(),
             material_textures: HashMap::new(),
             meshes: HashMap::new(),
+            variants: HashMap::new(),
             mesh_materials: HashMap::new(),
             character,
             character_mesh: None,
@@ -433,6 +438,14 @@ impl GpuAssets {
             if !kept {
                 stale_meshes.push(held.object.handle);
                 mesh_materials.remove(&held.object.handle);
+            }
+            kept
+        });
+        self.variants.retain(|&id, held| {
+            let kept = resident(id);
+            if !kept {
+                stale_meshes.push(held.object);
+                mesh_materials.remove(&held.object);
             }
             kept
         });
@@ -671,6 +684,40 @@ impl GpuAssets {
             if copy.is_some() {
                 self.character_mesh = copy;
             }
+        } else if let Some(variant) = upload.get::<Variant>() {
+            // A costume or skin variant (M6 W19): its base and materials came first, as its dependencies. A new
+            // version (hot reload) is a new variant, the old one freed; its base's new version re-derives it on
+            // the renderer.
+            if self.variants.get(&id).is_some_and(|held| held.slot == slot && held.generation >= generation) {
+                return Ok(());
+            }
+            // A part on a joint isn't placed yet: a look that attaches one is refused, not drawn without it.
+            if !variant.attached.is_empty() {
+                tracing::warn!(target: LOG_TARGET, %id, parts = variant.attached.len(), "a look's parts aren't placed");
+                return Err(format!(
+                    "the variant {id} attaches {} parts, which the stage doesn't place yet (M6 W19)",
+                    variant.attached.len()
+                )
+                .into());
+            }
+            let base = self.meshes.get(&variant.base).ok_or_else(|| {
+                format!("the variant {id}'s base mesh {} isn't on the renderer", variant.base)
+            })?;
+            let mut slots: Vec<(u32, VariantSlot)> = Vec::with_capacity(variant.materials.len());
+            for entry in variant.materials.iter() {
+                let material = self.materials.get(&entry.material).ok_or_else(|| {
+                    format!("the variant {id}'s material {} isn't on the renderer", entry.material)
+                })?;
+                slots.push((entry.slot.to_native(), VariantSlot::Material(material.object)));
+            }
+            slots.extend(variant.hidden.iter().map(|slot| (slot.to_native(), VariantSlot::Hidden)));
+            let handle = renderer.upload_mesh_variant(base.object.handle, &slots)?;
+            let materials = variant.materials.iter().map(|entry| entry.material).collect();
+            self.mesh_materials.insert(handle, materials);
+            if let Some(previous) = self.variants.insert(id, Held { slot, generation, object: handle }) {
+                renderer.free_mesh(previous.object);
+                self.mesh_materials.remove(&previous.object);
+            }
         } else if let Some(grid) = upload.get::<ProbeGrid>() {
             // The renderer holds one grid, the one the stage wants: a new version (hot reload) replaces it there.
             self.grids.insert(id, (slot, generation));
@@ -813,6 +860,12 @@ impl GpuAssets {
         {
             self.stale_meshes.push(held.object.handle);
             self.mesh_materials.remove(&held.object.handle);
+        }
+        if self.variants.get(&id).is_some_and(|held| held.slot == slot)
+            && let Some(held) = self.variants.remove(&id)
+        {
+            self.stale_meshes.push(held.object);
+            self.mesh_materials.remove(&held.object);
         }
         // The renderer keeps the grid it holds, its own copy, until `follow_wanted_grid` takes it off or puts
         // another on: a trip's arrival unmounts the last zone's pack, and so its grid, before the next update
@@ -1223,6 +1276,9 @@ struct HeldPlayable {
     fit: Option<KeptFit>,
     /// Its own character motion, if its document names one (M5 C4).
     motion: Option<HeldMotion>,
+    /// The look it wears (M6 W19), if not its own: the variant's ID and what holds it, its materials and their
+    /// textures resident ([`Content::wear`]).
+    worn: Option<(AssetId, Handle<Variant>)>,
 }
 
 /// A playable kind's own character motion (M5 C4): the cooked document, what it last read as, and the version
@@ -1864,10 +1920,95 @@ impl Content {
     }
 
     /// The mesh the playable kind `kind` draws with on the renderer, once it's loaded and there: its own, or
-    /// the character's.
+    /// the character's, or the variant of it the kind wears ([`Self::wear`], M6 W19).
     #[must_use]
     pub fn playable_mesh_on_renderer(&self, kind: AssetId) -> Option<MeshHandle> {
-        self.mesh_on_renderer(self.held_playable(kind)?.look.mesh)
+        let held = self.held_playable(kind)?;
+        match &held.worn {
+            Some((look, _)) => self.gpu.variants.get(look).map(|held| held.object),
+            None => self.mesh_on_renderer(held.look.mesh),
+        }
+    }
+
+    /// The look the playable kind `kind` wears ([`Self::wear`]): a variant's ID, or `None` for its own (or a kind
+    /// not loaded).
+    #[must_use]
+    pub fn worn(&self, kind: AssetId) -> Option<AssetId> {
+        Some(self.held_playable(kind)?.worn.as_ref()?.0)
+    }
+
+    /// Dresses the playable kind `kind`, which [`Self::load_playable`] has loaded, in `look` (M6 W19): one of the
+    /// looks its document lists, a costume or skin variant of its mesh, or `None` for its own. Loads the variant,
+    /// with its materials and their textures, until it's on `renderer` (the base is the kind's, already there),
+    /// and lets go of the look it wore before: only the look a kind wears is resident beside its own mesh.
+    /// [`Self::playable_mesh_on_renderer`] then gives the mesh it draws, which the stage's
+    /// [`Stage::wear`](crate::Stage::wear) puts on the scene's character. What its looks draw through is in the
+    /// packs' pipeline keys (`sapphire_assets::PipelineKey::of_variant`), which a load prewarms, so a look worn
+    /// after the load builds no pipeline. Nothing the simulation reads changes.
+    ///
+    /// # Errors
+    ///
+    /// If no playable kind `kind` is loaded, its document lists no look `look`, or the look doesn't load: the
+    /// kind wears what it wore.
+    pub fn wear(
+        &mut self,
+        kind: AssetId,
+        look: Option<AssetId>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let held = self
+            .held_playable(kind)
+            .ok_or_else(|| AppInitError::msg(format!("no playable kind {kind} is loaded")))?;
+        if held.worn.as_ref().map(|(worn, _)| *worn) == look {
+            return Ok(());
+        }
+        if let Some(look) = look
+            && !held.look.looks.contains(&look)
+        {
+            return Err(AppInitError::msg(format!("playable kind {kind} lists no look {look}")));
+        }
+        let worn = match look {
+            Some(id) => {
+                let failed = |error: &dyn std::fmt::Display| {
+                    AppInitError::msg(format!("playable kind {kind}'s look {id} didn't load: {error}"))
+                };
+                let handle = self
+                    .server
+                    .load_with::<Variant>(id, LoadPriority::Critical)
+                    .map_err(|error| failed(&error))?;
+                let assets = &mut self.gpu;
+                let loaded = self.server.finish(&handle, |upload| assets.upload(upload, renderer, gpu));
+                let on_renderer = self.gpu.variants.contains_key(&id);
+                let loaded = loaded.map_err(|error| error.to_string()).and_then(|()| {
+                    on_renderer.then_some(()).ok_or_else(|| "it isn't on the renderer".to_owned())
+                });
+                if let Err(error) = loaded {
+                    drop(handle);
+                    self.server.unload_with_dependencies(id);
+                    for unloaded in self.server.take_unloaded() {
+                        self.gpu.unload(unloaded);
+                    }
+                    return Err(failed(&error));
+                }
+                Some((id, handle))
+            }
+            None => None,
+        };
+        let held = self.playables.iter_mut().find(|held| held.look.kind == kind).expect("found above");
+        // The look it wore goes now, with whatever only it held (its materials and their textures), rather than
+        // staying cached until a trim.
+        let previous = std::mem::replace(&mut held.worn, worn).map(|(previous, handle)| {
+            drop(handle);
+            previous
+        });
+        if let Some(previous) = previous {
+            self.server.unload_with_dependencies(previous);
+        }
+        for unloaded in self.server.take_unloaded() {
+            self.gpu.unload(unloaded);
+        }
+        Ok(())
     }
 
     /// The playable kind `kind`, once [`Self::load_playable`] has loaded it.
@@ -2737,9 +2878,14 @@ impl Content {
             }
             None => None,
         };
-        let held = HeldPlayable { look: look.clone(), mesh, rig, skeleton, versions, fit: None, motion };
+        let mut held =
+            HeldPlayable { look: look.clone(), mesh, rig, skeleton, versions, fit: None, motion, worn: None };
         match self.playables.iter_mut().find(|held| held.look.kind == look.kind) {
-            Some(loaded) => *loaded = held,
+            Some(loaded) => {
+                // Loaded again, it keeps the look it wears while its document still lists it.
+                held.worn = loaded.worn.take().filter(|(worn, _)| look.looks.contains(worn));
+                *loaded = held;
+            }
             None => self.playables.push(held),
         }
         loaded.map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
@@ -4018,6 +4164,7 @@ mod tests {
             held: None,
             expression: Some((sapphire_assets::rig::ExpressionPreset::Relaxed, 0.35)),
             motion: None,
+            looks: Vec::new(),
         }
     }
 
@@ -5019,6 +5166,114 @@ mod tests {
             (stats.first_use_builds, stats.frame_thread_builds, stats.frame_waits)
         };
         assert_eq!(hitches(after), hitches(before), "no frame built or waited for any of it");
+    }
+
+    /// The test kind's second look (M6 W19): its one slot in a cut-out material, which draws through
+    /// pipelines of its own.
+    const LOOK: AssetId = AssetId::from_bytes([0x77; 16]);
+    const LOOK_MATERIAL: AssetId = AssetId::from_bytes([0x78; 16]);
+    /// A third look that attaches a part (its own mesh, on joint 0), which the stage refuses.
+    const PARTS: AssetId = AssetId::from_bytes([0x79; 16]);
+
+    /// [`pack`] with [`LOOK`], its pipeline keys declared, as the packer declares them, or not.
+    fn pack_with_look(declared: bool) -> Vec<u8> {
+        let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
+        let document = AnimeCharacterMaterial {
+            base_color: [0.2, 0.3, 0.9, 1.0],
+            alpha: sapphire_assets::material::AlphaMode::Mask { cutoff: 0.5 },
+            ..AnimeCharacterMaterial::default()
+        };
+        let material = Material::from_document(&document, &swizzles).expect("a valid material").to_cooked();
+        let material = material.expect("cooked");
+        let variant = Variant {
+            base: MESH,
+            materials: vec![sapphire_assets::variant::VariantMaterial { slot: 0, material: LOOK_MATERIAL }],
+            hidden: Vec::new(),
+            attached: Vec::new(),
+        };
+        let variant = variant.to_cooked().expect("cooked");
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let mut look = packed_with(LOOK, AssetKind::Variant, &variant, vec![MESH, LOOK_MATERIAL]);
+        if declared {
+            // As the packer declares it: `of_variant` over the base as this pack holds it.
+            let base = write_pack(pack_assets(0.0, 0, swing_graph(5), SWING, 0)).expect("a pack");
+            let base = pack::PackReader::new(&base).expect("a pack").read(MESH).expect("its mesh");
+            let base = Mesh::read(&base).expect("a mesh");
+            let archived = Material::read(&material).expect("a material");
+            let slot = (archived.family, archived.flags(), archived.reads_reflection());
+            let read = Variant::read(&variant).expect("a variant");
+            look.pipeline_keys =
+                sapphire_assets::PipelineKey::of_variant(read, base, |_| Some(slot)).expect("its material");
+            assert_eq!(look.pipeline_keys[0].format, PositionFormat::Float32, "a skinned base draws floats");
+        }
+        let parts = Variant {
+            base: MESH,
+            materials: Vec::new(),
+            hidden: Vec::new(),
+            attached: vec![sapphire_assets::variant::VariantPart {
+                mesh: MESH,
+                joint: 0,
+                offset: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }],
+        };
+        let parts = parts.to_cooked().expect("cooked");
+        assets.push(packed(LOOK_MATERIAL, AssetKind::Material, &material));
+        assets.push(look);
+        assets.push(packed_with(PARTS, AssetKind::Variant, &parts, vec![MESH]));
+        write_pack(assets).expect("a pack")
+    }
+
+    /// A kind's other look, worn after the load, is the only one resident beside its own mesh, and builds no
+    /// pipeline when the packs declared its keys, which a load prewarms; undeclared, the switch builds.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_look_worn_after_the_load_builds_nothing_its_packs_declared() {
+        for declared in [false, true] {
+            let looked = PlayableLook { looks: vec![LOOK, PARTS], ..look() };
+            let mut stage =
+                Stage::over_pack_with(pack_with_look(declared), |content, renderer, gpu, mesh, bounds| {
+                    Stage::in_town_as(&looked, content, renderer, gpu, mesh, bounds)
+                });
+            let keys = stage.content.pipeline_inventory();
+            assert_eq!(keys.meshes.len(), usize::from(declared), "{:?}", keys.meshes);
+            stage.renderer.prewarm(&keys);
+            stage.frame();
+            assert!(!stage.content.server.is_resident(LOOK), "only the look worn is loaded");
+            let own = stage.content.playable_mesh_on_renderer(KIND).expect("its own mesh");
+            let before = stage.renderer.stats().pipelines.first_use_builds;
+
+            stage.content.wear(KIND, Some(LOOK), &mut stage.renderer, &stage.gpu).expect("its look");
+            assert_eq!(stage.content.worn(KIND), Some(LOOK));
+            let worn = stage.content.playable_mesh_on_renderer(KIND).expect("the look's mesh");
+            assert_ne!(worn, own);
+            stage.scene.set_character_mesh(worn);
+            stage.frame();
+            let built = stage.renderer.stats().pipelines.first_use_builds - before;
+            if declared {
+                assert_eq!(built, 0, "declared, wearing it builds nothing");
+            } else {
+                assert!(built > 0, "undeclared, its cut-out pipelines are a first use");
+            }
+            assert!(stage.content.server.is_resident(LOOK));
+            let unknown = stage.content.wear(KIND, Some(MESH), &mut stage.renderer, &stage.gpu);
+            assert!(unknown.is_err(), "a look the kind doesn't list");
+            assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
+            let parts = stage.content.wear(KIND, Some(PARTS), &mut stage.renderer, &stage.gpu);
+            assert!(parts.is_err(), "a look that attaches parts is refused, not drawn without them");
+            assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
+            assert!(!stage.content.server.is_resident(PARTS), "the refused look goes");
+            assert!(stage.content.server.is_resident(MESH), "with nothing the kind holds");
+
+            // Its own again: the look goes, with its material.
+            stage.content.wear(KIND, None, &mut stage.renderer, &stage.gpu).expect("its own");
+            assert_eq!(stage.content.playable_mesh_on_renderer(KIND), Some(own));
+            stage.scene.set_character_mesh(own);
+            stage.frame();
+            assert!(!stage.content.server.is_resident(LOOK), "the look it wore is let go");
+            assert!(!stage.content.server.is_resident(LOOK_MATERIAL));
+            assert!(!stage.content.gpu.mesh_materials.contains_key(&worn), "nor its materials' entry");
+        }
     }
 
     #[test]
@@ -6179,6 +6434,7 @@ mod tests {
                     versions: (0, 0, 0),
                     fit: None,
                     motion: None,
+                    worn: None,
                 };
                 content.playables.push(held);
                 content.character_kind = Some(KIND);

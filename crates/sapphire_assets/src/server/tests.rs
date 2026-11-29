@@ -570,6 +570,30 @@ fn unused_dependencies_go_with_their_parent() {
     assert_eq!(server.stats().assets, 0);
 }
 
+/// What an app lets go of whole goes at once with what only it held, and nothing still held goes with it
+/// (M6 W19).
+#[test]
+fn an_asset_unloaded_with_its_dependencies_leaves_what_others_hold() {
+    let (mut server, _) = serve(character(), unlimited());
+    let mesh: Handle<Mesh> = server.load(id(MESH)).unwrap();
+    server.finish(&mesh, |_| Ok(())).unwrap();
+    let material: Handle<Material> = server.load(id(MATERIAL)).unwrap();
+    assert!(!server.unload_with_dependencies(id(MESH)), "held, it stays");
+    drop(mesh);
+    assert!(server.unload_with_dependencies(id(MESH)));
+    let gone: Vec<AssetId> = server.take_unloaded().iter().map(|unloaded| unloaded.id).collect();
+    assert_eq!(gone, [id(MESH)], "without an update between");
+    assert!(server.is_resident(id(MATERIAL)) && server.is_resident(id(TEXTURE)), "still held");
+    assert!(server.stats().given_back > 0);
+    drop(material);
+    assert!(server.unload_with_dependencies(id(MATERIAL)));
+    let mut gone: Vec<AssetId> = server.take_unloaded().iter().map(|unloaded| unloaded.id).collect();
+    gone.sort();
+    assert_eq!(gone, [id(TEXTURE), id(MATERIAL)]);
+    assert_eq!(server.stats().assets, 0);
+    assert!(!server.unload_with_dependencies(id(MESH)), "gone already");
+}
+
 #[test]
 fn budget_collection_rescans_dependencies_released_by_an_earlier_kind() {
     let (mut server, _) = serve(character(), unlimited());

@@ -10,12 +10,14 @@
 //!   the one [`crate::lookdev::hold`] last stood it as.
 //! - **A kind's graph** is keyed by the kind ([`GraphKey::playable`]), so two kinds never share one by
 //!   accident.
-//! - **A kind's other looks** (M6 C9, `Playable::looks`), its costume and skin variants, aren't read here:
-//!   the stage draws a kind's own look, and choosing a variant and drawing it is W19's.
+//! - **A kind's other looks** (M6 C9, `Playable::looks`), its costume and skin variants, are listed in its
+//!   look ([`PlayableLook::looks`]); [`Content::wear`] dresses a loaded kind in one (M6 W19), and only the look
+//!   it wears is resident.
 //!
 //! [`Content`]: crate::content::Content
 //! [`Content::playable_look`]: crate::content::Content::playable_look
 //! [`Content::character_kind`]: crate::content::Content::character_kind
+//! [`Content::wear`]: crate::content::Content::wear
 //! [`GraphKey::playable`]: crate::content::GraphKey::playable
 
 use sapphire_assets::AssetId;
@@ -46,6 +48,9 @@ pub struct PlayableLook {
     ///
     /// [`Content::character_motion`]: crate::content::Content::character_motion
     pub motion: Option<AssetId>,
+    /// Its other looks (M6 W19): costume and skin variants of its mesh, in the order a wardrobe lists them
+    /// after its own.
+    pub looks: Vec<AssetId>,
 }
 
 impl PlayableLook {
@@ -80,6 +85,7 @@ impl PlayableLook {
             }),
             expression,
             motion: playable.motion,
+            looks: playable.looks.clone(),
         })
     }
 

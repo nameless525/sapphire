@@ -10,8 +10,8 @@ use sapphire_anim::{
     CharacterPose, Clip, ClothSheet, FeetInput, FootGround, Grip, GroundHit, Hand, HeldWeapon, IkInput,
     Joint, JointMask, JointTransform, LookInput, PackedRotation, Ragdoll, RagdollGround, RagdollProfile,
     RagdollQuality, RagdollShape, RotationTrack, Skeleton, SpringBones, SpringFloor, SpringFrame, SpringPace,
-    Substeps, Transform, VectorRange, VectorTrack, WeaponPlace, add, blend, local_to_model, make_delta,
-    root_motion, sample,
+    Substeps, Transform, VectorRange, VectorTrack, WeaponPlace, WindResponse, add, blend, local_to_model,
+    make_delta, root_motion, sample,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::{DEFAULT_RATE, RootMotion};
@@ -180,6 +180,8 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
     let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
     let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
     let mut springs = SpringBones::new(rig, &pose).expect("it has springs");
+    // Leaning into the air (M6 Y3), set again inside the scope, and gusting over half the frames.
+    let leaning = [WindResponse { chains: vec!["chain".into()], response: 0.3 }];
 
     let (sum, counts) = alloc::count_in_scope(|| {
         let mut sum = 0.0;
@@ -187,6 +189,14 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
             if frame % 300 == 100 {
                 springs.reset();
             }
+            if frame % 500 == 0 {
+                springs.set_wind(rig, &leaning).expect("its chains");
+            }
+            let wind = if frame % 300 < 150 {
+                Vec3::new(2.0 + (frame as f32 * 0.1).sin(), 0.0, 0.5)
+            } else {
+                Vec3::ZERO
+            };
             if frame == 600 {
                 springs.set_substeps(Substeps::One);
             }
@@ -203,9 +213,15 @@ fn updating_springs_allocates_nothing_once_they_are_made() {
             let active = frame % 200 < 150;
             let work = springs.update(
                 &mut pose,
-                &SpringFrame { world_from_model: world, ticks: f64::from(frame), pose_moved: moved, active },
+                &SpringFrame {
+                    world_from_model: world,
+                    ticks: f64::from(frame),
+                    pose_moved: moved,
+                    active,
+                    wind,
+                },
             );
-            sum += work.substeps as f32 + pose.model()[15].translation.y;
+            sum += work.substeps as f32 + work.wind_chains as f32 + pose.model()[15].translation.y;
         }
         sum
     });
@@ -304,7 +320,13 @@ fn updating_cloth_allocates_nothing_once_it_is_made() {
             let active = frame % 200 < 150;
             let work = springs.update(
                 &mut pose,
-                &SpringFrame { world_from_model: world, ticks: f64::from(frame), pose_moved: moved, active },
+                &SpringFrame {
+                    world_from_model: world,
+                    ticks: f64::from(frame),
+                    pose_moved: moved,
+                    active,
+                    wind: Vec3::ZERO,
+                },
             );
             sum += work.substeps as f32 + pose.model()[15].translation.y + springs.cloth_strain();
         }
@@ -397,6 +419,7 @@ fn three_characters_taking_turns_allocate_nothing() {
                     ticks: f64::from(frame),
                     pose_moved: true,
                     active,
+                    wind: Vec3::ZERO,
                 };
                 let work = springs.update(pose, &frame);
                 sum += work.substeps as f32 + pose.model()[15].translation.y;

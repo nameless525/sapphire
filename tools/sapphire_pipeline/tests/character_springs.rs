@@ -173,7 +173,10 @@ fn frame(
     pose.sample(clip, position);
     pose.finish();
     let root = root_motion(clip, position).map_or(Affine3A::IDENTITY, |root| root.to_affine3a());
-    springs.update(pose, &SpringFrame { world_from_model: root, ticks, pose_moved: true, active: true });
+    springs.update(
+        pose,
+        &SpringFrame { world_from_model: root, ticks, pose_moved: true, active: true, wind: Vec3::ZERO },
+    );
     root
 }
 
@@ -377,7 +380,13 @@ fn shape_of(
             * root_motion(clip, position).map_or(Affine3A::IDENTITY, |root| root.to_affine3a());
         springs.update(
             &mut pose,
-            &SpringFrame { world_from_model: world, ticks: f64::from(tick), pose_moved: true, active: true },
+            &SpringFrame {
+                world_from_model: world,
+                ticks: f64::from(tick),
+                pose_moved: true,
+                active: true,
+                wind: Vec3::ZERO,
+            },
         );
         let colliders: Vec<_> = springs.colliders().collect();
         for ((at, tail), (_, ids)) in springs.tails().enumerate().zip(&names) {
@@ -509,6 +518,7 @@ fn the_hero_hair_clears_the_torso_during_knockdown() {
                     ticks: tick,
                     pose_moved: true,
                     active: true,
+                    wind: Vec3::ZERO,
                 },
                 torso_contact,
             );
@@ -567,8 +577,13 @@ fn the_hero_hair_lies_on_the_paving_through_defeat() {
                 }));
                 let at = root.transform_point3(Vec3::from(pose.model()[head].translation));
                 let torso_contact = ((0.70 - at.y) / 0.36).clamp(0.0, 1.0);
-                let frame =
-                    SpringFrame { world_from_model: root, ticks: tick, pose_moved: true, active: true };
+                let frame = SpringFrame {
+                    world_from_model: root,
+                    ticks: tick,
+                    pose_moved: true,
+                    active: true,
+                    wind: Vec3::ZERO,
+                };
                 springs.update_with_torso_contact(&mut pose, &frame, torso_contact);
                 if step == 0 {
                     continue;
@@ -643,6 +658,7 @@ fn the_character_settles_with_no_jitter_and_stops() {
                     ticks: f64::from(tick),
                     pose_moved: false,
                     active: true,
+                    wind: Vec3::ZERO,
                 },
             );
             let now: Vec<Vec3> = springs.tails().map(|tail| tail.position).collect();
@@ -690,7 +706,13 @@ fn what_the_characters_springs_cost() {
             let started = Instant::now();
             springs.update(
                 &mut pose,
-                &SpringFrame { world_from_model: Affine3A::IDENTITY, ticks, pose_moved: true, active: true },
+                &SpringFrame {
+                    world_from_model: Affine3A::IDENTITY,
+                    ticks,
+                    pose_moved: true,
+                    active: true,
+                    wind: Vec3::ZERO,
+                },
             );
             whole += started.elapsed().as_secs_f64();
             black_box(pose.model());

@@ -4,7 +4,7 @@
 // its struct, in `springs.rs`. Angles are in radians, with degrees in comments.
 (
     type: "sapphire::anim::CharacterMotion",
-    version: 2,
+    version: 3,
     data: (
         // Tuned by eye on the character's run, walk, idle, hit, dodge and strike against the reference
         // games, where hair lags and swings and keeps its shape.

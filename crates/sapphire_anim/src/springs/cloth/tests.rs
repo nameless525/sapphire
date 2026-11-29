@@ -187,7 +187,7 @@ impl Character {
     }
 
     fn frame_at(&self, ticks: f64, pose_moved: bool, active: bool) -> SpringFrame {
-        SpringFrame { world_from_model: self.world, ticks, pose_moved, active }
+        SpringFrame { world_from_model: self.world, ticks, pose_moved, active, wind: Vec3::ZERO }
     }
 
     /// Every tail, in the world.
@@ -327,7 +327,7 @@ fn a_frozen_clock_holds_the_cloth_to_the_bit_and_carries_on() {
         let held = stopping.bits();
         for _ in 0..12 {
             let frame = stopping.frame_at(33.25, false, true);
-            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model));
+            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model, frame.wind));
             assert_eq!(stopping.springs.update(&mut stopping.pose, &frame), SpringWork::default());
             assert_eq!(stopping.bits(), held);
             // A graph may evaluate the same pose again on a frozen clock.

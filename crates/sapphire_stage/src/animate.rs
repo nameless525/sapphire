@@ -484,6 +484,7 @@ impl ClipPlayer {
                 ticks,
                 pose_moved: true,
                 active: true,
+                wind: Vec3::ZERO,
             };
             springs.update(&mut self.pose, &frame);
         }
@@ -583,7 +584,9 @@ impl ClipPlayer {
 
     /// Whether running springs have anything to do at `ticks` on a frame whose pose didn't move.
     pub(crate) fn springs_due(&self, ticks: f64, transform: &RenderTransform) -> bool {
-        self.springs.as_ref().is_some_and(|springs| springs.is_due(ticks, &Affine3A::from_mat4(transform.0)))
+        self.springs
+            .as_ref()
+            .is_some_and(|springs| springs.is_due(ticks, &Affine3A::from_mat4(transform.0), Vec3::ZERO))
     }
 
     /// How many sub-steps a tick its springs run: `None` without any.
@@ -678,7 +681,7 @@ impl Evaluation<'_> {
         if let Some(springs) = &mut player.springs {
             let started = Stopwatch::start();
             // On the ground its IK's feet stand on, while they show at all (M5 C2).
-            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0));
+            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0), Vec3::ZERO);
             if self.springs_run && due && springs.pace() != SpringPace::Wait {
                 let ik = player.ik.as_ref().filter(|ik| self.floor && ik.feet_weight() > 0.0);
                 springs.set_floor(ik.and_then(|ik| ik.spring_floor(&mut player.pose, self.transform.0)));
@@ -688,6 +691,7 @@ impl Evaluation<'_> {
                 ticks: self.ticks,
                 pose_moved: moved,
                 active: self.springs_run,
+                wind: Vec3::ZERO,
             };
             self.spring_work = springs.update(&mut player.pose, &frame);
             self.spring_time = started.elapsed();

@@ -39,7 +39,7 @@ pub use sapphire_body_pose::{BodyTuning, BodyTuningError};
 pub use sapphire_body_pose::{GraphSnapshot, LayerTrace, OverrideError, ParameterTrace};
 pub use springs::{
     CLOTH_EASE_SECONDS, ClearanceQuality, ClothError, ClothQuality, ClothSheet, HeroineClearance,
-    LONGEST_STRIDE, MAX_CLOTH_ITERATIONS, SPRING_TICK_HZ, SpringBones, SpringCollider, SpringEntry,
-    SpringFloor, SpringFrame, SpringPace, SpringQuality, SpringTail, SpringTuning, SpringWork,
-    StaggerQuality, Substeps,
+    LONGEST_STRIDE, MAX_CLOTH_ITERATIONS, MAX_WIND_RESPONSE, SPRING_TICK_HZ, SpringBones, SpringCollider,
+    SpringEntry, SpringFloor, SpringFrame, SpringPace, SpringQuality, SpringTail, SpringTuning, SpringWork,
+    StaggerQuality, Substeps, WindError, WindResponse,
 };

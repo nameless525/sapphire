@@ -1,18 +1,21 @@
 //! A character's motion, cooked (`.smotion`, M5 C4): how its hair and cloth take a fight, how much of its IK
-//! shows, and which of its spring chains it wears as cloth. The document is `sapphire_anim`'s
+//! shows, which of its spring chains it wears as cloth, and how hard the air pushes them (M6 Y3). The document is `sapphire_anim`'s
 //! `CharacterMotion` (`<name>.motion.ron`), which a playable kind names when it moves by numbers of its own;
 //! this is what the cook writes from it and the stage reads back, here with every other cooked format so that
 //! [`AssetKind::references`](crate::AssetKind::references) can check its bytes.
 //!
-//! What it says by itself is checked here ([`Motion::check`]): every number finite, and each cloth sheet a
-//! sheet, with each chain named once. That its chains are the rig's is checked against a rig
-//! ([`Motion::check_rig`]), which only the kind that names both can do.
+//! What it says by itself is checked here ([`Motion::check`]): every number finite, each cloth sheet a
+//! sheet, with each chain named once, and each wind response 0 to 1, with each chain given one once. That its
+//! chains are the rig's is checked against a rig ([`Motion::check_rig`]), which only the kind that names both
+//! can do. Version 1, from before the wind, reads with every response 0 ([`Motion::upgrade`]).
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
 use crate::rig::ArchivedCharacterRig;
+
+mod v1;
 
 /// What a cooked character motion's file name ends with.
 pub const MOTION_EXTENSION: &str = "smotion";
@@ -22,6 +25,13 @@ pub const MAX_SHEETS: usize = 8;
 
 /// The most chains one sheet joins.
 pub const MAX_SHEET_CHAINS: usize = 32;
+
+/// The most wind responses one character gives, and the most chains one names.
+pub const MAX_WIND_ENTRIES: usize = 8;
+pub const MAX_WIND_CHAINS: usize = 64;
+
+/// The most a chain's wind response may be (`sapphire_anim`'s `MAX_WIND_RESPONSE`).
+pub const MAX_WIND_RESPONSE: f32 = 1.0;
 
 /// A character's motion, cooked. See the [module docs](self).
 #[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -35,11 +45,13 @@ pub struct Motion {
     pub look_weight: f32,
     /// The sheets of its chains it wears as cloth: none for a character whose chains are all springs.
     pub cloth: Vec<MotionSheet>,
+    /// How hard the air pushes its chains (M6 Y3): none for a character whose chains keep out of it.
+    pub wind: Vec<MotionWind>,
 }
 
 impl Versioned for Motion {
-    /// 1: M5 C4.
-    const VERSION: u32 = 1;
+    /// 1: M5 C4. 2: M6 Y3, `wind`; version 1 reads with none ([`Motion::upgrade`]).
+    const VERSION: u32 = 2;
 }
 
 /// `sapphire_anim`'s `SpringTuning`, cooked.
@@ -60,6 +72,15 @@ pub struct MotionSheet {
     pub closed: bool,
     pub lateral_compliance: f32,
     pub bend_compliance: f32,
+}
+
+/// Chains that lean into the air by one response: `sapphire_anim`'s `WindResponse`, cooked.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub struct MotionWind {
+    /// The rig's spring chains by name; a name the rig gives several chains names every one.
+    pub chains: Vec<String>,
+    /// How hard the air pushes their tails, 0 to [`MAX_WIND_RESPONSE`].
+    pub response: f32,
 }
 
 impl MotionSheet {
@@ -95,6 +116,22 @@ impl Motion {
         let motion = sapphire_serialize::access::<Self>(bytes)?;
         motion.to_motion().check()?;
         Ok(motion)
+    }
+
+    /// Cooked motion bytes of an older version as this version's, checked by [`Self::read`]; `None` for
+    /// bytes already at this version, which are left for the reader to check. Version 1 reads as a motion
+    /// whose chains keep out of the air. Any other version is [`CookedError::Stale`].
+    pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, MotionError> {
+        let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
+        if found == Self::VERSION {
+            return Ok(None);
+        }
+        if found != v1::VERSION {
+            return Err(CookedError::Stale { found, current: Self::VERSION }.into());
+        }
+        let cooked = v1::read(bytes)?.to_cooked()?;
+        Self::read(&cooked)?;
+        Ok(Some(cooked))
     }
 
     /// Checks what it says by itself, naming the field: every number finite and every compliance 0 or more,
@@ -154,6 +191,38 @@ impl Motion {
                 named.push((chain, index));
             }
         }
+        if self.wind.len() > MAX_WIND_ENTRIES {
+            return Err(invalid("wind", format!("{} entries, past {MAX_WIND_ENTRIES}", self.wind.len())));
+        }
+        let mut given: Vec<(&str, usize)> = Vec::new();
+        for (index, entry) in self.wind.iter().enumerate() {
+            // Written so a NaN fails.
+            if !(0.0..=MAX_WIND_RESPONSE).contains(&entry.response) {
+                return Err(invalid(
+                    format!("wind[{index}].response"),
+                    format!("{} isn't 0 to {MAX_WIND_RESPONSE}", entry.response),
+                ));
+            }
+            if entry.chains.is_empty() || entry.chains.len() > MAX_WIND_CHAINS {
+                return Err(invalid(
+                    format!("wind[{index}].chains"),
+                    format!("{} chains, where 1 to {MAX_WIND_CHAINS} are", entry.chains.len()),
+                ));
+            }
+            for (at, chain) in entry.chains.iter().enumerate() {
+                let field = format!("wind[{index}].chains[{at}]");
+                if chain.is_empty() {
+                    return Err(invalid(field, "a chain's name is empty"));
+                }
+                if let Some(&(_, first)) = given.iter().find(|(name, _)| name == chain) {
+                    return Err(invalid(
+                        field,
+                        format!("{chain:?} is given a response twice, first by wind[{first}]"),
+                    ));
+                }
+                given.push((chain, index));
+            }
+        }
         Ok(())
     }
 
@@ -174,6 +243,17 @@ impl Motion {
                             format!("the rig has {found} spring chains named {chain:?}"),
                         ));
                     }
+                }
+            }
+        }
+        // A wind response may name several chains by one name, so only one the rig lacks is refused.
+        for (index, entry) in self.wind.iter().enumerate() {
+            for (at, chain) in entry.chains.iter().enumerate() {
+                if !rig.springs.iter().any(|spring| spring.name.as_str() == chain) {
+                    return Err(invalid(
+                        format!("wind[{index}].chains[{at}]"),
+                        format!("the rig has no spring chain named {chain:?}"),
+                    ));
                 }
             }
         }
@@ -214,6 +294,53 @@ mod tests {
             feet_weight: 1.0,
             look_weight: 1.0,
             cloth,
+            wind: Vec::new(),
+        }
+    }
+
+    fn wind(chains: &[&str], response: f32) -> MotionWind {
+        MotionWind { chains: chains.iter().map(|&chain| chain.to_owned()).collect(), response }
+    }
+
+    /// A motion version 1 wrote (the fixture) reads as one whose chains keep out of the air, its springs,
+    /// weights and cloth as they were, through the asset kind's upgrade as through the motion's.
+    #[test]
+    fn a_version_one_motion_reads_with_no_wind() {
+        let old = v1::fixture();
+        assert_eq!(sapphire_serialize::cooked::schema_version::<Motion>(&old).unwrap(), 1);
+        assert!(Motion::read(&old).is_err(), "version 1 isn't read in place");
+        let upgraded = Motion::upgrade(&old).expect("upgrades").expect("an older version");
+        let read = Motion::read(&upgraded).expect("reads").to_motion();
+        let expected = motion(vec![
+            skirt(&["skirt_00", "skirt_01", "skirt_02"], true),
+            skirt(&["coat_00", "coat_01"], false),
+        ]);
+        assert_eq!(read, expected);
+        let kind = crate::AssetKind::Motion.upgrade(old).expect("the kind upgrades it");
+        assert_eq!(kind.as_slice(), upgraded.as_slice());
+        let current = expected.to_cooked().unwrap();
+        assert!(Motion::upgrade(&current).unwrap().is_none(), "today's version is left as it is");
+    }
+
+    /// Each wind refusal names the entry, and the chain where one is at fault; one that cooks reads back.
+    #[test]
+    fn a_wind_response_out_of_range_or_a_chain_given_two_is_refused_by_name() {
+        let mut fits = motion(Vec::new());
+        fits.wind = vec![wind(&["hair"], 0.3), wind(&["skirt_00", "skirt_01"], 0.15)];
+        let cooked = fits.to_cooked().expect("cooks");
+        assert_eq!(Motion::read(&cooked).expect("reads").to_motion(), fits);
+        let cases: [(Vec<MotionWind>, &str); 5] = [
+            (vec![wind(&["hair"], 1.5)], "`wind[0].response`"),
+            (vec![wind(&["hair"], f32::NAN)], "`wind[0].response`"),
+            (vec![wind(&[], 0.3)], "`wind[0].chains`"),
+            (vec![wind(&["hair", ""], 0.3)], "`wind[0].chains[1]`"),
+            (vec![wind(&["hair"], 0.3), wind(&["skirt", "hair"], 0.1)], "`wind[1].chains[1]`"),
+        ];
+        for (entries, named) in cases {
+            let mut bad = motion(Vec::new());
+            bad.wind = entries;
+            let error = bad.check().expect_err(named).to_string();
+            assert!(error.contains(named), "{named}: {error}");
         }
     }
 
@@ -283,5 +410,12 @@ mod tests {
             error.to_string().contains("`cloth[0].chains[1]`") && error.to_string().contains("2 spring"),
             "{error}"
         );
+        // A wind response may name the two `c`s by one name, but not a chain the rig lacks.
+        let mut leaning = motion(Vec::new());
+        leaning.wind = vec![wind(&["a", "c"], 0.3)];
+        assert!(leaning.check_rig(rig).is_ok());
+        leaning.wind = vec![wind(&["a"], 0.3), wind(&["skirt_99"], 0.1)];
+        let error = leaning.check_rig(rig).unwrap_err().to_string();
+        assert!(error.contains("`wind[1].chains[0]`") && error.contains("skirt_99"), "{error}");
     }
 }

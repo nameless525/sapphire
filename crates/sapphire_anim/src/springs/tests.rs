@@ -155,7 +155,7 @@ impl Character {
     }
 
     fn frame_at(&self, ticks: f64, pose_moved: bool, active: bool) -> SpringFrame {
-        SpringFrame { world_from_model: self.world, ticks, pose_moved, active }
+        SpringFrame { world_from_model: self.world, ticks, pose_moved, active, wind: Vec3::ZERO }
     }
 
     /// Where `joint` is in the world.
@@ -355,7 +355,7 @@ fn a_still_character_settles_without_jitter_and_stops() {
             for _ in 0..30 {
                 ticks += 1.0;
                 let frame = character.frame_at(ticks, false, true);
-                assert!(!character.springs.is_due(frame.ticks, &frame.world_from_model));
+                assert!(!character.springs.is_due(frame.ticks, &frame.world_from_model, frame.wind));
                 assert_eq!(character.springs.update(&mut character.pose, &frame), SpringWork::default());
                 assert_eq!(character.bits(), bits);
             }
@@ -623,7 +623,7 @@ fn a_frozen_clock_holds_to_the_bit_and_carries_on() {
         for _ in 0..12 {
             // Whether or not the frame evaluates the pose again, as a graph may on a frozen clock.
             let frame = stopping.frame_at(39.25, false, true);
-            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model));
+            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model, frame.wind));
             assert_eq!(stopping.springs.update(&mut stopping.pose, &frame), SpringWork::default());
             assert_eq!(stopping.bits(), held);
             let work = stopping.frame(strike, 39.25);
@@ -659,7 +659,7 @@ fn a_frozen_clock_steps_nobody_taking_turns() {
         stopping.springs.set_pace(pace);
         for _ in 0..12 {
             let frame = stopping.frame_at(39.25, false, true);
-            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model), "{pace:?}");
+            assert!(!stopping.springs.is_due(frame.ticks, &frame.world_from_model, frame.wind), "{pace:?}");
             assert_eq!(
                 stopping.springs.update(&mut stopping.pose, &frame),
                 SpringWork::default(),
@@ -919,7 +919,7 @@ fn asleep_nothing_runs_and_waking_settles_from_the_pose() {
     let frame = character.frame_at(40.0, true, false);
     character.springs.update(&mut character.pose, &frame);
     let frame = character.frame_at(41.0, false, true);
-    assert!(character.springs.is_due(frame.ticks, &frame.world_from_model), "waking is due");
+    assert!(character.springs.is_due(frame.ticks, &frame.world_from_model, frame.wind), "waking is due");
     assert!(character.springs.update(&mut character.pose, &frame).wrote_pose);
     assert!(character.world_of(TIP).abs_diff_eq(character.posed_tip(), 1e-4));
 }
@@ -1348,4 +1348,137 @@ fn spring_reload_refuses_changed_joint_identity_even_when_counts_match() {
     compatible.springs.continue_from(&old.springs);
     assert!(!compatible.springs.settling);
     assert_eq!(compatible.springs.tails, old.springs.tails);
+}
+
+/// `rig`'s cooked self, for [`SpringBones::set_wind`].
+fn leaning(
+    character: &mut Character,
+    rig: &CharacterRig,
+    responses: &[WindResponse],
+) -> Result<(), WindError> {
+    let bytes = rig.to_cooked().expect("cooked");
+    character.springs.set_wind(CharacterRig::read(&bytes).expect("a valid rig"), responses)
+}
+
+fn strand_by(response: f32) -> Vec<WindResponse> {
+    vec![WindResponse { chains: vec!["strand".into()], response }]
+}
+
+/// The promise the wind module's docs make (M6 Y3): a calm frame, or a chain with no response, steps to
+/// the bits springs stepped to before the wind, in 30, 60 and 120 Hz frames at each sub-step count.
+#[test]
+fn a_calm_frame_or_no_response_steps_to_the_bits_of_springs_before_the_wind() {
+    for (hz, substeps) in
+        [30_u32, 60, 120].into_iter().flat_map(|hz| [(hz, Substeps::One), (hz, Substeps::Two)])
+    {
+        let mut before = Character::new(&hair(), substeps);
+        let mut calm = Character::new(&hair(), substeps);
+        leaning(&mut calm, &hair(), &strand_by(0.3)).expect("it has a strand");
+        let mut unmoved = Character::new(&hair(), substeps);
+        leaning(&mut unmoved, &hair(), &strand_by(0.0)).expect("it has a strand");
+        assert_eq!((calm.springs.wind_chains(), unmoved.springs.wind_chains()), (1, 0));
+        // Four seconds: two swaying, two still.
+        for frame in 0..4 * hz {
+            let ticks = f64::from(frame) * 60.0 / f64::from(hz);
+            let motion = if ticks < 120.0 { sway } else { still };
+            let work = before.frame(motion, ticks);
+            assert_eq!(calm.frame(motion, ticks), work, "{substeps:?} at {hz} Hz, frame {frame}");
+            unmoved.set_pose(motion(ticks));
+            let air = SpringFrame { wind: Vec3::new(3.5, 0.0, 1.0), ..unmoved.frame_at(ticks, true, true) };
+            let at = || format!("{substeps:?} at {hz} Hz, frame {frame}");
+            assert_eq!(unmoved.springs.update(&mut unmoved.pose, &air), work, "{}", at());
+            assert_eq!(calm.bits(), before.bits(), "{}", at());
+            assert_eq!(unmoved.bits(), before.bits(), "{}", at());
+        }
+    }
+}
+
+/// A still character's hair stirs when the air changes, leans downwind, says how many chains the wind
+/// moved, and comes to rest leaning when the air holds.
+#[test]
+fn a_still_characters_hair_stirs_in_a_gust_and_rests_leaning_into_steady_air() {
+    let mut character = Character::new(&hair(), Substeps::Two);
+    leaning(&mut character, &hair(), &strand_by(0.3)).expect("it has a strand");
+    let mut ticks = 0.0;
+    let mut work = character.frame(still, ticks);
+    while work.wrote_pose {
+        ticks += 1.0;
+        let frame = character.frame_at(ticks, false, true);
+        work = character.springs.update(&mut character.pose, &frame);
+        assert!(ticks < 2_000.0, "it never came to rest");
+    }
+    assert!(character.springs.is_resting());
+    let calm_tip = character.world_of(TIP);
+    let air = Vec3::new(3.5, 0.0, 0.0);
+    let in_air =
+        |character: &Character, ticks| SpringFrame { wind: air, ..character.frame_at(ticks, false, true) };
+    ticks += 1.0;
+    assert!(character.springs.is_due(ticks, &character.world, air), "a change of air is due");
+    let frame = in_air(&character, ticks);
+    let work = character.springs.update(&mut character.pose, &frame);
+    assert!(work.wrote_pose);
+    assert_eq!(work.wind_chains, 1);
+    let mut rested = false;
+    for _ in 0..2_000 {
+        ticks += 1.0;
+        let frame = in_air(&character, ticks);
+        let work = character.springs.update(&mut character.pose, &frame);
+        if !work.wrote_pose {
+            rested = true;
+            break;
+        }
+        assert_eq!(work.wind_chains, 1);
+    }
+    assert!(rested, "it rests in air that holds");
+    let leaning_tip = character.world_of(TIP);
+    assert!(leaning_tip.x - calm_tip.x > 0.01, "the tip leans downwind: {calm_tip} to {leaning_tip}");
+    // The air dropping stirs it again, and calm air moves nothing by wind.
+    ticks += 1.0;
+    let frame = character.frame_at(ticks, false, true);
+    let work = character.springs.update(&mut character.pose, &frame);
+    assert!(work.wrote_pose);
+    assert_eq!(work.wind_chains, 0);
+}
+
+/// Responses name chains: a name the rig gives several names all of them; a name it lacks, a chain named
+/// twice and a response out of range are refused, leaving every chain at 0.
+#[test]
+fn wind_responses_name_chains_and_refuse_what_the_rig_cant_take() {
+    let (upper, lower) = (
+        Spring {
+            joints: vec![spring_joint(3, 0.5, 0.4, 0.0), spring_joint(5, 1.0, 0.5, 0.0)],
+            ..strand(0.0, 0.0, 0.0)
+        },
+        Spring {
+            joints: vec![
+                spring_joint(5, 0.5, 0.4, 0.0),
+                spring_joint(6, 0.5, 0.4, 0.0),
+                spring_joint(7, 1.0, 0.5, 0.0),
+            ],
+            ..strand(0.0, 0.0, 0.0)
+        },
+    );
+    let two = rig(vec![lower, upper]);
+    let mut character = Character::new(&two, Substeps::Two);
+    leaning(&mut character, &two, &strand_by(0.15)).expect("both are strands");
+    assert_eq!(character.springs.wind_chains(), 2);
+    let twice = vec![
+        WindResponse { chains: vec!["strand".into()], response: 0.3 },
+        WindResponse { chains: vec!["strand".into()], response: 0.1 },
+    ];
+    let unknown = vec![WindResponse { chains: vec!["braid".into()], response: 0.3 }];
+    let refusals = [
+        (unknown, WindError::UnknownChain("braid".into())),
+        (twice, WindError::RepeatedChain("strand".into())),
+        (strand_by(1.5), WindError::BadResponse(1.5)),
+        (strand_by(-0.1), WindError::BadResponse(-0.1)),
+    ];
+    for (responses, refusal) in refusals {
+        assert_eq!(leaning(&mut character, &two, &responses), Err(refusal));
+        assert_eq!(character.springs.wind_chains(), 0);
+        assert!(character.springs.wind_responses.iter().all(|&response| response == 0.0));
+    }
+    assert!(matches!(leaning(&mut character, &two, &strand_by(f32::NAN)), Err(WindError::BadResponse(_))));
+    leaning(&mut character, &two, &[]).expect("none is calm");
+    assert_eq!(character.springs.wind_chains(), 0);
 }

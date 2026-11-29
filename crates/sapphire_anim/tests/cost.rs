@@ -449,6 +449,7 @@ fn a_cloth_sheet_by_iterations() {
                     ticks: f64::from(frame),
                     pose_moved: true,
                     active: true,
+                    wind: Vec3::ZERO,
                 };
                 let started = Instant::now();
                 let work = springs.update(&mut pose, &frame);

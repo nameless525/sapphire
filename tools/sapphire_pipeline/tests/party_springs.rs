@@ -152,7 +152,13 @@ fn a_party_taking_turns_keeps_above_the_floor() {
                 springs.set_floor(Some(floor));
                 let world = hero.run(pose, place, frame);
                 let ticks = f64::from(frame);
-                let frame = SpringFrame { world_from_model: world, ticks, pose_moved: true, active: true };
+                let frame = SpringFrame {
+                    world_from_model: world,
+                    ticks,
+                    pose_moved: true,
+                    active: true,
+                    wind: Vec3::ZERO,
+                };
                 let stepping = springs.update(pose, &frame).substeps > 0;
                 stepped[place] |= stepping;
                 // A frame that waits moves no tail: its chains ride with the body, floor and all.
@@ -226,8 +232,13 @@ fn pops(hero: &Hero, quality: &SpringQuality, rows: f32, comes_on: bool, eased: 
                 }
             }
             let world = hero.run(&mut pose, 0, frame as u32);
-            let step =
-                SpringFrame { world_from_model: world, ticks: frame as f64, pose_moved: true, active: true };
+            let step = SpringFrame {
+                world_from_model: world,
+                ticks: frame as f64,
+                pose_moved: true,
+                active: true,
+                wind: Vec3::ZERO,
+            };
             springs.update(&mut pose, &step);
             track.push(springs.tails().map(|tail| tail.position).collect::<Vec<_>>());
         }
@@ -349,6 +360,7 @@ fn what_a_partys_springs_cost() {
                             ticks: f64::from(frame),
                             pose_moved: true,
                             active: true,
+                            wind: Vec3::ZERO,
                         };
                         let work = springs.update(pose, &frame);
                         spent += started.elapsed().as_secs_f64();

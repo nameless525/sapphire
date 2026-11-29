@@ -73,6 +73,11 @@ pub struct AnimStats {
     pub clearance_solves: u32,
     pub clearance_parts: u32,
     pub clearance_whole: u32,
+    /// Characters whose springs stepped in air that isn't calm with chains that lean into it (M6 Y3), and
+    /// those chains, all told: spec §3.2's "Springs' and cloth's wind" row's counter. The field is sampled
+    /// for every character whose springs lean, stepped or not, so this counts rigs that stepped, not samples.
+    pub wind_rigs: u32,
+    pub wind_chains: u32,
     /// How many times these characters have jumped rather than moved, all told: what secondary motion
     /// starts over for ([`GraphPlayer::teleports`](crate::GraphPlayer::teleports)).
     pub teleports: u32,
@@ -124,6 +129,8 @@ impl AnimStats {
         self.clearance_solves += u32::from(work.clearance_parts > 0);
         self.clearance_parts += work.clearance_parts;
         self.clearance_whole += u32::from(work.clearance_whole);
+        self.wind_rigs += u32::from(work.wind_chains > 0);
+        self.wind_chains += work.wind_chains;
     }
 
     /// Counts one ragdoll's frame: what it did, `work`, in `time`. The ragdolls held and refused are the

@@ -152,6 +152,7 @@ pub fn hold(
                         ticks: f64::from(tick),
                         pose_moved: tick == 0,
                         active: true,
+                        wind: Vec3::ZERO,
                     };
                     springs.update(&mut pose, &frame);
                 }

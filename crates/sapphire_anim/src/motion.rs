@@ -37,25 +37,40 @@
 //! What the document says by itself is checked when it's read: a sheet of too few chains, a chain named
 //! twice in any sheet, a compliance below 0, each refused naming the sheet and the chain. That its chains are
 //! the rig's is checked against the rig ([`CharacterMotion::check_rig`]) by whatever puts the two together.
+//!
+//! # Wind (M6 Y3)
+//!
+//! A `wind:` section names how hard the air pushes which of its chains ([`WindResponse`]): the hair, a skirt,
+//! a coat's tails, each by name, every chain it leaves out at 0, as a document without the section leaves them
+//! all. A response is 0 to 1; the springs' `wind` docs say what it means. A name a rig gives several chains
+//! (a VRM's `Hair`) names every one of them. A version 2 document, from before the section, reads with every
+//! response 0, and can't name one.
+//!
+//! ```ron
+//! wind: [
+//!     (chains: ["hair_back_00", "hair_back_01", "bang_00"], response: 0.3),
+//!     (chains: ["skirt_00", "skirt_01", "skirt_02"], response: 0.15),
+//! ],
+//! ```
 
 use std::f32::consts::PI;
 use std::sync::OnceLock;
 
 use bevy_reflect::TypePath;
-use sapphire_assets::motion::{ArchivedMotion, Motion, MotionError, MotionSheet, MotionSprings};
+use sapphire_assets::motion::{ArchivedMotion, Motion, MotionError, MotionSheet, MotionSprings, MotionWind};
 use sapphire_assets::rig::ArchivedCharacterRig;
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use sapphire_serialize::cooked::AlignedVec;
 use serde::{Deserialize, Serialize};
 
-use crate::springs::{ClothSheet, SpringTuning};
+use crate::springs::{ClothSheet, MAX_WIND_RESPONSE, SpringTuning, WindResponse};
 
 /// The shipped numbers (see [`CharacterMotion::shipped`]).
 const SHIPPED: &str = include_str!("../default_character_motion.ron");
 
 /// The numbers a character's secondary motion runs on, how much of its IK shows, and which of its chains it
-/// wears as cloth (a `CharacterMotion` document, schema 2).
+/// wears as cloth, and how hard the air pushes them (a `CharacterMotion` document, schema 3).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::anim"]
 #[serde(deny_unknown_fields)]
@@ -70,14 +85,44 @@ pub struct CharacterMotion {
     /// character whose chains are all springs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloth: Vec<ClothSheet>,
+    /// How hard the air pushes its spring chains, by name (M6 Y3): none, and no section written, for a
+    /// character whose chains all keep out of the air.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wind: Vec<WindResponse>,
 }
 
 impl Versioned for CharacterMotion {
     /// 1: M3 S3. 2: M3 S3b, `feet` and `look` gone to the simulation's `BodyTuning`. Version 1 isn't
     /// upgraded, since an upgrade would drop a game's own feet and look with nothing to say so: it's
     /// refused, and its two sections go in a body document. M5 C4's `cloth` is a section a document may
-    /// leave out, so it reads and writes a version 2 document without one as it always did.
-    const VERSION: u32 = 2;
+    /// leave out, so it reads and writes a version 2 document without one as it always did. 3: M6 Y3, the
+    /// `wind` section; a version 2 document reads with every chain's response 0.
+    const VERSION: u32 = 3;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            2 => data.decode::<CharacterMotionV2>().map(Into::into).map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 2 }),
+        }
+    }
+}
+
+/// [`CharacterMotion`] as version 2 wrote it: everything but the wind.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterMotionV2 {
+    springs: SpringTuning,
+    feet_weight: f32,
+    look_weight: f32,
+    #[serde(default)]
+    cloth: Vec<ClothSheet>,
+}
+
+impl From<CharacterMotionV2> for CharacterMotion {
+    fn from(old: CharacterMotionV2) -> Self {
+        let CharacterMotionV2 { springs, feet_weight, look_weight, cloth } = old;
+        Self { springs, feet_weight, look_weight, cloth, wind: Vec::new() }
+    }
 }
 
 /// A character motion document that can't be used.
@@ -88,6 +133,9 @@ pub enum CharacterMotionError {
     Document(#[from] DocumentError),
     #[error("{field}: {value} is outside {low} to {high}")]
     OutOfRange { field: &'static str, value: f32, low: f32, high: f32 },
+    /// A wind response outside 0 to [`MAX_WIND_RESPONSE`], naming the entry.
+    #[error("wind[{index}].response: {value} is outside 0 to {MAX_WIND_RESPONSE}")]
+    WindResponse { index: usize, value: f32 },
     /// What it says of its cloth, by itself or against a rig, naming the sheet and the chain; or a cooked
     /// motion that doesn't read.
     #[error(transparent)]
@@ -122,7 +170,7 @@ impl CharacterMotion {
 
     /// Reads a cooked motion, checking it as a document is checked.
     pub fn from_cooked(motion: &ArchivedMotion) -> Result<Self, CharacterMotionError> {
-        let Motion { springs, feet_weight, look_weight, cloth } = motion.to_motion();
+        let Motion { springs, feet_weight, look_weight, cloth, wind } = motion.to_motion();
         let MotionSprings { root_inertia, anchor_inertia, swing_limit, bend_limit } = springs;
         let motion = Self {
             springs: SpringTuning { root_inertia, anchor_inertia, swing_limit, bend_limit },
@@ -137,14 +185,19 @@ impl CharacterMotion {
                     bend_compliance: sheet.bend_compliance,
                 })
                 .collect(),
+            wind: wind
+                .into_iter()
+                .map(|entry| WindResponse { chains: entry.chains, response: entry.response })
+                .collect(),
         };
         motion.check()?;
         Ok(motion)
     }
 
-    /// Checks that every chain its cloth names is one of `rig`'s spring chains, and only one, naming the
-    /// sheet and the chain at fault. A rig with every chain says nothing of how long each is: a sheet links
-    /// joints at the same depth, as deep as the shorter of two neighbours goes.
+    /// Checks that every chain its cloth names is one of `rig`'s spring chains, and only one, and every chain
+    /// its wind names is at least one of them, naming the sheet or entry and the chain at fault. A rig with
+    /// every chain says nothing of how long each is: a sheet links joints at the same depth, as deep as the
+    /// shorter of two neighbours goes.
     pub fn check_rig(&self, rig: &ArchivedCharacterRig) -> Result<(), CharacterMotionError> {
         Ok(self.cooked().check_rig(rig)?)
     }
@@ -166,6 +219,11 @@ impl CharacterMotion {
                     bend_compliance: sheet.bend_compliance,
                 })
                 .collect(),
+            wind: self
+                .wind
+                .iter()
+                .map(|entry| MotionWind { chains: entry.chains.clone(), response: entry.response })
+                .collect(),
         }
     }
 
@@ -184,6 +242,11 @@ impl CharacterMotion {
             // Written so a NaN fails.
             if !(low..=high).contains(&value) {
                 return Err(CharacterMotionError::OutOfRange { field, value, low, high });
+            }
+        }
+        for (index, entry) in self.wind.iter().enumerate() {
+            if !(0.0..=MAX_WIND_RESPONSE).contains(&entry.response) {
+                return Err(CharacterMotionError::WindResponse { index, value: entry.response });
             }
         }
         Ok(self.cooked().check()?)
@@ -236,7 +299,7 @@ mod tests {
     /// leave a game's own numbers behind, so it's refused.
     #[test]
     fn a_document_from_before_the_feet_and_look_moved_is_refused() {
-        let old = SHIPPED.replacen("version: 2", "version: 1", 1);
+        let old = SHIPPED.replacen("version: 3", "version: 1", 1);
         let refused = CharacterMotion::from_ron(&old).expect_err("version 1");
         assert!(refused.to_string().contains("older"), "{refused}");
     }
@@ -317,5 +380,55 @@ mod tests {
         let lacks = CharacterMotion::from_ron(&with_cloth(&sheet(&["a", "skirt_99"], false))).unwrap();
         let refused = lacks.check_rig(rig).expect_err("no such chain").to_string();
         assert!(refused.contains("cloth[0].chains[1]") && refused.contains("skirt_99"), "{refused}");
+        let windy =
+            CharacterMotion::from_ron(&with_wind("(chains: [\"a\", \"braid\"], response: 0.3)")).unwrap();
+        let refused = windy.check_rig(rig).expect_err("no such chain").to_string();
+        assert!(refused.contains("braid"), "{refused}");
+        let fits = CharacterMotion::from_ron(&with_wind("(chains: [\"a\", \"c\"], response: 0.3)")).unwrap();
+        assert!(fits.check_rig(rig).is_ok());
+    }
+
+    /// The shipped document with a `wind:` section of `entries`.
+    fn with_wind(entries: &str) -> String {
+        SHIPPED.replacen("look_weight: 1.0,", &format!("look_weight: 1.0,\n        wind: [{entries}],"), 1)
+    }
+
+    /// A version 2 document, from before the wind (M6 Y3), reads with every response 0; one that names a
+    /// wind is refused, since version 2 had none.
+    #[test]
+    fn a_version_two_document_reads_with_no_wind() {
+        let old = SHIPPED.replacen("version: 3", "version: 2", 1);
+        let read = CharacterMotion::from_ron(&old).expect("version 2 reads");
+        assert_eq!(&read, CharacterMotion::shipped());
+        assert!(read.wind.is_empty());
+        let named = with_wind("(chains: [\"hair\"], response: 0.3)").replacen("version: 3", "version: 2", 1);
+        let refused = CharacterMotion::from_ron(&named).expect_err("version 2 had no wind").to_string();
+        assert!(refused.contains("wind"), "{refused}");
+    }
+
+    /// A wind section reads, writes and cooks, and the shipped document, with none, writes back without one;
+    /// a response out of range is refused naming its entry.
+    #[test]
+    fn a_wind_section_reads_writes_and_cooks_and_a_response_out_of_range_is_refused() {
+        assert!(!CharacterMotion::shipped().to_ron().unwrap().contains("wind"));
+        let text = with_wind(
+            "(chains: [\"hair_00\", \"hair_01\"], response: 0.3), (chains: [\"skirt\"], response: 0.15)",
+        );
+        let motion = CharacterMotion::from_ron(&text).expect("reads");
+        assert_eq!(motion.wind.len(), 2);
+        assert_eq!((motion.wind[0].chains.len(), motion.wind[1].response), (2, 0.15));
+        assert_eq!(CharacterMotion::from_ron(&motion.to_ron().unwrap()).unwrap(), motion);
+        let cooked = motion.to_cooked().expect("cooks");
+        assert_eq!(CharacterMotion::from_cooked(Motion::read(&cooked).unwrap()).unwrap(), motion);
+        for (response, named) in
+            [("1.5", "wind[0].response"), ("-0.1", "wind[0].response"), ("NaN", "wind[0].response")]
+        {
+            let text = with_wind(&format!("(chains: [\"hair\"], response: {response})"));
+            let refused = CharacterMotion::from_ron(&text).expect_err(response).to_string();
+            assert!(refused.contains(named), "{response}: {refused}");
+        }
+        let twice = with_wind("(chains: [\"hair\"], response: 0.3), (chains: [\"hair\"], response: 0.1)");
+        let refused = CharacterMotion::from_ron(&twice).expect_err("named twice").to_string();
+        assert!(refused.contains("hair"), "{refused}");
     }
 }

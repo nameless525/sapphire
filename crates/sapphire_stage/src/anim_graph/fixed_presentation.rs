@@ -5,7 +5,7 @@ use std::time::Duration;
 use sapphire_anim::graph::BodyReadSpan;
 use sapphire_anim::{BodySample, ClipSource, SpringFrame, SpringWork};
 use sapphire_gameplay::{ActorId, Simulation};
-use sapphire_math::{Affine3A, Mat4};
+use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
 use sapphire_world::light_rig::CharacterLightRig;
 
@@ -185,6 +185,7 @@ impl FixedBodyRenderer {
             ticks,
             pose_moved,
             active,
+            wind: Vec3::ZERO,
         };
         let (springs, elapsed) = driver.run_springs(
             &frame,

@@ -667,7 +667,7 @@ impl GraphDriver {
         let Some(springs) = &mut self.springs else { return (SpringWork::default(), Duration::ZERO) };
         let started = Stopwatch::start();
         // A waiting frame steps nothing, and a resting one does nothing, so they need no ground.
-        let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model);
+        let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model, Vec3::ZERO);
         if frame.active && due && springs.pace() != SpringPace::Wait {
             let ground = floor.filter(|_| grounded).zip(self.ik.as_ref());
             springs.set_floor(ground.and_then(|(place, ik)| ik.spring_floor(self.player.pose_mut(), place)));
@@ -846,6 +846,7 @@ impl<'a> GraphEvaluation<'a> {
             ticks: self.input.ticks,
             pose_moved: posed,
             active: self.springs_run,
+            wind: Vec3::ZERO,
         };
         let floor = self.floor.then_some(self.place);
         (self.spring_work, self.spring_time) =

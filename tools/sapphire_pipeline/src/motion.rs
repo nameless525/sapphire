@@ -15,10 +15,12 @@ use serde::{Deserialize, Serialize};
 use crate::cache::Stage;
 
 /// Reads and checks the document. Bump the version whenever that changes output for the same document.
-pub const IMPORTER: Stage = Stage { name: "character motion document", version: 1 };
+/// 2: M6 Y3, the document's version 3 and its `wind` section.
+pub const IMPORTER: Stage = Stage { name: "character motion document", version: 2 };
 
 /// The `.smotion` writer. Bump the version whenever it changes output for the same document.
-pub const COOKER: Stage = Stage { name: "smotion", version: 1 };
+/// 2: M6 Y3, `Motion` version 2 with the chains' wind responses.
+pub const COOKER: Stage = Stage { name: "smotion", version: 2 };
 
 /// What a character motion's source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".motion.ron";
@@ -111,12 +113,13 @@ mod tests {
         }
     }
 
-    /// Every shipped playable kind that names a motion of its own names a shipped motion whose cloth's chains
-    /// are its rig's, as the stage checks when it loads the two together: Aster's skirt is her VRM's twelve
-    /// panels.
+    /// Every shipped playable kind that names a motion of its own names a shipped motion whose cloth's and
+    /// wind's chains are its rig's, as the stage checks when it loads the two together: Aster's skirt is her
+    /// VRM's twelve panels.
     #[test]
     fn the_shipped_kinds_motions_fit_their_rigs() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat");
+        // The whole of `content/`, since a kind's model may live outside `combat/` (the heroine's is look-dev's).
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         // Every source under `root` by its sidecar's ID.
         let mut sources = Vec::new();
         let mut folders = vec![root];

@@ -175,8 +175,10 @@ use sapphire_body_pose::{CharacterPose, JointLayout, model_of};
 
 mod clearance;
 mod cloth;
+mod wind;
 
 pub use cloth::{CLOTH_EASE_SECONDS, ClothError, ClothSheet, MAX_CLOTH_ITERATIONS};
+pub use wind::{MAX_WIND_RESPONSE, WindError, WindResponse};
 
 /// Ticks a second on the clocks springs run on (`sapphire_time::TICK_HZ`), and the rate VRM's
 /// parameters are read at.
@@ -559,6 +561,10 @@ pub struct SpringFrame {
     pub pose_moved: bool,
     /// Whether the character is on screen and near enough. While it isn't, nothing runs.
     pub active: bool,
+    /// The air at the character this frame (M6 Y3), in the world and the wind's units: the frame's wind
+    /// field sampled once at the middle of its body. Its chains lean into it by their wind responses
+    /// ([`SpringBones::set_wind`]); zero is calm, which steps as springs did before the wind.
+    pub wind: Vec3,
 }
 
 /// What one [`SpringBones::update`] did.
@@ -579,6 +585,9 @@ pub struct SpringWork {
     /// every update and a longer one only when a frame comes a whole interval late, or on an entry
     /// settled by solving ([`SpringEntry::Settle`]).
     pub clearance_whole: bool,
+    /// The chains it moved by wind (M6 Y3): those with a wind response, on an update that stepped in air
+    /// that isn't calm; 0 otherwise.
+    pub wind_chains: u32,
 }
 
 /// A swinging joint's tail, in the world ([`SpringBones::tails`]).
@@ -1021,6 +1030,11 @@ pub struct SpringBones {
     floor: Option<SpringFloor>,
     /// That floor this frame, in the simulation's space: up, and how far up it is along that.
     plane: Option<(Vec3, f32)>,
+    /// Each swing's wind response, 0 for none ([`Self::set_wind`]), and the chains with one.
+    wind_responses: Vec<f32>,
+    wind_chains: u32,
+    /// The air its chains leaned into at the last update: zero when calm, or with no chain that leans.
+    air: Vec3,
 }
 
 /// Presentation contact fitted to the heroine's cooked strands and shirt ([`SpringBones::with_clearance`]):
@@ -1291,6 +1305,9 @@ impl SpringBones {
             moved_waiting: false,
             floor: None,
             plane: None,
+            wind_responses: vec![0.0; swing_count],
+            wind_chains: 0,
+            air: Vec3::ZERO,
         })
     }
 
@@ -1503,6 +1520,7 @@ impl SpringBones {
         self.shown_at = other.shown_at;
         self.pace = other.pace;
         self.floor = other.floor;
+        self.air = other.air;
         self.still_for = 0;
         self.settling = false;
         self.resting = false;
@@ -1518,15 +1536,21 @@ impl SpringBones {
         !self.settling
     }
 
-    /// Whether an update at `ticks`, with the character at `world` and a pose that didn't move, would
-    /// do anything. A frame that evaluated nothing asks this before giving the character a job.
+    /// Whether an update at `ticks`, with the character at `world` in air `wind` and a pose that didn't
+    /// move, would do anything. A frame that evaluated nothing asks this before giving the character a job.
     #[must_use]
-    pub fn is_due(&self, ticks: f64, world: &Affine3A) -> bool {
+    pub fn is_due(&self, ticks: f64, world: &Affine3A, wind: Vec3) -> bool {
         if self.pace == SpringPace::Wait {
             // Waiting draws its chains on toward the last step, and nothing more.
             return self.settling || (!self.resting && ticks > self.shown_at);
         }
-        self.settling || (ticks > self.drawn_at && (!self.resting || *world != self.world))
+        let stirred = self.air_of(wind) != self.air;
+        self.settling || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+    }
+
+    /// The air its chains lean into in `wind`: none with no chain that leans, or air that isn't a number.
+    fn air_of(&self, wind: Vec3) -> Vec3 {
+        if self.wind_chains > 0 && wind.is_finite() { wind } else { Vec3::ZERO }
     }
 
     /// Stops running until active again, when it settles from the pose.
@@ -1582,7 +1606,10 @@ impl SpringBones {
             self.read_pose(pose);
         }
         let world_moved = frame.world_from_model != self.world;
+        let air = self.air_of(frame.wind);
+        let stirred = air != self.air;
         if self.settling {
+            self.air = air;
             let wake_elapsed = (frame.ticks - self.drawn_at).max(0.0) as f32;
             self.settle(pose, frame);
             let mut work = SpringWork { wrote_pose: true, entered: true, ..SpringWork::default() };
@@ -1609,12 +1636,13 @@ impl SpringBones {
         let moved_waiting = std::mem::take(&mut self.moved_waiting);
         let pose_moved = read || moved_waiting;
         let last = self.index_at(ticks);
-        if !pose_moved && !world_moved && (self.resting || ticks == self.drawn_at) {
+        if !pose_moved && !world_moved && ((self.resting && !stirred) || ticks == self.drawn_at) {
             self.index = last;
             self.drawn_at = ticks;
             return SpringWork::default();
         }
         self.resting = false;
+        self.air = air;
         self.place_anchors(frame, world_moved, pose_moved);
         self.place_floor(&frame.world_from_model);
 
@@ -1653,9 +1681,11 @@ impl SpringBones {
             cloth.end_frame();
         }
 
-        self.note_stillness(due as u32, fastest, pose_moved || world_moved);
+        self.note_stillness(due as u32, fastest, pose_moved || world_moved || stirred);
         self.draw(pose, ticks);
-        let mut work = SpringWork { substeps: due as u32, wrote_pose: true, ..SpringWork::default() };
+        let wind_chains = if due > 0 && air != Vec3::ZERO { self.wind_chains } else { 0 };
+        let mut work =
+            SpringWork { substeps: due as u32, wrote_pose: true, wind_chains, ..SpringWork::default() };
         if let Some(clearance) = &mut self.clearance {
             let solved = match self.pace {
                 SpringPace::Lead => clearance.update(pose, ticks, span, self.clearance_interval, self.entry),
@@ -1902,7 +1932,13 @@ impl SpringBones {
                 self.posed[index] = posed;
                 let length = swing.length * scale;
                 let velocity = tail.now - tail.before;
-                let push = toward_pose * swing.stiffness + swing.gravity;
+                let mut push = toward_pose * swing.stiffness + swing.gravity;
+                // The air, only where it blows on a chain that leans into it: a calm sub-step adds
+                // nothing, not a zero (the `wind` module's docs).
+                let response = self.wind_responses[at];
+                if response > 0.0 && self.air != Vec3::ZERO {
+                    push += self.air * response;
+                }
                 let moved = tail.now + velocity * keep + push * force;
                 let next = position + (moved - position).try_normalize().unwrap_or(toward_pose) * length;
                 let (first, end) = swing.colliders;

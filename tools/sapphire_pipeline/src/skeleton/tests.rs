@@ -346,8 +346,13 @@ impl Posed {
         let position = (ticks as f32).min(f32::from(clip.ticks.to_native()));
         self.pose.sample(clip, position);
         self.pose.finish();
-        let frame =
-            SpringFrame { world_from_model: Affine3A::IDENTITY, ticks, pose_moved: true, active: true };
+        let frame = SpringFrame {
+            world_from_model: Affine3A::IDENTITY,
+            ticks,
+            pose_moved: true,
+            active: true,
+            wind: Vec3::ZERO,
+        };
         self.springs.update(&mut self.pose, &frame);
         self.pose.write_palette(&mut self.palette);
     }

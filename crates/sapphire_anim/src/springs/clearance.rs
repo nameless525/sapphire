@@ -1712,8 +1712,13 @@ mod tests {
         .to_cooked()
         .unwrap();
         let mut springs = SpringBones::new(CharacterRig::read(&rig).unwrap(), &pose).unwrap();
-        let frame =
-            SpringFrame { world_from_model: Affine3A::IDENTITY, ticks: 8.0, active: true, pose_moved: false };
+        let frame = SpringFrame {
+            world_from_model: Affine3A::IDENTITY,
+            ticks: 8.0,
+            active: true,
+            pose_moved: false,
+            wind: Vec3::ZERO,
+        };
         springs.update(&mut pose, &frame);
         let clearance = Clearance {
             chest: 0,

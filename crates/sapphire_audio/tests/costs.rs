@@ -382,6 +382,67 @@ fn music_costs() {
 /// Mobile-Low's real voices (M6 U3's caps), each placed and sending.
 const MOBILE_LOW_VOICES: usize = 24;
 
+/// The audio-IO worker (M6 U8a): one stream, then the pool's most, each a stem of the shipped placeholder score
+/// looping on the music bus, the mix asked for a device's block at a time with the worker let fill every ring
+/// between. Prints the worker's passes' time over the audio it wrote, a stream and in all, with every stream open:
+/// its decoding's share of a core. That isn't kira's own streaming at about half a percent of an Apple M5 core a
+/// stream, idle (spec §5.15's spike), which is mostly a thread's waking and parking: this times no wake or park,
+/// passes once a block (about 94 times a second of audio, against a device's 50), and is a ratio since the worker
+/// started. The figure to set beside kira's is the worker thread's CPU time in a run at a device's pace. The mix's
+/// own time is `what_audio_costs`'.
+#[test]
+#[ignore = "prints what the audio-IO worker costs: run it optimized, by hand"]
+fn what_streaming_costs() {
+    use std::sync::Arc;
+
+    use sapphire_assets::sound::Sound;
+    use sapphire_audio::{AudioBackend, MAX_STREAMS, VoiceParams, VoiceSlot, VoiceStart};
+
+    const SECONDS: usize = 30;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/audio/generated/music");
+    let stems: Vec<(AssetId, Arc<Sound>)> = ["pad", "pulse", "drums", "bells"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            let vorbis =
+                std::fs::read(folder.join(format!("lantern_{name}.ogg"))).expect("the stem is in the tree");
+            let id = format!("5c0e0000-0000-4000-8000-0000000000a{n}").parse().unwrap();
+            (id, Arc::new(Sound::from_vorbis(vorbis).expect("it cooks")))
+        })
+        .collect();
+    for streams in [1, MAX_STREAMS] {
+        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(RATE);
+        for (id, sound) in &stems {
+            backend.add_streamed_sound(*id, Arc::clone(sound));
+        }
+        for n in 0..streams {
+            let params = VoiceParams { gain_db: -30.0, ..VoiceParams::NEUTRAL };
+            let start = VoiceStart { looped: true, ..VoiceStart::once(params, false) };
+            backend
+                .start_voice(
+                    VoiceSlot(n as u32),
+                    stems[n % stems.len()].0,
+                    BusId::category(Bus::Music),
+                    start,
+                )
+                .unwrap();
+        }
+        let mut buffer = vec![0.0; BLOCK * 2];
+        for _ in 0..SECONDS * RATE as usize / BLOCK {
+            assert!(backend.settle_streams());
+            backend.output_mut().render_into(&mut buffer);
+        }
+        let stats = backend.streams();
+        println!(
+            "{streams} streams, {SECONDS} s: the worker's passes took {:.3}% of a core a stream, {:.3}% in all; {} \
+             underruns (decoding only, with no wake or park: not kira's idle figure)",
+            stats.decode_load() * 100.0,
+            stats.decode_load() * 100.0 * streams as f32,
+            stats.underruns
+        );
+    }
+}
+
 /// M6 U5's measure-first row: the mix at Mobile-Low's settings, its 24 voices playing through the shipped mix in a
 /// room of the shipped `shelter`, on two reverbs, on one, and with no room at all; the kill line is two reverbs
 /// costing over 2% of real time. Each arm is timed in turn within a round, so a load that comes and goes falls on

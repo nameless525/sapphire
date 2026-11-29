@@ -143,6 +143,73 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     rooms_cross_with_no_allocation(1);
     the_master_limits_with_no_allocation();
     occlusion_moves_with_no_allocation();
+    streams_play_loop_and_close_with_no_allocation();
+}
+
+/// Streams (M6 U8a): half the pool's rings looping, at pitches that step over frames, and a few played once
+/// through, then half stopped, all mixed as the audio-IO worker refills their rings between blocks: the mix
+/// allocates nothing, with streams open, refilling, going round their loops and ending. What the worker allocates
+/// is lewton's, on its own thread, which this prints: each packet's samples.
+fn streams_play_loop_and_close_with_no_allocation() {
+    use std::sync::Arc;
+
+    use sapphire_assets::sound::{Sound, VorbisPackets};
+    use sapphire_audio::MAX_STREAMS;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../content/third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
+    let vorbis = std::fs::read(path).unwrap();
+    let sound = Arc::new(Sound::from_vorbis(vorbis.clone()).unwrap());
+    let mut backend = KiraBackend::<OfflineOutput>::new(RATE).unwrap();
+    backend.add_streamed_sound(SOUND, Arc::clone(&sound));
+    let streams = MAX_STREAMS as u32 / 2;
+    for n in 0..streams + 4 {
+        let params = VoiceParams { gain_db: -24.0, pitch: 0.8 + 0.03 * n as f32, ..VoiceParams::NEUTRAL };
+        let start = VoiceStart { looped: n < streams, ..VoiceStart::once(params, false) };
+        backend.start_voice(VoiceSlot(n), SOUND, BusId::category(Bus::Sfx), start).unwrap();
+    }
+    let mut buffer = vec![0.0; 1_024 * 2];
+    let mut mixing = 0;
+    // About four times round the sound.
+    for block in 0..4 * sound.frames as usize / 1_024 {
+        if block == 40 {
+            for n in 0..streams / 2 {
+                backend.stop_voice(VoiceSlot(n), sapphire_audio::STOP_FADE);
+            }
+        }
+        assert!(backend.settle_streams());
+        let ((), mixed) = count_in_scope(|| backend.output_mut().render_into(&mut buffer));
+        mixing += mixed.allocations;
+    }
+    assert!(backend.settle_streams());
+    let stats = backend.streams();
+    assert_eq!(stats.underruns, 0);
+    assert_eq!(stats.open, streams - streams / 2, "the stopped and the played out gave their rings back");
+    assert_eq!(mixing, 0, "the mix allocated with streams playing, which the audio callback must never do");
+
+    // The worker's own: decoding the file a packet at a time, as it does. Its first packet reads the headers, as
+    // each open and each seam into a region does; the rest are what a second of streaming costs.
+    let mut packets = VorbisPackets::new(vorbis.as_slice());
+    let (first, opening) = count_in_scope(|| packets.next_packet().unwrap().expect("a packet").len());
+    let mut samples = 0;
+    let ((), decoding) = count_in_scope(|| {
+        while let Some(packet) = packets.next_packet().unwrap() {
+            samples += packet.len();
+        }
+    });
+    assert_eq!(first + samples, sound.frames as usize * sound.channels as usize);
+    let seconds = (samples / sound.channels as usize) as f64 / f64::from(sound.sample_rate);
+    #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+    {
+        println!(
+            "the audio-IO worker: {} allocations, {} KiB, to open a stream; then {:.0} allocations, {:.0} KiB, a \
+             second of audio decoded",
+            opening.allocations,
+            opening.bytes / 1024,
+            decoding.allocations as f64 / seconds,
+            decoding.bytes as f64 / seconds / 1024.0
+        );
+    }
 }
 
 /// Occlusion (M6 U6) moving through the real mixer and the shipped mix's curve: 24 voices on 24 emitters, each

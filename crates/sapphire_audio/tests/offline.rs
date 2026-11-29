@@ -637,3 +637,250 @@ mod through_the_system {
         assert_eq!(system.stats().cues_played, 1);
     }
 }
+
+/// Streamed sounds (M6 U8a): a cooked file played through a ring the audio-IO worker fills, against the same file
+/// decoded whole. An offline render runs far faster than real time, so it renders a block shorter than a ring at a
+/// time and lets the worker fill every ring between (`KiraBackend::settle_streams`), as a device's pace would.
+mod streams {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use sapphire_audio::{MAX_STREAMS, RING_SAMPLES, StartError};
+
+    use super::*;
+
+    /// Stereo at 44.1 kHz, so it resamples into the 48 kHz mix even at its own pitch.
+    const BELL: &str = "third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg";
+    /// A stem of the placeholder score: mono at 24 kHz, 8 s.
+    const PULSE: &str = "audio/generated/music/lantern_pulse.ogg";
+    /// A block of the render: well inside a stereo ring at any pitch here.
+    const BLOCK: usize = 2_048;
+
+    fn cooked(path: &str) -> Arc<Sound> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content").join(path);
+        Arc::new(Sound::from_vorbis(std::fs::read(path).expect("the sample")).expect("it cooks"))
+    }
+
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    /// `frames` frames a block at a time, the worker filling every ring before each.
+    fn render_streamed(backend: &mut KiraBackend<OfflineOutput>, frames: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames * 2);
+        for block in (0..frames).step_by(BLOCK) {
+            assert!(backend.settle_streams(), "the worker fills every ring");
+            out.extend(backend.output_mut().render(BLOCK.min(frames - block)));
+        }
+        out
+    }
+
+    /// The same blocks, with no worker to wait for.
+    fn render_whole(backend: &mut KiraBackend<OfflineOutput>, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .step_by(BLOCK)
+            .flat_map(|block| backend.output_mut().render(BLOCK.min(frames - block)))
+            .collect()
+    }
+
+    fn mixer_of(mix: &Mix) -> KiraBackend<OfflineOutput> {
+        let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("an offline mixer");
+        backend.set_mix(mix).expect("room for the mix");
+        backend
+    }
+
+    /// A streamed sound plays what the whole sound does, sample for sample, through the shipped mix: at its own
+    /// pitch and another, from its start and from part way in, once through and round its loop several times, a
+    /// ring's worth many times over. Each sound is within full scale, so held whole it's on the 16-bit grid a
+    /// stream's samples are (one past full scale is held as decoded, and streamed differs by under half a step).
+    #[test]
+    fn a_streamed_sound_plays_the_whole_sounds_samples() {
+        for path in [BELL, PULSE] {
+            let sound = cooked(path);
+            let decoded = sound.decode().unwrap();
+            assert!(decoded.samples.iter().all(|sample| sample.abs() <= 1.0), "{path} is within full scale");
+            let seconds = f64::from(sound.frames) / f64::from(sound.sample_rate);
+            for (pitch, from_seconds, looped) in [
+                (1.0, 0.0, false),
+                (1.37, 0.0, false),
+                (1.0, seconds * 0.4, false),
+                (1.0, 0.0, true),
+                (0.83, seconds * 0.6, true),
+                (1.37, seconds * 0.25, true),
+            ] {
+                let start = VoiceStart {
+                    params: VoiceParams { pitch, gain_db: -6.0, ..NEUTRAL },
+                    frozen: false,
+                    from_seconds,
+                    looped,
+                    fade_in: Duration::ZERO,
+                };
+                let rounds = if looped { 3.5 } else { 1.2 };
+                let frames = (f64::from(RATE) * seconds * rounds / f64::from(pitch)) as usize;
+                let case = format!("{path} at pitch {pitch}, from {from_seconds:.2} s, looped {looped}");
+
+                let mut whole = mixer_of(&shipped());
+                whole.add_sound(SOUND, &decoded);
+                whole.start_voice(VoiceSlot(0), SOUND, SFX, start).unwrap();
+                let expected = render_whole(&mut whole, frames);
+
+                let mut streamed = mixer_of(&shipped());
+                streamed.add_streamed_sound(SOUND, Arc::clone(&sound));
+                streamed.start_voice(VoiceSlot(0), SOUND, SFX, start).unwrap();
+                let heard = render_streamed(&mut streamed, frames);
+
+                assert!(heard.iter().any(|sample| *sample != 0.0), "{case}: it plays");
+                assert!(bits(&heard) == bits(&expected), "{case}: not the whole sound's samples");
+                assert!(streamed.settle_streams());
+                let stats = streamed.streams();
+                assert_eq!(stats.underruns, 0, "{case}");
+                // Played out, it gave its ring back; looping, it holds it.
+                assert_eq!(stats.open, u32::from(looped), "{case}");
+            }
+        }
+    }
+
+    /// With the worker held, a stream's voice plays its ring out, then silence a buffer at a time, counting each,
+    /// and goes on from where it stopped once the worker fills its ring again: the whole sound's samples with a
+    /// gap of whole buffers in them. Through the plain mix, quiet enough that nothing but delay is between the
+    /// voice and the output.
+    #[test]
+    fn a_starved_stream_plays_silence_counts_it_and_goes_on_where_it_was() {
+        /// kira's buffer, which a voice sits out whole.
+        const BUFFER: usize = 128;
+        let sound = cooked(BELL);
+        let quiet = VoiceParams { gain_db: -12.0, ..NEUTRAL };
+        let start = VoiceStart { looped: true, ..VoiceStart::once(quiet, false) };
+        let frames = RATE as usize * 2;
+
+        let mut whole = mixer_of(&Mix::plain());
+        whole.add_sound(SOUND, &sound.decode().unwrap());
+        whole.start_voice(VoiceSlot(0), SOUND, SFX, start).unwrap();
+        let expected = render_whole(&mut whole, frames);
+
+        let mut streamed = mixer_of(&Mix::plain());
+        streamed.add_streamed_sound(SOUND, Arc::clone(&sound));
+        streamed.start_voice(VoiceSlot(0), SOUND, SFX, start).unwrap();
+        let mut heard = render_streamed(&mut streamed, 2 * BLOCK);
+        streamed.hold_streams(true);
+        assert!(!streamed.settle_streams(), "a held worker settles nothing");
+        // More than its ring holds.
+        heard.extend(render_whole(&mut streamed, RING_SAMPLES + 4 * BLOCK));
+        let underruns = streamed.streams().underruns as usize;
+        assert!(underruns >= 4 * BLOCK / BUFFER, "{underruns} buffers sat out");
+        streamed.hold_streams(false);
+        heard.extend(render_streamed(&mut streamed, frames - heard.len() / 2));
+        assert_eq!(streamed.streams().underruns as usize, underruns, "and none once it's filled");
+
+        let gap = underruns * BUFFER * 2;
+        let (heard, expected) = (bits(&heard), bits(&expected));
+        let first =
+            heard.iter().zip(&expected).position(|(heard, expected)| heard != expected).expect("a gap");
+        assert!(heard[first..first + gap].iter().all(|&sample| f32::from_bits(sample) == 0.0), "silence");
+        let after = heard.len() - first - gap;
+        assert!(heard[first + gap..] == expected[first..first + after], "on from where it stopped");
+        // Its ring played out first: at the hold it held at least a full ring less the second block's frames (the
+        // worker may have topped it up since), and played it down to a buffer's need, so the gap is after that
+        // many frames' play and before a full ring's, give or take a buffer and the mix's delay.
+        let step = f64::from(sound.sample_rate) / f64::from(RATE);
+        let ring = RING_SAMPLES / sound.channels as usize;
+        let held = ring - (BLOCK as f64 * step).ceil() as usize;
+        let at_least = 2 * BLOCK + (held as f64 / step) as usize - 3 * BUFFER;
+        let at_most = 2 * BLOCK + (ring as f64 / step) as usize + BLOCK;
+        assert!((2 * at_least..2 * at_most).contains(&first), "the gap at sample {first}");
+    }
+
+    /// The pool's most streams, every one looping at its own pitch, play with no underrun as the worker runs
+    /// freely; one more is refused as a full mixer is; stopped, they give their rings back. The rings are made
+    /// with the first streamed sound and counted as decoded audio the mixer holds.
+    #[test]
+    fn the_pools_most_streams_play_without_underrun_and_one_more_is_refused() {
+        let mut backend = mixer_of(&shipped());
+        assert_eq!(backend.streams().rings, 0, "no streamed sound, no rings and no worker");
+        backend.add_streamed_sound(SOUND, cooked(BELL));
+        let stats = backend.streams();
+        let ring_bytes = (MAX_STREAMS * RING_SAMPLES * 4) as u64;
+        assert_eq!((stats.rings as usize, stats.open, stats.ring_bytes), (MAX_STREAMS, 0, ring_bytes));
+        assert_eq!(backend.decoded_bytes(), ring_bytes, "the rings are decoded audio the mixer holds");
+        for n in 0..MAX_STREAMS as u32 {
+            let params = VoiceParams { gain_db: -30.0, pitch: 0.9 + 0.02 * n as f32, ..NEUTRAL };
+            let start = VoiceStart { looped: true, ..VoiceStart::once(params, false) };
+            backend.start_voice(VoiceSlot(n), SOUND, SFX, start).unwrap();
+        }
+        let one_more = VoiceStart::once(NEUTRAL, false);
+        assert_eq!(
+            backend.start_voice(VoiceSlot(MAX_STREAMS as u32), SOUND, SFX, one_more),
+            Err(StartError::MixerFull)
+        );
+        let heard = render_streamed(&mut backend, RATE as usize * 3);
+        assert!(heard.iter().any(|sample| *sample != 0.0));
+        let stats = backend.streams();
+        assert_eq!((stats.open as usize, stats.underruns), (MAX_STREAMS, 0));
+        assert!(stats.audio_nanos > 0 && stats.decode_nanos > 0, "{stats:?}");
+        #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+        {
+            println!(
+                "{MAX_STREAMS} streams: the worker's passes took {:.3}% of the audio they wrote (a debug build under \
+                 load, settled every block, with no wake or park: relative only, and not kira's idle figure)",
+                stats.decode_load() * 100.0
+            );
+        }
+
+        for n in 0..MAX_STREAMS as u32 {
+            backend.stop_voice(VoiceSlot(n), STOP_FADE);
+        }
+        let _fading = render_streamed(&mut backend, BLOCK);
+        assert!(backend.settle_streams());
+        assert_eq!(backend.streams().open, 0, "stopped, they gave their rings back");
+        backend.start_voice(VoiceSlot(0), SOUND, SFX, VoiceStart::once(NEUTRAL, false)).unwrap();
+        assert_eq!(backend.streams().open, 1, "and a ring opens again");
+    }
+
+    /// Through the system: a cue on a streamed sound plays it, and the streams' counters reach the stats, its rings
+    /// the only decoded audio the mixer holds.
+    #[test]
+    fn a_cue_plays_a_streamed_sound_through_the_system() {
+        let mut system = AudioSystem::new(mixer_of(&shipped()));
+        let bell = cooked(BELL);
+        let encoded = bell.vorbis.len() as u64;
+        system.add_streamed_sound(SOUND, bell);
+        system.add_cue(
+            CUE,
+            Cue {
+                play: CueNode::one_of(vec![SOUND]),
+                attenuation: None,
+                bus: Bus::Sfx,
+                hitstop: HitstopResponse::Ignore,
+                ..Cue::default()
+            },
+        );
+        let mut rng = CueRng::new(1);
+        let requests = [CueRequest::new(CUE, CueTarget::Flat)];
+        let mut heard = Vec::new();
+        for frame in 0..30 {
+            let cues: &[CueRequest] = if frame == 0 { &requests } else { &[] };
+            system.update(
+                &AudioFrame {
+                    dt: GAME_FRAME as f32 / RATE as f32,
+                    listener: Listener::default(),
+                    world_time_scale: 1.0,
+                    snapshots: &[],
+                    emitters: &[],
+                    cues,
+                    lines: &[],
+                    speech: None,
+                    music: None,
+                    rooms: sapphire_audio::Rooms::NONE,
+                },
+                &mut rng,
+            );
+            assert!(system.backend_mut().settle_streams());
+            heard.extend(system.backend_mut().output_mut().render(GAME_FRAME));
+        }
+        assert!(rms(&left(&heard)) > 0.001, "it plays");
+        let stats = system.stats();
+        assert_eq!((stats.cues_played, stats.streams.underruns), (1, 0));
+        assert_eq!(stats.decoded_bytes, stats.streams.ring_bytes, "nothing decoded whole");
+        assert_eq!(stats.streams.encoded_bytes, encoded, "and the cooked file held, counted beside it");
+    }
+}

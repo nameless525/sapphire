@@ -1,5 +1,5 @@
-//! How far the heroine's planted feet slide over the ground (M6 A7, A7b), with no GPU and no cook read: the
-//! look-dev character and her key-pose clips cooked here in memory as the cooker cooks them, her shipped
+//! How far the heroine's planted feet slide over the ground (M6 A7, A7b, A7c), with no GPU and no cook read:
+//! the look-dev character and her key-pose clips cooked here in memory as the cooker cooks them, her shipped
 //! graph compiled as the cook compiles it (with its fit, and without), a real controller on a flat floor
 //! driven by a stick as the sandbox's `--graph` scripts drive one, and the graph, then foot IK on that
 //! floor, posed as `GraphDriver::pose_frame` poses her (handed her facing, for the fit's lean) and as the
@@ -507,13 +507,17 @@ fn measure(
 }
 
 fn cases() -> Vec<Drive> {
-    let mut cases: Vec<Drive> = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.8, 4.5, 5.0, 6.0]
+    let mut cases: Vec<Drive> = [0.5, 0.75, 1.0, 1.5, 2.0, 2.25, 2.5, 3.0, 3.8, 4.5, 5.0, 6.0]
         .into_iter()
         .map(|speed| Drive::Steady { speed, angle: 0.0 })
         .collect();
     cases.extend([
         Drive::Steady { speed: 3.0, angle: 60.0 },
         Drive::Steady { speed: 3.0, angle: 90.0 },
+        Drive::Steady { speed: 3.0, angle: 30.0 },
+        Drive::Steady { speed: 3.0, angle: 45.0 },
+        Drive::Steady { speed: 0.5, angle: 90.0 },
+        Drive::Steady { speed: 1.0, angle: 90.0 },
         Drive::Steady { speed: 1.0, angle: 180.0 },
         Drive::Start,
         Drive::Stop,
@@ -522,41 +526,35 @@ fn cases() -> Vec<Drive> {
     cases
 }
 
-/// The cases brought under 2 cm, by name: the steady strides from 1 to 6 m/s and the step back (A7), the
-/// start and the stop (A7b), and the 160° turn (A7c's turn step). What's left over the line is printed with the rest, held to no worse than
-/// before and under its [`HELD`] ceiling.
-const UNDER_THE_LINE: [&str; 13] = [
-    "1 m/s",
-    "1.5 m/s",
-    "2 m/s",
-    "2.5 m/s",
-    "3 m/s",
-    "3.8 m/s",
-    "4.5 m/s",
-    "5 m/s",
-    "6 m/s",
-    "1 m/s back",
-    "start 0 to 4",
-    "stop 4 to 0",
-    "160° turn at 4",
-];
+/// What's still over the line, off the cases the plan names, by name, and the most its worst span may
+/// slide, millimetres (M6 A7c): each its head's number and 5 mm, so a regression past a few millimetres
+/// turns it red and another machine's rounding doesn't (3 m/s at 30° 76.1, at 45° 74.0; walking sideways at
+/// 0.5 m/s 224.2 and at 1 m/s 149.1; at A7c's base, bc06e2344, 80.0, 74.0, 387.8 and 190.0). A strafe
+/// between ahead and the diagonal mixes the forward gaits' long stance with the diagonal's short one, and a
+/// slow one sideways plays the diagonal near its rate's clamp; the clip cap leaves one more sample, and
+/// walking diagonals take two (the cap's open question in m6-plan's deferred list).
+const HELD: [(&str, f32); 4] =
+    [("3 m/s at 30°", 81.1), ("3 m/s at 45°", 79.0), ("0.5 m/s at 90°", 229.2), ("1 m/s at 90°", 154.1)];
 
-/// What's still over the line, by name, and the most its worst span may slide, millimetres: what A7b
-/// measured with a little room (71.0 at 0.5 m/s, 30.3 at 60°, 30.7 at 90° and 60.2 for the turn), so
-/// what it brought down stays down. The slowest walk plays at its rate's clamp, the strafes drag a
-/// rolling ball late in the stance, and the turn's step lets go of a planted ball. The slow walk alone (M6
-/// A7c) slides the strafes 45.7 and 37.3 mm, the walk's long stance bleeding further into the diagonal's,
-/// so they're held 5 mm over those until the crossing share brings them under the line.
-const HELD: [(&str, f32); 3] = [("0.5 m/s", 75.0), ("3 m/s at 60°", 50.7), ("3 m/s at 90°", 42.3)];
+/// The least planted spans each foot makes over a case's window: on a steady stride, two at 0.5 m/s, where
+/// the slow end's walk steps about every 1.4 s a foot, and three from 1 m/s; one through a start, a stop
+/// or a turn.
+fn least_spans_a_foot(drive: Drive) -> usize {
+    match drive {
+        Drive::Steady { speed, .. } if speed < 1.0 => 2,
+        Drive::Steady { .. } => 3,
+        _ => 1,
+    }
+}
 
-/// The least planted spans a steady case's feet make over its window, both feet together: the slowest
-/// stride the line holds, 0.5 m/s, plays the slow walk, stepping about every 1.4 s a foot (M6 A7c; 6 while 1 m/s
-/// was the slowest, about once a second a foot).
-const LEAST_SPANS: usize = 5;
-
-/// The table: each case's worst and median slide in millimetres before the fit and after, and the worst
-/// span's foot and tick after; each case in [`UNDER_THE_LINE`] slides under 2 cm, none slides further
-/// than it did before, and none past its [`HELD`] ceiling.
+/// The table: each case's worst and median slide in millimetres before the fit and after, the planted
+/// spans, each foot's planted ticks within the window (printed, not asserted), and the worst span's foot
+/// and tick after. Every case slides under 2 cm, but what [`HELD`] holds under its ceiling: the steady
+/// strides from 1 to 6 m/s and the step back (A7), the start and the stop (A7b), and the slow end, the
+/// strides between, both strafes and the 160° turn (A7c). On every case, each foot plants at least its
+/// floor ([`least_spans_a_foot`]) and three quarters of the fit-off run's spans; where the fit-off run
+/// shuffles, its spans few and long (0.5 m/s, the strafes, walking sideways), three quarters of them is
+/// merely the looser of the two, and the floor binds.
 #[test]
 fn the_heroines_planted_feet_keep_pace_with_the_controller() {
     let heroine = Heroine::load();
@@ -564,58 +562,63 @@ fn the_heroines_planted_feet_keep_pace_with_the_controller() {
         heroine.clips.iter().map(|(id, bytes)| (*id, Clip::read(bytes).expect("a clip"))).collect();
     let table = Table(clips);
     println!(
-        "{:<18} {:>9} {:>9} {:>9} {:>9} {:>6} {:>6}  worst span",
-        "case", "before", "median", "after", "median", "spans", "speed"
+        "{:<18} {:>9} {:>9} {:>9} {:>9} {:>6} {:>7} {:>6}  worst span",
+        "case", "before", "median", "after", "median", "spans", "planted", "speed"
     );
-    let summary = |measured: Measured| {
-        let mut spans = measured.spans;
-        spans.sort_by(|a, b| a.metres.total_cmp(&b.metres));
-        let median = spans.get(spans.len() / 2).map_or(0.0, |span| span.metres);
-        (spans.last().copied(), median, spans.len(), measured.speed)
-    };
     let mut over = Vec::new();
     for drive in cases() {
-        let (before, before_median, before_count, _) =
+        let window = SETTLE..drive.ticks();
+        let summary = |measured: Measured| {
+            let mut spans = measured.spans;
+            spans.sort_by(|a, b| a.metres.total_cmp(&b.metres));
+            let median = spans.get(spans.len() / 2).map_or(0.0, |span| span.metres);
+            let a_foot = |foot: usize| spans.iter().filter(|span| span.foot == foot).count();
+            // Each foot's planted ticks within the window, left and right: what the footsteps hear. Printed
+            // for the table, not asserted: the spans' count below is what holds a hovering foot.
+            let planted = |foot: usize| -> u32 {
+                spans
+                    .iter()
+                    .filter(|span| span.foot == foot)
+                    .map(|span| span.ended.min(window.end).saturating_sub(span.began.max(window.start)))
+                    .sum()
+            };
+            (spans.last().copied(), median, [a_foot(0), a_foot(1)], measured.speed, [planted(0), planted(1)])
+        };
+        let (before, before_median, before_spans, _, _) =
             summary(measure(&heroine, &heroine.unfitted, &table, drive));
-        let (after, after_median, count, speed) = summary(measure(&heroine, &heroine.program, &table, drive));
+        let (after, after_median, spans, speed, planted) =
+            summary(measure(&heroine, &heroine.program, &table, drive));
         let worst = |span: Option<Slid>| span.map_or(0.0, |span| span.metres);
         let foot = |slid: &Slid| if slid.foot == 0 { "left" } else { "right" };
         println!(
-            "{:<18} {:>7.1}mm {:>7.1}mm {:>7.1}mm {:>7.1}mm {:>6} {:>6.2}  {}",
+            "{:<18} {:>7.1}mm {:>7.1}mm {:>7.1}mm {:>7.1}mm {:>6} {:>7} {:>6.2}  {}",
             drive.name(),
             worst(before) * 1e3,
             before_median * 1e3,
             worst(after) * 1e3,
             after_median * 1e3,
-            count,
+            format!("{}/{}", spans[0], spans[1]),
+            format!("{}/{}", planted[0], planted[1]),
             speed,
             after.map_or_else(String::new, |span| format!("{} from tick {}", foot(&span), span.began)),
         );
         let name = drive.name();
-        if UNDER_THE_LINE.contains(&name.as_str()) {
-            if worst(after) >= 0.02 {
-                over.push(format!("{name}: {:.1} mm", worst(after) * 1e3));
+        match HELD.iter().find(|(held, _)| *held == name).map(|(_, most)| *most) {
+            Some(most) if worst(after) * 1e3 > most => {
+                over.push(format!("{name}: {:.1} mm, past its {most} mm", worst(after) * 1e3));
             }
-            // Its feet plant, about a span a foot a step on a steady stride, and as often as they did
-            // before: a sole that hovers past the plant's 5 mm slides nothing and would pass the line.
-            let steady = matches!(drive, Drive::Steady { .. });
-            if (steady && count < LEAST_SPANS) || count * 4 < before_count * 3 {
-                over.push(format!("{name}: {count} planted spans after the fit, {before_count} before"));
-            }
-        } else {
-            if worst(after) > worst(before) + 0.005 {
+            Some(_) => {}
+            None if worst(after) >= 0.02 => over.push(format!("{name}: {:.1} mm", worst(after) * 1e3)),
+            None => {}
+        }
+        // Each foot plants at least its floor and three quarters of the fit-off run's spans: a sole that
+        // hovers past the plant's 5 mm slides nothing and would pass the line.
+        for side in 0..2 {
+            if spans[side] < least_spans_a_foot(drive) || spans[side] * 4 < before_spans[side] * 3 {
                 over.push(format!(
-                    "{name}: {:.1} mm after the fit, {:.1} before",
-                    worst(after) * 1e3,
-                    worst(before) * 1e3
+                    "{name}: foot {side} planted {} spans after the fit, {} before",
+                    spans[side], before_spans[side]
                 ));
-            }
-            match HELD.iter().find(|(held, _)| *held == name).map(|(_, most)| *most) {
-                Some(most) if worst(after) * 1e3 > most => {
-                    over.push(format!("{name}: {:.1} mm, past its {most} mm", worst(after) * 1e3));
-                }
-                Some(_) => {}
-                None => over.push(format!("{name}: neither under the line nor held")),
             }
         }
     }

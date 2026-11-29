@@ -123,7 +123,10 @@
 // they play a cutscene from a fight. `arena-ultimate-chop` plays the player's ultimate (M3 Q3b) on the
 // arena's own stage, the only scene in a move's cinematic. `arena-skirmish` plays eight fighters (M3 B1), on
 // the director. `arena-boss` plays a boss (M3 B3), just past the phase where it enrages, with its bar and
-// phase marks. `arena-captain` draws two kinds of enemy at once, each as itself (M3 B3b).
+// phase marks. `arena-captain` draws two kinds of enemy at once, each as itself (M3 B3b). `traverse-*` (M6 A16b)
+// stand the traversal course in the square as stone blocks (`--zone-blocks`), the only scenes that do, on the
+// director, whose climbing rig is what they show: a climb, a mantle and a glide. The course is a zone code
+// builds, so they play in the development sandbox (`dev: true`).
 // `color-vision-telegraph` alone shows the colour-vision view (`--color-vision`, M4 A5; off, every other
 // scene's, builds and draws nothing): an enemy's wind-up and its mark as a deuteranope sees them.
 //
@@ -1415,6 +1418,33 @@
                        "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32",
                        "--character-shadows", "own"],
                 ci_seconds: (lavapipe: 45.2, warp: 90.4),
+            ),
+            // Halfway up the climbing wing's south face, past its outside corner, hands and feet on the face (M6 A16b).
+            (
+                name: "traverse-climb",
+                ticks: 1110,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-climb.sreplay",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
+                dev: true,
+                ci_seconds: (lavapipe: 73.3, warp: 130.5),
+            ),
+            // Halfway through a mantle onto the course's 2 m ledge, its clip in place on A15's table (M6 A16b).
+            (
+                name: "traverse-mantle",
+                ticks: 228,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-mantle.sreplay",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
+                dev: true,
+                ci_seconds: (lavapipe: 16.4, warp: 57.8),
+            ),
+            // Gliding off the climbing wall's top, the town's roofs below (M6 A16b).
+            (
+                name: "traverse-glide",
+                ticks: 1080,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-glide.sreplay",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
+                dev: true,
+                ci_seconds: (lavapipe: 42.8, warp: 109.9),
             ),
             (
                 name: "materials-day",

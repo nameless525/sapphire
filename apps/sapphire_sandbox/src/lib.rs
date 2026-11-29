@@ -328,7 +328,8 @@
 //!   says how it went.
 //! - `--zone-blocks` (with `--arena` and `--replay`): stands the replay's zone in the square as stone
 //!   blocks, its box colliders, for look-dev (M6 A16b). The traversal course is a zone code builds, so
-//!   its replays (`tests/replays/course-*.sreplay`) set up only in a `dev` build.
+//!   its replays (`tests/replays/course-*.sreplay`) set up only in a `dev` build. The golden scenes
+//!   `traverse-climb`, `traverse-mantle` and `traverse-glide` show it, in the development sandbox.
 //! - `--graph <script>` (with `--look-dev`, without `--clip`): plays the animation graph on the
 //!   character from a scripted input (M2 N3, `anim_graph.rs`): `stand`, `walk`, `run`, `strafe`, `back`,
 //!   `jump`, `cancel`, `hitstop`, `flinch` or `cut`, at fixed ticks, with a controller and a simulation

@@ -53,6 +53,10 @@ struct Row {
     gates: Gates,
     #[serde(default)]
     ci_seconds: Option<CiSeconds>,
+    /// Whether it plays in the development sandbox (`--features dev`) rather than the shipping one: only for a
+    /// scene that needs what a development build alone carries, such as a zone code builds (M6 A16b).
+    #[serde(default)]
+    dev: bool,
 }
 
 /// A scene's own FLIP gates, each the default's where absent.
@@ -162,7 +166,7 @@ impl Row {
         ]);
         args.extend(base.iter().cloned());
         args.extend(self.args);
-        Ok(Scene { name: self.name, args, thresholds, ci_seconds: self.ci_seconds })
+        Ok(Scene { name: self.name, args, thresholds, ci_seconds: self.ci_seconds, dev: self.dev })
     }
 }
 
@@ -222,9 +226,13 @@ mod tests {
         let scenes = resolve(
             "(name: \"plain\", ticks: 90, base: \"pins\", args: [\"--fog\", \"off\"]), \
              (name: \"wide\", size: \"1280x720\", ticks: 2, base: \"pins\", gates: (mean: 0.005), \
-              ci_seconds: (lavapipe: 1.5, warp: 2.0))",
+              ci_seconds: (lavapipe: 1.5, warp: 2.0), dev: true)",
         )
         .unwrap();
+        assert!(
+            !scenes[0].dev && scenes[1].dev,
+            "a row plays in the shipping sandbox unless it says `dev: true`"
+        );
         assert_eq!(
             scenes[0].args,
             ["--size", "640x360", "--capture-ticks", "90", "--ao", "off", "--fog", "off"]

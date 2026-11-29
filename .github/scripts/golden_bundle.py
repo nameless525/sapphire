@@ -13,6 +13,9 @@ import tarfile
 
 FAMILIES = {"vulkan-lavapipe": "", "dx12-warp": ".exe"}
 FORMAT = 1
+# The shipping sandbox, the development one (`--features dev`, which the scenes that say `dev: true` play in,
+# M6 A16b) and the testkit.
+EXECUTABLES = ("sapphire_sandbox", "sapphire_sandbox_dev", "sapphire_testkit")
 
 
 def digest(path: Path) -> str:
@@ -39,6 +42,10 @@ def safe_name(name: str) -> bool:
 CONTENT = "target/bench/ci/with-content/desktop"
 
 
+def executables(suffix: str) -> set:
+    return {f"bin/{executable}{suffix}" for executable in EXECUTABLES}
+
+
 def cook_files(content: Path, prefix: str, cook: str) -> dict:
     if not (content / "shared.spack").is_file():
         raise ValueError(f"The completed {cook} cook in {content} must contain shared.spack")
@@ -54,7 +61,7 @@ def cook_files(content: Path, prefix: str, cook: str) -> dict:
 def create(workspace: Path, archive: Path, commit: str, family: str, content: str = CONTENT) -> dict:
     suffix = FAMILIES[family]
     files = {}
-    for executable in ("sapphire_sandbox", "sapphire_testkit"):
+    for executable in EXECUTABLES:
         name = executable + suffix
         files[f"bin/{name}"] = workspace / "target" / "debug" / name
     if family == "dx12-warp":
@@ -71,7 +78,7 @@ def create(workspace: Path, archive: Path, commit: str, family: str, content: st
             "bytes": path.stat().st_size,
             "sha256": digest(path),
             # Artifact transport loses filesystem modes; the inner tar restores these.
-            "mode": 0o755 if name in {f"bin/sapphire_sandbox{suffix}", f"bin/sapphire_testkit{suffix}"} else 0o644,
+            "mode": 0o755 if name in executables(suffix) else 0o644,
         }
     manifest = {"format": FORMAT, "commit": commit, "family": family, "files": records}
     encoded = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
@@ -113,7 +120,7 @@ def unpack(archive: Path, destination: Path, commit: str, family: str) -> dict:
         if not isinstance(records, dict) or set(records) != {m.name for m in members if m.name != "manifest.json"}:
             raise ValueError("Golden manifest and archive inventory differ")
         suffix = FAMILIES[family]
-        required = {f"bin/sapphire_sandbox{suffix}", f"bin/sapphire_testkit{suffix}", "content/shared.spack"}
+        required = executables(suffix) | {"content/shared.spack"}
         if family == "dx12-warp":
             required.add("bin/d3d10warp.dll")
         allowed_bins = required | {"bin/sapphire_sandbox.pdb"}
@@ -126,7 +133,7 @@ def unpack(archive: Path, destination: Path, commit: str, family: str) -> dict:
             if member.name == "manifest.json":
                 continue
             record = records[member.name]
-            executable = member.name in {f"bin/sapphire_sandbox{suffix}", f"bin/sapphire_testkit{suffix}"}
+            executable = member.name in executables(suffix)
             if (
                 not isinstance(record, dict)
                 or not safe_name(member.name)

@@ -263,6 +263,13 @@ pub fn desktop_build(app: &App, options: &Options) -> anyhow::Result<(content::C
     desktop::prepare(app, options)
 }
 
+/// Builds the app for the host with `options` alone, cooking nothing, and copies it for this run (`golden`'s
+/// development sandbox, beside [`desktop_build`]'s, M6 A16b): each run's copy is its own, so the two builds,
+/// which leave their executables at one path, never replace each other's. Keep it alive while the app runs.
+pub fn host_executable(app: &App, options: &Options) -> anyhow::Result<HostExecutable> {
+    HostExecutable::for_app(app, options)
+}
+
 /// The environment host builds need: only macOS needs any (see `macos::build_env`).
 pub fn host_build_env() -> anyhow::Result<Vec<(&'static str, OsString)>> {
     desktop::build_env()

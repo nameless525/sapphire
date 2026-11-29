@@ -252,8 +252,17 @@ jobs:
           shared-key: golden
           env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
           save-if: ${{ env.SAVE_RUST_CACHE }}
+      # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
+      # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
+      # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
       - name: Build capture executables
-        run: cargo build --package sapphire_sandbox --package sapphire_testkit --locked
+        shell: bash
+        run: |
+          suffix=
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          cargo build --package sapphire_sandbox --features dev --locked
+          cp "target/debug/sapphire_sandbox$suffix" "target/debug/sapphire_sandbox_dev$suffix"
+          cargo build --package sapphire_sandbox --package sapphire_testkit --locked
       # The content and the benchmark's `ci` district beside it, which three scenes draw (M5 X4).
       - name: Cook the desktop content and the district
         run: cargo --locked xtask --locked bench-content --with-content
@@ -298,8 +307,17 @@ jobs:
           shared-key: golden
           env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
           save-if: ${{ env.SAVE_RUST_CACHE }}
+      # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
+      # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
+      # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
       - name: Build capture executables
-        run: cargo build --package sapphire_sandbox --package sapphire_testkit --locked
+        shell: bash
+        run: |
+          suffix=
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          cargo build --package sapphire_sandbox --features dev --locked
+          cp "target/debug/sapphire_sandbox$suffix" "target/debug/sapphire_sandbox_dev$suffix"
+          cargo build --package sapphire_sandbox --package sapphire_testkit --locked
       # The content and the benchmark's `ci` district beside it, which three scenes draw (M5 X4).
       - name: Cook the desktop content and the district
         run: cargo --locked xtask --locked bench-content --with-content
@@ -555,7 +573,9 @@ jobs:
     #
     # 75 minutes (2026-11-16), where 45 held while the build cache was warm: a cold build takes 13 to 15
     # minutes and the scenes 25 to 30, and a job cancelled at its limit saves no cache, so once the cache
-    # was evicted every later run began cold and met the same limit, on main too.
+    # was evicted every later run began cold and met the same limit, on main too. `xtask golden` also
+    # builds the development sandbox for the scenes that say `dev: true` (M6 A16b): an estimated 3 to 6
+    # minutes more when cold.
     timeout-minutes: 75
     env:
       SAPPHIRE_GPU_BACKEND: metal

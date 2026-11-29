@@ -44,6 +44,7 @@ runs:
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           "target/golden-input/bin/sapphire_testkit$suffix" golden \
             --sandbox "target/golden-input/bin/sapphire_sandbox$suffix" \
+            --dev-sandbox "target/golden-input/bin/sapphire_sandbox_dev$suffix" \
             --content target/golden-input/content --goldens tests/golden --out target/golden \
             --shard "$GOLDEN_SHARD"
         else

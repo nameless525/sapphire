@@ -16,6 +16,11 @@
 // - `ci_seconds`: its median wall time in seconds in CI's golden jobs on lavapipe and WARP, which `--shard`
 //   splits their scenes by. A scene without it counts as the costliest on both, so a new one never lands on a
 //   full shard.
+// - `dev`: `true` for a scene that plays in the development sandbox (`--features dev`) rather than the
+//   shipping one, which every other scene plays in so the goldens prove what ships: only one that needs what a
+//   development build alone carries, such as a replay on a zone code builds (the traversal course, M6 A16b).
+//   `cargo xtask golden` builds that sandbox only when a scene it runs says so, and CI's golden inputs carry
+//   both (`sapphire_sandbox_dev`).
 //
 // A new golden is a row here and its Metal PNG (`cargo xtask golden --update --scene <name>`). Its first CI
 // run fails on the missing lavapipe and WARP goldens and uploads their captures with each shard's

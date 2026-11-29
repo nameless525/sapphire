@@ -70,6 +70,8 @@ pub struct Scene {
     pub thresholds: Thresholds,
     /// Its CI times on the families `--shard` splits by, once measured.
     pub ci_seconds: Option<CiSeconds>,
+    /// Whether it plays in the development sandbox ([`Paths::dev_sandbox`]), the row's `dev: true`.
+    pub dev: bool,
 }
 
 impl Scene {
@@ -97,8 +99,11 @@ pub enum Mode {
 
 /// Where the runner finds and puts things.
 pub struct Paths {
-    /// The sandbox executable.
+    /// The sandbox executable: the shipping build, which every scene plays in but those that say `dev: true`.
     pub sandbox: PathBuf,
+    /// The development sandbox (`--features dev`), for the scenes that say `dev: true`; a run that selects one
+    /// without it stops before any scene ([`needs_dev`] says whether a selection does).
+    pub dev_sandbox: Option<PathBuf>,
     /// Cooked desktop content.
     pub content: PathBuf,
     /// `tests/golden`.
@@ -177,12 +182,34 @@ pub fn run(
     let scenes = scenes(&paths.goldens)?;
     let family = std::env::var(BACKEND_ENV).ok().and_then(|backend| Family::from_backend(&backend));
     let selected = select(&scenes, selection, family)?;
-    let sandbox = |_: &Scene| {
-        let mut command = Command::new(&paths.sandbox);
+    if paths.dev_sandbox.is_none()
+        && let Some(scene) = selected.iter().find(|scene| scene.dev)
+    {
+        return Err(format!("{} plays in the development sandbox: pass --dev-sandbox <exe>", scene.name));
+    }
+    let sandbox = |scene: &Scene| {
+        let mut command = Command::new(sandbox_for(paths, scene));
         command.env(CONTENT_DIR_ENV, &paths.content);
         command
     };
     run_scenes(&selected, paths, mode, timeout, &sandbox)
+}
+
+/// The sandbox `scene` plays in: the development one for a scene that says `dev: true`, the shipping one for every
+/// other, so the goldens prove what ships. [`run`] refuses a dev scene before this with no development sandbox.
+fn sandbox_for<'p>(paths: &'p Paths, scene: &Scene) -> &'p Path {
+    match (&paths.dev_sandbox, scene.dev) {
+        (Some(dev), true) => dev,
+        _ => &paths.sandbox,
+    }
+}
+
+/// Whether any scene `selection` picks from the document in `goldens` plays in the development sandbox, with the
+/// shards split as [`run`] splits them: what `cargo xtask golden` asks before building one.
+pub fn needs_dev(goldens: &Path, selection: Selection<'_>) -> Result<bool, String> {
+    let scenes = scenes(goldens)?;
+    let family = std::env::var(BACKEND_ENV).ok().and_then(|backend| Family::from_backend(&backend));
+    Ok(select(&scenes, selection, family)?.iter().any(|scene| scene.dev))
 }
 
 /// The scenes `selection` names, in their order.
@@ -295,7 +322,9 @@ fn run_scenes(
     timeout: Duration,
     sandbox: &dyn Fn(&Scene) -> Command,
 ) -> Result<Vec<String>, String> {
-    crate::output_paths::disjoint(&paths.out, &[&paths.goldens, &paths.content, &paths.sandbox])?;
+    let mut inputs = vec![paths.goldens.as_path(), &paths.content, &paths.sandbox];
+    inputs.extend(paths.dev_sandbox.as_deref());
+    crate::output_paths::disjoint(&paths.out, &inputs)?;
     if paths.out.exists() {
         fs::remove_dir_all(&paths.out).map_err(|e| io_error("failed to empty", &paths.out, e))?;
     }
@@ -623,6 +652,7 @@ mod tests {
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
             thresholds: Thresholds::default(),
             ci_seconds: None,
+            dev: false,
         }
     }
 
@@ -929,6 +959,7 @@ mod tests {
     fn a_path_under_tests_is_found_from_the_goldens_and_exists() {
         let paths = Paths {
             sandbox: PathBuf::new(),
+            dev_sandbox: None,
             content: PathBuf::new(),
             goldens: goldens(),
             out: PathBuf::new(),
@@ -1068,6 +1099,7 @@ mod tests {
     fn rejects_unknown_scenes_and_empty_shards() {
         let paths = Paths {
             sandbox: PathBuf::from("unused"),
+            dev_sandbox: None,
             content: PathBuf::from("unused"),
             goldens: goldens(),
             out: PathBuf::from("unused"),
@@ -1079,6 +1111,48 @@ mod tests {
         let paths = Paths { goldens: PathBuf::from("unused"), ..paths };
         let missing = super::run(&paths, Mode::Compare, Selection::All, DEFAULT_SCENE_TIMEOUT).unwrap_err();
         assert!(missing.contains(document::FILE_NAME), "{missing}");
+    }
+
+    #[test]
+    fn a_shipping_scene_plays_in_the_shipping_sandbox_and_a_dev_scene_in_the_dev_one() {
+        let paths = Paths {
+            sandbox: PathBuf::from("shipping"),
+            dev_sandbox: Some(PathBuf::from("dev")),
+            content: PathBuf::new(),
+            goldens: PathBuf::new(),
+            out: PathBuf::new(),
+        };
+        let shipping = scene("shipping", &[]);
+        let dev = Scene { dev: true, ..scene("dev", &[]) };
+        assert_eq!(sandbox_for(&paths, &shipping), Path::new("shipping"));
+        assert_eq!(sandbox_for(&paths, &dev), Path::new("dev"));
+        let without = Paths { dev_sandbox: None, ..paths };
+        assert_eq!(sandbox_for(&without, &shipping), Path::new("shipping"));
+    }
+
+    #[test]
+    fn a_scene_that_asks_for_the_development_sandbox_plays_in_it() {
+        // Every committed scene that says `dev: true` needs the development sandbox, which a run without it
+        // refuses before any scene; the others play in the shipping one, so a run of them needs none.
+        let paths = Paths {
+            sandbox: PathBuf::from("unused"),
+            dev_sandbox: None,
+            content: PathBuf::from("unused"),
+            goldens: goldens(),
+            out: PathBuf::from("unused"),
+        };
+        let scenes = committed_scenes();
+        let needs = |name: &str| needs_dev(&paths.goldens, Selection::Scene(name)).unwrap();
+        let shipping = scenes.iter().find(|scene| !scene.dev).expect("a shipping scene");
+        assert!(!needs(&shipping.name));
+        let dev: Vec<&Scene> = scenes.iter().filter(|scene| scene.dev).collect();
+        assert_eq!(needs_dev(&paths.goldens, Selection::All).unwrap(), !dev.is_empty());
+        for scene in dev {
+            assert!(needs(&scene.name), "{}", scene.name);
+            let refused =
+                run(&paths, Mode::Compare, Selection::Scene(&scene.name), DEFAULT_SCENE_TIMEOUT).unwrap_err();
+            assert!(refused.contains("--dev-sandbox"), "{refused}");
+        }
     }
 
     /// The side of a fake sandbox's capture.
@@ -1228,6 +1302,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sapphire_testkit_{group}_{}", std::process::id()));
         let paths = Paths {
             sandbox: PathBuf::from("unused"),
+            dev_sandbox: None,
             content: PathBuf::from("unused"),
             goldens: dir.join("goldens"),
             out: dir.join("out"),

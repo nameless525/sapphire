@@ -18,16 +18,21 @@ use sapphire_testkit::store_shots;
 
 const USAGE: &str = "\
 Usage:
-  sapphire_testkit golden --sandbox <exe> --content <dir> --goldens <dir> --out <dir>
-                          [--update] [--scene <name> | --shard <index>/<count>]
+  sapphire_testkit golden --sandbox <exe> [--dev-sandbox <exe>] --content <dir> --goldens <dir>
+                          --out <dir> [--update] [--scene <name> | --shard <index>/<count>]
                           [--scene-timeout <seconds>]
-      Render the golden scenes with the sandbox and compare them with the goldens.
+      Render the golden scenes with the sandbox and compare them with the goldens. A scene
+      that says `dev: true` plays in --dev-sandbox, the sandbox built with `--features dev`;
+      a run that selects one without it fails before any scene.
       --shard renders slice <index> of <count> (from 1), so CI can split a backend's scenes
       across runners: split by the scenes' CI times for the family SAPPHIRE_GPU_BACKEND
       forces (vulkan: lavapipe, dx12: WARP), otherwise every <count>-th scene.
       --scene-timeout stops a scene's sandbox after that long and fails the scene
       (default 900). Each scene's output is in <out>/<scene>.log, and every scene's time
       in <out>/timings.json.
+  sapphire_testkit golden-needs-dev --goldens <dir> [--scene <name> | --shard <index>/<count>]
+      Print `dev` if a scene the same selection picks plays in the development sandbox, else
+      `shipping`: what `cargo xtask golden` asks before building one.
   sapphire_testkit store-shots --sandbox <exe> --content <dir> --tests <dir> --out <dir>
                                [--scene-timeout <seconds>]
       Draw the stores' screenshots (sapphire_testkit::store_shots) into <out>/<store>/<size>/
@@ -110,6 +115,7 @@ fn main() -> ExitCode {
 fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     match args.first().map(String::as_str) {
         Some("golden" | "store-shots") => {}
+        Some("golden-needs-dev") => return golden_needs_dev(args.split_off(1)).map(|()| Vec::new()),
         Some("measure") => return measure(&args[1..]).map(|()| Vec::new()),
         Some("compare") => return compare(&args[1..]).map(|()| Vec::new()),
         Some("flashes") => return flashes(&args[1..]),
@@ -117,7 +123,8 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         Some("scale") => return scale(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `store-shots`, `counts`, `scale`, `measure`, `compare` or `flashes` command"
+                "expected the `golden`, `golden-needs-dev`, `store-shots`, `counts`, `scale`, `measure`, `compare` \
+                 or `flashes` command"
                     .into(),
             );
         }
@@ -130,8 +137,14 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i)).map(Some).ok_or_else(|| format!("{name} needs a value"))
     };
+    let dev_sandbox = value("--dev-sandbox")?.map(PathBuf::from);
     let mut path = |name: &str| value(name)?.map(PathBuf::from).ok_or_else(|| format!("missing {name}"));
     if shots {
+        if dev_sandbox.is_some() {
+            return Err(
+                "store-shots plays every shot in the shipping sandbox: it takes no --dev-sandbox".into()
+            );
+        }
         let paths = store_shots::Paths {
             sandbox: path("--sandbox")?,
             content: path("--content")?,
@@ -146,6 +159,7 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let paths = Paths {
         sandbox: path("--sandbox")?,
+        dev_sandbox,
         content: path("--content")?,
         goldens: path("--goldens")?,
         out: path("--out")?,
@@ -156,13 +170,36 @@ fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
     if let Some(unexpected) = args.first() {
         return Err(format!("unexpected argument `{unexpected}`"));
     }
-    let selection = match (scene.as_deref(), shard) {
-        (None, None) => Selection::All,
-        (Some(name), None) => Selection::Scene(name),
-        (None, Some(shard)) => Selection::Shard(shard),
-        (Some(_), Some(_)) => return Err("--scene and --shard can't be combined".into()),
+    scenes::run(&paths, mode, selection(scene.as_deref(), shard)?, timeout)
+}
+
+/// The scenes `--scene` or `--shard` pick, or all.
+fn selection(scene: Option<&str>, shard: Option<scenes::Shard>) -> Result<Selection<'_>, String> {
+    match (scene, shard) {
+        (None, None) => Ok(Selection::All),
+        (Some(name), None) => Ok(Selection::Scene(name)),
+        (None, Some(shard)) => Ok(Selection::Shard(shard)),
+        (Some(_), Some(_)) => Err("--scene and --shard can't be combined".into()),
+    }
+}
+
+/// `golden-needs-dev`: whether the selection plays a scene in the development sandbox.
+#[allow(clippy::print_stdout, reason = "the word is the command's output, for xtask to read")]
+fn golden_needs_dev(mut args: Vec<String>) -> Result<(), String> {
+    let mut value = |name: &str| -> Result<Option<String>, String> {
+        let Some(i) = args.iter().position(|arg| arg == name) else { return Ok(None) };
+        args.remove(i);
+        (i < args.len()).then(|| args.remove(i)).map(Some).ok_or_else(|| format!("{name} needs a value"))
     };
-    scenes::run(&paths, mode, selection, timeout)
+    let goldens = value("--goldens")?.map(PathBuf::from).ok_or("missing --goldens")?;
+    let scene = value("--scene")?;
+    let shard = value("--shard")?.map(|text| text.parse()).transpose()?;
+    if let Some(unexpected) = args.first() {
+        return Err(format!("unexpected argument `{unexpected}`"));
+    }
+    let dev = scenes::needs_dev(&goldens, selection(scene.as_deref(), shard)?)?;
+    println!("{}", if dev { "dev" } else { "shipping" });
+    Ok(())
 }
 
 /// `counts`: the scale lane's walks against its table.

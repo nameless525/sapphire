@@ -18,6 +18,7 @@ use sapphire_document::{PropertyPath, Step};
 
 use super::properties::Asked;
 use super::{Conflict, Editor, Notice, Quit, ViewFit};
+use crate::audio::AudioPick;
 use crate::commands::{Command, CommandRegistry, Facing, Script};
 use crate::preview::View;
 
@@ -106,6 +107,9 @@ impl Editor {
         self.depth -= 1;
         if self.depth == 0 && lists_anew(&command) {
             self.refresh_problems();
+        }
+        if self.depth == 0 {
+            self.audio_follow_current();
         }
         if self.depth == 0 {
             self.standings.clear();
@@ -358,6 +362,7 @@ impl Editor {
             }
             Command::WhereUsed(id) => self.show_where_used(*id),
             Command::SelectField(picked) => self.select_field(picked),
+            Command::SelectAudio(pick) => self.select_audio(pick),
             Command::SetShared { path, value } => match path.parse::<PropertyPath>() {
                 Ok(path) => {
                     if self.take_typed() {
@@ -569,5 +574,6 @@ fn lists_anew(command: &Command) -> bool {
             | Command::KeepMine
             | Command::Recover(_)
             | Command::SelectField(_)
+            | Command::SelectAudio(AudioPick::Cue(_))
     )
 }

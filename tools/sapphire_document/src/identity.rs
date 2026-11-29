@@ -254,6 +254,14 @@ impl Sidecars {
             .filter_map(|(id, claims)| claims.first().map(|sidecar| (source_path(sidecar), *id)))
     }
 
+    /// Whether this look saw a sidecar holding an ID beside `source` (or one was noted since), whether or not
+    /// another sidecar claims that ID too. Walks the claims, reading nothing.
+    #[must_use]
+    pub fn has_sidecar(&self, source: &Path) -> bool {
+        let sidecar = sidecar_path(source);
+        self.claims.values().flatten().any(|claim| *claim == sidecar)
+    }
+
     /// The sidecars with no source.
     #[must_use]
     pub fn orphaned(&self) -> Vec<PathBuf> {

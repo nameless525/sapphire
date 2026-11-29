@@ -8,6 +8,7 @@ use egui::{Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use egui_tiles::{Container, LinearDir, Tile};
+use sapphire_editor::audio::NO_AUDITION;
 use sapphire_editor::shell::{Pane, PaneUi, Shell};
 use sapphire_editor::{Editor, Options};
 
@@ -349,4 +350,27 @@ fn a_failed_layout_write_is_retried_without_another_layout_change() {
     let mut shell = Shell::new();
     shell.restore_layout(&saved).expect("reads");
     assert!(!shell.is_open(Pane::Device));
+}
+
+/// A layout kept by an editor from before the audio pane (M6 T18) has no tile for it: it opens as it was, and the
+/// Panes menu brings the pane back, drawing its slot.
+#[test]
+fn a_layout_kept_without_the_audio_pane_opens_and_the_panes_menu_brings_it_back() {
+    let dir = TestDir::new("no_audio");
+    let mut before = Shell::new();
+    before.close(Pane::Audio);
+    fs::write(dir.0.join("layout.ron"), before.save_layout().expect("written")).expect("kept");
+    let mut harness = editor_harness(&dir);
+    harness.run_steps(3);
+    assert!(harness.state().notice().is_none(), "{:?}", harness.state().notice());
+    assert!(!harness.state().shell().is_open(Pane::Audio));
+    assert_eq!(titles(harness.state().shell()).len(), Pane::ALL.len() - 1);
+    assert!(harness.query_by_label(NO_AUDITION).is_none());
+
+    harness.get_by_label("Panes").click();
+    harness.run_steps(2);
+    harness.get_by_label("Audio").click();
+    harness.run_steps(3);
+    assert!(harness.state().shell().is_open(Pane::Audio));
+    assert!(harness.query_by_label(NO_AUDITION).is_some(), "the pane shows, and its slot draws");
 }

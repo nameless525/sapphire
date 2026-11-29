@@ -15,6 +15,7 @@
 //! share, each edit one step of undo over every document it touched, and undo of any of those documents takes
 //! the whole of it back ([`sapphire_document::SetStep`]).
 
+mod audio;
 mod browser;
 mod cooking;
 mod cvars;
@@ -240,6 +241,8 @@ pub struct Editor {
     screen: screen::ScreenPanel,
     /// How the look pane shows the look-dev stage (M6 T15a).
     look: look::LookPanel,
+    /// The audio pane's list and its slot (M6 T18).
+    audio: audio::AudioPanel,
     now: f64,
     content: Option<PathBuf>,
     cook: CookState,
@@ -414,6 +417,7 @@ impl Editor {
             sequencer: sequencer::SequencerPanel::default(),
             screen: screen::ScreenPanel::default(),
             look: look::LookPanel::default(),
+            audio: audio::AudioPanel::default(),
             now: 0.0,
             content: options.content,
             cook: CookState::default(),
@@ -1940,6 +1944,7 @@ impl PaneUi for Editor {
             }
             Pane::Properties => self.properties_panel(ui),
             Pane::Problems => self.problems_panel(ui),
+            Pane::Audio => self.audio_panel(ui),
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {
                 egui::ScrollArea::vertical().id_salt("device").auto_shrink([false, false]).show(ui, |ui| {

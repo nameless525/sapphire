@@ -42,10 +42,12 @@ pub enum Pane {
     Device,
     /// What's wrong with the open documents and the last cook, by document and field (M6 T6).
     Problems,
+    /// Every cue and bus, and beside them the slot audition fills (M6 T18).
+    Audio,
 }
 
 impl Pane {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Browser,
         Self::Moves,
         Self::Zone,
@@ -60,6 +62,7 @@ impl Pane {
         Self::Cvars,
         Self::Device,
         Self::Problems,
+        Self::Audio,
     ];
 
     /// Its tab's title.
@@ -80,6 +83,7 @@ impl Pane {
             Self::Cvars => "Cvars",
             Self::Device => "Device",
             Self::Problems => "Problems",
+            Self::Audio => "Audio",
         }
     }
 }
@@ -114,8 +118,8 @@ pub struct Shell {
 
 impl Shell {
     /// The first layout: documents, and moves, a zone's placements, a screen's preview or the look pane, on the
-    /// left, the preview over the timeline or the sequencer, and what's selected and what the device says on the
-    /// right.
+    /// left, the preview (or the viewport, or the audio pane) over the timeline or the sequencer, and what's
+    /// selected and what the device says on the right.
     #[must_use]
     pub fn new() -> Self {
         const LEFT: f32 = 0.16;
@@ -132,7 +136,8 @@ impl Shell {
         // The preview stays in front: a viewport makes a stage when it's first shown, and no sooner.
         let preview = tiles.insert_pane(Pane::Preview);
         let viewport = tiles.insert_pane(Pane::Viewport);
-        let preview = tiles.insert_tab_tile(vec![preview, viewport]);
+        let audio = tiles.insert_pane(Pane::Audio);
+        let preview = tiles.insert_tab_tile(vec![preview, viewport, audio]);
         let timeline = tiles.insert_pane(Pane::Timeline);
         let sequencer = tiles.insert_pane(Pane::Sequencer);
         let timeline = tiles.insert_tab_tile(vec![timeline, sequencer]);

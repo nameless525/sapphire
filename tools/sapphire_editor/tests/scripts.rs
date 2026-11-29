@@ -13,6 +13,9 @@ use std::time::Duration;
 use egui::{Key, Modifiers, Pos2, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
+use sapphire_assets::cue::{Bus, Cue};
+use sapphire_assets::mix::Mix;
+use sapphire_editor::audio::Picked;
 use sapphire_editor::capture;
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
 use sapphire_editor::link::Pushed;
@@ -37,6 +40,8 @@ const HUD_MODEL: &str = include_str!("../../../content/ui/hud.model.ron");
 const LOOKDEV_DAY: &str = include_str!("../../../content/lookdev/lookdev_day.ron");
 const LOOKDEV_RIGS: &str = include_str!("../../../content/lookdev/lookdev_light_rigs.ron");
 const CAVE_DAY: &str = include_str!("../../../content/looks/biomes/cave_day.ron");
+const MIX: &str = include_str!("../../../content/audio/game.mix.ron");
+const MIX_META: &str = include_str!("../../../content/audio/game.mix.ron.meta");
 
 /// The first move's first hit volume and first cue, as a script names them.
 const HIT: &str = "(mv: 0, track: Hitboxes, index: 0)";
@@ -63,6 +68,15 @@ impl TestDir {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
         fs::write(&path, text).expect("a test file");
+        path
+    }
+
+    /// A cue at `name` with a sidecar of its own, as the audio pane lists only a cue with an ID.
+    fn cue(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.write(name, text);
+        let id = sapphire_document::identity::new_id().expect("an ID");
+        let sidecar = sapphire_document::identity::sidecar_text(id, None);
+        fs::write(sapphire_document::identity::sidecar_path(&path), sidecar).expect("its sidecar");
         path
     }
 }
@@ -1710,6 +1724,148 @@ mod panes {
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), LOOKDEV_DAY, "and the drag before the save another");
     }
+
+    /// An editor looking under `root` alone, as `--run` starts one there.
+    fn under(dir: &TestDir, root: &Path) -> Editor {
+        let mut editor = editor(dir, None);
+        editor.documents_mut().set_roots(vec![root.to_owned()]);
+        editor.documents_mut().rescan().expect("a look");
+        editor
+    }
+
+    #[test]
+    fn the_audio_pane_lists_every_shipped_cue_on_its_bus_and_every_bus() {
+        let content =
+            Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("the workspace").join("content");
+        let mut cues = Vec::new();
+        let mut mixes = Vec::new();
+        let mut folders = vec![content.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).expect("a folder") {
+                let path = entry.expect("an entry").path();
+                let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                } else if path.is_dir() {
+                    folders.push(path);
+                } else if name.ends_with(".cue.ron") {
+                    let cue = Cue::from_document(&file(&path)).expect("a cue");
+                    cues.push((path, Some(cue.bus)));
+                } else if name.ends_with(".mix.ron") {
+                    mixes.push(path);
+                }
+            }
+        }
+        cues.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(cues.len() >= 10, "the walk found the cues: {cues:?}");
+        assert_eq!(mixes.len(), 1, "one mix: {mixes:?}");
+        let mix = Mix::from_document(&file(&mixes[0])).expect("the mix");
+
+        let dir = TestDir::new("shipped_audio");
+        let mut editor = under(&dir, &content);
+        run(&mut editor, &dir, "OpenPane(Audio)");
+        draw(&mut editor);
+        let list = editor.audio_list();
+        let mut listed: Vec<_> = list.cues().iter().map(|cue| (cue.path.clone(), cue.bus())).collect();
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(listed, cues);
+        let buses: Vec<&str> = list.buses().iter().map(|bus| bus.name.as_str()).collect();
+        // Depth first, as the mix's tree has them: a bus's own under it before the next.
+        let names: Vec<&str> = mix.buses.iter().map(|bus| bus.name.as_str()).collect();
+        let parent = |name: &str| name.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+        let mut order = Vec::new();
+        let mut pending: Vec<&str> =
+            names.iter().rev().filter(|name| parent(name).is_none()).copied().collect();
+        while let Some(name) = pending.pop() {
+            order.push(name);
+            pending.extend(names.iter().rev().filter(|child| parent(child).as_deref() == Some(name)));
+        }
+        assert_eq!(order.len(), names.len(), "every bus is under a category");
+        assert_eq!(buses, order);
+        for bus in list.buses() {
+            for &at in &bus.cues {
+                assert_eq!(list.cues()[at].bus().map(|on| on.mix_name()), Some(bus.name.as_str()));
+            }
+        }
+        let on_buses: usize = list.buses().iter().map(|bus| bus.cues.len()).sum();
+        assert_eq!(on_buses, cues.len(), "every cue is on a bus");
+    }
+
+    #[test]
+    fn a_cue_picked_in_the_audio_pane_opens_its_document_and_the_slot_shows_it() {
+        let dir = TestDir::new("audio_pick");
+        let heavy = dir.cue("a/hit_heavy.cue.ron", CUE);
+        let click = dir.cue("a/click.cue.ron", &CUE.replacen("bus: Sfx", "bus: Ui", 1));
+        dir.write("game.mix.ron", MIX);
+        dir.write("game.mix.ron.meta", MIX_META);
+        let mut editor = under(&dir, &dir.0);
+        run(&mut editor, &dir, "OpenPane(Audio)");
+        draw(&mut editor);
+        assert!(editor.audio_picked().is_none());
+        run(&mut editor, &dir, r#"SelectAudio(Cue("a/hit_heavy.cue.ron"))"#);
+        assert_eq!(editor.current().expect("opened").path(), heavy);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Cue(cue)) if cue.path == heavy));
+        run(&mut editor, &dir, r#"SelectAudio(Bus("sfx"))"#);
+        assert!(
+            matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "sfx" && bus.cues.len() == 1)
+        );
+        assert!(refused(&mut editor, r#"SelectAudio(Bus("sfx/nowhere"))"#).contains("sfx/nowhere"));
+        // A pick the list doesn't hold as a cue is refused, and the bus stays picked.
+        dir.write("a/player.moves.ron", PLAYER);
+        assert!(refused(&mut editor, r#"SelectAudio(Cue("a/player.moves.ron"))"#).contains("isn't a cue"));
+        assert!(refused(&mut editor, r#"SelectAudio(Cue("a/missing.cue.ron"))"#).contains("isn't listed"));
+        assert!(matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "sfx"));
+
+        // Someone moves the other cue onto the effects: the list reads it after the set's next look.
+        fs::write(&click, CUE).expect("someone's save");
+        draw(&mut editor);
+        assert!(
+            matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.cues.len() == 1),
+            "no look yet"
+        );
+        editor.poll(100.0);
+        draw(&mut editor);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.cues.len() == 2));
+
+        // What the kittest's slot asks for, in commands; then another document current lets the bus go for good.
+        run(&mut editor, &dir, r#"SelectAudio(Bus("ui"))"#);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "ui"));
+        run(&mut editor, &dir, r#"Open("a/click.cue.ron"), Open("a/hit_heavy.cue.ron")"#);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Cue(cue)) if cue.path == heavy));
+
+        run(&mut editor, &dir, r#"SelectAudio(Cue("a/click.cue.ron"))"#);
+        assert_eq!(editor.current().expect("opened").path(), click);
+        let before = editor.audio_list().cue(&click).expect("listed").revision;
+        run(&mut editor, &dir, r#"SetProperty(path: "bus", value: "Music")"#);
+        draw(&mut editor);
+        let listed = editor.audio_list().cue(&click).expect("listed");
+        assert_ne!(listed.revision, before);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Cue(cue)) if cue.bus() == Some(Bus::Music)));
+        assert!(editor.is_dirty(), "nothing's saved");
+    }
+
+    /// A cue whose open is refused (its file gone since the set's last look, so still listed) leaves the bus
+    /// picked, as a refused pick does.
+    #[test]
+    fn a_cue_whose_open_is_refused_keeps_the_bus_pick() {
+        let dir = TestDir::new("audio_refused_open");
+        let heavy = dir.cue("a/hit_heavy.cue.ron", CUE);
+        let gone = dir.cue("a/gone.cue.ron", CUE);
+        dir.write("game.mix.ron", MIX);
+        dir.write("game.mix.ron.meta", MIX_META);
+        let mut editor = under(&dir, &dir.0);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("a/hit_heavy.cue.ron")), SelectAudio(Bus("sfx"))"#,
+        );
+        fs::remove_file(&gone).expect("someone deletes it");
+        assert!(editor.audio_list().cue(&gone).is_some(), "still listed");
+        let why = refused(&mut editor, &format!("SelectAudio(Cue({:?}))", gone.display().to_string()));
+        assert!(!why.contains("audio pane"), "the open refused it, not the pick: {why}");
+        assert_eq!(editor.current().expect("still open").path(), heavy);
+        assert!(matches!(editor.audio_picked(), Some(Picked::Bus(bus)) if bus.name == "sfx"));
+    }
 }
 
 /// The look pane (M6 T15a): a day's and a light rig library's edits, each one step of undo, a partial day's, and
@@ -2045,6 +2201,22 @@ mod docking {
         let mut shell = sapphire_editor::shell::Shell::new();
         shell.restore_layout(&saved).expect("reads");
         assert!(!shell.is_open(Pane::Device));
+    }
+
+    #[test]
+    fn a_layout_kept_without_the_audio_pane_opens_and_the_panes_menu_brings_it_back() {
+        let dir = TestDir::new("no_audio");
+        let mut before = sapphire_editor::shell::Shell::new();
+        before.close(Pane::Audio);
+        let file = dir.write("layout.ron", &before.save_layout().expect("written"));
+        let mut editor = editor(&dir, None);
+        editor.keep_layout_at(file);
+        assert!(editor.notice().is_none(), "{:?}", editor.notice());
+        assert!(!editor.shell().is_open(Pane::Audio));
+        assert_eq!(titles(&editor), Pane::ALL.len() - 1);
+        run(&mut editor, &dir, "OpenPane(Audio)");
+        assert!(editor.shell().is_open(Pane::Audio));
+        draw(&mut editor);
     }
 }
 

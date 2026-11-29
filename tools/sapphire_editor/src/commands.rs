@@ -21,6 +21,7 @@ use sapphire_assets::AssetId;
 use sapphire_render::quality::TierId;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::AudioPick;
 use crate::edits::{EntryRef, Track};
 use crate::game::GameTarget;
 use crate::handles::{Axes, GizmoMode, Handle};
@@ -264,6 +265,9 @@ pub enum Command {
     PlayInGame(GameTarget),
     /// Stops the game playing, and puts the link back where it was.
     StopGame,
+    /// Picks a cue or a bus in the audio pane (M6 T18), whose slot then shows it: a cue's document opens and is the
+    /// current one, as the browser's row opens it; a bus stays picked until the current document changes.
+    SelectAudio(AudioPick),
 
     /// Opens a pane, or shows it if it's a tab away.
     OpenPane(Pane),
@@ -301,6 +305,7 @@ impl Command {
             Self::Open(path) | Self::Recover(path) | Self::DropRecovered(path) => vec![path],
             Self::SelectObjects(picked) => picked.iter_mut().map(|picked| &mut picked.document).collect(),
             Self::SelectField(picked) => vec![&mut picked.document],
+            Self::SelectAudio(AudioPick::Cue(path)) => vec![path],
             _ => Vec::new(),
         }
     }
@@ -398,6 +403,7 @@ impl Command {
             Self::StopViewport => "StopViewport",
             Self::PlayInGame(_) => "PlayInGame",
             Self::StopGame => "StopGame",
+            Self::SelectAudio(_) => "SelectAudio",
             Self::OpenPane(_) => "OpenPane",
             Self::ClosePane(_) => "ClosePane",
             Self::Split { .. } => "Split",
@@ -546,6 +552,8 @@ const COMMANDS: &[Registered] = registry! {
     "PlayInGame", r#"PlayInGame(Arena(script: "attempts"))"#, None,
         "Plays a zone or a scenario in the game, which takes every save";
     "StopGame", "StopGame", None, "Stops the game";
+    "SelectAudio", r#"SelectAudio(Bus("sfx"))"#, None,
+        "Picks a cue (opening it) or a bus in the audio pane, as its row does";
     "OpenPane", "OpenPane(Viewport)", None, "Opens a pane";
     "ClosePane", "ClosePane(Viewport)", None, "Closes a pane";
     "Split", "Split(pane: Device, of: Preview, direction: Vertical)", None, "Splits a pane's tile with another pane";

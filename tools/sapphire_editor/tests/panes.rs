@@ -12,7 +12,10 @@ use egui::{Key, Modifiers, Role};
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use sapphire_assets::MemoryPackSource;
+use sapphire_assets::cue::{Bus, Cue};
+use sapphire_assets::mix::Mix;
 use sapphire_core::cvar::{Cvar, CvarRegistry};
+use sapphire_editor::audio::{AudioPick, AudioSlot, AudioSlotContext, Picked};
 use sapphire_editor::capture::{self, Textures};
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX};
 use sapphire_editor::edits;
@@ -45,6 +48,18 @@ impl TestDir {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
         fs::write(&path, text).expect("a test file");
+        path
+    }
+
+    /// A cue at `name` with a sidecar of its own, as the audio pane lists only a cue with an ID.
+    fn cue(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.write(name, text);
+        let id = sapphire_document::identity::new_id().expect("an ID");
+        fs::write(
+            sapphire_document::identity::sidecar_path(&path),
+            sapphire_document::identity::sidecar_text(id, None),
+        )
+        .expect("its sidecar");
         path
     }
 }
@@ -1393,4 +1408,233 @@ fn a_save_mid_drag_leaves_the_rest_of_the_drag_one_step() {
     assert_eq!(text_of(&harness), saved, "the rest of the drag is one step");
     undo(&mut harness);
     assert_eq!(text_of(&harness), LOOKDEV_DAY, "and the drag before the save another");
+}
+
+/// The repository's `content/`.
+fn shipped_content() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("the workspace").join("content")
+}
+
+/// Every cue under `root`, as this test reads them itself: its path, its row's label (its name, with its folder's
+/// when two share one) and its bus; and the buses of the one mix there, depth first.
+fn audio_under(root: &Path) -> (Vec<(PathBuf, String, Bus)>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push((path, name));
+            }
+        }
+    }
+    let cues: Vec<(PathBuf, String, Bus)> = files
+        .iter()
+        .filter_map(|(path, name)| {
+            let stem = name.strip_suffix(".cue.ron")?;
+            let cue = Cue::from_document(&fs::read_to_string(path).expect("a cue")).expect("it reads");
+            Some((path.clone(), stem.to_owned(), cue.bus))
+        })
+        .collect();
+    let labelled = cues
+        .iter()
+        .map(|(path, stem, bus)| {
+            let shared = cues.iter().filter(|(_, other, _)| other == stem).count() > 1;
+            let folder = path.parent().and_then(Path::file_name).expect("a folder").to_string_lossy();
+            let label = if shared { format!("{stem} ({folder})") } else { stem.clone() };
+            (path.clone(), label, *bus)
+        })
+        .collect();
+    let mixes: Vec<&PathBuf> =
+        files.iter().filter(|(_, name)| name.ends_with(".mix.ron")).map(|(path, _)| path).collect();
+    assert_eq!(mixes.len(), 1, "one mix: {mixes:?}");
+    let mix = Mix::from_document(&fs::read_to_string(mixes[0]).expect("the mix")).expect("it reads");
+    (labelled, depth_first(&mix))
+}
+
+/// The mix's buses as its tree lists them, depth first: each with the buses under it before the next.
+fn depth_first(mix: &Mix) -> Vec<String> {
+    let names: Vec<&str> = mix.buses.iter().map(|bus| bus.name.as_str()).collect();
+    let parent = |name: &str| name.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+    let mut order = Vec::new();
+    let mut pending: Vec<&str> = names.iter().rev().filter(|name| parent(name).is_none()).copied().collect();
+    while let Some(name) = pending.pop() {
+        order.push(name.to_owned());
+        pending.extend(names.iter().rev().filter(|child| parent(child).as_deref() == Some(name)));
+    }
+    assert_eq!(order.len(), names.len(), "every bus is under a category");
+    order
+}
+
+/// An editor on no file, looking under `root`, with the audio pane in front.
+fn on_audio(root: &Path, cook: &Path) -> Harness<'static, Editor> {
+    let mut editor = Editor::new(Options {
+        file: None,
+        content: Some(cook.to_owned()),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    editor.documents_mut().set_roots(vec![root.to_owned()]);
+    editor.documents_mut().rescan().expect("a look");
+    editor.run(Command::OpenPane(Pane::Audio)).expect("the pane");
+    let mut harness = Harness::builder()
+        .with_size((1400.0, 1400.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), editor);
+    harness.run_steps(3);
+    harness
+}
+
+/// The audio list's row called `label`: a button under the list's heading, left of the slot.
+fn audio_row<'a>(harness: &'a Harness<'static, Editor>, heading: egui::Rect, label: &'a str) -> Node<'a> {
+    let mut rows: Vec<Node<'a>> = harness
+        .get_all(By::new().role(Role::Button).label(label))
+        .filter(|node| {
+            let rect = node.rect();
+            rect.top() > heading.top()
+                && (heading.left() - 2.0..heading.left() + 120.0).contains(&rect.left())
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "{label}");
+    rows.remove(0)
+}
+
+/// The row's test: every cue the shipped content has and every bus of its mix are in the list, each cue under its
+/// bus, by the documents this test reads itself.
+#[test]
+fn the_audio_pane_lists_every_shipped_cue_on_its_bus_and_every_bus() {
+    let content = shipped_content();
+    let (cues, buses) = audio_under(&content);
+    assert!(cues.len() >= 10, "the walk found the cues: {cues:?}");
+    let dir = TestDir::new("shipped_audio");
+    let harness = on_audio(&content, &dir.0.join("no cook here"));
+    let heading = harness.get_by_label("The buses of game.mix.ron").rect();
+    let tops: Vec<f32> = buses.iter().map(|bus| audio_row(&harness, heading, bus).rect().top()).collect();
+    assert!(tops.is_sorted(), "the buses depth first, as the mix's tree has them: {buses:?} at {tops:?}");
+    for (path, label, bus) in &cues {
+        let top = audio_row(&harness, heading, label).rect().top();
+        let at = buses.iter().position(|name| name == bus.mix_name()).expect("a category of the mix");
+        let next = tops.iter().copied().filter(|other| *other > tops[at]).fold(f32::INFINITY, f32::min);
+        assert!(tops[at] < top && top < next, "{} under {}", path.display(), bus.mix_name());
+    }
+    let list = harness.state().audio_list();
+    assert_eq!(list.cues().len(), cues.len(), "nothing more");
+    assert_eq!(list.buses().len(), buses.len());
+    assert!(list.cues().iter().all(|cue| cue.problem.is_none()));
+}
+
+/// What a slot was given, said as a label and kept, and a command it asks for once.
+#[derive(Debug, Default)]
+struct ShownSlot {
+    shown: Arc<Mutex<Vec<String>>>,
+    ask: Arc<Mutex<Option<Command>>>,
+}
+
+impl AudioSlot for ShownSlot {
+    fn slot_ui(&mut self, ui: &mut egui::Ui, cx: &mut AudioSlotContext<'_>) {
+        let said = match cx.picked {
+            None => "nothing".to_owned(),
+            Some(Picked::Cue(cue)) => format!("cue {} on {:?}", cue.label, cue.bus()),
+            Some(Picked::Bus(bus)) => format!("bus {} with {}", bus.name, bus.cues.len()),
+        };
+        ui.label(format!("slot: {said}"));
+        self.shown.lock().expect("not poisoned").push(said);
+        if let Some(command) = self.ask.lock().expect("not poisoned").take() {
+            cx.ask(command);
+        }
+    }
+}
+
+const MIX: &str = include_str!("../../../content/audio/game.mix.ron");
+const MIX_META: &str = include_str!("../../../content/audio/game.mix.ron.meta");
+
+/// A cue whose open is refused (its file gone since the set's last look, so still listed) leaves the bus picked,
+/// as a refused pick does.
+#[test]
+fn a_cue_whose_open_is_refused_keeps_the_bus_pick() {
+    let dir = TestDir::new("audio_refused_open");
+    let heavy = dir.cue("a/hit_heavy.cue.ron", CUE);
+    let gone = dir.cue("a/gone.cue.ron", CUE);
+    dir.write("game.mix.ron", MIX);
+    dir.write("game.mix.ron.meta", MIX_META);
+    let mut harness = on_audio(&dir.0, &dir.0.join("no cook here"));
+    harness.state_mut().set_audio_slot(Box::new(ShownSlot::default()));
+    harness.run_steps(1);
+    let heading = harness.get_by_label("The buses of game.mix.ron").rect();
+    audio_row(&harness, heading, "hit_heavy").click();
+    harness.run_steps(2);
+    audio_row(&harness, heading, "sfx").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("slot: bus sfx with 2");
+
+    fs::remove_file(&gone).expect("someone deletes it");
+    audio_row(&harness, heading, "gone").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().current().expect("still open").path(), heavy, "the open was refused");
+    let _ = harness.get_by_label("slot: bus sfx with 2");
+}
+
+/// A cue picked opens its document, so Properties shows it, and the slot is given it; a bus picked lasts until
+/// another document is current. The list follows a cue's file at the set's next look and an open cue's edits at
+/// the next draw, and what the slot asks for runs as a command.
+#[test]
+fn a_cue_picked_in_the_audio_pane_opens_its_document_and_the_slot_shows_it() {
+    let dir = TestDir::new("audio_pick");
+    let heavy = dir.cue("a/hit_heavy.cue.ron", CUE);
+    let click = dir.cue("a/click.cue.ron", &CUE.replacen("bus: Sfx", "bus: Ui", 1));
+    dir.write("game.mix.ron", MIX);
+    dir.write("game.mix.ron.meta", MIX_META);
+    let mut harness = on_audio(&dir.0, &dir.0.join("no cook here"));
+    let slot = ShownSlot::default();
+    let (shown, ask) = (Arc::clone(&slot.shown), Arc::clone(&slot.ask));
+    harness.state_mut().set_audio_slot(Box::new(slot));
+    harness.run_steps(1);
+    let _ = harness.get_by_label("slot: nothing");
+    let heading = harness.get_by_label("The buses of game.mix.ron").rect();
+
+    audio_row(&harness, heading, "hit_heavy").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().current().expect("opened").path(), heavy);
+    let _ = harness.get_by_label("slot: cue hit_heavy on Some(Sfx)");
+
+    audio_row(&harness, heading, "sfx").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("slot: bus sfx with 1");
+
+    // Someone moves the other cue onto the effects: the list reads it at the set's next look, within five seconds.
+    fs::write(&click, CUE).expect("someone's save");
+    harness.run_steps(12);
+    let _ = harness.get_by_label("slot: bus sfx with 2");
+
+    // What the slot asks for runs after the pane, as a command.
+    *ask.lock().expect("not poisoned") = Some(Command::SelectAudio(AudioPick::Bus("ui".into())));
+    harness.run_steps(2);
+    let _ = harness.get_by_label("slot: bus ui with 0");
+
+    // Another document current lets the bus go, and it doesn't come back with the first.
+    harness.state_mut().run(Command::Open(click.clone())).expect("opened");
+    harness.state_mut().run(Command::Open(heavy.clone())).expect("back");
+    harness.run_steps(1);
+    let _ = harness.get_by_label("slot: cue hit_heavy on Some(Sfx)");
+
+    // An open cue's edit is listed, unsaved, on the next draw.
+    audio_row(&harness, heading, "click").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().current().expect("opened").path(), click);
+    let before = harness.state().audio_list().cue(&click).expect("listed").revision;
+    harness.state_mut().run(Command::SetProperty { path: "bus".into(), value: "Music".into() }).expect("set");
+    harness.run_steps(1);
+    let listed = harness.state().audio_list().cue(&click).expect("listed");
+    assert_ne!(listed.revision, before);
+    let _ = harness.get_by_label("slot: cue click on Some(Music)");
+    assert!(harness.state().is_dirty(), "nothing's saved");
+    assert!(shown.lock().expect("not poisoned").iter().any(|said| said == "bus sfx with 1"));
 }

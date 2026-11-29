@@ -672,11 +672,22 @@ fn schedule(max_encoders: u32) {
     let class = |class: Option<sapphire_platform::ThreadClass>| class.map_or("unknown", |class| class.name());
     let core = |core: Option<sapphire_platform::CoreKind>| core.map_or("unknown", |core| core.name());
     let main = (sapphire_platform::thread_class(), sapphire_platform::current_core());
-    let workers = sapphire_jobs::scope(|scope| {
-        for _ in 0..sapphire_jobs::system().compute_pool().thread_num() {
-            scope.spawn(|| (sapphire_platform::thread_class(), sapphire_platform::current_core()));
-        }
-    });
+    // Each sample is a task of the pool's own, not a scope's: a scope's wait lends this thread, which can run
+    // every sample itself before a worker wakes, and then reads the main thread's class as the workers' (it
+    // did until M6 J3). A worker may take more than one sample.
+    let pool = sapphire_jobs::system().compute_pool();
+    let (sender, samples) = std::sync::mpsc::channel();
+    for _ in 0..pool.thread_num() {
+        let sender = sender.clone();
+        pool.spawn(async move {
+            sender
+                .send((sapphire_platform::thread_class(), sapphire_platform::current_core()))
+                .expect("the bench waits for every sample");
+        })
+        .detach();
+    }
+    drop(sender);
+    let workers: Vec<_> = samples.iter().collect();
     let mut classes = String::new();
     for (worker_class, worker_core) in &workers {
         classes.push_str(class(*worker_class));

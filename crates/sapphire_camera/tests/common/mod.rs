@@ -69,11 +69,18 @@ pub struct Moment {
     pub target: Option<Subject>,
     /// Look input as a rate, in radians a second: yaw toward +X, then pitch down.
     pub look_rate: Vec2,
+    /// The face the player climbs, its normal.
+    pub face: Option<Vec3>,
 }
 
 impl Moment {
     pub fn alone(position: Vec3) -> Self {
-        Self { player: player_at(position), player_yaw: 0.0, target: None, look_rate: Vec2::ZERO }
+        Self { player: player_at(position), player_yaw: 0.0, target: None, look_rate: Vec2::ZERO, face: None }
+    }
+
+    /// On a face whose normal is `normal`, alone.
+    pub fn climbing(position: Vec3, normal: Vec3) -> Self {
+        Self { face: Some(normal), ..Self::alone(position) }
     }
 
     pub fn against(position: Vec3, target: Vec3) -> Self {
@@ -92,6 +99,7 @@ impl Moment {
             look: self.look_rate * dt,
             zoom: 0.0,
             aspect: ASPECT,
+            face: self.face,
         }
     }
 }

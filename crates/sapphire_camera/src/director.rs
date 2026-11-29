@@ -136,6 +136,10 @@ pub struct CameraFrame {
     pub zoom: f32,
     /// Width over height, which the framing rigs fit their frame to.
     pub aspect: f32,
+    /// The face the player climbs, as its normal out of the face toward them (M6 A16b): what [`Rig::Climb`]
+    /// frames, and needs to come on. `None` off a face; a normal with no level part (a floor or a ceiling) is
+    /// none either.
+    pub face: Option<Vec3>,
 }
 
 /// A [`CameraFrame`] with anything unusable replaced: what every step reads.
@@ -150,7 +154,12 @@ struct Steady {
     look: Vec2,
     zoom: f32,
     aspect: f32,
+    /// The held face's level normal, of unit length.
+    face: Option<Vec2>,
 }
+
+/// Under this, a face's normal is too near straight up or down to stand off it level.
+const LEVEL_FACE: f32 = 0.1;
 
 /// What a shot asks of the eye.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +268,8 @@ pub struct CameraDirector {
     target_motion: Follow<Vec3>,
     /// The last target seen, which a rig fading out keeps framing.
     last_target: Option<Subject>,
+    /// The last face climbed, its level normal, which [`Rig::Climb`] fading out keeps framing.
+    last_face: Option<Vec2>,
     /// How far the framed target sits from the real one. A new target starts this at the gap to the
     /// old one and it closes, so a switch doesn't jump, and a target's own motion is framed with no lag.
     target_offset: Follow<Vec3>,
@@ -400,8 +411,8 @@ impl CameraDirector {
             yaw: Angle::new(0.0),
             pitch: Angle::new(tuning.explore.pitch),
             tuning,
-            wanted: [true, false, false, false],
-            weights: [1.0, 0.0, 0.0, 0.0],
+            wanted: [true, false, false, false, false],
+            weights: [1.0, 0.0, 0.0, 0.0, 0.0],
             weight_speeds: [0.0; Rig::COUNT],
             lean: Vec2::ZERO,
             side: 1.0,
@@ -416,6 +427,7 @@ impl CameraDirector {
             player_motion: Follow::new(Vec3::ZERO),
             target_motion: Follow::new(Vec3::ZERO),
             last_target: None,
+            last_face: None,
             target_offset: Follow::new(Vec3::ZERO),
             arm: Arm::new(radius),
             shut_in: Follow::new(0.0),
@@ -449,11 +461,11 @@ impl CameraDirector {
         &self.tuning
     }
 
-    /// Turns a framing rig on or off; it blends over its own half-life. A rig popped on and off within a
-    /// frame or two barely moves. [`Rig::Explore`] is always on, and [`Rig::Takeover`] follows
+    /// Turns a framing or traversal rig on or off; it blends over its own half-life. A rig popped on and off
+    /// within a frame or two barely moves. [`Rig::Explore`] is always on, and [`Rig::Takeover`] follows
     /// [`Self::set_takeover`], so both ignore this.
     pub fn set_rig(&mut self, rig: Rig, on: bool) {
-        if matches!(rig, Rig::Combat | Rig::LockOn) {
+        if matches!(rig, Rig::Combat | Rig::LockOn | Rig::Climb) {
             self.wanted[rig as usize] = on;
         }
     }
@@ -672,10 +684,16 @@ impl CameraDirector {
     /// `frame` with anything unusable replaced: NaNs from upstream shouldn't reach the springs, whose state
     /// would never recover. A paused or backward `dt` is 0.
     fn sanitized(&mut self, frame: &CameraFrame) -> Steady {
-        let CameraFrame { dt, behind, player, player_yaw, target, bystanders, look, zoom, aspect } = *frame;
+        let CameraFrame { dt, behind, player, player_yaw, target, bystanders, look, zoom, aspect, face } =
+            *frame;
         let nobody = Subject { position: Vec3::NAN, height: 1.0, radius: 0.1 };
         let player = player.unwrap_or(nobody);
-        let mut clean = Steady { dt, behind, player, player_yaw, target, bystanders, look, zoom, aspect };
+        let face = face.filter(|normal| normal.is_finite()).and_then(|normal| {
+            let level = Vec2::new(normal.x, normal.z);
+            (level.length() >= LEVEL_FACE).then(|| level.normalize())
+        });
+        let mut clean =
+            Steady { dt, behind, player, player_yaw, target, bystanders, look, zoom, aspect, face };
         if !clean.dt.is_finite() || clean.dt < 0.0 {
             clean.dt = 0.0;
         }
@@ -725,18 +743,27 @@ impl CameraDirector {
         clean
     }
 
-    /// Moves each rig's weight toward on or off. Rigs that frame someone need someone to frame.
+    /// Moves each rig's weight toward on or off. Rigs that frame someone need someone to frame, and the climb's
+    /// rig a face.
     fn step_weights(&mut self, frame: &Steady, dt: f32, snap: bool) {
         let has_target = frame.target.is_some();
+        if frame.face.is_some() {
+            self.last_face = frame.face;
+        }
         let half_lives = [
             0.0,
             self.tuning.combat.framing.blend_half_life,
             self.tuning.lock_on.framing.blend_half_life,
+            self.tuning.climb.blend_half_life,
             self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life),
         ];
-        for rig in [Rig::Combat, Rig::LockOn, Rig::Takeover] {
+        for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Takeover] {
             let index = rig as usize;
-            let usable = rig == Rig::Takeover || has_target;
+            let usable = match rig {
+                Rig::Takeover => true,
+                Rig::Climb => frame.face.is_some(),
+                _ => has_target,
+            };
             let goal = if self.wanted[index] && usable { 1.0 } else { 0.0 };
             if snap || half_lives[index] <= 0.0 {
                 self.weights[index] = goal;
@@ -896,7 +923,8 @@ impl CameraDirector {
     ) {
         let combat = self.weight(Rig::Combat);
         let lock_on = self.weight(Rig::LockOn);
-        let explore = (1.0 - combat) * (1.0 - lock_on);
+        let climb = self.weight(Rig::Climb);
+        let explore = (1.0 - combat) * (1.0 - lock_on) * (1.0 - climb);
         let look_tuning = self.tuning.look;
 
         self.zoom = (self.zoom + frame.zoom).clamp(look_tuning.zoom_min, look_tuning.zoom_max);
@@ -929,6 +957,18 @@ impl CameraDirector {
             let moving = (speed / look_tuning.idle_full_speed).min(1.0);
             yaw.add(wrap_angle(frame.player_yaw - self.yaw.heading), rate * moving);
             pitch.add(self.tuning.explore.pitch - self.pitch.heading, rate);
+        }
+
+        // Off the face and square to it. The view never turns toward where the climber goes, which the pivot leads
+        // instead ([`Self::climb_lead`]): the game reads the stick by this heading, and a yaw off square would read a
+        // held left or right as partly down the face (A16b's review).
+        if let Some(normal) = self.last_face.filter(|_| climb > 0.0) {
+            let tuning = &self.tuning.climb;
+            let into = -normal;
+            let goal = into.x.atan2(into.y);
+            let rate = rate_of(tuning.turn_half_life) * climb;
+            yaw.add(wrap_angle(goal - self.yaw.heading), rate);
+            pitch.add(tuning.pitch - self.pitch.heading, rate);
         }
 
         if let Some(target) = target {
@@ -1005,6 +1045,16 @@ impl CameraDirector {
         }
     }
 
+    /// How far the climb rig's pivot leads the climber along the face whose level normal is `normal`: toward where
+    /// they go along it, `lead` metres at `lead_speed`, so the view looks ahead without turning.
+    fn climb_lead(&self, normal: Vec2) -> Vec3 {
+        let tuning = &self.tuning.climb;
+        let into = -normal;
+        let left = Vec3::new(into.y, 0.0, -into.x);
+        let along = (self.player_motion.velocity.dot(left) / tuning.lead_speed).clamp(-1.0, 1.0);
+        left * (tuning.lead * along)
+    }
+
     /// The stack's shot, blended by weight.
     fn shot(&self, anchor: Vec3, target: Option<&Subject>) -> Shot {
         let explore = &self.tuning.explore;
@@ -1016,15 +1066,23 @@ impl CameraDirector {
             pull_out_half_life: explore.distance_half_life,
             push_in_half_life: explore.distance_half_life,
         };
-        let Some(target) = target else { return shot };
-        let target_at = target.at_height(self.tuning.explore.pivot_height);
-        for (rig, framing) in
-            [(Rig::Combat, &self.tuning.combat.framing), (Rig::LockOn, &self.tuning.lock_on.framing)]
-        {
-            let weight = self.weight(rig);
-            if weight > 0.0 {
-                shot = shot.mixed(&Shot::framing(framing, anchor, target_at), weight);
+        if let Some(target) = target {
+            let target_at = target.at_height(self.tuning.explore.pivot_height);
+            for (rig, framing) in
+                [(Rig::Combat, &self.tuning.combat.framing), (Rig::LockOn, &self.tuning.lock_on.framing)]
+            {
+                let weight = self.weight(rig);
+                if weight > 0.0 {
+                    shot = shot.mixed(&Shot::framing(framing, anchor, target_at), weight);
+                }
             }
+        }
+        let climb = self.weight(Rig::Climb);
+        if climb > 0.0 {
+            let tuning = &self.tuning.climb;
+            let ahead = self.last_face.map_or(Vec3::ZERO, |normal| self.climb_lead(normal));
+            let up_the_face = Shot { pivot: anchor + UP * tuning.rise + ahead, fov_y: tuning.fov_y, ..shot };
+            shot = shot.mixed(&up_the_face, climb);
         }
         shot
     }
@@ -1042,7 +1100,8 @@ impl CameraDirector {
     ) -> f32 {
         let zoom = self.zoom.exp();
         let mut goal = self.tuning.explore.distance * zoom;
-        let Some(target) = target else { return goal };
+        let climb = self.weight(Rig::Climb);
+        let Some(target) = target else { return goal + (self.tuning.climb.distance * zoom - goal) * climb };
         let half_fov = (fov_y * 0.5).tan();
         let pivot_speed =
             Vec3::new(self.pivot_across.velocity.x, self.pivot_height.velocity, self.pivot_across.velocity.y);
@@ -1078,7 +1137,7 @@ impl CameraDirector {
                 goal += (fitted - goal) * weight;
             }
         }
-        goal
+        goal + (self.tuning.climb.distance * zoom - goal) * climb
     }
 
     /// `fitted`, the distance that fits the fighters, or further to keep the frame's bystanders in the shot:

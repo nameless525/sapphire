@@ -33,6 +33,7 @@
 //!         look: Vec2::ZERO,      // `CombatControls::look`: radians of yaw and pitch this frame.
 //!         zoom: 0.0,             // `CombatControls::camera_zoom`: the log of a factor on the distance.
 //!         aspect: 16.0 / 9.0,
+//!         face: None,            // The normal of the face the player climbs, for `Rig::Climb`.
 //!     },
 //!     &world,
 //! );
@@ -63,6 +64,12 @@
 //!   only leans it**, within `lean_yaw` and `lean_pitch`, and the lean returns when input lets go. The
 //!   game's stick and its target choice don't change: flicking to another target is the app asking
 //!   targeting again and passing the new position, which the view follows without a jump.
+//! - **Climb** (M6 A16b) stands `climb.distance` off the face the player climbs ([`CameraFrame::face`]),
+//!   square to it and `rise` over the climber's middle, pitched to `climb.pitch`, and leads along the face the
+//!   way the climber goes, up to `lead` radians at `lead_speed`, turning at `turn_half_life`. Look input
+//!   still turns it, the pull taking the view back. It's a traversal mode's rig: the app turns it on from the
+//!   controller's mode, and it blends in only while a face is named, so a gliding or swimming rig is another
+//!   rig on the same seam.
 //! - **Takeover** is a sequencer's authored pose (M3): [`CameraDirector::set_takeover`].
 //!
 //! Zoom scales every rig's distance, within `zoom_min` and `zoom_max`, and framing still opens past it to

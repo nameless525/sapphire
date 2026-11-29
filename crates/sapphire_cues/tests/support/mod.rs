@@ -192,6 +192,7 @@ impl Fight {
             look: Vec2::ZERO,
             zoom: 0.0,
             aspect: 16.0 / 9.0,
+            face: None,
         };
         let shaken = self.camera.update(&camera_frame, &self.empty);
         let still = self.still_camera.update(&camera_frame, &self.empty);

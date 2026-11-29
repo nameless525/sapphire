@@ -339,10 +339,92 @@ fn set_rig_only_moves_the_framing_rigs() {
     assert_eq!(camera.weight(Rig::Explore), 1.0);
     assert_eq!(camera.weight(Rig::Takeover), 0.0);
 
-    // A framing rig with no one to frame stays off.
+    // A framing rig with no one to frame stays off, and the climb's rig with no face.
     camera.set_rig(Rig::Combat, true);
+    camera.set_rig(Rig::Climb, true);
     run(&mut camera, &world, 60, (1.0, 2.0), |_| Moment::alone(Vec3::ZERO), |_, _, _| {});
     assert_eq!(camera.weight(Rig::Combat), 0.0);
+    assert_eq!(camera.weight(Rig::Climb), 0.0);
+}
+
+/// A face facing -Z, which a climber at the origin faces into, looking along +Z.
+const FACE: Vec3 = Vec3::new(0.0, 0.0, -1.0);
+
+/// The climb's rig (M6 A16b): on a face, the view comes round square to it from wherever it was, stands its
+/// distance back along the normal and looks up the face by its pitch.
+#[test]
+fn the_climb_rig_stands_off_the_face_square_to_it() {
+    let world = open_ground();
+    let tuning = CameraTuning::default_tuning().climb;
+    let mut camera = director();
+    camera.look_from(1.2, 0.2);
+    let on_face = Moment::climbing(Vec3::new(0.0, 2.0, 0.0), FACE);
+    run(&mut camera, &world, 60, (0.0, 0.5), |_| Moment::alone(on_face.player.position), |_, _, _| {});
+    camera.set_rig(Rig::Climb, true);
+    run(&mut camera, &world, 60, (0.0, 4.0), |_| on_face, |_, _, _| {});
+    let pose = camera.pose();
+    assert_eq!(camera.weight(Rig::Climb), 1.0);
+    assert!(wrapped(yaw_of(&pose)).abs() < 0.01, "looks into the face: {}", yaw_of(&pose));
+    assert!((pitch_of(&pose) - tuning.pitch).abs() < 0.01, "{}", pitch_of(&pose));
+    let back = on_face.player.position.z - pose.eye.z;
+    assert!((back - tuning.distance * tuning.pitch.cos()).abs() < 0.05, "{back} off the face");
+    // Off it, the rig lets go and leaves the view where it was.
+    let held = yaw_of(&pose);
+    run(&mut camera, &world, 60, (0.0, 3.0), |_| Moment::alone(on_face.player.position), |_, _, _| {});
+    assert_eq!(camera.weight(Rig::Climb), 0.0);
+    assert!(wrapped(yaw_of(&camera.pose()) - held).abs() < 0.02, "{}", yaw_of(&camera.pose()));
+}
+
+/// Climbing along the face at the rig's lead speed, either way, the view stays square to the face: a held
+/// sideways stick, read against the view (A16a's rule, by the camera's heading), climbs level along the face, with
+/// nothing of it into or out of the face, which A16a would read as up or down. The next test holds the lead.
+#[test]
+fn the_climb_rig_stays_square_to_the_face_and_a_sideways_stick_climbs_level() {
+    let world = open_ground();
+    let tuning = CameraTuning::default_tuning().climb;
+    assert!(tuning.lead > 0.0, "the tuned lead");
+    for (way, sign) in [(Vec3::X, 1.0_f32), (Vec3::NEG_X, -1.0)] {
+        let mut camera = director();
+        camera.set_rig(Rig::Climb, true);
+        let speed = tuning.lead_speed;
+        let script = |t: f32| Moment::climbing(Vec3::new(0.0, 2.0, 0.0) + way * (speed * t), FACE);
+        run(&mut camera, &world, 60, (0.0, 4.0), script, |_, _, _| {});
+        let pose = camera.pose();
+        assert!(wrapped(yaw_of(&pose)).abs() < 0.02, "square to the face: {} going {way}", yaw_of(&pose));
+        assert!(pose.forward().z > 0.0, "still into the face");
+        // The stick held the way the climber goes, read against this view, is level along the face.
+        let stick = world_stick(Vec2::new(-sign, 0.0), camera.heading());
+        assert!(stick.x * sign > 0.99 && stick.z.abs() < 0.02, "{stick} going {way}");
+    }
+}
+
+/// Where the climb's rig puts the eye after four seconds climbing from 2 m up along `way` at the rig's lead
+/// speed, with the climb tuning's lead set to `lead`.
+fn climb_eye(way: Vec3, lead: f32) -> Vec3 {
+    let world = open_ground();
+    let mut camera = director();
+    let mut tuning = camera.tuning().clone();
+    tuning.climb.lead = lead;
+    camera.set_tuning(tuning).expect("a lead of 0 or more is valid");
+    camera.set_rig(Rig::Climb, true);
+    let speed = camera.tuning().climb.lead_speed;
+    let script = |t: f32| Moment::climbing(Vec3::new(0.0, 2.0, 0.0) + way * (speed * t), FACE);
+    run(&mut camera, &world, 60, (0.0, 4.0), script, |_, _, _| {});
+    camera.pose().eye
+}
+
+/// The pivot's lead itself: climbing along the face at the lead speed, the eye stands the tuned lead further
+/// along the way she goes than with no lead, either way, and climbing straight up it leads nowhere. Against the
+/// same run with a lead of 0, so the pivot's own lag behind a moving climber cancels out.
+#[test]
+fn the_climb_rigs_pivot_leads_the_climber_along_the_face_by_its_tuned_lead() {
+    let lead = CameraTuning::default_tuning().climb.lead;
+    for way in [Vec3::X, Vec3::NEG_X] {
+        let ahead = (climb_eye(way, lead) - climb_eye(way, 0.0)).dot(way);
+        assert!((ahead - lead).abs() < 0.05, "{ahead} m ahead going {way}, against {lead}");
+    }
+    let (eye, unled) = (climb_eye(Vec3::Y, lead), climb_eye(Vec3::Y, 0.0));
+    assert!((eye - unled).x.abs() < 0.01, "no lead across the face climbing straight up: {eye} {unled}");
 }
 
 /// The whole run with a shake fired against the same run without.

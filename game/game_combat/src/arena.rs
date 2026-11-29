@@ -1513,6 +1513,7 @@ impl ArenaActors {
                 look: std::mem::take(&mut camera.look),
                 zoom: std::mem::take(&mut camera.zoom),
                 aspect,
+                face: None,
             };
             let pose = camera.director.update(&frame, &self.ground.world);
             let mut view = world.resource_mut::<OrbitCamera>();

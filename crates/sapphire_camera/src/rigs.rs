@@ -18,6 +18,10 @@ pub enum Rig {
     Combat,
     /// Holds the line from player to target.
     LockOn,
+    /// Stands off the face the player climbs and looks along it the way they go (M6 A16b): on while
+    /// [`CameraFrame::face`](crate::CameraFrame::face) names a face. A traversal mode's rig, which the app
+    /// turns on from the controller's mode as it does the framing rigs from its own state.
+    Climb,
     /// A sequencer's authored shot (M3), given as a pose: see
     /// [`CameraDirector::set_takeover`](crate::CameraDirector::set_takeover).
     Takeover,
@@ -25,7 +29,7 @@ pub enum Rig {
 
 impl Rig {
     /// How many there are.
-    pub(crate) const COUNT: usize = 4;
+    pub(crate) const COUNT: usize = 5;
 }
 
 /// Someone the camera frames, in the world's metres at the frame's interpolated time: the app reads

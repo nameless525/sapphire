@@ -30,12 +30,15 @@ pub struct CameraTuning {
     #[serde(default)]
     pub clearing: ClearingTuning,
     pub takeover: TakeoverTuning,
+    /// M6 A16b's climbing rig, so a document from before it still reads: it gets the shipped numbers.
+    #[serde(default)]
+    pub climb: ClimbTuning,
     pub shakes: ShakeTuning,
 }
 
 impl Versioned for CameraTuning {
-    /// 1: M2 G5. 2: M3 B1, `combat.bystander_reach`.
-    const VERSION: u32 = 2;
+    /// 1: M2 G5. 2: M3 B1, `combat.bystander_reach`. 3: M6 A16b, `climb`.
+    const VERSION: u32 = 3;
 }
 
 /// Following one character around.
@@ -227,6 +230,45 @@ impl Default for ClearingTuning {
     }
 }
 
+/// Climbing (M6 A16b): the view stands off the face behind the climber, square to it along its normal, and its
+/// pivot leads along the face the way the climber goes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClimbTuning {
+    /// How fast this rig takes over and lets go.
+    pub blend_half_life: f32,
+    /// How far off the climber it stands, along the face's normal, which zoom scales.
+    pub distance: f32,
+    /// How far above the explore rig's pivot it looks, in metres: up the face, where a climb goes.
+    pub rise: f32,
+    /// Its pitch: below zero looks up.
+    pub pitch: f32,
+    /// How far the pivot leads the climber along the face toward where they go, in metres at `lead_speed`. The
+    /// view stays square to the face, so the stick, read by its heading, climbs left and right level.
+    pub lead: f32,
+    /// The speed along the face, metres a second, at which the pivot leads by the whole of `lead`.
+    pub lead_speed: f32,
+    pub fov_y: f32,
+    /// How fast the yaw and pitch move to the angles this rig asks for. Look input stays free: it turns the
+    /// view, and this brings it back.
+    pub turn_half_life: f32,
+}
+
+impl Default for ClimbTuning {
+    fn default() -> Self {
+        Self {
+            blend_half_life: 0.25,
+            distance: 4.0,
+            rise: 0.6,
+            pitch: -0.12,
+            lead: 0.8,
+            lead_speed: 1.5,
+            fov_y: 0.9,
+            turn_half_life: 0.35,
+        }
+    }
+}
+
 /// A sequencer's takeover, which M3's cinematics drive.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -411,6 +453,16 @@ impl CameraTuning {
         Check::range("collision.thin_patience", collision.thin_patience, 0.0, 60.0)?;
         Check::range("collision.stuck_gap", collision.stuck_gap, 0.01, LONG_WAY)?;
         Check::range("collision.stuck_time", collision.stuck_time, 0.0, 30.0)?;
+
+        let climb = &self.climb;
+        half_life("climb.blend_half_life", climb.blend_half_life)?;
+        Check::range("climb.distance", climb.distance, 0.1, LONG_WAY)?;
+        Check::range("climb.rise", climb.rise, -5.0, 5.0)?;
+        Check::range("climb.pitch", climb.pitch, NEAR_LEVEL.0, NEAR_LEVEL.1)?;
+        Check::range("climb.lead", climb.lead, 0.0, LONG_WAY)?;
+        Check::range("climb.lead_speed", climb.lead_speed, 0.01, LONG_WAY)?;
+        Check::range("climb.fov_y", climb.fov_y, LENS.0, LENS.1)?;
+        half_life("climb.turn_half_life", climb.turn_half_life)?;
 
         let clearing = &self.clearing;
         Check::range("clearing.check_every", clearing.check_every, 0.01, 10.0)?;

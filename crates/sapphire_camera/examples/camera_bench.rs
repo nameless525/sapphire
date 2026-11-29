@@ -129,6 +129,7 @@ fn frame(index: u32, load: Load) -> CameraFrame {
         },
         zoom: 0.0,
         aspect: 16.0 / 9.0,
+        face: None,
     }
 }
 

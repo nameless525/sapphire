@@ -42,6 +42,7 @@ const LOOKDEV_RIGS: &str = include_str!("../../../content/lookdev/lookdev_light_
 const CAVE_DAY: &str = include_str!("../../../content/looks/biomes/cave_day.ron");
 const MIX: &str = include_str!("../../../content/audio/game.mix.ron");
 const MIX_META: &str = include_str!("../../../content/audio/game.mix.ron.meta");
+const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
 
 /// The first move's first hit volume and first cue, as a script names them.
 const HIT: &str = "(mv: 0, track: Hitboxes, index: 0)";
@@ -2534,6 +2535,189 @@ mod panes {
         let layout = editor.graph_layout_shown().expect("dropping stale places opens it again too");
         assert_eq!(editor.current().expect("current").id(), layout, "and goes to it, a live document");
         assert!(editor.current().expect("current").path().ends_with("pair.animgraph.layout.ron"));
+    }
+
+    /// The first effect's first emitter's size curve, as the effects pane's commands name it (M6 T14).
+    const SIZE: &str = r#"curve: "effects[0].emitters[0].size""#;
+
+    #[test]
+    fn an_effect_curves_key_dragged_is_one_step_of_undo() {
+        let dir = TestDir::new("curve_drag");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({SIZE}, key: 1, at: 0.35, value: [0.18]),
+                MoveCurveKey({SIZE}, key: 1, at: 0.5, value: [0.12]), End"#
+            ),
+        );
+        assert_same(
+            &text_of(&editor),
+            &EFFECTS.replacen(
+                "size: [(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]",
+                "size: [(0.0, 0.04), (0.5, 0.12), (1.0, 0.07)]",
+                1,
+            ),
+            "the key moved",
+        );
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+        // Past its neighbour, it's refused, and the bytes stay.
+        let why = refused(&mut editor, &format!("MoveCurveKey({SIZE}, key: 1, at: 1.5, value: [0.12])"));
+        assert!(why.contains("0 to 1") || why.contains("past"), "{why}");
+        let why = refused(&mut editor, &format!("MoveCurveKey({SIZE}, key: 0, at: 0.3, value: [0.04])"));
+        assert!(why.contains("past"), "{why}");
+        assert_same(&text_of(&editor), EFFECTS, "refused");
+    }
+
+    #[test]
+    fn an_effect_curves_keys_are_added_removed_and_refused() {
+        let dir = TestDir::new("curve_keys");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, &format!("AddCurveKey({SIZE}, at: 0.6)"));
+        let added = text_of(&editor);
+        assert_ne!(added, EFFECTS);
+        assert!(added.contains("size: [(0.0, 0.04), (0.2, 0.24), (0.6, 0.15"), "halfway, on the curve");
+        run(&mut editor, &dir, &format!("RemoveCurveKey({SIZE}, key: 2)"));
+        assert_same(&text_of(&editor), EFFECTS, "taken out to the bytes");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &added, "the removal is a step");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "and the addition");
+
+        let five: Vec<String> = ["0.6", "0.8", "0.9", "0.95", "0.975"]
+            .iter()
+            .map(|at| format!("AddCurveKey({SIZE}, at: {at})"))
+            .collect();
+        run(&mut editor, &dir, &five.join(", "));
+        let full = text_of(&editor);
+        let why = refused(&mut editor, &format!("AddCurveKey({SIZE}, at: 0.99)"));
+        assert!(why.contains("at most 8"), "{why}");
+        assert_same(&text_of(&editor), &full, "a ninth key is refused");
+        run(&mut editor, &dir, "Undo, Undo, Undo, Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "five steps back");
+
+        // A curve keeps its last key.
+        let ring = r#"curve: "effects[0].emitters[1].alpha""#;
+        run(&mut editor, &dir, &format!("RemoveCurveKey({ring}, key: 1)"));
+        let why = refused(&mut editor, &format!("RemoveCurveKey({ring}, key: 0)"));
+        assert!(why.contains("at least one"), "{why}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "the last key stays");
+
+        // A layer that only bends has no colour: no key is shaped by it, and nothing panics.
+        let bend = r#"curve: "effects[17].meshes[0].color""#;
+        let why = refused(&mut editor, &format!("AddCurveKey({bend}, at: 0.5)"));
+        assert!(why.contains("no keys"), "{why}");
+        assert_same(&text_of(&editor), EFFECTS, "refused");
+    }
+
+    /// What the effects pane's drag of the flash's alpha key past its widget and back sends, held to 0 to 1: only
+    /// the move back, which reads, one step of undo (M6 T14's line review).
+    #[test]
+    fn a_curves_key_dragged_past_its_bounds_is_held_and_comes_back() {
+        let dir = TestDir::new("curve_bounds");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let alpha = r#"curve: "effects[0].emitters[0].alpha""#;
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({alpha}, key: 1, at: 0.45, value: [0.5]), End"#
+            ),
+        );
+        let (was, now) =
+            ("alpha: [(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)]", "alpha: [(0.0, 1.0), (0.45, 0.5), (1.0, 0.0)]");
+        assert_same(&text_of(&editor), &EFFECTS.replacen(was, now, 1), "the key came back");
+        sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// What the effects pane's drag of the flash's least lifetime far below 0 sends, held above 0: a thousandth,
+    /// which reads, one step of undo (M6 T14's line review).
+    #[test]
+    fn a_layer_number_dragged_past_its_bounds_stays_within_them() {
+        let dir = TestDir::new("effects_number_bounds");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let lifetime = r#"path: "effects[0].emitters[0].lifetime[0]""#;
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("edit a layer's lifetime, least"), SetProperty({lifetime}, value: "0.001"),
+                End"#
+            ),
+        );
+        assert!(text_of(&editor).contains("lifetime: (0.001, 0.1)"), "held above 0");
+        sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// A bend's strength curve (`distortion?.strength`, through the optional field) takes a key's move, one step of
+    /// undo: the effects pane kittest's twin (M6 T14).
+    #[test]
+    fn a_bends_strength_key_dragged_is_one_step_of_undo() {
+        let dir = TestDir::new("effects_bend");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a curve's key"),
+            MoveCurveKey(curve: "effects[17].meshes[0].distortion?.strength", key: 1, at: 0.3, value: [0.06]), End"#,
+        );
+        assert!(text_of(&editor).contains("strength: [(0.0, 0.0), (0.3, 0.06), (1.0, 0.006)]"), "moved");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// A layer's number dragged, `Begin`, its moves and `End`, is one step of undo: T1's twin of the effects pane's
+    /// drag of a number (M6 T14).
+    #[test]
+    fn a_layer_number_dragged_and_dropped_in_a_frame_is_one_step() {
+        let dir = TestDir::new("effects_number");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let lifetime = r#"path: "effects[0].emitters[0].lifetime[1]""#;
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("edit a layer's lifetime, most"), SetProperty({lifetime}, value: "0.18"),
+                SetProperty({lifetime}, value: "0.28"), End"#
+            ),
+        );
+        assert!(text_of(&editor).contains("lifetime: (0.08, 0.28)"), "dropped there");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), EFFECTS, "one step");
+    }
+
+    /// A schema-5 library (the shipped one: forces, a collision, events) edits a v4 field in the effects pane and
+    /// saves with everything else, its schema-5 fields among it, to the bit (M6 T14).
+    #[test]
+    fn a_schema_5_library_saves_its_new_fields_unmoved() {
+        let dir = TestDir::new("effects_v5");
+        let path = dir.write("default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let bounce = r#"curve: "effects[19].emitters[0].size""#;
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"PickEffect("spark_bounce"), MoveCurveKey({bounce}, key: 1, at: 1.0, value: [0.009]), Save"#
+            ),
+        );
+        let (was, now) = ("size: [(0.0, 0.012), (1.0, 0.007)]", "size: [(0.0, 0.012), (1.0, 0.009)]");
+        assert_eq!(EFFECTS.matches(was).count(), 1, "spark_bounce's sparks' size");
+        assert!(EFFECTS.contains("collide: Some((bounce: 0.45, friction: 0.25))"));
+        assert_same(&fs::read_to_string(&path).expect("saved"), &EFFECTS.replacen(was, now, 1), "saved");
     }
 }
 

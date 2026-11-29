@@ -21,6 +21,7 @@ use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
 use sapphire_stage::scene::TownLook;
+use sapphire_stage::vfx::EffectAt;
 use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_tod::{DAY_HOURS, TodLook, TodTimeline};
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,8 @@ pub struct LookShown {
     /// Why the stage shows a look other than the document's side: it doesn't read, so the stage stays up on the
     /// last look that read (or the town's own), and the bar says so.
     pub note: Option<String>,
+    /// The effect playing in front of the character, still at its playhead: the effects pane's (M6 T14).
+    pub effect: Option<EffectAt>,
 }
 
 /// One curve the pane draws through a day: a number of the day's look.

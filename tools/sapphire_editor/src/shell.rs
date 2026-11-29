@@ -47,10 +47,13 @@ pub enum Pane {
     /// The animation graph being edited on the node canvas, with what the viewport's character plays in it
     /// (M6 T17b).
     Graph,
+    /// The effects of the library being edited, their layers and curves, and how the look-dev stage plays one
+    /// (M6 T14).
+    Effects,
 }
 
 impl Pane {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Browser,
         Self::Moves,
         Self::Zone,
@@ -67,6 +70,7 @@ impl Pane {
         Self::Problems,
         Self::Audio,
         Self::Graph,
+        Self::Effects,
     ];
 
     /// Its tab's title.
@@ -89,6 +93,7 @@ impl Pane {
             Self::Problems => "Problems",
             Self::Audio => "Audio",
             Self::Graph => "Graph",
+            Self::Effects => "Effects",
         }
     }
 }
@@ -122,9 +127,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// The first layout: documents, and moves, a zone's placements, a screen's preview or the look pane, on the
-    /// left, the preview (or the viewport or the audio pane) over the timeline or the sequencer beside the graph
-    /// pane, and what's selected and what the device says on the right.
+    /// The first layout: documents, and moves, a zone's placements, a screen's preview, the look pane or the
+    /// effects pane, on the left, the preview (or the viewport, or the audio pane) over the timeline or the
+    /// sequencer beside the graph pane, and what's selected and what the device says on the right.
     #[must_use]
     pub fn new() -> Self {
         const LEFT: f32 = 0.16;
@@ -136,7 +141,8 @@ impl Shell {
         let zone = tiles.insert_pane(Pane::Zone);
         let screen = tiles.insert_pane(Pane::Screen);
         let look = tiles.insert_pane(Pane::Look);
-        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look]);
+        let effects = tiles.insert_pane(Pane::Effects);
+        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look, effects]);
         let left = tiles.insert_vertical_tile(vec![browser, lists]);
         // The preview stays in front: a viewport makes a stage when it's first shown, and no sooner.
         let preview = tiles.insert_pane(Pane::Preview);

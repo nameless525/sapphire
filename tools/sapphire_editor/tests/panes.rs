@@ -2255,3 +2255,254 @@ fn opening_a_graph_leaves_the_viewport_showing() {
     assert!(harness.state().graph_view().is_some_and(|view| view.machine() == Some("locomotion")));
     assert!(harness.state_mut().viewport().drawn_this_pass(), "beside the graph pane, not behind it");
 }
+
+/// The shipped effects library, which is schema 5 (M6 N2): the effects pane edits its v4 fields.
+const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
+
+/// Scrolls the widget labelled `label` into the pane's view, as a person would before using it, and lets the
+/// scroll's animation end: the effects pane is a narrow tab under the browser.
+fn bring(harness: &mut Harness<'static, Editor>, label: &str) {
+    harness.get_by_label(label).scroll_to_me();
+    harness.run_steps(4);
+}
+
+/// Clicks the button labelled `label`, in view.
+fn press(harness: &mut Harness<'static, Editor>, label: &str) {
+    bring(harness, label);
+    harness.get_by_label(label).click();
+    harness.run_steps(2);
+}
+
+/// The shipped effects library open on the effects pane, its first effect's first emitter picked and its size
+/// curve, `[(0.0, 0.04), (0.2, 0.24), (1.0, 0.07)]`, in view (M6 T14).
+fn on_the_effects_pane(dir: &TestDir) -> Harness<'static, Editor> {
+    let path = dir.write("fx/default_effects.ron", EFFECTS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    press(&mut harness, "Emitter flash");
+    bring(&mut harness, "Curve Size");
+    harness
+}
+
+/// Where a time and value of the size curve stand on its widget as it is now: its plot is the widget less 8 points
+/// a side and 10 top and bottom, from 0 to a sixth over the curve's greatest, 0.24 (0.276).
+fn on_size(harness: &Harness<'static, Editor>, t: f32, value: f32) -> egui::Pos2 {
+    let plot = harness.get_by_label("Curve Size").rect().shrink2(egui::vec2(8.0, 10.0));
+    egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.276)
+}
+
+/// A press and a release where nothing moves: a click on the curve widget, which picks the key under it.
+fn click_at(harness: &mut Harness<'static, Editor>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.run_steps(1);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run_steps(2);
+}
+
+/// The size curve's keys of the first emitter of the effects pane's effect, as the stage plays them.
+fn size_keys(harness: &mut Harness<'static, Editor>) -> Vec<(f32, f32)> {
+    let shown = harness.state_mut().viewport_frame().look.and_then(|look| look.effect).expect("an effect");
+    shown.library.effects()[0].emitters[0].size.0.clone()
+}
+
+/// A key of an effect's curve dragged in time and value is one step of undo, and the stage plays the curve as it's
+/// dropped (M6 T14).
+#[test]
+fn an_effect_curves_key_dragged_is_one_step_of_undo() {
+    let dir = TestDir::new("curve_drag");
+    let mut harness = on_the_effects_pane(&dir);
+    let (key, between, later) =
+        (on_size(&harness, 0.2, 0.24), on_size(&harness, 0.35, 0.18), on_size(&harness, 0.5, 0.12));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(between);
+    harness.run_steps(1);
+    harness.hover_at(later);
+    harness.run_steps(1);
+    harness.drop_at(later);
+    harness.run_steps(2);
+    let size = size_keys(&mut harness);
+    assert!(
+        (size[1].0 - 0.5).abs() < 0.02 && (size[1].1 - 0.12).abs() < 0.02,
+        "dropped there: {size:?}, {:?}",
+        harness.state().notice()
+    );
+    assert_ne!(text_of(&harness), EFFECTS);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A key dragged past what the library allows, here the flash's alpha above its widget, is held to it, so the library
+/// reads throughout and the same drag brings the key back to 0.5 (M6 T14's line review: a value over 1 made the
+/// library unreadable, after which the drag's every move was refused).
+#[test]
+fn a_curves_key_dragged_past_its_bounds_is_held_and_comes_back() {
+    let dir = TestDir::new("curve_bounds");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Alpha");
+    bring(&mut harness, "Curve Alpha");
+    // `[(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)]`: its plot spans 0 to 1.15.
+    let rect = harness.get_by_label("Curve Alpha").rect();
+    let plot = rect.shrink2(egui::vec2(8.0, 10.0));
+    let on = |t: f32, value: f32| {
+        egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 1.15)
+    };
+    let alpha = |harness: &Harness<'static, Editor>| {
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(harness)).expect("it reads");
+        library.effects()[0].emitters[0].alpha.0.clone()
+    };
+    let (key, above) = (on(0.45, 1.0), egui::pos2(on(0.45, 1.0).x, rect.top() - 40.0));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(above);
+    harness.run_steps(1);
+    assert_eq!(alpha(&harness), [(0.0, 1.0), (0.45, 1.0), (1.0, 0.0)], "held at 1, above the widget");
+    harness.hover_at(on(0.45, 0.5));
+    harness.run_steps(1);
+    harness.drop_at(on(0.45, 0.5));
+    harness.run_steps(2);
+    let keys = alpha(&harness);
+    assert!(
+        (keys[1].0 - 0.45).abs() < 0.01 && (keys[1].1 - 0.5).abs() < 0.01,
+        "back to 0.5: {keys:?}, {:?}",
+        harness.state().notice()
+    );
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A layer's number dragged past what the library allows stays within it: the flash's least lifetime, dragged far
+/// below 0, stops at a thousandth, and the library reads (M6 T14's line review).
+#[test]
+fn a_layer_number_dragged_past_its_bounds_stays_within_them() {
+    let dir = TestDir::new("effects_number_bounds");
+    let mut harness = on_the_effects_pane(&dir);
+    bring(&mut harness, "Lifetime, least");
+    let field = beside(&harness, "Lifetime, least", Role::SpinButton).rect().center();
+    harness.hover_at(field);
+    harness.run_steps(1);
+    harness.drag_at(field);
+    harness.run_steps(1);
+    for step in 1..=6 {
+        harness.hover_at(field - egui::vec2(50.0 * step as f32, 0.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(field - egui::vec2(300.0, 0.0));
+    harness.run_steps(2);
+    let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&harness))
+        .unwrap_or_else(|error| panic!("it reads: {error}, {:?}", harness.state().notice()));
+    assert_eq!(library.effects()[0].emitters[0].lifetime, (0.001, 0.1), "held above 0");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A bend's strength (a mesh's `distortion?.strength`, M5 L6) is a curve the pane lists and edits like any other:
+/// its key dragged is one step of undo, written through the optional field (M6 T14).
+#[test]
+fn a_bends_strength_key_dragged_is_one_step_of_undo() {
+    let dir = TestDir::new("curve_bend");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "scorch_mark");
+    press(&mut harness, "Mesh shockwave");
+    press(&mut harness, "Strength");
+    bring(&mut harness, "Curve Strength");
+    // Its plot spans 0 to 0.1, the least a widget spans, over the curve's greatest of 0.03.
+    let plot = harness.get_by_label("Curve Strength").rect().shrink2(egui::vec2(8.0, 10.0));
+    let on = |t: f32, value: f32| {
+        egui::pos2(plot.left() + plot.width() * t, plot.bottom() - plot.height() * value / 0.1)
+    };
+    let (key, later) = (on(0.1, 0.03), on(0.3, 0.06));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(later);
+    harness.run_steps(1);
+    harness.drop_at(later);
+    harness.run_steps(2);
+    let text = text_of(&harness);
+    assert!(
+        !text.contains("strength: [(0.0, 0.0), (0.1, 0.03), (1.0, 0.006)]"),
+        "moved: {:?}",
+        harness.state().notice()
+    );
+    let library = sapphire_vfx::EffectLibrary::from_ron(&text).expect("it reads");
+    let scorch = library.effect(library.find("scorch_mark").expect("there")).expect("there");
+    let strength = &scorch.meshes[0].distortion.as_ref().expect("a bend").strength.0;
+    assert!((strength[1].0 - 0.3).abs() < 0.02 && (strength[1].1 - 0.06).abs() < 0.005, "{strength:?}");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}
+
+/// A key is added halfway to the next with the value the curve has there, and taken out again to the bytes, each a
+/// step of undo; a ninth key is refused and leaves the bytes (M6 T14).
+#[test]
+fn an_effect_curves_keys_are_added_removed_and_refused() {
+    let dir = TestDir::new("curve_keys");
+    let mut harness = on_the_effects_pane(&dir);
+    let key = on_size(&harness, 0.2, 0.24);
+    click_at(&mut harness, key);
+    press(&mut harness, "Add key");
+    let added = text_of(&harness);
+    let size = size_keys(&mut harness);
+    assert_eq!(size.len(), 4, "{size:?} {:?}", harness.state().notice());
+    assert!(
+        (size[2].0 - 0.6).abs() < 1e-6 && (size[2].1 - 0.155).abs() < 1e-5,
+        "halfway, on the curve: {size:?}"
+    );
+    press(&mut harness, "Remove key");
+    assert_eq!(text_of(&harness), EFFECTS, "taken out to the bytes");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), added, "the removal is a step");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "and the addition");
+
+    // Each key added is picked, and the next goes halfway past it: 0.6, 0.8, 0.9, 0.95 and 0.975 make eight.
+    bring(&mut harness, "Curve Size");
+    let key = on_size(&harness, 0.2, 0.24);
+    click_at(&mut harness, key);
+    for _ in 0..5 {
+        press(&mut harness, "Add key");
+    }
+    assert_eq!(size_keys(&mut harness).len(), 8);
+    let full = text_of(&harness);
+    press(&mut harness, "Add key");
+    assert_eq!(text_of(&harness), full, "a ninth key is refused");
+    let said = harness.state().notice().map(|notice| notice.text.clone()).unwrap_or_default();
+    assert!(said.contains("at most 8"), "{said}");
+    for _ in 0..5 {
+        undo(&mut harness);
+    }
+    assert_eq!(text_of(&harness), EFFECTS, "five steps back");
+}
+
+/// A layer's number dragged, its last move and its drop in one frame, is one step of undo (M6 T14). This guards
+/// egui, which applies no drag's move on the frame it's let go (so the pane's last edit comes before the gesture's
+/// end), more than the pane: if egui ever moves the value on that frame, this fails.
+#[test]
+fn a_layer_number_dragged_and_dropped_in_a_frame_is_one_step() {
+    let dir = TestDir::new("effects_number");
+    let mut harness = on_the_effects_pane(&dir);
+    bring(&mut harness, "Lifetime, most");
+    let field = beside(&harness, "Lifetime, most", Role::SpinButton).rect().center();
+    harness.hover_at(field);
+    harness.run_steps(1);
+    harness.drag_at(field);
+    harness.run_steps(1);
+    harness.hover_at(field + egui::vec2(10.0, 0.0));
+    harness.run_steps(1);
+    // The last move and the release in one frame.
+    harness.hover_at(field + egui::vec2(20.0, 0.0));
+    harness.drop_at(field + egui::vec2(20.0, 0.0));
+    harness.run_steps(2);
+    let text = text_of(&harness);
+    assert_ne!(text, EFFECTS, "moved");
+    assert!(!text.contains("lifetime: (0.08, 0.1)"), "the flash's lifetime moved");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), EFFECTS, "one step");
+}

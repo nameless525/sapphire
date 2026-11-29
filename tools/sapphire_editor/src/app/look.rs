@@ -93,10 +93,6 @@ impl Editor {
     /// of the A/B, on the look-dev town, at the pane's view. It's read again only when the document's text (B) or its
     /// file's bytes (A) change, and the town's own look under it only once.
     pub(super) fn look_shown(&mut self) -> Option<LookShown> {
-        // A tier the stage couldn't build: the picker goes back to the one that draws, and the pane says why.
-        if let Some((_, active)) = self.viewport.take_look_refused() {
-            self.look.view.tier = active;
-        }
         let id = self.current?;
         let view = self.look.view;
         let side = view.side;
@@ -144,7 +140,7 @@ impl Editor {
         // A side that doesn't read leaves the stage up on the last look that did, or the town's own, so the other
         // side shows at once again rather than standing the stage from cold.
         match &panel.shown.as_ref()?.look {
-            Ok(look) => Some(LookShown { view, look: Arc::clone(look), note: None }),
+            Ok(look) => Some(LookShown { view, look: Arc::clone(look), note: None, effect: None }),
             Err(why) => {
                 let town = panel.town.get_or_insert_with(TownLook::default);
                 let look = panel.last_read.get_or_insert_with(|| Arc::new(town.clone()));
@@ -153,7 +149,7 @@ impl Editor {
                     Side::Saved => "A",
                 };
                 let note = format!("{what} doesn't read, so the stage shows the last look that did: {why}");
-                Some(LookShown { view, look: Arc::clone(look), note: Some(note) })
+                Some(LookShown { view, look: Arc::clone(look), note: Some(note), effect: None })
             }
         }
     }

@@ -1,0 +1,547 @@
+//! The effects pane (M6 T14): the current effects library's effects, the picked one's layers (emitters, trail,
+//! mesh layers, decals) and their numbers and curves, and the look-dev stage a sandbox `--effect` capture stands on
+//! (`sapphire_stage::lookdev::stand`), which the viewport draws ([`crate::viewport`]), playing the effect on a loop
+//! in front of the character from a playhead, at a shot, a tier and a place, as the library reads now.
+//!
+//! Every edit is the document's: a number by [`Command::Begin`], [`Command::SetProperty`] and [`Command::End`], a
+//! curve's key by [`Command::MoveCurveKey`] (a drag, one step of undo with its `Begin` and `End`),
+//! [`Command::AddCurveKey`] and [`Command::RemoveCurveKey`], each worked out and checked by [`crate::effects::Keys`]
+//! and written as the whole curve. How the stage shows is the pane's: [`Command::PickEffect`],
+//! [`Command::EffectTime`], [`Command::PlayEffect`], [`Command::EffectLoop`], [`Command::EffectsShot`],
+//! [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing cooks: the stage takes the library as it reads.
+//! [`Command::FireInFight`] plays it in the game's fight instead (M6 T19's child).
+
+use std::sync::Arc;
+
+use bevy_reflect::PartialReflect;
+use egui::{Color32, Pos2, RichText, Sense, Stroke, Ui, pos2, vec2};
+use sapphire_assets::AssetId;
+use sapphire_document::{PropertyPath, walk};
+use sapphire_render::quality::TierId;
+use sapphire_stage::scene::TownLook;
+use sapphire_stage::vfx::MAX_TICKS;
+use sapphire_vfx::{Curve, EffectLibrary};
+
+use super::Editor;
+use crate::commands::{Command, Picked};
+use crate::effects::{EffectsView, HOUR, KeyBounds, Keys, Layer, Place, budget_line, unedited};
+use crate::game::GameTarget;
+use crate::look::{LookShot, LookShown, LookView, Side};
+
+/// The pane's state: how the stage shows, and what a person has hold of.
+#[derive(Debug, Default)]
+pub(super) struct EffectsPanel {
+    pub(super) view: EffectsView,
+    /// The library as it last read, and the document's revision it read at, read again only when that moves.
+    read: Option<(AssetId, u64, Arc<EffectLibrary>)>,
+    /// The town's own look, which the effect plays in front of, held so the stage sees one look throughout.
+    town: Option<Arc<TownLook>>,
+    /// Since when it's played, and from which tick: the playhead moves on with the clock from there.
+    since: Option<(f64, u32)>,
+    /// The layer picked, and the curve of it.
+    layer: Option<Layer>,
+    curve: usize,
+    /// The key of the curve last picked.
+    key: Option<usize>,
+    /// The key being dragged, and the values the widget's height spans while it is.
+    drag: Option<Drag>,
+}
+
+#[derive(Debug)]
+struct Drag {
+    curve: String,
+    key: usize,
+    span: (f32, f32),
+}
+
+/// What a drag of a curve's key is in the history.
+const MOVE_CURVE_KEY: &str = "move a curve's key";
+
+impl Editor {
+    /// How the effects pane shows the stage.
+    #[must_use]
+    pub fn effects_view(&self) -> &EffectsView {
+        &self.effects.view
+    }
+
+    /// The current document, if it's an effects library that has read, as it reads now.
+    fn current_library(&mut self) -> Option<(AssetId, Arc<EffectLibrary>)> {
+        let id = self.current?;
+        let document = self.documents.get::<EffectLibrary>(id)?;
+        let revision = document.revision();
+        let fresh = self.effects.read.as_ref().is_some_and(|(read, at, _)| *read == id && *at == revision);
+        if !fresh {
+            let library = Arc::new(document.last_good()?.clone());
+            self.effects.read = Some((id, revision, library));
+        }
+        self.effects.read.as_ref().map(|(id, _, library)| (*id, Arc::clone(library)))
+    }
+
+    /// What the viewport shows of the current document, if it's an effects library that reads: the effect at the
+    /// playhead on the look-dev town at the pane's shot and tier, at [`HOUR`], the playhead moved on first if it's
+    /// playing.
+    pub(super) fn effects_shown(&mut self) -> Option<LookShown> {
+        let (_, library) = self.current_library()?;
+        let now = self.now;
+        let panel = &mut self.effects;
+        if panel.view.playing {
+            let (since, from) = *panel.since.get_or_insert((now, panel.view.ticks));
+            let frames = ((now - since).max(0.0) * 60.0) as u32;
+            panel.view.ticks = EffectsView { ticks: from, ..panel.view.clone() }.played(frames);
+        } else {
+            panel.since = None;
+        }
+        let view = &panel.view;
+        let look = Arc::clone(panel.town.get_or_insert_with(|| Arc::new(TownLook::default())));
+        let shown = LookView { shot: view.shot, tier: view.tier, hour: HOUR, side: Side::Edited };
+        Some(LookShown { view: shown, look, note: None, effect: Some(view.effect_at(library)) })
+    }
+
+    /// What [`Command::PickEffect`] does.
+    pub(super) fn pick_effect(&mut self, name: &str) {
+        let Some((_, library)) = self.current_library() else {
+            return self.refuse("no effects library to play an effect of");
+        };
+        if library.find(name).is_none() {
+            return self.refuse(format!("the library has no effect called {name:?}"));
+        }
+        let panel = &mut self.effects;
+        if panel.view.effect.as_deref() != Some(name) {
+            (panel.layer, panel.curve, panel.key) = (None, 0, None);
+        }
+        panel.view.effect = Some(name.to_owned());
+        panel.since = None;
+    }
+
+    /// What [`Command::EffectTime`] does.
+    pub(super) fn effect_time(&mut self, ticks: u32) {
+        if ticks > MAX_TICKS {
+            return self.refuse(format!("the playhead goes to at most {MAX_TICKS} ticks, a minute"));
+        }
+        let view = &mut self.effects.view;
+        (view.ticks, view.playing) = (ticks, false);
+    }
+
+    /// What [`Command::EffectLoop`] does.
+    pub(super) fn effect_loop(&mut self, ticks: u32) {
+        if !(1..=MAX_TICKS).contains(&ticks) {
+            return self.refuse(format!("a loop is 1 to {MAX_TICKS} ticks, not {ticks}"));
+        }
+        let view = &mut self.effects.view;
+        view.length = ticks;
+        view.ticks = view.ticks.min(ticks - 1);
+        self.effects.since = None;
+    }
+
+    /// The current library's curve at `curve`, and its path, or why not.
+    fn curve_at(&self, curve: &str) -> Result<(AssetId, PropertyPath, Keys), String> {
+        let id = self.current.ok_or("no document to edit")?;
+        let document =
+            self.documents.get::<EffectLibrary>(id).ok_or("the document isn't an effects library")?;
+        let library = document.value().ok_or("the library doesn't read, so its curves can't be edited")?;
+        let path: PropertyPath = curve.parse().map_err(|error| format!("`{curve}` isn't a path: {error}"))?;
+        let value = walk::get(library.as_partial_reflect(), &path).map_err(|error| error.to_string())?;
+        // A path walks through a curve to the list of keys it wraps, as the file writes it.
+        let keys = value
+            .try_downcast_ref::<Vec<(f32, f32)>>()
+            .map(|keys| Keys::of(keys))
+            .or_else(|| value.try_downcast_ref::<Vec<(f32, [f32; 3])>>().map(|keys| Keys::of_color(keys)))
+            .or_else(|| value.try_downcast_ref::<Curve<f32>>().map(|curve| Keys::of(&curve.0)))
+            .or_else(|| value.try_downcast_ref::<Curve<[f32; 3]>>().map(|curve| Keys::of_color(&curve.0)))
+            .ok_or_else(|| format!("`{curve}` isn't a curve"))?;
+        Ok((id, path, keys))
+    }
+
+    /// Writes `planned`, a curve's keys, at `curve`'s path as one edit, or says why it's refused.
+    fn write_curve(&mut self, curve: &str, label: &str, planned: impl FnOnce(&Keys) -> Result<Keys, String>) {
+        let written = self.curve_at(curve).and_then(|(id, path, keys)| Ok((id, path, planned(&keys)?)));
+        match written {
+            Ok((id, path, keys)) => self.set_property(id, label, &path, &keys.literal()),
+            Err(why) => self.refuse(why),
+        }
+    }
+
+    /// What [`Command::MoveCurveKey`] does.
+    pub(super) fn move_curve_key(&mut self, curve: &str, key: usize, at: f32, value: &[f32]) {
+        self.write_curve(curve, "move a curve's key", |keys| keys.moved(key, at, value));
+        self.effects.key = Some(key);
+    }
+
+    /// What [`Command::AddCurveKey`] does: the new key is picked.
+    pub(super) fn add_curve_key(&mut self, curve: &str, at: f32) {
+        let mut added = None;
+        self.write_curve(curve, "add a curve's key", |keys| {
+            let (keys, place) = keys.added(at)?;
+            added = Some(place);
+            Ok(keys)
+        });
+        if added.is_some() {
+            self.effects.key = added;
+        }
+    }
+
+    /// What [`Command::RemoveCurveKey`] does.
+    pub(super) fn remove_curve_key(&mut self, curve: &str, key: usize) {
+        self.write_curve(curve, "remove a curve's key", |keys| keys.removed(key));
+        self.effects.key = None;
+    }
+
+    /// What [`Command::FireInFight`] does: the arena's fight in the game on `script`, unless a game plays a fight
+    /// (the arena's or a scenario's), and the current library's text, as edited, pushed to it as a save's is (held
+    /// until it listens). A text that doesn't read is refused, and so is a game playing a zone.
+    pub(super) fn fire_in_fight(&mut self, script: &str) {
+        let Some((id, _)) = self.current_library() else {
+            return self.refuse("no effects library to fire in a fight");
+        };
+        // The game's live tuning would refuse a text that doesn't read, where only the device pane says so.
+        if let Some(document) = self.documents.get::<EffectLibrary>(id)
+            && document.value().is_none()
+        {
+            let why = document.failure().map_or("it doesn't read", |failure| failure.message()).to_owned();
+            return self.refuse(format!("the library doesn't read, so it isn't sent: {why}"));
+        }
+        // A scenario's fight takes it as the arena's does: effects are presentation, so the push changes what its
+        // cues and trails play and never reaches `Combat` or its recording, which plays on. A zone has no fight to
+        // play it in, and the game a person started isn't replaced unasked.
+        if let Some(game) = &self.game
+            && let GameTarget::Zone(_) = game.target()
+        {
+            let target = game.target().to_string();
+            return self.refuse(format!(
+                "a game plays {target}, with no fight to fire it in: stop it, or play the arena's fight"
+            ));
+        }
+        if self.game.is_none() {
+            self.play_in_game(&GameTarget::Arena { script: script.to_owned() });
+            if self.game.is_none() {
+                return;
+            }
+        }
+        self.push_to_game(&[id]);
+    }
+
+    pub(super) fn effects_panel(&mut self, ui: &mut Ui) {
+        let Some((id, library)) = self.current_library() else {
+            ui.label("Open an effects library (.effects.ron, or default_effects.ron) to play it on the look-dev stage.");
+            return;
+        };
+        let mut asked = Vec::new();
+        let view = self.effects.view.clone();
+        ui.horizontal_wrapped(|ui| {
+            for shot in LookShot::ALL {
+                if ui.selectable_label(view.shot == shot, shot.name()).clicked() {
+                    asked.push(Command::EffectsShot(shot));
+                }
+            }
+            ui.separator();
+            for place in Place::ALL {
+                if ui.selectable_label(view.place == place, place.name()).clicked() {
+                    asked.push(Command::EffectsPlace(place));
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for tier in TierId::ALL {
+                if ui.selectable_label(view.tier == tier, tier.name()).clicked() {
+                    asked.push(Command::EffectsTier(tier));
+                }
+            }
+        });
+        ui.label(RichText::new(budget_line(view.tier)).weak());
+        ui.horizontal_wrapped(|ui| {
+            let play = if view.playing { "Stop" } else { "Play" };
+            if ui.button(play).clicked() {
+                asked.push(Command::PlayEffect(!view.playing));
+            }
+            let mut ticks = view.ticks;
+            let slider = egui::Slider::new(&mut ticks, 0..=view.length.saturating_sub(1)).text("tick");
+            if ui.add(slider).changed() {
+                asked.push(Command::EffectTime(ticks));
+            }
+            let mut length = view.length;
+            let response = ui.add(egui::DragValue::new(&mut length).range(1..=MAX_TICKS).prefix("loop "));
+            if response.changed() {
+                asked.push(Command::EffectLoop(length));
+            }
+            if ui
+                .button("Fire in a fight")
+                .on_hover_text("Plays the library in the arena's fight in the game")
+                .clicked()
+            {
+                asked.push(Command::FireInFight("attempts".to_owned()));
+            }
+        });
+        if view.playing {
+            ui.ctx().request_repaint();
+        }
+        self.counters_ui(ui);
+        ui.separator();
+        let (at, effect) = view.effect_of(&library);
+        ui.horizontal_wrapped(|ui| {
+            for name in library.names() {
+                if ui.selectable_label(effect.name == name, name).clicked() {
+                    asked.push(Command::PickEffect(name.to_owned()));
+                }
+            }
+        });
+        ui.separator();
+        let layers = Layer::all(effect);
+        ui.horizontal_wrapped(|ui| {
+            for layer in &layers {
+                if ui.selectable_label(self.effects.layer == Some(*layer), layer.label(effect)).clicked() {
+                    (self.effects.layer, self.effects.curve, self.effects.key) = (Some(*layer), 0, None);
+                    if let Some(path) = self.documents.path(id) {
+                        let picked = Picked { document: path.to_owned(), path: layer.path(at) };
+                        asked.push(Command::SelectField(picked));
+                    }
+                }
+            }
+        });
+        for line in unedited(effect) {
+            ui.label(RichText::new(format!("{line}: N12's to edit, kept as written")).weak());
+        }
+        if let Some(layer) = self.effects.layer.filter(|layer| layers.contains(layer)) {
+            self.layer_ui(ui, id, at, effect, layer, &mut asked);
+        } else {
+            ui.label(RichText::new("Pick a layer for its numbers and curves.").weak());
+        }
+        for command in asked {
+            self.act(command);
+        }
+    }
+
+    /// The effects the stage draws at the playhead: what's alive, what the tier's budget dropped, and what the
+    /// renderer drew of them, with B5's count of the pixels the sprites and trails cover.
+    fn counters_ui(&self, ui: &mut Ui) {
+        let Some(drawn) = self.viewport.effect_counts() else {
+            ui.label(RichText::new("The viewport shows the counts once it draws the effect.").weak());
+            return;
+        };
+        let stats = drawn.simulation;
+        ui.label(format!(
+            "particles {} (dropped {}), meshes {} (dropped {}), decals {} (dropped {}), ribbons {}",
+            stats.particles,
+            stats.dropped_particles,
+            stats.meshes,
+            stats.dropped_meshes,
+            stats.decals,
+            stats.dropped_decals,
+            stats.ribbons
+        ));
+        ui.label(format!(
+            "drawn: {} sprites, {} meshes, {} decals, {} bends; effect pixels {}, the sprites' and trails' as the \
+             bench counts them",
+            drawn.sprites, drawn.meshes, drawn.decals, drawn.distortions, drawn.pixels
+        ));
+    }
+
+    /// A layer's numbers, its curves' names, and the curve picked in the widget.
+    fn layer_ui(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        at: usize,
+        effect: &sapphire_vfx::Effect,
+        layer: Layer,
+        asked: &mut Vec<Command>,
+    ) {
+        let path = layer.path(at);
+        egui::Grid::new("effect layer").num_columns(2).show(ui, |ui| {
+            for (name, field, was, bounds) in layer.numbers(effect) {
+                ui.label(name);
+                let mut value = was;
+                // Held to what the library allows, so the drag never leaves it unreadable.
+                let drag = egui::DragValue::new(&mut value).speed(0.01).max_decimals(3).range(bounds.range());
+                let response = ui.add(drag.clamp_existing_to_range(false));
+                self.number_gesture(&response, &format!("edit a layer's {}", name.to_lowercase()), id);
+                let value = bounds.clamp(value);
+                if response.changed() && value.to_bits() != was.to_bits() {
+                    asked.push(Command::SetProperty {
+                        path: format!("{path}.{field}"),
+                        value: format!("{value:?}"),
+                    });
+                }
+                ui.end_row();
+            }
+        });
+        let curves = layer.curves(effect);
+        if curves.is_empty() {
+            return;
+        }
+        self.effects.curve = self.effects.curve.min(curves.len() - 1);
+        ui.horizontal_wrapped(|ui| {
+            for (index, (name, ..)) in curves.iter().enumerate() {
+                if ui.selectable_label(self.effects.curve == index, *name).clicked() {
+                    (self.effects.curve, self.effects.key) = (index, None);
+                }
+            }
+        });
+        let (name, field, keys, bounds) = &curves[self.effects.curve];
+        self.curve_ui(ui, id, (&format!("{path}.{field}"), name), keys, *bounds, asked);
+    }
+
+    /// The curve widget: `keys` over a life from 0 to 1, a key dragged in time (and in value, for one number),
+    /// a double click adding one, the picked key's numbers and its removal. A key's value is held to `bounds`, the
+    /// library's for the curve, however far the pointer goes.
+    fn curve_ui(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        (curve, name): (&str, &str),
+        keys: &Keys,
+        bounds: KeyBounds,
+        asked: &mut Vec<Command>,
+    ) {
+        let width = ui.available_width().max(160.0);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 140.0), Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 2.0, Color32::from_gray(20));
+        let held = self.effects.drag.as_ref().filter(|drag| drag.curve == curve).map(|drag| drag.span);
+        let span = held.unwrap_or_else(|| value_span(keys));
+        let plot = rect.shrink2(vec2(8.0, 10.0));
+        let x_of = |t: f32| plot.left() + plot.width() * t;
+        let t_at = |x: f32| (x - plot.left()) / plot.width();
+        let y_of = |value: f32| plot.bottom() - plot.height() * (value - span.0) / (span.1 - span.0);
+        let value_at = |y: f32| span.0 + (plot.bottom() - y) / plot.height() * (span.1 - span.0);
+        let one = [Color32::from_rgb(255, 196, 92)];
+        let colors: &[Color32] = if keys.color { &CHANNELS } else { &one };
+        for (channel, &color) in colors.iter().enumerate().take(keys.width()) {
+            let points: Vec<Pos2> = (0..=64)
+                .map(|sample| {
+                    let t = sample as f32 / 64.0;
+                    pos2(x_of(t), y_of(keys.at(t, channel)))
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, Stroke::new(1.5, color)));
+        }
+        // A key stands on its value, or for a colour on its brightest part.
+        let key_y = |value: &[f32]| y_of(value.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        for (index, (t, value)) in keys.keys.iter().enumerate() {
+            let at = pos2(x_of(*t), key_y(value));
+            let picked = self.effects.key == Some(index);
+            let color = if picked { Color32::YELLOW } else { Color32::LIGHT_GRAY };
+            painter.add(egui::Shape::convex_polygon(
+                vec![at + vec2(0.0, -5.0), at + vec2(5.0, 0.0), at + vec2(0.0, 5.0), at + vec2(-5.0, 0.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        painter.text(
+            rect.left_top() + vec2(4.0, 2.0),
+            egui::Align2::LEFT_TOP,
+            name,
+            egui::FontId::proportional(11.0),
+            Color32::GRAY,
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Curve {name}")));
+        let near_key = |at: Pos2| {
+            keys.keys
+                .iter()
+                .enumerate()
+                .map(|(index, (t, value))| (index, pos2(x_of(*t), key_y(value)).distance(at)))
+                .filter(|(_, off)| *off <= 7.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(index, _)| index)
+        };
+        let pointer = response.interact_pointer_pos();
+        let mut began = false;
+        if response.drag_started()
+            && let Some(index) = ui.input(|input| input.pointer.press_origin()).and_then(near_key)
+        {
+            self.effects.key = Some(index);
+            self.effects.drag = Some(Drag { curve: curve.to_owned(), key: index, span });
+            asked.push(Command::Begin(MOVE_CURVE_KEY.to_owned()));
+            began = true;
+        }
+        if let (Some(drag), Some(at)) =
+            (self.effects.drag.as_ref().filter(|drag| drag.curve == curve), pointer)
+            && let Some((time, value)) = keys.keys.get(drag.key)
+        {
+            let t = keys.dragged_time(drag.key, t_at(at.x));
+            // The pointer goes on past the widget, and the plot spans past what the curve allows.
+            let held = bounds.of(drag.key, keys.keys.len());
+            let moved = if keys.color {
+                value.clone()
+            } else {
+                vec![held.clamp((value_at(at.y) * 1000.0).round() / 1000.0)]
+            };
+            if t.to_bits() != time.to_bits() || moved != *value {
+                // An undo or a save ended the drag's gesture under it: the rest of it is a step of its own (Z3b).
+                if !began && !self.documents.any(id).is_some_and(|file| file.in_gesture()) {
+                    asked.push(Command::Begin(MOVE_CURVE_KEY.to_owned()));
+                }
+                asked.push(Command::MoveCurveKey {
+                    curve: curve.to_owned(),
+                    key: drag.key,
+                    at: t,
+                    value: moved,
+                });
+            }
+        }
+        if response.drag_stopped() && self.effects.drag.take().is_some() {
+            asked.push(Command::End);
+        }
+        if response.double_clicked()
+            && let Some(at) = pointer
+            && near_key(at).is_none()
+        {
+            let t = ((t_at(at.x) * 1000.0).round() / 1000.0).clamp(0.0, 1.0);
+            asked.push(Command::AddCurveKey { curve: curve.to_owned(), at: t });
+        } else if response.clicked()
+            && let Some(at) = pointer
+        {
+            self.effects.key = near_key(at);
+        }
+        let Some(index) = self.effects.key.filter(|index| *index < keys.keys.len()) else {
+            ui.label(RichText::new("Drag a key, click one to pick it, or double-click to add one.").weak());
+            return;
+        };
+        let (t, value) = &keys.keys[index];
+        let held = bounds.of(index, keys.keys.len());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Key {} at {t:.3}", index + 1));
+            for (part, was) in value.iter().enumerate() {
+                let mut number = *was;
+                let drag = egui::DragValue::new(&mut number).speed(0.01).max_decimals(3).range(held.range());
+                let response = ui.add(drag.clamp_existing_to_range(false));
+                self.number_gesture(&response, "edit a curve's key", id);
+                let number = held.clamp(number);
+                if response.changed() && number.to_bits() != was.to_bits() {
+                    let mut moved = value.clone();
+                    moved[part] = number;
+                    asked.push(Command::MoveCurveKey {
+                        curve: curve.to_owned(),
+                        key: index,
+                        at: *t,
+                        value: moved,
+                    });
+                }
+            }
+            // Halfway to the key after it, or from the one before it for the last.
+            let next = keys.keys.get(index + 1).map(|(t, _)| *t);
+            let before = index.checked_sub(1).and_then(|before| keys.keys.get(before)).map(|(t, _)| *t);
+            let halfway = next.map_or_else(|| (before.unwrap_or(0.0) + t) * 0.5, |next| (t + next) * 0.5);
+            if ui.button("Add key").clicked() {
+                let at = (halfway * 1000.0).round() / 1000.0;
+                asked.push(Command::AddCurveKey { curve: curve.to_owned(), at });
+            }
+            if ui.button("Remove key").clicked() {
+                asked.push(Command::RemoveCurveKey { curve: curve.to_owned(), key: index });
+            }
+        });
+    }
+}
+
+/// A colour curve's channels' colours: red, green, blue.
+const CHANNELS: [Color32; 3] =
+    [Color32::from_rgb(255, 110, 100), Color32::from_rgb(120, 220, 120), Color32::from_rgb(110, 160, 255)];
+
+/// The values a curve's widget spans: from 0, or below it if a key is, to a little over its greatest.
+fn value_span(keys: &Keys) -> (f32, f32) {
+    let values = keys.keys.iter().flat_map(|(_, value)| value.iter().copied());
+    let (least, most) =
+        values.fold((0.0_f32, f32::NEG_INFINITY), |(least, most), value| (least.min(value), most.max(value)));
+    let most = if most.is_finite() { most } else { 1.0 };
+    let top = least + ((most - least) * 1.15).max(0.1);
+    (least, top)
+}

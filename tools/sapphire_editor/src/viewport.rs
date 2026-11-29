@@ -42,6 +42,13 @@
 //! builds on a frame. Picking the tier that draws before it lands lets it go; one that can't be built is refused,
 //! and the picker goes back. Another shot stands the stage again.
 //!
+//! An effects library (M6 T14) stands the same stage the same way, at the effects pane's shot and tier and at
+//! [`crate::effects::HOUR`], with an effect still at its playhead in front of the character
+//! ([`sapphire_stage::scene::Scene::show_effect`]): stepped from its start at the fixed step, in the tier's budget,
+//! so a time reached forward or by a scrub back draws one frame. The stage declares what the whole library can draw,
+//! so another effect or time builds nothing; a library that draws more builds it off the frame first. What it draws
+//! is counted for the pane by the renderer, as any frame's effects are ([`sapphire_render::VfxRenderStats`]).
+//!
 //! Everything on the GPU is the window's to drop: a lost device takes the [`StageView`] with it, and the next
 //! is made from what the editor holds, which is the documents. `tests/viewport.rs` and
 //! `tests/viewport_stage.rs` hold what makes it right, on a real GPU and with no window.
@@ -69,17 +76,19 @@ use sapphire_render::quality::{OcclusionSetting, QualitySettings, Switch, TierId
 
 use sapphire_render::{
     CameraData, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild, TierRefused, VfxFrame,
-    WarmUpRequest,
+    VfxRenderStats, WarmUpRequest,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_rhi::wgpu;
 use sapphire_sequencer::Origin;
 use sapphire_stage::lookdev;
 use sapphire_stage::scene::{LaidOut, Scene, TownLook};
+use sapphire_stage::vfx::EffectAt;
 use sapphire_stage::{CaptureTextures, Content, ContentChanges, FrameLaps, SceneShow, Stage, StageDesc};
 use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
 use sapphire_timeline::Timeline;
 use sapphire_ui::Atlas;
+use sapphire_vfx::VfxBudget;
 use sapphire_zone::ZoneDocument;
 
 use crate::gizmo::{Gizmo, ViewCamera};
@@ -141,6 +150,10 @@ struct LookState {
     changed: bool,
     /// What the last tier change took, for the bar.
     said: Option<String>,
+    /// The effect it shows still in front of the character (M6 T14), and the budget it plays within: the tier's that
+    /// draws.
+    effect: Option<EffectAt>,
+    budget: VfxBudget,
 }
 
 #[derive(Debug)]
@@ -186,6 +199,9 @@ const PLAYER: ActorId = ActorId::from_raw(1).expect("not zero");
 
 /// The longest a frame's presentation moves by, as the game has it.
 const MAX_PRESENTATION_DT: Duration = Duration::from_millis(100);
+
+/// How the viewport's note starts when the look-dev stage refuses the effects pane's effect.
+const CANT_PLAY: &str = "The look-dev stage can't play it: ";
 
 /// How many frames a change draws, for temporal AA to settle on what it shows.
 pub const SETTLING_FRAMES: u32 = 16;
@@ -598,6 +614,8 @@ pub struct ViewportPane {
     graph: sapphire_anim::GraphSnapshot,
     /// Where `graph` came from in the last pass, or why nothing is live.
     graph_source: GraphSource,
+    /// What the renderer drew of the effect the look-dev stage shows, on its last frame drawn (M6 T14).
+    effect_counts: Option<VfxRenderStats>,
 }
 
 /// Where the viewport's live graph state came from in its last pass, or why there's none (M6 T17b).
@@ -786,6 +804,14 @@ impl ViewportPane {
     /// A tier the look-dev stage couldn't build since this was last asked, and the tier that draws on instead.
     pub fn take_look_refused(&mut self) -> Option<(TierId, TierId)> {
         self.look_refused.take()
+    }
+
+    /// What the renderer drew of the effect the look-dev stage shows, on its last frame (M6 T14): the sprites,
+    /// meshes and decals, the simulation's particles and drops, and the pixels the sprites and trails shade, as the
+    /// bench counts them (M6 B5's [`VfxRenderStats::pixels`]).
+    #[must_use]
+    pub const fn effect_counts(&self) -> Option<VfxRenderStats> {
+        self.effect_counts
     }
 
     /// The GPU's gone, and egui's textures with it.
@@ -1441,7 +1467,7 @@ impl StageView {
         pane.camera = None;
         // The view is the shot's: nothing turns it.
         (pane.dragged, pane.scrolled, pane.back_to_game) = (egui::Vec2::ZERO, 0.0, false);
-        let LookShown { view, look, note } = shown;
+        let LookShown { view, look, note, effect } = shown;
         // A cook landed under the town, or another shot: it stands again.
         if self.cooked != cooked || self.look.as_ref().is_some_and(|state| state.shot != view.shot) {
             self.look = None;
@@ -1449,7 +1475,7 @@ impl StageView {
             self.cooked = cooked;
         }
         let stood = self.look.is_none();
-        if stood && !self.stand_look(gpu, content, &view, &look, pane) {
+        if stood && !self.stand_look(gpu, content, &view, &look, effect.clone(), pane) {
             return;
         }
         let Some(state) = &mut self.look else { return };
@@ -1494,10 +1520,12 @@ impl StageView {
             // A restart building at the old tier gives way to the new tier's renderer, which is one too.
             state.restart = None;
         }
+        let mut landed = false;
         if let Some((asked, since)) = &state.tier {
             let asked = *asked;
             stage.prepare_tier_change();
             if stage.take_tier_change() == Some(asked) {
+                landed = true;
                 stage.scene.set_ambient_tier(asked);
                 state.said = Some(format!(
                     "{} built off the frame in {:.1} s and shows from its first frame",
@@ -1527,6 +1555,31 @@ impl StageView {
                 ));
             }
         }
+        // Another effect, time or place, or the budget of the tier that draws from this frame on, a tier taken just
+        // now included: the stage shows it, and what it draws that the last didn't builds off the frame before one
+        // draws it. A tier taken this frame starts its history with it, so that's no change of its own.
+        let budget = sapphire_stage::vfx::budget(stage.quality.active().id);
+        if state.effect != effect || state.budget != budget {
+            let before = stage.scene.declared_pipelines(&*stage.show);
+            match stage.scene.show_effect(effect.clone(), budget) {
+                Err(why) => pane.note = Some(format!("{CANT_PLAY}{why}")),
+                // One it plays clears what the last refused said, and leaves a note of the town's.
+                Ok(()) if pane.note.as_deref().is_some_and(|note| note.starts_with(CANT_PLAY)) => {
+                    pane.note = None
+                }
+                Ok(()) => {}
+            }
+            let declared = stage.scene.declared_pipelines(&*stage.show);
+            if declared != before {
+                state.warming = Some(stage.renderer.warm(&declared));
+            }
+            state.budget = budget;
+            state.changed |= !landed;
+            self.settling = SETTLING_FRAMES;
+        }
+        // Kept even when it's equal, so the next frame's compare is the pointer's: a library read again at a new
+        // revision with the same value is the same effect, compared field by field once.
+        state.effect = effect;
         // Held still for a settle since a change, with all it draws built: the frame history starts again, as a
         // capture's does.
         if state.changed && state.tier.is_none() && state.warming.is_none() && self.settling == 0 {
@@ -1600,6 +1653,7 @@ impl StageView {
                 self.settling = 0;
             }
             state.stage.scene.end_frame();
+            pane.effect_counts = state.effect.is_some().then(|| state.stage.renderer.stats().vfx);
         }
         if state.tier.is_none() {
             pane.look_status = note.or_else(|| state.said.clone());
@@ -1616,6 +1670,7 @@ impl StageView {
         content: Option<&Path>,
         view: &LookView,
         look: &Arc<TownLook>,
+        effect: Option<EffectAt>,
         pane: &mut ViewportPane,
     ) -> bool {
         if self.failed && !std::mem::take(&mut pane.try_again) {
@@ -1626,7 +1681,9 @@ impl StageView {
             return false;
         };
         let host = Host::with_content_at(content);
-        let desc = view.desc(&host, gpu, TownLook::clone(look));
+        let mut desc = view.desc(&host, gpu, TownLook::clone(look));
+        desc.effect = effect.clone();
+        let budget = sapphire_stage::vfx::budget(view.tier);
         match lookdev::stand(&host, Arc::clone(gpu), desc) {
             Ok(stage) => {
                 self.look = Some(LookState {
@@ -1640,6 +1697,8 @@ impl StageView {
                     restart: None,
                     changed: false,
                     said: None,
+                    effect,
+                    budget,
                 });
                 self.stands += 1;
                 self.failed = false;
@@ -1670,6 +1729,7 @@ impl StageView {
         pane.camera = None;
         pane.fixed = None;
         pane.look_status = None;
+        pane.effect_counts = None;
     }
 }
 

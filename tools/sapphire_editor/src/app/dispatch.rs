@@ -372,6 +372,17 @@ impl Editor {
             | Command::GraphReorder { .. }
             | Command::GraphMove(_)
             | Command::GraphDropStale => self.graph_command(command),
+            Command::PickEffect(name) => self.pick_effect(name),
+            Command::EffectTime(ticks) => self.effect_time(*ticks),
+            Command::PlayEffect(on) => self.effects.view.playing = *on,
+            Command::EffectLoop(ticks) => self.effect_loop(*ticks),
+            Command::EffectsShot(shot) => self.effects.view.shot = *shot,
+            Command::EffectsTier(tier) => self.effects.view.tier = *tier,
+            Command::EffectsPlace(place) => self.effects.view.place = *place,
+            Command::MoveCurveKey { curve, key, at, value } => self.move_curve_key(curve, *key, *at, value),
+            Command::AddCurveKey { curve, at } => self.add_curve_key(curve, *at),
+            Command::RemoveCurveKey { curve, key } => self.remove_curve_key(curve, *key),
+            Command::FireInFight(script) => self.fire_in_fight(script),
             Command::SetShared { path, value } => match path.parse::<PropertyPath>() {
                 Ok(path) => {
                     if self.take_typed() {

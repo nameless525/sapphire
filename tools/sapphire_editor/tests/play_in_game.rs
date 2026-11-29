@@ -213,10 +213,12 @@ impl Running for Wrote {
     }
 }
 
-/// A game's live link with nothing behind it: it takes every document and pack, and keeps their names.
+/// A game's live link with nothing behind it: it takes every document and pack, and keeps their names, and each
+/// document's text.
 struct FakeGame {
     address: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
+    texts: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -228,16 +230,18 @@ impl FakeGame {
             LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).expect("a link");
         let address = link.address();
         let (seen, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let texts = Arc::new(Mutex::new(Vec::new()));
         let thread = std::thread::spawn({
-            let (seen, stop) = (Arc::clone(&seen), Arc::clone(&stop));
+            let (seen, texts, stop) = (Arc::clone(&seen), Arc::clone(&texts), Arc::clone(&stop));
             move || {
                 while !stop.load(Ordering::Relaxed) {
                     match link.poll() {
                         Some(Push::Status { reply }) => {
                             reply.reply(ReplyBody::Status(DeviceStatus::default()))
                         }
-                        Some(Push::Document { origin, reply, .. }) => {
+                        Some(Push::Document { origin, text, reply, .. }) => {
                             seen.lock().expect("seen").push(origin);
+                            texts.lock().expect("texts").push(text);
                             reply.reply(ReplyBody::DocumentApplied { owner: "moves".to_owned() });
                         }
                         Some(Push::Pack { pack, reply }) => {
@@ -250,11 +254,16 @@ impl FakeGame {
                 }
             }
         });
-        Self { address, seen, stop, thread: Some(thread) }
+        Self { address, seen, texts, stop, thread: Some(thread) }
     }
 
     fn seen(&self) -> Vec<String> {
         self.seen.lock().expect("seen").clone()
+    }
+
+    /// The text of each document it took, in order.
+    fn texts(&self) -> Vec<String> {
+        self.texts.lock().expect("texts").clone()
     }
 }
 
@@ -557,4 +566,122 @@ fn a_scripted_session_reaches_the_running_game() {
     };
     assert!(died.log.iter().any(|line| line.contains("standard input ended")), "{:?}", died.log);
     eprintln!("the game quit at its input's end: {}", died.status);
+}
+
+/// The effects pane's Fire in a fight (M6 T14): with no game playing it starts the arena's fight on the script it
+/// names, and the library's text as edited, unsaved, reaches the game once it listens, by its file name.
+#[test]
+fn fire_in_a_fight_plays_the_arena_and_sends_the_library_as_edited() {
+    let dir = TestDir::new("fire");
+    let device = FakeGame::start();
+    let path = dir.0.join("default_effects.ron");
+    fs::write(&path, EFFECTS).expect("a library");
+    let mut editor = Editor::new(Options {
+        file: Some(path.clone()),
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    let edit = Command::MoveCurveKey {
+        curve: "effects[0].emitters[0].size".to_owned(),
+        key: 1,
+        at: 0.3,
+        value: vec![0.2],
+    };
+    editor.run(edit).expect("an edit");
+    let edited = editor.current().expect("the library").text().to_owned();
+    assert_ne!(edited, EFFECTS);
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    editor.run(Command::FireInFight("attempts".to_owned())).expect("it fires");
+    assert_eq!(
+        editor.game().expect("playing").target(),
+        &GameTarget::Arena { script: "attempts".to_owned() }
+    );
+    first_beat(&dir.0);
+    assert!(device.seen().is_empty(), "held until it listens");
+
+    let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    poll_until(&mut editor, "the library answered", |editor| {
+        matches!(editor.link().answer("default_effects.ron"), Some(Pushed::Took { .. }))
+    });
+    assert_eq!(device.seen(), ["default_effects.ron"]);
+    assert_eq!(device.texts(), std::slice::from_ref(&edited), "the text as edited");
+    assert_eq!(fs::read_to_string(&path).expect("the file"), EFFECTS, "sent as edited, not saved");
+
+    // Fired again with the game playing, it sends again to the same game.
+    let id = editor.game().expect("playing").id();
+    editor.run(Command::FireInFight("attempts".to_owned())).expect("it fires again");
+    poll_until(&mut editor, "the second push", |_| device.seen().len() == 2);
+    assert_eq!(editor.game().expect("still playing").id(), id);
+}
+
+/// "Fire in a fight" with a scenario's fight playing (M6 T14) sends the library to that game, which takes it as
+/// the arena's does, rather than starting another.
+#[test]
+fn fire_in_a_fight_sends_to_a_scenarios_fight_playing() {
+    let dir = TestDir::new("fire_scenario");
+    let device = FakeGame::start();
+    let path = dir.0.join("default_effects.ron");
+    fs::write(&path, EFFECTS).expect("a library");
+    let mut editor = Editor::new(Options {
+        file: Some(path),
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    let scenario = GameTarget::Scenario { name: "duel".to_owned(), script: "attempts".to_owned() };
+    editor.run(Command::PlayInGame(scenario.clone())).expect("it plays");
+    let id = editor.game().expect("playing").id();
+    first_beat(&dir.0);
+    let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    editor.run(Command::FireInFight("attempts".to_owned())).expect("it fires");
+    poll_until(&mut editor, "the library answered", |editor| {
+        matches!(editor.link().answer("default_effects.ron"), Some(Pushed::Took { .. }))
+    });
+    assert_eq!(device.seen(), ["default_effects.ron"]);
+    assert_eq!(editor.game().expect("still playing").id(), id);
+    assert_eq!(editor.game().expect("playing").target(), &scenario);
+}
+
+/// "Fire in a fight" sends nothing a game would refuse or couldn't fight with (M6 T14): with a game playing a zone,
+/// which has no fight, it's refused and the zone plays on; a library whose text doesn't read is refused with why,
+/// before anything starts.
+#[test]
+fn fire_in_a_fight_refuses_a_game_with_no_fight_and_a_library_that_doesnt_read() {
+    let dir = TestDir::new("fire_refused");
+    let path = dir.0.join("default_effects.ron");
+    fs::write(&path, EFFECTS).expect("a library");
+    let mut editor = Editor::new(Options {
+        file: Some(path.clone()),
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    editor.run(Command::PlayInGame(zone())).expect("it plays");
+    let id = editor.game().expect("playing").id();
+    let why = editor.run(Command::FireInFight("attempts".to_owned())).expect_err("no fight");
+    assert!(why.contains("zone lantern_ward"), "{why}");
+    assert_eq!(editor.game().expect("still playing").id(), id);
+    assert_eq!(editor.game().expect("playing").target(), &zone());
+    editor.run(Command::StopGame).expect("stopped");
+
+    // Someone else's save that doesn't read, taken: the document keeps its last reading, but its text doesn't read.
+    fs::write(&path, EFFECTS.replacen("effects: [", "effects: [[", 1)).expect("broken");
+    let waited = Stopwatch::start();
+    while !editor.current().expect("the library").text().contains("effects: [[") {
+        assert!(waited.elapsed() < PATIENCE, "never took the file");
+        editor.poll(waited.elapsed().as_secs_f64());
+        let _ = editor.run(Command::TakeFile);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let why = editor.run(Command::FireInFight("attempts".to_owned())).expect_err("doesn't read");
+    assert!(why.contains("doesn't read, so it isn't sent"), "{why}");
+    assert!(editor.game().is_none(), "nothing started");
 }

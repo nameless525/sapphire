@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioPick;
 use crate::edits::{EntryRef, Track};
+use crate::effects::Place;
 use crate::game::GameTarget;
 use crate::handles::{Axes, GizmoMode, Handle};
 use crate::look::{LookShot, Side};
@@ -287,6 +288,35 @@ pub enum Command {
     GraphMove(Vec<(String, [f32; 2])>),
     /// Takes the places of nodes the graph no longer has out of its layout.
     GraphDropStale,
+    /// Plays an effect of the current library in the effects pane (M6 T14), by name, from the playhead.
+    PickEffect(String),
+    /// Puts the effects pane's playhead at a tick of the fixed step, 60 a second, and stops it: the stage steps
+    /// again from the effect's start when that's earlier than it was.
+    EffectTime(u32),
+    /// Plays the effect on its loop from the playhead, or stops it there.
+    PlayEffect(bool),
+    /// Sets the effects pane's loop: ticks, at least 1, at most a minute's.
+    EffectLoop(u32),
+    /// Shows the effects pane's stage from one of the look-dev shots.
+    EffectsShot(LookShot),
+    /// Shows the effects pane's stage at a quality tier, with its effects' budget, once its renderer is built off the
+    /// frame.
+    EffectsTier(TierId),
+    /// Plays the effect on the paving beside the character or at a blade's hit.
+    EffectsPlace(Place),
+    /// Moves key `key` of the current library's curve at `curve` (a property path, as
+    /// `effects[0].emitters[1].size`) to time `at`, 0 to 1, with `value`, one number or a colour's three: what each
+    /// frame of a drag in the curve widget runs. Refused past a neighbour ([`crate::effects::Keys::moved`]).
+    MoveCurveKey { curve: String, key: usize, at: f32, value: Vec<f32> },
+    /// Adds a key to the curve at `curve` at time `at`, with the value it has there: refused past 8 keys, at a
+    /// time outside 0 to 1, and on a curve with no keys (nothing to shape it by).
+    AddCurveKey { curve: String, at: f32 },
+    /// Takes key `key` out of the curve at `curve`: refused for its last.
+    RemoveCurveKey { curve: String, key: usize },
+    /// Plays the current library in a fight (M6 T14): the arena's, on the game's `script`, in the game a
+    /// [`Command::PlayInGame`] starts unless one plays, which takes the library's text as edited by live tuning.
+    /// Refused for a text that doesn't read, and while a game plays a zone, which has no fight.
+    FireInFight(String),
 
     /// Opens a pane, or shows it if it's a tab away.
     OpenPane(Pane),
@@ -430,6 +460,17 @@ impl Command {
             Self::GraphReorder { .. } => "GraphReorder",
             Self::GraphMove(_) => "GraphMove",
             Self::GraphDropStale => "GraphDropStale",
+            Self::PickEffect(_) => "PickEffect",
+            Self::EffectTime(_) => "EffectTime",
+            Self::PlayEffect(_) => "PlayEffect",
+            Self::EffectLoop(_) => "EffectLoop",
+            Self::EffectsShot(_) => "EffectsShot",
+            Self::EffectsTier(_) => "EffectsTier",
+            Self::EffectsPlace(_) => "EffectsPlace",
+            Self::MoveCurveKey { .. } => "MoveCurveKey",
+            Self::AddCurveKey { .. } => "AddCurveKey",
+            Self::RemoveCurveKey { .. } => "RemoveCurveKey",
+            Self::FireInFight(_) => "FireInFight",
             Self::OpenPane(_) => "OpenPane",
             Self::ClosePane(_) => "ClosePane",
             Self::Split { .. } => "Split",
@@ -593,6 +634,20 @@ const COMMANDS: &[Registered] = registry! {
     "GraphMove", r#"GraphMove([("machines[\"locomotion\"].states[\"ground\"]", (0.0, 0.0))])"#, None,
         "Puts nodes of the graph pane's graph where given in its layout";
     "GraphDropStale", "GraphDropStale", None, "Takes places of nodes the graph no longer has out of its layout";
+    "PickEffect", r#"PickEffect("hit_spark")"#, None, "Plays an effect of the library in the effects pane";
+    "EffectTime", "EffectTime(30)", None, "Puts the effects pane's playhead at a tick, 60 a second";
+    "PlayEffect", "PlayEffect(true)", None, "Plays the effect on its loop, or stops it";
+    "EffectLoop", "EffectLoop(120)", None, "Sets the effects pane's loop, in ticks";
+    "EffectsShot", "EffectsShot(Face)", None, "Shows the effects pane's stage from a look-dev shot";
+    "EffectsTier", "EffectsTier(MobileLow)", None, "Shows the effect at a quality tier and its budget";
+    "EffectsPlace", "EffectsPlace(Hit)", None, "Plays the effect on the ground or at a blade's hit";
+    "MoveCurveKey", r#"MoveCurveKey(curve: "effects[0].emitters[0].size", key: 1, at: 0.25, value: [0.2])"#, None,
+        "Moves a key of an effect's curve, as a drag in the curve widget does";
+    "AddCurveKey", r#"AddCurveKey(curve: "effects[0].emitters[0].size", at: 0.5)"#, None,
+        "Adds a key to an effect's curve, keeping its shape";
+    "RemoveCurveKey", r#"RemoveCurveKey(curve: "effects[0].emitters[0].size", key: 1)"#, None,
+        "Takes a key out of an effect's curve";
+    "FireInFight", r#"FireInFight("attempts")"#, None, "Plays the effects library in the arena's fight in the game";
     "OpenPane", "OpenPane(Viewport)", None, "Opens a pane";
     "ClosePane", "ClosePane(Viewport)", None, "Closes a pane";
     "Split", "Split(pane: Device, of: Preview, direction: Vertical)", None, "Splits a pane's tile with another pane";

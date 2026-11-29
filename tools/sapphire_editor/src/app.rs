@@ -21,6 +21,7 @@ mod cooking;
 mod cvars;
 mod device;
 mod dispatch;
+mod effects;
 mod graph;
 mod in_game;
 mod inspector;
@@ -54,6 +55,7 @@ use sapphire_document::{
 };
 use sapphire_livelink::protocol::MoveAttempt;
 use sapphire_moves::{MoveDocument, MoveSet, MoveSetDocument};
+use sapphire_render::quality::TierId;
 use sapphire_time::Stopwatch;
 
 use crate::commands::Command;
@@ -242,6 +244,8 @@ pub struct Editor {
     screen: screen::ScreenPanel,
     /// How the look pane shows the look-dev stage (M6 T15a).
     look: look::LookPanel,
+    /// How the effects pane plays an effect on the look-dev stage, and what it has hold of (M6 T14).
+    effects: effects::EffectsPanel,
     /// The audio pane's list and its slot (M6 T18).
     audio: audio::AudioPanel,
     /// The graph pane's graph, its canvas and what plays in it (M6 T17b).
@@ -420,6 +424,7 @@ impl Editor {
             sequencer: sequencer::SequencerPanel::default(),
             screen: screen::ScreenPanel::default(),
             look: look::LookPanel::default(),
+            effects: effects::EffectsPanel::default(),
             audio: audio::AudioPanel::default(),
             graph: graph::GraphPanel::default(),
             now: 0.0,
@@ -615,8 +620,10 @@ impl Editor {
         if kind == Kind::Moves {
             self.show_on_timeline(id, path);
         }
-        if matches!(kind, Kind::Zone | Kind::Timeline | Kind::Ui | Kind::Day | Kind::LightRigs)
-            && self.content.is_none()
+        if matches!(
+            kind,
+            Kind::Zone | Kind::Timeline | Kind::Ui | Kind::Day | Kind::LightRigs | Kind::Effects
+        ) && self.content.is_none()
         {
             self.content = find_cook(path);
         }
@@ -626,6 +633,7 @@ impl Editor {
             Kind::Ui => self.shell.open(Pane::Screen),
             Kind::Day | Kind::LightRigs => self.shell.open(Pane::Look),
             Kind::Graph => self.show_graph(id, path),
+            Kind::Effects => self.shell.open(Pane::Effects),
             _ => {}
         }
         self.refresh_problems();
@@ -950,10 +958,26 @@ impl Editor {
         self.typed.is_some() || self.documents.ids().any(|id| self.documents.is_dirty(id))
     }
 
+    /// A tier the look-dev stage couldn't build, `asked`, and the one that draws on, `active`: every picker still on
+    /// `asked`, the look pane's and the effects pane's, goes back, and the pane says why. Not the pane current now:
+    /// the refusal comes a frame after the draw that asked, and a click between them can change what's current, or
+    /// pick another tier, which stays picked. Both go back because the device has just refused that tier, whichever
+    /// pane asked; the refusal doesn't say which.
+    fn tier_refused(&mut self, asked: TierId, active: TierId) {
+        for picked in [&mut self.effects.view.tier, &mut self.look.view.tier] {
+            if *picked == asked {
+                *picked = active;
+            }
+        }
+    }
+
     /// What a viewport's engine half takes from a pass that's just run, before egui paints it.
     pub fn viewport_frame(&mut self) -> ViewportFrame<'_> {
         self.follow_zone();
-        let look = self.look_shown();
+        if let Some((asked, active)) = self.viewport.take_look_refused() {
+            self.tier_refused(asked, active);
+        }
+        let look = self.look_shown().or_else(|| self.effects_shown());
         let moves = self.moves.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let current = self.current;
         let camera = self.viewport.camera();
@@ -1970,6 +1994,12 @@ impl PaneUi for Editor {
             Pane::Problems => self.problems_panel(ui),
             Pane::Audio => self.audio_panel(ui),
             Pane::Graph => self.graph_panel(ui),
+            Pane::Effects => {
+                egui::ScrollArea::vertical()
+                    .id_salt("effects")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.effects_panel(ui));
+            }
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {
                 egui::ScrollArea::vertical().id_salt("device").auto_shrink([false, false]).show(ui, |ui| {
@@ -2106,6 +2136,43 @@ mod tests {
         let parsed: sapphire_moves::CancelDocument = ron::from_str(&cancel).expect("an escaped cancel");
         assert_eq!(parsed.allow[0].intent, unusual);
         assert_eq!(parsed.allow[0].target, unusual);
+    }
+
+    /// Every picker still on a refused tier goes back to the one that draws, whatever's current when the refusal
+    /// lands (M6 T14): here a move set. Only the effects pane on Mobile-High, then both pickers on it; a picker on
+    /// another tier keeps it.
+    #[test]
+    fn every_picker_still_on_a_refused_tier_goes_back() {
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_refused_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        let path = dir.join("warrior.moves.ron");
+        fs::write(&path, WARRIOR).expect("source");
+        let mut editor = Editor::new(Options {
+            file: Some(path),
+            content: Some(dir.join("no cook")),
+            link: Some("127.0.0.1:9".parse().expect("address")),
+            pipeline: None,
+            game: None,
+        });
+        (editor.effects.view.tier, editor.look.view.tier) = (TierId::MobileHigh, TierId::MobileLow);
+        editor.tier_refused(TierId::MobileHigh, TierId::DesktopHigh);
+        assert_eq!(
+            (editor.effects.view.tier, editor.look.view.tier),
+            (TierId::DesktopHigh, TierId::MobileLow)
+        );
+        // A picker moved on since keeps what it picked.
+        editor.tier_refused(TierId::DesktopLow, TierId::DesktopHigh);
+        assert_eq!(
+            (editor.effects.view.tier, editor.look.view.tier),
+            (TierId::DesktopHigh, TierId::MobileLow)
+        );
+        // Both on the refused tier: both go back, as the device has refused it whichever asked.
+        (editor.effects.view.tier, editor.look.view.tier) = (TierId::MobileHigh, TierId::MobileHigh);
+        editor.tier_refused(TierId::MobileHigh, TierId::DesktopLow);
+        assert_eq!(
+            (editor.effects.view.tier, editor.look.view.tier),
+            (TierId::DesktopLow, TierId::DesktopLow)
+        );
     }
 
     #[test]

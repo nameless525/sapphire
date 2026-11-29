@@ -34,6 +34,7 @@ use crate::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use crate::mix::{MIX_EXTENSION, Mix, MixError};
 use crate::motion::{MOTION_EXTENSION, Motion, MotionError};
 use crate::probes::{PROBE_GRID_EXTENSION, ProbeGrid, ProbeGridError};
+use crate::ragdoll::{CookedRagdoll, RAGDOLL_EXTENSION, RagdollAssetError};
 use crate::reflections::{REFLECTIONS_EXTENSION, ReflectionProbes, ReflectionProbesError};
 use crate::rig::{CharacterRig, RIG_EXTENSION, RigError};
 use crate::score::{SCORE_EXTENSION, Score, ScoreError};
@@ -167,11 +168,15 @@ pub enum AssetKind {
     /// Mobile-Low's stand-ins. It depends on its textures, each slot's of one size and format. CPU data, never
     /// uploaded by the server: the renderer copies its textures into its layer arrays (W13a).
     TerrainLayers = 39,
+    /// A skeleton's ragdoll profile (`.sragdoll`, M6 A13): [`CookedRagdoll`], its bodies, masses and joints,
+    /// generated at cook from its source's humanoid map, a sub-asset of the skeleton the stage loads beside it.
+    /// It depends on nothing. CPU data, never uploaded: `sapphire_anim`'s solver drops it.
+    Ragdoll = 40,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -211,6 +216,7 @@ impl AssetKind {
         Self::Variant,
         Self::TerrainTile,
         Self::TerrainLayers,
+        Self::Ragdoll,
     ];
 
     /// The kind's position in [`Self::ALL`].
@@ -261,6 +267,7 @@ impl AssetKind {
             Self::Variant => VARIANT_EXTENSION,
             Self::TerrainTile => TERRAIN_TILE_EXTENSION,
             Self::TerrainLayers => TERRAIN_LAYERS_EXTENSION,
+            Self::Ragdoll => RAGDOLL_EXTENSION,
         }
     }
 
@@ -306,6 +313,7 @@ impl AssetKind {
             Self::Variant => "character variant",
             Self::TerrainTile => "terrain tile",
             Self::TerrainLayers => "terrain layers",
+            Self::Ragdoll => "ragdoll profile",
         }
     }
 
@@ -313,8 +321,8 @@ impl AssetKind {
     /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
     /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
     /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a terrain tile or a terrain
-    /// layer table is ready once it and its dependencies are decoded. A character variant uploads (M6 W19): it
+    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a terrain tile, a terrain
+    /// layer table or a ragdoll profile is ready once it and its dependencies are decoded. A character variant uploads (M6 W19): it
     /// becomes a mesh of the renderer's over its base's ranges.
     pub const fn uploads(self) -> bool {
         !matches!(
@@ -327,6 +335,7 @@ impl AssetKind {
                 | Self::WaterMesh
                 | Self::TerrainTile
                 | Self::TerrainLayers
+                | Self::Ragdoll
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -364,7 +373,7 @@ impl AssetKind {
     /// sounds, cues, move sets, animation graphs, zones, string tables, fonts, font chains, navmeshes,
     /// timelines, UI documents, encounters, scripts, dialogues, enemies, scores, voice lines, playable
     /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, water meshes, character
-    /// variants, terrain tiles and terrain layer tables are read on the CPU
+    /// variants, terrain tiles, terrain layer tables and ragdoll profiles are read on the CPU
     /// only, so they stay, and so does an effect sheet, whose library's atlas is built from its bytes (M6 N4b).
     pub const fn keeps_bytes(self) -> bool {
         matches!(
@@ -378,6 +387,7 @@ impl AssetKind {
                 | Self::Variant
                 | Self::TerrainTile
                 | Self::TerrainLayers
+                | Self::Ragdoll
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -427,7 +437,7 @@ impl AssetKind {
     /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
     /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
     /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
-    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes and terrain tiles on nothing. A zone's meshes and probes and an enemy's or a playable kind's
+    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes, terrain tiles and ragdoll profiles on nothing. A zone's meshes and probes and an enemy's or a playable kind's
     /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
     /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
@@ -491,6 +501,7 @@ impl AssetKind {
             37 => Some(Self::Variant),
             38 => Some(Self::TerrainTile),
             39 => Some(Self::TerrainLayers),
+            40 => Some(Self::Ragdoll),
             _ => None,
         }
     }
@@ -681,6 +692,11 @@ impl AssetKind {
             }
             // W13a copies each layer's textures into its arrays, so they come first.
             Self::TerrainLayers => TerrainLayers::read(bytes)?.references(),
+            // The stage loads it beside the skeleton it names by its ID.
+            Self::Ragdoll => {
+                CookedRagdoll::read(bytes)?;
+                Vec::new()
+            }
         };
         references.sort_unstable();
         references.dedup();
@@ -807,4 +823,6 @@ pub enum AssetError {
     EffectSheet(#[from] EffectSheetError),
     #[error("invalid character variant")]
     Variant(#[from] VariantError),
+    #[error("invalid ragdoll profile")]
+    Ragdoll(#[from] RagdollAssetError),
 }

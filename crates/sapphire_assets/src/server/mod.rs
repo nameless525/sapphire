@@ -70,7 +70,8 @@ impl AssetBudgets {
     /// which the cook holds a zone to) and character variants 1 MiB (M6 C9: a variant is its indices and sockets, a
     /// few hundred bytes; what it draws counts in the meshes', materials' and textures' pools), terrain tiles
     /// 256 MiB and terrain layer tables 1 MiB (M6 W12a: proposals; a tile's textures count in the textures' pool, and
-    /// a zone's field of heights counts in the zones').
+    /// a zone's field of heights counts in the zones'), and ragdoll profiles 1 MiB (M6 A13: a profile is about
+    /// 2 KiB, one a skeleton).
     pub const DESKTOP: Self = Self {
         upload_per_frame: 16 * MIB,
         admission: 256 * MIB,
@@ -130,6 +131,8 @@ impl AssetBudgets {
             256 * MIB,
             // Terrain layer tables.
             MIB,
+            // Ragdoll profiles.
+            MIB,
         ]),
     };
     /// Mobile: 4 MiB of uploads a frame and 64 MiB admitted, sixteen frames of them; meshes 192 MiB,
@@ -144,7 +147,7 @@ impl AssetBudgets {
     /// character motions 1 MiB; ambient characters 1 MiB; mixes 1 MiB; effects libraries 1 MiB; effect sheets
     /// 16 MiB (two libraries' atlases at the phones' 8); foliages' kinds 1 MiB; scatter sets 16 MiB;
     /// water meshes 4 MiB (a zone's info textures at their 1 MiB and its meshes at their 3 MiB, as the cook holds
-    /// them); character variants 1 MiB; terrain tiles 64 MiB and terrain layer tables 1 MiB.
+    /// them); character variants 1 MiB; terrain tiles 64 MiB, terrain layer tables 1 MiB and ragdoll profiles 1 MiB.
     pub const MOBILE: Self = Self {
         upload_per_frame: 4 * MIB,
         admission: 64 * MIB,
@@ -205,6 +208,8 @@ impl AssetBudgets {
             // Terrain tiles: 13 KiB a 64 m cell at 2 m.
             64 * MIB,
             // Terrain layer tables.
+            MIB,
+            // Ragdoll profiles.
             MIB,
         ]),
     };

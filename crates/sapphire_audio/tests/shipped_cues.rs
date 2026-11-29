@@ -1,7 +1,7 @@
-//! The shipped cues as version 3 trees (M6 U4a) pick what their version 2 lists did, pinned here, start for start:
-//! each start draws its three numbers, and the sound it plays is the list's at the first number's remainder by its
-//! length, the rule a list was played by. A footstep switches on the surface, and every surface it's asked with plays
-//! stone's, the one case there is.
+//! The shipped cues as version 4 trees (M6 U4a, at version 4 since U4b with no curves) pick what their version 2
+//! lists did, pinned here, start for start: each start draws its three numbers, and the sound it plays is the list's
+//! at the first number's remainder by its length, the rule a list was played by. A footstep switches on the surface,
+//! and every surface it's asked with plays stone's, the one case there is.
 
 use std::path::{Path, PathBuf};
 
@@ -157,7 +157,7 @@ fn shipped() -> Vec<(PathBuf, Cue)> {
                 let text = std::fs::read_to_string(&path).expect("reads");
                 let cue =
                     Cue::from_document(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                assert!(text.contains("version: 3,"), "{} isn't at version 3", path.display());
+                assert!(text.contains("version: 4,"), "{} isn't at version 4", path.display());
                 cues.push((path, cue));
             }
         }

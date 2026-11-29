@@ -4,7 +4,7 @@
 // full, and one of the mix's `footsteps`, which a crowd's feet share (M6 U3).
 (
     type: "sapphire::assets::Cue",
-    version: 3,
+    version: 4,
     data: (
         play: Switch((
             on: "surface",

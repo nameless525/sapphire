@@ -1,0 +1,26 @@
+// A test cue for live parameters (M6 U4b): a rain bed whose light and heavy loops cross by `rain`, quieter and
+// duller indoors, rising in pitch with the wind. No shipped cue follows a parameter yet; this one proves the path
+// in the audio crate's tests and gives the document fuzz a cue with every target.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Blend((
+            on: "rain",
+            points: [
+                (at: 0.0, play: Sound("5c0e0000-0000-4000-8000-0000000000b1")),
+                (at: 1.0, play: Sound("5c0e0000-0000-4000-8000-0000000000b2")),
+            ],
+        )),
+        volume_db: (-6.0, -6.0),
+        bus: Ambience,
+        priority: 60,
+        looped: true,
+        curves: [
+            (on: "indoors", target: Volume, points: [(at: 0.0, value: 0.0), (at: 1.0, value: -9.0)]),
+            (on: "indoors", target: LowPass, points: [(at: 0.0, value: 20000.0), (at: 1.0, value: 1200.0)]),
+            (on: "wind", target: Pitch, points: [(at: 0.0, value: 1.0), (at: 20.0, value: 1.1)]),
+            (on: "indoors", target: Send, points: [(at: 0.0, value: -12.0), (at: 1.0, value: 0.0)], default: 0.0),
+        ],
+    ),
+)

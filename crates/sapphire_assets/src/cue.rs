@@ -4,7 +4,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::assets::Cue",
-//!     version: 3,
+//!     version: 4,
 //!     data: (
 //!         // Footsteps: on grass one of two, never the same twice running; on anything else, stone's.
 //!         play: Switch((
@@ -33,6 +33,11 @@
 //!         priority: 40,
 //!         limit: Some((max: 4, rule: StopOldest)),
 //!         group: Some("footsteps"),
+//!         // M6 U4b: quieter and duller the wetter the ground, as it plays.
+//!         curves: [
+//!             (on: "wetness", target: Volume, points: [(at: 0.0, value: 0.0), (at: 1.0, value: -4.0)]),
+//!             (on: "wetness", target: LowPass, points: [(at: 0.5, value: 20000.0), (at: 1.0, value: 4000.0)]),
+//!         ],
 //!     ),
 //! )
 //! ```
@@ -53,6 +58,14 @@
 //! sounds at its leaves, and above them a random pick (by weight, keeping clear of its last few), a sequence, a
 //! layer, a switch on a named parameter and a blend along one. A version 1 or 2 document reads as it was
 //! written, its `sounds` a random node of equal weights, which picks exactly as the list did.
+//!
+//! **Version 4 (M6 U4b)** adds [`curves`](Cue::curves): each maps a named parameter to one of a voice's volume,
+//! pitch, low-pass or reverb send by a few points ([`CueCurve`]), read while the cue's voices play. A version 3
+//! document reads with none. One thing moved for a version 3 document: a blend in a looped cue now starts every
+//! point, so its share can follow its parameter across the whole range, and the check counts every point toward
+//! the sounds a start may play, so a looped blend that fit in version 3 can now be refused.
+
+use std::ops::RangeInclusive;
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use sapphire_reflect::{Decoder, VersionError, Versioned};
@@ -68,11 +81,24 @@ pub const CUE_EXTENSION: &str = "scue";
 /// The quietest gain that still counts as sound, in decibels: where a far attenuation ends.
 pub const SILENCE_DB: f32 = -60.0;
 
-/// The loudest a cue may ask for, in decibels.
-pub(crate) const MAX_VOLUME_DB: f32 = 24.0;
+/// The loudest a cue may ask for, in decibels: its volume's, its curves' on volume together and its curves' on send
+/// together are each held to it, and a voice's volume, the cue's pick and its curves' together, never passes it
+/// (M6 U4b).
+pub const MAX_VOLUME_DB: f32 = 24.0;
 
-/// The playback rates a cue may ask for: a tenth of the speed to eight times it.
-const PITCH_RANGE: std::ops::RangeInclusive<f32> = 0.1..=8.0;
+/// The playback rates a cue may ask for: a tenth of the speed to eight times it. Its curves on pitch together
+/// stay within it too (M6 U4b).
+pub const PITCH_RANGE: RangeInclusive<f32> = 0.1..=8.0;
+
+/// The cutoffs a [`CurveTarget::LowPass`] curve may name, in hertz (M6 U4b): a voice's own filter's, whose top is
+/// open, the filter out.
+pub const LOW_PASS_RANGE: RangeInclusive<f32> = 10.0..=20_000.0;
+
+/// The most curves a cue may have (M6 U4b).
+pub const MAX_CUE_CURVES: usize = 4;
+
+/// The most points a curve may have (M6 U4b).
+pub const MAX_CURVE_POINTS: usize = 8;
 
 /// A cue's priority when it names none (M6 U3): the middle, so a designer can rank a sound above or below
 /// everything left as it was.
@@ -148,6 +174,11 @@ pub struct Cue {
     /// keeps its place and comes back where it would be.
     #[serde(default)]
     pub looped: bool,
+    /// How its voices follow named parameters as they play (M6 U4b), [`MAX_CUE_CURVES`] at most: none, and they
+    /// sound as they started. Curves on one target combine: volumes and sends add, pitches multiply, and the lowest
+    /// cutoff wins, an occluded emitter's among them.
+    #[serde(default)]
+    pub curves: Vec<CueCurve>,
 }
 
 /// Every field as a document that leaves it out has it, and a random pick of no sounds yet: a cue to fill in,
@@ -165,6 +196,7 @@ impl Default for Cue {
             limit: None,
             group: None,
             looped: false,
+            curves: Vec::new(),
         }
     }
 }
@@ -178,14 +210,71 @@ fn default_priority() -> u8 {
 }
 
 impl Versioned for Cue {
-    /// Version 3 (M6 U4a): `play`, a tree, in place of `sounds`, which reads as a random node of equal weights.
-    const VERSION: u32 = 3;
+    /// Version 4 (M6 U4b): `curves`. Version 3 (M6 U4a): `play`, a tree, in place of `sounds`, which reads as a
+    /// random node of equal weights.
+    const VERSION: u32 = 4;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode::<v1::Cue>().map(|cue| v2::Cue::from(cue).into()).map_err(VersionError::Decode),
-            2 => data.decode::<v2::Cue>().map(Into::into).map_err(VersionError::Decode),
+            1 => data
+                .decode::<v1::Cue>()
+                .map(|cue| v3::Cue::from(v2::Cue::from(cue)).into())
+                .map_err(VersionError::Decode),
+            2 => data.decode::<v2::Cue>().map(|cue| v3::Cue::from(cue).into()).map_err(VersionError::Decode),
+            3 => data.decode::<v3::Cue>().map(Into::into).map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
+}
+
+/// Version 3 (M6 U4a), as its documents read: a tree, and no curves.
+mod v3 {
+    use serde::Deserialize;
+
+    use super::{Attenuation, Bus, CueNode, HitstopResponse, Limit, authored_pitch, default_priority};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Cue {
+        pub(super) play: CueNode,
+        #[serde(default)]
+        pub(super) volume_db: [f32; 2],
+        #[serde(default = "authored_pitch")]
+        pub(super) pitch: [f32; 2],
+        #[serde(default)]
+        pub(super) attenuation: Option<Attenuation>,
+        #[serde(default)]
+        pub(super) bus: Bus,
+        #[serde(default)]
+        pub(super) hitstop: HitstopResponse,
+        #[serde(default = "default_priority")]
+        pub(super) priority: u8,
+        #[serde(default)]
+        pub(super) limit: Option<Limit>,
+        #[serde(default)]
+        pub(super) group: Option<String>,
+        #[serde(default)]
+        pub(super) looped: bool,
+    }
+
+    impl From<Cue> for super::Cue {
+        /// As written, its voices following no parameter.
+        fn from(cue: Cue) -> Self {
+            let Cue { play, volume_db, pitch, attenuation, bus, hitstop, priority, limit, group, looped } =
+                cue;
+            Self {
+                play,
+                volume_db,
+                pitch,
+                attenuation,
+                bus,
+                hitstop,
+                priority,
+                limit,
+                group,
+                looped,
+                curves: Vec::new(),
+            }
         }
     }
 }
@@ -221,7 +310,7 @@ mod v2 {
         pub(super) looped: bool,
     }
 
-    impl From<Cue> for super::Cue {
+    impl From<Cue> for super::v3::Cue {
         /// The list as a random node of equal weights, which picks the sound a version 2 cue did with the same
         /// number: the number's remainder by the count.
         fn from(cue: Cue) -> Self {
@@ -477,6 +566,137 @@ pub struct BlendPoint {
     pub play: CueNode,
 }
 
+/// How a cue's voices follow a named parameter as they play (M6 U4b): straight lines between a few points, held
+/// flat before the first and after the last.
+///
+/// What a voice reads for `on`, every frame it plays: its emitter's value, or else the frame's (the game's own,
+/// the weather's), or else the one its start was asked with, or else [`Self::default`] (`sapphire_audio`'s rule).
+#[derive(
+    Reflect,
+    Clone,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[rkyv(derive(Debug))]
+#[serde(deny_unknown_fields)]
+#[type_path = "sapphire::assets"]
+pub struct CueCurve {
+    /// The parameter it reads, by name: a number.
+    pub on: String,
+    /// What it moves.
+    pub target: CurveTarget,
+    /// Its points, lowest `at` first, each above the last: 1 to [`MAX_CURVE_POINTS`], each value in its target's
+    /// [`CurveTarget::range`].
+    pub points: Vec<CurvePoint>,
+    /// The parameter's value when nothing gives one.
+    #[serde(default)]
+    pub default: f32,
+}
+
+/// One point of a [`CueCurve`]: at the parameter's value `at`, its target is `value`.
+#[derive(
+    Reflect,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[rkyv(derive(Debug))]
+#[serde(deny_unknown_fields)]
+#[type_path = "sapphire::assets"]
+pub struct CurvePoint {
+    pub at: f32,
+    pub value: f32,
+}
+
+/// What a [`CueCurve`] moves, and in what (M6 U4b).
+#[derive(
+    Reflect,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[rkyv(derive(Debug))]
+#[type_path = "sapphire::assets"]
+pub enum CurveTarget {
+    /// Decibels on the voice's gain, straight between points. Volume curves add.
+    Volume,
+    /// A playback rate multiplying the voice's, straight between points. Pitch curves multiply.
+    Pitch,
+    /// The voice's low-pass cutoff in hertz, straight along the log of frequency between points; the top of
+    /// [`LOW_PASS_RANGE`] is open. The lowest of the curves' cutoffs and an occluded emitter's wins.
+    LowPass,
+    /// Decibels on the voice's level to the room's reverb, straight between points. Send curves add.
+    Send,
+}
+
+impl CurveTarget {
+    /// The values its points may take: what a cue's volume and pitch may ask for, or the voice filter's cutoffs.
+    #[must_use]
+    pub const fn range(self) -> RangeInclusive<f32> {
+        match self {
+            Self::Volume | Self::Send => SILENCE_DB..=MAX_VOLUME_DB,
+            Self::Pitch => PITCH_RANGE,
+            Self::LowPass => LOW_PASS_RANGE,
+        }
+    }
+}
+
+impl CueCurve {
+    /// What's wrong with it, if anything, by its path under `at`.
+    fn problem(&self, at: &str) -> Option<String> {
+        if self.on.is_empty() || self.on.trim() != self.on {
+            return Some(format!("{at}.on: {:?} isn't a parameter's name", self.on));
+        }
+        let count = self.points.len();
+        if !(1..=MAX_CURVE_POINTS).contains(&count) {
+            return Some(format!("{at}.points: {count} points isn't from 1 to {MAX_CURVE_POINTS}"));
+        }
+        let range = self.target.range();
+        for (index, point) in self.points.iter().enumerate() {
+            let at = format!("{at}.points[{index}]");
+            if !point.at.is_finite() {
+                return Some(format!("{at}: {} isn't a value", point.at));
+            }
+            if !range.contains(&point.value) {
+                return Some(format!(
+                    "{at}: {} isn't from {} to {} for {:?}",
+                    point.value,
+                    range.start(),
+                    range.end(),
+                    self.target
+                ));
+            }
+            if let Some(last) = index.checked_sub(1).map(|last| self.points[last])
+                && point.at <= last.at
+            {
+                return Some(format!("{at}: {} after {} isn't above it", point.at, last.at));
+            }
+        }
+        (!self.default.is_finite()).then(|| format!("{at}.default: {} isn't a value", self.default))
+    }
+}
+
 impl CueNode {
     /// A random pick of `sounds`, evenly: what a version 2 cue's list reads as.
     #[must_use]
@@ -500,19 +720,22 @@ impl CueNode {
         list.iter().chain(cases.iter().map(|case| &case.play)).chain(points.iter().map(|point| &point.play))
     }
 
-    /// How many sounds a start can play from it at most, at once.
+    /// How many sounds a start can play from it at most, at once: in a `looped` cue, a blend plays every point's
+    /// (M6 U4b), so its share can move across them all as it plays.
     #[must_use]
-    pub fn most_sounds(&self) -> usize {
+    pub fn most_sounds(&self, looped: bool) -> usize {
+        let most = |node: &Self| node.most_sounds(looped);
         match self {
             Self::Sound(_) => 1,
-            Self::Layer(nodes) => nodes.iter().map(Self::most_sounds).sum(),
+            Self::Layer(nodes) => nodes.iter().map(most).sum(),
+            Self::Blend(blend) if looped => blend.points.iter().map(|point| most(&point.play)).sum(),
             // Two neighbours sound at once between points.
             Self::Blend(blend) => {
-                let each: Vec<usize> = blend.points.iter().map(|point| point.play.most_sounds()).collect();
+                let each: Vec<usize> = blend.points.iter().map(|point| most(&point.play)).collect();
                 each.windows(2).map(|pair| pair[0] + pair[1]).chain(each.iter().copied()).max().unwrap_or(0)
             }
             Self::Random(_) | Self::Sequence(_) | Self::Switch(_) => {
-                self.children().map(Self::most_sounds).max().unwrap_or(0)
+                self.children().map(most).max().unwrap_or(0)
             }
         }
     }
@@ -879,7 +1102,7 @@ impl Cue {
         if let Some(problem) = self.play.problem("play") {
             return field("play", problem);
         }
-        let most = self.play.most_sounds();
+        let most = self.play.most_sounds(self.looped);
         if most > MAX_START_SOUNDS {
             return field(
                 "play",
@@ -933,6 +1156,20 @@ impl Cue {
         {
             return field("group", format!("{group:?} isn't a group's name"));
         }
+        if self.curves.len() > MAX_CUE_CURVES {
+            return field(
+                "curves",
+                format!("{} curves are over the {MAX_CUE_CURVES} a cue may have", self.curves.len()),
+            );
+        }
+        if let Some(problem) = self
+            .curves
+            .iter()
+            .enumerate()
+            .find_map(|(index, curve)| curve.problem(&format!("curves[{index}]")))
+        {
+            return field("curves", problem);
+        }
         Ok(())
     }
 
@@ -973,7 +1210,7 @@ mod tests {
 
     /// A cue document of the current version with these lines in its data.
     fn document(data: &str) -> String {
-        versioned(3, data)
+        versioned(4, data)
     }
 
     fn versioned(version: u32, data: &str) -> String {
@@ -1021,6 +1258,7 @@ mod tests {
                 limit: None,
                 group: None,
                 looped: false,
+                curves: Vec::new(),
             }
         );
     }
@@ -1072,8 +1310,123 @@ mod tests {
         assert!(error.contains("play"), "version 2 had no tree: {error}");
         let error = Cue::from_document(&versioned(3, &list)).unwrap_err().to_string();
         assert!(error.contains("sounds"), "version 3 has no list: {error}");
-        let error = Cue::from_document(&versioned(4, &sounds())).unwrap_err();
+        let error = Cue::from_document(&versioned(5, &sounds())).unwrap_err();
         assert!(matches!(&error, CueError::Document(_)), "{error}");
+    }
+
+    /// M6 U4b: a version 3 cue reads as written with no curves, and can't name any.
+    #[test]
+    fn version_3_reads_with_no_curves() {
+        let tree = format!("{}\n        looped: true,", sounds());
+        let cue = Cue::from_document(&versioned(3, &tree)).unwrap();
+        assert_eq!(cue, Cue { play: CueNode::Sound(SOUND.parse().unwrap()), looped: true, ..Cue::default() });
+        let curved = format!("{tree}\n        curves: [],");
+        let error = Cue::from_document(&versioned(3, &curved)).unwrap_err().to_string();
+        assert!(error.contains("curves"), "version 3 had no curves: {error}");
+        assert_eq!(Cue::from_document(&document(&curved)).unwrap(), cue);
+    }
+
+    /// M6 U4b: curves read as written, each target's, and cook back equal.
+    #[test]
+    fn curves_read_and_cook() {
+        let text = document(&format!(
+            "{}
+        curves: [
+            (on: \"wetness\", target: Volume, points: [(at: 0.0, value: 0.0), (at: 1.0, value: -12.0)]),
+            (on: \"speed\", target: Pitch, points: [(at: 0.0, value: 0.9), (at: 10.0, value: 1.2)], default: 5.0),
+            (on: \"wetness\", target: LowPass, points: [(at: 0.5, value: 20000.0), (at: 1.0, value: 800.0)]),
+            (on: \"inside\", target: Send, points: [(at: 0.0, value: -60.0)]),
+        ],",
+            sounds()
+        ));
+        let cue = Cue::from_document(&text).unwrap();
+        let targets: Vec<CurveTarget> = cue.curves.iter().map(|curve| curve.target).collect();
+        assert_eq!(
+            targets,
+            [CurveTarget::Volume, CurveTarget::Pitch, CurveTarget::LowPass, CurveTarget::Send]
+        );
+        assert_eq!(cue.curves[0].points[1], CurvePoint { at: 1.0, value: -12.0 });
+        assert_eq!((cue.curves[0].default, cue.curves[1].default), (0.0, 5.0));
+        let cooked = cue.to_cooked().unwrap();
+        assert_eq!(Cue::read(&cooked).unwrap().to_owned_cue(), cue);
+    }
+
+    /// Each rule of a curve, by its path, and the caps.
+    #[test]
+    fn a_curve_that_cant_be_followed_says_where() {
+        let curve = |target: &str, points: &str| format!("(on: \"p\", target: {target}, points: [{points}])");
+        let point = |at: f32, value: f32| format!("(at: {at:?}, value: {value:?})");
+        let many = (0..=MAX_CURVE_POINTS).map(|n| point(n as f32, 0.0)).collect::<Vec<_>>().join(", ");
+        let rows: Vec<(String, &[&str])> = vec![
+            (curve("Volume", ""), &["curves[0].points", "0 points"]),
+            (curve("Volume", &many), &["9 points"]),
+            (
+                curve("Volume", &format!("{}, {}", point(1.0, 0.0), point(0.5, 0.0))),
+                &["points[1]", "isn't above"],
+            ),
+            (
+                curve("Volume", &format!("{}, {}", point(1.0, 0.0), point(1.0, 0.0))),
+                &["points[1]", "isn't above"],
+            ),
+            (curve("Volume", "(at: NaN, value: 0.0)"), &["points[0]", "NaN isn't a value"]),
+            (curve("Volume", "(at: 0.0, value: inf)"), &["points[0]", "inf isn't from"]),
+            (curve("Volume", &point(0.0, 30.0)), &["30 isn't from -60 to 24"]),
+            (curve("Send", &point(0.0, -61.0)), &["-61 isn't from"]),
+            (curve("Pitch", &point(0.0, 0.0)), &["0 isn't from 0.1 to 8"]),
+            (curve("LowPass", &point(0.0, 5.0)), &["5 isn't from 10 to 20000"]),
+            (curve("LowPass", &point(0.0, 30_000.0)), &["30000 isn't from"]),
+            ("(on: \"\", target: Volume, points: [(at: 0.0, value: 0.0)])".to_owned(), &["curves[0].on"]),
+            (
+                "(on: \" p\", target: Volume, points: [(at: 0.0, value: 0.0)])".to_owned(),
+                &["parameter's name"],
+            ),
+            (
+                "(on: \"p\", target: Volume, points: [(at: 0.0, value: 0.0)], default: inf)".to_owned(),
+                &["curves[0].default"],
+            ),
+            (
+                format!("{}, {}", curve("Volume", &point(0.0, 0.0)), curve("Pitch", &point(0.0, 9.0))),
+                &["curves[1].points[0]"],
+            ),
+            (
+                vec![curve("Volume", &point(0.0, 0.0)); MAX_CUE_CURVES + 1].join(", "),
+                &["5 curves", "over the 4"],
+            ),
+            ("(on: \"p\", target: Loudness, points: [])".to_owned(), &["Loudness"]),
+        ];
+        let mut failures = Vec::new();
+        for (curves, expected) in &rows {
+            let text = document(&format!("{}\n        curves: [{curves}],", sounds()));
+            match Cue::from_document(&text) {
+                Ok(_) => failures.push(format!("{curves} read")),
+                Err(error) => {
+                    let error = error.to_string();
+                    if !expected.iter().all(|word| error.contains(word)) {
+                        failures.push(format!("{curves} said {error:?}, which lacks one of {expected:?}"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        let most = (0..MAX_CURVE_POINTS).map(|n| point(n as f32, 0.0)).collect::<Vec<_>>().join(", ");
+        let full = vec![curve("Volume", &most); MAX_CUE_CURVES].join(", ");
+        Cue::from_document(&document(&format!("{}\n        curves: [{full}],", sounds())))
+            .expect("as many curves of as many points as a cue may have");
+    }
+
+    /// M6 U4b: in a loop, a blend plays every point, so a loop's tree is held to that many sounds at once.
+    #[test]
+    fn a_looped_blend_counts_every_point() {
+        let three = |n: u8| format!("Layer([Sound(\"{a}\"), Sound(\"{a}\"), Sound(\"{a}\")])", a = id(n));
+        let blend = format!(
+            "        play: Blend((on: \"v\", points: [(at: 0.0, play: {}), (at: 1.0, play: {}), (at: 2.0, play: {})])),",
+            three(1),
+            three(2),
+            three(3)
+        );
+        Cue::from_document(&document(&blend)).expect("two neighbours at once is six");
+        let error = Cue::from_document(&document(&format!("{blend}\n        looped: true,"))).unwrap_err();
+        assert!(error.to_string().contains("9 sounds at once"), "{error}");
     }
 
     /// Every node reads as written, cooks and reads back equal, and names its sounds once each.
@@ -1106,8 +1459,9 @@ mod tests {
         let CueNode::Random(random) = &switch.cases[0].play else { panic!("{:?}", switch.cases[0]) };
         assert_eq!((random.weights.as_slice(), random.avoid_repeat), ([3, 1].as_slice(), 1));
         assert_eq!(cue.sounds(), [id(1), id(2), id(3), id(4)]);
-        // A switch or random plays one under it, a layer all, a blend two neighbours.
-        assert_eq!(cue.play.most_sounds(), 3);
+        // A switch or random plays one under it, a layer all, a blend two neighbours, or in a loop every point.
+        assert_eq!(cue.play.most_sounds(false), 3);
+        assert_eq!(cue.play.most_sounds(true), 3);
         let cooked = cue.to_cooked().unwrap();
         assert_eq!(Cue::read(&cooked).unwrap().to_owned_cue(), cue);
     }

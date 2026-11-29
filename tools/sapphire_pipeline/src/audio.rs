@@ -58,8 +58,8 @@ pub const VISEME_MAPPER: Stage = Stage { name: "visemes", version: 2 };
 /// The cue importer as cache keys know it.
 pub const CUE_IMPORTER: Stage = Stage { name: "cue document", version: 1 };
 /// The cue cooker. Bump it whenever it changes output for the same document.
-// Version 2 cooks a cue's tree (M6 U4a).
-pub const CUE_COOKER: Stage = Stage { name: "scue", version: 2 };
+// Version 2 cooks a cue's tree (M6 U4a), version 3 its curves (M6 U4b).
+pub const CUE_COOKER: Stage = Stage { name: "scue", version: 3 };
 
 /// The score importer as cache keys know it.
 pub const SCORE_IMPORTER: Stage = Stage { name: "score document", version: 1 };

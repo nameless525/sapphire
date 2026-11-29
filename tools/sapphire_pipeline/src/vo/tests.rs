@@ -88,12 +88,13 @@ fn each_recording_script_lists_every_voiced_key() {
 /// `perfect-dodge`'s sound alone, whose take gained phoneme timings in each language
 /// (`a_sidecar_moves_only_its_own_takes_sound`), and M6 A24 moved them again for the same two sounds, whose
 /// mouths their languages' tables smooth. M6 W19 moved both for the pack format alone (6, which lets a
-/// variant hold pipeline keys): the header's version is in every pack's bytes.
+/// variant hold pipeline keys): the header's version is in every pack's bytes. M6 U4b moved both again for their
+/// cues alone, cooked at version 4 with an empty list of curves.
 #[test]
 fn the_voice_packs_cook_to_pinned_bytes_on_every_machine() {
     let pinned = [
-        ("vo_en", "e29d41325dd7e21d955f0c6817e87776834d4f162ea41aada46f293c8db76203"),
-        ("vo_ja", "c8e954d7d7086c361f0a7cb2e9f27969cc48f7908646d906e3e353709898288a"),
+        ("vo_en", "ce99b6831c190cdda5a254adc22b0224c50d7fe63b83e9b38a43f9ba4829f6d0"),
+        ("vo_ja", "61fcb3bc092f63575b4350f1c92d0e9686a7bacaeed19424714bc955a82e1c50"),
     ];
     let tree = TempDir::new("vo_packs");
     let cooked = |name: &str| {

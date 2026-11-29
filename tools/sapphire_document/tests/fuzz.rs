@@ -324,6 +324,13 @@ fn every_property_of_a_cue_undoes_to_the_same_bytes() {
     run("hit_heavy.cue.ron", "content/audio/hit_heavy.cue.ron", kinds::cue(), false);
 }
 
+/// No shipped cue has curves yet (M6 U4b), so the fuzz also runs on the audio tests' rain bed, which has one of each
+/// target and a looped blend.
+#[test]
+fn every_property_of_a_cue_with_curves_undoes_to_the_same_bytes() {
+    run("rain_bed.cue.ron", "crates/sapphire_audio/testdata/rain_bed.cue.ron", kinds::cue(), false);
+}
+
 #[test]
 fn every_property_of_a_timeline_undoes_to_the_same_bytes() {
     run(

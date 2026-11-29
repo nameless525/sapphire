@@ -3485,14 +3485,15 @@ fn cook_ambient(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> 
     Ok(ambient.to_cooked().map_err(error)?.into_vec())
 }
 
-/// A zone's navmesh, from the cooked colliders its simulation reads: its trunks' with them, if it has any.
+/// A zone's navmesh, from the cooked colliders its simulation reads, its trunks' with them if it has any, and
+/// its terrain, if it has one (M6 W12c).
 fn cook_navigation(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let bytes = match plan.trunks_id() {
-        Some(id) => cooked_part(path, id, "colliders", "the zone's colliders with its trunks", assets)?,
-        None => zone_colliders(path, assets)?,
+        Some(id) => Some(cooked_part(path, id, "colliders", "the zone's colliders with its trunks", assets)?),
+        None => plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose()?,
     };
-    zone::cook_navigation(plan, &bytes, assets.cache).map_err(zone_error(path))
+    zone::cook_navigation(plan, bytes.as_deref(), assets.cache).map_err(zone_error(path))
 }
 
 /// A zone's colliders with its trees' trunks joined, from its document's and its cooked scatter sets (M6 G1b).
@@ -4786,7 +4787,8 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
             hash: cooked.output_hash,
         })
     };
-    // Its colliders are all it reads, its trunks' if it has any: the rest of the document isn't its business.
+    // Its colliders are all it reads, its trunks' if it has any, besides its terrain, which its recipe holds: the
+    // rest of the document isn't its business.
     if *part == Part::Navigation {
         if let Some(id) = plan.trunks_id() {
             return Ok(vec![cooked_bytes(
@@ -4795,8 +4797,9 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
                 "the zone's colliders with its trunks",
             )?]);
         }
-        let id = document.colliders.expect("a document with `navigation` names `colliders`");
-        return Ok(vec![cooked_key(id, "colliders".to_owned(), "a collider document")?]);
+        let colliders =
+            document.colliders.map(|id| cooked_key(id, "colliders".to_owned(), "a collider document"));
+        return colliders.into_iter().collect();
     }
     // Its colliders and the foliage document, which the plan read (M6 G1a).
     let foliage = plan.foliage_file().map(|(id, file, hash)| {
@@ -7486,6 +7489,8 @@ mod animation_tests;
 mod move_tests;
 #[cfg(test)]
 mod terrain_ground_tests;
+#[cfg(test)]
+mod terrain_nav_tests;
 #[cfg(test)]
 mod terrain_tests;
 #[cfg(test)]

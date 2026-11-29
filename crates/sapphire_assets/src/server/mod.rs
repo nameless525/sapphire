@@ -137,7 +137,8 @@ impl AssetBudgets {
     /// probe grids 16 MiB, skeletons 4 MiB, clips 32 MiB, collider sets 4 MiB, sounds 16 MiB, cues 1 MiB,
     /// move sets 8 MiB, animation graphs 1 MiB, zones 16 MiB (the desktops': a zone's simulation half is the
     /// same bytes on every cook, M6 W12a), string tables 4 MiB, fonts 32 MiB, font chains 1 MiB, navmeshes
-    /// 4 MiB, timelines 2 MiB, UI documents 4 MiB, encounters 1 MiB, scripts 2 MiB,
+    /// 8 MiB (every zone's navmesh is held to half of it, 4 MiB, so a zone change holds two, M6 W12c),
+    /// timelines 2 MiB, UI documents 4 MiB, encounters 1 MiB, scripts 2 MiB,
     /// dialogues 1 MiB, enemies 1 MiB, scores 1 MiB, voice lines 1 MiB; texture levels count in the textures'
     /// pool; reflection probes 96 MiB (42 probes of ten keys at 64 are 79 MiB, M5 L2); playable kinds 1 MiB;
     /// character motions 1 MiB; ambient characters 1 MiB; mixes 1 MiB; effects libraries 1 MiB; effect sheets
@@ -166,7 +167,9 @@ impl AssetBudgets {
             4 * MIB,
             32 * MIB,
             MIB,
-            4 * MIB,
+            // Navmeshes: a terrain zone's at about 4.5 KB a 64 m cell, held to half of this, 4 MiB, by its cook
+            // (M6 W12c), so the outgoing zone's and the incoming one's fit across a zone change.
+            8 * MIB,
             2 * MIB,
             4 * MIB,
             MIB,

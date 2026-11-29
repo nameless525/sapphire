@@ -82,11 +82,13 @@
 //! # Navigation
 //!
 //! A document with `navigation` makes a `.snav` of its own, a sub-asset (`town.snav`), baked from the
-//! cooked `.scol` the zone names, with the tile bounds and seeds the document gives. Its key holds that
-//! section, its spawners' and checkpoints' places, what its spawners patrol and the colliders' key, and
-//! nothing else: a save to a kit piece, a placement or a light leaves it alone, and a moved collider rebakes
-//! the tiles it reaches ([`crate::nav`]). Spawners and checkpoints seed it, so the cook refuses one that
-//! stands off it. The zone's `.szone` holds its ID and its key.
+//! cooked `.scol` the zone names and its terrain's squares (M6 W12c, [`terrain`]'s "The navigation bake"),
+//! either of which is enough, with the tile bounds and seeds the document gives. Its key holds that
+//! section, its spawners' and checkpoints' places, what its spawners patrol, the colliders' key and what the
+//! bake reads of its terrain, and nothing else: a save to a kit piece, a placement, a light or a tile's tint
+//! leaves it alone, and a moved collider or an edited square rebakes the tiles it reaches ([`crate::nav`]).
+//! Spawners and checkpoints seed it, so the cook refuses one that stands off it. The zone's `.szone` holds its
+//! ID and its key.
 //!
 //! A bake holds each patrol to what it made: every point is on the mesh, with a way to it from the one
 //! before, or the cook fails by that point's field. They aren't seeds, so a patrol can't make a roof real.
@@ -440,6 +442,10 @@ struct NavigationRecipe<'a> {
     /// What's held to the mesh, and whether its last point goes on to its first.
     patrols: Vec<(&'a [[f32; 3]], bool)>,
     settings: BakeSettings,
+    /// What the bake reads of its terrain (M6 W12c, [`terrain::TerrainPlan::navigation_recipe`]): only a zone
+    /// with terrain has it, so every other keys as it did before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terrain: Option<[u8; 32]>,
 }
 
 /// What a zone's reflection probes' sub-asset is called among a zone's. Never changed: its ID is derived
@@ -822,6 +828,7 @@ impl ZonePlan {
                 .collect(),
             patrols: self.document.patrols().map(|(_, spline)| (&spline.points[..], spline.closed)).collect(),
             settings: BakeSettings::CHARACTER,
+            terrain: self.terrain.as_ref().map(|terrain| *terrain.navigation_recipe().as_bytes()),
         };
         blake3::hash(&postcard::to_allocvec(&recipe).expect("a navigation recipe always encodes"))
     }
@@ -1690,10 +1697,12 @@ pub fn placed_bounds(bounds: Bounds, at: [f32; 3], orientation: Quat, scale: [f3
     Bounds { min, max }
 }
 
-/// A zone's navmesh, as cooked bytes, from the `.scol` its document names.
+/// A zone's navmesh, as cooked bytes, from the `.scol` its document names, if it names one, and its terrain's
+/// field, if it has one (M6 W12c): the colliders' triangles, then the terrain's, its no-navigation squares kept
+/// off.
 pub fn cook_navigation(
     plan: &ZonePlan,
-    colliders: &[u8],
+    colliders: Option<&[u8]>,
     cache: Option<&Cache>,
 ) -> Result<Vec<u8>, ZoneCookError> {
     let document = plan.document();
@@ -1714,17 +1723,40 @@ pub fn cook_navigation(
         .enumerate()
         .map(|(index, position)| Seed { field: format!("navigation.seeds[{index}]"), position: *position });
     let seeds: Vec<Seed> = spawners.chain(checkpoints).chain(seeds).collect();
-    let (baked, _) = nav::bake_colliders(
-        colliders,
-        (navigation.min, navigation.max),
-        &seeds,
-        &BakeSettings::CHARACTER,
-        cache,
-    )
-    .map_err(ZoneCookError::Navigation)?;
+    let (mut ground, heights) = match &plan.terrain {
+        Some(terrain) => {
+            let (ground, heights) = terrain.navigation_ground()?;
+            (ground, Some(Arc::new(heights) as Arc<dyn sapphire_nav::GroundHeights>))
+        }
+        None => (nav::Ground::default(), None),
+    };
+    if let Some(bytes) = colliders {
+        let set = sapphire_colliders::ColliderSet::from_cooked(bytes)
+            .map_err(|error| ZoneCookError::Navigation(error.into()))?;
+        ground.solids = nav::colliders_to_triangles(&set, nav::solid_groups());
+    }
+    let area = (navigation.min, navigation.max);
+    let (baked, _) = nav::bake_ground(&ground, heights.clone(), area, &seeds, &BakeSettings::CHARACTER, cache)
+        .map_err(|error| match error {
+            // Ground past the rows every bake has (`nav::ROWS`) is the zone's to fix, so its field says so.
+            NavBakeError::OutOfRows { y, low, high } => ZoneCookError::from(ZoneError::Invalid {
+                field: "navigation".to_owned(),
+                problem: format!(
+                    "ground in its area stands at {y} m, past the {low} to {high} m a navmesh bakes: the terrain's \
+                     heights and the colliders there must lie within it"
+                ),
+            }),
+            error => ZoneCookError::Navigation(error),
+        })?;
     let cooked = baked.mesh.to_cooked().map_err(|error| ZoneCookError::Navigation(error.into()))?;
+    // A terrain zone's navmesh grows with its cells; half the phones' pool, so two fit across a zone change.
+    terrain::hold_navigation_to_budget(cooked.len())?;
     let mesh = NavMesh::read(&cooked).map_err(|error| ZoneCookError::Navigation(error.into()))?;
-    check_patrols(document, &NavGraph::new(mesh))?;
+    let mut graph = NavGraph::new(mesh);
+    if let Some(heights) = heights {
+        graph = graph.with_ground_heights(heights);
+    }
+    check_patrols(document, &graph)?;
     Ok(cooked.into_vec())
 }
 

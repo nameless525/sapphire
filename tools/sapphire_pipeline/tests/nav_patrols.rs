@@ -134,7 +134,7 @@ fn cook(points: &str) -> Result<Vec<u8>, ZoneCookError> {
     );
     let plan = ZonePlan::new(NAVIGATION, text.as_bytes(), &HashMap::new(), &HashMap::new(), None)?;
     let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");
-    cook_navigation(&plan, &colliders.to_cooked().expect("it writes"), None)
+    cook_navigation(&plan, Some(colliders.to_cooked().expect("it writes").as_slice()), None)
 }
 
 /// Only a spline someone walks is held to the mesh, as the `rail` here isn't. One that's walked names the

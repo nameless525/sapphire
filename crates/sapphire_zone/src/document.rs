@@ -185,7 +185,8 @@ pub struct ZoneDocument {
     /// Camera rails.
     #[serde(default)]
     pub splines: Vec<Spline>,
-    /// What to bake a navmesh over. With this, a cook makes a `.snav` from `colliders`.
+    /// What to bake a navmesh over. With this, a cook makes a `.snav` from `colliders` and `terrain` (M6 W12c),
+    /// either of which is enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation: Option<ZoneNavigation>,
     /// Encounters: `.encounter.ron` sources, by their sidecars' IDs.
@@ -761,11 +762,6 @@ impl ZoneDocument {
         }
         if self.terrain.is_some() {
             crate::terrain::tile_side(self.grid).map_err(invalid("grid.cell_size".to_owned()))?;
-            if self.navigation.is_some() {
-                // Until W12c bakes over the field, a navmesh from the colliders alone would walk through hills.
-                let problem = "a navmesh isn't baked over terrain yet (M6 W12c), so a zone with `terrain` asks for none";
-                return Err(ZoneError::invalid("navigation", problem));
-            }
         }
         if let Some(navigation) = &self.navigation {
             self.check_navigation(navigation)?;
@@ -904,10 +900,11 @@ impl ZoneDocument {
         for (index, seed) in seeds.iter().enumerate() {
             check_position(*seed).map_err(invalid(format!("navigation.seeds[{index}]")))?;
         }
-        if self.colliders.is_none() {
+        // Terrain alone is ground enough to bake over (M6 W12c).
+        if self.colliders.is_none() && self.terrain.is_none() {
             return Err(ZoneError::invalid(
                 "navigation",
-                "a navmesh bakes from the zone's `colliders`, and it names none",
+                "a navmesh bakes from the zone's `colliders` and its `terrain`, and it names neither",
             ));
         }
         if self.spawners.is_empty() && seeds.is_empty() {

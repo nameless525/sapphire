@@ -336,7 +336,8 @@ fn each_refusal_names_its_field_or_its_tile() {
         albedo.bytes = bytes;
     });
     assert!(texture.contains("`layers[2].albedo`") && texture.contains("`layers[0].albedo`"), "{texture}");
+    // Terrain bakes a navmesh (M6 W12c), held to a seed as any zone's is.
     let navigation =
         refused("terrain-navigation", "navigation: Some((min: (0.0, 0.0), max: (32.0, 32.0))),", |_| {});
-    assert!(navigation.contains("`navigation`") && navigation.contains("terrain"), "{navigation}");
+    assert!(navigation.contains("`navigation`") && navigation.contains("needs a spawner"), "{navigation}");
 }

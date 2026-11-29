@@ -1474,7 +1474,7 @@ fn what_a_zone_gets_wrong_about_navigation_is_named() {
             "`navigation.seeds[0]`",
         ),
         (nav_zone(""), "needs a spawner"),
-        (format!("navigation: Some(({bounds})), {NAV_SPAWNERS}"), "names none"),
+        (format!("navigation: Some(({bounds})), {NAV_SPAWNERS}"), "names neither"),
         (area("(4.0, 4.0)", "(4.0, 8.0)"), "`navigation.min`"),
         (area("(-5000.0, -5000.0)", "(5000.0, 5000.0)"), "more than the 16384"),
         (area("(1000.0, 1000.0)", "(1032.0, 1032.0)"), "no walkable ground"),

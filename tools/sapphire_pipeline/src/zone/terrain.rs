@@ -9,12 +9,25 @@
 //!   bounds the control map), and the cook: a save to one tile recooks that cell's tile and the `.szone`.
 //! - **The `.szone`'s key** holds the terrain document, the layer table and every tile, since its simulation's
 //!   half holds every cell's heights and its presentation the cook's spacing.
+//! - **The navmesh's key** holds what its bake reads of the terrain ([`TerrainPlan::navigation_recipe`]): the
+//!   range, the side, and each cell's heights and the hole and no-navigation bits of its control map, so a
+//!   height edit or a no-navigation paint bakes again and a paint of a layer, a tint or grass doesn't.
 //!
 //! Each tile is checked on every cook it's read by: its header, its side against the zone's cells, its control
 //! maps' spare bits, its layers against the table and its last column and row; the `.szone`'s cook holds every
 //! shared edge to equal samples ([`sapphire_zone::terrain::check_seams`]), and its simulation half, the field
 //! inline, to half the zones' pool on the phones, so a zone change holds two zones
 //! ([`TerrainPlan::hold_to_budget`]).
+//!
+//! # The navigation bake (M6 W12c)
+//!
+//! [`TerrainPlan::navigation_ground`] makes the triangles a zone's navmesh bakes over beside its colliders: each
+//! square's two by [`SQUARE_TRIANGLES`], in the field's cell order, its corners where the collision world stands
+//! them (a cell's −X −Z corner at its coordinate times its size, a sample a spacing on, its height by
+//! [`metres`]), so a navmesh never stands where the ground doesn't. A hole square has none. The others are
+//! rolling ground ([`Ground::rolling`]), whose polygons are flagged as the ground's, so the runtime reads their
+//! height from the field. A no-navigation square has both, kept off ([`Ground::kept_off`]): solid in
+//! the bake's voxels, as it is to a body, and never walked.
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -23,8 +36,9 @@ use std::path::{Path, PathBuf};
 use sapphire_assets::{AssetBudgets, AssetId, AssetKind};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
-    CookedTerrainCell, CookedTerrainField, CookedZoneTerrain, MOBILE_STEP, SPACING, TerrainDocument,
-    TerrainLayersDocument, TerrainTile, TileFile, check_seams, field_cell, halve, terrain_part,
+    Control, CookedTerrainCell, CookedTerrainField, CookedZoneTerrain, MOBILE_STEP, SPACING,
+    SQUARE_TRIANGLES, TerrainDocument, TerrainLayersDocument, TerrainTile, TileFile, check_seams, field_cell,
+    halve, metres, terrain_part,
 };
 use sapphire_zone::{ZoneDocument, ZoneError};
 use serde::Serialize;
@@ -33,6 +47,17 @@ use super::ZoneCookError;
 use crate::cache::Stage;
 use crate::cook::Cook;
 use crate::meta::{ImportSettings, SourceAsset};
+use crate::nav::Ground;
+
+/// A terrain's field as a navmesh's ground heights ([`sapphire_nav::GroundHeights`]): the bake's seeds and the
+/// cook's patrol checks find a character over the ground as the runtime does (M6 W12c).
+pub struct FieldHeights(pub CookedTerrainField);
+
+impl sapphire_nav::GroundHeights for FieldHeights {
+    fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.0.height_at(x, z)
+    }
+}
 
 /// What reads a zone's tiles and makes its terrain. Bump the version whenever that changes output for the same
 /// tiles.
@@ -58,6 +83,8 @@ pub struct TerrainPlan {
     cell_size: f32,
     /// Each cell's tile, by ascending `[x, z]`.
     tiles: Vec<(CellCoord, ReadFile)>,
+    /// What keys the navmesh of its zone: [`TerrainPlan::navigation_recipe`].
+    navigation: blake3::Hash,
 }
 
 /// What keys a cell's tile in place of the zone's document.
@@ -112,12 +139,20 @@ impl TerrainPlan {
             .map_err(ZoneCookError::Encoding)
             .and_then(|text| TerrainLayersDocument::from_ron(text).map_err(blame(&layers.path)))?;
         let mut tiles = Vec::with_capacity(terrain.tiles.len());
+        let mut navigation = blake3::Hasher::new();
+        navigation.update(&side.to_le_bytes());
+        navigation.update(&terrain.heights.min.to_bits().to_le_bytes());
+        navigation.update(&terrain.heights.max.to_bits().to_le_bytes());
         for (cell, tile) in terrain.tiles_by_cell() {
             let field = format!("terrain.tiles ({}, {})", cell.x, cell.z);
             let source = find(tile, &field, "a terrain tile", |importer| {
                 matches!(importer, ImportSettings::TerrainTile(_))
             })?;
-            tiles.push((cell, read(source)?.0));
+            let (file, bytes) = read(source)?;
+            navigation.update(&cell.x.to_le_bytes());
+            navigation.update(&cell.z.to_le_bytes());
+            hash_ground(&mut navigation, &bytes, &file.hash);
+            tiles.push((cell, file));
         }
         Ok(Self {
             document,
@@ -127,6 +162,7 @@ impl TerrainPlan {
             cell_size: zone.grid.cell_size,
             terrain,
             tiles,
+            navigation: navigation.finalize(),
         })
     }
 
@@ -157,6 +193,12 @@ impl TerrainPlan {
         blake3::hash(
             &sapphire_serialize::postcard::to_allocvec(&recipe).expect("a tile's recipe always encodes"),
         )
+    }
+
+    /// What keys the navmesh of its zone, beside the zone's own navigation recipe: the range, the side, and each
+    /// cell's heights and hole and no-navigation bits, as the plan read them.
+    pub fn navigation_recipe(&self) -> blake3::Hash {
+        self.navigation
     }
 
     /// Reads a cell's tile as the plan read it and checks it.
@@ -201,18 +243,9 @@ impl TerrainPlan {
         zone: AssetId,
         cook: Cook,
     ) -> Result<(CookedTerrainField, CookedZoneTerrain), ZoneCookError> {
-        let tiles: Vec<(CellCoord, TileFile)> =
-            self.cells().map(|cell| self.tile(cell).map(|tile| (cell, tile))).collect::<Result<_, _>>()?;
-        check_seams(tiles.iter().map(|(cell, tile)| (*cell, tile)))
-            .map_err(|source| ZoneCookError::Terrain { path: self.document.path.clone(), source })?;
+        let tiles = self.seamed_tiles()?;
         let heights = self.terrain.heights;
-        let field = CookedTerrainField {
-            spacing: SPACING,
-            side: self.side,
-            height_min: heights.min,
-            height_max: heights.max,
-            cells: tiles.iter().map(|(cell, tile)| field_cell(*cell, tile)).collect(),
-        };
+        let field = self.field(&tiles);
         let step = Self::step(cook);
         let presentation = CookedZoneTerrain {
             layers: self.layers.id,
@@ -226,6 +259,79 @@ impl TerrainPlan {
         };
         Ok((field, presentation))
     }
+
+    /// Every cell's tile, each checked, and every shared edge held to equal samples.
+    fn seamed_tiles(&self) -> Result<Vec<(CellCoord, TileFile)>, ZoneCookError> {
+        let tiles: Vec<(CellCoord, TileFile)> =
+            self.cells().map(|cell| self.tile(cell).map(|tile| (cell, tile))).collect::<Result<_, _>>()?;
+        check_seams(tiles.iter().map(|(cell, tile)| (*cell, tile)))
+            .map_err(|source| ZoneCookError::Terrain { path: self.document.path.clone(), source })?;
+        Ok(tiles)
+    }
+
+    /// The simulation's field of `tiles`: every cell's heights whole and its holes.
+    fn field(&self, tiles: &[(CellCoord, TileFile)]) -> CookedTerrainField {
+        let heights = self.terrain.heights;
+        CookedTerrainField {
+            spacing: SPACING,
+            side: self.side,
+            height_min: heights.min,
+            height_max: heights.max,
+            cells: tiles.iter().map(|(cell, tile)| field_cell(*cell, tile)).collect(),
+        }
+    }
+
+    /// The terrain's triangles for its zone's navmesh (see [the module docs](self#the-navigation-bake-m6-w12c)):
+    /// the field's, as the `.szone` holds it, in its cell order, a square's two at a time, its holes left out and
+    /// its no-navigation squares kept off.
+    pub fn navigation_ground(&self) -> Result<(Ground, FieldHeights), ZoneCookError> {
+        let tiles = self.seamed_tiles()?;
+        let field = self.field(&tiles);
+        let (side, spacing) = (field.side, field.spacing);
+        let size = (side - 1) as f32 * spacing;
+        let mut ground = Ground::default();
+        for (cell, (_, tile)) in field.cells.iter().zip(&tiles) {
+            let origin = cell.coord.map(|coord| coord as f32 * size);
+            let corner = |i: u32, j: u32| {
+                let height =
+                    metres(cell.heights[(j * side + i) as usize], field.height_min, field.height_max);
+                [origin[0] + i as f32 * spacing, height, origin[1] + j as f32 * spacing]
+            };
+            for j in 0..side - 1 {
+                for i in 0..side - 1 {
+                    let square = (j * (side - 1) + i) as usize;
+                    if cell.holes[square / 32] >> (square % 32) & 1 == 1 {
+                        continue;
+                    }
+                    let into = if tile.control(i, j).no_navigation {
+                        &mut ground.kept_off
+                    } else {
+                        &mut ground.rolling
+                    };
+                    into.extend(
+                        SQUARE_TRIANGLES.map(|triangle| triangle.map(|[di, dj]| corner(i + di, j + dj))),
+                    );
+                }
+            }
+        }
+        Ok((ground, FieldHeights(field)))
+    }
+}
+
+/// Adds what a navmesh's bake reads of a tile's `bytes` to `hash`: its heights and each sample's hole and
+/// no-navigation bits, each channel in one update (little-endian, as the tile holds them), so a cook where
+/// nothing changed pays two calls a tile rather than one a sample. A tile that doesn't read adds its whole
+/// file's hash: every cook that reads it refuses it.
+fn hash_ground(hash: &mut blake3::Hasher, bytes: &[u8], file: &blake3::Hash) {
+    let Ok(tile) = TileFile::read(bytes) else {
+        hash.update(file.as_bytes());
+        return;
+    };
+    let heights: Vec<u8> = tile.heights.iter().flat_map(|height| height.to_le_bytes()).collect();
+    hash.update(&heights);
+    let mask = Control::HOLE | Control::NO_NAVIGATION;
+    let control: Vec<u8> = tile.control.iter().flat_map(|control| (control & mask).to_le_bytes()).collect();
+    hash.update(&control);
 }
 
 /// What a zone's simulation half may take, its field inline: half the zones' pool on the phones, so a zone change
@@ -252,6 +358,29 @@ pub(crate) fn hold_to(simulation: usize, budget: u64) -> Result<(), ZoneError> {
              more zones"
         );
         return Err(ZoneError::Invalid { field: "cells".to_owned(), problem });
+    }
+    Ok(())
+}
+
+/// The most bytes a zone's navmesh may have: half the navmeshes' pool on the phones, so that a zone change holds
+/// the outgoing zone's and the incoming one's together (M6 W12c). At about 4.5 KB a 64 m cell of terrain, about
+/// the 930 cells [`SIMULATION_BUDGET`] already allows.
+pub const NAVIGATION_BUDGET: u64 = AssetBudgets::MOBILE.resident[AssetKind::NavMesh.index()] / 2;
+
+/// Holds a zone's cooked navmesh, `navmesh` bytes, to [`NAVIGATION_BUDGET`], refused by its document's
+/// `navigation`.
+pub fn hold_navigation_to_budget(navmesh: usize) -> Result<(), ZoneError> {
+    hold_navigation_to(navmesh, NAVIGATION_BUDGET)
+}
+
+/// [`hold_navigation_to_budget`] against `budget` bytes.
+pub(crate) fn hold_navigation_to(navmesh: usize, budget: u64) -> Result<(), ZoneError> {
+    if !u64::try_from(navmesh).is_ok_and(|size| size <= budget) {
+        let problem = format!(
+            "the zone's navmesh is {navmesh} bytes, past the {budget} a zone's may hold, half the navmeshes' pool \
+             on the phones, so that a zone change holds two zones' navmeshes: a larger world is more zones"
+        );
+        return Err(ZoneError::Invalid { field: "navigation".to_owned(), problem });
     }
     Ok(())
 }

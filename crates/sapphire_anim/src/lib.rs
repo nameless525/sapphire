@@ -24,12 +24,13 @@ pub use sapphire_body_pose::{
     DEFAULT_RATE, EyeDrive, EyeRig, FeetInput, FootContact, FootGround, FootPlacement, FootProbe,
     FootSettings, GRAPH_EXTENSION, GraphBindError, GraphBinding, GraphError, GraphInput, GraphIssue,
     GraphPlayer, GraphProgram, GraphStats, Grip, GroundHit, Hand, HeldWeapon, HitTaken, IkInput, IkRig,
-    Joint, JointMask, JointTransform, KeySpan, LegBones, LocomotionInput, LookAt, LookBones, LookInput,
-    LookSettings, MAX_HITS, MAX_JOINTS, MAX_RATE, MAX_TICKS, NO_PARENT, PackedRotation, PackedVector,
-    RangeMap, ReactionInput, RootMotion, RotationTrack, SKELETON_EXTENSION, Skeleton, SkeletonError,
-    SolvePose, Target, Transform, TwoBone, TwoBoneGoal, VectorRange, VectorTrack, WeaponPlace, WeightRange,
-    WeightTrack, add, aim, blend, blend_weights, graph, inertia, key_span, lerp3, local_to_model, make_delta,
-    nlerp, overlay, overlay_weights, palette, rest_pose, root_motion, sample, two_bone,
+    Joint, JointMask, JointTransform, KeySpan, LegBones, LimbProbe, LocomotionInput, LookAt, LookBones,
+    LookInput, LookSettings, MAX_HITS, MAX_JOINTS, MAX_RATE, MAX_TICKS, NO_PARENT, PackedRotation,
+    PackedVector, RangeMap, ReactionInput, RootMotion, RotationTrack, SKELETON_EXTENSION, Skeleton,
+    SkeletonError, SolvePose, Target, Transform, TwoBone, TwoBoneGoal, VectorRange, VectorTrack, WeaponPlace,
+    WeightRange, WeightTrack, add, aim, blend, blend_weights, graph, inertia, key_span, lerp3,
+    local_to_model, make_delta, nlerp, overlay, overlay_weights, palette, rest_pose, root_motion, sample,
+    two_bone,
 };
 pub use sapphire_body_pose::{AuthoredHeadLook, GroundTurn, SolvedBody, graph_foot_contact};
 pub use sapphire_body_pose::{BodyRoot, BodySample, BodyStep, BodyStepError, FixedBody, FixedBodyPolicy};

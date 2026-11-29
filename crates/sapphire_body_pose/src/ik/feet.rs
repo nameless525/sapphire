@@ -504,6 +504,11 @@ pub struct FootPlacement {
 }
 
 impl FootPlacement {
+    /// The legs' bones, left then right.
+    pub(crate) fn legs(&self) -> &[LegBones; 2] {
+        &self.legs
+    }
+
     #[must_use]
     pub fn new(legs: [LegBones; 2], hips: u16, floor: f32, settings: FootSettings) -> Self {
         let foot = FootState {

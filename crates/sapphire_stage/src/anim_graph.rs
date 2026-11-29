@@ -563,6 +563,11 @@ impl GraphDriver {
         self.ik.as_mut()
     }
 
+    /// Its IK, to read.
+    pub fn ik(&self) -> Option<&IkDriver> {
+        self.ik.as_ref()
+    }
+
     /// Whether it solves IK.
     pub fn has_ik(&self) -> bool {
         self.ik.is_some()

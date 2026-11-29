@@ -28,7 +28,9 @@ use sapphire_anim::{
     HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
-use sapphire_physics::{Group, PhysicsWorld, Pose, QueryFilter, Shape, StaticCollider, StaticShape};
+use sapphire_physics::{
+    Group, PhysicsWorld, Pose, QueryFilter, RayTally, Shape, StaticCollider, StaticShape,
+};
 use sapphire_time::TICK_HZ;
 
 /// The controller's capsule (`sapphire_gameplay`'s `ControllerProfile`), which a character stands on.
@@ -235,6 +237,10 @@ pub struct IkDriver {
     solved: Option<(IkControls, Mat4)>,
     /// Whether its feet and look let go, for a character too far for them to show (M5 C1).
     resting: bool,
+    /// The world normal of the face it climbs, which its hands and feet hold (M6 A16b): `None` off a face.
+    face: Option<Vec3>,
+    /// The rays its last solve cast for its hands and feet on a face, through the tallied path.
+    limb_rays: u32,
 }
 
 impl std::fmt::Debug for IkDriver {
@@ -276,6 +282,8 @@ impl IkDriver {
             dt: 0.0,
             solved: None,
             resting: false,
+            face: None,
+            limb_rays: 0,
         }
     }
 
@@ -290,6 +298,18 @@ impl IkDriver {
     /// Whether the feet and look have been let go ([`Self::set_resting`]).
     pub fn is_resting(&self) -> bool {
         self.resting
+    }
+
+    /// Holds its hands and feet on the face whose world normal is `face`, while it climbs, or lets them go
+    /// with `None` (M6 A16b): one ray a limb a solve, cast through [`PhysicsWorld::cast_ray_tallied`], so the
+    /// simulation's per-step tally never sees them. They come and go over their own fade, on its clock.
+    pub fn set_climb_face(&mut self, face: Option<Vec3>) {
+        self.face = face;
+    }
+
+    /// The rays its last solve cast for its hands and feet on a face: 4 while climbing, 0 otherwise.
+    pub fn limb_rays(&self) -> u32 {
+        self.limb_rays
     }
 
     /// Shows as much as `motion` says from now on: an edit of its document, on a character already standing.
@@ -381,10 +401,11 @@ impl IkDriver {
         let world_from_model = Affine3A::from_mat4(transform);
         let ground = &self.ground;
         let shown = if self.resting { 0.0 } else { 1.0 };
+        let dt = self.dt;
         self.ik.solve_on_ground(
             pose,
             IkInput {
-                dt: self.dt,
+                dt,
                 world_from_model,
                 feet: FeetInput { weight: self.controls.feet * shown, ..FeetInput::default() },
                 look: LookInput { target: self.controls.look_target, weight: self.controls.look * shown },
@@ -394,6 +415,15 @@ impl IkDriver {
             head_look_weight,
             |at, settings| ground_under(ground, at, settings),
         );
+        // Hands and feet on a face it climbs (M6 A16b), after the feet, which a climb has let go.
+        let mut tally = RayTally::default();
+        let face = self.face.filter(|_| !self.resting);
+        self.ik.solve_on_face(pose, &world_from_model, face, dt, |probe| {
+            let hit =
+                ground.cast_ray_tallied(probe.from, probe.direction, probe.reach, &SCENERY, &mut tally)?;
+            (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+        });
+        self.limb_rays = tally.rays;
         self.solved = Some((self.controls, transform));
         // A later solve in the same presented time, for a grip, must not take this time again.
         self.dt = 0.0;
@@ -436,6 +466,9 @@ impl IkDriver {
         Some(SpringFloor { point: model_from_world.transform_point3(hit.point), normal })
     }
 }
+
+/// What a limb's ray on a face can meet: the world's scenery, never a character.
+const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask());
 
 /// What a foot's probe finds: the world's scenery, from a little above it to a little below. Something
 /// the probe starts inside isn't ground under a foot, so a foot in a wall lets go of the ground.

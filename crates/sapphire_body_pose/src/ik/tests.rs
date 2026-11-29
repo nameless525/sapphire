@@ -1545,3 +1545,120 @@ fn changing_slope_contacts_settle_and_pause_after_world_translation() {
         }
     }
 }
+
+// Hands and feet on a climbed face (M6 A16b): `FaceHold` through `CharacterIk::solve_on_face`, with a scripted cast.
+
+/// The face the tests climb: in front of the character along +Z, facing back at it.
+const FACE_NORMAL: Vec3 = Vec3::NEG_Z;
+
+/// A cast that meets a face with `normal` where each ray starts its reach, counting the rays in `rays`.
+fn face_cast(normal: Vec3, rays: &mut u32) -> impl FnMut(LimbProbe) -> Option<GroundHit> + '_ {
+    move |probe| {
+        *rays += 1;
+        Some(GroundHit { point: probe.from + probe.direction * 0.3, normal })
+    }
+}
+
+#[test]
+fn an_idle_hold_with_no_face_casts_nothing() {
+    let (mut pose, mut ik) = character();
+    let before = bits(&pose);
+    let mut rays = 0;
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, None, TICK, face_cast(FACE_NORMAL, &mut rays));
+    assert_eq!(rays, 0);
+    assert_eq!(bits(&pose), before, "nothing moves");
+    assert!(ik.face.is_idle());
+}
+
+#[test]
+fn a_hit_on_the_held_face_holds_every_limb_at_once_and_reset_lets_go() {
+    let (mut pose, mut ik) = character();
+    let mut rays = 0;
+    ik.solve_on_face(
+        &mut pose,
+        &Affine3A::IDENTITY,
+        Some(FACE_NORMAL),
+        TICK,
+        face_cast(FACE_NORMAL, &mut rays),
+    );
+    assert_eq!(rays, 4, "a ray a limb");
+    assert_eq!(ik.face.weights(), [1.0; 4]);
+    ik.reset();
+    assert!(ik.face.is_idle(), "reset lets go of the face");
+}
+
+#[test]
+fn a_hit_more_than_45_degrees_off_the_held_face_is_refused() {
+    let (mut pose, mut ik) = character();
+    let before = bits(&pose);
+    let mut rays = 0;
+    // An inside corner's other wall, a quarter turn round.
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, face_cast(Vec3::X, &mut rays));
+    assert_eq!(rays, 4);
+    assert!(ik.face.is_idle(), "{:?}", ik.face.weights());
+    assert_eq!(bits(&pose), before, "nothing moves");
+}
+
+#[test]
+fn a_miss_eases_a_limb_off_over_the_fade_and_a_frozen_clock_holds_it() {
+    let (mut pose, mut ik) = character();
+    let mut rays = 0;
+    ik.solve_on_face(
+        &mut pose,
+        &Affine3A::IDENTITY,
+        Some(FACE_NORMAL),
+        TICK,
+        face_cast(FACE_NORMAL, &mut rays),
+    );
+    let miss = |_: LimbProbe| None;
+    // A frozen clock: the weights hold.
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), 0.0, miss);
+    assert_eq!(ik.face.weights(), [1.0; 4]);
+    // Half the fade on: half let go, not dropped at once.
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), face::FaceHold::FADE * 0.5, miss);
+    for weight in ik.face.weights() {
+        assert!((weight - 0.5).abs() < 1e-5, "{:?}", ik.face.weights());
+    }
+    // Off the face, the rest of the fade lets go, with no ray cast.
+    let mut after = 0;
+    ik.solve_on_face(
+        &mut pose,
+        &Affine3A::IDENTITY,
+        None,
+        face::FaceHold::FADE * 0.5,
+        face_cast(FACE_NORMAL, &mut after),
+    );
+    assert_eq!(after, 0);
+    assert!(ik.face.is_idle(), "{:?}", ik.face.weights());
+}
+
+/// A cast that meets a flat face `ahead` metres in front of the character along +Z, facing back at it.
+fn flat_face(ahead: f32) -> impl FnMut(LimbProbe) -> Option<GroundHit> {
+    move |probe| {
+        let along = (ahead - probe.from.z) / probe.direction.z;
+        (0.0..=probe.reach)
+            .contains(&along)
+            .then(|| GroundHit { point: probe.from + probe.direction * along, normal: FACE_NORMAL })
+    }
+}
+
+#[test]
+fn a_flat_face_where_the_clip_was_keyed_moves_nothing_and_a_nearer_one_only_the_difference() {
+    let (mut pose, mut ik) = character();
+    pose.finish();
+    let before = bits(&pose);
+    let wrists = [LEFT_HAND, RIGHT_HAND].map(|hand| Vec3::from(pose.model()[hand].translation));
+    // The face the climb's clips were keyed against, 0.32 m ahead of the root.
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, flat_face(0.32));
+    assert_eq!(ik.face.weights(), [1.0; 4], "every limb holds the face");
+    pose.finish();
+    assert_eq!(bits(&pose), before, "the face the clip was keyed against moves nothing");
+
+    // 4 cm nearer: each hand comes back by the 4 cm, wherever the clip put it off the face.
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, flat_face(0.28));
+    pose.finish();
+    for (hand, was) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(wrists) {
+        let moved = Vec3::from(pose.model()[hand].translation) - was;
+        assert!(moved.abs_diff_eq(Vec3::new(0.0, 0.0, -0.04), 1e-3), "joint {hand} moved {moved}");
+    }
+}

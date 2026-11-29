@@ -1102,6 +1102,16 @@ impl ArenaActors {
         })
     }
 
+    /// The world normal of the face `fighter` climbs, from the last step, or `None` off one (M6 A16b): what its
+    /// hands and feet hold.
+    pub(crate) fn climb_face(&self, fighter: usize) -> Option<Vec3> {
+        let state = &self.seen.get(fighter)?.as_ref()?.controller.state;
+        state
+            .climb
+            .filter(|_| state.traversal == sapphire_gameplay::TraversalMode::Climbing)
+            .map(|hold| hold.normal)
+    }
+
     /// What `fighter` looks at: the head of whoever it's fighting, while they're up to look at. The player's
     /// is the foe it has, and a warrior's is who its brain's after, or the player with no brain.
     pub(crate) fn look_target(&self, fighter: usize, alpha: f32) -> Option<Vec3> {

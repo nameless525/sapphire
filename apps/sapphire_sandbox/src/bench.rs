@@ -416,6 +416,7 @@ pub(crate) fn run(
     let walking = options.draw_every.is_some() && options.zone.is_some() && options.zone_walk.is_some();
     let mut streamer = TexturePartsWalk::with_capacity(if walking { cpu.capacity() } else { 0 });
     let mut anim_ik = 0_u64;
+    let mut anim_limb_rays = 0_u64;
     // GPU pass spans of the measured frames that came back: (newest frame, total, count).
     let (mut timed_frame, mut gpu_span, mut timed) = (0, Duration::ZERO, 0_u32);
     // In play from the first frame, the stage built: what this thread loads from now on counts (exit test 2).
@@ -512,6 +513,7 @@ pub(crate) fn run(
             ragdoll_joints += u64::from(stats.ragdoll_joint_solves);
             anim_teleports = stats.teleports;
             anim_ik += u64::from(stats.ik);
+            anim_limb_rays += u64::from(stats.limb_rays);
             if let Some(timings) = stage.graph.gpu_timings()
                 && timings.frame > timed_frame.max(u64::from(WARMUP_FRAMES))
             {
@@ -648,6 +650,7 @@ pub(crate) fn run(
         anim_graph = ?options.graph,
         ik = ?options.ik.as_ref().map(|ik| ik.ground),
         anim_ik_per_frame = format_args!("{:.2}", anim_ik as f64 / f64::from(frames)),
+        anim_limb_rays_per_frame = format_args!("{:.2}", anim_limb_rays as f64 / f64::from(frames)),
         anim_us_p50 = format_args!("{:.2}", micros(anim_percentile(50))),
         anim_us_p99 = format_args!("{:.2}", micros(anim_percentile(99))),
         anim_us_max = format_args!("{:.2}", micros(anim_percentile(100))),

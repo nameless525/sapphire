@@ -32,6 +32,12 @@ class TraversalClips(unittest.TestCase):
         for name in ('mantle_low', 'mantle_high', 'vault'):
             self.assertEqual(len(traversal.move_root(name)), 4, name)
 
+    def test_the_face_ik_knows_the_face_the_clips_are_keyed_against(self):
+        # `ik/face.rs` pulls each limb by the face's depth against `WALL`.
+        face = Path(REPO, 'crates/sapphire_body_pose/src/ik/face.rs').read_text()
+        wall = float(re.search(r'const AUTHORED_WALL: f32 = ([\d.]+);', face).group(1))
+        self.assertAlmostEqual(wall, traversal.WALL, places=6)
+
     def test_the_committed_clips_are_what_the_module_writes(self):
         for build in traversal.BUILDERS:
             move = build()

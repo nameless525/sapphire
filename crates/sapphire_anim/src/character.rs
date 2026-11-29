@@ -100,6 +100,9 @@ pub struct AnimStats {
     /// The time the ragdolls took, all together, writing their poses included: spec §3.2's "Physical
     /// animation" row. Within [`Self::time`], unless jobs ran side by side.
     pub ragdoll_time: Duration,
+    /// Rays cast for hands and feet on a climbed face (M6 A16b), presentation's own, outside the simulation's
+    /// per-step tally: one a limb, four a climber.
+    pub limb_rays: u32,
     /// Wall time of the whole of it, the jobs and handing their results over.
     pub time: Duration,
 }

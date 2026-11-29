@@ -30,6 +30,7 @@ use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver, Grap
 use sapphire_stage::anim_levels::{AnimPace, LevelClock};
 use sapphire_stage::animate::{SpringKey, SpringView};
 use sapphire_stage::content::Content;
+use sapphire_stage::ik::IkDriver;
 use sapphire_stage::scene::{CharacterLevels, Figure, Scene};
 use sapphire_time::Stopwatch;
 use sapphire_world::light_rig::CharacterLightRig;
@@ -331,6 +332,8 @@ impl FightShow {
                 ik.set_resting(!level.ik);
                 // A track's look key over who it's fighting (M5 C5).
                 ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, at)));
+                // Hands and feet on the face it climbs (M6 A16b).
+                ik.set_climb_face(arena.climb_face(index));
                 // Read plants in the move's own root space so extra gameplay travel
                 // cannot turn a stationary shoe into a skating shoe.
                 ik.set_foot_contact(if input.locomotion.grounded && !input.defeated {
@@ -369,6 +372,7 @@ impl FightShow {
                         stats.evaluated += 1;
                         stats.joints += evaluation.driver.player.pose().joint_count() as u32;
                         stats.ik += u32::from(evaluation.driver.has_ik());
+                        stats.limb_rays += evaluation.driver.ik().map_or(0, IkDriver::limb_rays);
                         if let Some(hand) = arena.blade_hand(index) {
                             let hand = evaluation.driver.player.pose().model()[hand];
                             arena.hold_blade(index, Mat4::from(hand));

@@ -44,6 +44,7 @@
 //! skirts: see `tests/cost.rs` and spec §5.13's measurements.
 
 mod authored_support;
+mod face;
 mod feet;
 mod footwork;
 mod gather;
@@ -53,6 +54,7 @@ mod rig;
 mod solve;
 
 pub use authored_support::AuthoredFootMotion;
+pub use face::LimbProbe;
 pub use feet::{
     FeetInput, FootContact, FootGround, FootPlacement, FootProbe, FootSettings, GroundHit, LegBones,
 };
@@ -115,6 +117,8 @@ pub struct CharacterIk {
     feet: Option<FootPlacement>,
     look: Option<LookAt>,
     arms: Option<[ArmBones; 2]>,
+    /// Hands and feet on a face it climbs (M6 A16b): presentation's alone, never in a fixed body's bytes.
+    face: face::FaceHold,
 }
 
 impl CharacterIk {
@@ -147,6 +151,7 @@ impl CharacterIk {
             look: rig.look.map(|bones| LookAt::new(bones, look)),
             arms: rig.arms,
             reads: rig.reads,
+            face: face::FaceHold::default(),
         }
     }
 
@@ -213,6 +218,7 @@ impl CharacterIk {
     pub fn is_settled(&self) -> bool {
         self.feet.as_ref().is_none_or(FootPlacement::is_settled)
             && self.look.as_ref().is_none_or(LookAt::is_settled)
+            && self.face.is_settled()
     }
 
     /// Forgets the ground and the gaze, for a cut or a teleport.
@@ -223,6 +229,7 @@ impl CharacterIk {
         if let Some(look) = &mut self.look {
             look.reset();
         }
+        self.face.reset();
     }
 
     /// Brings up to date the joints it reads, from a pose just sampled. Allocates nothing.
@@ -264,6 +271,27 @@ impl CharacterIk {
             }
         }
         self.solve_with_head_weight(pose, &input, head_weight);
+    }
+
+    /// Puts the hands and feet on the face it climbs, whose world normal is `face` (M6 A16b), or eases them
+    /// off it with none, `dt` seconds of the owner's clock on: one ray a limb while climbing, each cast by
+    /// `cast`, and none once every limb has let go. After [`Self::solve`] or [`Self::solve_on_ground`], before
+    /// [`CharacterPose::finish`]. Presentation's alone: a fixed step's body never calls it. Allocates nothing.
+    pub fn solve_on_face(
+        &mut self,
+        pose: &mut CharacterPose,
+        world_from_model: &Affine3A,
+        face: Option<Vec3>,
+        dt: f32,
+        cast: impl FnMut(LimbProbe) -> Option<GroundHit>,
+    ) {
+        if face.is_none() && self.face.is_idle() {
+            return;
+        }
+        let mut solving = pose.solving();
+        solving.refresh(&self.reads);
+        let legs = self.feet.as_ref().map(FootPlacement::legs);
+        self.face.solve(&mut solving, self.arms.as_ref(), legs, world_from_model, face, dt, cast);
     }
 
     /// Solves everything, feet first since the hips carry the rest, then the look, then the hands,

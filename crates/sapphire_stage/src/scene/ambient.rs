@@ -1174,6 +1174,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         ragdoll_most_contacts: a.ragdoll_most_contacts.max(b.ragdoll_most_contacts),
         ragdoll_dropped: a.ragdoll_dropped + b.ragdoll_dropped,
         ragdoll_time: a.ragdoll_time + b.ragdoll_time,
+        limb_rays: a.limb_rays + b.limb_rays,
         time: a.time + b.time,
     }
 }

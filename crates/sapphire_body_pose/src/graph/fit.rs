@@ -60,7 +60,7 @@ pub(super) const EASE_TICKS: f32 = 4.0;
 pub(super) const IDLE_SPEED: f32 = 0.5;
 
 /// Under this ground speed, metres a second, of the feet or the controller, there's no stride to fit.
-const STILL: f32 = 0.05;
+pub(super) const STILL: f32 = 0.05;
 
 /// Ticks of the owner's clock the lean takes to go half the way to what a frame asks.
 pub(super) const LEAN_HALF_LIFE: f32 = 3.0;
@@ -240,6 +240,73 @@ pub(super) fn take_the_idles_share(samples: &[super::Sample], weights: &mut [f32
     for (sample, weight) in samples.iter().zip(weights.iter_mut()) {
         *weight =
             if sample.sync { *weight * (1.0 + given / synced) } else { *weight * (1.0 - share.min(1.0)) };
+    }
+}
+
+/// From this far off the way the blend is read, radians (45°), a synced sample starts giving its share of the
+/// pose to the gaits nearer that way; from [`CROSSING_TO`] on, all of it. From 30°, a 3 m/s strafe at 45° gave
+/// its run ahead half and slid 85.5 mm, past the 74 it slid before A7c. Beginning at 45° costs the 160° turn
+/// at 4 m/s: it slides 18.3 mm, against 11.6 with the share from 30°.
+const CROSSING_FROM: f32 = 45.0 * std::f32::consts::PI / 180.0;
+const CROSSING_TO: f32 = 60.0 * std::f32::consts::PI / 180.0;
+/// Under this much of the synced weight kept near the reading, the crossing share fades toward none, so the
+/// weights never jump where the last sample near the reading with any weight passes [`CROSSING_TO`].
+const CROSSING_KEPT: f32 = 0.25;
+/// Read further than this off ahead, radians (60°), the crossing share fades, to none square to the side
+/// ([`CROSSING_BEHIND`]): behind the diagonals the warp reads a gap wider than a quarter turn and swings
+/// across it a quarter of `orient` a tick, and the share's sharper reading would move the step back's share
+/// by half the blend a tick as it does.
+const CROSSING_AHEAD: f32 = 60.0 * std::f32::consts::PI / 180.0;
+const CROSSING_BEHIND: f32 = 90.0 * std::f32::consts::PI / 180.0;
+
+/// Gives `share` (0 to 1) of the weight in `weights` of each synced sample whose place lies more than
+/// [`CROSSING_FROM`] off `heading` (the way the blend is read, radians about +Y from ahead toward the
+/// character's left), all of it past [`CROSSING_TO`], to the synced samples nearer that way, each in
+/// proportion to its own, keeping the sum (M6 A7c). A strafe at the forward diagonal otherwise mixes in the
+/// walk ahead (planted for 57% of its cycle against the diagonal's 27%) and a hair of the step back, whose
+/// planted balls drag across the diagonal's late in its stance; read square to the side, the warp's
+/// diagonal does the same. The less of the synced weight lies near the reading, under [`CROSSING_KEPT`], the
+/// less it gives: nothing where none does, or nothing is synced; and read past [`CROSSING_AHEAD`], less
+/// again. Allocates nothing.
+pub(super) fn take_the_crossing_share(
+    samples: &[super::Sample],
+    weights: &mut [f32],
+    heading: f32,
+    share: f32,
+) {
+    let weights = &mut weights[..samples.len()];
+    let behind = ((det::wrap_angle(heading).abs() - CROSSING_AHEAD) / (CROSSING_BEHIND - CROSSING_AHEAD))
+        .clamp(0.0, 1.0);
+    let share = share.clamp(0.0, 1.0) * (1.0 - behind * behind * (3.0 - 2.0 * behind));
+    if share <= 0.0 {
+        return;
+    }
+    let keep = |sample: &super::Sample| {
+        if !sample.sync || sample.at.speed() < STILL {
+            return 1.0;
+        }
+        let at = sample.at.position();
+        let away = det::wrap_angle(det::atan2(at.x, at.y) - heading).abs();
+        let crossing = ((away - CROSSING_FROM) / (CROSSING_TO - CROSSING_FROM)).clamp(0.0, 1.0);
+        1.0 - share * crossing * crossing * (3.0 - 2.0 * crossing)
+    };
+    let (mut kept, mut given) = (0.0, 0.0);
+    for (sample, &weight) in samples.iter().zip(weights.iter()) {
+        if sample.sync && sample.at.speed() >= STILL {
+            let kept_here = weight * keep(sample);
+            kept += kept_here;
+            given += weight - kept_here;
+        }
+    }
+    if given <= 0.0 || kept <= 0.0 {
+        return;
+    }
+    let near = (kept / (kept + given) / CROSSING_KEPT).min(1.0);
+    let fade = near * near * (3.0 - 2.0 * near);
+    for (sample, weight) in samples.iter().zip(weights.iter_mut()) {
+        if sample.sync && sample.at.speed() >= STILL {
+            *weight += fade * (*weight * keep(sample) * (1.0 + given / kept) - *weight);
+        }
     }
 }
 

@@ -1979,8 +1979,11 @@ impl GraphPlayer {
     /// Reads the ground's velocity blend turned by the fit's warp ([`fit::warp_for`]), `dt` ticks on from the
     /// last: toward the nearer sample where the motion falls in a gap of more than a quarter turn, eased on
     /// the owner's clock over [`fit::EASE_TICKS`] as the fit's turn is, so the weights never jump, and back to
-    /// none out of the fit. Before the gait's rate, which plays the samples it reads. Nothing for a graph
-    /// without a fit, or the fixed step.
+    /// none out of the fit. Then, moving on the ground (no traversal), the samples far off that reading give
+    /// the shown fit's share of their weight to the nearer ones ([`fit::take_the_crossing_share`], M6 A7c).
+    /// Before the gait's rate, which plays the samples it reads: taken after it, with the idle's share, the
+    /// rate still played the walk's cycle under a pose with none of the walk in it, and a strafe's ball
+    /// dragged 5 cm. Nothing for a graph without a fit, or the fixed step.
     fn warp_blend(&mut self, input: &GraphInput, dt: f32) {
         let Some(bound) = self.graph.fit.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) else {
             return;
@@ -2004,10 +2007,26 @@ impl GraphPlayer {
         if let Some(space) = space.filter(|_| self.fit.warp != 0.0) {
             let (sin, cos) = sapphire_math::det::sin_cos(self.fit.warp);
             let velocity = self.layers.velocity;
-            // The velocity turned by the warp the other way, toward the sample it reads.
+            // The velocity turned by the warp the other way, toward the sample it reads. After a grab this
+            // re-reads the climb's blend too while the warp eases out, by design until A20 (A7b's warp).
             let at =
                 BlendPoint::new(velocity.x * cos - velocity.y * sin, velocity.y * cos + velocity.x * sin);
             blend_weights_with_math(&space.points, at, &mut self.layers.blend, self.layers.math);
+        }
+        let velocity = self.layers.velocity;
+        // Only the ground's blend: a climb's blend reads velocity too, and the fit fades over it after a grab.
+        let on_ground = input.locomotion.traversal == TraversalMode::None;
+        if let Some(space) = space.filter(|_| on_ground && velocity.length() >= fit::STILL) {
+            // The way the blend is read: the smoothed velocity turned by the warp, as above. The share is the
+            // idle's: as much of the fit as this frame shows, up to the idle's speed.
+            let (sin, cos) = sapphire_math::det::sin_cos(self.fit.warp);
+            let heading = sapphire_math::det::atan2(
+                velocity.x * cos - velocity.y * sin,
+                velocity.y * cos + velocity.x * sin,
+            );
+            let share =
+                self.shown_after(self.fit_wanted(input), dt) * (velocity.length() / fit::IDLE_SPEED).min(1.0);
+            fit::take_the_crossing_share(&space.samples, &mut self.layers.blend, heading, share);
         }
     }
 
@@ -2028,8 +2047,10 @@ impl GraphPlayer {
             _ => None,
         };
         let ticks = |span: f32| if dt.is_finite() { (dt.max(0.0) / span).min(1.0) } else { 1.0 };
-        let step = ticks(fit::FADE_TICKS);
-        let shown = if wanted { (self.fit.shown + step).min(1.0) } else { (self.fit.shown - step).max(0.0) };
+        let shown = self.shown_after(wanted, dt);
+        // Any velocity blend: after a grab the idle's share moves the climb's hang onto its cycles while what
+        // shows fades, over its 8 ticks, by design until A20 (A7's share); only the crossing share is the
+        // ground's alone.
         if let Some(space) = space {
             let share = shown * (speed / fit::IDLE_SPEED).min(1.0);
             fit::take_the_idles_share(&space.samples, &mut self.layers.blend, share);
@@ -2087,6 +2108,14 @@ impl GraphPlayer {
         if self.fit.lean.length() < fit::LEAN_STILL || self.fit.lean_shown == 0.0 {
             self.fit.lean = Vec2::ZERO;
         }
+    }
+
+    /// How much of the fit shows this frame, `dt` ticks on from the last: up toward all where it's
+    /// `wanted`, down toward none where not, over [`fit::FADE_TICKS`], and at once over a cut. `warp_blend`
+    /// reads it before `fit_feet` sets it (M6 A7c), so a cut frame's crossing share and idle's share agree.
+    fn shown_after(&self, wanted: bool, dt: f32) -> f32 {
+        let step = if dt.is_finite() { (dt.max(0.0) / fit::FADE_TICKS).min(1.0) } else { 1.0 };
+        if wanted { (self.fit.shown + step).min(1.0) } else { (self.fit.shown - step).max(0.0) }
     }
 
     /// Whether the layers ask for the fit ([`fit`]): over the ground's velocity blend on the ground, with no

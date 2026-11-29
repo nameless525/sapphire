@@ -1,7 +1,7 @@
 //! The feet fitted to the controller (M6 A7): presentation fits the ground blend's legs where its feet
 //! don't keep pace, changes nothing else a frame says, and the fixed step never fits them.
 
-use sapphire_assets::graph::v2::{AnimGraph, GraphProgram, Target};
+use sapphire_assets::graph::v2::{AnimGraph, GraphProgram, LayerMotion, Target};
 use sapphire_assets::graph::{Fit, FitLean};
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
@@ -414,4 +414,159 @@ fn a_heading_swept_past_the_back_diagonal_turns_the_hips_and_the_blend_smoothly(
     }
     assert!(most.0 < 12_f32.to_radians(), "the hips turned {}° a tick", most.0.to_degrees());
     assert!(most.1 < 0.25, "the step back's share moved {} a tick", most.1);
+}
+
+/// The crossing share (M6 A7c): read at the forward diagonal, the walk ahead and the step back, each 60° and
+/// more off, give the shown share of their weight to the diagonal, keeping the sum; the idle is untouched,
+/// half the fit gives half, little near the reading gives less, read past the diagonal less again, read
+/// behind square nothing moves, and read ahead with nothing near it nothing moves either.
+#[test]
+fn a_strafe_gives_the_samples_off_its_way_to_the_diagonal() {
+    let sample = |x: f32, z: f32, sync: bool| {
+        let at = BlendPoint::new(x, z);
+        Sample { clip: 0, at, speed: at.speed(), phase: 0.0, sync }
+    };
+    let diagonal = 60_f32.to_radians();
+    let (sin, cos) = sapphire_math::det::sin_cos(diagonal);
+    let samples = [
+        sample(0.0, 0.0, false),
+        sample(0.0, 2.0, true),
+        sample(3.0 * sin, 3.0 * cos, true),
+        sample(0.0, -1.0, true),
+    ];
+    let blend = [0.1, 0.3, 0.55, 0.05];
+    let sum = |weights: &[f32]| weights.iter().sum::<f32>();
+
+    let mut whole = blend;
+    fit::take_the_crossing_share(&samples, &mut whole, diagonal, 1.0);
+    assert_eq!(whole[0], 0.1, "the idle's weight is the idle share's to give");
+    assert!(whole[1].abs() < 1e-6 && whole[3].abs() < 1e-6, "{whole:?}");
+    assert!((whole[2] - 0.9).abs() < 1e-6, "{whole:?}");
+    assert!((sum(&whole) - sum(&blend)).abs() < 1e-6);
+
+    let mut half = blend;
+    fit::take_the_crossing_share(&samples, &mut half, diagonal, 0.5);
+    // Each gives half its weight; the diagonal takes it all, so the two keep their proportion to each other.
+    assert!(
+        (half[1] / half[3] - 6.0).abs() < 1e-4 && (half[2] / half[1] - 0.55 / 0.15).abs() < 1e-4,
+        "{half:?}"
+    );
+    assert!((sum(&half) - sum(&blend)).abs() < 1e-6);
+
+    // Read 10° off the diagonal, toward the walk: the walk, 50° off, keeps most of its weight.
+    let mut between = blend;
+    fit::take_the_crossing_share(&samples, &mut between, 50_f32.to_radians(), 1.0);
+    assert!(between[1] > 0.5 * blend[1] && between[1] < blend[1], "{between:?}");
+    assert!(between[2] > blend[2] && between[3].abs() < 1e-6, "{between:?}");
+
+    // Read where little of the blend lies near (a tenth, of a quarter that gives in full): it gives less.
+    let mut faint = [0.0, 0.6, 0.06, 0.0];
+    fit::take_the_crossing_share(&samples, &mut faint, diagonal, 1.0);
+    assert!(faint[1] > 0.1 && faint[1] < 0.6 && faint[2] < 0.6, "{faint:?}");
+    assert!((sum(&faint) - 0.66).abs() < 1e-6);
+
+    // Read past the diagonal, behind square to the side, it gives nothing; between, less.
+    let mut square = blend;
+    fit::take_the_crossing_share(&samples, &mut square, std::f32::consts::FRAC_PI_2, 1.0);
+    assert_eq!(square, blend);
+    let mut past = blend;
+    fit::take_the_crossing_share(&samples, &mut past, 75_f32.to_radians(), 1.0);
+    assert!(past[1] > 0.0 && past[1] < blend[1], "{past:?}");
+
+    // Read straight behind with no weight on the step back: past square, nothing moves.
+    let mut away = [0.0, 0.5, 0.5, 0.0];
+    fit::take_the_crossing_share(&samples, &mut away, std::f32::consts::PI, 1.0);
+    assert_eq!(away, [0.0, 0.5, 0.5, 0.0]);
+
+    // Read straight ahead with all the weight 60° and more off it: nothing near keeps any to take the
+    // share, so nothing moves.
+    let mut off = [0.0, 0.0, 0.8, 0.2];
+    fit::take_the_crossing_share(&samples, &mut off, 0.0, 1.0);
+    assert_eq!(off, [0.0, 0.0, 0.8, 0.2]);
+}
+
+/// The crossing share is the ground's alone (M6 A7c): with a traversal on (a climb's blend reads velocity
+/// too, and the fit fades over it after a grab), a 3 m/s strafe at 60° reads its blend as the warp turns it,
+/// the walk ahead keeping its weight against the diagonal's (the idle's share keeps that ratio too); the
+/// share would give the walk, 60° off, all of its weight. This graph has no climb, so the traversal plays
+/// on over the ground's blend, the fit whole.
+#[test]
+fn a_traversal_reads_its_blend_without_the_crossing_share() {
+    let (humanoid, fitted, _) = heroine(Some(FIT), Target::COOKED);
+    let source = humanoid.source();
+    let clips = source.as_slice();
+    let fitted = humanoid.bind(&fitted);
+    let strafe = moving_at(3.0, 60_f32.to_radians());
+    let mut script = Script::new();
+    script.hold(30, strafe);
+    script.hold(6, LocomotionInput { traversal: TraversalMode::Climbing, ..strafe });
+    let mut player = GraphPlayer::new(Arc::clone(&fitted), humanoid.pose(), 11);
+    let mut read_off = 0;
+    for step in script.finish() {
+        player.evaluate_with_support(&step.input, clips, 0, step.turn, step.ground);
+        if step.input.locomotion.traversal != TraversalMode::Climbing || player.fit.shown == 0.0 {
+            continue;
+        }
+        let Motion::Blend(space) = &player.graph.states[usize::from(player.layers.state)].motion else {
+            panic!("the ground's blend plays on");
+        };
+        let (sin, cos) = sapphire_math::det::sin_cos(player.fit.warp);
+        let velocity = player.layers.velocity;
+        let at = BlendPoint::new(velocity.x * cos - velocity.y * sin, velocity.y * cos + velocity.x * sin);
+        let mut read = player.layers.blend;
+        blend_weights_with_math(&space.points, at, &mut read, player.layers.math);
+        let weighed = |ahead: bool| {
+            (0..space.samples.len())
+                .find(|&index| {
+                    let place = space.samples[index].at;
+                    let off = place.x().abs() > 1.0;
+                    space.samples[index].sync && off != ahead && read[index] > 0.01
+                })
+                .expect("a weighed sample")
+        };
+        let (walk, diagonal) = (weighed(true), weighed(false));
+        let kept = player.layers.blend[walk] / player.layers.blend[diagonal];
+        let wanted = read[walk] / read[diagonal];
+        assert!((kept - wanted).abs() < 1e-4, "the walk kept {kept} of the diagonal's, the reading {wanted}");
+        read_off += 1;
+    }
+    assert_eq!(read_off, 6, "every traversal frame read the ground's blend");
+}
+
+/// A cut onto a strafe pops nothing (M6 A7c): out of a move, where the fit shows none, a cut onto a 3 m/s
+/// strafe at 60° takes the crossing share whole on the cut frame itself, so the next frame's blend is the
+/// same, not the walk's and the step back's weight handed to the diagonal a frame late.
+#[test]
+fn a_cut_onto_a_strafe_takes_the_crossing_share_on_the_cut_frame() {
+    let (humanoid, fitted, graph) = heroine(Some(FIT), Target::COOKED);
+    let source = humanoid.source();
+    let clips = source.as_slice();
+    let fitted = humanoid.bind(&fitted);
+    let first_move = graph
+        .layers
+        .iter()
+        .find_map(|layer| match &layer.plays {
+            LayerMotion::Combat(combat) => combat.moves.first(),
+            _ => None,
+        })
+        .map(|row| Name::intern(&row.name))
+        .expect("a move");
+    let strafe = moving_at(3.0, 60_f32.to_radians());
+    let mut script = Script::new();
+    script.hold(10, moving_at(0.0, 0.0));
+    script.play(first_move, 20, 0.0);
+    script.frame(1.0, strafe).input.cut = true;
+    script.hold(2, strafe);
+    let mut player = GraphPlayer::new(Arc::clone(&fitted), humanoid.pose(), 11);
+    let mut blends = Vec::new();
+    for step in script.finish() {
+        player.evaluate_with_support(&step.input, clips, 0, step.turn, step.ground);
+        if step.input.cut {
+            assert_eq!(player.fit.shown, 1.0, "a cut shows the fit whole");
+        }
+        blends.push(player.layers.blend);
+    }
+    let (cut, next) = (&blends[blends.len() - 3], &blends[blends.len() - 2]);
+    let most = cut.iter().zip(next).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+    assert!(most < 0.02, "the blend moved {most} the frame after the cut");
 }

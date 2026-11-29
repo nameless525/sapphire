@@ -12,18 +12,18 @@
 //! climbs, so the graph's wrist, before any IK and with her own travel taken out ([`moved_since`]), stays still,
 //! and a reaching one leaves it. A frame is decided a frame late: a hand is held where that wrist moves under
 //! [`STILL`] into the frame or out of it, so the frame it lands on its hold counts ([`FIRST`]) and so does the one
-//! it lifts from. The most a held wrist moves is just under 1 cm, at tick 981, seven ticks after her carry round
-//! the outside corner at 974 (before M6 A7c's slow walk, 9.9 mm at tick 606, as her graph came out of a blend
-//! between poses at ticks 604 and 605; `course-climb` holds no diagonal stick); the least a reaching hand moves,
-//! on a frame the other holds, is 1.00 cm, at tick 1129. A reaching hand isn't measured. A held hand
+//! it lifts from. The most a held wrist moves is 9.9 mm, at tick 981, seven ticks after her carry round the
+//! outside corner at 974 (before M6 A7c's slow walk, 9.9 mm at tick 606, as her graph came out of a blend between
+//! poses at ticks 604 and 605; `course-climb` holds no diagonal stick); the least a reaching hand moves, on a frame
+//! the other holds, is 1.15 cm, at tick 772. A reaching hand isn't measured. A held hand
 //! counts where a ray back along the face's normal from its palm meets that face: one past an outside corner or
 //! over the lip has let go, as the IK lets it go (on `course-climb`, 10 past the outside corner, either side of
 //! her carry round it).
 //!
 //! **The frames with no hand held** go unmeasured, at most [`BARE`]: each is either between poses, as her graph
-//! blends from one climbing pose to another (the slower hand moving 1.2 cm to 3.5 cm a tick, the faster 2.6 cm to
-//! 5.0 cm), or within [`CARRIED`] ticks of the one the controller carries her round a corner in (her hands slipping
-//! 1.4 cm to 11 cm a tick after the outside one, until M6 A16c makes the corner a move). Their hands are counted
+//! blends from one climbing pose to another (the slower hand moving 1.2 cm to 3.3 cm a tick, the faster 2.5 cm to
+//! 4.9 cm), or within [`CARRIED`] ticks of the one the controller carries her round a corner in (her hands slipping
+//! 1.3 cm to 11 cm a tick after the outside one, until M6 A16c makes the corner a move). Their hands are counted
 //! apart, neither held nor reaching.
 //!
 //! **The palm** is the point halfway from the hand joint (the wrist) to the middle finger's root (its proximal
@@ -74,12 +74,13 @@ use sapphire_time::{SUBTICKS_PER_TICK, Stopwatch, TICK_HZ};
 const WITHIN: f32 = 0.03;
 /// The most a held hand's wrist, before any IK, moves in a tick: see [`moved_since`].
 const STILL: f32 = 0.01;
-/// The least number of held hands: `course-climb` has 565, so a held hand that slides while the other holds,
+/// The least number of held hands: `course-climb` has 570, so a held hand that slides while the other holds,
 /// called reaching and measured nowhere, turns it red. It had 572 before M6 A7c's slow walk joined her ground
-/// blend: that shifts her climbing cycle by a tick at two blends between poses (ticks 606 and 991 join 604 and
-/// 605, and 989 and 990, as frames with no hand held), and a few held wrists cross [`STILL`]. Every palm
-/// measured stays within [`WITHIN`], and nine in ten frames still measure one.
-const HELD: u32 = 565;
+/// blend. Her climb enters at the phase her ground gait reached, since no transition into `climb` names one,
+/// so that shifts her climbing cycle by a tick at two blends between poses (ticks 606 and 991 join 604 and
+/// 605, and 989 and 990, as frames with no hand held). Every palm measured stays within [`WITHIN`] and as many
+/// are measured (565 with the slow walk alone; A7c's crossing share gave back 5).
+const HELD: u32 = 570;
 /// The least number of hands measured on their first frame on a hold, the frame each lands: `course-climb` has 49.
 const FIRST: u32 = 49;
 /// The most frames with no hand held: `course-climb` has 19, 11 while her graph is between poses (see

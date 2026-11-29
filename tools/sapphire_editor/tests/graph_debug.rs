@@ -274,3 +274,92 @@ fn the_editor_traces_the_arena_fighters_graph_and_overrides_speed_with_no_checks
     let moved = checksums.iter().zip(&alone).position(|(with, without)| with != without);
     assert_eq!(moved, None, "a checksum moved at that tick");
 }
+
+/// The graph pane (M6 T17b) rings the state the heroine's graph plays, tick for tick, from the snapshot a
+/// presentation player hands it: standing, then preparing a jump, in the air and landing, each frame the pane
+/// drawn as a window would draw it. The wire it marks fired is a transition into the state from the one before
+/// (or from any state).
+#[test]
+fn the_graph_pane_rings_the_state_the_heroine_plays_tick_for_tick() {
+    let mut graph = AnimGraph::from_document(HEROINE).expect("the heroine's graph reads");
+    graph.resolve(clip_id);
+    let program = graph.compile_for(Target::COOKED).expect("it compiles");
+    let stand_in = humanoid::Humanoid::new(program.clips.iter().map(|clip| clip.id));
+    let clips = stand_in.source();
+    let mut player = GraphPlayer::new(stand_in.bind(&program), stand_in.pose(), 1);
+
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_graph_live_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let path = dir.join(GRAPH);
+    std::fs::write(&path, HEROINE).expect("the graph");
+    let mut editor = Editor::new(Options {
+        file: Some(path),
+        content: Some(dir.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    editor.run(Command::GraphScope(vec!["locomotion".to_owned()])).expect("the machine opens");
+    let ctx = egui::Context::default();
+    let mut frame = 0.0;
+    let mut draw = |editor: &mut Editor| {
+        frame += 1.0 / 60.0;
+        let input = sapphire_editor::capture::raw_input(1400, 900, frame);
+        let mut output = ctx.run_ui(input, |ui| editor.ui(ui));
+        output.textures_delta.clear();
+    };
+    draw(&mut editor);
+
+    let machine = Name::new("locomotion");
+    let mut snapshot = body::GraphSnapshot::default();
+    let mut seen: Vec<String> = Vec::new();
+    let standing = body::LocomotionInput::default();
+    let phases = [
+        (30, standing),
+        (20, body::LocomotionInput { preparing_jump: true, ..standing }),
+        (30, body::LocomotionInput { grounded: false, ..standing }),
+        (1, body::LocomotionInput { landed: true, ..standing }),
+        (30, standing),
+    ];
+    let mut tick = 0.0;
+    for (ticks, locomotion) in phases {
+        for _ in 0..ticks {
+            tick += 1.0;
+            if player.evaluate(
+                &GraphInput { ticks: tick, locomotion, ..GraphInput::default() },
+                clips.as_slice(),
+                0,
+            ) {
+                player.finish();
+            }
+            player.debug_snapshot(&mut snapshot);
+            editor.stand_in_graph_snapshot_for_tests(&snapshot);
+            draw(&mut editor);
+            let trace =
+                snapshot.layers().iter().find(|trace| trace.machine == machine).expect("locomotion plays");
+            let view = editor.graph_view().expect("the pane shows the machine");
+            let live = view.live().and_then(|key| view.state_of(key)).expect("a state is ringed");
+            assert_eq!(Name::intern(live), trace.state, "tick {tick}: the pane rings {live}");
+            if seen.last().is_none_or(|last| last != live) {
+                if let Some(before) = seen.last() {
+                    let fired = view.fired().expect("a change marks its wire");
+                    let shown = &graph
+                        .machines
+                        .iter()
+                        .find(|each| each.name == "locomotion")
+                        .expect("it")
+                        .transitions;
+                    let wire = &shown[fired];
+                    assert_eq!(wire.to, live, "tick {tick}");
+                    assert!(wire.from == *before || wire.from == "*", "tick {tick}: {wire:?} from {before}");
+                }
+                seen.push(live.to_owned());
+            }
+        }
+    }
+    assert!(seen.len() >= 3, "at least two changes of state: {seen:?}");
+    assert_eq!(&seen[..3], ["ground", "jump_prepare", "air"], "{seen:?}");
+    assert!(seen.iter().any(|state| state == "land"), "{seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

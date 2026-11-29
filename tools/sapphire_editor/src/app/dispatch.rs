@@ -180,6 +180,8 @@ impl Editor {
             .filter(|id| Some(*id) != self.current)
             .chain(self.current)
             .filter_map(|id| self.documents.path(id).map(Path::to_owned))
+            // A graph's layout opens with its graph, and alone is no kind to open.
+            .filter(|path| !sapphire_document::graph_layout::is_layout(path))
             .collect();
         // The timeline's document goes on the timeline before the current one is gone to.
         if let Some(moves) = self.moves.and_then(|id| self.documents.path(id))
@@ -363,6 +365,13 @@ impl Editor {
             Command::WhereUsed(id) => self.show_where_used(*id),
             Command::SelectField(picked) => self.select_field(picked),
             Command::SelectAudio(pick) => self.select_audio(pick),
+            Command::GraphScope(_)
+            | Command::GraphConnect { .. }
+            | Command::GraphDisconnect { .. }
+            | Command::GraphRewire { .. }
+            | Command::GraphReorder { .. }
+            | Command::GraphMove(_)
+            | Command::GraphDropStale => self.graph_command(command),
             Command::SetShared { path, value } => match path.parse::<PropertyPath>() {
                 Ok(path) => {
                     if self.take_typed() {

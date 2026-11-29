@@ -62,6 +62,7 @@ impl Editor {
             found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
         }
         self.problems = problem::deduplicated(found);
+        self.graph_problems_changed();
     }
 
     /// [`Command::SelectField`]: goes to `picked`'s document, opening it if it isn't, and to its field, and selects
@@ -83,6 +84,7 @@ impl Editor {
             }
         };
         self.go_to(id);
+        self.graph_select_field(id, &picked.path);
         self.shell.open(crate::shell::Pane::Properties);
         let Some(document) = self.documents.any(id) else { return };
         // A document that doesn't read has no value to follow the path through: its field is the text's.

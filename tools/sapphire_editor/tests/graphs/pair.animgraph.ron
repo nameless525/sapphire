@@ -1,0 +1,109 @@
+// The graph pane's tests' graph (M6 T17b): two transitions between one pair, one from a state back to itself,
+// one from any state, and a blend, in one machine.
+(
+    type: "sapphire::assets::AnimGraph",
+    version: 2,
+    data: (
+        parameters: [
+            (
+                name: "smoothed_speed",
+                from: Locomotion(SmoothedSpeed),
+            ),
+            (
+                name: "grounded",
+                from: Locomotion(Grounded),
+            ),
+        ],
+        clips: [
+            (
+                name: "idle",
+                source: "fbec3961-0e19-4289-9f89-6bba045a6f33",
+            ),
+            (
+                name: "walk",
+                source: "fbec3961-0e19-4289-9f89-6bba045a6f33",
+            ),
+            (
+                name: "fall",
+                source: "fbec3961-0e19-4289-9f89-6bba045a6f33",
+            ),
+        ],
+        machines: [
+            (
+                name: "locomotion",
+                start: "ground",
+                states: [
+                    (
+                        name: "ground",
+                        plays: Blend1D((
+                            parameter: "smoothed_speed",
+                            samples: [
+                                (
+                                    clip: "idle",
+                                    at: 0.0,
+                                ),
+                                (
+                                    clip: "walk",
+                                    at: 2.0,
+                                ),
+                            ],
+                        )),
+                    ),
+                    (
+                        name: "air",
+                        plays: Clip(
+                            clip: "fall",
+                            looping: true,
+                        ),
+                    ),
+                    (
+                        name: "land",
+                        plays: Clip(
+                            clip: "idle",
+                        ),
+                    ),
+                ],
+                transitions: [
+                    (
+                        from: "ground",
+                        to: "air",
+                        when: "!grounded",
+                        decay: 6,
+                    ),
+                    (
+                        from: "air",
+                        to: "land",
+                        when: "grounded",
+                        decay: 4,
+                    ),
+                    (
+                        from: "ground",
+                        to: "air",
+                        when: "smoothed_speed > 9.0",
+                        decay: 6,
+                    ),
+                    (
+                        from: "land",
+                        to: "land",
+                        when: "false",
+                        decay: 2,
+                    ),
+                    (
+                        from: "*",
+                        to: "ground",
+                        when: "finished",
+                        decay: 4,
+                    ),
+                ],
+            ),
+        ],
+        layers: [
+            (
+                name: "locomotion",
+                plays: Machine((
+                    machine: "locomotion",
+                )),
+            ),
+        ],
+    ),
+)

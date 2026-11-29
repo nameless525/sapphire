@@ -593,9 +593,21 @@ pub struct ViewportPane {
     look_status: Option<String>,
     /// A tier the look-dev stage couldn't build, and the tier that draws on, for the picker to go back to.
     look_refused: Option<(TierId, TierId)>,
+    /// What the graph-posed character's graph did as of the last frame drawn, for the graph pane (M6 T17b): taken
+    /// from the stage each frame it draws ([`Scene::graph_snapshot`](sapphire_stage::scene::Scene::graph_snapshot)),
+    /// with nothing allocated.
+    graph: sapphire_anim::GraphSnapshot,
+    /// Whether the last frame drawn had a character playing a graph to take it from.
+    graph_live: bool,
 }
 
 impl ViewportPane {
+    /// What the viewport's graph-posed character's graph did as of the last frame drawn, if one played a graph.
+    #[must_use]
+    pub fn graph_snapshot(&self) -> Option<&sapphire_anim::GraphSnapshot> {
+        self.graph_live.then_some(&self.graph)
+    }
+
     /// The pane, with `pointer` taking the pointer first, given the camera the last frame drew with and where the
     /// frame shows. When it says it took it, the view doesn't turn.
     pub(crate) fn ui(
@@ -902,6 +914,9 @@ impl StageView {
         frame: ViewportFrame<'_>,
     ) {
         let ViewportFrame { pane, open, content, cooked, moves, zone, timeline, screen, look, now } = frame;
+        // Live only from a pass that draws a fight's stage (M6 T17b): a pane behind a tab, closed or on another
+        // stage has no live graph state, whatever it last read.
+        pane.graph_live = false;
         if !open {
             self.close(painter, pane);
             return;
@@ -1356,6 +1371,12 @@ impl StageView {
             let aspect = size.0 as f32 / size.1 as f32;
             pane.camera = Some(ViewCamera::of(&stage.scene.camera().camera_data(aspect)));
         }
+        // A fighter the fixed step poses has a graph player that plays nothing (M6 A9): it shows no live state.
+        let fixed = stage
+            .scene
+            .graph_character()
+            .is_some_and(|character| stage.show.fight.show.posed_by_fixed_step(character));
+        pane.graph_live = !fixed && stage.scene.graph_snapshot(&mut pane.graph);
         // A pass that laid out no image has this from the next, which `settling` asks for.
         pane.texture = self.texture;
         pane.settling = self.settling > 0 || playing.is_some();

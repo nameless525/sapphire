@@ -16,6 +16,7 @@ use sapphire_assets::cue::{Bus, Cue};
 use sapphire_assets::mix::Mix;
 use sapphire_core::cvar::{Cvar, CvarRegistry};
 use sapphire_editor::audio::{AudioPick, AudioSlot, AudioSlotContext, Picked};
+use sapphire_editor::canvas::{NodeGraph, WireKey};
 use sapphire_editor::capture::{self, Textures};
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX};
 use sapphire_editor::edits;
@@ -1637,4 +1638,198 @@ fn a_cue_picked_in_the_audio_pane_opens_its_document_and_the_slot_shows_it() {
     let _ = harness.get_by_label("slot: cue click on Some(Music)");
     assert!(harness.state().is_dirty(), "nothing's saved");
     assert!(shown.lock().expect("not poisoned").iter().any(|said| said == "bus sfx with 1"));
+}
+
+/// The graph pane's tests' graph: transitions 0 and 2 both from `ground` to `air`, 3 from `land` to itself.
+const PAIR: &str = include_str!("graphs/pair.animgraph.ron");
+
+/// An editor on the pair graph, its graph pane looking into the machine `locomotion`.
+fn on_pair(dir: &TestDir) -> Harness<'static, Editor> {
+    let path = dir.write("pair.animgraph.ron", PAIR);
+    let mut harness = harness(&path);
+    // The graph pane alone in the middle, so the machine is framed at a zoom its ports and text draw at.
+    for pane in [Pane::Preview, Pane::Viewport, Pane::Audio, Pane::Timeline, Pane::Sequencer] {
+        harness.state_mut().shell_mut().close(pane);
+    }
+    harness.run_steps(2);
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".into()])).expect("the machine opens");
+    harness.run_steps(3);
+    assert_eq!(harness.state().graph_view().and_then(|view| view.machine()), Some("locomotion"));
+    harness
+}
+
+/// Where transition `place`'s wire passes halfway, on screen.
+fn wire_at(harness: &Harness<'static, Editor>, place: u64) -> egui::Pos2 {
+    let editor = harness.state();
+    let view = editor.graph_view().expect("a view");
+    editor.graph_canvas().wire_middle(view, WireKey(place)).expect("the wire is drawn")
+}
+
+/// Where the node at `path` has its title, on screen.
+fn node_at(harness: &Harness<'static, Editor>, path: &str) -> egui::Pos2 {
+    let editor = harness.state();
+    let view = editor.graph_view().expect("a view");
+    let (_, _, corner) = view.places().find(|(_, at, _)| *at == path).expect("the node is shown");
+    editor.graph_canvas().to_screen(corner + egui::vec2(60.0, 12.0))
+}
+
+fn wires_selected(harness: &Harness<'static, Editor>) -> Vec<u64> {
+    harness.state().graph_canvas().selected_wires().map(|key| key.0).collect()
+}
+
+fn press_at(harness: &mut Harness<'static, Editor>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run_steps(2);
+}
+
+#[test]
+fn a_double_click_on_a_layer_opens_its_machine_and_the_breadcrumb_leaves_it() {
+    let dir = TestDir::new("graph_scope");
+    let path = dir.write("pair.animgraph.ron", PAIR);
+    // A clock of 50 ms a step, so two clicks a step apart are a double-click.
+    let mut harness = on_link(&path, "127.0.0.1:9".parse().expect("an address"), 0.05);
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().graph_view().expect("the pane shows the graph").machine(),
+        None,
+        "layers first"
+    );
+    let layer = node_at(&harness, "layers[\"locomotion\"]");
+    for _ in 0..2 {
+        harness.hover_at(layer);
+        harness.drag_at(layer);
+        harness.drop_at(layer);
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.state().graph_view().and_then(|view| view.machine()), Some("locomotion"));
+    harness.get_by_label("Layers").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().graph_view().and_then(|view| view.machine()), None);
+    assert!(!harness.state().is_dirty(), "looking in edits nothing");
+}
+
+#[test]
+fn parallel_transitions_draw_apart_and_each_is_selected_by_its_own_click() {
+    let dir = TestDir::new("graph_parallel");
+    let mut harness = on_pair(&dir);
+    let (first, second) = (wire_at(&harness, 0), wire_at(&harness, 2));
+    let zoom = harness.state().graph_canvas().view().zoom;
+    assert!(first.distance(second) / zoom > 20.0, "drawn apart: {first:?} and {second:?} at {zoom}");
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    press_at(&mut harness, second);
+    assert_eq!(wires_selected(&harness), [2]);
+    let _ = harness.get_by_label("transition 2");
+    assert!(!harness.state().is_dirty());
+}
+
+#[test]
+fn a_self_transition_draws_and_is_selected_by_a_click() {
+    let dir = TestDir::new("graph_self");
+    let mut harness = on_pair(&dir);
+    let land = node_at(&harness, "machines[\"locomotion\"].states[\"land\"]");
+    let looped = wire_at(&harness, 3);
+    let zoom = harness.state().graph_canvas().view().zoom;
+    assert!(
+        looped.distance(land) / zoom > 30.0,
+        "the loop stands off its node: {looped:?} and {land:?} at {zoom}"
+    );
+    press_at(&mut harness, looped);
+    assert_eq!(wires_selected(&harness), [3]);
+}
+
+#[test]
+fn a_selected_parallel_transition_is_held_across_an_edit_that_renumbers_the_list() {
+    let dir = TestDir::new("graph_held");
+    let mut harness = on_pair(&dir);
+    // The first of the two ground-to-air transitions, lane 0: found by its ends alone it would be the later.
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    // Transition 1 goes: the second ground-to-air transition is now the list's second.
+    harness
+        .state_mut()
+        .run(Command::GraphDisconnect { machine: "locomotion".into(), transitions: vec![1] })
+        .expect("disconnected");
+    harness.run_steps(2);
+    assert_eq!(wires_selected(&harness), [0], "the same wire, by its ends and its lane");
+    assert!(!text_of(&harness).contains("when: \"grounded\""), "{}", text_of(&harness));
+}
+
+#[test]
+fn a_disconnect_button_removes_the_selected_transition_as_one_step() {
+    let dir = TestDir::new("graph_disconnect");
+    let mut harness = on_pair(&dir);
+    let looped = wire_at(&harness, 3);
+    press_at(&mut harness, looped);
+    harness.get_by_label("Disconnect").click();
+    harness.run_steps(2);
+    assert!(!text_of(&harness).contains("when: \"false\""), "{}", text_of(&harness));
+    assert_eq!(harness.state().graph_view().expect("a view").wire_count(), 4);
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), PAIR);
+}
+
+#[test]
+fn a_node_dragged_in_the_graph_pane_writes_its_place_as_one_step() {
+    let dir = TestDir::new("graph_move");
+    let mut harness = on_pair(&dir);
+    let air = node_at(&harness, "machines[\"locomotion\"].states[\"air\"]");
+    harness.hover_at(air);
+    harness.drag_at(air);
+    for part in 1..=10 {
+        harness.hover_at(air + egui::vec2(8.0 * part as f32, 4.0 * part as f32));
+        harness.run_steps(1);
+    }
+    harness.drop_at(air + egui::vec2(80.0, 40.0));
+    harness.run_steps(3);
+    let layout = harness.state().graph_layout_shown().expect("a layout made beside the graph");
+    assert_eq!(harness.state().current().expect("current").id(), layout, "the layout is the step's document");
+    let text = text_of(&harness);
+    assert!(text.contains(r#"node: "machines[\"locomotion\"].states[\"air\"]""#), "{text}");
+    assert_eq!(text.matches("node:").count(), 1, "one place, however long the drag: {text}");
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(1);
+    assert!(!text_of(&harness).contains("node:"), "{}", text_of(&harness));
+}
+
+#[test]
+fn a_selected_parallel_transition_moved_later_stays_selected() {
+    let dir = TestDir::new("graph_later");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    harness.get_by_label("Later").click();
+    harness.run_steps(3);
+    // Swapped with the other ground-to-air transition, it's the list's third, and still the one selected.
+    assert!(text_of(&harness).find("smoothed_speed > 9.0") < text_of(&harness).find("!grounded"));
+    assert_eq!(wires_selected(&harness), [2], "the moved transition, at its new place");
+    let _ = harness.get_by_label("transition 2");
+    harness.get_by_label("Earlier").click();
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), PAIR, "back where it was");
+    assert_eq!(wires_selected(&harness), [0]);
+    // Disconnected by the bar, nothing is left selected: not its sibling.
+    harness.get_by_label("Disconnect").click();
+    harness.run_steps(3);
+    assert!(wires_selected(&harness).is_empty(), "{:?}", wires_selected(&harness));
+}
+
+#[test]
+fn opening_a_graph_leaves_the_viewport_showing() {
+    let dir = TestDir::new("graph_beside_viewport");
+    let path = dir.write("pair.animgraph.ron", PAIR);
+    let mut harness = harness(&path);
+    harness.state_mut().shell_mut().open(Pane::Viewport);
+    harness.run_steps(2);
+    assert!(harness.state_mut().viewport().drawn_this_pass(), "the viewport shows");
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".into()])).expect("the machine opens");
+    harness.run_steps(2);
+    assert!(harness.state().graph_view().is_some_and(|view| view.machine() == Some("locomotion")));
+    assert!(harness.state_mut().viewport().drawn_this_pass(), "beside the graph pane, not behind it");
 }

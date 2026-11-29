@@ -37,6 +37,7 @@ pub mod edits;
 pub mod figure;
 pub mod game;
 pub mod gizmo;
+pub mod graph_pane;
 pub mod ground;
 pub mod handles;
 pub mod input;

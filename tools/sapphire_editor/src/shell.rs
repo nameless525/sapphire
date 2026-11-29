@@ -44,10 +44,13 @@ pub enum Pane {
     Problems,
     /// Every cue and bus, and beside them the slot audition fills (M6 T18).
     Audio,
+    /// The animation graph being edited on the node canvas, with what the viewport's character plays in it
+    /// (M6 T17b).
+    Graph,
 }
 
 impl Pane {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Browser,
         Self::Moves,
         Self::Zone,
@@ -63,6 +66,7 @@ impl Pane {
         Self::Device,
         Self::Problems,
         Self::Audio,
+        Self::Graph,
     ];
 
     /// Its tab's title.
@@ -84,6 +88,7 @@ impl Pane {
             Self::Device => "Device",
             Self::Problems => "Problems",
             Self::Audio => "Audio",
+            Self::Graph => "Graph",
         }
     }
 }
@@ -118,8 +123,8 @@ pub struct Shell {
 
 impl Shell {
     /// The first layout: documents, and moves, a zone's placements, a screen's preview or the look pane, on the
-    /// left, the preview (or the viewport, or the audio pane) over the timeline or the sequencer, and what's
-    /// selected and what the device says on the right.
+    /// left, the preview (or the viewport or the audio pane) over the timeline or the sequencer beside the graph
+    /// pane, and what's selected and what the device says on the right.
     #[must_use]
     pub fn new() -> Self {
         const LEFT: f32 = 0.16;
@@ -141,8 +146,12 @@ impl Shell {
         let timeline = tiles.insert_pane(Pane::Timeline);
         let sequencer = tiles.insert_pane(Pane::Sequencer);
         let timeline = tiles.insert_tab_tile(vec![timeline, sequencer]);
-        let middle = tiles.insert_vertical_tile(vec![preview, timeline]);
-        share(&mut tiles, middle, &[(preview, 1.0 - TIMELINE), (timeline, TIMELINE)]);
+        // The graph pane has a tile of its own, so the viewport's character plays beside it (M6 T17b).
+        let graph = tiles.insert_pane(Pane::Graph);
+        let below = tiles.insert_horizontal_tile(vec![timeline, graph]);
+        share(&mut tiles, below, &[(timeline, 0.55), (graph, 0.45)]);
+        let middle = tiles.insert_vertical_tile(vec![preview, below]);
+        share(&mut tiles, middle, &[(preview, 1.0 - TIMELINE), (below, TIMELINE)]);
         let side = vec![
             tiles.insert_pane(Pane::Inspector),
             tiles.insert_pane(Pane::Properties),

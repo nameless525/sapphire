@@ -21,6 +21,7 @@ mod cooking;
 mod cvars;
 mod device;
 mod dispatch;
+mod graph;
 mod in_game;
 mod inspector;
 mod look;
@@ -243,6 +244,8 @@ pub struct Editor {
     look: look::LookPanel,
     /// The audio pane's list and its slot (M6 T18).
     audio: audio::AudioPanel,
+    /// The graph pane's graph, its canvas and what plays in it (M6 T17b).
+    graph: graph::GraphPanel,
     now: f64,
     content: Option<PathBuf>,
     cook: CookState,
@@ -418,6 +421,7 @@ impl Editor {
             screen: screen::ScreenPanel::default(),
             look: look::LookPanel::default(),
             audio: audio::AudioPanel::default(),
+            graph: graph::GraphPanel::default(),
             now: 0.0,
             content: options.content,
             cook: CookState::default(),
@@ -621,6 +625,7 @@ impl Editor {
             Kind::Timeline => self.shell.open(Pane::Sequencer),
             Kind::Ui => self.shell.open(Pane::Screen),
             Kind::Day | Kind::LightRigs => self.shell.open(Pane::Look),
+            Kind::Graph => self.show_graph(id, path),
             _ => {}
         }
         self.refresh_problems();
@@ -718,14 +723,30 @@ impl Editor {
             self.refuse(format!("the journal offers nothing of {}", path.display()));
             return;
         };
-        // By the entry's own text, not the file's: the file may have moved, or gone, since.
-        let Some(kind) = Kind::of_text(&entry.path, || Some(entry.text.clone())) else {
-            let why = Kind::why_none(&entry.path, || Ok(entry.text.clone()));
-            self.refuse(format!("{why}; the journal's entry is left where it is"));
-            return;
+        // A graph's layout has no kind: it opens beside its graph, and is taken back as a layout, then as any
+        // document is, its entry going once this session's journal holds it.
+        let layout = sapphire_document::graph_layout::is_layout(&entry.path);
+        let kind = if layout {
+            None
+        } else {
+            // By the entry's own text, not the file's: the file may have moved, or gone, since.
+            let Some(kind) = Kind::of_text(&entry.path, || Some(entry.text.clone())) else {
+                let why = Kind::why_none(&entry.path, || Ok(entry.text.clone()));
+                self.refuse(format!("{why}; the journal's entry is left where it is"));
+                return;
+            };
+            Some(kind)
         };
         self.add_roots_around(&entry.path, true);
-        let noticed = match kind.recover(&mut self.documents, &entry) {
+        let recovered = match kind {
+            Some(kind) => kind.recover(&mut self.documents, &entry),
+            None => {
+                use sapphire_document::graph_layout::{GraphLayout, schema};
+                let registry = std::sync::Arc::new(sapphire_document::registry_of::<GraphLayout>());
+                self.documents.recover(&entry, schema(), registry)
+            }
+        };
+        let noticed = match recovered {
             Ok(noticed) => noticed,
             Err(error) => {
                 self.refuse(error.to_string());
@@ -743,7 +764,10 @@ impl Editor {
             text: format!("took back what wasn't saved of {}", now.display()),
             trouble: false,
         });
-        self.opened(entry.id, &now, kind);
+        match kind {
+            Some(kind) => self.opened(entry.id, &now, kind),
+            None => self.go_to(entry.id),
+        }
         self.say_noticed(noticed);
     }
 
@@ -1945,6 +1969,7 @@ impl PaneUi for Editor {
             Pane::Properties => self.properties_panel(ui),
             Pane::Problems => self.problems_panel(ui),
             Pane::Audio => self.audio_panel(ui),
+            Pane::Graph => self.graph_panel(ui),
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {
                 egui::ScrollArea::vertical().id_salt("device").auto_shrink([false, false]).show(ui, |ui| {

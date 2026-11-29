@@ -4387,6 +4387,40 @@ mod tests {
             assert!(!scene.animating);
         }
 
+        /// The graph pane's live state (M6 T17b): the character's player's own snapshot, read with no
+        /// allocation, and none from a scene whose character plays no graph.
+        #[test]
+        fn the_graph_snapshot_is_the_players_own_and_allocates_nothing() {
+            let clip = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&clip).expect("clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(clip))].into_iter());
+            let mut scene = stage();
+            let mut out = sapphire_anim::GraphSnapshot::default();
+            assert!(!scene.graph_snapshot(&mut out), "no graph plays");
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Cancel));
+            for _ in 0..3 {
+                scene.animate_graph(&table, 1.0);
+                scene.end_frame();
+            }
+            let (read, counts) = sapphire_core::alloc::count_in_scope(|| scene.graph_snapshot(&mut out));
+            assert!(read);
+            if sapphire_core::alloc::PER_THREAD_COUNTS {
+                assert_eq!(counts.allocations, 0, "{counts:?}");
+            }
+            let mut own = sapphire_anim::GraphSnapshot::default();
+            scene
+                .ecs
+                .world()
+                .get::<GraphDriver>(scene.character)
+                .expect("the driver")
+                .player
+                .debug_snapshot(&mut own);
+            assert_eq!(out, own);
+            assert!(!out.layers().is_empty(), "a layer plays");
+            scene.play_clip(player());
+            assert!(!scene.graph_snapshot(&mut out), "a clip plays, not a graph");
+        }
+
         fn graph_frame(scene: &mut Scene, table: &ClipTable<'_>, alpha: f32, id: InstanceId) -> Drawn {
             scene.animate_graph(table, alpha);
             let drawn = drawn(scene, alpha, id);

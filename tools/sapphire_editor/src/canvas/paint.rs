@@ -30,6 +30,7 @@ const PORT_TEXT: Color32 = Color32::from_gray(175);
 const PORT_EDGE: Color32 = Color32::from_gray(20);
 const HOVERED: Color32 = Color32::from_gray(235);
 const ACCEPTED: Color32 = Color32::from_rgb(120, 210, 140);
+const NOTE: Color32 = Color32::from_gray(210);
 /// The editor's colour for a problem.
 const REFUSED: Color32 = Color32::from_rgb(255, 130, 115);
 
@@ -62,13 +63,29 @@ pub(super) fn paint<G: NodeGraph + ?Sized>(
             continue;
         }
         let Some(&from) = canvas.places.get(&wire.from.node) else { continue };
+        let look = graph.wire_look(at);
         let stroke = if canvas.wires.iter().any(|selected| selected.key == wire.key) {
             Stroke::new(width + 2.0, visuals.selection.stroke.color)
+        } else if let Some(mark) = look.mark {
+            Stroke::new(width + 1.0, mark)
         } else {
             Stroke::new(width, type_color(graph.port(from, Side::Output, wire.from.index).ty))
         };
         painter.add(CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke));
         drawn.wires += 1;
+        if !look.note.is_empty() && view.zoom >= TEXT_ZOOM {
+            // A little way along, so a state's several wires each show theirs clear of the port.
+            let at = super::along(points, 0.18);
+            let galley = painter.layout_no_wrap(
+                look.note.to_owned(),
+                FontId::proportional(text_size(11.0, view.zoom)),
+                NOTE,
+            );
+            let place = Rect::from_center_size(at, galley.size());
+            painter.rect_filled(place.expand(2.0), 3.0, Color32::from_black_alpha(200));
+            painter.galley(place.min, galley, NOTE);
+            drawn.labels += 1;
+        }
     }
 
     for selected in [false, true] {

@@ -10,7 +10,11 @@
 //! output, which the pane lands as one step of undo. While a drag is held the canvas draws it from its own state
 //! and asks for nothing. The selection, of nodes and of wires, is the canvas's own, as the zone's is the editor's:
 //! it's no edit and no step of undo. Nodes are kept by [`NodeKey`], which the graph keeps the same across edits;
-//! wires by their ends, so a selected wire outlives a change to the graph's keys.
+//! wires by their ends and their lane (their place among the wires with the same ends, [`Wire::lane`]), so a
+//! selected wire outlives a change to the graph's keys, and of two wires between one pair the one selected stays
+//! selected. Wires between one pair are drawn apart by their lanes, and a wire from a node back to itself loops
+//! over it. A graph may mark a wire and give it a note ([`NodeGraph::wire_look`]): T17b's transition that fired,
+//! and its place in its state's order.
 //!
 //! What may be wired is the graph's to say ([`NodeGraph::can_connect`]). A pair it refuses can't be wired: while
 //! a wire is held over such a port it's drawn red with the graph's reason beside it, and letting go there
@@ -19,14 +23,15 @@
 //! **Gestures.** The primary button on a node selects it (Shift adds it or takes it away), double-clicked
 //! reports it ([`CanvasOutput::double_clicked`]), and dragged, moves the selection, landing on whole canvas
 //! units. On a wire a click selects it (Shift adds it or takes it away), and [`Canvas::delete_selected_wires`]
-//! disconnects the selected wires as one edit: the pane calls it from its Delete command, since the canvas reads
+//! disconnects the selected wires as one edit, for a pane's Delete (T17b's bar disconnects by command), since the canvas reads
 //! no key but Escape and is never focusable: egui's focus would stop the editor's shortcuts. A click
 //! reports a node or wire only when it leaves it selected. On the empty canvas it drags a box that selects the
 //! nodes wholly inside it (Shift adds them), and a click clears the selection. On a port it drags a wire to a
 //! port of the other side, inside the pane; on an input that has a wire it pulls the last one off, to another
 //! input or to nothing, which disconnects it. Below [`PORT_ZOOM`] ports are neither drawn nor taken, and a
 //! press there takes the node. A primary press is the canvas's only where it was pressed inside the pane, with
-//! no other layer over it, and the pass's presses, moves and releases are taken in order, each where it was:
+//! no other layer over it and no other widget egui would give the click to there (a button a pane puts over
+//! the canvas in its own layer takes its own clicks), and the pass's presses, moves and releases are taken in order, each where it was:
 //! a window hands egui several in one pass. Escape lets go of a drag with no edit, and so does a frame that finds
 //! the button up with no release, as the window leaves it when focus goes; the first frame shown after one or
 //! more that didn't show the canvas; and a frame in which egui gives the drag to another widget. The middle
@@ -35,7 +40,7 @@
 //! stays under it.
 //!
 //! **Under a held gesture the graph can change** (an undo runs under a drag). [`NodeGraph::revision`] says
-//! when, and the canvas then checks what it holds: a pulled wire is found again by its ends, the port under a
+//! when, and the canvas then checks what it holds: a pulled wire is found again by its ends and lane, the port under a
 //! held wire is asked about again, and a gesture whose node, port or wire has gone lets go with no edit. So
 //! the graph is never asked about a node, port or wire it no longer has.
 //!
@@ -72,6 +77,11 @@ const PORT_REACH: f32 = 4.0;
 const WIRE_REACH: f32 = 5.0;
 /// The straight pieces a wire's curve is tested in.
 const WIRE_PIECES: usize = 16;
+/// How far apart, in canvas units, wires between one pair bow: each lane further than the last.
+const LANE_APART: f32 = 24.0;
+/// How high over its ports, and how far out, a wire from a node back to itself loops, in canvas units.
+const SELF_LIFT: f32 = 90.0;
+const SELF_REACH: f32 = 60.0;
 /// How far the pointer travels from a press, in points, before the press is a drag.
 const SLOP: f32 = 3.0;
 /// The margin [`Canvas::frame_all`] leaves round the graph, in points.
@@ -142,6 +152,18 @@ pub struct Wire {
     pub key: WireKey,
     pub from: PortRef,
     pub to: PortRef,
+    /// Its place among the graph's wires with the same ends, from 0 in the graph's order: wires between one pair
+    /// are drawn apart by it, and a wire held or selected across a change of the graph is found again by its ends
+    /// and its lane, which an edit elsewhere in the graph leaves as it was.
+    pub lane: u32,
+}
+
+/// How a graph shows a wire beyond its ends: a colour that marks it (T17b's transition that fired), and a short
+/// note drawn near its start (its place in its state's order), empty for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WireLook<'a> {
+    pub mark: Option<egui::Color32>,
+    pub note: &'a str,
 }
 
 /// A graph, as the canvas reads it: nodes and wires by their places, `0..count`, in the graph's order, which is
@@ -159,6 +181,10 @@ pub trait NodeGraph {
     fn wire_count(&self) -> usize;
     /// The wire at `at`, below [`Self::wire_count`].
     fn wire(&self, at: usize) -> Wire;
+    /// How the wire at `at` looks beyond its ends: unmarked, with no note, unless the graph says otherwise.
+    fn wire_look(&self, _at: usize) -> WireLook<'_> {
+        WireLook::default()
+    }
     /// Whether a wire may run from output `from` to input `to`, or the graph's reason it may not, in a person's
     /// words. `replacing` is the wire this one would take the place of, when one is pulled from an input to
     /// another: a rule that counts (the inputs an output feeds, the wires in the graph) shouldn't count it.
@@ -461,10 +487,27 @@ impl Canvas {
         self.wires.iter().map(|wire| wire.key)
     }
 
-    /// Disconnects the selected wires: what a pane's Delete command does with the canvas's selection, as one
+    /// Selects `wires` alone, by their keys at the graph's revision of the frame last shown: what a pane does when
+    /// a script names a transition. A key the graph doesn't have is passed over.
+    pub fn select_wires<G: NodeGraph + ?Sized>(
+        &mut self,
+        graph: &G,
+        wires: impl IntoIterator<Item = WireKey>,
+    ) {
+        self.selection.clear();
+        self.wires.clear();
+        for key in wires {
+            if let Some(at) = wire_place(graph, key) {
+                self.wires.push(graph.wire(at));
+            }
+        }
+        self.changed = true;
+    }
+
+    /// Disconnects the selected wires: what a pane's Delete would do with the canvas's selection, as one
     /// step, each wire once. They come latest in the graph's order first, so a graph that keys its wires by place
     /// can take them out one after another. When `graph` has changed since the last frame they're found again by
-    /// their ends. The wire selection is cleared, which the next frame's [`CanvasOutput::selection_changed`]
+    /// their ends and lanes. The wire selection is cleared, which the next frame's [`CanvasOutput::selection_changed`]
     /// says. Nothing while a gesture is held, as of the last frame shown: a pane calls it on a frame it shows the
     /// canvas.
     pub fn delete_selected_wires<G: NodeGraph + ?Sized>(&mut self, graph: &G) -> Vec<GraphEdit> {
@@ -474,7 +517,7 @@ impl Canvas {
         let mut wires = std::mem::take(&mut self.wires);
         self.changed = true;
         if self.revision != Some(graph.revision()) {
-            wires = wires.iter().filter_map(|wire| wire_between(graph, wire.from, wire.to)).collect();
+            wires = wires.iter().filter_map(|wire| wire_again(graph, wire)).collect();
         }
         wires.sort_by_key(|wire| std::cmp::Reverse(wire_place(graph, wire.key)));
         wires.dedup_by_key(|wire| wire.key);
@@ -519,6 +562,23 @@ impl Canvas {
     #[must_use]
     pub fn to_canvas(&self, at: Pos2) -> Pos2 {
         self.view.to_canvas(self.rect, at)
+    }
+
+    /// The node at `at` on screen, as last drawn, on its body or a port: what a pane's hover asks about.
+    #[must_use]
+    pub fn node_at<G: NodeGraph + ?Sized>(&self, graph: &G, at: Pos2) -> Option<NodeKey> {
+        match self.hit(graph, at) {
+            Hit::Node(key) | Hit::Port(PortRef { node: key, .. }) => Some(key),
+            Hit::Wire(_) | Hit::Empty => None,
+        }
+    }
+
+    /// Where the wire keyed `key` passes halfway along, on screen, as last drawn: where a test or a pane points
+    /// at it.
+    #[must_use]
+    pub fn wire_middle<G: NodeGraph + ?Sized>(&self, graph: &G, key: WireKey) -> Option<Pos2> {
+        let wire = graph.wire(wire_place(graph, key)?);
+        Some(along(self.wire_curve(graph, &wire)?, 0.5))
     }
 
     /// Draws `graph` in all the room `ui` has, takes this frame's input and hands back what it made of it.
@@ -567,11 +627,11 @@ impl Canvas {
     }
 
     /// Checks what's held against a graph that changed: the selected wires and a pulled one are found again by
-    /// their ends, the port under a held wire is asked about again, and a gesture whose node, port or wire has
+    /// their ends and lanes, the port under a held wire is asked about again, and a gesture whose node, port or wire has
     /// gone lets go with no edit.
     fn recheck<G: NodeGraph + ?Sized>(&mut self, graph: &G, output: &mut CanvasOutput) {
         let before = self.wires.clone();
-        self.wires = before.iter().filter_map(|wire| wire_between(graph, wire.from, wire.to)).collect();
+        self.wires = before.iter().filter_map(|wire| wire_again(graph, wire)).collect();
         output.selection_changed |= self.wires != before;
         let keeps = match &mut self.gesture {
             None | Some(Gesture::Pan | Gesture::Box { .. }) => true,
@@ -579,7 +639,7 @@ impl Canvas {
                 Hit::Empty => true,
                 Hit::Node(key) => self.places.contains_key(key),
                 Hit::Port(port) => has_port(graph, &self.places, *port),
-                Hit::Wire(wire) => match wire_between(graph, wire.from, wire.to) {
+                Hit::Wire(wire) => match wire_again(graph, wire) {
                     Some(found) => {
                         *wire = found;
                         true
@@ -592,7 +652,7 @@ impl Canvas {
                 held.over = None;
                 has_port(graph, &self.places, held.fixed)
                     && match held.pulled {
-                        Some(wire) => match wire_between(graph, wire.from, wire.to) {
+                        Some(wire) => match wire_again(graph, &wire) {
                             Some(found) => {
                                 held.pulled = Some(found);
                                 true
@@ -723,10 +783,21 @@ impl Canvas {
     }
 
     /// Whether a press at `at` on screen is the canvas's: inside the part of the pane egui doesn't clip, with no
-    /// other layer over it there.
+    /// other layer over it there, and no other widget egui would give a click there. egui hit-tests the pointer
+    /// where it is as the pass starts, against the last pass's widgets, so that last is asked only of a press
+    /// where the pointer is: a button a pane puts over the canvas in the canvas's own layer, which `ui.put` does,
+    /// takes its own clicks, and the canvas, under it in egui's order, doesn't take them too (T17a's review).
     fn takes(&self, ui: &Ui, response: &Response, at: Pos2) -> bool {
+        let ctx = ui.ctx();
+        let over_another = || {
+            let here = ctx
+                .input(|input| input.pointer.latest_pos())
+                .is_some_and(|pointer| pointer.distance(at) < 0.5);
+            here && ctx.viewport(|viewport| viewport.hits.click.is_some_and(|hit| hit.id != response.id))
+        };
         response.interact_rect.contains(at)
-            && ui.ctx().layer_id_at(at).is_none_or(|layer| layer == response.layer_id)
+            && ctx.layer_id_at(at).is_none_or(|layer| layer == response.layer_id)
+            && !over_another()
     }
 
     /// Lets a held primary gesture go with no edit when egui has given the pointer's drag to another widget,
@@ -920,11 +991,22 @@ impl Canvas {
         (port.index < count).then(|| self.to_screen(port_point(self.drawn_at(&node), port.side, port.index)))
     }
 
-    /// A wire's curve on screen, as drawn this frame. `None` for a wire whose ports its graph doesn't have.
+    /// A wire's curve on screen, as drawn this frame: apart from the others between its pair by its lane, and
+    /// looped over its node when it runs back to it. `None` for a wire whose ports its graph doesn't have.
     fn wire_curve<G: NodeGraph + ?Sized>(&self, graph: &G, wire: &Wire) -> Option<[Pos2; 4]> {
         let start = self.port_on_screen(graph, wire.from)?;
         let end = self.port_on_screen(graph, wire.to)?;
-        Some(curve(start, end, self.view.zoom))
+        let zoom = self.view.zoom;
+        let lane = wire.lane as f32;
+        if wire.from.node == wire.to.node {
+            let lift = (SELF_LIFT + LANE_APART * lane) * zoom;
+            let reach = (SELF_REACH + LANE_APART * 0.5 * lane) * zoom;
+            return Some([start, start + vec2(reach, -lift), end + vec2(-reach, -lift), end]);
+        }
+        let [a, b, c, d] = curve(start, end, zoom);
+        // Lane 0 runs as one wire would; the next ones bow further down, so each stays apart to be taken.
+        let bow = vec2(0.0, LANE_APART * 1.3 * lane * zoom);
+        Some([a, b + bow, c + bow, d])
     }
 
     /// What's under `at` on screen, the topmost first: the selection is drawn over the rest, later nodes over
@@ -1000,9 +1082,12 @@ fn last_wire_into<G: NodeGraph + ?Sized>(graph: &G, port: PortRef) -> Option<Wir
     (0..graph.wire_count()).rev().map(|at| graph.wire(at)).find(|wire| wire.to == port)
 }
 
-/// The last wire, in the graph's order, from `from` to `to`: how a wire held across a change is found again.
-fn wire_between<G: NodeGraph + ?Sized>(graph: &G, from: PortRef, to: PortRef) -> Option<Wire> {
-    (0..graph.wire_count()).rev().map(|at| graph.wire(at)).find(|wire| wire.from == from && wire.to == to)
+/// The wire with `wire`'s ends and lane, as the graph has it now: how a wire held or selected across a change is
+/// found again.
+fn wire_again<G: NodeGraph + ?Sized>(graph: &G, wire: &Wire) -> Option<Wire> {
+    (0..graph.wire_count())
+        .map(|at| graph.wire(at))
+        .find(|each| each.from == wire.from && each.to == wire.to && each.lane == wire.lane)
 }
 
 /// The place in the graph of the wire keyed `key`.
@@ -1089,7 +1174,7 @@ mod tests {
     const PARALLEL: [Wire; 2] = {
         let from = PortRef { node: NodeKey(1), side: Side::Output, index: 0 };
         let to = PortRef { node: NodeKey(2), side: Side::Input, index: 0 };
-        [Wire { key: WireKey(0), from, to }, Wire { key: WireKey(1), from, to }]
+        [Wire { key: WireKey(0), from, to, lane: 0 }, Wire { key: WireKey(1), from, to, lane: 1 }]
     };
 
     impl NodeGraph for Parallel {
@@ -1138,7 +1223,7 @@ mod tests {
         assert_eq!(
             canvas.delete_selected_wires(&Parallel),
             [GraphEdit::Disconnect(WireKey(0))],
-            "the earlier of two parallel wires, not the later one its ends would find"
+            "the earlier of two parallel wires, by its lane"
         );
         assert!(canvas.wires.is_empty() && std::mem::take(&mut canvas.changed), "cleared, to say next frame");
         canvas.wires = vec![PARALLEL[0], PARALLEL[1], PARALLEL[0]];

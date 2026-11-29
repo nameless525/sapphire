@@ -456,3 +456,28 @@ fn a_failing_recording_is_tried_once_a_second_until_it_writes() {
         Script::parse(&fs::read_to_string(&file).expect("written once it could be")).expect("it reads");
     assert_eq!(kept.commands.last(), Some(&Command::Nudge(1)), "{kept:?}");
 }
+
+/// A graph's layout (M6 T17b), moved and never saved, comes back as a layout, its entry gone once this
+/// session's journal holds it.
+#[test]
+fn a_graph_layout_moved_and_not_saved_comes_back_as_a_layout() {
+    let dir = TestDir::new("graph_layout");
+    let path = dir.0.join("pair.animgraph.ron");
+    fs::write(&path, include_str!("graphs/pair.animgraph.ron")).expect("a graph");
+    let mut first = editor(&dir.0, Some(path.clone()));
+    run(&mut first, r#"GraphMove([("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))])"#);
+    let layout = dir.0.join("pair.animgraph.layout.ron");
+    let moved = first.current().expect("the layout").text().to_owned();
+    assert!(moved.contains("node:"), "{moved}");
+    drop(first);
+
+    let mut editor = editor(&dir.0, None);
+    assert_eq!(editor.journal().expect("kept").offers().len(), 1, "the layout is offered");
+    editor.run(Command::Recover(layout.clone())).expect("taken back");
+    let current = editor.current().expect("taken back");
+    assert_eq!(current.path(), layout);
+    assert_eq!(current.text(), moved);
+    assert_eq!(current.document().failure_message(), None, "it reads, as a layout");
+    assert!(editor.journal().expect("kept").offers().is_empty(), "its entry went, this session's holding it");
+    editor.close_journal();
+}

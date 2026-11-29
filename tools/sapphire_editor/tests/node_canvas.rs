@@ -3,7 +3,7 @@
 //! the document's own edit path. Each gesture is asserted on the graph, on the layout and on undo: a select is no
 //! step, a move of ten frames is one, a wire connected, pulled off or moved to another input is one, a pair the
 //! graph refuses shows its reason while held and wires nothing, and the selected wires go as one step by
-//! `delete_selected_wires`, which the pane's Delete command calls. A pass's presses, moves and releases are each
+//! `delete_selected_wires`, for a pane's Delete. A pass's presses, moves and releases are each
 //! taken where they were, and the canvas never holds the keyboard; a press beside the pane or under another
 //! layer, a drag egui gives another widget, a button the window let go of, a pass the canvas wasn't shown in, a
 //! graph changed under a held gesture, a port too small to be drawn and a port beyond the pane's edge each land
@@ -19,6 +19,9 @@ use std::time::Duration;
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 use egui_kittest::Harness;
+use sapphire_anim as body;
+use sapphire_assets::graph::clip_id;
+use sapphire_assets::graph::v2::{AnimGraph, program::Target};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_document::graph_layout::{GraphLayout, NodePlace};
 use sapphire_document::{Document, PropertyPath, Refused, Schema, registry_of};
@@ -26,6 +29,7 @@ use sapphire_editor::canvas::{
     Canvas, CanvasOutput, Drawn, GraphEdit, Node, NodeGraph, NodeKey, PORT_ZOOM, Port, PortRef, Side, View,
     Wire, WireKey, ZOOM_MAX, ZOOM_MIN, port_point,
 };
+use sapphire_editor::graph_pane::GraphView;
 use sapphire_time::Stopwatch;
 use serde::{Deserialize, Serialize};
 
@@ -177,10 +181,12 @@ impl NodeGraph for Shown<'_> {
 
     fn wire(&self, at: usize) -> Wire {
         let wire = &self.graph.wires[at];
+        let lane = self.graph.wires[..at].iter().filter(|earlier| *earlier == wire).count() as u32;
         Wire {
             key: WireKey(at as u64),
             from: PortRef { node: key_of(&wire.from), side: Side::Output, index: wire.output as usize },
             to: PortRef { node: key_of(&wire.to), side: Side::Input, index: wire.input as usize },
+            lane,
         }
     }
 
@@ -228,6 +234,9 @@ struct Host {
     hidden: bool,
     /// A window's rect over the canvas, when there's one.
     over: Option<Rect>,
+    /// A button's rect, put over the canvas in its layer after it, when there's one; and its clicks.
+    button: Option<Rect>,
+    button_clicks: usize,
     /// Whether egui gave a drag to the panel beside the canvas.
     beside_dragged: bool,
 }
@@ -263,6 +272,8 @@ impl Host {
             clicked: Vec::new(),
             hidden: false,
             over: None,
+            button: None,
+            button_clicks: 0,
             beside_dragged: false,
         }
     }
@@ -399,7 +410,7 @@ impl Host {
         }
     }
 
-    /// What T17b's Delete command does: the canvas's selected wires, landed as one step.
+    /// What a pane's Delete would do: the canvas's selected wires, landed as one step.
     fn delete(&mut self) {
         let edits = {
             let graph = self.graph.value().expect("the graph reads");
@@ -448,6 +459,9 @@ fn harness_beside(panel: Option<f32>) -> Harness<'static, Host> {
                 let shown = Shown::of(graph, host.graph.revision(), layout);
                 host.canvas.show(ui, &shown)
             };
+            if let Some(rect) = host.button {
+                host.button_clicks += usize::from(ui.put(rect, egui::Button::new("Over")).clicked());
+            }
             host.land(&output);
         },
         Host::new(),
@@ -1303,6 +1317,23 @@ fn a_press_under_a_window_over_the_canvas_is_not_the_canvas_s() {
 }
 
 #[test]
+fn a_button_put_over_the_canvas_in_its_layer_takes_a_click_over_a_node() {
+    let mut harness = harness();
+    let clip = harness.state().title("clip");
+    harness.state_mut().button = Some(Rect::from_center_size(clip, vec2(60.0, 24.0)));
+    harness.run_steps(2);
+    click(&mut harness, clip, false);
+    let host = harness.state();
+    assert_eq!(host.button_clicks, 1, "the button took the click");
+    assert!(host.selected().is_empty(), "and the node under it wasn't selected");
+    assert_eq!(host.changed, 0);
+    assert!(host.handed.is_empty(), "{:?}", host.handed);
+    // Beside the button, the node takes it.
+    click(&mut harness, clip + vec2(50.0, 0.0), false);
+    assert_eq!(harness.state().selected(), ["clip"]);
+}
+
+#[test]
 fn a_shift_double_click_that_takes_a_node_away_is_not_said() {
     let mut harness = harness();
     let clip = harness.state().title("clip");
@@ -1351,6 +1382,7 @@ impl Lattice {
                             key: WireKey(key_at),
                             from: PortRef { node: key(column, row), side: Side::Output, index: 0 },
                             to: PortRef { node: key(to.0, to.1), side: Side::Input, index: input },
+                            lane: 0,
                         });
                     }
                 }
@@ -1408,11 +1440,11 @@ const SCREEN: Vec2 = Vec2::new(1600.0, 1000.0);
 struct Rest<'a> {
     context: egui::Context,
     canvas: Canvas,
-    graph: &'a Lattice,
+    graph: &'a dyn NodeGraph,
 }
 
 impl<'a> Rest<'a> {
-    fn new(graph: &'a Lattice, canvas: Canvas) -> Self {
+    fn new(graph: &'a dyn NodeGraph, canvas: Canvas) -> Self {
         Self { context: egui::Context::default(), canvas, graph }
     }
 
@@ -1533,4 +1565,88 @@ fn a_500_node_canvas_draws_at_rest_in_under_2_ms() {
     }
     eprintln!("{report:#?}");
     assert!(medians.iter().all(|median| *median < Duration::from_millis(2)), "{report:#?}");
+}
+
+const HEROINE: &str = include_str!("../../../content/lookdev/character/character.animgraph.ron");
+
+#[path = "../../../crates/sapphire_body_pose/tests/support/humanoid.rs"]
+mod humanoid;
+
+/// The graph pane's view of the heroine's locomotion machine (M6 T17b), as a pane with no layout places it.
+fn heroine() -> (AnimGraph, GraphView) {
+    let graph = AnimGraph::from_document(HEROINE).expect("the heroine's graph reads");
+    let view = GraphView::build(&graph, None, &["locomotion".to_owned()], &[], 1);
+    assert_eq!(view.machine(), Some("locomotion"));
+    (graph, view)
+}
+
+#[test]
+fn the_heroines_graph_at_rest_draws_each_node_once_as_t17as_case_does() {
+    let (graph, view) = heroine();
+    let machine = graph.machines.iter().find(|machine| machine.name == "locomotion").expect("the machine");
+    let nodes = u32::try_from(view.node_count()).expect("a count");
+    let wires = u32::try_from(machine.transitions.len()).expect("a count");
+    assert_eq!(nodes as usize, machine.states.len() + 1, "its states and any state");
+    let mut rest = Rest::new(&view, Canvas::new());
+    for _ in 0..8 {
+        rest.frame();
+    }
+    let (drawn, counts, _) = rest.frame();
+    // Any state has its output; each state an input and an output. A node's labels are its title and its ports'
+    // names, as T17a's case; a wire's is its order among its state's.
+    let ports = 1 + 2 * (nodes - 1);
+    assert_eq!(
+        drawn,
+        Drawn { nodes, wires, ports, labels: nodes + ports + wires },
+        "every node and wire in view"
+    );
+    // What a warm frame allocates is egui's text, a label at a time, as T17a's 12 nodes in view are drawn: no
+    // more a label than they take.
+    let small = Lattice::of(&[(0, Pos2::ZERO, 4, 3)]);
+    let mut small = Rest::new(&small, Canvas::new());
+    for _ in 0..8 {
+        small.frame();
+    }
+    let (small_drawn, small_counts, _) = small.frame();
+    if PER_THREAD_COUNTS {
+        assert!(
+            counts.allocations * u64::from(small_drawn.labels)
+                <= small_counts.allocations * u64::from(drawn.labels),
+            "a warm frame allocates no more a label than T17a's case: {counts:?} for {drawn:?}, {small_counts:?} \
+             for {small_drawn:?}"
+        );
+    }
+}
+
+#[test]
+fn reading_the_live_state_allocates_nothing() {
+    let (graph, mut view) = heroine();
+    let mut resolved = graph.clone();
+    resolved.resolve(clip_id);
+    let program = resolved.compile_for(Target::COOKED).expect("it compiles");
+    let stand_in = humanoid::Humanoid::new(program.clips.iter().map(|clip| clip.id));
+    let clips = stand_in.source();
+    let mut player = sapphire_anim::GraphPlayer::new(stand_in.bind(&program), stand_in.pose(), 1);
+    let mut snapshot = sapphire_anim::GraphSnapshot::default();
+    let standing = sapphire_anim::LocomotionInput::default();
+    let jumping = sapphire_anim::LocomotionInput { preparing_jump: true, ..standing };
+    let mut rings = Vec::new();
+    for (tick, locomotion) in [(1.0, standing), (2.0, jumping), (3.0, jumping)] {
+        let input = sapphire_anim::GraphInput { ticks: tick, locomotion, ..Default::default() };
+        if player.evaluate(&input, clips.as_slice(), 0) {
+            player.finish();
+        }
+        // What the viewport reads each frame (`Scene::graph_snapshot`) and what the pane does with it.
+        let ((), counts) = alloc::count_in_scope(|| {
+            player.debug_snapshot(&mut snapshot);
+            view.show_live(Some(&snapshot));
+        });
+        if PER_THREAD_COUNTS {
+            assert_eq!(counts, alloc::AllocCounts::default(), "tick {tick}");
+        }
+        rings.push(view.live().and_then(|key| view.state_of(key)).map(str::to_owned));
+    }
+    assert_eq!(rings[0].as_deref(), Some("ground"));
+    assert_eq!(rings[2].as_deref(), Some("jump_prepare"), "{rings:?}");
+    assert!(view.fired().is_some(), "the change marks its wire");
 }

@@ -530,6 +530,40 @@ fn it_costs_nothing_until_it_shows() {
     assert!(view.stage().is_none(), "closed, it goes");
 }
 
+/// The graph pane's live state (M6 T17b) from the viewport's stock fight: a heroine the fixed step poses has a
+/// graph player that plays nothing (M6 A9), so the viewport hands the pane none; one it doesn't pose gives the
+/// player's own snapshot. Behind a tab, there's none.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn the_viewport_gives_the_graph_pane_no_live_state_of_a_fixed_fighter() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let options =
+        Options { file: Some(player_path()), content: Some(cook()), link: None, pipeline: None, game: None };
+    let mut harness = harness_on(&painter, Editor::new(options), (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    harness.state_mut().shell_mut().open(Pane::Viewport);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let stage = view.stage().expect("stood");
+    let character = stage.scene.graph_character();
+    let fixed = character.is_some_and(|character| stage.show.fight.show.posed_by_fixed_step(character));
+    let live = harness.state_mut().viewport().graph_snapshot().copied();
+    match (character, fixed) {
+        (Some(_), true) | (None, _) => assert!(live.is_none(), "no live state: {live:?}"),
+        (Some(_), false) => {
+            let mut own = sapphire_anim::GraphSnapshot::default();
+            assert!(view.stage().expect("stood").scene.graph_snapshot(&mut own));
+            assert_eq!(live, Some(own), "the player's own");
+        }
+    }
+    eprintln!("the stock fight's graph character: {character:?}, posed by the fixed step: {fixed}");
+
+    harness.state_mut().shell_mut().open(Pane::Preview);
+    harness.step();
+    view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+    assert!(harness.state_mut().viewport().graph_snapshot().is_none(), "a tab away, nothing's live");
+}
+
 /// With nothing cooked it says so, and a click tries again rather than every frame.
 #[test]
 #[ignore = "needs a GPU"]

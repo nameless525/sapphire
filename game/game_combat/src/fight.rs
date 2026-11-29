@@ -2107,6 +2107,15 @@ impl FightShow {
         Ok(())
     }
 
+    /// Whether `entity` is one of the arena's fighters the fixed step poses ([`FixedBodyRenderer`]): its own graph
+    /// player plays nothing, so it has no live state to show (M6 A9, T17b).
+    #[must_use]
+    pub fn posed_by_fixed_step(&self, entity: Entity) -> bool {
+        self.arena.as_ref().is_some_and(|arena| {
+            arena.fighters().zip(&self.fixed_fighters).any(|((at, _), fixed)| fixed.is_some() && at == entity)
+        })
+    }
+
     /// The characters playing `owner`'s graph here, as live link's graph trace and overrides reach them (M6
     /// A9), the player's or the first warrior's first, each with whether the fixed step poses it.
     /// `character_kind` is the playable kind the character draws as (`Content::character_kind`). A fighter

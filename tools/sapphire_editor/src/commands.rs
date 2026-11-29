@@ -268,6 +268,24 @@ pub enum Command {
     /// Picks a cue or a bus in the audio pane (M6 T18), whose slot then shows it: a cue's document opens and is the
     /// current one, as the browser's row opens it; a bus stays picked until the current document changes.
     SelectAudio(AudioPick),
+    /// Shows a part of the graph pane's graph (M6 T17b): the machines opened to reach it, outermost first, or none
+    /// for the layers, as a double-click on a node and the breadcrumb do.
+    GraphScope(Vec<String>),
+    /// Adds a transition to a machine of the graph pane's graph, from a state (or `*`) to a state, at the end of
+    /// its list, with a condition that never holds, as a wire drawn on the canvas does.
+    GraphConnect { machine: String, from: String, to: String },
+    /// Removes transitions of a machine of the graph pane's graph, by their places in its list, as one step.
+    GraphDisconnect { machine: String, transitions: Vec<usize> },
+    /// Sends a transition of the graph pane's graph to another state, keeping its condition and its place, as a
+    /// wire pulled onto another state does.
+    GraphRewire { machine: String, transition: usize, to: String },
+    /// Moves a transition of the graph pane's graph `by` places among its state's (-1 is one earlier).
+    GraphReorder { machine: String, transition: usize, by: i32 },
+    /// Puts nodes of the graph pane's graph where they're given in its layout, by their paths, as one step: what a
+    /// drag on the canvas lands.
+    GraphMove(Vec<(String, [f32; 2])>),
+    /// Takes the places of nodes the graph no longer has out of its layout.
+    GraphDropStale,
 
     /// Opens a pane, or shows it if it's a tab away.
     OpenPane(Pane),
@@ -404,6 +422,13 @@ impl Command {
             Self::PlayInGame(_) => "PlayInGame",
             Self::StopGame => "StopGame",
             Self::SelectAudio(_) => "SelectAudio",
+            Self::GraphScope(_) => "GraphScope",
+            Self::GraphConnect { .. } => "GraphConnect",
+            Self::GraphDisconnect { .. } => "GraphDisconnect",
+            Self::GraphRewire { .. } => "GraphRewire",
+            Self::GraphReorder { .. } => "GraphReorder",
+            Self::GraphMove(_) => "GraphMove",
+            Self::GraphDropStale => "GraphDropStale",
             Self::OpenPane(_) => "OpenPane",
             Self::ClosePane(_) => "ClosePane",
             Self::Split { .. } => "Split",
@@ -554,6 +579,19 @@ const COMMANDS: &[Registered] = registry! {
     "StopGame", "StopGame", None, "Stops the game";
     "SelectAudio", r#"SelectAudio(Bus("sfx"))"#, None,
         "Picks a cue (opening it) or a bus in the audio pane, as its row does";
+    "GraphScope", r#"GraphScope(["locomotion"])"#, None,
+        "Shows the layers of the graph pane's graph, or a machine reached through the machines named";
+    "GraphConnect", r#"GraphConnect(machine: "locomotion", from: "ground", to: "air")"#, None,
+        "Adds a transition between two states of the graph pane's graph, its condition never holding";
+    "GraphDisconnect", r#"GraphDisconnect(machine: "locomotion", transitions: [0])"#, None,
+        "Removes transitions of the graph pane's graph by their places";
+    "GraphRewire", r#"GraphRewire(machine: "locomotion", transition: 0, to: "air")"#, None,
+        "Sends a transition of the graph pane's graph to another state, keeping its condition";
+    "GraphReorder", r#"GraphReorder(machine: "locomotion", transition: 0, by: -1)"#, None,
+        "Moves a transition of the graph pane's graph earlier or later among its state's";
+    "GraphMove", r#"GraphMove([("machines[\"locomotion\"].states[\"ground\"]", (0.0, 0.0))])"#, None,
+        "Puts nodes of the graph pane's graph where given in its layout";
+    "GraphDropStale", "GraphDropStale", None, "Takes places of nodes the graph no longer has out of its layout";
     "OpenPane", "OpenPane(Viewport)", None, "Opens a pane";
     "ClosePane", "ClosePane(Viewport)", None, "Closes a pane";
     "Split", "Split(pane: Device, of: Preview, direction: Vertical)", None, "Splits a pane's tile with another pane";

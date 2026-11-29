@@ -133,6 +133,7 @@ fn a_document_reads_every_section() {
     let LayerMotion::Reactions(reactions) = &graph.layers[4].plays else { panic!("reactions") };
     assert_eq!(reactions[0].restart, 4, "the default");
     assert_eq!(graph.events[0].min_weight, 0.5, "the default");
+    assert_eq!(graph.events[1].min_weight, 0.8);
 }
 
 #[test]
@@ -845,9 +846,12 @@ fn a_fit_compiles_into_the_program_and_what_cant_play_is_refused() {
 }
 
 /// What the fixed step plays of a program (M6 A8): its presentation-only tables left out, the eyes, the impact,
-/// the fit (M6 A7) and the side variants, with the clips only they name, so it's the program of the same graph without them.
+/// the fit (M6 A7), the side variants and the events (M6 A6), with the clips only they name, so it's the program
+/// of the same graph without them.
 #[test]
 fn the_fixed_steps_program_is_the_graphs_without_its_presentation_only_tables() {
+    const EVENTS: &str = r#"(name: "footstep", from: Foot((foot: Left, contact: Down))),
+            (name: "swish", from: Clip("swish"), min_weight: 0.8),"#;
     let eyes = "eyes: Some((reach: (40.0, 20.0), hold: (30, 150), speed: 12.0)),";
     let text = document().replacen(
         BLINK_LINE,
@@ -857,16 +861,16 @@ fn the_fixed_steps_program_is_the_graphs_without_its_presentation_only_tables() 
     let mut full = AnimGraph::from_document(&text).expect("a good document");
     full.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
     let full = full.compile().unwrap_or_else(|error| panic!("{error}"));
-    // The same graph never given them: no variant, no clip for it, no eyes, no impact and no fit.
-    let plain = document().replacen(r#", variants: [(from: Behind, clip: "jab_behind")]"#, "", 1).replacen(
-        &format!(r#"(name: "jab_behind", source: "{TARGET}", target: "{SOURCE}"),"#),
-        "",
-        1,
-    );
+    // The same graph never given them: no variant, no clip for it, no eyes, no impact, no fit and no events.
+    let plain = document()
+        .replacen(r#", variants: [(from: Behind, clip: "jab_behind")]"#, "", 1)
+        .replacen(&format!(r#"(name: "jab_behind", source: "{TARGET}", target: "{SOURCE}"),"#), "", 1)
+        .replacen(EVENTS, "", 1);
     let mut plain = AnimGraph::from_document(&plain).expect("a good document");
     plain.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
     let plain = plain.compile().unwrap_or_else(|error| panic!("{error}"));
     assert_ne!(full.clips.len(), plain.clips.len(), "the variant's clip is the full program's");
+    assert_eq!(full.events.len(), 2, "the full program carries its events");
     let fixed = full.for_fixed_step();
     assert_eq!(fixed, plain, "the fixed step's program is the plain graph's, index for index");
     let cooked = |program: &GraphProgram| program.to_cooked().expect("cooks").to_vec();
@@ -947,9 +951,10 @@ fn too_many_of_a_thing_is_refused_by_its_list() {
 fn everything_wrong_is_named_at_once() {
     let text = document().replace(r#"start: "ground""#, r#"start: "x""#).replace("exit: 12", "exit: 999");
     let issues = AnimGraph::from_document(&text).expect("parses").check();
-    // The two, and the three nodes only presentation runs, which the cook refuses as the check does (a side
-    // variant is a presentation-only table, carried: M6 A8; traversal's mode is the fixed step's too: A16b).
-    assert_eq!(issues.len(), 5, "{issues:?}");
+    // The two, and the game slot only presentation fills, which the cook refuses as the check does (a side
+    // variant and the events are presentation-only tables, carried: M6 A8 and A6; traversal's mode is the fixed
+    // step's too: A16b).
+    assert_eq!(issues.len(), 3, "{issues:?}");
 }
 
 #[test]
@@ -1222,8 +1227,8 @@ fn an_additive_machine_layer_of_several_clips_compiles_at_twice_their_cost() {
     assert_eq!(added.cost.clips_sampled, program().cost.clips_sampled + 2);
 }
 
-/// An editor's check reports what the cook refuses, as the cook reports it: an event and a game slot are
-/// issues by their paths, not a cook's failure later (M6 A5c).
+/// An editor's check reports what the cook refuses, as the cook reports it: a game slot is an issue by its path,
+/// not a cook's failure later (M6 A5c). An event isn't one: it's a presentation-only table (M6 A6).
 #[test]
 fn the_check_reports_what_the_cook_refuses() {
     let graph = graph();
@@ -1232,12 +1237,13 @@ fn the_check_reports_what_the_cook_refuses() {
     };
     let checked = graph.check();
     assert_eq!(checked, cooked);
-    assert!(checked.iter().any(|issue| issue.path == r#"events["footstep"]"#), "{checked:?}");
+    assert!(checked.iter().all(|issue| !issue.path.starts_with("events")), "{checked:?}");
     assert!(checked.iter().any(|issue| issue.path == r#"parameters["aim"].from"#), "{checked:?}");
 }
 
 /// Compiling for `Target::Simulation` refuses, by path, every node only presentation may run, and nothing else:
-/// a side variant is a presentation-only table the fixed step skips, so it's carried (M6 A8).
+/// a side variant (M6 A8) and an event (M6 A6) are presentation-only tables the fixed step skips, so they're
+/// carried.
 #[test]
 fn a_simulation_compile_refuses_what_only_presentation_runs() {
     let graph = graph();
@@ -1245,18 +1251,15 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
         panic!("it holds presentation's nodes")
     };
     let paths: Vec<&str> = issues.iter().map(|issue| issue.path.as_str()).collect();
-    assert_eq!(paths, [r#"parameters["aim"].from"#, r#"events["footstep"]"#, r#"events["swish"]"#,]);
+    assert_eq!(paths, [r#"parameters["aim"].from"#]);
     assert_eq!(graph.compile().expect("presentation runs them").target, Target::Presentation);
-    // Without them, it compiles for the fixed step, and says so. Traversal's mode stays: the fixed step reads
+    // Without it, it compiles for the fixed step, and says so. Traversal's mode stays: the fixed step reads
     // the controller's (M6 A16b).
-    let text = document()
-        .replacen(r#"(name: "aim", from: Game("aim")),"#, r#"(name: "aim", from: Locomotion(Speed)),"#, 1)
-        .replacen(
-            r#"(name: "footstep", from: Foot((foot: Left, contact: Down))),
-            (name: "swish", from: Clip("swish"), min_weight: 0.8),"#,
-            "",
-            1,
-        );
+    let text = document().replacen(
+        r#"(name: "aim", from: Game("aim")),"#,
+        r#"(name: "aim", from: Locomotion(Speed)),"#,
+        1,
+    );
     let mut plain = AnimGraph::from_document(&text).expect("reads");
     plain.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
     let program = plain.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
@@ -1264,6 +1267,7 @@ fn a_simulation_compile_refuses_what_only_presentation_runs() {
     assert_eq!(GraphProgram::read(&program.to_cooked().expect("cooks")).expect("reads"), program);
     let jab = program.moves.iter().find(|row| row.name == "jab").expect("the jab's row");
     assert!(jab.variants[Side::Behind as usize].is_some(), "the fixed step's program carries the variant");
+    assert_eq!(program.events.len(), 2, "and the events, which `for_fixed_step` leaves out");
 }
 
 #[test]

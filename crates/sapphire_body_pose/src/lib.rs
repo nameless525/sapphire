@@ -26,9 +26,9 @@ pub use graph::{
     FixedBodyPolicy,
 };
 pub use graph::{
-    ClipSource, CombatInput, FixedGraphHistory, GraphBindError, GraphBinding, GraphHistoryError, GraphInput,
-    GraphPlayer, GraphSnapshot, GraphStats, GraphStepStamp, HitTaken, LayerTrace, LocomotionInput, MAX_HITS,
-    OverrideError, ParameterTrace, ReactionInput,
+    ClipSource, CombatInput, FiredEvent, FiredFoot, FixedGraphHistory, GraphBindError, GraphBinding,
+    GraphHistoryError, GraphInput, GraphPlayer, GraphSnapshot, GraphStats, GraphStepStamp, HitTaken,
+    LayerTrace, LocomotionInput, MAX_FIRED_EVENTS, MAX_HITS, OverrideError, ParameterTrace, ReactionInput,
 };
 pub use ik::{
     AimGoal, ArmBones, AuthoredFootMotion, CharacterIk, EyeDrive, EyeRig, FeetInput, FootContact, FootGround,

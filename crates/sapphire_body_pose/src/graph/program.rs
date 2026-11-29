@@ -281,7 +281,8 @@ impl GraphBinding {
                 name: Name::intern(&event.name),
                 from: match &event.from {
                     v2::program::ProgramEventSource::Foot { foot, contact } => {
-                        EventFrom::Foot { foot: bone(*foot), marker: marker(*contact) }
+                        let joint = find_joint(bone(*foot)).map(|joint| joint as u16);
+                        EventFrom::Foot { foot: bone(*foot), marker: marker(*contact), joint }
                     }
                     v2::program::ProgramEventSource::Clip(name) => EventFrom::Clip(name.clone()),
                 },

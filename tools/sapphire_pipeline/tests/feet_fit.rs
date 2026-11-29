@@ -624,3 +624,301 @@ fn the_heroines_planted_feet_keep_pace_with_the_controller() {
     }
     assert!(over.is_empty(), "{over:?}");
 }
+
+/// Her cooked gaits land each foot once a loop (M6 A6's second review), as footsteps read their markers: her
+/// forward gaits land the left heel at the loop's seam, which the cook leaves unmarked (its markers start at
+/// tick 1), so footsteps read a `Down` at tick 0 where a looping track starts planted and its last marker is
+/// `Up`. `-- --nocapture` prints each gait's counts, the cook's own and as read.
+#[test]
+fn her_cooked_gaits_land_each_foot_once_a_loop() {
+    use sapphire_assets::clip::{ArchivedMarker, Marker};
+    use sapphire_assets::rig::HumanBone;
+
+    let heroine = Heroine::load();
+    let mut wrong = Vec::new();
+    for gait in ["walk_slow", "walk", "jog", "run", "walk_back", "strafe_left", "strafe_right"] {
+        let id = heroine.program.clips.iter().find(|clip| clip.name == gait).expect("her gait").id;
+        let (_, bytes) = heroine.clips.iter().find(|(found, _)| *found == id).expect("cooked");
+        let clip = Clip::read(bytes).expect("a clip");
+        for foot in [HumanBone::LeftFoot, HumanBone::RightFoot] {
+            let track = clip.contacts.iter().find(|track| track.foot == foot).expect("a track for each foot");
+            let cooked = track.markers.iter().filter(|found| found.marker == ArchivedMarker::Down).count();
+            let read = sapphire_anim::graph::foot_markers(track, true)
+                .filter(|&(_, marker)| marker == Marker::Down)
+                .count();
+            println!(
+                "{gait:<13} {foot:?}: {cooked} Down cooked, {read} read, planted at its start: {}",
+                track.planted
+            );
+            if read != 1 {
+                wrong.push(format!("{gait} {foot:?}: {read}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "a foot not landing once a loop: {wrong:?}");
+}
+
+/// Prints each of her landing shots' and step-publishing moves' foot tracks (M6 A6's third review): whether
+/// the foot starts planted, and each marker at its tick. `-- --nocapture --ignored` shows it.
+#[test]
+#[ignore = "a print"]
+fn print_her_landing_and_move_tracks() {
+    use sapphire_assets::clip::ArchivedMarker;
+
+    let heroine = Heroine::load();
+    for name in [
+        "jump_prepare",
+        "air",
+        "air_run",
+        "land",
+        "land_move",
+        "land_run",
+        "land_accel",
+        "light_1",
+        "light_2",
+        "skill",
+        "mantle_low",
+        "mantle_high",
+        "vault",
+    ] {
+        let Some(id) = heroine.program.clips.iter().find(|clip| clip.name == name).map(|clip| clip.id) else {
+            println!("{name}: not in her graph");
+            continue;
+        };
+        let (_, bytes) = heroine.clips.iter().find(|(found, _)| *found == id).expect("cooked");
+        let clip = Clip::read(bytes).expect("a clip");
+        for track in clip.contacts.iter() {
+            let markers: Vec<String> = track
+                .markers
+                .iter()
+                .map(|found| {
+                    let kind = if found.marker == ArchivedMarker::Down { "Down" } else { "Up" };
+                    format!("{kind}@{}", found.tick.to_native())
+                })
+                .collect();
+            println!(
+                "{name:<12} {:?} {} ticks: planted {}, {}",
+                track.foot,
+                clip.duration() * TICK_HZ as f32,
+                track.planted,
+                markers.join(" ")
+            );
+        }
+    }
+}
+
+/// A landing as `humanoid::Script::jump` scripts one, `per` ticks a frame: standing, up to `speed`, preparing,
+/// `air` frames airborne, landing at `land` m/s, then `after` frames on at it; with the ticks it starts preparing
+/// and touches down at.
+fn landing_inputs(
+    (speed, departure, land): (f32, f32, f32),
+    air: usize,
+    after: usize,
+    per: f64,
+) -> (Vec<GraphInput>, f64, f64) {
+    use sapphire_anim::LocomotionInput;
+    let still = LocomotionInput {
+        speed: 0.0,
+        direction: 0.0,
+        grounded: true,
+        landed: false,
+        preparing_jump: false,
+        moving_jump_preparation: None,
+        departure_speed: None,
+        touchdown_forward_speed: None,
+        traversal: sapphire_assets::graph::v2::TraversalMode::None,
+    };
+    let moving = |speed: f32| LocomotionInput { speed, ..still };
+    let mut frames = Vec::new();
+    frames.extend(std::iter::repeat_n(still, 10));
+    frames.extend((1..=10).map(|frame| moving(speed * frame as f32 / 10.0)));
+    let takeoff = frames.len() as f64 * per + 1.0;
+    frames.extend((0..4).map(|frame| LocomotionInput {
+        preparing_jump: true,
+        moving_jump_preparation: (speed > 0.0).then_some(frame as f32 / 4.0),
+        ..moving(speed)
+    }));
+    frames.extend(std::iter::repeat_n(
+        LocomotionInput { grounded: false, departure_speed: Some(departure), ..moving(speed) },
+        air,
+    ));
+    let touchdown = frames.len() as f64 * per + 1.0;
+    frames.push(LocomotionInput {
+        landed: true,
+        touchdown_forward_speed: Some(land),
+        departure_speed: Some(departure),
+        ..moving(land)
+    });
+    frames.extend(std::iter::repeat_n(moving(land), after));
+    let inputs = frames
+        .into_iter()
+        .enumerate()
+        .map(|(frame, locomotion)| GraphInput {
+            ticks: frame as f64 * per + 1.0,
+            locomotion,
+            ..GraphInput::default()
+        })
+        .collect();
+    (inputs, takeoff, touchdown)
+}
+
+/// Her player on her shipped graph and cooked clips, as `measure` binds it, with no IK.
+fn her_player(heroine: &Heroine, table: &Table<'_>) -> GraphPlayer {
+    let skeleton = Skeleton::read(&heroine.skeleton).expect("a skeleton");
+    let rig = CharacterRig::read(&heroine.rig).expect("a rig");
+    let constraints: Vec<_> = rig.constraints.iter().map(ArchivedConstraint::to_native_constraint).collect();
+    let pose = CharacterPose::try_new(skeleton, &heroine.binds, &constraints, heroine.morph_defaults.clone())
+        .expect("a pose");
+    let binding = GraphBinding::from_program(
+        &heroine.program,
+        skeleton,
+        Some(rig),
+        heroine.morph_defaults.len(),
+        table,
+    )
+    .expect("it binds");
+    GraphPlayer::new(Arc::new(binding), pose, 1)
+}
+
+/// Her real landing's footsteps (M6 A6's third to fifth rounds), on her cooked shots through her shipped graph,
+/// recorded from the jump's preparation: nothing sounds in the air; the foot her shots start planted on sounds on
+/// the touchdown's frame; the plant the landing hands over to `ground` on (three ticks in below run speed) sounds
+/// once, not never; and each foot sounds after the touchdown. Landing at 1.0 to 6.0 m/s, `land_run` weighed in
+/// from a run, and with catches that gain speed (`land_accel` weighed in), every footstep from the touchdown to a
+/// second on alternates feet: a plant lost or sent twice shows as one foot twice running. A landing into a stop
+/// plays its landing out at two ticks a frame, pinned to L0 R6 L14 from 3 m/s and L0 R8 L14 from 5; at one it
+/// hands over to the footless idle at tick 3 and sounds its touchdown alone, a limit `GraphPlayer::events` names.
+/// Each case is played at one tick a frame and at two (30 fps): between `land_move`'s and
+/// `land_run`'s fades her left sounded again at the hand-over until a landing's shots paired their plants by order
+/// and a state left carried only a plant it would pass within the frame. The catch from 0.6 m/s to 5.0 is the
+/// limit `GraphPlayer::events` names, its right sent again by the gait the hand-over's phase match starts: that one
+/// pair, and only it, may repeat, on ticks 4 and 18 at both rates. Every 0.05 m/s from 1.2 to 2.2 is landed too,
+/// where her slow landings' right is carried at the hand-over or not. `-- --nocapture` prints each case.
+#[test]
+fn her_cooked_landing_steps_each_foot_once() {
+    let heroine = Heroine::load();
+    let table = Table(
+        heroine.clips.iter().map(|(id, bytes)| (*id, Clip::read(bytes).expect("a clip"))).collect::<Vec<_>>(),
+    );
+    let mut cases: Vec<(f32, f32, f32)> =
+        (0..=25).map(|step| 1.0 + step as f32 * 0.2).map(|v| (v, v, v)).collect();
+    // Every 0.05 m/s from 1.2 to 2.2, where her slow landings' right is carried at the hand-over or not.
+    cases.extend((0..=20).map(|step| 120 + 5 * step).filter(|cents| cents % 20 != 0).map(|cents| {
+        let v = cents as f32 / 100.0;
+        (v, v, v)
+    }));
+    // Departures under 2.2 m/s touching down over 4.8: the accelerating catch.
+    cases.extend([(1.0, 1.0, 5.6), (0.6, 0.6, 5.0), (2.0, 2.0, 4.9)]);
+    // Landing into a stop, the stick let go at the touchdown.
+    cases.extend([(3.0, 3.0, 0.0), (5.0, 5.0, 0.0)]);
+    let tenths = |speed: f32| (speed * 10.0).round() as i32;
+    let known = |speed: f32, land: f32| (tenths(speed), tenths(land)) == (6, 50);
+    let mut wrong = Vec::new();
+    for ((speed, departure, land), per) in cases.iter().flat_map(|&case| [(case, 1.0), (case, 2.0)]) {
+        let (inputs, takeoff, touchdown) = landing_inputs((speed, departure, land), 12, 60, per);
+        let mut player = her_player(&heroine, &table);
+        let (mut fired, mut flying) = (Vec::new(), Vec::new());
+        for input in &inputs {
+            player.evaluate_with_support(input, &table, 0, None, None);
+            player.finish();
+            for foot in player.events().iter().filter_map(|event| event.foot) {
+                if input.ticks >= touchdown {
+                    fired.push((input.ticks - touchdown, foot.foot));
+                } else if input.ticks >= takeoff && !input.locomotion.grounded {
+                    flying.push((input.ticks - touchdown, foot.foot));
+                }
+            }
+        }
+        let case = format!("{speed:.1}/{land:.1} at {per} a frame");
+        println!(
+            "{speed:.1} m/s, landing at {land:.1}, {per} ticks a frame: {fired:?}, in the air {flying:?}"
+        );
+        if !flying.is_empty() {
+            wrong.push(format!("{case}: sounded in the air, {flying:?}"));
+        }
+        let first = fired.first().map(|&(at, _)| at);
+        if first != Some(0.0) {
+            wrong.push(format!("{case}: no footstep on the touchdown's frame, first {first:?}"));
+        }
+        // A stop at one tick a frame hands over to the idle before `land_move`'s right comes down: a limit.
+        let stopped = land == 0.0 && per == 1.0;
+        if stopped && fired != [(0.0, sapphire_assets::graph::v2::Foot::Left)] {
+            wrong.push(format!("{case}: a stop sounds its touchdown alone, not {fired:?}"));
+        }
+        // At two ticks a frame a stop plays its landing out, and sounds its plants in turn.
+        if land == 0.0 && per == 2.0 {
+            use sapphire_assets::graph::v2::Foot::{Left, Right};
+            let right = if speed == 3.0 { 6.0 } else { 8.0 };
+            if fired != [(0.0, Left), (right, Right), (14.0, Left)] {
+                wrong.push(format!("{case}: a stop played out sounds L0 R{right} L14, not {fired:?}"));
+            }
+        }
+        for foot in [sapphire_assets::graph::v2::Foot::Left, sapphire_assets::graph::v2::Foot::Right] {
+            if !stopped && !fired.iter().any(|&(_, fired)| fired == foot) {
+                wrong.push(format!("{case}: {foot:?} never sounded after the touchdown"));
+            }
+        }
+        let twice: Vec<_> = fired.windows(2).filter(|pair| pair[0].1 == pair[1].1).collect();
+        let right = sapphire_assets::graph::v2::Foot::Right;
+        let allowed = known(speed, land)
+            && match twice.as_slice() {
+                [[(at, first), (then, second)]] => {
+                    (*first, *second) == (right, right) && (*at, *then) == (4.0, 18.0)
+                }
+                _ => false,
+            };
+        if !twice.is_empty() && !allowed {
+            wrong.push(format!("{case}: one foot twice running, {twice:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Her moves that publish the simulation's `step` (`player.moves.ron`), at their ticks.
+const HER_STEPS: [(&str, u16); 6] =
+    [("light_1", 11), ("light_2", 11), ("skill", 31), ("mantle_low", 20), ("mantle_high", 30), ("vault", 29)];
+
+/// Within this many ticks of a move's `step`, a marker of her move's clip is that step: her low mantle's right foot
+/// lands at 14, six ticks before the move publishes its `step`, a tenth of a second.
+const NEAR_STEP: u16 = 8;
+
+/// Each of her moves' `step` (M6 A6's third review) is heard once: while a move whose clip has foot markers shows,
+/// her pose judges her feet and the simulation's `step` is silenced, so such a clip lands a foot near the step's
+/// tick; a clip with none leaves the simulation's `step` to sound. `-- --nocapture` prints each clip's markers
+/// beside its move's `step`.
+#[test]
+fn her_moves_steps_are_heard_from_a_marker_or_the_simulation() {
+    use sapphire_assets::clip::Marker;
+
+    let heroine = Heroine::load();
+    let moves = std::fs::read_to_string(content().join("combat/player/player.moves.ron")).expect("her moves");
+    let mut wrong = Vec::new();
+    for (name, step) in HER_STEPS {
+        assert!(moves.contains(&format!("(name: \"step\", at: {step})")), "{name}'s step at {step}");
+        let id = heroine.program.clips.iter().find(|clip| clip.name == name).expect("her move's clip").id;
+        let (_, bytes) = heroine.clips.iter().find(|(found, _)| *found == id).expect("cooked");
+        let clip = Clip::read(bytes).expect("a clip");
+        let markers: Vec<(f32, Marker, HumanBone)> = clip
+            .contacts
+            .iter()
+            .flat_map(|track| {
+                sapphire_anim::graph::foot_markers(track, false)
+                    .map(move |(tick, marker)| (tick, marker, track.foot))
+            })
+            .collect();
+        let downs: Vec<_> = markers.iter().filter(|(_, marker, _)| *marker == Marker::Down).collect();
+        let near = downs.iter().any(|(tick, _, _)| (tick - f32::from(step)).abs() <= f32::from(NEAR_STEP));
+        let heard = if markers.is_empty() {
+            "the simulation's step"
+        } else if near {
+            "a marker"
+        } else {
+            "nothing"
+        };
+        println!("{name:<12} step at {step:>2}: markers {markers:?}, heard from {heard}");
+        if !markers.is_empty() && !near {
+            wrong.push(format!("{name}: step at {step}, Downs {downs:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "a move's step silenced with no marker near it: {wrong:?}");
+}

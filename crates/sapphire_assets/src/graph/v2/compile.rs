@@ -289,7 +289,7 @@ pub fn compile_for(graph: &AnimGraph, target: Target) -> Result<GraphProgram, Co
     let layers_start = program.ops.len() as u16;
     let clips_sampled = compile_layers(graph, &names, &placements, &mut program, &state_cost, &mut issues);
     program.layers = Span { start: layers_start, len: program.ops.len() as u16 - layers_start };
-    compile_events(graph, target, &mut program, &mut issues);
+    compile_events(graph, &mut program, &mut issues);
     if let Some(blink) = &graph.blink {
         check_blink(blink, &mut issues);
     }
@@ -951,17 +951,11 @@ fn compile_layers(
     cost
 }
 
-fn compile_events(graph: &AnimGraph, target: Target, program: &mut GraphProgram, issues: &mut Issues) {
+/// A program's events: a presentation-only table (M6 A6), carried for either target and cleared for the fixed step
+/// ([`GraphProgram::for_fixed_step`]), since they go to presentation's notifies and never the simulation.
+fn compile_events(graph: &AnimGraph, program: &mut GraphProgram, issues: &mut Issues) {
     issues.limit("events", graph.events.len(), MAX_EVENTS);
     issues.names("events", graph.events.iter().map(|event| event.name.as_str()));
-    if target == Target::Simulation {
-        for event in &graph.events {
-            issues.push(
-                named("events", &event.name),
-                "an event goes to presentation's notifies, never the simulation",
-            );
-        }
-    }
     let printable = |name: &str| {
         !name.is_empty() && name.len() <= MAX_EVENT_NAME && name.bytes().all(|byte| byte.is_ascii_graphic())
     };

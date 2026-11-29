@@ -404,14 +404,38 @@ struct BoundEvent {
 
 #[derive(Clone, Debug)]
 enum EventFrom {
-    /// A contact marker of a foot's track.
-    Foot { foot: HumanBone, marker: sapphire_assets::clip::Marker },
+    /// A contact marker of a foot's track, and the foot's joint in the rig, if it maps one.
+    Foot { foot: HumanBone, marker: sapphire_assets::clip::Marker, joint: Option<u16> },
     /// A clip's own event of this name.
     Clip(String),
 }
 
 /// The most events a frame keeps for presentation to read; past it they're counted.
 pub const MAX_FIRED_EVENTS: usize = 16;
+
+/// An event the last evaluation sent (M6 A6): its name, and for a foot's contact marker which foot and its
+/// joint, whose pose after [`GraphPlayer::finish`] (and IK, which plants it) says where the foot stands and
+/// which way it points. Plain data of a fixed size, so a frame's events are a fixed array and reading them
+/// allocates nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiredEvent {
+    pub name: Name,
+    /// The foot whose marker sent it: `None` for a clip's own event.
+    pub foot: Option<FiredFoot>,
+}
+
+/// The foot a [`FiredEvent`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiredFoot {
+    pub foot: v2::Foot,
+    pub contact: v2::Contact,
+    /// The foot's joint in the pose: `None` for a rig whose humanoid map names no such foot.
+    pub joint: Option<u16>,
+}
+
+impl FiredEvent {
+    const NONE: Self = Self { name: Name::new(""), foot: None };
+}
 
 #[derive(Clone, Copy, Debug)]
 struct OneShot {
@@ -713,6 +737,22 @@ impl GraphBinding {
         }
     }
 
+    /// Where `synced_position` plays `tick` of `clip`, as the phase it takes there.
+    fn synced_phase(&self, clip: &ArchivedClip, group: Option<u8>, tick: f32) -> f32 {
+        let ticks = f32::from(clip.ticks.to_native());
+        if ticks <= 0.0 {
+            return 0.0;
+        }
+        let offset = group
+            .and_then(|group| self.sync.get(usize::from(group)))
+            .and_then(|&(foot, marker)| {
+                let track = clip.contacts.iter().find(|track| track.foot == foot)?;
+                track.markers.iter().find(|found| is_marker(&found.marker, marker))
+            })
+            .map_or(0.0, |found| f32::from(found.tick.to_native()));
+        ((tick - offset) / ticks).rem_euclid(1.0)
+    }
+
     fn clip<'a, C: ClipSource + ?Sized>(&self, clips: &'a C, index: u16) -> Option<&'a ArchivedClip> {
         clips.clip(self.clips[usize::from(index)])
     }
@@ -911,6 +951,16 @@ impl Moment {
     fn at(ticks: f64, phase: f32, combat: f64) -> Self {
         Self { ticks, phase, combat, reference: false }
     }
+
+    /// A sliver past this moment, on toward `next`: where a state left at this moment is judged to, so its window
+    /// takes in the exit's own tick (M6 A6's third review).
+    fn just_past(self, next: Self) -> Self {
+        const SLIVER: f64 = 1.0e-3;
+        let span = next.ticks - self.ticks;
+        let share = if span > 0.0 { (SLIVER / span) as f32 } else { 0.0 };
+        let turned = (next.phase - self.phase).rem_euclid(1.0) * share;
+        Self::at(self.ticks + SLIVER, (self.phase + turned).rem_euclid(1.0), self.combat + SLIVER)
+    }
 }
 
 /// A pose and its morph weights.
@@ -998,9 +1048,22 @@ pub struct GraphPlayer {
     /// [`Self::set_override`].
     overrides: Overrides,
     /// The events this frame sent, and how many didn't fit.
-    fired: [Name; MAX_FIRED_EVENTS],
+    fired: [FiredEvent; MAX_FIRED_EVENTS],
     fired_count: usize,
     dropped_events: u32,
+    /// For each of the graph's events, how far ahead of the clip a placed foot's marker last lay (M6 A6): a
+    /// blend's or a landing's, in cycles or clip lengths, `NaN` where none was. It fires as that goes from ahead
+    /// to behind. Presentation's alone, as the events are.
+    placed: [f32; v2::MAX_EVENTS],
+    /// Where each of `placed` was judged (M6 A6's third review): a place from another layer op, state or start (a
+    /// landing's in clip lengths, the gait's after it in cycles) says nothing about this one.
+    placed_in: [PlacedIn; v2::MAX_EVENTS],
+    /// The layers as the base's last change left them, its state, start, blend and a landing's shots as they
+    /// were, until the next frame that sends events judges that state up to and including its exit (M6 A6's third
+    /// review). Plain data, so a change copies it and allocates nothing.
+    left: Option<Layers>,
+    /// Whether the last frame that sent events judged a foot's markers for them (M6 A6's third review).
+    judged_feet: bool,
     /// When the pose was last drawn, on the clock. `None` before the first frame.
     drawn: Option<f64>,
     key: Option<Key>,
@@ -1084,9 +1147,13 @@ impl GraphPlayer {
             registers: [frame.clone(), frame],
             slots: [0.0; MAX_GAME_SLOTS],
             overrides: Overrides::NONE,
-            fired: [Name::new(""); MAX_FIRED_EVENTS],
+            fired: [FiredEvent::NONE; MAX_FIRED_EVENTS],
             fired_count: 0,
             dropped_events: 0,
+            placed: [f32::NAN; v2::MAX_EVENTS],
+            placed_in: [NOWHERE; v2::MAX_EVENTS],
+            left: None,
+            judged_feet: false,
             sampled: pose.rest().to_vec(),
             delta: pose.rest().to_vec(),
             graph,
@@ -1417,6 +1484,11 @@ impl GraphPlayer {
 
     /// This frame stands alone: the layers take what `input` says at once, with nothing decaying.
     fn start_over(&mut self, input: &GraphInput, clips: &(impl ClipSource + ?Sized)) {
+        // A cut or a teleport sends nothing for the jump, and a place from before it says nothing after.
+        self.placed = [f32::NAN; v2::MAX_EVENTS];
+        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
+        self.left = None;
+        self.judged_feet = false;
         self.adopt_replacement();
         self.gather_started = None;
         self.footwork = None;
@@ -1609,10 +1681,11 @@ impl GraphPlayer {
             let was_landing = self.layers.landing.is_some();
             self.landing_step = None;
             let before = Arc::clone(&self.graph);
+            let left = self.layers.clone();
             // A move that's playing keeps its clip to its end: no new graph under it.
-            if self.layers.combat.is_none() {
-                self.adopt_replacement();
-            }
+            let adopted = self.layers.combat.is_none() && self.adopt_replacement();
+            // The state left, for its exit: a replaced graph's states aren't this one's.
+            self.left = (!adopted).then_some(left);
             self.layers.state = self.graph.state_like(&before, change.to).unwrap_or(self.graph.start);
             // The catch already supplies the load. Pick up the preparation as the heels roll
             // so a repeated jump rises from the drawn pose instead of going back through guard.
@@ -1920,6 +1993,10 @@ impl GraphPlayer {
     fn adopt_replacement(&mut self) -> bool {
         let Some(new) = self.replacement.take() else { return false };
         let old = std::mem::replace(&mut self.graph, new);
+        // A state left and a place judged are the old graph's indices, which say nothing in this one: a state
+        // left on a frozen clock and not yet judged is never judged against the new graph's states.
+        self.left = None;
+        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
         self.layers.state = self.graph.state_like(&old, self.layers.state).unwrap_or(self.graph.start);
         // A layer the new graph starts begins when the old graph's last frame was drawn.
         let starts = self.graph.layer_starts(self.drawn.unwrap_or(0.0));
@@ -2257,10 +2334,64 @@ impl GraphPlayer {
     }
 
     /// The events the last evaluation sent, in the order the graph names them, each once: none from a
-    /// frame with nothing to do.
+    /// frame with nothing to do, none on a pinned player (a fixed step's), and none from a program compiled
+    /// for the fixed step as a fixed body binds it (`GraphProgram::for_fixed_step` leaves them out).
+    ///
+    /// **Once a contact, at any speed and through any hold.** An evaluation sends what the clips it shows
+    /// passed from the last pose drawn to this one: each clip's ticks in `[then, now)` on the owner's clock,
+    /// half open, and only when that clock moved (`dt > 0`). So the windows of successive frames tile the clock
+    /// with no gap and no overlap: at 0.5× a contact falls in exactly one of twice as many frames; a frozen
+    /// clock (hitstop's `EntityClock` held) evaluates nothing new and sends nothing, and the first frame after
+    /// the thaw takes the window from where the hold began, so a contact the hold stood on fires once, then. A
+    /// cut or a teleport starts over and sends nothing for the jump. Which clips count is the pose shown, so a
+    /// layer's fade can move a marker over or under an event's `min_weight` between frames, never send it twice.
+    /// A blend's and a landing's feet step from their heaviest stepping clip, placed by the clips stepping together
+    /// and fired as the clock passes that place, exactly once each time it does, wherever the weights move it
+    /// (`Layers::passes`), and a place is judged only against the last one in the same layer op, state and start. A
+    /// state begun as the frame began places its markers at its start first, so its first frame fires what it passes:
+    /// a landing's foot that its shots start planted on lands on its first tick. A state the base left as the frame
+    /// began is judged up to and including its exit, so a plant on the hand-over tick fires once, and a plant still
+    /// ahead in it that the state it went to already has behind it fires then, at the hand-over, if the state left
+    /// would itself have passed it within the frame. **The limits:** a place the weights swing back past the clock,
+    /// faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than half its
+    /// cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes it); only
+    /// the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a replaced
+    /// graph comes in, judges nothing past its last frame; a state's first frame places its markers at its start by
+    /// this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that gains speed
+    /// from a slow departure can hand over to a gait whose phase has a foot still to land that the landing already
+    /// landed, which then sounds again: her catch from 0.6 m/s to 5.0 sends her right on its fourth tick and again 14
+    /// ticks on, as the hand-over's phase match (no receiving foot, held to v1's by A5b's and A5c's pins) starts the
+    /// gait with it in swing. A landing into a stop, the stick let go at the touchdown, plays a different pose at
+    /// each rate: the hand-over's `smoothed_speed >= 1.0` is read at the first drawn tick at or after `ready`, so at
+    /// one tick a frame she hands over at tick 3 to the idle, which has no foot track, before `land_move`'s right
+    /// comes down, and her stops from 3 and 5 m/s sound their touchdown alone; at two the speed is under 1.0 by then,
+    /// the landing plays out, and they sound L0 R6 L14 and L0 R8 L14. The footsteps follow each pose; the event rule
+    /// is the same at both rates, and the stop is left as a limit, the landing's hand-over's. A plant still ahead in
+    /// the state left is carried only if that state would pass it within the frame, so a frame of 10 ticks or more
+    /// across a landing's hand-over carries a plant that many ticks off (round 5's double at 4.4 m/s, the left still
+    /// planted), and one under a frame off but over a tick is carried at two ticks a frame and not at one; and the
+    /// frame's end is read in whichever shot is heaviest then, so a heaviest shot changing within the hand-over's
+    /// frame reads another shot's plant. A turn's hand-off re-phases a blend within its own state, and the place's
+    /// jump reads as a crossing, so a plant can sound at the jump, or again when the phase steps back past one just
+    /// sent. A rebound's state starts two ticks before its frame, so it gets no start placement and its first frame
+    /// fires only a carry.
     #[must_use]
-    pub fn events(&self) -> &[Name] {
+    pub fn events(&self) -> &[FiredEvent] {
         &self.fired[..self.fired_count]
+    }
+
+    /// Whether the last frame that sent events judged a foot's contact markers for them (M6 A6's third review):
+    /// the clip it shows a foot's events from has markers, heavy enough. A fighter whose pose did hears its plants
+    /// from them, not from a move's `step`, which still plays while a move clip with no markers shows.
+    #[must_use]
+    pub fn judged_feet(&self) -> bool {
+        self.judged_feet
+    }
+
+    /// Whether the last evaluation sent an event of this name.
+    #[must_use]
+    pub fn sent(&self, name: Name) -> bool {
+        self.events().iter().any(|event| event.name == name)
     }
 
     /// Events that fired past [`MAX_FIRED_EVENTS`] in one frame, all told.
@@ -2272,11 +2403,30 @@ impl GraphPlayer {
     /// The graph's events whose foot markers or clip ticks the clips playing passed from `then` to
     /// `now`, each at most once, from a clip weighing at least the event's `min_weight`.
     fn fire_events(&mut self, then: Moment, now: Moment, clips: &(impl ClipSource + ?Sized)) {
+        let left = self.left.take();
         let graph = &*self.graph;
-        if graph.events.is_empty() {
+        // Events are presentation's: a pinned player runs a fixed step's history and sends none.
+        if graph.events.is_empty() || self.layers.math == PoseMath::Pinned {
+            self.judged_feet = false;
             return;
         }
         let mut sent = 0_u64;
+        // The events a placed marker was judged for this frame: the others' places are forgotten.
+        let mut seen = 0_u64;
+        let mut judged = false;
+        let placed = &mut self.placed;
+        let placed_in = &mut self.placed_in;
+        // The layer op, state and start whose places are judged, and the state the base left, whose places a
+        // state begun in its place takes over.
+        let judging = std::cell::Cell::new(NOWHERE);
+        let handed = std::cell::Cell::new(None::<PlacedIn>);
+        // The marker each placed event followed, and where the state the base left puts it as this frame ends
+        // (M6 A6's fifth review): a plant still ahead at the hand-over is carried only if that state would have
+        // passed it within the frame, so at two ticks a frame a plant several ticks off isn't. `probing` marks the
+        // pass that reads it, which sends and judges nothing.
+        let mut followed = [f32::NAN; v2::MAX_EVENTS];
+        let mut beyond = [f32::NAN; v2::MAX_EVENTS];
+        let probing = std::cell::Cell::new(false);
         let layers = &self.layers;
         let entry = layers.combat.map(|playing| playing.shown(graph));
         // The op whose clips are visited: the override ops above it hide its feet.
@@ -2293,37 +2443,72 @@ impl GraphPlayer {
                 _ => left,
             })
         };
-        // A clip at `weight` in its layer, under the layer's mask: a foot's marker weighs what the mask
-        // and the override ops above leave of it at the foot, a clip's own event the clip's whole weight.
+        // A clip under its layer's mask, its own events at `events` (its weight in the layer) and its feet's
+        // markers at `feet`, `None` for a visit that sends none of that kind: a foot's marker weighs what the
+        // mask and the override ops above leave of `feet` at the foot, a clip's own event its whole weight.
+        // A blend's or a landing's feet are its heaviest stepping clip's, at the stepping clips' share of the
+        // state, and where they're placed together `feet_at` says how far ahead a foot's marker lies, judged
+        // against where it lay last frame in place of the clip's own window ([`Layers::passes`]).
         let mut visit = |clip: &ArchivedClip,
-                         weight: f32,
+                         (events, feet): (Option<f32>, Option<f32>),
                          mask: Option<&JointMask>,
                          from: f32,
                          to: f32,
-                         looping: bool| {
+                         reads: Reads,
+                         feet_at: FeetAt<'_>| {
             for (index, event) in graph.events.iter().enumerate() {
-                if sent & (1 << index) != 0 || weight < event.min_weight {
+                if probing.get() {
+                    if let (EventFrom::Foot { foot, marker, .. }, Some(feet_at)) = (&event.from, feet_at)
+                        && !followed[index].is_nan()
+                    {
+                        beyond[index] = feet_at(*foot, *marker, followed[index]);
+                    }
+                    continue;
+                }
+                if sent & (1 << index) != 0 {
                     continue;
                 }
                 let passed = match &event.from {
-                    EventFrom::Foot { foot, marker } => clip
-                        .contacts
-                        .iter()
-                        .filter(|track| {
-                            let joint = usize::from(track.joint.to_native());
-                            let at_foot =
-                                mask.map_or(1.0, |mask| mask.weight(joint)) * showing(visiting.get(), joint);
-                            track.foot == *foot && weight * at_foot >= event.min_weight
-                        })
-                        .flat_map(|track| track.markers.iter())
-                        .any(|found| {
-                            is_marker(&found.marker, *marker)
-                                && crossed(f32::from(found.tick.to_native()), from, to, looping)
-                        }),
-                    EventFrom::Clip(name) => clip.events.iter().any(|found| {
-                        found.name.as_str() == name
-                            && crossed(f32::from(found.tick.to_native()), from, to, looping)
-                    }),
+                    EventFrom::Foot { foot, marker, .. } => {
+                        let Some(feet) = feet.filter(|&feet| feet >= event.min_weight) else { continue };
+                        let mut markers = clip
+                            .contacts
+                            .iter()
+                            .filter(|track| {
+                                let joint = usize::from(track.joint.to_native());
+                                let at_foot = mask.map_or(1.0, |mask| mask.weight(joint))
+                                    * showing(visiting.get(), joint);
+                                track.foot == *foot && feet * at_foot >= event.min_weight
+                            })
+                            .flat_map(|track| read_markers(track, reads))
+                            .filter(|&(_, kind)| kind == *marker)
+                            .map(|(tick, _)| tick)
+                            .peekable();
+                        judged |= markers.peek().is_some();
+                        match feet_at {
+                            None => markers.any(|tick| crossed(tick, from, to, reads.loops())),
+                            Some(feet_at) => {
+                                let ahead = markers
+                                    .map(|tick| (feet_at(*foot, *marker, tick), tick))
+                                    .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+                                let Some((ahead, tick)) = ahead else { continue };
+                                followed[index] = tick;
+                                seen |= 1 << index;
+                                let here = judging.get();
+                                let before = std::mem::replace(&mut placed[index], ahead);
+                                let was = std::mem::replace(&mut placed_in[index], here);
+                                let before = place_before(before, was, here, (handed.get(), beyond[index]));
+                                passed_place(before, ahead, reads.loops())
+                            }
+                        }
+                    }
+                    EventFrom::Clip(name) => {
+                        events.is_some_and(|weight| weight >= event.min_weight)
+                            && clip.events.iter().any(|found| {
+                                found.name.as_str() == name
+                                    && crossed(f32::from(found.tick.to_native()), from, to, reads.loops())
+                            })
+                    }
                 };
                 if passed {
                     sent |= 1 << index;
@@ -2337,8 +2522,25 @@ impl GraphPlayer {
             visiting.set(index);
             match *op {
                 LayerOp::Base => {
+                    // The state the base left as this frame began, up to and including its exit.
+                    if let Some(left) = &left {
+                        judging.set((index, left.state, left.started.to_bits()));
+                        handed.set(Some(judging.get()));
+                        let state = (left.state, left.started, &left.blend);
+                        left.passes(graph, clips, state, (1.0, None), then, then.just_past(now), &mut visit);
+                        probing.set(true);
+                        left.passes(graph, clips, state, (1.0, None), then, now, &mut visit);
+                        probing.set(false);
+                    }
                     let base = (layers.state, layers.started, &layers.blend);
+                    judging.set((index, layers.state, layers.started.to_bits()));
+                    // A state begun as this frame began places its markers there first, so its first frame fires
+                    // what it passes: a landing's touchdown on its first tick.
+                    if layers.started >= then.ticks {
+                        layers.passes(graph, clips, base, (1.0, None), then, then, &mut visit);
+                    }
                     layers.passes(graph, clips, base, (1.0, None), then, now, &mut visit);
+                    handed.set(None);
                 }
                 LayerOp::Machine(layer) => {
                     let active = layers.layer_states[usize::from(layer.slot)];
@@ -2346,6 +2548,10 @@ impl GraphPlayer {
                     layers.blend_weights(graph, active.state, &mut weights);
                     let mask = layer.mask.map(|mask| &graph.masks[usize::from(mask)]);
                     let state = (active.state, active.started, &weights);
+                    judging.set((index, active.state, active.started.to_bits()));
+                    if active.started >= then.ticks {
+                        layers.passes(graph, clips, state, (layer.weight, mask), then, then, &mut visit);
+                    }
                     layers.passes(graph, clips, state, (layer.weight, mask), then, now, &mut visit);
                 }
                 LayerOp::Combat => {
@@ -2353,7 +2559,7 @@ impl GraphPlayer {
                     let Some(clip) = graph.clip(clips, entry.clip) else { continue };
                     let at = |moment: Moment| clip_position(clip, moment.combat) as f32;
                     let mask = entry.mask.map(|mask| &graph.masks[usize::from(mask)]);
-                    visit(clip, 1.0, mask, at(then), at(now), false);
+                    visit(clip, (Some(1.0), Some(1.0)), mask, at(then), at(now), Reads::Once, None);
                 }
                 LayerOp::Additive(slot) => {
                     if layers.defeated {
@@ -2363,7 +2569,8 @@ impl GraphPlayer {
                     let Some(clip) = graph.clip(clips, layer.clip) else { continue };
                     let at = |moment: Moment| looped_position(clip, moment.ticks);
                     let mask = layer.mask.map(|mask| &graph.masks[usize::from(mask)]);
-                    visit(clip, layer.weight, mask, at(then), at(now), true);
+                    let weight = Some(layer.weight);
+                    visit(clip, (weight, weight), mask, at(then), at(now), Reads::Loop, None);
                 }
                 LayerOp::Reactions => {
                     let Some(playing) = layers.reaction else { continue };
@@ -2372,13 +2579,30 @@ impl GraphPlayer {
                     let at = |moment: Moment| clip_position(clip, moment.ticks - playing.started) as f32;
                     let weight = reaction_weight(layer, clip, now.ticks - playing.started);
                     let mask = layer.mask.map(|mask| &graph.masks[usize::from(mask)]);
-                    visit(clip, weight, mask, at(then), at(now), false);
+                    visit(clip, (Some(weight), Some(weight)), mask, at(then), at(now), Reads::Once, None);
                 }
             }
         }
+        for (index, place) in self.placed.iter_mut().enumerate() {
+            if seen & (1 << index) == 0 {
+                *place = f32::NAN;
+            }
+        }
+        self.judged_feet = judged;
         for (_, event) in graph.events.iter().enumerate().filter(|&(index, _)| sent & (1 << index) != 0) {
             if self.fired_count < MAX_FIRED_EVENTS {
-                self.fired[self.fired_count] = event.name;
+                let foot = match event.from {
+                    EventFrom::Foot { foot, marker, joint } => Some(FiredFoot {
+                        foot: if foot == HumanBone::LeftFoot { v2::Foot::Left } else { v2::Foot::Right },
+                        contact: match marker {
+                            sapphire_assets::clip::Marker::Down => v2::Contact::Down,
+                            sapphire_assets::clip::Marker::Up => v2::Contact::Up,
+                        },
+                        joint,
+                    }),
+                    EventFrom::Clip(_) => None,
+                };
+                self.fired[self.fired_count] = FiredEvent { name: event.name, foot };
                 self.fired_count += 1;
             } else {
                 self.dropped_events = self.dropped_events.saturating_add(1);
@@ -2515,6 +2739,10 @@ impl GraphPlayer {
             self.earlier.copy(&other.earlier);
             self.earlier_step = other.earlier_step;
             self.inertia = other.inertia.clone();
+            // Its feet's places go on too, so a plant crossing on the first frame still sounds (M6 A6).
+            self.placed = other.placed;
+            self.placed_in = other.placed_in;
+            self.judged_feet = other.judged_feet;
         } else {
             self.inertia.clear();
             self.earlier_step = 0.0;
@@ -3118,6 +3346,41 @@ impl Layers {
 
     /// Each clip a leaf state plays, with its weight, where it was at `then` and is at `now`, and
     /// whether it loops: what the graph's events watch. `layer` is the layer's weight and mask.
+    ///
+    /// A blend's clips, and a landing's shots, each send their own events at their weights, but their feet step from
+    /// one clip (M6 A6's reviews): the heaviest whose clip has a foot's marker, at the share of the state the clips
+    /// with markers hold together, so a blend of gaits each under an event's `min_weight` still steps, a creep that
+    /// shows the idle doesn't, and two clips never both send one plant. Where the heaviest is synced (or a
+    /// landing's), a marker is placed where the stepping clips put it together: how far ahead of each clip its
+    /// marker of the kind lies, in cycles (a landing's in clip lengths), weighed by the clips' weights, a synced
+    /// sample's nearest and a landing's shot's by order, the n-th plant of the foot (her shots don't plant alike). It
+    /// fires on the frame that place goes from ahead (or level) to behind, judged against where last frame's weights
+    /// and clock put it. So it fires exactly once each time the clock passes the place: when the heaviest changes
+    /// mid-cycle between gaits whose markers sit at different phases, and when the weights move the place forward or
+    /// back, as long as the clock gains on it. A landing's foot that its shots start planted on reads a `Down` at
+    /// tick 0, its touchdown. **The limits** are [`GraphPlayer::events`]': a place the weights swing back past the
+    /// clock, faster than the clock moves, is passed again; a loop's place is passed only by a frame shorter than
+    /// half its cycle, so a hitch that long drops that plant (a landing's place doesn't wrap, and any frame passes
+    /// it); only the base layer's exit is judged, so a machine layer's state left on a frame, or the base's left as a
+    /// replaced graph comes in, judges nothing past its last frame; a state's first frame places its markers at its
+    /// start by this frame's weights; and an unsynced heaviest sample keeps its clip's own window. A landing that
+    /// gains speed from a slow departure can hand over to a gait whose phase has a foot still to land that the
+    /// landing already landed, which then sounds again: her catch from 0.6 m/s to 5.0 sends her right on its fourth
+    /// tick and again 14 ticks on, as the hand-over's phase match (no receiving foot, held to v1's by A5b's and A5c's
+    /// pins) starts the gait with it in swing. A landing into a stop, the stick let go at the touchdown, plays a
+    /// different pose at each rate: the hand-over's `smoothed_speed >= 1.0` is read at the first drawn tick at or
+    /// after `ready`, so at one tick a frame she hands over at tick 3 to the idle, which has no foot track, before
+    /// `land_move`'s right comes down, and her stops from 3 and 5 m/s sound their touchdown alone; at two the speed
+    /// is under 1.0 by then, the landing plays out, and they sound L0 R6 L14 and L0 R8 L14. The footsteps follow each
+    /// pose; the event rule is the same at both rates, and the stop is left as a limit, the landing's hand-over's. A
+    /// plant still ahead in the state left is carried only if that state would pass it within the frame, so a frame
+    /// of 10 ticks or more across a landing's hand-over carries a plant that many ticks off (round 5's double at 4.4
+    /// m/s, the left still planted), and one under a frame off but over a tick is carried at two ticks a frame and
+    /// not at one; and the frame's end is read in whichever shot is heaviest then, so a heaviest shot changing within
+    /// the hand-over's frame reads another shot's plant. A turn's hand-off re-phases a blend within its own state,
+    /// and the place's jump reads as a crossing, so a plant can sound at the jump, or again when the phase steps back
+    /// past one just sent. A rebound's state starts two ticks before its frame, so it gets no start placement and its
+    /// first frame fires only a carry.
     #[allow(
         clippy::too_many_arguments,
         reason = "a state, its clock, its layer, the frame's span and the visitor"
@@ -3130,7 +3393,15 @@ impl Layers {
         (layer, mask): (f32, Option<&JointMask>),
         then: Moment,
         now: Moment,
-        visit: &mut impl FnMut(&ArchivedClip, f32, Option<&JointMask>, f32, f32, bool),
+        visit: &mut impl FnMut(
+            &ArchivedClip,
+            (Option<f32>, Option<f32>),
+            Option<&JointMask>,
+            f32,
+            f32,
+            Reads,
+            FeetAt<'_>,
+        ),
     ) {
         match &graph.states[usize::from(state)].motion {
             Motion::Clip { clip, looping, sync } => {
@@ -3144,20 +3415,81 @@ impl Layers {
                         clip_position(clip, moment.ticks - started) as f32
                     }
                 };
-                visit(clip, layer, mask, at(then), at(now), *looping || sync.is_some());
+                let weight = Some(layer);
+                let reads = Reads::of(*looping || sync.is_some());
+                visit(clip, (weight, weight), mask, at(then), at(now), reads, None);
             }
             Motion::Takeoff(shots) | Motion::Touchdown(shots) => {
+                // A landing's foot that starts planted lands on its first tick.
+                let landing = matches!(graph.states[usize::from(state)].motion, Motion::Touchdown(_));
+                let reads = if landing { Reads::Landing } else { Reads::Once };
                 let step = now.ticks - then.ticks;
-                for (clip, weight, time) in self.shots(*shots, graph, clips, now.ticks - started) {
+                let elapsed = now.ticks - started;
+                let shots = || self.shots(*shots, graph, clips, elapsed);
+                let (stepping, share) =
+                    heaviest_stepping(shots().map(|(clip, weight, _)| (clip, weight)), reads);
+                // How far ahead of a shot at `time` its marker at `tick` lies, in its lengths.
+                let ahead_in = |clip: &ArchivedClip, time: f64| {
+                    let (length, position) =
+                        (clip_ticks(clip).max(1.0) as f32, clip_position(clip, time) as f32);
+                    move |tick: f32| (tick - position) / length
+                };
+                // Where the stepping shots put the foot's `nth` marker, the heaviest's `base` ahead: paired by
+                // order, not nearness (M6 A6's fourth review), since her shots needn't plant alike. A shot's
+                // touchdown already behind would pull a later plant of the heaviest back to it, and a shot with
+                // fewer plants leaves that one's place to the rest.
+                let ahead =
+                    |foot: HumanBone, marker: sapphire_assets::clip::Marker, nth: usize, base: f32| {
+                        let shots = shots().filter_map(|(clip, weight, time)| {
+                            let clip = clip.filter(|_| weight > 0.0)?;
+                            Some((weight, ahead_in(clip, time)(nth_marker(clip, foot, marker, reads, nth)?)))
+                        });
+                        blended(shots, base, false)
+                    };
+                for (index, (clip, weight, time)) in shots().enumerate() {
                     let Some(clip) = clip else { continue };
                     let from = clip_position(clip, time - step) as f32;
-                    visit(clip, layer * weight, mask, from, clip_position(clip, time) as f32, false);
+                    let feet = (stepping == Some(index)).then_some(layer * share);
+                    let own = ahead_in(clip, time);
+                    let feet_at = |foot: HumanBone, marker: sapphire_assets::clip::Marker, tick: f32| {
+                        let nth =
+                            marker_ticks(clip, foot, marker, reads).filter(|&other| other < tick).count();
+                        ahead(foot, marker, nth, own(tick))
+                    };
+                    let placed = feet.is_some().then_some(&feet_at as &dyn Fn(_, _, _) -> _);
+                    let to = clip_position(clip, time) as f32;
+                    visit(clip, (Some(layer * weight), feet), mask, from, to, reads, placed);
                 }
             }
             Motion::Blend(space) => {
-                for (sample, &weight) in space.samples.iter().zip(blend).filter(|&(_, &weight)| weight > 0.0)
-                {
-                    let Some(clip) = graph.clip(clips, sample.clip) else { continue };
+                let samples = || {
+                    space
+                        .samples
+                        .iter()
+                        .zip(blend)
+                        .map(|(sample, &weight)| (sample, weight, graph.clip(clips, sample.clip)))
+                };
+                let (stepping, share) =
+                    heaviest_stepping(samples().map(|(_, weight, clip)| (clip, weight)), Reads::Loop);
+                let phase = now.phase.rem_euclid(1.0);
+                // How far ahead of the blend's phase a synced sample's marker at `tick` lies, in cycles.
+                let ahead_in = |clip: &ArchivedClip, offset: f32, tick: f32| {
+                    wrap_half(graph.synced_phase(clip, space.group, tick) - offset - phase)
+                };
+                // Where the synced samples that step put the foot's marker the heaviest has `base` ahead.
+                let ahead = |foot: HumanBone, marker: sapphire_assets::clip::Marker, base: f32| {
+                    let synced = samples().filter_map(|(sample, weight, clip)| {
+                        let clip = clip.filter(|_| weight > 0.0 && sample.sync)?;
+                        let ahead = |tick| ahead_in(clip, sample.phase, tick);
+                        Some((weight, nearest_marker(clip, foot, marker, Reads::Loop, ahead, base)?))
+                    });
+                    blended(synced, base, true)
+                };
+                for (index, (sample, weight, clip)) in samples().enumerate() {
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    let Some(clip) = clip else { continue };
                     let at = |moment: Moment| {
                         if sample.sync {
                             graph.synced_position(
@@ -3169,7 +3501,13 @@ impl Layers {
                             looped_position(clip, moment.ticks)
                         }
                     };
-                    visit(clip, layer * weight, mask, at(then), at(now), true);
+                    let feet = (stepping == Some(index)).then_some(layer * share);
+                    let own = |tick| ahead_in(clip, sample.phase, tick);
+                    let feet_at = |foot: HumanBone, marker: sapphire_assets::clip::Marker, tick: f32| {
+                        ahead(foot, marker, own(tick))
+                    };
+                    let synced = (feet.is_some() && sample.sync).then_some(&feet_at as &dyn Fn(_, _, _) -> _);
+                    visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), Reads::Loop, synced);
                 }
             }
             Motion::Machine(_) => {}
@@ -3319,6 +3657,178 @@ fn is_marker(marker: &sapphire_assets::clip::ArchivedMarker, wanted: sapphire_as
     matches!((marker, wanted), (ArchivedMarker::Down, Marker::Down) | (ArchivedMarker::Up, Marker::Up))
 }
 
+/// In place of a clip's window, how far ahead a foot's marker at a tick of the clip lies, placed by the clips
+/// stepping together: a synced blend's in cycles, a landing's in clip lengths.
+type FeetAt<'a> = Option<&'a dyn Fn(HumanBone, sapphire_assets::clip::Marker, f32) -> f32>;
+
+/// A foot track's markers as footsteps read them (M6 A6), at their ticks: its own, and for a looping clip whose
+/// foot starts planted and whose last marker is `Up`, a `Down` at tick 0. That foot lands at the loop's seam,
+/// which the cook leaves unmarked (its markers start at tick 1), as her gaits' left heels do. Read here, so no
+/// cook or fingerprint moves.
+pub fn foot_markers(
+    track: &sapphire_assets::clip::ArchivedContactTrack,
+    looping: bool,
+) -> impl Iterator<Item = (f32, sapphire_assets::clip::Marker)> + '_ {
+    read_markers(track, Reads::of(looping))
+}
+
+/// How a clip's foot markers read (M6 A6): a looping clip's with the `Down` at its seam, a landing's with the
+/// touchdown of a foot that starts planted, which the cook leaves unmarked (M6 A6's third review).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reads {
+    Loop,
+    Once,
+    Landing,
+}
+
+impl Reads {
+    fn of(looping: bool) -> Self {
+        if looping { Self::Loop } else { Self::Once }
+    }
+
+    fn loops(self) -> bool {
+        self == Self::Loop
+    }
+}
+
+/// Which layer op, state and start a place was judged in; [`NOWHERE`] before any.
+type PlacedIn = (usize, u16, u64);
+const NOWHERE: PlacedIn = (usize::MAX, u16::MAX, 0);
+
+/// A foot track's markers as `reads` reads them: its own, a looping one's `Down` at its seam ([`foot_markers`]),
+/// and a landing's `Down` at tick 0 for a foot that starts planted, its touchdown.
+fn read_markers(
+    track: &sapphire_assets::clip::ArchivedContactTrack,
+    reads: Reads,
+) -> impl Iterator<Item = (f32, sapphire_assets::clip::Marker)> + '_ {
+    use sapphire_assets::clip::Marker;
+    let kind = |marker: &sapphire_assets::clip::ArchivedMarker| {
+        if is_marker(marker, Marker::Down) { Marker::Down } else { Marker::Up }
+    };
+    let start = match reads {
+        Reads::Loop => {
+            track.planted && track.markers.last().is_some_and(|last| kind(&last.marker) == Marker::Up)
+        }
+        Reads::Landing => track.planted,
+        Reads::Once => false,
+    };
+    start.then_some((0.0, Marker::Down)).into_iter().chain(
+        track.markers.iter().map(move |found| (f32::from(found.tick.to_native()), kind(&found.marker))),
+    )
+}
+
+/// Whether a placed marker that lay `before` ahead and lies `now` ahead was passed: ahead or level, then behind,
+/// and in a loop by less than half a cycle (not the far side of the loop coming round). A landing's place doesn't
+/// wrap, so any frame that crosses it passes it. `NaN` before, none.
+fn passed_place(before: f32, now: f32, looping: bool) -> bool {
+    before >= 0.0 && now < 0.0 && (!looping || before - now < 0.5)
+}
+
+/// Where a place lay last frame, as `here` judges it: `before` if it was judged `here` too; level, so a place
+/// already behind fires, if it was judged in the state the base just left (`handed`), still ahead there at its
+/// exit and behind there by the frame's end (`beyond`, M6 A6's fifth review), as the plant then happens at the
+/// hand-over; none (`NaN`) otherwise, a place judged elsewhere, or one the state left wouldn't have reached this
+/// frame, saying nothing.
+fn place_before(
+    before: f32,
+    was: PlacedIn,
+    here: PlacedIn,
+    (handed, beyond): (Option<PlacedIn>, f32),
+) -> f32 {
+    if was == here {
+        before
+    } else if handed == Some(was) && before >= 0.0 && beyond < 0.0 {
+        0.0
+    } else {
+        f32::NAN
+    }
+}
+
+/// `value` into [-0.5, 0.5) cycles.
+fn wrap_half(value: f32) -> f32 {
+    (value + 0.5).rem_euclid(1.0) - 0.5
+}
+
+/// Of `clips` with their weights, the heaviest that has any foot's marker (the first of equals), and the share
+/// those with markers hold together.
+fn heaviest_stepping<'a>(
+    clips: impl Iterator<Item = (Option<&'a ArchivedClip>, f32)>,
+    reads: Reads,
+) -> (Option<usize>, f32) {
+    let steps =
+        |clip: &ArchivedClip| clip.contacts.iter().any(|track| read_markers(track, reads).next().is_some());
+    let (mut heaviest, mut share) = (None::<(usize, f32)>, 0.0);
+    for (index, (clip, weight)) in clips.enumerate() {
+        if weight <= 0.0 || !clip.is_some_and(steps) {
+            continue;
+        }
+        share += weight;
+        if heaviest.is_none_or(|(_, most)| weight > most) {
+            heaviest = Some((index, weight));
+        }
+    }
+    (heaviest.map(|(index, _)| index), share)
+}
+
+/// The ticks of `clip`'s markers of `marker` on `foot`, as `reads` reads them.
+fn marker_ticks(
+    clip: &ArchivedClip,
+    foot: HumanBone,
+    marker: sapphire_assets::clip::Marker,
+    reads: Reads,
+) -> impl Iterator<Item = f32> + '_ {
+    clip.contacts
+        .iter()
+        .filter(move |track| track.foot == foot)
+        .flat_map(move |track| read_markers(track, reads))
+        .filter(move |&(_, kind)| kind == marker)
+        .map(|(tick, _)| tick)
+}
+
+/// The tick of `clip`'s `nth` marker of `marker` on `foot` in tick order, as `reads` reads them: a landing's
+/// shots pair their plants of a foot by order.
+fn nth_marker(
+    clip: &ArchivedClip,
+    foot: HumanBone,
+    marker: sapphire_assets::clip::Marker,
+    reads: Reads,
+    nth: usize,
+) -> Option<f32> {
+    marker_ticks(clip, foot, marker, reads)
+        .find(|&tick| marker_ticks(clip, foot, marker, reads).filter(|&other| other < tick).count() == nth)
+}
+
+/// Of `clip`'s markers of `marker` on `foot`, as far ahead as `ahead` puts each, the one nearest `base`.
+fn nearest_marker(
+    clip: &ArchivedClip,
+    foot: HumanBone,
+    marker: sapphire_assets::clip::Marker,
+    reads: Reads,
+    ahead: impl Fn(f32) -> f32,
+    base: f32,
+) -> Option<f32> {
+    let off = |value: f32| if reads.loops() { wrap_half(value - base) } else { value - base };
+    clip.contacts
+        .iter()
+        .filter(|track| track.foot == foot)
+        .flat_map(|track| read_markers(track, reads))
+        .filter(|&(_, kind)| kind == marker)
+        .map(|(tick, _)| ahead(tick))
+        .min_by(|a, b| off(*a).abs().total_cmp(&off(*b).abs()))
+}
+
+/// `base`, moved toward each of `placed` (a weight and how far ahead it puts the marker) by its share of their
+/// weight: where they put the marker together.
+fn blended(placed: impl Iterator<Item = (f32, f32)>, base: f32, looping: bool) -> f32 {
+    let (mut moved, mut total) = (0.0_f32, 0.0_f32);
+    for (weight, ahead) in placed {
+        moved += weight * if looping { wrap_half(ahead - base) } else { ahead - base };
+        total += weight;
+    }
+    let place = if total > 0.0 { base + moved / total } else { base };
+    if looping { wrap_half(place) } else { place }
+}
+
 /// Whether a tick lies in `[from, to)` of a clip's ticks, wrapping past `end` for a looping one.
 fn crossed(tick: f32, from: f32, to: f32, looping: bool) -> bool {
     if to >= from { tick >= from && tick < to } else { looping && (tick >= from || tick < to) }
@@ -3369,3 +3879,67 @@ mod hits_tests;
 mod tests;
 #[cfg(test)]
 mod v2_tests;
+
+#[cfg(test)]
+mod placed_tests {
+    use super::{NOWHERE, crossed, passed_place, place_before, wrap_half};
+
+    /// A landing's place doesn't wrap (M6 A6's third review): a long frame that crosses it passes it, though a
+    /// loop's would be the far side coming round.
+    #[test]
+    fn a_landings_place_is_passed_by_any_frame_that_crosses_it() {
+        assert!(passed_place(0.6, -0.1, false), "a landing's, crossed in one long frame");
+        assert!(!passed_place(0.6, -0.1, true), "a loop's: the far side");
+        assert!(passed_place(0.1, -0.05, true) && passed_place(0.0, -0.05, false));
+        assert!(!passed_place(f32::NAN, -0.05, false) && !passed_place(-0.1, -0.2, false));
+    }
+
+    /// A place is judged against the last only where both were judged (M6 A6's fourth and fifth reviews): in the
+    /// same layer op, state and start it is the last; in the state the base just left, still ahead at its exit and
+    /// passed there by the frame's end, it is level, so the new state's place already behind fires once at the
+    /// hand-over; anywhere else, behind, or not reached within the frame, it is none.
+    #[test]
+    fn a_place_judged_elsewhere_says_nothing() {
+        let (here, left, other) = ((0, 3, 7), (0, 2, 5), (1, 3, 7));
+        let handed = (Some(left), -0.05);
+        assert_eq!(place_before(0.2, here, here, (None, f32::NAN)), 0.2, "the same op, state and start");
+        assert_eq!(place_before(0.02, left, here, handed), 0.0, "ahead in the state left, passed by now");
+        assert!(place_before(0.5, left, here, (Some(left), 0.4)).is_nan(), "not reached in the state left");
+        assert!(place_before(0.5, left, here, (Some(left), f32::NAN)).is_nan(), "not followed to the end");
+        assert!(place_before(-0.1, left, here, handed).is_nan(), "already behind in the state left");
+        assert!(place_before(0.2, other, here, handed).is_nan(), "another layer op's");
+        assert!(
+            place_before(0.2, left, here, (None, -0.05)).is_nan(),
+            "no state handed over: a replaced graph's"
+        );
+        assert!(place_before(0.2, NOWHERE, here, (None, f32::NAN)).is_nan(), "none judged yet");
+    }
+
+    /// A placed foot's marker fires once each time the clock passes it (M6 A6's second review), however the
+    /// weights move the place: drifting ±0.002 a frame, or ±0.01, against the phase's 0.02, over 5,000 frames.
+    /// Round 1's rule, now's place against the window the clock moved over, counts wrong wherever it moves.
+    #[test]
+    fn a_moving_place_fires_once_each_time_the_clock_passes_it() {
+        let (rate, frames) = (0.02_f64, 5000);
+        for drift in [0.0_f64, 0.002, -0.002, 0.01, -0.01] {
+            let (mut phase, mut place, mut before) = (0.0_f32, 0.37_f32, f32::NAN);
+            let (mut fired, mut windowed) = (0, 0);
+            for _ in 0..frames {
+                let then = phase;
+                phase = (phase + rate as f32).rem_euclid(1.0);
+                place = (place + drift as f32).rem_euclid(1.0);
+                let ahead = wrap_half(place - phase);
+                fired += usize::from(passed_place(before, ahead, true));
+                before = ahead;
+                windowed += usize::from(crossed(place, then, phase, true));
+            }
+            // The clock gains on the place by `rate - drift` a frame, from 0.37 behind it.
+            let gained = -0.37 + f64::from(frames) * (rate - drift);
+            let passes = (gained.floor() - (-0.37_f64).floor()) as usize;
+            assert_eq!(fired, passes, "drifting {drift} a frame");
+            if drift != 0.0 {
+                assert_ne!(windowed, passes, "round 1's rule, drifting {drift} a frame");
+            }
+        }
+    }
+}

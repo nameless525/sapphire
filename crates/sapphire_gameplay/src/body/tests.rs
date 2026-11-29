@@ -188,6 +188,45 @@ fn the_fit_binds_nothing_in_the_fixed_step_and_leaves_the_fingerprint() {
         .expect("a named body binds a graph with a fit");
 }
 
+/// A graph's events are presentation's alone (M6 A6): a body binds a graph with footsteps and a clip's own
+/// event, and they leave its fingerprint, its program sending none.
+#[test]
+fn the_events_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
+    use sapphire_assets::graph::v2::{Contact, EventSource, Foot, FootContact, GraphEvent};
+    let with = |events: bool| {
+        let mut graph = test_graph();
+        if events {
+            let event = |name: &str, from| GraphEvent { name: name.to_owned(), from, min_weight: 0.5 };
+            graph.events = vec![
+                event(
+                    "footstep_left",
+                    EventSource::Foot(FootContact { foot: Foot::Left, contact: Contact::Down }),
+                ),
+                event(
+                    "footstep_right",
+                    EventSource::Foot(FootContact { foot: Foot::Right, contact: Contact::Down }),
+                ),
+                event("swish", EventSource::Clip("swish".to_owned())),
+            ];
+        }
+        let program = graph.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            program.events.len(),
+            if events { 3 } else { 0 },
+            "the document's events are the program's"
+        );
+        let mut assets = test_assets();
+        assets.graph.graph = CpuResident::from_cooked(program.to_cooked().unwrap()).unwrap();
+        assets
+    };
+    let plain = BodyProfile::bind(with(false), test_options(1.0)).unwrap();
+    let stepping = BodyProfile::bind(with(true), test_options(1.0)).expect("it binds");
+    assert_eq!(plain.fingerprint(), stepping.fingerprint());
+    let options = BodyProfileOptions { grounded_gather: false, ..test_options(0.8) };
+    BodyProfile::bind_named(with(true).graph, &[(HumanBone::Hips, 0)], Vec3::Y, options)
+        .expect("a named body binds a graph with events");
+}
+
 /// A move's side variants and a graph's impact are presentation's alone (M6 A8): a body binds a graph with
 /// both (its rig has no spine to swing), and they leave its fingerprint, the variant's clip with them, while a
 /// change to the row's own clip still moves it.

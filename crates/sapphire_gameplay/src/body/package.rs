@@ -205,10 +205,10 @@ impl BodyProfile {
         }
         contacts.sort_unstable();
         contacts.dedup();
-        // Without its presentation-only tables, the eyes (M6 A22), the impact and the side variants (M6 A8)
-        // and the fit (M6 A7), or the clips only they name: the fixed step never runs them, so it doesn't bind
-        // them, a body whose rig has no look-at still binds, and a graph that gains one keeps the body's
-        // fingerprint.
+        // Without its presentation-only tables, the eyes (M6 A22), the impact and the side variants (M6 A8),
+        // the fit (M6 A7) and the events (M6 A6), or the clips only they name: the fixed step never runs them,
+        // so it doesn't bind them, a body whose rig has no look-at still binds, and a graph that gains one keeps
+        // the body's fingerprint.
         let program = assets.graph.view().to_program()?.for_fixed_step();
         let fingerprint = fingerprint(&assets, &program, rig_binding, &options, &contacts);
 

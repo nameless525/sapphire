@@ -8,7 +8,8 @@
 //! cook gave it ([`clip_id`]), and a cook fails if nothing in the content tree has that ID.
 //!
 //! **Every graph compiles for the fixed step** ([`Target::COOKED`], which says why): what only
-//! presentation may run (a game slot, a move's side variants, an event) is refused by its path at cook. A version 1 document still cooks, converted; `upgrade-graphs` moves one to
+//! presentation may run (a game slot) is refused by its path at cook, and a presentation-only table (the eyes, the
+//! impact, the fit, a move's side variants, the events) is carried for presentation and left out of the fixed step's program. A version 1 document still cooks, converted; `upgrade-graphs` moves one to
 //! version 2 on disk ([`upgrade`]). An editor's layout sidecar (`<name>.animgraph.layout.ron`) is no
 //! source.
 

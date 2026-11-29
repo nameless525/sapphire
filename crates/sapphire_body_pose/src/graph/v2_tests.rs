@@ -537,8 +537,8 @@ fn events_fire_when_a_clip_weighing_enough_passes_them() {
     let frames = 3 * u32::from(WALK_TICKS);
     for frame in 0..frames {
         player.evaluate(&walking(f64::from(frame), 1.5), source.as_slice(), 0);
-        assert!(!player.events().contains(&swish), "the run weighs nothing at a walk");
-        steps += usize::from(player.events().contains(&footstep));
+        assert!(!player.sent(swish), "the run weighs nothing at a walk");
+        steps += usize::from(player.sent(footstep));
         // The clock stands still: nothing to do, nothing sent.
         player.evaluate(&walking(f64::from(frame), 1.5), source.as_slice(), 0);
         assert!(player.events().is_empty());
@@ -547,7 +547,7 @@ fn events_fire_when_a_clip_weighing_enough_passes_them() {
     let mut swishes = 0;
     for frame in frames..frames + 60 {
         player.evaluate(&walking(f64::from(frame), 5.0), source.as_slice(), 0);
-        swishes += usize::from(player.events().contains(&swish));
+        swishes += usize::from(player.sent(swish));
     }
     assert!(swishes >= 1, "at a run its clip's own event fires");
     assert_eq!(player.dropped_events(), 0);
@@ -826,7 +826,7 @@ fn footsteps(binding: &Arc<GraphBinding>, humanoid: &Humanoid, move_name: Option
                 ..walking(f64::from(frame), 1.5)
             };
             player.evaluate(&input, source.as_slice(), 0);
-            player.events().contains(&footstep)
+            player.sent(footstep)
         })
         .count()
 }
@@ -1045,4 +1045,53 @@ fn an_override_holds_through_a_replacement_by_name() {
     assert_eq!(snapshot.revision, 1);
     let aim = snapshot.parameter(Name::new("aim")).expect("there");
     assert_eq!((aim.value, aim.overridden), (1.0, true));
+}
+
+/// A state left on a frozen clock waits for a frame with time to be judged; a replacement adopted before that
+/// frame (a move's start, on the next frozen frame) drops it, since its state is the old graph's: the thaw
+/// neither reads the new graph's states by the old one's index (a replacement with fewer states, so that would
+/// be out of bounds) nor sends an event from the old graph's state (M6 A6's line review).
+#[test]
+fn a_replacement_adopted_on_a_frozen_clock_drops_the_old_graphs_state_left() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let mut player = GraphPlayer::new(feature_binding(&humanoid, OVER), humanoid.pose(), 1);
+    // The replacement keeps only the ground: no `air` state or machine, and no transitions to them.
+    let mut text = features(OVER);
+    for gone in [
+        r#"(name: "air", plays: Machine("air")),"#,
+        r#"(from: "ground", to: "air", when: "!grounded", decay: 4),"#,
+        r#"(from: "*", to: "ground", when: "grounded", decay: 4),"#,
+    ] {
+        assert!(text.contains(gone), "{gone}");
+        text = text.replacen(gone, "", 1);
+    }
+    let start = text.find(r#"(name: "air", start"#).expect("the air machine");
+    let end = start + text[start..].find("]),").expect("its end") + 3;
+    text.replace_range(start..end, "");
+    let fewer = humanoid.bind(&feature_program(&text, Target::Presentation));
+    let input = |ticks: f64, grounded: bool, combat: Option<CombatInput>| GraphInput {
+        ticks,
+        locomotion: LocomotionInput { grounded, ..LocomotionInput::default() },
+        combat,
+        ..GraphInput::default()
+    };
+    for frame in 0..40 {
+        // On the ground, then in the air long enough to fall.
+        player.evaluate(&input(f64::from(frame), frame < 5, None), source.as_slice(), 0);
+    }
+    // Hitstop: the clock holds at 39, and the landing changes the state on that frozen frame.
+    player.evaluate(&input(39.0, true, None), source.as_slice(), 0);
+    let left = player.left.as_ref().expect("the state left waits for a frame with time").state;
+    assert!(usize::from(left) >= fewer.states.len(), "the old state's index is past the new graph's states");
+    player.replace(fewer);
+    // A move's start on the next frozen frame adopts the replacement.
+    let kick = Some(CombatInput { name: Name::new("kick"), serial: 1, position: 0.0 });
+    player.evaluate(&input(39.0, true, kick), source.as_slice(), 0);
+    assert!(!player.has_replacement(), "adopted at the move's start");
+    assert!(player.left.is_none(), "with the old graph's state left");
+    // The thaw.
+    let kick = Some(CombatInput { name: Name::new("kick"), serial: 1, position: 1.0 });
+    player.evaluate(&input(40.0, true, kick), source.as_slice(), 0);
+    assert!(player.events().is_empty(), "nothing from the old graph's state: {:?}", player.events());
 }

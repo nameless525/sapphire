@@ -736,6 +736,10 @@ pub struct GraphEvent {
     /// Printable ASCII with no spaces, as a clip's events are.
     pub name: String,
     pub from: EventSource,
+    /// The weight a clip's own event needs its clip to hold, or a foot's event the clips that step to hold
+    /// together; half by default for both. Half pins the heroine's slow walk from both sides (M6 A6's fourth
+    /// review): A7's fit gives the idle's share to her gaits by speed, so she steps from 0.20 m/s and is silent to
+    /// 0.18 m/s, a creep that shows the idle.
     #[serde(default = "half", skip_serializing_if = "is_half")]
     pub min_weight: f32,
 }

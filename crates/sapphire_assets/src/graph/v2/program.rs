@@ -129,9 +129,8 @@ pub enum Target {
     #[default]
     Presentation,
     /// The fixed step, for a graph bound to a `FixedBody`, on the deterministic maths. What
-    /// only presentation may run is refused, by path: an event (it goes to presentation's notifies,
-    /// never the simulation), a parameter bound to a game slot (presentation fills those, and the fixed
-    /// step reads nothing presentation wrote). Traversal's mode is the controller's own, which the fixed step
+    /// only presentation may run is refused, by path: a parameter bound to a game slot (presentation fills
+    /// those, and the fixed step reads nothing presentation wrote). Traversal's mode is the controller's own, which the fixed step
     /// reads as presentation does (M6 A16b). A presentation-only table is carried, not refused, since the
     /// fixed step skips it ([`GraphProgram::for_fixed_step`]).
     Simulation,
@@ -148,8 +147,9 @@ impl Target {
     /// ([`GraphProgram::for_fixed_step`] leaves it out) and presentation plays. They are
     /// [`GraphProgram::eyes`] (M6 A22), [`GraphProgram::impact`], a move's side variants
     /// ([`ProgramMove::variants`], M6 A8, where the fixed step plays the row's clip, the one the move's
-    /// tables are baked from) and [`GraphProgram::fit`] (M6 A7). A table of the kind joins `for_fixed_step`,
-    /// and the list here.
+    /// tables are baked from), [`GraphProgram::fit`] (M6 A7) and [`GraphProgram::events`] (M6 A6: they go to
+    /// presentation's notifies, never the simulation). A table of the kind joins `for_fixed_step`, and the
+    /// list here.
     pub const COOKED: Self = Self::Simulation;
 }
 
@@ -833,13 +833,13 @@ impl GraphProgram {
     }
 
     /// The program as the fixed step plays it: without its presentation-only tables ([`Target::COOKED`]
-    /// lists them: the eyes, the impact, each move's side variants and the fit) and without a clip nothing left
+    /// lists them: the eyes, the impact, each move's side variants, the fit and the events) and without a clip nothing left
     /// names, the rest renumbered in their order. What a fixed body binds and its fingerprint hashes, so a
     /// graph that gains, loses or retunes one of those tables keeps every fixed body's checksums and
     /// fingerprint.
     #[must_use]
     pub fn for_fixed_step(&self) -> Self {
-        let mut program = Self { eyes: None, impact: None, fit: None, ..self.clone() };
+        let mut program = Self { eyes: None, impact: None, fit: None, events: Vec::new(), ..self.clone() };
         for row in &mut program.moves {
             row.variants = [None; 4];
         }

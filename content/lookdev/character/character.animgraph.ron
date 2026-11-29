@@ -810,5 +810,13 @@
         // most ten (M6 A7b).
         // Presentation's alone: the fixed step never fits her feet.
         fit: Some((stride: (0.5, 4.0), orient: 45.0, lean: Some((accel: 1.0, turn: 1.0, most: 10.0)))),
+        // Her footsteps (M6 A6): each foot's contact marker, as the pose she shows passes it, on her own clock, so
+        // once a contact at any speed and through a hitstop's hold. The cue table's `events` rows say what each
+        // plays: the step cue, at the foot, switching on the kind of ground the zone names under it. Presentation's
+        // alone: the fixed step sends none.
+        events: [
+            (name: "footstep_left", from: Foot((foot: Left, contact: Down))),
+            (name: "footstep_right", from: Foot((foot: Right, contact: Down))),
+        ],
     ),
 )

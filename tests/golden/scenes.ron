@@ -161,6 +161,10 @@
 //
 // The look scenes (M6 W19) alone pass `--look`, a playable kind's look by its place in its document: no earlier
 // scene wears one, and `--look 0`, the kind's own, draws as no `--look` does.
+//
+// Springs lean into the wind field's air by their chains' wind responses (M6 Y3), and the town's breeze blows
+// on the look-dev stage, the arena and the zones. The 14 scenes from before it whose captures that moved pin it
+// off (`--spring-wind off`, the path from before, to the bit); `lookdev-idle-gust` shows it.
 (
     type: "sapphire::testkit::GoldenScenes",
     version: 1,
@@ -1233,7 +1237,7 @@
                 ticks: 290,
                 args: ["--arena", "--replay", "tests/replays/zone-trip.sreplay", "--capture-through-trips",
                        "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
-                       "--no-reflection-probes", "--weather", "dry", "--ambient", "off"],
+                       "--no-reflection-probes", "--weather", "dry", "--ambient", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 58.3, warp: 74.3),
             ),
             // The arena (M2 O5) at midday, by the plain camera behind the player: the fight's clear floor,
@@ -1581,14 +1585,14 @@
                 name: "lookdev-face-eyes-held",
                 ticks: 8,
                 args: ["--look-dev", "face", "--graph", "stand", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "8", "--capture-step", "1"],
+                       "--ao", "off", "--capture-frames", "8", "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 9.6, warp: 30.7),
             ),
             (
                 name: "lookdev-face-eyes-jumped",
                 ticks: 60,
                 args: ["--look-dev", "face", "--graph", "stand", "--time-of-day", "13", "--tier", "desktop-high",
-                       "--ao", "off", "--capture-frames", "60", "--capture-step", "1"],
+                       "--ao", "off", "--capture-frames", "60", "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 56.4, warp: 152.6),
             ),
             // The first moving character (M2 N2): N1's key-pose clip on the look-dev character at the
@@ -1702,7 +1706,7 @@
                 ticks: 150,
                 args: ["--look-dev", "down", "--graph", "defeat", "--ik", "on", "--time-of-day", "17",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "15",
-                       "--capture-step", "1"],
+                       "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 8.8, warp: 28.9),
             ),
             // Spring bones under the strike (M2 N5): at its mark, the head turned and the body gone ahead,
@@ -1713,7 +1717,7 @@
                 ticks: 20,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "strike", "--time-of-day", "18",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "16",
-                       "--capture-step", "1", "--local-air", "off"],
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 23.0, warp: 44.4),
             ),
             // Six ticks on, with the arm held, what the strike set moving is still going: the hair swinging
@@ -1723,7 +1727,7 @@
                 ticks: 26,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "strike", "--time-of-day", "18",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "16",
-                       "--capture-step", "1", "--local-air", "off"],
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 23.1, warp: 43.4),
             ),
             (
@@ -1757,7 +1761,7 @@
                 ticks: 31,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "Running_B", "--time-of-day", "10",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "15",
-                       "--capture-step", "1", "--local-air", "off"],
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 21.0, warp: 37.7),
             ),
             // The animation graph (M2 N3) half a second into the controller's run, every frame drawn: the
@@ -1768,7 +1772,7 @@
                 ticks: 30,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "run", "--time-of-day", "10",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "30",
-                       "--capture-step", "1", "--local-air", "off"],
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 29.8, warp: 64.1),
             ),
             // The frame after a strike cancels into a dodge: its first frame back on the new move's clip
@@ -1778,7 +1782,7 @@
                 ticks: 28,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "cancel", "--time-of-day", "10",
                        "--tier", "desktop-high", "--ao", "off", "--capture-frames", "16",
-                       "--capture-step", "1"],
+                       "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 21.9, warp: 40.1),
             ),
             // A heavy hit from behind (M6 A8, `--graph hit-behind`): the stagger forced on the hit's step, at
@@ -1790,7 +1794,7 @@
                 ticks: 31,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "hit-behind",
                        "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "31",
-                       "--capture-step", "1", "--local-air", "off"],
+                       "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 45.5, warp: 60.8),
             ),
             // The feet fitted to the controller (M6 A7, `--graph stride-warp`): a slow walk at 1 m/s, the idle's
@@ -1802,7 +1806,7 @@
                 ticks: 90,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--graph", "stride-warp",
                        "--view", "90,20", "--zoom", "1.3", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
-                       "--capture-frames", "30", "--capture-step", "1", "--local-air", "off"],
+                       "--capture-frames", "30", "--capture-step", "1", "--local-air", "off", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 36.3, warp: 73.8),
             ),
             // Aster's skirt worn as cloth (M5 C4, `--playable hero`: her own motion's closed sheet of twelve
@@ -1816,7 +1820,7 @@
                 ticks: 30,
                 args: ["--look-dev", "hero", "--playable", "hero", "--graph", "run", "--view", "20,30",
                        "--zoom", "1.4", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
-                       "--capture-frames", "30", "--capture-step", "1"],
+                       "--capture-frames", "30", "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 24.2, warp: 56.4),
             ),
             (
@@ -1824,7 +1828,7 @@
                 ticks: 56,
                 args: ["--look-dev", "hero", "--playable", "hero", "--graph", "turn", "--view", "20,30",
                        "--zoom", "1.4", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
-                       "--capture-frames", "30", "--capture-step", "1"],
+                       "--capture-frames", "30", "--capture-step", "1", "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 23.8, warp: 55.3),
             ),
             // The heroine's looks (M6 W19, `--look`): her own, and her dusk look, a costume variant over the same
@@ -2761,7 +2765,8 @@
                 size: "640x360",
                 ticks: 90,
                 args: ["--shadow-cache", "turns", "--tier", "desktop-high", "--game", "continue",
-                       "--progress", "tests/saves/ward-court.progress.ron", "--local-air", "off"],
+                       "--progress", "tests/saves/ward-court.progress.ron", "--local-air", "off",
+                       "--spring-wind", "off"],
                 ci_seconds: (lavapipe: 114.0, warp: 193.7),
             ),
             // The court gate's cutscene with its subtitles (M3 Q4, exit test 3): a continue at the court's
@@ -4651,6 +4656,18 @@
                        "--time-of-day", "17", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
                        "--capture-step", "4"],
                 ci_seconds: (lavapipe: 17.8, warp: 71.8),
+            ),
+            // Hair and cloth in a gust (M6 Y3): the look-dev character idling at 10:00 in 3.5 times the town's
+            // breeze, its long hair streaming downwind as its chains lean into the wind field's air by their
+            // wind responses (the hair's 0.3, the shirt's tails' 0.15), where the scenes from before it pin the
+            // wind off their springs. With `--spring-wind off` the same frame's hair hangs straight.
+            (
+                name: "lookdev-idle-gust",
+                ticks: 70,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "idle", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
+                       "--capture-step", "1", "--wind", "3.5"],
+                ci_seconds: (lavapipe: 47.2, warp: 89.0),
             ),
         ],
     ),

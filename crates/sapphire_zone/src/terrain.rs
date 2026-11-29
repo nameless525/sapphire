@@ -22,6 +22,14 @@
 //! number of 2 m steps across, since the mobile cook keeps every second sample ([`halve`]): every edge sample
 //! a phone keeps is one the desktop keeps too, so the seams agree there as well.
 //!
+//! # The diagonal
+//!
+//! A square between four samples is two triangles, and every square of every terrain is cut the same way
+//! ([`SQUARE_TRIANGLES`]): along the diagonal from its −X −Z sample to its +X +Z sample, each triangle
+//! counter-clockwise seen from above. Everything that makes triangles of a field cuts by this rule (the
+//! collision world's height field, M6 W12b; the nav bake, W12c; the drawn patches, W13), so a body stands, a
+//! path runs and the ground draws on one surface.
+//!
 //! # What a cook makes
 //!
 //! - **The simulation's half** ([`CookedTerrainField`], inline in the `.szone`): every cell's heights at the
@@ -473,6 +481,12 @@ pub struct CookedFieldCell {
     /// sample: bit `q % 32` of word `q / 32`, set where the ground has a hole. Spare bits are clear.
     pub holes: Vec<u32>,
 }
+
+/// A square's two triangles (see "The diagonal" in the [module docs](self#the-diagonal)), each by its corners as
+/// `[di, dj]` from the square's −X −Z sample `(i, j)`: the diagonal runs from `[0, 0]` to `[1, 1]`, and each
+/// triangle is counter-clockwise seen from above, so its normal points up. A square with its hole bit set has
+/// neither.
+pub const SQUARE_TRIANGLES: [[[u32; 2]; 3]; 2] = [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]];
 
 /// How many words a cell of `side` samples holds its holes in.
 #[must_use]

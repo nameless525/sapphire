@@ -373,3 +373,19 @@ fn a_cooked_tile_reads_back_and_refuses_a_spare_bit() {
     spare.control[0] |= 1 << 31;
     assert!(TerrainTile::read(&spare.to_cooked().unwrap()).unwrap_err().to_string().contains("spare"));
 }
+
+/// One diagonal for every square (M6 W12b): from its −X −Z sample to its +X +Z sample, both triangles holding it,
+/// the two covering the square once, each counter-clockwise from above.
+#[test]
+fn a_square_is_two_triangles_on_one_diagonal_facing_up() {
+    let mut area = 0.0;
+    for triangle in SQUARE_TRIANGLES {
+        assert!(triangle.contains(&[0, 0]) && triangle.contains(&[1, 1]), "{triangle:?} holds the diagonal");
+        let [a, b, c] = triangle.map(|[di, dj]| [di as f32, dj as f32]);
+        // The cross of its XZ edges: its normal's Y is this negated, so up is negative.
+        let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        assert!(cross < 0.0, "{triangle:?} faces up");
+        area += cross.abs() / 2.0;
+    }
+    assert_eq!(area, 1.0, "the two cover the square once");
+}

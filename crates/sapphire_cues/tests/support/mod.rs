@@ -240,7 +240,7 @@ impl Fight {
 
 /// Adds every cue the shipped table names, from its document in `content/audio`, each sound a short
 /// stand-in: the mixer's a mock, and it's what's asked of it that counts.
-fn load_cue_documents(audio: &mut AudioSystem<MockBackend>) {
+pub fn load_cue_documents(audio: &mut AudioSystem<MockBackend>) {
     let folder = repo().join("content/audio");
     let silence = DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.0; 480] };
     for entry in fs::read_dir(folder).expect("reads") {

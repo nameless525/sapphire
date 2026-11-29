@@ -1,7 +1,9 @@
 //! [`CueDispatcher`]: a table's names resolved, and each step's cues fired through it.
 
 use sapphire_assets::AssetId;
-use sapphire_audio::{CueRequest, CueTarget, Emitter, EmitterId, LineKey, LineRequest};
+use sapphire_audio::{
+    CueRequest, CueTarget, Emitter, EmitterId, LineKey, LineRequest, ParameterValue, SURFACE,
+};
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId};
 use sapphire_core::Name;
 use sapphire_ecs::prelude::{EntityClock, WorldClock};
@@ -16,11 +18,12 @@ use sapphire_world::screen_effects::{
     EffectLibrary as ScreenLibrary, EffectPreset, EffectPresetId, EffectStack,
 };
 
+use crate::contacts::Contact;
 use crate::marks::{CROWN_CLEARANCE, Stand};
 use crate::rumble::{RumbleMixer, RumbleSink};
 use crate::{
-    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, MAX_ROW_EFFECTS, MAX_ROW_SOUNDS,
-    Rumble, ScreenCenter,
+    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, MAX_ROW_EFFECTS,
+    MAX_ROW_SOUNDS, Rumble, ScreenCenter,
 };
 
 /// The most sounds a frame can ask for: as many voices as the mixer keeps live, real and virtual, so up to 320 a
@@ -35,6 +38,9 @@ pub const MAX_FRAME_SOUNDS: usize = sapphire_audio::MAX_VOICES + sapphire_audio:
 pub const MAX_FRAME_LINES: usize = 4;
 /// The most cut-ins a frame's steps ask for (M5 L10); past it they're dropped and counted.
 pub const MAX_FRAME_CUTINS: usize = 2;
+/// The most clip events' contacts a frame keeps for what reads them after (M6 A6, V7's prints): a crowd's feet
+/// at a run. Past it their rows still fire, and they're counted.
+pub const MAX_FRAME_CONTACTS: usize = 128;
 
 /// A cut-in a frame's steps asked for (M5 L10): its name's place in [`CueDispatcher::cutin_names`], and the
 /// actor whose cue it was, or none for a cue at a place, such as a timeline's.
@@ -131,6 +137,10 @@ pub struct CueStats {
     /// Cut-ins asked for (M5 L10), and those past [`MAX_FRAME_CUTINS`] in a frame.
     pub cutins: u64,
     pub cutins_dropped: u64,
+    /// Clip events fired (M6 A6), those with no row, and contacts past [`MAX_FRAME_CONTACTS`] in a frame.
+    pub clip_events: u64,
+    pub clip_events_unmatched: u64,
+    pub contacts_dropped: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -235,10 +245,46 @@ impl Row {
     }
 }
 
+/// A clip event's row with its names resolved (M6 A6). Plain data, so firing touches no heap.
+#[derive(Clone, Copy, Debug)]
+struct EventFire {
+    event: Name,
+    sounds: [Option<AssetId>; MAX_ROW_SOUNDS],
+    effects: [Option<EffectId>; MAX_ROW_EFFECTS],
+}
+
+impl EventFire {
+    fn resolve(row: &EventRow, effects: &VfxLibrary) -> Result<Self, CueTableError> {
+        let label = || format!("event `{}`", row.event);
+        let mut resolved = Self {
+            event: Name::intern(&row.event),
+            sounds: [None; MAX_ROW_SOUNDS],
+            effects: [None; MAX_ROW_EFFECTS],
+        };
+        for (slot, sound) in resolved.sounds.iter_mut().zip(&row.sounds) {
+            *slot = Some(*sound);
+        }
+        for (slot, name) in resolved.effects.iter_mut().zip(&row.effects) {
+            let found = effects
+                .find(name)
+                .ok_or_else(|| CueTableError::UnknownEffect { row: label(), name: name.clone() })?;
+            if effects.effect(found).is_some_and(Effect::is_endless) {
+                return Err(CueTableError::EndlessEffect { row: label(), name: name.clone() });
+            }
+            *slot = Some(found);
+        }
+        Ok(resolved)
+    }
+}
+
 /// Fires a table's rows for the cues a simulation publishes. See the [crate docs](crate).
 #[derive(Clone, Debug)]
 pub struct CueDispatcher {
     rows: Vec<Row>,
+    /// What clip events fire (M6 A6).
+    events: Vec<EventFire>,
+    /// This frame's contacts (M6 A6). Reserved, and never grown past that.
+    contacts: Vec<Contact>,
     /// This frame's sounds. Reserved, and never grown past that.
     sounds: Vec<CueRequest>,
     /// This frame's voice lines, the same.
@@ -273,6 +319,8 @@ impl CueDispatcher {
     ) -> Result<Self, CueTableError> {
         let mut dispatcher = Self {
             rows: Vec::new(),
+            events: Vec::new(),
+            contacts: Vec::with_capacity(MAX_FRAME_CONTACTS),
             sounds: Vec::with_capacity(MAX_FRAME_SOUNDS),
             lines: Vec::with_capacity(MAX_FRAME_LINES),
             said: Vec::with_capacity(MAX_FRAME_LINES),
@@ -322,7 +370,10 @@ impl CueDispatcher {
             .rows()
             .iter()
             .map(|row| Row::resolve(row, effects, presets, camera, &mut line_keys, &mut cutin_names));
+        let events =
+            table.events().iter().map(|row| EventFire::resolve(row, effects)).collect::<Result<_, _>>()?;
         self.rows = rows.collect::<Result<_, _>>()?;
+        self.events = events;
         // What was said, and the cut-ins asked for, point into the old names.
         self.said.clear();
         self.cutins.clear();
@@ -491,8 +542,8 @@ impl CueDispatcher {
             Site::Actor { actor, hit: None } => CueTarget::On(emitter_of(actor)),
             Site::Place(place) => CueTarget::At(place),
         };
-        // No parameters: a footstep's cue switches on `sapphire_audio::SURFACE`, and nothing here knows the surface
-        // under a foot until the zone's colliders name one (M6 A6), so it plays its switch's default.
+        // No parameters: a move's cue (a `step` a move publishes) doesn't know the ground under the foot, so a cue
+        // switching on `sapphire_audio::SURFACE` plays its default. A clip event's does ([`Self::fire_contact`]).
         self.sounds.push(CueRequest::new(cue, target));
         self.stats.sounds += 1;
     }
@@ -507,6 +558,60 @@ impl CueDispatcher {
         self.lines.push(LineRequest { line: line.key, target: CueTarget::Flat });
         self.said.push((actor, line.text));
         self.stats.lines += 1;
+    }
+
+    /// Fires a clip event's row (M6 A6) at its contact: its sounds there, following its actor, with the kind of
+    /// ground under it as their `surface` (none plays the switch's default), and its effects on the ground there,
+    /// on the actor's clock. Keeps the contact for the frame ([`Self::contacts`]). An event with no row fires
+    /// nothing and is counted. Allocates nothing.
+    ///
+    /// What sends events is presentation's ([`crate::contacts_of`]), once a frame after the poses, so each fires once
+    /// whatever the frame's steps were: nothing here reads the simulation's cues or reaches its checksum.
+    pub fn fire_contact(&mut self, contact: Contact, vfx: &mut VfxWorld) {
+        self.stats.clip_events += 1;
+        if self.contacts.len() == MAX_FRAME_CONTACTS {
+            self.stats.contacts_dropped += 1;
+        } else {
+            self.contacts.push(contact);
+        }
+        let Some(fire) = self.events.iter().find(|fire| fire.event == contact.event).copied() else {
+            self.stats.clip_events_unmatched += 1;
+            return;
+        };
+        let target = match contact.actor {
+            Some(actor) => CueTarget::On(emitter_of(actor)),
+            None => CueTarget::At(contact.at),
+        };
+        for cue in fire.sounds.iter().flatten() {
+            if self.sounds.len() == MAX_FRAME_SOUNDS {
+                self.stats.sounds_dropped += 1;
+                continue;
+            }
+            let request = CueRequest::new(*cue, target);
+            let request = match contact.ground {
+                Some(ground) => request.with(SURFACE, ParameterValue::Case(ground.name)),
+                None => request,
+            };
+            self.sounds.push(request);
+            self.stats.sounds += 1;
+        }
+        let owner = contact.actor.map_or(OwnerId::WORLD, owner_of);
+        for effect in fire.effects.iter().flatten() {
+            let placement = on_ground(contact.at, contact.yaw, contact.normal);
+            let spawned = vfx.spawn(*effect, owner, placement);
+            if let Some(handle) = spawned {
+                vfx.set_ground(handle, contact.at.y);
+                self.stats.effects += 1;
+            } else {
+                self.stats.effects_dropped += 1;
+            }
+        }
+    }
+
+    /// This frame's clip events where they happened (M6 A6), in the order they fired: what V7's prints read.
+    #[must_use]
+    pub fn contacts(&self) -> &[Contact] {
+        &self.contacts
     }
 
     /// Moves `vfx` by the step `sim` just took: the world's effects by the world clock, and each
@@ -573,6 +678,7 @@ impl CueDispatcher {
         self.lines.clear();
         self.said.clear();
         self.cutins.clear();
+        self.contacts.clear();
         self.mixer.update(dt, rumble);
     }
 

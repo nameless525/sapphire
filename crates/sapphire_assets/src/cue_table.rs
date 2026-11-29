@@ -1,5 +1,5 @@
-//! The cue table as a document (M2 E3): what each of the simulation's cues fires, by name. It holds names and
-//! IDs only: `sapphire_cues`' dispatcher resolves them against the libraries they name at load, and the shipped
+//! The cue table as a document (M2 E3): what each of the simulation's cues fires, by name, and what each clip event
+//! presentation's graphs send fires (M6 A6). It holds names and IDs only: `sapphire_cues`' dispatcher resolves them against the libraries they name at load, and the shipped
 //! table is `sapphire_cues::default_table`.
 //!
 //! Plain data here, below the renderer and the world, so the editor's documents reflect it without linking either
@@ -213,6 +213,46 @@ impl CueRow {
     }
 }
 
+/// What a clip event fires (M6 A6): an event a character's graph sends from what its pose shows (`footstep`, from a
+/// foot's contact marker), never the simulation's. Presentation alone, at the foot that sent it: its sounds play
+/// there, following its actor, with the kind of ground under the foot as their `surface` (`sapphire_audio::SURFACE`),
+/// and its effects stand on the ground there, +Y the ground's normal and +Z the way the foot points, on the actor's
+/// clock, so a hitstop holds them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::cues"]
+#[serde(deny_unknown_fields)]
+pub struct EventRow {
+    /// The event's name, as a graph's `events` sends it.
+    pub event: String,
+    /// `sapphire_audio` cues, by their documents' IDs, as a row's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<AssetId>,
+    /// Effects of the table's library, by name, as a row's: each has to end by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
+}
+
+impl EventRow {
+    fn validate(&self, index: usize) -> Result<(), CueTableError> {
+        let invalid = |field: &'static str, problem: &'static str| CueTableError::InvalidEvent {
+            index,
+            event: self.event.clone(),
+            field,
+            problem,
+        };
+        if self.event.is_empty() {
+            return Err(invalid("event", "can't be empty"));
+        }
+        if self.sounds.len() > MAX_ROW_SOUNDS {
+            return Err(invalid("sounds", "has more than a row can play"));
+        }
+        if self.effects.len() > MAX_ROW_EFFECTS {
+            return Err(invalid("effects", "has more than a row can spawn"));
+        }
+        Ok(())
+    }
+}
+
 /// A table that isn't valid, or names what its libraries don't have.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum CueTableError {
@@ -225,6 +265,12 @@ pub enum CueTableError {
     /// A field of the row at `index`, which the message leads with from the document's root (M6 T6).
     #[error("`rows[{index}].{field}`: cue `{row}`: `{field}` {problem}")]
     Invalid { index: usize, row: String, field: &'static str, problem: &'static str },
+    /// A field of the clip event row at `index` (M6 A6), by its path from the document's root.
+    #[error("`events[{index}].{field}`: event `{event}`: `{field}` {problem}")]
+    InvalidEvent { index: usize, event: String, field: &'static str, problem: &'static str },
+    /// The clip event row at `index` names an event an earlier row does (M6 A6).
+    #[error("`events[{index}].event`: event `{event}` has two rows")]
+    DuplicateEvent { index: usize, event: String },
     #[error("cue `{row}`: no effect `{name}` in the effects library")]
     UnknownEffect { row: String, name: String },
     #[error("cue `{row}`: effect `{name}` plays until it's stopped, and a cue keeps nothing to stop it with")]
@@ -241,6 +287,8 @@ pub enum CueTableError {
 /// weight. A cue with no row fires nothing and is counted (`sapphire_cues::CueStats::unmatched`); a row that
 /// fires nothing says so on purpose. With the rows, the fight's score and its voice lines' tables
 /// (M3 A1), which the rows' lines and the fight's phase play.
+///
+/// Beside them, what each clip event fires (M6 A6, [`EventRow`]): presentation's, never the simulation's.
 ///
 /// A table's rows are valid and distinct however it was made, deserialization included.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
@@ -261,6 +309,9 @@ pub struct CueTable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effect_library: Option<AssetId>,
     rows: Vec<CueRow>,
+    /// What each clip event fires (M6 A6), one row an event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    events: Vec<EventRow>,
 }
 
 impl Versioned for CueTable {
@@ -280,16 +331,19 @@ struct UncheckedTable {
     #[serde(default)]
     effect_library: Option<AssetId>,
     rows: Vec<CueRow>,
+    #[serde(default)]
+    events: Vec<EventRow>,
 }
 
 impl TryFrom<UncheckedTable> for CueTable {
     type Error = CueTableError;
 
     fn try_from(table: UncheckedTable) -> Result<Self, CueTableError> {
-        Ok(Self::new(table.rows)?
+        Self::new(table.rows)?
             .with_music(table.music, table.voices)
             .with_mix(table.mix)
-            .with_effect_library(table.effect_library))
+            .with_effect_library(table.effect_library)
+            .with_events(table.events)
     }
 }
 
@@ -309,7 +363,35 @@ impl CueTable {
             }
             row.validate(index)?;
         }
-        Ok(Self { music: None, voices: Vec::new(), mix: None, effect_library: None, rows })
+        Ok(Self {
+            music: None,
+            voices: Vec::new(),
+            mix: None,
+            effect_library: None,
+            rows,
+            events: Vec::new(),
+        })
+    }
+
+    /// The table, with `events` as what clip events fire (M6 A6), checked: each event once, each row valid.
+    pub fn with_events(self, events: Vec<EventRow>) -> Result<Self, CueTableError> {
+        if events.len() > usize::from(u16::MAX) {
+            return Err(CueTableError::TooMany);
+        }
+        let mut names = BTreeSet::new();
+        for (index, row) in events.iter().enumerate() {
+            row.validate(index)?;
+            if !names.insert(row.event.as_str()) {
+                return Err(CueTableError::DuplicateEvent { index, event: row.event.clone() });
+            }
+        }
+        Ok(Self { events, ..self })
+    }
+
+    /// What clip events fire (M6 A6).
+    #[must_use]
+    pub fn events(&self) -> &[EventRow] {
+        &self.events
     }
 
     /// The table, with the score `music` plays and the voice lines' tables `voices`.
@@ -377,6 +459,11 @@ impl CueTable {
                 return Err(CueTableError::UnloadedSound { row: row.label(), sound });
             }
         }
+        for row in &self.events {
+            if let Some(&sound) = row.sounds.iter().find(|sound| !loaded.contains(sound)) {
+                return Err(CueTableError::UnloadedSound { row: format!("event `{}`", row.event), sound });
+            }
+        }
         Ok(())
     }
 
@@ -384,7 +471,9 @@ impl CueTable {
     /// adds to its `AudioSystem`.
     #[must_use]
     pub fn sound_cues(&self) -> Vec<AssetId> {
-        let mut cues: Vec<AssetId> = self.rows.iter().flat_map(|row| row.sounds.iter().copied()).collect();
+        let rows = self.rows.iter().flat_map(|row| row.sounds.iter().copied());
+        let mut cues: Vec<AssetId> =
+            rows.chain(self.events.iter().flat_map(|row| row.sounds.iter().copied())).collect();
         cues.sort_unstable();
         cues.dedup();
         cues
@@ -437,6 +526,34 @@ mod tests {
         assert_eq!(table.effect_library(), Some(id(4).parse().unwrap()));
         assert_eq!(table.voices(), [id(2).parse::<AssetId>().unwrap()]);
         assert_eq!(CueTable::from_ron(&table.to_ron().expect("writes")).expect("reads back"), table);
+    }
+
+    /// Clip events' rows (M6 A6) read and write back, count their sounds among the table's, and are refused by field
+    /// or for an event named twice.
+    #[test]
+    fn event_rows_read_back_and_are_checked() {
+        let id = "11111111-2222-4333-8444-555555555555";
+        let text = |events: &str| {
+            format!(r#"(type: "sapphire::cues::CueTable", version: 1, data: (rows: [], events: [{events}]))"#)
+        };
+        let table = CueTable::from_ron(&text(&format!(
+            r#"(event: "footstep", sounds: ["{id}"], effects: ["dust"])"#
+        )))
+        .expect("reads");
+        assert_eq!(table.events()[0].effects, ["dust"]);
+        assert_eq!(table.sound_cues(), [AssetId::from_text(id)]);
+        assert!(table.check_sounds(&[]).is_err(), "an event's sound counts as a row's");
+        assert_eq!(CueTable::from_ron(&table.to_ron().expect("writes")).expect("reads back"), table);
+        let plain = CueTable::new(Vec::new()).expect("valid");
+        assert!(!plain.to_ron().expect("writes").contains("events"), "a table with none writes none");
+        let error = CueTable::from_ron(&text(r#"(event: "")"#)).expect_err("no name");
+        assert!(error.to_string().contains("events[0].event"), "{error}");
+        let error =
+            CueTable::from_ron(&text(r#"(event: "footstep"), (event: "footstep")"#)).expect_err("twice");
+        assert!(error.to_string().contains("`events[1].event`: event `footstep` has two rows"), "{error}");
+        let four = format!(r#"(event: "footstep", sounds: ["{id}", "{id}", "{id}", "{id}"])"#);
+        let error = CueTable::from_ron(&text(&four)).expect_err("too many");
+        assert!(error.to_string().contains("events[0].sounds"), "{error}");
     }
 
     #[test]

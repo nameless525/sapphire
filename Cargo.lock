@@ -4403,6 +4403,8 @@ version = "0.2.0"
 dependencies = [
  "bevy_reflect",
  "profiling",
+ "rkyv",
+ "sapphire_anim",
  "sapphire_assets",
  "sapphire_audio",
  "sapphire_camera",
@@ -4419,6 +4421,7 @@ dependencies = [
  "sapphire_time",
  "sapphire_vfx",
  "sapphire_world",
+ "sapphire_zone",
  "serde",
  "thiserror 2.0.21",
 ]

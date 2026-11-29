@@ -21,6 +21,11 @@
 //!   lets one full-screen flash (a preset with an inversion, a duotone, a flash, a glitch or a desaturation) start in any
 //!   second, two of WCAG 2.3.1's six transitions, more only as a run of ever longer ones (a finish after a
 //!   heavy hit), and holds the rest's screen effect alone: the row's sound, shake and effects still fire.
+//! - **Clip events** (M6 A6, [`Contact`], [`contacts_of`], [`CueDispatcher::fire_contact`]): what a character's graph
+//!   sends from the pose presentation shows (`footstep`, from a foot's contact marker), at the foot, with the ground
+//!   under it: the table's `events` rows say what each fires, a footstep's sound switching on the kind of ground a
+//!   zone's `surfaces` names there. Presentation's alone: these never reach the simulation's `CueQueue`, whose cues
+//!   are in the checksum.
 //! - **Cue marks** (M4 A5, [`Stand`], [`CueMarks`]): a row's effect over a fighter's head
 //!   ([`EffectPlace::Crown`]), and the cues no document names: [`DODGE_WINDOW`], fired on a foe as its strike
 //!   comes within a perfect dodge's reach, read from the moves, and [`NAMED_PHASE`], on an enemy crossing a
@@ -120,19 +125,21 @@
 //! - **Impact frames are authored in frames per row,** rather than stretched to `HitCue::hitstop`: a
 //!   two-tone frame as long as a long freeze reads as a stuck image.
 
+mod contacts;
 mod dispatch;
 mod marks;
 mod rumble;
 mod table;
 
+pub use contacts::{Contact, Footing, RAY_ABOVE, RAY_REACH, Underfoot, contacts_of};
 pub use dispatch::{
-    CueDispatcher, CueStats, CueStep, CutInRequest, MAX_FRAME_CUTINS, MAX_FRAME_LINES, MAX_FRAME_SOUNDS,
-    SaidLine, ShakeSink, actor_emitter, emitter_of, owner_of,
+    CueDispatcher, CueStats, CueStep, CutInRequest, MAX_FRAME_CONTACTS, MAX_FRAME_CUTINS, MAX_FRAME_LINES,
+    MAX_FRAME_SOUNDS, SaidLine, ShakeSink, actor_emitter, emitter_of, owner_of,
 };
 pub use marks::{CROWN_CLEARANCE, CueMarks, DODGE_WINDOW, NAMED_PHASE, Stand, named_phases};
 pub use rumble::{MAX_RUMBLES, RumbleMixer, RumbleSink};
 pub use sapphire_assets::cue_table::{
-    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, MAX_ROW_EFFECTS, MAX_ROW_SOUNDS,
-    Rumble, ScreenCenter, ScreenFire, ShakeFire,
+    CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, MAX_ROW_EFFECTS,
+    MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire,
 };
 pub use table::default_table;

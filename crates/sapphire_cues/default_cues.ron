@@ -17,6 +17,9 @@
 //   here can feel it: every number is a guess for someone with a pad.
 // - `line`: a voice line by its key, said in the player's voice language from one of `voices` (M3 A1).
 //
+// `events` (M6 A6) are what clip events fire: an event's name as a graph's `events` sends it, its `sounds` and
+// `effects` (by name, on the ground at the foot, on the actor's clock).
+//
 // `music` is the fight's `Score`, whose phase the fight's encounters choose, in `content/audio/generated/`,
 // and `voices` its `VoiceLines`, one a language, which `sapphire_pipeline vo` writes in `content/vo/` (M6
 // U11): a row's `line` is a key of `content/vo/script.ron`. Both by their sidecars' IDs. `mix` is the `Mix`
@@ -242,6 +245,14 @@
             // The ultimate's close-up (M5 L10) as its cinematic opens: the character's cut-in, `ultimate` in
             // `sapphire_world`'s `default_cutins.ron`, for whoever plays it.
             (cue: "ultimate_cutin", cutin: Some("ultimate")),
+        ],
+        // What a character's graph sends from the pose it shows (M6 A6): presentation's events, never the
+        // simulation's cues. A footstep is a foot's contact marker (the heroine's graph sends one for each foot),
+        // played at the foot with the kind of ground under it as the step cue's `surface` (a zone's `surfaces` name
+        // it; none plays the cue's default, `stone`).
+        events: [
+            (event: "footstep_left", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
+            (event: "footstep_right", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
         ],
     ),
 )

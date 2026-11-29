@@ -1,7 +1,7 @@
 //! The shipped cues as version 4 trees (M6 U4a, at version 4 since U4b with no curves) pick what their version 2
 //! lists did, pinned here, start for start: each start draws its three numbers, and the sound it plays is the list's
-//! at the first number's remainder by its length, the rule a list was played by. A footstep switches on the surface,
-//! and every surface it's asked with plays stone's, the one case there is.
+//! at the first number's remainder by its length, the rule a list was played by. A footstep switches on the surface:
+//! stone, and every surface it has no case for, plays its version 2 list; grass plays its own (M6 A6).
 
 use std::path::{Path, PathBuf};
 
@@ -214,9 +214,13 @@ fn every_shipped_cue_picks_as_its_list_did() {
     assert_eq!(names, pinned, "a cue added or gone: pin its list");
     for ((path, cue), (_, ids)) in cues.iter().zip(VERSION_2_LISTS) {
         // The tree names the version 2 list's sounds, in its order: one random node over them, or one sound, or
-        // for a footstep the one case's.
+        // for a footstep its first case's (stone's), ahead of the cases added since (M6 A6: grass).
         let list: Vec<_> = ids.iter().map(|id| AssetId::from_text(id)).collect();
-        assert_eq!(cue.sounds(), list, "{}", path.display());
+        let sounds = cue.sounds();
+        assert_eq!(sounds[..list.len().min(sounds.len())], list, "{}", path.display());
+        if !matches!(cue.play, CueNode::Switch(_)) {
+            assert_eq!(sounds.len(), list.len(), "{}", path.display());
+        }
         let flat = |node: &CueNode| match node {
             CueNode::Sound(_) => true,
             CueNode::Random(random) => {
@@ -227,7 +231,7 @@ fn every_shipped_cue_picks_as_its_list_did() {
             _ => false,
         };
         let shaped = match &cue.play {
-            CueNode::Switch(switch) => switch.cases.len() == 1 && flat(&switch.cases[0].play),
+            CueNode::Switch(switch) => switch.cases.iter().all(|case| flat(&case.play)),
             node => flat(node),
         };
         assert!(shaped, "{} isn't a list's shape: {:?}", path.display(), cue.play);
@@ -242,7 +246,7 @@ fn every_shipped_cue_picks_as_its_list_did() {
 }
 
 #[test]
-fn a_footstep_switches_on_the_surface_and_has_only_stone_yet() {
+fn a_footstep_switches_on_the_surface_with_stone_its_default_and_grass_its_own() {
     let (_, step) =
         shipped().into_iter().find(|(path, _)| path.ends_with("audio/step.cue.ron")).expect("a step");
     let CueNode::Switch(switch) = &step.play else { panic!("{:?}", step.play) };
@@ -250,9 +254,15 @@ fn a_footstep_switches_on_the_surface_and_has_only_stone_yet() {
     assert_eq!(Name::new(&switch.on), SURFACE);
     let (_, ids) = VERSION_2_LISTS.iter().find(|(name, _)| *name == "audio/step.cue.ron").expect("pinned");
     let expected = listed(&ids.iter().map(|id| AssetId::from_text(id)).collect::<Vec<_>>(), 5);
-    for surface in ["stone", "grass", "metal"] {
-        let on =
-            |id| CueRequest::new(id, CueTarget::Flat).with(SURFACE, ParameterValue::Case(Name::new(surface)));
-        assert_eq!(played(&step, 5, on), expected, "{surface}");
+    let on = |surface: &'static str| {
+        move |id| CueRequest::new(id, CueTarget::Flat).with(SURFACE, ParameterValue::Case(Name::new(surface)))
+    };
+    for surface in ["stone", "metal"] {
+        assert_eq!(played(&step, 5, on(surface)), expected, "{surface}");
     }
+    // Grass (M6 A6) picks among its own five, by the same rule, and never a stone's.
+    assert_eq!(switch.cases.iter().map(|case| case.when.as_str()).collect::<Vec<_>>(), ["stone", "grass"]);
+    let grass: Vec<_> = step.sounds()[ids.len()..].to_vec();
+    assert_eq!(grass.len(), 5);
+    assert_eq!(played(&step, 5, on("grass")), listed(&grass, 5));
 }

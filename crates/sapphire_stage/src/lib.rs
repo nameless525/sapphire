@@ -4,7 +4,8 @@
 //! It owns [`Scene`] (the ECS world, the fixed-step systems and what extracts a `FramePacket`), [`Content`]
 //! (the asset server and what it uploaded) and [`Stage`], which holds them with a renderer on one device.
 //! It owns no window, no command line, no main loop and no dev panel: those are the app's. What a frame draws
-//! into is the caller's too.
+//! into is the caller's too. It also holds how an app's job system workers start ([`worker_starts`], M6 J3),
+//! which the game and the sandbox share.
 //!
 //! # A frame
 //!
@@ -138,6 +139,21 @@ pub use texture_levels::{
 
 /// Log target for the stage.
 pub(crate) const LOG_TARGET: &str = "sapphire::stage";
+
+/// How an app's job system workers start (M6 J3), the one mapping from each pool to its
+/// [`WorkerKind`](sapphire_platform::WorkerKind) that the game and the sandbox share, so the sandbox's probes
+/// class their workers as the game does: each in its kind's class through `sapphire_platform::start_worker`,
+/// the compute pool's as the frame's, in Android's hint session. The stage holds it because it sits over both
+/// `sapphire_jobs` and `sapphire_platform`, siblings that can't name each other.
+#[must_use]
+pub fn worker_starts() -> sapphire_jobs::ThreadStarts {
+    use sapphire_platform::{WorkerKind, start_worker};
+    sapphire_jobs::ThreadStarts {
+        compute: Some(|| start_worker(WorkerKind::Frame)),
+        async_compute: Some(|| start_worker(WorkerKind::Io)),
+        warm_up: Some(|| start_worker(WorkerKind::Compile)),
+    }
+}
 
 /// mimalloc, counted, as an app's: tests hold allocations to what they should be.
 #[cfg(test)]

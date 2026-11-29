@@ -42,11 +42,13 @@
 //!   so that a run of cold boots can compare the frame's GPU waits with the pool's compiles taking fewer of the
 //!   cores (M5 X3). The lane fails if the job system started with another count.
 //! - `SAPPHIRE_HITCH_WARM_UP_CLASS=<class>`: the scheduling class the warm-up pool's threads set as each starts
-//!   (`user-interactive`, `user-initiated`, `default`, `utility` or `background`; unset, they keep what they
-//!   inherit), through `sapphire_jobs::init_with_warm_up_start` (M5 X3).
+//!   (`user-interactive`, `user-initiated`, `default`, `utility` or `background`) in place of the game's own
+//!   (default, as M6 J3 keeps them; unset, they take it), through `sapphire_jobs::init_with_starts` (M5 X3). The
+//!   other pools start as the game's do (`game_app::worker_starts`).
 //! - `SAPPHIRE_HITCH_FRAME_CLASS=<class>`: the class the frame's thread (the process's main thread) asks for before
 //!   the job system starts. macOS starts a process's main thread at user-interactive, the lane's exec'd from a
-//!   shell as an app's, and the pools' threads at default whatever it is (M5 X3), so this is for trying another.
+//!   shell as an app's, and before M6 J3 the pools' threads ran at default whatever it was (M5 X3), so this is for
+//!   trying another.
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
@@ -218,13 +220,14 @@ fn start_jobs() -> Result<(), String> {
         return Err(format!("the frame's thread couldn't take the {} class", class.name()));
     }
     let config = sapphire_jobs::JobConfig { warm_up_threads: asked, ..sapphire_jobs::JobConfig::default() };
-    let system = match warm_up_class {
+    let starts = match warm_up_class {
         Some(class) => {
             WARM_UP_CLASS.set(class).map_err(|_| "the warm-up class was set twice")?;
-            sapphire_jobs::init_with_warm_up_start(config, warm_up_start)
+            sapphire_jobs::ThreadStarts { warm_up: Some(warm_up_start), ..sapphire_stage::worker_starts() }
         }
-        None => sapphire_jobs::init(config),
+        None => sapphire_stage::worker_starts(),
     };
+    let system = sapphire_jobs::init_with_starts(config, starts);
     let running = system.warm_up_pool().thread_num();
     if asked.is_some_and(|asked| asked != running) {
         return Err(format!(
@@ -245,13 +248,14 @@ fn start_jobs() -> Result<(), String> {
         ));
     }
     let how = if asked.is_some() { "asked" } else { "default" };
-    let class_how = if warm_up_class.is_some() { "asked" } else { "inherited" };
+    let class_how = if warm_up_class.is_some() { "asked" } else { "the game's" };
     eprintln!(
         "zero_hitches: warm-up threads={running} ({how}) class={} ({class_how}); the frame's thread: class={} \
-         core={}",
+         core={}; workers: {}",
         class_name(warm_up_runs),
         class_name(thread_class()),
         current_core().map_or("-", CoreKind::name),
+        sapphire_platform::worker_classes(),
     );
     Ok(())
 }

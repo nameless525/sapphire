@@ -18,5 +18,10 @@ libc.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
 
+[dev-dependencies]
+# The init tests start the pools as the apps do, with the platform's worker starts (M6 J3): a sibling, so only a
+# test may name it.
+sapphire_platform.workspace = true
+
 [lints]
 workspace = true

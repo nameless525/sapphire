@@ -4602,6 +4602,7 @@ dependencies = [
  "bevy_tasks",
  "libc",
  "sapphire_core",
+ "sapphire_platform",
  "tracing",
  "windows-sys 0.61.2",
 ]

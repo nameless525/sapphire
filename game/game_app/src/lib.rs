@@ -142,7 +142,13 @@ pub fn startup() {
             Ok(None) => {}
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "no crash forced"),
         }
-        sapphire_jobs::init(sapphire_jobs::JobConfig::default());
+        // Each worker in its kind's class, the compute workers in Android's hint session (M6 J3). The frame
+        // thread (the process's main thread, which records the frame: there is no render thread of its own) takes
+        // no class here: the OS starts an app the player opened with its main thread at user-interactive on macOS
+        // and iOS, and Android's answer is the hint session. Only a bench, run from a background shell, sets its
+        // own.
+        sapphire_jobs::init_with_starts(sapphire_jobs::JobConfig::default(), sapphire_stage::worker_starts());
+        tracing::info!(target: LOG_TARGET, classes = %sapphire_platform::worker_classes(), "job system ready");
     });
 }
 

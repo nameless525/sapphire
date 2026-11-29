@@ -54,6 +54,7 @@ Common options:
   --size <width>x<height>    Offscreen image size
   --tier <tier>             desktop-high, desktop-low, mobile-high or mobile-low
   --compute-threads <n>     The job system's compute threads (at least 1), not the machine's
+  --worker-class on|off     The job system's workers' classes (on), or none, as before M6 J3
   --aa off|msaa|taa         Antialiasing override
   --render-scale <0.25..1>   Render scale override
   --upscaler bilinear|edge  Phone tiers' upscaler override
@@ -122,6 +123,32 @@ const DEBUG_OVERLAY_FLAG: &str = "--debug-overlay";
 /// for one.
 /// The flag naming the job system's compute threads.
 const COMPUTE_THREADS_FLAG: &str = "--compute-threads";
+
+/// The flag that starts the job system's workers in their classes or without (M6 J3).
+const WORKER_CLASS_FLAG: &str = "--worker-class";
+
+/// Whether `args` start the job system's workers in their classes (`--worker-class on`, the default) or as they
+/// started before M6 J3 (`off`), read before the job system starts as [`compute_threads_requested`] is: an error for
+/// another value. The last one given wins, as the full parse's does.
+pub(crate) fn worker_classes_requested(args: &[String]) -> Result<bool, String> {
+    let mut classed = true;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let raw = match arg.split_once('=') {
+            Some((WORKER_CLASS_FLAG, value)) => value,
+            _ if arg == WORKER_CLASS_FLAG => {
+                args.next().ok_or_else(|| format!("{WORKER_CLASS_FLAG} needs a value"))?.as_str()
+            }
+            _ => continue,
+        };
+        classed = match raw {
+            "on" => true,
+            "off" => false,
+            other => return Err(format!("{WORKER_CLASS_FLAG} expects on or off, got {other:?}")),
+        };
+    }
+    Ok(classed)
+}
 
 /// The compute threads `args` ask for with `--compute-threads <n>` (or `--compute-threads=<n>`), read before the
 /// job system starts, as [`is_offscreen_flag`] is before SDL: `None` without the flag, an error for a value that
@@ -686,6 +713,11 @@ pub(crate) struct Options {
     /// scene's and not the machine's). Read before the job system starts ([`compute_threads_requested`]), so any
     /// run may take it; held here so the full parse knows the flag.
     pub compute_threads: Option<NonZeroU32>,
+    /// `--worker-class off`: the job system's workers start as they did before M6 J3, with no start hooks, so
+    /// none takes a class and Android's hint session names the frame thread alone (`lib.rs`'s `worker_starts`):
+    /// J3's probe's arm against the classes. The bench's own thread takes its class either way. Read before the
+    /// job system starts ([`worker_classes_requested`]); held here so the full parse knows the flag.
+    pub unclassed_workers: bool,
     /// `--capture-through-trips`, with `--replay` and `--capture-ticks` (M5 M6): each tick a capture counts is
     /// one of the replay's, a step a zone trip holds losing a frame, and more while the trip waits on its load,
     /// and stepping again, as a capture of a replay's end steps; so a capture can land after a trip, in the zone
@@ -2029,6 +2061,13 @@ impl Options {
                 COMPUTE_THREADS_FLAG => {
                     options.compute_threads =
                         Some(number(&value(COMPUTE_THREADS_FLAG)?, COMPUTE_THREADS_FLAG)?);
+                }
+                WORKER_CLASS_FLAG => {
+                    options.unclassed_workers = match value(WORKER_CLASS_FLAG)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{WORKER_CLASS_FLAG} expects on or off, got {other:?}")),
+                    };
                 }
                 OFFSCREEN_FLAG => serve = true,
                 CONTACT_SHEET_FLAG => {
@@ -4632,6 +4671,24 @@ mod tests {
         assert_eq!(early(&["--bench", "1"]).unwrap(), None);
         assert!(early(&["--compute-threads", "0"]).is_err());
         assert!(early(&["--compute-threads"]).unwrap_err().contains("needs a value"));
+    }
+
+    /// `--worker-class` takes on or off, on by default, in the full parse and in the early read the job system
+    /// starts from, which agree (M6 J3).
+    #[test]
+    fn worker_classes_are_on_unless_turned_off() {
+        assert!(!parse(&["--bench", "1"]).unwrap().0.unclassed_workers);
+        assert!(!parse(&["--bench", "1", "--worker-class", "on"]).unwrap().0.unclassed_workers);
+        assert!(parse(&["--bench", "1", "--worker-class", "off"]).unwrap().0.unclassed_workers);
+        assert!(parse(&["--bench", "1", "--worker-class", "low"]).unwrap_err().contains("--worker-class"));
+        let early = |args: &[&str]| {
+            worker_classes_requested(&args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(early(&["--bench", "1"]), Ok(true));
+        assert_eq!(early(&["--worker-class", "off"]), Ok(false));
+        assert_eq!(early(&["--worker-class=off", "--worker-class", "on"]), Ok(true), "the last one wins");
+        assert!(early(&["--worker-class", "low"]).is_err());
+        assert!(early(&["--worker-class"]).unwrap_err().contains("needs a value"));
     }
 
     /// A bench's pace (M5 Z2) goes with a counting walk alone, at a rate above 0.

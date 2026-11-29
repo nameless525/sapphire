@@ -672,9 +672,24 @@ pub fn startup() {
             compute_threads: compute_threads.and_then(|threads| usize::try_from(threads.get()).ok()),
             ..sapphire_jobs::JobConfig::default()
         };
-        let jobs = sapphire_jobs::init(config);
-        tracing::info!(target: LOG_TARGET, topology = ?jobs.topology(), config = ?jobs.config(), "job system ready");
+        // `--worker-class off` (M6 J3's arm) starts the workers as before; a bad value is the full parse's to report.
+        let classed = options::worker_classes_requested(&args).unwrap_or(true);
+        let jobs = sapphire_jobs::init_with_starts(config, worker_starts(classed));
+        tracing::info!(
+            target: LOG_TARGET,
+            topology = ?jobs.topology(),
+            config = ?jobs.config(),
+            classes = %sapphire_platform::worker_classes(),
+            "job system ready"
+        );
     });
+}
+
+/// How the job system's workers start (M6 J3): as the game's do ([`sapphire_stage::worker_starts`]), in their kinds'
+/// classes with the compute workers in Android's hint session, unless `classed` is false, which starts them as
+/// before.
+fn worker_starts(classed: bool) -> sapphire_jobs::ThreadStarts {
+    if classed { sapphire_stage::worker_starts() } else { sapphire_jobs::ThreadStarts::default() }
 }
 
 /// Command-line help requested by `--help` or `-h`. The desktop entry point prints this

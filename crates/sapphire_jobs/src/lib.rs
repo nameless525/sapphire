@@ -20,9 +20,17 @@
 //! where a frame helps; one opened anywhere else runs on the compute pool, and never runs a warm-up
 //! task.
 //!
+//! # Starting the workers
+//!
+//! [`init_with_starts`] runs an app's start hook for each pool ([`ThreadStarts`]) first on each of its
+//! workers, before any task: how the app sets each pool's scheduling class and puts the compute workers in
+//! Android's hint session (`sapphire_platform::start_worker`, M6 J3), which this crate can't name, since
+//! the platform sits beside it, not under it. [`init`] returns once every worker it started has run its
+//! hook, so what the hooks count is whole when the app reads it, and a hint session started on the first
+//! frame finds every worker. A pool made before this crate started (bevy's own, say) runs none.
+//!
 //! Does not own: the IO thread (`sapphire_platform`, spec §4.3). `bevy_tasks`' `IoTaskPool` is
-//! left uninitialized. Named Tracy zones per task and thread priorities arrive with the
-//! profiling integration in M1.
+//! left uninitialized. Named Tracy zones per task arrive with the profiling integration.
 //!
 //! # Allocation
 //!
@@ -51,7 +59,7 @@
 pub mod topology;
 
 use std::cell::Cell;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use bevy_tasks::{AsyncComputeTaskPool, ComputeTaskPool, TaskPool, TaskPoolBuilder};
 
@@ -70,6 +78,20 @@ pub struct JobConfig {
     /// Workers for the warm-up, which no frame waits on (see the crate docs). Default: as many as
     /// the compute pool has, so a warm-up behind a cheap screen builds at the pool's rate.
     pub warm_up_threads: Option<usize>,
+}
+
+/// What each pool's workers run first as they start, before any task (the crate docs' "Starting the
+/// workers"): `None` runs nothing. Plain function pointers, so a hook holds no state of its own, and kept out
+/// of [`JobConfig`], which a second [`init`] compares. [`init`] waits for every hook, so a hook never calls
+/// this crate, whose system isn't up until they've all run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThreadStarts {
+    /// The compute pool's workers: the frame's work.
+    pub compute: Option<fn()>,
+    /// The async compute pool's: decodes, IO and other long-running tasks.
+    pub async_compute: Option<fn()>,
+    /// The warm-up pool's: pipeline compiles.
+    pub warm_up: Option<fn()>,
 }
 
 /// The running job system. Lives for the rest of the process once created.
@@ -119,7 +141,7 @@ impl JobSystem {
         if on_warm_up_thread() { self.warm_up } else { self.compute }
     }
 
-    fn start(config: JobConfig, warm_up_start: Option<fn()>) -> Self {
+    fn start(config: JobConfig, starts: ThreadStarts) -> Self {
         let topology = CpuTopology::detect();
         let form_factor = FormFactor::CURRENT;
         let compute_threads =
@@ -130,14 +152,15 @@ impl JobSystem {
             .max(1);
         let warm_up_threads = config.warm_up_threads.unwrap_or(compute_threads).max(1);
 
+        let starting = Arc::new(Starting::default());
         let mut created = [false; 2];
         let compute: &'static TaskPool = ComputeTaskPool::get_or_init(|| {
             created[0] = true;
-            build_pool("sapphire-worker", compute_threads)
+            build_pool("sapphire-worker", compute_threads, starts.compute, &starting, false)
         });
         let async_compute: &'static TaskPool = AsyncComputeTaskPool::get_or_init(|| {
             created[1] = true;
-            build_pool("sapphire-async", async_threads)
+            build_pool("sapphire-async", async_threads, starts.async_compute, &starting, false)
         });
         for (created, name, pool) in
             [(created[0], "ComputeTaskPool", compute), (created[1], "AsyncComputeTaskPool", async_compute)]
@@ -152,16 +175,16 @@ impl JobSystem {
             }
         }
         // Not one of bevy's globals: nothing but this crate spawns on it.
-        let warm_up: &'static TaskPool = Box::leak(Box::new(
-            pool_builder("sapphire-warm-up", warm_up_threads)
-                .on_thread_spawn(move || {
-                    WARM_UP_THREAD.set(true);
-                    if let Some(start) = warm_up_start {
-                        start();
-                    }
-                })
-                .build(),
-        ));
+        let warm_up: &'static TaskPool = Box::leak(Box::new(build_pool(
+            "sapphire-warm-up",
+            warm_up_threads,
+            starts.warm_up,
+            &starting,
+            true,
+        )));
+        let made = [(created[0], compute), (created[1], async_compute), (true, warm_up)];
+        starting
+            .wait_for(made.iter().filter(|(created, _)| *created).map(|(_, pool)| pool.thread_num()).sum());
         tracing::info!(
             target: "sapphire::jobs",
             ?topology,
@@ -181,13 +204,58 @@ impl JobSystem {
 /// until touched.
 const WORKER_STACK: usize = 4 * 1024 * 1024;
 
+/// A pool of `threads` workers, each running `start` first and then counting itself started in `starting`.
 /// Threads are named `<prefix> (<index>)` so they are recognizable in debuggers and profilers.
-fn build_pool(thread_prefix: &str, threads: usize) -> TaskPool {
-    pool_builder(thread_prefix, threads).build()
+fn build_pool(
+    thread_prefix: &str,
+    threads: usize,
+    start: Option<fn()>,
+    starting: &Arc<Starting>,
+    warm_up: bool,
+) -> TaskPool {
+    let starting = Arc::clone(starting);
+    TaskPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(WORKER_STACK)
+        .thread_name(thread_prefix.to_owned())
+        .on_thread_spawn(move || {
+            // Counted on the way out, a hook's panic included, so a start never waits for a thread that died.
+            let _started = Started(&starting);
+            WARM_UP_THREAD.set(warm_up);
+            if let Some(start) = start {
+                start();
+            }
+        })
+        .build()
 }
 
-fn pool_builder(thread_prefix: &str, threads: usize) -> TaskPoolBuilder {
-    TaskPoolBuilder::new().num_threads(threads).stack_size(WORKER_STACK).thread_name(thread_prefix.to_owned())
+/// The workers that have run their start, which [`JobSystem::start`] waits on.
+#[derive(Default)]
+struct Starting {
+    started: Mutex<usize>,
+    one_more: Condvar,
+}
+
+impl Starting {
+    /// Returns once `workers` have started.
+    fn wait_for(&self, workers: usize) {
+        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.one_more
+                .wait_while(started, |started| *started < workers)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+/// One worker started, when dropped.
+struct Started<'a>(&'a Starting);
+
+impl Drop for Started<'_> {
+    fn drop(&mut self) {
+        *self.0.started.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0.one_more.notify_all();
+    }
 }
 
 static SYSTEM: OnceLock<JobSystem> = OnceLock::new();
@@ -196,23 +264,18 @@ static SYSTEM: OnceLock<JobSystem> = OnceLock::new();
 ///
 /// Call once at startup, before anything spawns work. A later call (or one made after a job
 /// API has started the system with [`JobConfig::default`]) returns the existing system
-/// unchanged, logging a warning if `config` differs.
+/// unchanged, logging a warning if `config` differs. Returns once every worker has started.
 pub fn init(config: JobConfig) -> &'static JobSystem {
-    start_once(config, None)
+    init_with_starts(config, ThreadStarts::default())
 }
 
-/// As [`init`], with `warm_up_start` run first on each warm-up thread as it starts: how an app sets those
-/// threads' scheduling class, say (`sapphire_platform::set_thread_class`), which this crate can't name, since
-/// the platform sits beside it, not under it. A system already running keeps its threads as they were.
-pub fn init_with_warm_up_start(config: JobConfig, warm_up_start: fn()) -> &'static JobSystem {
-    start_once(config, Some(warm_up_start))
-}
-
-fn start_once(config: JobConfig, warm_up_start: Option<fn()>) -> &'static JobSystem {
+/// As [`init`], with each pool's workers running its hook in `starts` first, as each starts (the crate docs'
+/// "Starting the workers"). A system already running keeps its threads as they were.
+pub fn init_with_starts(config: JobConfig, starts: ThreadStarts) -> &'static JobSystem {
     let mut created = false;
     let system = SYSTEM.get_or_init(|| {
         created = true;
-        JobSystem::start(config, warm_up_start)
+        JobSystem::start(config, starts)
     });
     if !created && system.config != config {
         tracing::warn!(
@@ -227,7 +290,7 @@ fn start_once(config: JobConfig, warm_up_start: Option<fn()>) -> &'static JobSys
 
 /// The running job system, started with [`JobConfig::default`] if [`init`] has not run yet.
 pub fn system() -> &'static JobSystem {
-    SYSTEM.get_or_init(|| JobSystem::start(JobConfig::default(), None))
+    SYSTEM.get_or_init(|| JobSystem::start(JobConfig::default(), ThreadStarts::default()))
 }
 
 /// How many waits from [`scope`], [`join`] and the parallel loops one thread may nest before
@@ -641,7 +704,7 @@ mod tests {
     fn a_warm_ups_scopes_stay_off_the_pool_a_frame_waits_on() {
         let frame = std::thread::current().id();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let started = Arc::new(std::sync::Barrier::new(2));
         let barrier = started.clone();
         spawn_warm_up(move || {
             assert!(on_warm_up_thread());

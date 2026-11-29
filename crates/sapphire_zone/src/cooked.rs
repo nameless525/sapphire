@@ -30,6 +30,7 @@ use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
+use crate::surfaces::CookedSurfaces;
 use crate::terrain::{
     ArchivedCookedTerrainField, ArchivedCookedZoneTerrain, CookedTerrainField, CookedZoneTerrain,
 };
@@ -47,6 +48,7 @@ mod v13;
 mod v14;
 mod v15;
 mod v16;
+mod v17;
 mod v8;
 mod v9;
 
@@ -71,8 +73,8 @@ impl Versioned for Zone {
     /// presentation's (M6 V1). 14: each water surface's drawn mesh, in the presentation's (M6 W3a). 15: each
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
-    /// (M6 Y1b). Versions 8 to 16 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 17;
+    /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). Versions 8 to 17 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 18;
 }
 
 impl Versioned for ZoneSimulation {
@@ -267,6 +269,8 @@ pub struct ZonePresentation {
     pub terrain: Option<CookedZoneTerrain>,
     /// Its wind volumes (M6 Y1b), by ascending ID: the [`wind_volumes`](crate::wind_volumes) module.
     pub wind_volumes: Vec<CookedWindVolume>,
+    /// What its ground is made of, for footsteps and their prints (M6 A6): the [`surfaces`](crate::surfaces) module.
+    pub surfaces: Option<CookedSurfaces>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -387,8 +391,8 @@ impl Zone {
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
-    /// one with no wind volumes, each with the digest it had (cooker rule 2, for one release); none of them has
-    /// wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's
+    /// one with no wind volumes, version 17 as one with no surfaces, each with the digest it had (cooker rule 2, for
+    /// one release); none of them has surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's
     /// mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
@@ -406,6 +410,7 @@ impl Zone {
             v14::VERSION => v14::read(bytes)?,
             v15::VERSION => v15::read(bytes)?,
             v16::VERSION => v16::read(bytes)?,
+            v17::VERSION => v17::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -918,6 +923,7 @@ impl ArchivedZone {
         crate::weather::validate(presentation)?;
         crate::atmosphere::validate(presentation)?;
         crate::wind_volumes::validate(presentation)?;
+        crate::surfaces::validate(presentation)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -1184,6 +1190,7 @@ mod tests {
     use crate::grid::Place;
     use crate::rooms::{MAX_ROOMS, ZoneRoom};
     use crate::shape::ZoneShape;
+    use crate::surfaces::{ColliderSurface, Print, Refill, SurfaceKind, ZoneSurfaces};
     use crate::water::{RiverPoint, WaterBody, WaterKind, WaterVolumes};
     use crate::weather::{ArchivedWeatherSlot, WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan};
     use crate::wind_volumes::{WindKind, ZoneWindVolume};
@@ -2797,5 +2804,96 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&windy.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// [`zone`] with two kinds of ground, one with a print, and a row for each of [`colliders`]' two (M6 A6).
+    fn surface_zone() -> Zone {
+        let mut document = document();
+        let print = Print { shape: 3, shade: [0.8, 0.85, 0.75], lifetime: 30.0, refill: Refill::Wetness };
+        document.surfaces = Some(ZoneSurfaces {
+            kinds: vec![
+                SurfaceKind { name: "stone".to_owned(), print: None },
+                SurfaceKind { name: "grass".to_owned(), print: Some(print) },
+            ],
+            colliders: vec![
+                ColliderSurface { collider: "ground".to_owned(), surface: "grass".to_owned() },
+                ColliderSurface { collider: "crate".to_owned(), surface: "stone".to_owned() },
+            ],
+            terrain: None,
+        });
+        cook(&document)
+    }
+
+    /// Surfaces are presentation: they read back as written, rows by collider name, name no asset, and the digest is
+    /// [`digest_pins`'] for the same zone without them.
+    #[test]
+    fn surfaces_read_back_and_leave_the_digest_alone() {
+        let zone = surface_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        let surfaces = read.presentation.surfaces.as_ref().expect("surfaces");
+        let rows: Vec<(&str, u8)> =
+            surfaces.colliders.iter().map(|row| (row.collider.as_str(), row.surface)).collect();
+        assert_eq!(rows, [("crate", 0), ("ground", 1)]);
+        let print = surfaces.kinds[1].print.as_ref().expect("grass prints");
+        assert_eq!((print.shape, print.lifetime.to_native()), (3, 30.0));
+        let colliders = colliders();
+        let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
+        assert_eq!(
+            digest, 0x15dc_b5da_8e03_1351,
+            "digest_pins's: the ground's kinds aren't the simulation's"
+        );
+        let plain = zone_bytes();
+        let plain = Zone::read(&plain).expect("read");
+        assert!(plain.presentation.surfaces.is_none(), "a zone naming none cooks none");
+        assert_eq!(read.presentation_references(), plain.presentation_references(), "surfaces name no asset");
+        assert_eq!(read.references(), plain.references());
+    }
+
+    #[test]
+    fn cooked_surfaces_the_document_would_refuse_are_refused() {
+        type Tamper = fn(&mut CookedSurfaces);
+        let cases: [(&str, &str, Tamper); 5] = [
+            ("an order", "out of order", |surfaces| surfaces.colliders.swap(0, 1)),
+            ("a kind", "past the 2", |surfaces| surfaces.colliders[0].surface = 2),
+            ("a terrain", "past the 2", |surfaces| surfaces.terrain = Some(7)),
+            ("a twin", "named twice", |surfaces| surfaces.kinds[1].name = "stone".to_owned()),
+            ("a print", "lifetime", |surfaces| {
+                if let Some(print) = &mut surfaces.kinds[1].print {
+                    print.lifetime = f32::NAN;
+                }
+            }),
+        ];
+        for (what, expected, tamper) in cases {
+            let mut tampered = surface_zone();
+            tamper(tampered.presentation.surfaces.as_mut().expect("surfaces"));
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(what).to_string();
+            assert!(message.contains("surfaces") && message.contains(expected), "{what}: {message}");
+        }
+    }
+
+    /// Version 17 bytes, as M6 Y1b cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no surfaces whose bytes are those it had at this version, its wind volumes and terrain
+    /// kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_17_zone_upgrades_to_one_without_surfaces() {
+        let current = wind_zone();
+        let old = v17::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 17") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 17 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let kept = terrain_zone();
+        let upgraded = Zone::upgrade(&v17::write(&kept)).expect("reads").expect("rewritten");
+        assert_eq!(upgraded.as_slice(), kept.to_cooked().expect("write").as_slice(), "terrain comes through");
+        let grounded = surface_zone();
+        let dropped = Zone::upgrade(&v17::write(&grounded)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.surfaces.is_none(), "no surfaces");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&grounded.to_cooked().expect("write")), "the digest it had");
     }
 }

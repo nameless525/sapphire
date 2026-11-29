@@ -1147,6 +1147,7 @@ fn archive(
             atmosphere: Default::default(),
             terrain,
             wind_volumes: Vec::new(),
+            surfaces: None,
         },
     };
     Ok(zone.to_cooked()?)

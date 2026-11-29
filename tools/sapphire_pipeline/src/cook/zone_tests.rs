@@ -1230,6 +1230,56 @@ fn a_placement_and_the_collider_it_names_move_together_or_the_cook_refuses() {
     assert!(text.contains("`placements[1].colliders[1]`") && text.contains("`wall`"), "`{text}`");
 }
 
+/// A zone's surfaces (M6 A6) cook into its presentation, rows by collider name, when every row names a collider of
+/// its set; a row naming one the set doesn't have is refused by its field, and so is one the colliders' document
+/// loses later, since the zone's key holds the colliders' when a row names one.
+#[test]
+fn a_zones_surfaces_name_its_colliders_or_the_cook_refuses() {
+    let tree = tree("zone-surfaces");
+    let colliders = tree.write("zone.colliders.ron", block_colliders(5.0).as_bytes());
+    tree.sidecar(&colliders, COLLIDERS, ImportSettings::Colliders(Default::default()));
+    let surfaces = |rows: &str| {
+        format!(
+            r##"colliders: Some("{COLLIDERS}"), {} surfaces: Some((kinds: [(name: "stone"), (name: "grass", print: Some((shape: 2, shade: (0.8, 0.85, 0.75), lifetime: 25.0, refill: Wetness)))], colliders: [{rows}])),"##,
+            placements()
+        )
+    };
+    let zone = write_zone(
+        &tree,
+        &surfaces(r#"(collider: "ground", surface: "grass"), (collider: "block", surface: "stone")"#),
+    );
+    let report = tree.cook();
+    let bytes = read_zone(&report);
+    let read = Zone::read(&bytes).unwrap();
+    let cooked = read.presentation.surfaces.as_ref().expect("surfaces");
+    let rows: Vec<(&str, u8)> =
+        cooked.colliders.iter().map(|row| (row.collider.as_str(), row.surface)).collect();
+    assert_eq!(rows, [("block", 0), ("ground", 1)], "by collider name");
+    assert_eq!(cooked.kinds[1].print.as_ref().expect("grass prints").shape, 2);
+
+    tree.write_at(
+        &zone,
+        zone_text(&surfaces(
+            r#"(collider: "ground", surface: "grass"), (collider: "wall", surface: "stone")"#,
+        ))
+        .as_bytes(),
+    );
+    let text = chain(&tree.try_cook(false).expect_err("no such collider"));
+    assert!(text.contains("`surfaces.colliders[1].collider`") && text.contains("`wall`"), "`{text}`");
+
+    tree.write_at(&zone, zone_text(&surfaces(r#"(collider: "ground", surface: "mud")"#)).as_bytes());
+    let text = chain(&tree.try_cook(false).expect_err("no such kind"));
+    assert!(text.contains("`surfaces.colliders[0].surface`") && text.contains("`mud`"), "`{text}`");
+
+    // The colliders' document loses a collider a row names: the zone cooks again for it, and refuses.
+    tree.write_at(&zone, zone_text(&surfaces(r#"(collider: "block", surface: "stone")"#)).as_bytes());
+    tree.cook();
+    let lost = block_colliders(5.0).replace(r#"(name: "block""#, r#"(name: "crate""#);
+    tree.write_at(&colliders, lost.as_bytes());
+    let text = chain(&tree.try_cook(false).expect_err("a lost collider"));
+    assert!(text.contains("`surfaces.colliders[0].collider`") && text.contains("`block`"), "`{text}`");
+}
+
 /// The editor's move of a placement (M6 T2) takes the colliders it names with it, as one step of the zone and
 /// its colliders' documents, so what it saves cooks where moving the zone alone is refused; undone, both files
 /// are their bytes again, and cook again.

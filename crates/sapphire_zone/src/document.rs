@@ -66,6 +66,8 @@
 //!         volumes: [(id: "71d2c8af", name: "gate_hall", position: (3.2, 2.0, -20.0), shape: Box(half_extents: (3.0, 2.0, 2.0)), look: "../../looks/biomes/interior_warm_day.ron", blend: 1.5)],
 //!         // Spheres of local air (the `wind_volumes` module): a draught, a vortex or a burst in the wind field.
 //!         wind_volumes: [(id: "c2a90e14", name: "gate_draught", position: (3.2, 2.0, -24.0), shape: Sphere(radius: 6.0), kind: Directional(velocity: (0.0, 0.0, -1.5)))],
+//!         // What the ground is made of (the `surfaces` module): what a footstep's cue switches on, and how a foot marks it.
+//!         surfaces: Some((kinds: [(name: "stone"), (name: "grass", print: Some((shape: 1, shade: (0.85, 0.9, 0.8), lifetime: 20.0)))], colliders: [(collider: "crate_0", surface: "stone")])),
 //!     ),
 //! )
 //! ```
@@ -116,6 +118,7 @@ use crate::ids;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
+use crate::surfaces::{self, ZoneSurfaces};
 use crate::terrain::{CookedTerrainField, CookedZoneTerrain};
 use crate::water::{CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind};
 use crate::weather::{self, ZoneWeatherPlan};
@@ -226,6 +229,10 @@ pub struct ZoneDocument {
     /// At most [`wind_volumes::MAX_WIND_VOLUMES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wind_volumes: Vec<ZoneWindVolume>,
+    /// What its ground is made of (M6 A6): kinds of ground, each collider's kind by its name and the terrain's, which
+    /// a footstep's cue switches on and V7's prints read, as presentation alone: the [`surfaces`] module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<ZoneSurfaces>,
 }
 
 impl Versioned for ZoneDocument {
@@ -776,6 +783,9 @@ impl ZoneDocument {
         rooms::check(&self.rooms)?;
         atmosphere::check(&self.volumes)?;
         wind_volumes::check(&self.wind_volumes)?;
+        if let Some(table) = &self.surfaces {
+            surfaces::check(table, self.colliders.is_some(), self.terrain.is_some())?;
+        }
         if self.foliage.is_some() && self.colliders.is_none() {
             let problem = "plants stand on the zone's colliders, and it names no `colliders`";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1147,6 +1157,9 @@ impl ZoneDocument {
             atmosphere: atmosphere::cook(&self.volumes, geometry.volume_looks)?,
             terrain,
             wind_volumes: wind_volumes::cook(&self.wind_volumes)?,
+            surfaces: (self.surfaces.as_ref())
+                .map(|table| surfaces::cook(table, self.colliders.is_some(), self.terrain.is_some()))
+                .transpose()?,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for place in places {

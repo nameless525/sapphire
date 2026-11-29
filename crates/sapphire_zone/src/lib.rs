@@ -39,6 +39,8 @@
 //! - **Wind volumes** ([`wind_volumes`], M6 Y1b): spheres of local air, each a draught, a vortex or a burst that
 //!   maps one to one onto the wind field's own kinds (`sapphire_look::wind::WindVolume`), at most
 //!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
+//! - **Surfaces** ([`surfaces`], M6 A6): kinds of ground, each collider's by its name and the terrain's, with a
+//!   print each may leave, which a footstep's cue switches on and V7's footprints read, in [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -92,6 +94,7 @@ pub mod prefab;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
+pub mod surfaces;
 pub mod terrain;
 pub mod water;
 pub mod weather;
@@ -134,6 +137,11 @@ pub use prefab::Assembly;
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};
+pub use surfaces::{
+    ArchivedCookedSurfaces, ArchivedPrint, ArchivedRefill, ColliderSurface, CookedColliderSurface,
+    CookedSurfaceKind, CookedSurfaces, Ground, MAX_PRINT_LIFETIME, MAX_SURFACE_KINDS, PRINT_SHAPES, Print,
+    Refill, SurfaceKind, SurfaceMap, ZoneSurfaces,
+};
 pub use terrain::{
     ArchivedTerrainLayers, ArchivedTerrainTile, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION,
     TerrainDocument, TerrainLayers, TerrainLayersDocument, TerrainTile,

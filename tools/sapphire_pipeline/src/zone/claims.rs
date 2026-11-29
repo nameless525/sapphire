@@ -46,6 +46,21 @@ struct Claimant {
     transform: Mat4,
 }
 
+/// Finds every collider the zone's `surfaces` give a kind of ground (M6 A6) in its cooked collider set, or fails on
+/// the first that isn't there, by the row's field. A kind the rows name is the document's check's to find.
+pub fn surfaces(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
+    let Some(surfaces) = &plan.document().surfaces else { return Ok(()) };
+    let set = ColliderSet::from_cooked(colliders)
+        .map_err(|error| ZoneCookError::invalid("colliders", format!("it doesn't read: {error}")))?;
+    for (index, row) in surfaces.colliders.iter().enumerate() {
+        if !set.colliders.iter().any(|collider| collider.name == row.collider) {
+            let problem = format!("`{}` isn't one of the zone's colliders", row.collider);
+            return Err(ZoneCookError::invalid(format!("surfaces.colliders[{index}].collider"), problem));
+        }
+    }
+    Ok(())
+}
+
 /// Holds every collider a placement or an instance names to what those draw, from the zone's cooked
 /// collider set (see the [module docs](self)). Fails on the first collider that disagrees, or that the set
 /// doesn't have, by the field that names it.

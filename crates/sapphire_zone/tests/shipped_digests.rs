@@ -56,6 +56,7 @@ fn digest(stem: &str) -> u64 {
             atmosphere: CookedAtmosphere::default(),
             terrain: None,
             wind_volumes: Vec::new(),
+            surfaces: None,
         },
     };
     let bytes = zone.to_cooked().expect("writes");

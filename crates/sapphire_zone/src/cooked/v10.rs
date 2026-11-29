@@ -98,6 +98,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             atmosphere: CookedAtmosphere::default(),
             terrain: None,
             wind_volumes: Vec::new(),
+            surfaces: None,
         },
     })
 }

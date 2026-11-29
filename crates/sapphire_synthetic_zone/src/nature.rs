@@ -277,6 +277,7 @@ fn document(kinds: &[&str]) -> ZoneDocument {
         volumes: Vec::new(),
         terrain: None,
         wind_volumes: Vec::new(),
+        surfaces: None,
     }
 }
 

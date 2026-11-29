@@ -134,7 +134,8 @@
 //! A prefab carries no colliders: `colliders` is one set the zone names, as `PhysicsWorld::from_cooked`
 //! takes, written apart from what's drawn. A placement or an instance names the colliders that stand for
 //! it, and the `.szone`'s cook holds the two together ([`claims`]), so its key holds the colliders' too
-//! whenever something names one.
+//! whenever something names one. Its `surfaces` name colliders too (M6 A6), each of which the cook finds in the set
+//! ([`claims::surfaces`]).
 //!
 //! # Foliage
 //!
@@ -1140,6 +1141,12 @@ impl ZonePlan {
         let placements = self.document.placements.iter().map(|placement| &placement.colliders);
         let instances = self.document.instances.iter().map(|instance| &instance.colliders);
         placements.chain(instances).any(|claims| !claims.is_empty())
+    }
+
+    /// Whether its `surfaces` names any collider's kind of ground (M6 A6), which the cook holds to its set
+    /// ([`claims::surfaces`]).
+    pub fn has_surface_rows(&self) -> bool {
+        self.document.surfaces.as_ref().is_some_and(|surfaces| !surfaces.colliders.is_empty())
     }
 
     /// The triangles of a prefab the plan read, in its own space, all of it at full detail: what a collider

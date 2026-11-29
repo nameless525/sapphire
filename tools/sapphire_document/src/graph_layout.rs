@@ -6,6 +6,10 @@
 //! ([`AnimGraph::node_paths`]): `machines["locomotion"].states["ground"]`, `layers["combat"]`. A node the
 //! layout doesn't place goes where the canvas puts new ones; a place for a node the graph no longer has
 //! is [stale](GraphLayout::stale), which the pane can drop.
+//!
+//! The editor opens a layout beside its graph, as a document of its own ([`schema`]) with its own history: it
+//! has no [`Kind`], so nothing opens one alone, and a journal's entry of one is taken back as this
+//! ([`is_layout`]). Its sidecar says only which document it is, as any document no cook reads.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +19,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use crate::kinds::Kind;
+use crate::kinds::{Kind, Schema};
 
 /// What a graph's layout sidecar's file name ends with.
 pub const LAYOUT_SUFFIX: &str = ".animgraph.layout.ron";
@@ -83,6 +87,27 @@ impl GraphLayout {
             .filter(|node| !nodes.iter().any(|path| path == node))
             .collect()
     }
+}
+
+/// A layout as the editor opens it: read as a layout, with no rules beyond reading and no importer, since no cook
+/// reads one.
+#[must_use]
+pub fn schema() -> Schema<GraphLayout> {
+    Schema {
+        parse: |text| GraphLayout::from_document(text).map_err(|error| error.to_string()),
+        check: |_| Vec::new(),
+        importer: None,
+    }
+}
+
+/// Whether `path` names a graph's layout sidecar, in any case, as [`layout_path`] names one.
+#[must_use]
+pub fn is_layout(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    name.len() > LAYOUT_SUFFIX.len()
+        && name
+            .get(name.len() - LAYOUT_SUFFIX.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(LAYOUT_SUFFIX))
 }
 
 /// The layout sidecar of the graph at `graph`: `fighter.animgraph.ron` → `fighter.animgraph.layout.ron`.
@@ -157,5 +182,9 @@ mod tests {
             "a graph in any case, as the cook names one"
         );
         assert_eq!(layout_path(Path::new("combat/fighter.ron")), None);
+        assert!(is_layout(Path::new("combat/fighter.animgraph.layout.ron")));
+        assert!(is_layout(Path::new("combat/Fighter.ANIMGRAPH.Layout.ron")));
+        assert!(!is_layout(Path::new("combat/fighter.animgraph.ron")));
+        assert!(!is_layout(Path::new(LAYOUT_SUFFIX)), "a suffix alone names no graph");
     }
 }

@@ -1839,6 +1839,19 @@ impl Scene {
         (posed && self.ecs.world().get::<GraphDriver>(self.character).is_some()).then_some(self.character)
     }
 
+    /// Writes what the [graph character](Self::graph_character)'s graph is doing as of the last frame into `out`
+    /// ([`GraphPlayer::debug_snapshot`]), which the caller keeps: the editor's graph pane reads it each frame the
+    /// viewport draws (M6 T17b). `false`, leaving `out` as it was, when no character here plays a graph on a
+    /// presentation player. Read only, and allocates nothing.
+    ///
+    /// [`GraphPlayer::debug_snapshot`]: sapphire_anim::GraphPlayer::debug_snapshot
+    pub fn graph_snapshot(&self, out: &mut sapphire_anim::GraphSnapshot) -> bool {
+        let Some(character) = self.graph_character() else { return false };
+        let Some(driver) = self.ecs.world().get::<GraphDriver>(character) else { return false };
+        driver.player.debug_snapshot(out);
+        true
+    }
+
     /// Takes an edited graph (M2 T2), compiled as the cook compiles it
     /// ([`Target::COOKED`](sapphire_anim::Target::COOKED)): its clips loaded, bound against the character, and from then on what
     /// binds it, until a pack brings another. It takes effect at the next state's start

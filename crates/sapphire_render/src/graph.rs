@@ -66,7 +66,7 @@ mod timing;
 
 use sapphire_rhi::{TransientDesc, TransientStats, wgpu};
 
-pub use executor::GraphExecutor;
+pub use executor::{GraphExecutor, MAX_ENCODERS};
 use plan::{Access, Shape};
 pub use report::{AccessReport, GraphReport, PassReport, TextureReport};
 use timing::PassTimestamps;

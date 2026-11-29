@@ -500,12 +500,13 @@ impl App for SandboxApp {
         if options.debug_overlay.is_some() {
             tracing::warn!(target: LOG_TARGET, "--debug-overlay needs a `dev` build (`--features dev`)");
         }
+        let max_encoders = options.max_encoders.unwrap_or(quality.tier().max_encoders);
         Ok(Self {
             #[cfg(feature = "dev")]
             dev,
             renderer: renderer.renderer,
             content,
-            graph: GraphExecutor::new(),
+            graph: GraphExecutor::new().with_max_encoders(max_encoders),
             surface: Some(device.surface),
             gpu: device.gpu,
             window,
@@ -812,6 +813,11 @@ impl PointerState {
 }
 
 impl SandboxApp {
+    /// The most encoders a frame records into: `--max-encoders`, or the active tier's (M6 J3).
+    fn max_encoders(&self) -> u32 {
+        self.options.max_encoders.unwrap_or(self.quality.tier().max_encoders)
+    }
+
     /// Gives a fight the pointer or takes it back, as [`PointerState`] says, once for each change.
     fn follow_pointer(&mut self) {
         #[cfg(feature = "dev")]
@@ -1170,7 +1176,7 @@ impl SandboxApp {
                 #[cfg(feature = "dev")]
                 self.dev.renderer_created(&mut self.renderer);
                 self.scene.prewarm(&*self.show, &mut self.renderer);
-                self.graph = GraphExecutor::new();
+                self.graph = GraphExecutor::new().with_max_encoders(self.max_encoders());
                 self.gpu = device.gpu;
                 self.format = device.format;
                 self.surface = Some(device.surface);
@@ -1231,6 +1237,7 @@ impl SandboxApp {
         }
         set_motion_tier(&mut self.scene, self.quality.active().id, &self.options);
         self.content.set_tier(self.quality.tier());
+        self.graph.set_max_encoders(self.max_encoders());
         platform.set_frame_rate(self.quality.frame_rate());
         Ok(())
     }

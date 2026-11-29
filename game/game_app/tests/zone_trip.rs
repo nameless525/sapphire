@@ -127,6 +127,8 @@ fn tier_change_after_the_trips(stage: &mut Stage<GameShow>) -> Result<(), AppIni
     };
     assert!(stage.content.zone_probe_grid().is_none(), "the trips end in the proving ground, with no grid");
     stage.quality.set_settings(QualitySettings { tier: Some(to), ..stage.quality.settings() });
+    // A dev override of the encoder cap (M6 J3's `--max-encoders`), which the stage's own change must keep.
+    stage.override_max_encoders(Some(2));
     stage.show.controls.set_paused(true);
     let waited = Stopwatch::start();
     while stage.quality.active().id != to {
@@ -138,6 +140,9 @@ fn tier_change_after_the_trips(stage: &mut Stage<GameShow>) -> Result<(), AppIni
         frame(stage)?;
     }
     let changed = waited.elapsed();
+    assert_eq!(stage.graph.max_encoders(), 2, "the stage's tier change kept the encoder override");
+    stage.override_max_encoders(None);
+    assert_eq!(stage.graph.max_encoders(), stage.quality.tier().max_encoders, "and without it, {to}'s cap");
     for _ in 0..4 {
         frame(stage)?;
     }

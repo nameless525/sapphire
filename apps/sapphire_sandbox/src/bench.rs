@@ -377,7 +377,7 @@ pub(crate) fn run(
     let mut stage = crate::offscreen::stage(platform, options)?;
     let startup = startup.elapsed();
     // After the stage, which starts the job system with the app's settings.
-    schedule();
+    schedule(stage.max_encoders());
     if let Some(fight @ (CombatOption::Replay { .. } | CombatOption::Fight { .. })) = &options.combat {
         return crate::fight_bench::run(&mut stage, Some(fight), options, (frames, width, height), startup);
     }
@@ -666,8 +666,9 @@ pub(crate) fn run(
 /// pool's (a sample of its workers, which since M6 J3 take their own as they start, unless `--worker-class off`),
 /// and the kinds of core they were on; then asks for the main thread to be scheduled as user-interactive, as an
 /// app the user starts has its main thread, whatever the workers' arm, and logs whether it took. Where the OS has
-/// no classes, it logs that they're unknown.
-fn schedule() {
+/// no classes, it logs that they're unknown. Logs too the most encoders a frame records into, the tier's or
+/// `--max-encoders`' (M6 J3), so a probe's arms show the cap each ran at.
+fn schedule(max_encoders: u32) {
     let class = |class: Option<sapphire_platform::ThreadClass>| class.map_or("unknown", |class| class.name());
     let core = |core: Option<sapphire_platform::CoreKind>| core.map_or("unknown", |core| core.name());
     let main = (sapphire_platform::thread_class(), sapphire_platform::current_core());
@@ -693,6 +694,7 @@ fn schedule() {
         layout = ?sapphire_platform::core_layout(),
         set_user_interactive = took,
         now = class(sapphire_platform::thread_class()),
+        max_encoders,
         "bench scheduling",
     );
 }

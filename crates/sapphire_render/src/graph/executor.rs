@@ -16,14 +16,25 @@ const PARALLEL_MIN_PASSES: usize = 4;
 /// encoder itself may hold one, a pass that fills its share of the weight.
 const MIN_PASSES_PER_ENCODER: usize = 2;
 
-/// The most encoders a frame records into, whatever the workers: split by weight, six recorded a
-/// frame in 9-13% less time than eight split by count did, on every tier, each encoder costing
-/// about twenty allocations and a worker's wake-up.
-const MAX_ENCODERS: usize = 6;
+/// The most encoders a frame records into until a tier says otherwise ([`GraphExecutor::set_max_encoders`]),
+/// whatever the workers: split by weight, six recorded a frame in 9-13% less time than eight split by count
+/// did, on every tier's graph with this Mac's nine workers, each encoder costing about twenty allocations and
+/// a worker's wake-up.
+pub const MAX_ENCODERS: u32 = 6;
+
+/// How many encoders a frame of `jobs` running passes records into, with `threads` workers in the compute
+/// pool and at most `most`: one below [`PARALLEL_MIN_PASSES`], else one for each [`MIN_PASSES_PER_ENCODER`]
+/// passes, no more than the workers and the waiting thread, which records too.
+fn encoder_count(jobs: usize, threads: usize, most: u32) -> usize {
+    if jobs < PARALLEL_MIN_PASSES {
+        return 1;
+    }
+    (jobs / MIN_PASSES_PER_ENCODER).min(threads + 1).min(most as usize).max(1)
+}
 
 /// Compiles, records and submits [`FrameGraph`]s. Keep one per device for as long as it is
 /// rendering: it owns the transient texture pool.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct GraphExecutor {
     plan: Plan,
     pool: TransientPool,
@@ -40,6 +51,25 @@ pub struct GraphExecutor {
     serial: bool,
     /// The last graph's submit, for a caller that waits for its own work alone ([`Self::submitted`]).
     submitted: Option<wgpu::SubmissionIndex>,
+    /// The most encoders a frame records into ([`Self::set_max_encoders`]).
+    max_encoders: u32,
+}
+
+impl Default for GraphExecutor {
+    fn default() -> Self {
+        Self {
+            plan: Plan::default(),
+            pool: TransientPool::default(),
+            slot_textures: Vec::new(),
+            stats: GraphStats::default(),
+            frames: 0,
+            report: None,
+            timer: None,
+            serial: false,
+            submitted: None,
+            max_encoders: MAX_ENCODERS,
+        }
+    }
 }
 
 /// A running pass, handed to whichever thread records it.
@@ -133,9 +163,7 @@ impl GraphExecutor {
         let encoders = if jobs.len() < PARALLEL_MIN_PASSES {
             1
         } else {
-            let threads = sapphire_jobs::system().compute_pool().thread_num();
-            // The waiting thread records too.
-            (jobs.len() / MIN_PASSES_PER_ENCODER).min(threads + 1).min(MAX_ENCODERS)
+            encoder_count(jobs.len(), sapphire_jobs::system().compute_pool().thread_num(), self.max_encoders)
         };
         let queries = match &mut self.timer {
             Some(timer) => timer.begin(gpu.device(), self.frames, jobs.len()),
@@ -252,6 +280,27 @@ impl GraphExecutor {
         self.serial = serial;
     }
 
+    /// Records each frame into at most `most` encoders (at least one): the tier's `max_encoders` (M6 J3), which
+    /// the stage sets as it takes a tier; [`MAX_ENCODERS`] until then. Command buffers submit in the plan's
+    /// order however many there are, so no picture moves with it; only how the frame's recording spreads over
+    /// the workers does.
+    pub fn set_max_encoders(&mut self, most: u32) {
+        self.max_encoders = most.max(1);
+    }
+
+    /// The most encoders it records a frame into ([`Self::set_max_encoders`]).
+    #[must_use]
+    pub fn max_encoders(&self) -> u32 {
+        self.max_encoders
+    }
+
+    /// As [`Self::set_max_encoders`], on a new executor.
+    #[must_use]
+    pub fn with_max_encoders(mut self, most: u32) -> Self {
+        self.set_max_encoders(most);
+        self
+    }
+
     /// The last executed graph's submit, its last one's when serial: what to wait for to know when the GPU
     /// finished this graph's work rather than everything submitted since, from any thread (M5 X3's trace of a
     /// boot screen's frame). `None` before the first.
@@ -359,5 +408,28 @@ impl Recorder<'_> {
             }
         }
         encoder.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame records into one encoder for each two passes, no more than the workers and the waiting thread
+    /// and no more than its tier's most (M6 J3): six on a desktop's nine workers until a tier lowers it.
+    #[test]
+    fn a_frames_encoders_are_its_passes_workers_and_tiers_least() {
+        assert_eq!(encoder_count(3, 9, MAX_ENCODERS), 1, "below the parallel minimum");
+        assert_eq!(encoder_count(40, 9, MAX_ENCODERS), 6, "the desktop's nine workers, capped");
+        assert_eq!(encoder_count(40, 9, 4), 4, "a tier's lower cap");
+        assert_eq!(encoder_count(40, 1, 4), 2, "a phone's one worker and the waiting thread");
+        assert_eq!(encoder_count(40, 3, 3), 3);
+        assert_eq!(encoder_count(9, 9, MAX_ENCODERS), 4, "one for each two passes");
+        assert_eq!(encoder_count(40, 9, 0), 1, "never none");
+        let mut executor = GraphExecutor::new();
+        assert_eq!(executor.max_encoders, MAX_ENCODERS);
+        executor.set_max_encoders(0);
+        assert_eq!(executor.max_encoders, 1);
+        assert_eq!(GraphExecutor::new().with_max_encoders(3).max_encoders, 3);
     }
 }

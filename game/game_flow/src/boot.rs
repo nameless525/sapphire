@@ -388,6 +388,7 @@ impl Boot {
             elapsed_ms = format_args!("{:.1}", started.elapsed().as_secs_f64() * 1e3),
             "the boot screen is up; the renderer builds off the frame"
         );
+        let max_encoders = desc.quality.tier().max_encoders;
         Ok(Self {
             gpu,
             host: host.clone(),
@@ -412,7 +413,8 @@ impl Boot {
             stage: None,
             screen,
             interface,
-            executor: GraphExecutor::new(),
+            // The tier's most encoders a frame records into, as the stage's executor takes it (M6 J3).
+            executor: GraphExecutor::new().with_max_encoders(max_encoders),
             list: UiDrawList::default(),
             shown: 0.0,
             started,
@@ -780,6 +782,7 @@ impl Boot {
             "the renderer can't be built at the boot's tier: it builds again at the next lower"
         );
         desc.settings = desc.quality.render_settings();
+        self.executor.set_max_encoders(desc.quality.tier().max_encoders);
         self.frame_rate = desc.quality.frame_rate();
         let rate = self.frame_rate.map_or(DEFAULT_RATE, NonZeroU32::get);
         self.report.interval_limit = Duration::from_secs(2) / rate;

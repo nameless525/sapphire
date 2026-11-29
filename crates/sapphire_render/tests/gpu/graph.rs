@@ -1,6 +1,6 @@
 //! Frame graph tests that need a GPU. Run with `cargo test -p sapphire_render -- --ignored`.
 
-use sapphire_render::graph::{FrameGraph, GpuTimings, GraphExecutor, TextureId};
+use sapphire_render::graph::{FrameGraph, GpuTimings, GraphExecutor, MAX_ENCODERS, TextureId};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
 const SIZE: u32 = 4;
@@ -102,7 +102,11 @@ fn graphs_cull_share_pooled_textures_and_record_in_parallel() {
     });
 
     let mut executor = GraphExecutor::new();
-    for _ in 0..2 {
+    // The third frame records into at most two encoders, as a tier's `max_encoders` asks (M6 J3), and draws
+    // the same: command buffers submit in the plan's order however many there are.
+    let mut command_buffers = Vec::new();
+    for most in [MAX_ENCODERS, MAX_ENCODERS, 2] {
+        executor.set_max_encoders(most);
         let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         let mut graph = FrameGraph::new();
         let target = graph.import_texture("target", &target_view);
@@ -134,12 +138,14 @@ fn graphs_cull_share_pooled_textures_and_record_in_parallel() {
         });
         executor.execute(&gpu, graph).expect("a valid graph");
         assert!(pollster::block_on(scope.pop()).is_none());
+        command_buffers.push(executor.stats().command_buffers);
     }
 
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
     gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let pixels = readback.get_mapped_range(..).expect("mapped");
-    assert_eq!(pixels[..4], [0, 255, 0, 255], "the source's green reached the target");
+    assert_eq!(pixels[..4], [0, 255, 0, 255], "the source's green reached the target in two encoders");
+    assert_eq!(command_buffers[2], 2, "the third frame's most: {command_buffers:?}");
 
     let stats = executor.stats();
     assert_eq!((stats.passes, stats.culled), (9, 1), "only `clear unused` is culled");
@@ -149,7 +155,7 @@ fn graphs_cull_share_pooled_textures_and_record_in_parallel() {
     // Two 4 × 4 RGBA8 textures, estimated (review RA-O06).
     let bytes = 2 * u64::from(SIZE * SIZE * 4);
     assert_eq!((stats.pool.bytes, stats.pool.peak_bytes), (bytes, bytes));
-    assert!(stats.command_buffers > 1, "9 passes record in parallel: {stats:?}");
+    assert!(command_buffers[0] > 1, "9 passes record in parallel: {command_buffers:?}");
 }
 
 /// What must hold for any frame's timings from [`reports_and_gpu_timings_describe_the_executed_graph`].

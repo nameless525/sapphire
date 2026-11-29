@@ -51,7 +51,8 @@
 //!
 //! The zone texture pool ([`QualityTier::texture_pool_mib`], §3.4) is the stage's rather than the
 //! renderer's: the asset server's texture budget on the tier (M5 M2), 2,560 MiB on the desktop tiers, 600
-//! on Mobile-High and 400 on Mobile-Low.
+//! on Mobile-High and 400 on Mobile-Low. So is the most encoders a frame records into
+//! ([`QualityTier::max_encoders`], M6 J3), the graph executor's: 6 on the desktops, 4 and 3 on the phones.
 //!
 //! Plain data until their packages read them: volumetric fog (after W3's distance and height fog,
 //! which every tier has), screen-space environment outlines (the desktop option beside C4's
@@ -262,6 +263,11 @@ pub struct QualityTier {
     /// renderer doesn't read it. `tiers.ron`'s values are placeholders until the district's timed walks
     /// choose them.
     pub texture_raise_kib: u32,
+    /// The most command encoders a frame's graph records into at once (M6 J3): what the stage hands
+    /// [`GraphExecutor::set_max_encoders`](crate::graph::GraphExecutor::set_max_encoders), beside the frame's
+    /// passes and the compute pool's workers, which also bound it. Command buffers submit in the plan's order
+    /// however many there are, so it moves no picture. The renderer doesn't read it.
+    pub max_encoders: u32,
     /// Live GPU particles at most (§3.4), for `sapphire_vfx` (M2).
     pub max_particles: u32,
     /// The levels of detail's allowance exponent (M5 D4, the `levels` module): a level is good
@@ -587,6 +593,10 @@ impl QualityTier {
         }
         if self.texture_raise_kib == 0 {
             return invalid("texture_raise_kib", "must be at least 1");
+        }
+        // 16: the job system's most desktop workers.
+        if !(1..=16).contains(&self.max_encoders) {
+            return invalid("max_encoders", "must be within 1..=16");
         }
         if !(-4.0..=4.0).contains(&self.lod_bias) {
             return invalid("lod_bias", "must be within -4..=4");
@@ -1778,6 +1788,18 @@ mod tests {
         // The desktops' 8 MiB is M5 Z2's paced walks' (the phones' 2 MiB still placeholders).
         assert_eq!(raises, [8192, 8192, 2048, 2048]);
         assert_eq!(invalid_field(edited(MobileLow, |tier| tier.texture_raise_kib = 0)), "texture_raise_kib");
+    }
+
+    /// The most encoders a frame records into (M6 J3): the desktops keep the six measured on this Mac's nine
+    /// workers, and the phones record on fewer than their pools could wake (`tiers.ron` says why).
+    #[test]
+    fn each_tier_has_its_most_encoders() {
+        use TierId::*;
+        let table = TierTable::shipped();
+        let most = [DesktopHigh, DesktopLow, MobileHigh, MobileLow].map(|id| table.get(id).max_encoders);
+        assert_eq!(most, [crate::graph::MAX_ENCODERS, crate::graph::MAX_ENCODERS, 4, 3]);
+        assert_eq!(invalid_field(edited(MobileLow, |tier| tier.max_encoders = 0)), "max_encoders");
+        assert_eq!(invalid_field(edited(DesktopHigh, |tier| tier.max_encoders = 17)), "max_encoders");
     }
 
     #[test]

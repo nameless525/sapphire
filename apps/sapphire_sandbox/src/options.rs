@@ -55,6 +55,7 @@ Common options:
   --tier <tier>             desktop-high, desktop-low, mobile-high or mobile-low
   --compute-threads <n>     The job system's compute threads (at least 1), not the machine's
   --worker-class on|off     The job system's workers' classes (on), or none, as before M6 J3
+  --max-encoders <n>        At most n command encoders a frame (1-16), in place of the tier's (dev)
   --aa off|msaa|taa         Antialiasing override
   --render-scale <0.25..1>   Render scale override
   --upscaler bilinear|edge  Phone tiers' upscaler override
@@ -718,6 +719,10 @@ pub(crate) struct Options {
     /// J3's probe's arm against the classes. The bench's own thread takes its class either way. Read before the
     /// job system starts ([`worker_classes_requested`]); held here so the full parse knows the flag.
     pub unclassed_workers: bool,
+    /// `--max-encoders <n>` (`dev` builds, M6 J3): the most command encoders a frame's graph records into, in
+    /// place of the tier's `max_encoders` on every tier it takes, so a probe prices the tier's cap against
+    /// another (the phones' 4 and 3 against the desktops' 6).
+    pub max_encoders: Option<u32>,
     /// `--capture-through-trips`, with `--replay` and `--capture-ticks` (M5 M6): each tick a capture counts is
     /// one of the replay's, a step a zone trip holds losing a frame, and more while the trip waits on its load,
     /// and stepping again, as a capture of a replay's end steps; so a capture can land after a trip, in the zone
@@ -2062,6 +2067,18 @@ impl Options {
                     options.compute_threads =
                         Some(number(&value(COMPUTE_THREADS_FLAG)?, COMPUTE_THREADS_FLAG)?);
                 }
+                "--max-encoders" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} measures the encoder cap, which only `dev` builds change (`--features dev`)"
+                        ));
+                    }
+                    let most: u32 = number(&value(name)?, name)?;
+                    if !(1..=16).contains(&most) {
+                        return Err(format!("{name} expects 1 to 16, got {most}"));
+                    }
+                    options.max_encoders = Some(most);
+                }
                 WORKER_CLASS_FLAG => {
                     options.unclassed_workers = match value(WORKER_CLASS_FLAG)?.as_str() {
                         "on" => false,
@@ -2398,6 +2415,7 @@ impl Options {
                 (options.in_town(), "--look-dev or --arena"),
                 (options.zone.is_some(), "--zone"),
                 (options.ui_screen.is_some(), "--ui-game"),
+                (options.max_encoders.is_some(), "--max-encoders"),
             ] {
                 if given {
                     return Err(format!(
@@ -4689,6 +4707,23 @@ mod tests {
         assert_eq!(early(&["--worker-class=off", "--worker-class", "on"]), Ok(true), "the last one wins");
         assert!(early(&["--worker-class", "low"]).is_err());
         assert!(early(&["--worker-class"]).unwrap_err().contains("needs a value"));
+    }
+
+    /// `--max-encoders` takes 1 to 16, in `dev` builds only, and is the tier's own when not given (M6 J3).
+    #[test]
+    fn the_most_encoders_are_the_tiers_unless_a_dev_build_says() {
+        assert_eq!(parse(&["--bench", "1"]).unwrap().0.max_encoders, None);
+        let given = parse(&["--bench", "1", "--max-encoders", "6"]);
+        if cfg!(feature = "dev") {
+            assert_eq!(given.unwrap().0.max_encoders, Some(6));
+            // The game's capture builds the game's own stage, which the override can't reach: refused, not dropped.
+            let game = parse(&["--game", "title", "--capture", "x", "--max-encoders", "6"]);
+            assert!(game.unwrap_err().contains("--max-encoders"));
+            assert!(parse(&["--bench", "1", "--max-encoders", "0"]).unwrap_err().contains("1 to 16"));
+            assert!(parse(&["--bench", "1", "--max-encoders", "17"]).unwrap_err().contains("1 to 16"));
+        } else {
+            assert!(given.unwrap_err().contains("dev"));
+        }
     }
 
     /// A bench's pace (M5 Z2) goes with a counting walk alone, at a rate above 0.

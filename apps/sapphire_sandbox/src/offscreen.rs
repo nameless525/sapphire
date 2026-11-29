@@ -183,8 +183,16 @@ pub(crate) fn cutin_library(
 }
 
 pub(crate) fn stage(platform: &Platform, options: &Options) -> Result<Stage, AppInitError> {
-    #[cfg_attr(not(feature = "dev"), expect(unused_mut, reason = "only the tools take the content"))]
     let mut stage = scene_stage(platform.host(), options)?;
+    // `--max-encoders` (M6 J3), held by the stage across every tier it takes, for every offscreen mode that makes
+    // this stage: a bench's probe, a capture, a serve. `--game` builds the game's own stage and refuses the flag.
+    stage.override_max_encoders(options.max_encoders);
+    tracing::info!(
+        target: LOG_TARGET,
+        tier = stage.quality.active().id.name(),
+        max_encoders = stage.max_encoders(),
+        "the most encoders a frame records into"
+    );
     #[cfg(feature = "dev")]
     let tools = {
         let sapphire_stage::Stage { gpu, content, .. } = &mut stage;

@@ -114,6 +114,17 @@
 //   the binding pool left about a sixth of 4096's long waits on the start budget (subject to the orchestrator's
 //   timed sitting with levels copied in 1 MiB pieces). The phones' 2048 are still PLACEHOLDERS until their
 //   timed walks choose them against §3.2's streaming row (spec §5.10, "As built (M5 M5)").
+// - `max_encoders` (M6 J3): the most command encoders a frame's graph records into at once, beside one
+//   for each two passes and the compute pool's workers and the frame thread, which also bound it. The
+//   desktops keep the 6 measured on this Mac's nine workers (split by weight, 9 to 13% less recording than
+//   eight split by count). A phone's pool is its performance cores less one, and Android counts as one
+//   every core at half the prime core's capacity or more, mid cores too (a Snapdragon 8 Elite's eight:
+//   seven workers), so the pool alone would split a frame's recording six ways over cores of two speeds,
+//   its slowest share the frame's tail, each encoder a core woken, about twenty allocations and a command
+//   buffer to submit. So the phones record on at most their big cores: Mobile-High on 4 (the frame thread
+//   and three workers, the widest pool J3's probe reads), Mobile-Low on 3 (its phones' two to four big
+//   cores). Command buffers submit in the plan's order however many there are, so no picture moves with
+//   it. The phones' values are chosen, not measured: no probe arm sets them.
 // - Read by later packages: `volumetric_fog`, `screen_space_outlines` (C4) and `max_particles`
 //   (sapphire_vfx, M2).
 //
@@ -210,6 +221,7 @@
                 screen_space_outlines: true,
                 texture_pool_mib: 2560,
                 texture_raise_kib: 8192,
+                max_encoders: 6,
                 max_particles: 50000,
                 lod_bias: 0.0,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true),
@@ -263,6 +275,7 @@
                 screen_space_outlines: false,
                 texture_pool_mib: 2560,
                 texture_raise_kib: 8192,
+                max_encoders: 6,
                 max_particles: 50000,
                 lod_bias: 0.5,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true),
@@ -315,6 +328,7 @@
                 screen_space_outlines: false,
                 texture_pool_mib: 600,
                 texture_raise_kib: 2048,
+                max_encoders: 4,
                 max_particles: 8000,
                 lod_bias: 0.0,
                 sky: (cube_size: 128, cube_interval: 1, cirrus: true),
@@ -370,6 +384,7 @@
                 screen_space_outlines: false,
                 texture_pool_mib: 400,
                 texture_raise_kib: 2048,
+                max_encoders: 3,
                 max_particles: 8000,
                 lod_bias: 0.5,
                 // A face every other frame is a full cube every 0.4 s at 30 fps; the card clouds

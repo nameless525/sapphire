@@ -302,6 +302,8 @@ pub struct Stage<S: SceneShow = (), H: FrameHooks<S> = ()> {
     ladder_clock: LadderClock,
     /// A tier's renderer building off the frame (M4 T3, [`Self::prepare_tier_change`]).
     tier_change: TierChange,
+    /// A dev build's encoder cap in place of every tier's ([`Self::override_max_encoders`], M6 J3).
+    max_encoders_override: Option<u32>,
     /// Held from the renderer's making to the first frame, with [`StageDesc::warm_load`].
     load_warmup: Option<PipelineWarmup>,
     format: wgpu::TextureFormat,
@@ -395,7 +397,8 @@ impl Stage {
             renderer,
             show: Box::new(()),
             content,
-            graph: GraphExecutor::new(),
+            // The tier's most encoders a frame records into (M6 J3).
+            graph: GraphExecutor::new().with_max_encoders(quality.tier().max_encoders),
             scene,
             quality,
             character,
@@ -410,6 +413,7 @@ impl Stage {
             thermal: ThermalReading::default(),
             ladder_clock: LadderClock::default(),
             tier_change: TierChange::default(),
+            max_encoders_override: None,
             load_warmup,
             format,
         })
@@ -441,6 +445,7 @@ impl Stage {
             thermal,
             ladder_clock,
             tier_change,
+            max_encoders_override,
             load_warmup,
             format,
             cull_pose,
@@ -464,6 +469,7 @@ impl Stage {
             thermal,
             ladder_clock,
             tier_change,
+            max_encoders_override,
             load_warmup,
             format,
             cull_pose,
@@ -507,6 +513,7 @@ impl<S: SceneShow> Stage<S> {
             thermal,
             ladder_clock,
             tier_change,
+            max_encoders_override,
             load_warmup,
             format,
             cull_pose,
@@ -530,6 +537,7 @@ impl<S: SceneShow> Stage<S> {
             thermal,
             ladder_clock,
             tier_change,
+            max_encoders_override,
             load_warmup,
             format,
             cull_pose,
@@ -652,6 +660,31 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.quality.wanted_tier().is_some_and(|id| self.tier_change.failed != Some(id))
     }
 
+    /// Hands the active tier's settings to what the stage keeps beside the renderer: the content's budgets
+    /// ([`Content::set_tier`]) and the most encoders a frame records into
+    /// ([`GraphExecutor::set_max_encoders`], M6 J3). Every path that takes a tier calls it: the stage's own
+    /// ([`Self::take_tier_change`]), and a caller that rebuilds the renderer for a tier itself (the sandbox's
+    /// `--offscreen`).
+    pub fn take_tier_settings(&mut self) {
+        self.content.set_tier(self.quality.tier());
+        self.graph.set_max_encoders(self.max_encoders());
+    }
+
+    /// Records every frame into at most `most` encoders from now on, on every tier, in place of each tier's
+    /// `max_encoders`, or each tier's again with `None` (M6 J3): a dev build's `--max-encoders`, for a probe to
+    /// price the cap. The stage keeps it, so a tier change it takes itself ([`Self::take_tier_change`], a
+    /// governor's step down) keeps it too.
+    pub fn override_max_encoders(&mut self, most: Option<u32>) {
+        self.max_encoders_override = most;
+        self.graph.set_max_encoders(self.max_encoders());
+    }
+
+    /// The most encoders a frame records into: [`Self::override_max_encoders`]'s, else the active tier's.
+    #[must_use]
+    pub fn max_encoders(&self) -> u32 {
+        self.max_encoders_override.unwrap_or(self.quality.tier().max_encoders)
+    }
+
     /// Changes to the tier quality wants, if [`Self::prepare_tier_change`] has its renderer built: the game
     /// calls it at a pause or a wipe, never while a fight moves (M4 T3). The renderer changes in place, keeping
     /// every mesh, material and instance, and builds nothing on the frame; the content loads within the
@@ -678,7 +711,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let grid = self.content.zone_probe_grid();
         match self.renderer.take_tier(build, grid) {
             Ok(()) => {
-                self.content.set_tier(self.quality.tier());
+                self.take_tier_settings();
                 self.show.tier_changed(&mut self.scene, id);
                 tracing::info!(target: LOG_TARGET, tier = id.name(), from = previous.id.name(), "tier changed");
                 Some(id)

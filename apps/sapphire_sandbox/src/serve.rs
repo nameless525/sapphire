@@ -252,7 +252,7 @@ impl Serving {
             }
         }
         set_motion_tier(&mut stage.scene, stage.quality.active().id, &self.options);
-        stage.content.set_tier(stage.quality.tier());
+        stage.take_tier_settings();
     }
 
     fn draw(&mut self) -> Result<(), AppInitError> {

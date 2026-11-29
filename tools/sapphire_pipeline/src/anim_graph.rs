@@ -387,7 +387,7 @@ mod tests {
             ("combat/hero/hero.animgraph.ron", [7, 3, 5, 0]),
             ("combat/lancer/lancer.animgraph.ron", [6, 2, 3, 0]),
             ("combat/wren/wren.animgraph.ron", [7, 3, 5, 0]),
-            ("lookdev/character/character.animgraph.ron", [10, 3, 10, 7]),
+            ("lookdev/character/character.animgraph.ron", [11, 3, 10, 7]),
         ];
         for (name, expected) in pinned {
             let found = costs.iter().find(|(path, _)| path == name).unwrap_or_else(|| panic!("{name} ships"));

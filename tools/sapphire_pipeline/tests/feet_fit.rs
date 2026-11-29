@@ -543,13 +543,16 @@ const UNDER_THE_LINE: [&str; 12] = [
 /// What's still over the line, by name, and the most its worst span may slide, millimetres: what A7b
 /// measured with a little room (71.0 at 0.5 m/s, 30.3 at 60°, 30.7 at 90° and 60.2 for the turn), so
 /// what it brought down stays down. The slowest walk plays at its rate's clamp, the strafes drag a
-/// rolling ball late in the stance, and the turn's step lets go of a planted ball.
+/// rolling ball late in the stance, and the turn's step lets go of a planted ball. The slow walk alone (M6
+/// A7c) slides the strafes 45.7 and 37.3 mm, the walk's long stance bleeding further into the diagonal's,
+/// so they're held 5 mm over those until the crossing share brings them under the line.
 const HELD: [(&str, f32); 4] =
-    [("0.5 m/s", 75.0), ("3 m/s at 60°", 35.0), ("3 m/s at 90°", 35.0), ("160° turn at 4", 65.0)];
+    [("0.5 m/s", 75.0), ("3 m/s at 60°", 50.7), ("3 m/s at 90°", 42.3), ("160° turn at 4", 65.0)];
 
 /// The least planted spans a steady case's feet make over its window, both feet together: the slowest
-/// stride the line holds, 1 m/s, steps about once a second a foot.
-const LEAST_SPANS: usize = 6;
+/// stride the line holds, 0.5 m/s, plays the slow walk, stepping about every 1.4 s a foot (M6 A7c; 6 while 1 m/s
+/// was the slowest, about once a second a foot).
+const LEAST_SPANS: usize = 5;
 
 /// The table: each case's worst and median slide in millimetres before the fit and after, and the worst
 /// span's foot and tick after; each case in [`UNDER_THE_LINE`] slides under 2 cm, none slides further

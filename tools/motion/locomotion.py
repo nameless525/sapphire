@@ -74,6 +74,34 @@ WALK_SWING = [
     (40,  0.438, 0.062, -16),
     (42,  0.426, 0.039, -14),
 ]
+
+
+class Pace:
+    """A walk's speed and cycle, and what that makes of the 2 m/s walk's keys: its ticks stretched by `time`,
+    its stride (where the shoes go along the ground) shrunk by `stride`, and the rest (foot pitch, clearance,
+    the hips' and ribs' turns, the free arm's swing) by `swing`, the stride's square root, since a short step
+    still rolls the foot and turns the hips a little. The walk's own pace gives every factor 1, so it writes
+    exactly what it did before there was a slow one."""
+
+    def __init__(self, speed, ticks):
+        self.speed, self.ticks = speed, ticks
+        base = WALK_SWING[-1][0]
+        self.time = ticks / base
+        self.stride = speed * ticks / (WALK_SPEED * base)
+        self.swing = sqrt(self.stride)
+
+    def keys(self, keys, *factors):
+        """`keys` (a tick, then values) with their ticks stretched and each value scaled by its factor."""
+        return [(key[0] * self.time, *(value * factor for value, factor in zip(key[1:], factors)))
+                for key in keys]
+
+
+WALK = Pace(WALK_SPEED, 42)
+# The slow end (M6 A7c): 0.9 m/s over twice the walk's cycle, so a 0.5 m/s stroll plays it inside the ground
+# blend's rate clamp and its planted ball keeps pace without the stride fit squeezing it. It keeps nine tenths
+# of the walk's stride: a shorter one (0.75 m/s over a second) blended badly with the walk between them, the
+# blended heel landing late and still moving, 2 to 5 cm of slide at 1 to 1.5 m/s.
+SLOW_WALK = Pace(0.9, 84)
 RUN_SWING = [
     (8, -0.340, 0.000, 63),
     (10, -0.432, 0.109, 68),
@@ -124,15 +152,15 @@ def sole_offset(pitch):
     return qrot(qaxis((1, 0, 0), pitch), HEEL_FROM_TOE)
 
 
-def shoe(tick, side, running):
-    swing = RUN_SWING if running else WALK_SWING
-    speed = (RUN_SPEED if running else WALK_SPEED) / 60.0
+def shoe(tick, side, running, pace=WALK):
+    swing = RUN_SWING if running else pace.keys(WALK_SWING, pace.stride, pace.swing, pace.swing)
+    speed = (RUN_SPEED if running else pace.speed) / 60.0
     first_pitch = swing[-1][3]
     heel_offset = sole_offset(first_pitch)
     toe_z = swing[-1][1] + heel_offset[2] - HEEL_FROM_TOE[2]
     # These pitch curves separate heel rocker, midstance, and push-off.
     pitch_keys = ([(0, first_pitch), (2, 0), (4, 9), (6, 35), (8, 63)] if running else
-                  [(0, first_pitch), (5, 0), (11, 0), (16, 12), (21, 38), (24, 57)])
+                  pace.keys([(0, WALK_SWING[-1][3]), (5, 0), (11, 0), (16, 12), (21, 38), (24, 57)], pace.swing))
     swing = [(swing[0][0], toe_z - speed * swing[0][0], 0.0, swing[0][3]), *swing[1:-1],
              (swing[-1][0], swing[-1][1], -heel_offset[1] - TOE_HEIGHT, first_pitch)]
     if tick <= swing[0][0]:
@@ -176,11 +204,11 @@ def soften_limit(value, limit, width=0.018):
     return min(value, limit) - width * 0.25 * below * below
 
 
-def arriving_flex(tick, running):
+def arriving_flex(tick, running, pace=WALK):
     if running:
         value, = curve([(0, 24.0), (4, 10.0), (24, 10.0), (30, 24.0)], tick)
     else:
-        value, = curve([(0, 13.0), (3, 10.0), (34, 10.0), (42, 13.0)], tick)
+        value, = curve(pace.keys([(0, 13.0), (3, 10.0), (34, 10.0), (42, 13.0)], 1.0), tick)
     return value
 
 
@@ -251,7 +279,7 @@ def sword_support(tick, running):
 def gait(name, running, bearing=0.0):
     if bearing:
         return walking_or_diagonal_gait(name, running, bearing)
-    return forward_gait(name)
+    return forward_gait(name, None if running else WALK)
 
 
 def walking_or_diagonal_gait(name, running, bearing):
@@ -501,16 +529,25 @@ JOG_ARM = [(0, -.92), (2, -1), (5, -.79), (9, .06), (12, .76), (15, .92)]
 RUN_ARM = [(0, -.88), (1, -1), (3, -.84), (6, .07), (9, .79), (11, .94)]
 
 
-def forward_gait(name):
-    walking = name == 'walk'
+def forward_gait(name, pace=None):
+    """A forward stride: the jog or the run by name, or a walk at `pace`."""
+    walking = pace is not None
     fast = name == 'run'
-    ticks = WALK_SWING[-1][0] if walking else RUN_TICKS if fast else JOG_TICKS
+    ticks = pace.ticks if walking else RUN_TICKS if fast else JOG_TICKS
     half = ticks // 2
-    pelvis_keys, rib_keys, arm_keys = {
-        'walk': (WALK_PELVIS, WALK_RIBS, WALK_ARM),
-        'jog': (JOG_PELVIS, JOG_RIBS, JOG_ARM),
-        'run': (RUN_PELVIS, RUN_RIBS, RUN_ARM),
-    }[name]
+    if walking:
+        # The hips' and ribs' turns and the free arm's swing shrink with the stride; heights stay.
+        stride, swing = pace.stride, pace.swing
+        pelvis_keys = pace.keys(WALK_PELVIS, 1.0, 1.0, stride, 1.0, swing, 1.0)
+        rib_keys = pace.keys(WALK_RIBS, 1.0, 1.0, 1.0, swing, 1.0)
+        arm_keys = pace.keys(WALK_ARM, swing)
+    else:
+        pelvis_keys, rib_keys, arm_keys = {
+            'jog': (JOG_PELVIS, JOG_RIBS, JOG_ARM),
+            'run': (RUN_PELVIS, RUN_RIBS, RUN_ARM),
+        }[name]
+    # A walk's delays stretch with its cycle.
+    later = pace.time if walking else 1.0
     flex = ([(0, 24), (3, 25), (6, 16), (9, 12), (21, 12), (26, 24)] if fast else
             [(0, 19), (4, 20), (10, 13), (15, 10), (27, 10), (34, 19)])
     m = Move(name, ticks, """Left heel contact defines phase zero. The hips accept the catch, then advance
@@ -532,8 +569,8 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
                                     (cp, .81 * counter, .76 * rib_roll),
                                     (up, counter, rib_roll))
         if walking:
-            left, right = shoe(lt, 1, False), shoe(rt, -1, False)
-            knee_l, knee_r = arriving_flex(lt, False), arriving_flex(rt, False)
+            left, right = shoe(lt, 1, False, pace), shoe(rt, -1, False, pace)
+            knee_l, knee_r = arriving_flex(lt, False, pace), arriving_flex(rt, False, pace)
         else:
             left, right = running_shoe(lt, 1, fast), running_shoe(rt, -1, fast)
             knee_l, knee_r = curve(flex, lt)[0], curve(flex, rt)[0]
@@ -545,7 +582,7 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
         # Free hand lifts as it comes through. Keep the elbow outside the shirt and take
         # the shoulder with it before the wrist overtakes. The backstroke lengthens under gravity.
         lead = arm_swing(lt)
-        shoulder_lead = arm_swing(lt + .85)
+        shoulder_lead = arm_swing(lt + .85 * later)
         rear = max(0, -lead)
         reach = max(0, lead)
         pass_hip = 1 - lead * lead
@@ -559,10 +596,10 @@ drive. The hilt follows the upper chest; the point finishes the previous arc bef
         # All targets below are in the upper chest frame. Countersteer the point with
         # the *change* in the rib angle, so the wrist first follows the chest and the
         # blade takes longer to finish the arc without snapping on the shoulder reversal.
-        carry = -arm_swing(lt - 1.1)
-        carry_lag = -arm_swing(lt - (3.4 if walking else 2.4))
+        carry = -arm_swing(lt - 1.1 * later)
+        carry_lag = -arm_swing(lt - (3.4 if walking else 2.4) * later)
         _, _, old_pitch, old_yaw, old_roll = stride_curve(
-            rib_keys, lt - (3.2 if walking else 2.1), ticks, (1, 1, 1, -1, -1))
+            rib_keys, lt - (3.2 if walking else 2.1) * later, ticks, (1, 1, 1, -1, -1))
         delayed_tip = qmul(qinv(turn(up, counter, rib_roll)), turn(old_pitch, old_yaw, old_roll))
         r_x, r_y, r_z, blade_az, blade_el = ((-.145, -.350, .094, -43, -35) if walking else
                                            (-.149, -.255, .167, -105, -38) if not fast else
@@ -745,6 +782,7 @@ def main():
     clips = [
         (guard(), None),
         (gait('walk', False), 'fbec3961-0e19-4289-9f89-6bba045a6f33'),
+        (forward_gait('walk_slow', SLOW_WALK), '410ba204-57f3-4c92-b23a-17eff2666b07'),
         (gait('jog', True), '83268f6b-36f8-5637-aec5-a326de518b6e'),
         (gait('run', True), '4315c96c-311a-4762-90f7-90bef1b89ec4'),
         (back_gait(), '8de71a71-5b97-536a-9aae-3d5a6fcc4450'),

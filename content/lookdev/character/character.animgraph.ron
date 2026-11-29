@@ -55,6 +55,11 @@
                 name: "walk",
                 source: "fbec3961-0e19-4289-9f89-6bba045a6f33",
             ),
+            // The slow end's walk (M6 A7c): the walk's keys at 0.9 m/s over twice its cycle.
+            (
+                name: "walk_slow",
+                source: "410ba204-57f3-4c92-b23a-17eff2666b07",
+            ),
             (
                 name: "jog",
                 source: "83268f6b-36f8-5637-aec5-a326de518b6e",
@@ -270,6 +275,14 @@
                                     phase: 0.0,
                                     sync: false,
                                 ),
+                                // The slow end (M6 A7c): below 0.9 m/s this plays inside the rate's
+                                // clamp, so a stroll's planted ball keeps pace with no squeezed stride.
+                                (
+                                    clip: "walk_slow",
+                                    at: (0.0, 0.9),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
                                 (
                                     clip: "walk",
                                     at: (0.0, 2.0),
@@ -314,6 +327,10 @@
                                 gaits: [
                                     (
                                         clip: "walk",
+                                        contact: 0.5714286,
+                                    ),
+                                    (
+                                        clip: "walk_slow",
                                         contact: 0.5714286,
                                     ),
                                     (

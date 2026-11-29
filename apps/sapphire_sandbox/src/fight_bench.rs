@@ -232,9 +232,10 @@ struct Traced {
     audio: Duration,
     /// The mix, outside it.
     mix: Duration,
-    /// Both fighters' animation with its IK and springs, and within it their springs.
+    /// Both fighters' animation with its IK and springs, and within it their springs and ragdolls (M6 A10).
     animation: Duration,
     springs: Duration,
+    ragdolls: Duration,
     /// Solves and joints it did.
     poses: u32,
     joints: u32,
@@ -344,13 +345,20 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 39] = [
+const ROWS: [Row; 40] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
     cpu_row("physics", |t| Some(t.laps.physics), low(700, 2_400)),
-    cpu_row("animation and ik", |t| Some(t.animation.saturating_sub(t.springs)), low(1_500, 3_000)),
+    cpu_row(
+        "animation and ik",
+        |t| Some(t.animation.saturating_sub(t.springs + t.ragdolls)),
+        low(1_500, 3_000),
+    ),
     cpu_row("secondary motion", |t| Some(t.springs), low(500, 1_000)),
+    // §3.2's proposed row, outside the total (M6 A0): Desktop-High 0.3 ms with 4 ragdolls, Desktop-Low 0.2,
+    // Mobile-High 0.2 with 2, Mobile-Low 0.4 (M6 A10).
+    cpu_row("physical animation", |t| Some(t.ragdolls), UNBUDGETED).proposing_all([300, 200, 200, 400]),
     cpu_row("vfx simulation", |t| Some(t.vfx), low(300, 600)),
     // A fight with no script host, or a frame with no zone streaming, doesn't exercise these, and says so.
     cpu_row("script events", |t| t.script, low(300, 500)),
@@ -1002,6 +1010,7 @@ impl Run<'_> {
             mix,
             animation: anim.time,
             springs: anim.spring_time,
+            ragdolls: anim.ragdoll_time,
             poses: anim.evaluated,
             joints: anim.joints,
             camera: stage.show.fight.show.camera_time(),
@@ -1497,6 +1506,7 @@ mod tests {
             mix: Duration::ZERO,
             animation: Duration::ZERO,
             springs: Duration::ZERO,
+            ragdolls: Duration::ZERO,
             poses: 0,
             joints: 0,
             camera: Duration::ZERO,

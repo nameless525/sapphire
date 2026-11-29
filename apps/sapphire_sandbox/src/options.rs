@@ -500,6 +500,10 @@ pub(crate) struct Options {
     /// over the clip or the graph (M2 N4, [`sapphire_stage::ik`]), the character standing on that ground and
     /// looking there. Needs `--clip` or `--graph`. On `--arena` its ground is the arena's colliders.
     pub ik: Option<sapphire_stage::ik::IkOptions>,
+    /// `--ragdoll-drop floor|step|wall`: the look-dev character falls as a ragdoll as its clip starts (M6
+    /// A10, [`sapphire_stage::ragdolls`]): onto IK's paving, onto IK's step, or back against a wall. Needs
+    /// `--look-dev` and `--clip`, and stands on its own bed, so not with `--ik on`.
+    pub ragdoll_drop: Option<sapphire_stage::ragdolls::RagdollBed>,
     /// `--cloud-cover <0..1>`: both cloud layers' coverage instead of time of day's; 0 is a
     /// clear sky.
     pub cloud_cover: Option<f32>,
@@ -1634,6 +1638,17 @@ impl Options {
                 "--ik-look" => {
                     ik_look = Some(sapphire_stage::ik::IkLook::parse(&value("--ik-look")?)?);
                 }
+                "--ragdoll-drop" => {
+                    let raw = value("--ragdoll-drop")?;
+                    options.ragdoll_drop =
+                        Some(sapphire_stage::ragdolls::RagdollBed::from_name(&raw).ok_or_else(|| {
+                            let names: Vec<_> = sapphire_stage::ragdolls::RagdollBed::ALL
+                                .iter()
+                                .map(|bed| bed.name())
+                                .collect();
+                            format!("--ragdoll-drop expects one of {}, got {raw:?}", names.join(", "))
+                        })?);
+                }
                 "--cloud-cover" => {
                     let cover: f32 = number(&value("--cloud-cover")?, "--cloud-cover")?;
                     if !(0.0..=1.0).contains(&cover) {
@@ -2367,6 +2382,16 @@ impl Options {
         }
         options.ik = ik
             .then(|| sapphire_stage::ik::IkOptions { ground: ik_ground.unwrap_or_default(), look: ik_look });
+        if options.ragdoll_drop.is_some() {
+            if options.arena.is_some() || options.look_dev.is_none() || options.clip.is_none() {
+                return Err(
+                    "--ragdoll-drop drops the look-dev character: it needs --look-dev and --clip".to_owned()
+                );
+            }
+            if options.ik.is_some() {
+                return Err("--ragdoll-drop stands the character on its own bed: not with --ik on".to_owned());
+            }
+        }
         let frames = CaptureFrames { count: capture_frames.unwrap_or(1), step: capture_step.unwrap_or(0) };
         if usize::from(capture.is_some()) + usize::from(bench.is_some()) + usize::from(serve) > 1 {
             return Err(format!("{CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG} are exclusive"));
@@ -3239,6 +3264,26 @@ mod tests {
         let (options, _) = parse(&["--look-dev", "hero", "--day", "no/such_day.ron"]).expect("flags");
         let error = options.town_look.read().expect_err("no such file");
         assert!(error.contains("--day no/such_day.ron"), "{error}");
+    }
+
+    /// A ragdoll drop is the look-dev character's, over a clip, on its own bed (M6 A10).
+    #[test]
+    fn a_ragdoll_drop_takes_a_bed_and_needs_the_look_dev_clip() {
+        use sapphire_stage::ragdolls::RagdollBed;
+        let drop = |bed: &str| parse(&["--look-dev", "hero", "--clip", "idle", "--ragdoll-drop", bed]);
+        for bed in RagdollBed::ALL {
+            assert_eq!(drop(bed.name()).unwrap().0.ragdoll_drop, Some(bed));
+        }
+        assert!(drop("roof").unwrap_err().contains("floor, step, wall"));
+        assert_eq!(parse(&["--look-dev", "hero", "--clip", "idle"]).unwrap().0.ragdoll_drop, None);
+        assert!(parse(&["--look-dev", "hero", "--ragdoll-drop", "floor"]).unwrap_err().contains("--clip"));
+        assert!(
+            parse(&["--arena", "--clip", "idle", "--ragdoll-drop", "floor"])
+                .unwrap_err()
+                .contains("--look-dev")
+        );
+        let with_ik = ["--look-dev", "hero", "--clip", "idle", "--ik", "on", "--ragdoll-drop", "step"];
+        assert!(parse(&with_ik).unwrap_err().contains("--ik on"));
     }
 
     #[test]

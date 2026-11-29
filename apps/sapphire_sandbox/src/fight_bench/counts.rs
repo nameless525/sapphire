@@ -179,6 +179,17 @@ pub(crate) struct Counted {
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
+    /// Ragdolls (M6 A10, `AnimStats`): those held against the tier's cap, asleep or awake, the requests the
+    /// cap refused, the drops ended after too long in the air, and the stepping's work: sub-steps run,
+    /// contacts held and joint solves, all told; and what the solver had no room for (pairs, contacts and
+    /// ground shapes).
+    pub ragdolls: u32,
+    pub ragdolls_refused: u32,
+    pub ragdolls_lost: u32,
+    pub ragdoll_substeps: u32,
+    pub ragdoll_contacts: u32,
+    pub ragdoll_joint_solves: u32,
+    pub ragdoll_dropped: u32,
 }
 
 impl Counted {
@@ -211,6 +222,13 @@ impl Counted {
             ambient_middle_band: ambient.middle_band,
             ambient_far_band: ambient.far_band,
             ambient_springs: ambient.springs,
+            ragdolls: anim.ragdolls,
+            ragdolls_refused: anim.ragdolls_refused,
+            ragdolls_lost: anim.ragdolls_lost,
+            ragdoll_substeps: anim.ragdoll_substeps,
+            ragdoll_contacts: anim.ragdoll_contacts,
+            ragdoll_joint_solves: anim.ragdoll_joint_solves,
+            ragdoll_dropped: anim.ragdoll_dropped,
             ..self
         }
     }
@@ -385,9 +403,10 @@ const STREAMING: &str = "texture streaming";
 const CAPSULES: &str = "capsules by cluster";
 const CHARACTER_PIXEL: &str = "the character pixel";
 const EFFECTS: &str = "effects";
+const RAGDOLLS: &str = "ragdolls";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 15] = [
+const GROUPS: [&str; 16] = [
     FRAME,
     PASSES,
     CULLING,
@@ -403,14 +422,16 @@ const GROUPS: [&str; 15] = [
     CAPSULES,
     CHARACTER_PIXEL,
     EFFECTS,
+    RAGDOLLS,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
 /// ambient pass's dispatches, then what culled, the levels drawn (the main view's and the shadows' apart,
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
-/// characters' capsules by cluster, the character pixel's (M6 B6) and the effects' pixels (M6 B5).
-pub(crate) const COUNT_ROWS: [CountRow; 112] = [
+/// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
+/// ragdolls' (M6 A10).
+pub(crate) const COUNT_ROWS: [CountRow; 119] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -595,6 +616,28 @@ pub(crate) const COUNT_ROWS: [CountRow; 112] = [
     // The effects' fill (M6 B5): the pixels their sprites and ribbons shade, every layer counted, from their quads
     // through the view, which N10 reads per world and N12's gauge shows.
     row(EFFECTS, "effect pixels", |c| c.effect_pixels),
+    // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
+    // after too long in the air, and their stepping's work.
+    CountRow {
+        group: RAGDOLLS,
+        name: "ragdolls held",
+        read: |c| u64::from(c.ragdolls),
+        budget: Budget::Tiers([Some(4), Some(2), Some(2), Some(1)]),
+    },
+    row(RAGDOLLS, "ragdolls refused", |c| u64::from(c.ragdolls_refused)),
+    row(RAGDOLLS, "ragdolls lost", |c| u64::from(c.ragdolls_lost)),
+    row(RAGDOLLS, "ragdoll sub-steps", |c| u64::from(c.ragdoll_substeps)),
+    row(RAGDOLLS, "ragdoll contacts", |c| u64::from(c.ragdoll_contacts)),
+    row(RAGDOLLS, "ragdoll joint solves", |c| u64::from(c.ragdoll_joint_solves)),
+    // What the solver had no room for. The ground keeps the shapes nearest a ragdoll, so a ground shape
+    // lost is most often an empty corner of the box gathered; a pair or a contact lost may be a limb that
+    // falls through. Either way the budget is 0.
+    CountRow {
+        group: RAGDOLLS,
+        name: "ragdoll ground dropped",
+        read: |c| u64::from(c.ragdoll_dropped),
+        budget: Budget::Tiers([Some(0); 4]),
+    },
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.
@@ -939,6 +982,8 @@ mod tests {
                 ("bytes decoded waiting", Budget::Admission),
                 ("frame thread loads", Budget::Tiers([Some(0); 4])),
                 ("streamed texture bytes", Budget::TexturePool),
+                ("ragdolls held", Budget::Tiers([Some(4), Some(2), Some(2), Some(1)])),
+                ("ragdoll ground dropped", Budget::Tiers([Some(0); 4])),
             ]
         );
         // The pool's figures are the tier table's, which writes §3.4's row.

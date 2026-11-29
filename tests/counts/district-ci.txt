@@ -88,6 +88,13 @@ desktop-high-dusk | poses evaluated | p50 8 p95 17 worst 35 total 4566
 desktop-high-dusk | poses held | p50 52 p95 59 worst 60 total 27354
 desktop-high-dusk | post draws | p50 10 p95 10 worst 10 total 5320
 desktop-high-dusk | probe dispatches | not exercised
+desktop-high-dusk | ragdoll contacts | not exercised
+desktop-high-dusk | ragdoll ground dropped | not exercised
+desktop-high-dusk | ragdoll joint solves | not exercised
+desktop-high-dusk | ragdoll sub-steps | not exercised
+desktop-high-dusk | ragdolls held | not exercised
+desktop-high-dusk | ragdolls lost | not exercised
+desktop-high-dusk | ragdolls refused | not exercised
 desktop-high-dusk | reads held | not exercised
 desktop-high-dusk | received capsule slots | p50 0 p95 2 worst 4 total 271
 desktop-high-dusk | received map slots | not exercised
@@ -207,6 +214,13 @@ desktop-high-night | poses evaluated | p50 8 p95 15 worst 35 total 4169
 desktop-high-night | poses held | p50 52 p95 59 worst 60 total 27751
 desktop-high-night | post draws | p50 10 p95 10 worst 10 total 5320
 desktop-high-night | probe dispatches | not exercised
+desktop-high-night | ragdoll contacts | not exercised
+desktop-high-night | ragdoll ground dropped | not exercised
+desktop-high-night | ragdoll joint solves | not exercised
+desktop-high-night | ragdoll sub-steps | not exercised
+desktop-high-night | ragdolls held | not exercised
+desktop-high-night | ragdolls lost | not exercised
+desktop-high-night | ragdolls refused | not exercised
 desktop-high-night | reads held | not exercised
 desktop-high-night | received capsule slots | p50 0 p95 2 worst 4 total 211
 desktop-high-night | received map slots | not exercised
@@ -326,6 +340,13 @@ desktop-low-dusk | poses evaluated | p50 7 p95 14 worst 33 total 3652
 desktop-low-dusk | poses held | p50 53 p95 59 worst 60 total 28184
 desktop-low-dusk | post draws | p50 10 p95 10 worst 10 total 5320
 desktop-low-dusk | probe dispatches | not exercised
+desktop-low-dusk | ragdoll contacts | not exercised
+desktop-low-dusk | ragdoll ground dropped | not exercised
+desktop-low-dusk | ragdoll joint solves | not exercised
+desktop-low-dusk | ragdoll sub-steps | not exercised
+desktop-low-dusk | ragdolls held | not exercised
+desktop-low-dusk | ragdolls lost | not exercised
+desktop-low-dusk | ragdolls refused | not exercised
 desktop-low-dusk | reads held | not exercised
 desktop-low-dusk | received capsule slots | p50 0 p95 2 worst 2 total 237
 desktop-low-dusk | received map slots | not exercised
@@ -445,6 +466,13 @@ desktop-low-night | poses evaluated | p50 6 p95 13 worst 33 total 3346
 desktop-low-night | poses held | p50 54 p95 59 worst 60 total 28490
 desktop-low-night | post draws | p50 10 p95 10 worst 10 total 5320
 desktop-low-night | probe dispatches | not exercised
+desktop-low-night | ragdoll contacts | not exercised
+desktop-low-night | ragdoll ground dropped | not exercised
+desktop-low-night | ragdoll joint solves | not exercised
+desktop-low-night | ragdoll sub-steps | not exercised
+desktop-low-night | ragdolls held | not exercised
+desktop-low-night | ragdolls lost | not exercised
+desktop-low-night | ragdolls refused | not exercised
 desktop-low-night | reads held | not exercised
 desktop-low-night | received capsule slots | p50 0 p95 2 worst 2 total 184
 desktop-low-night | received map slots | not exercised
@@ -564,6 +592,13 @@ mobile-high-dusk | poses evaluated | p50 3 p95 8 worst 17 total 1743
 mobile-high-dusk | poses held | p50 27 p95 30 worst 30 total 14217
 mobile-high-dusk | post draws | p50 10 p95 10 worst 10 total 5320
 mobile-high-dusk | probe dispatches | not exercised
+mobile-high-dusk | ragdoll contacts | not exercised
+mobile-high-dusk | ragdoll ground dropped | not exercised
+mobile-high-dusk | ragdoll joint solves | not exercised
+mobile-high-dusk | ragdoll sub-steps | not exercised
+mobile-high-dusk | ragdolls held | not exercised
+mobile-high-dusk | ragdolls lost | not exercised
+mobile-high-dusk | ragdolls refused | not exercised
 mobile-high-dusk | reads held | not exercised
 mobile-high-dusk | received capsule slots | p50 0 p95 2 worst 2 total 167
 mobile-high-dusk | received map slots | not exercised
@@ -683,6 +718,13 @@ mobile-high-night | poses evaluated | p50 2 p95 7 worst 17 total 1549
 mobile-high-night | poses held | p50 28 p95 30 worst 30 total 14411
 mobile-high-night | post draws | p50 10 p95 10 worst 10 total 5320
 mobile-high-night | probe dispatches | not exercised
+mobile-high-night | ragdoll contacts | not exercised
+mobile-high-night | ragdoll ground dropped | not exercised
+mobile-high-night | ragdoll joint solves | not exercised
+mobile-high-night | ragdoll sub-steps | not exercised
+mobile-high-night | ragdolls held | not exercised
+mobile-high-night | ragdolls lost | not exercised
+mobile-high-night | ragdolls refused | not exercised
 mobile-high-night | reads held | not exercised
 mobile-high-night | received capsule slots | p50 0 p95 1 worst 2 total 126
 mobile-high-night | received map slots | not exercised
@@ -802,6 +844,13 @@ mobile-low-dusk | poses evaluated | p50 3 p95 8 worst 15 total 1754
 mobile-low-dusk | poses held | p50 27 p95 30 worst 30 total 14206
 mobile-low-dusk | post draws | p50 8 p95 8 worst 8 total 4256
 mobile-low-dusk | probe dispatches | not exercised
+mobile-low-dusk | ragdoll contacts | not exercised
+mobile-low-dusk | ragdoll ground dropped | not exercised
+mobile-low-dusk | ragdoll joint solves | not exercised
+mobile-low-dusk | ragdoll sub-steps | not exercised
+mobile-low-dusk | ragdolls held | not exercised
+mobile-low-dusk | ragdolls lost | not exercised
+mobile-low-dusk | ragdolls refused | not exercised
 mobile-low-dusk | reads held | not exercised
 mobile-low-dusk | received capsule slots | p50 0 p95 2 worst 2 total 168
 mobile-low-dusk | received map slots | not exercised
@@ -921,6 +970,13 @@ mobile-low-night | poses evaluated | p50 3 p95 7 worst 15 total 1565
 mobile-low-night | poses held | p50 27 p95 30 worst 30 total 14395
 mobile-low-night | post draws | p50 8 p95 8 worst 8 total 4256
 mobile-low-night | probe dispatches | not exercised
+mobile-low-night | ragdoll contacts | not exercised
+mobile-low-night | ragdoll ground dropped | not exercised
+mobile-low-night | ragdoll joint solves | not exercised
+mobile-low-night | ragdoll sub-steps | not exercised
+mobile-low-night | ragdolls held | not exercised
+mobile-low-night | ragdolls lost | not exercised
+mobile-low-night | ragdolls refused | not exercised
 mobile-low-night | reads held | not exercised
 mobile-low-night | received capsule slots | p50 0 p95 1 worst 2 total 127
 mobile-low-night | received map slots | not exercised
@@ -1040,6 +1096,13 @@ nature-desktop-high-dusk | poses evaluated | not exercised
 nature-desktop-high-dusk | poses held | not exercised
 nature-desktop-high-dusk | post draws | p50 10 p95 10 worst 10 total 11400
 nature-desktop-high-dusk | probe dispatches | not exercised
+nature-desktop-high-dusk | ragdoll contacts | not exercised
+nature-desktop-high-dusk | ragdoll ground dropped | not exercised
+nature-desktop-high-dusk | ragdoll joint solves | not exercised
+nature-desktop-high-dusk | ragdoll sub-steps | not exercised
+nature-desktop-high-dusk | ragdolls held | not exercised
+nature-desktop-high-dusk | ragdolls lost | not exercised
+nature-desktop-high-dusk | ragdolls refused | not exercised
 nature-desktop-high-dusk | reads held | not exercised
 nature-desktop-high-dusk | received capsule slots | not exercised
 nature-desktop-high-dusk | received map slots | not exercised
@@ -1159,6 +1222,13 @@ nature-desktop-low-dusk | poses evaluated | not exercised
 nature-desktop-low-dusk | poses held | not exercised
 nature-desktop-low-dusk | post draws | p50 10 p95 10 worst 10 total 11400
 nature-desktop-low-dusk | probe dispatches | not exercised
+nature-desktop-low-dusk | ragdoll contacts | not exercised
+nature-desktop-low-dusk | ragdoll ground dropped | not exercised
+nature-desktop-low-dusk | ragdoll joint solves | not exercised
+nature-desktop-low-dusk | ragdoll sub-steps | not exercised
+nature-desktop-low-dusk | ragdolls held | not exercised
+nature-desktop-low-dusk | ragdolls lost | not exercised
+nature-desktop-low-dusk | ragdolls refused | not exercised
 nature-desktop-low-dusk | reads held | not exercised
 nature-desktop-low-dusk | received capsule slots | not exercised
 nature-desktop-low-dusk | received map slots | not exercised
@@ -1278,6 +1348,13 @@ nature-mobile-high-dusk | poses evaluated | not exercised
 nature-mobile-high-dusk | poses held | not exercised
 nature-mobile-high-dusk | post draws | p50 10 p95 10 worst 10 total 11400
 nature-mobile-high-dusk | probe dispatches | not exercised
+nature-mobile-high-dusk | ragdoll contacts | not exercised
+nature-mobile-high-dusk | ragdoll ground dropped | not exercised
+nature-mobile-high-dusk | ragdoll joint solves | not exercised
+nature-mobile-high-dusk | ragdoll sub-steps | not exercised
+nature-mobile-high-dusk | ragdolls held | not exercised
+nature-mobile-high-dusk | ragdolls lost | not exercised
+nature-mobile-high-dusk | ragdolls refused | not exercised
 nature-mobile-high-dusk | reads held | not exercised
 nature-mobile-high-dusk | received capsule slots | not exercised
 nature-mobile-high-dusk | received map slots | not exercised
@@ -1397,6 +1474,13 @@ nature-mobile-low-dusk | poses evaluated | not exercised
 nature-mobile-low-dusk | poses held | not exercised
 nature-mobile-low-dusk | post draws | p50 8 p95 8 worst 8 total 9120
 nature-mobile-low-dusk | probe dispatches | not exercised
+nature-mobile-low-dusk | ragdoll contacts | not exercised
+nature-mobile-low-dusk | ragdoll ground dropped | not exercised
+nature-mobile-low-dusk | ragdoll joint solves | not exercised
+nature-mobile-low-dusk | ragdoll sub-steps | not exercised
+nature-mobile-low-dusk | ragdolls held | not exercised
+nature-mobile-low-dusk | ragdolls lost | not exercised
+nature-mobile-low-dusk | ragdolls refused | not exercised
 nature-mobile-low-dusk | reads held | not exercised
 nature-mobile-low-dusk | received capsule slots | not exercised
 nature-mobile-low-dusk | received map slots | not exercised

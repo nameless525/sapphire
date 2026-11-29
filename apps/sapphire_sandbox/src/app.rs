@@ -318,6 +318,13 @@ impl App for SandboxApp {
                         scene.start_ik(ik, block, &content, player.pose()).map_err(AppInitError::msg)?;
                     player = player.with_ik(solver);
                 }
+                if let (Some(bed), Some(block)) = (options.ragdoll_drop, renderer.ik_block) {
+                    let mut ragdoll = scene
+                        .start_ragdoll_drop(bed, block, &content, player.pose())
+                        .map_err(AppInitError::msg)?;
+                    ragdoll.ask(bed.throw());
+                    player = player.with_ragdoll(ragdoll);
+                }
                 scene.play_clip(player);
                 set_motion_tier(&mut scene, quality.active().id, &options);
             }
@@ -1663,11 +1670,9 @@ pub(crate) fn create_renderer(
             })
             .transpose()?;
         let stage = options.stage.map(|_| content.studio_meshes(&mut renderer)).transpose()?;
-        let ik_block = options
-            .ik
-            .as_ref()
-            .filter(|_| options.arena.is_none())
-            .map(|_| studio::upload_block(&mut renderer))
+        // IK's blocks, or a ragdoll's bed's (M6 A10).
+        let ik_block = (options.ik.is_some() && options.arena.is_none() || options.ragdoll_drop.is_some())
+            .then(|| studio::upload_block(&mut renderer))
             .transpose()?;
         let sky = content.sky_material(&mut renderer, gpu)?;
         let meshes = SceneMeshes {

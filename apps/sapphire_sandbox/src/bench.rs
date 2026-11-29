@@ -406,6 +406,11 @@ pub(crate) fn run(
     // And spring bones' within it, and the sub-steps they ran.
     let mut springs = Vec::with_capacity(cpu.capacity());
     let mut spring_substeps = 0_u64;
+    // And ragdolls' (M6 A10, `--ragdoll-drop`): their time, the most held, and their sub-steps, contacts and joint
+    // solves.
+    let mut ragdolls = Vec::with_capacity(cpu.capacity());
+    let (mut ragdolls_held, mut ragdoll_substeps, mut ragdoll_contacts, mut ragdoll_joints) =
+        (0_u32, 0_u64, 0_u64, 0_u64);
     // The texture streamer's CPU per measured frame while streaming, by its parts (M5 Z2): the estimate, the
     // choosing (planning over every texture), the raising.
     let walking = options.draw_every.is_some() && options.zone.is_some() && options.zone_walk.is_some();
@@ -500,6 +505,11 @@ pub(crate) fn run(
                 streamer.push(&stage.content.texture_streaming_stats());
             }
             spring_substeps += u64::from(stats.spring_substeps);
+            ragdolls.push(stats.ragdoll_time);
+            ragdolls_held = ragdolls_held.max(stats.ragdolls);
+            ragdoll_substeps += u64::from(stats.ragdoll_substeps);
+            ragdoll_contacts += u64::from(stats.ragdoll_contacts);
+            ragdoll_joints += u64::from(stats.ragdoll_joint_solves);
             anim_teleports = stats.teleports;
             anim_ik += u64::from(stats.ik);
             if let Some(timings) = stage.graph.gpu_timings()
@@ -515,6 +525,7 @@ pub(crate) fn run(
     cpu.sort_unstable();
     anim.sort_unstable();
     springs.sort_unstable();
+    ragdolls.sort_unstable();
     let percentile = |p: usize| cpu[(cpu.len() - 1) * p / 100];
     let anim_percentile = |p: usize| anim[(anim.len() - 1) * p / 100];
     let spring_percentile = |p: usize| springs[(springs.len() - 1) * p / 100];
@@ -654,6 +665,22 @@ pub(crate) fn run(
         render = ?stage.renderer.stats(),
         "bench",
     );
+    if options.ragdoll_drop.is_some() {
+        let ragdoll_percentile = |p: usize| ragdolls[(ragdolls.len() - 1) * p / 100];
+        let per_frame = |count: u64| format!("{:.1}", count as f64 / f64::from(frames));
+        tracing::info!(
+            target: LOG_TARGET,
+            bed = ?options.ragdoll_drop,
+            ragdoll_us_p50 = format_args!("{:.2}", micros(ragdoll_percentile(50))),
+            ragdoll_us_p99 = format_args!("{:.2}", micros(ragdoll_percentile(99))),
+            ragdoll_us_max = format_args!("{:.2}", micros(ragdoll_percentile(100))),
+            ragdolls_held,
+            ragdoll_substeps_per_frame = %per_frame(ragdoll_substeps),
+            ragdoll_contacts_per_frame = %per_frame(ragdoll_contacts),
+            ragdoll_joint_solves_per_frame = %per_frame(ragdoll_joints),
+            "ragdolls",
+        );
+    }
     if !alloc::is_installed() {
         tracing::warn!(target: LOG_TARGET, "no counting allocator: allocation counts are zero");
     }

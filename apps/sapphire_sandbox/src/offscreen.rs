@@ -555,6 +555,14 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 let solver = scene.start_ik(ik, block, content, player.pose()).map_err(AppInitError::msg)?;
                 player = player.with_ik(solver);
             }
+            if let Some(bed) = options.ragdoll_drop {
+                let block = sapphire_stage::studio::upload_block(renderer)?;
+                let mut ragdoll = scene
+                    .start_ragdoll_drop(bed, block, content, player.pose())
+                    .map_err(AppInitError::msg)?;
+                ragdoll.ask(bed.throw());
+                player = player.with_ragdoll(ragdoll);
+            }
             scene.play_clip(player);
             set_motion_tier(scene, quality.active().id, options);
         }

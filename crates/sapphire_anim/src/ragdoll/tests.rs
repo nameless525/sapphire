@@ -1,0 +1,334 @@
+//! The solver's core on a chain of capsules (M6 A10's spike): cone-twist and hinge joints, at 2 and 4
+//! sub-steps, against a floor, a step and a wall. `tests/ragdoll.rs` drops the humanoid.
+
+use std::f32::consts::PI;
+
+use sapphire_assets::skeleton::{Joint as SkeletonJoint, JointTransform, Skeleton};
+use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
+
+use super::*;
+
+/// How far into a shape a frame may end: a hard landing on a tier of one iteration sinks a few
+/// centimetres for a frame or two before the contacts push it out, and never goes through.
+const SKIN: f32 = 0.05;
+
+/// Links in the chain, each this long.
+const LINKS: usize = 5;
+const LINK: f32 = 0.3;
+
+/// A chain of joints along +X from a root at the origin.
+fn chain_pose() -> CharacterPose {
+    let joints: Vec<SkeletonJoint> = (0..LINKS)
+        .map(|joint| SkeletonJoint {
+            name: format!("link {joint}"),
+            parent: joint.checked_sub(1).map(|parent| parent as u16),
+            rest: JointTransform {
+                translation: if joint == 0 { [0.0; 3] } else { [LINK, 0.0, 0.0] },
+                ..JointTransform::IDENTITY
+            },
+        })
+        .collect();
+    let bytes = Skeleton::new(&joints).to_cooked().expect("cooked");
+    let skeleton = Skeleton::read(&bytes).expect("a valid skeleton");
+    CharacterPose::new(skeleton, &[], &[], Vec::new())
+}
+
+/// A capsule on each link, joined alternately by a ball joint and a hinge about +Z.
+fn chain_profile() -> RagdollProfile {
+    let along = quat_from_rotation_arc(Vec3::Y, Vec3::X);
+    let in_body = |v: Vec3| quat_rotate(quat_conjugate(along), v);
+    let bodies = (0..LINKS)
+        .map(|joint| RagdollBody {
+            joint: joint as u16,
+            shape: BodyShape::Capsule { half_height: LINK * 0.5 - 0.05, radius: 0.05 },
+            mass: 2.0,
+            offset: Vec3::X * (LINK * 0.5),
+            turn: along,
+        })
+        .collect();
+    let joints = (1..LINKS)
+        .map(|child| {
+            let limit = if child % 2 == 1 {
+                JointLimit::ConeTwist { swing: PI / 3.0, twist_min: -PI / 6.0, twist_max: PI / 6.0 }
+            } else {
+                JointLimit::Hinge { min: -PI / 18.0, max: PI * 2.0 / 3.0 }
+            };
+            let (axis, reference) = match limit {
+                JointLimit::Hinge { .. } => (Vec3::Z, Vec3::X),
+                JointLimit::ConeTwist { .. } => (Vec3::X, Vec3::Z),
+            };
+            RagdollJoint {
+                parent: (child - 1) as u16,
+                child: child as u16,
+                anchor_in_parent: in_body(Vec3::X * (LINK * 0.5)),
+                anchor_in_child: in_body(Vec3::X * (-LINK * 0.5)),
+                axis_in_parent: in_body(axis),
+                axis_in_child: in_body(axis),
+                reference_in_parent: in_body(reference),
+                reference_in_child: in_body(reference),
+                limit,
+            }
+        })
+        .collect();
+    RagdollProfile { bodies, joints }
+}
+
+/// What the chain falls on.
+#[derive(Clone, Copy, Debug)]
+enum Bed {
+    Floor,
+    Step,
+    Wall,
+}
+
+const STEP: RagdollShape = RagdollShape::Box {
+    center: Vec3::new(0.6, 0.09, 0.0),
+    rotation: Quat::IDENTITY,
+    half_extents: Vec3::new(0.5, 0.09, 2.0),
+};
+const WALL: RagdollShape = RagdollShape::Box {
+    center: Vec3::new(0.95, 1.0, 0.0),
+    rotation: Quat::IDENTITY,
+    half_extents: Vec3::new(0.15, 1.0, 2.0),
+};
+const FLOOR: RagdollShape = RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 };
+
+impl Bed {
+    fn ground(self) -> RagdollGround {
+        let mut ground = RagdollGround::new();
+        ground.push(FLOOR);
+        match self {
+            Self::Floor => {}
+            Self::Step => _ = ground.push(STEP),
+            Self::Wall => _ = ground.push(WALL),
+        }
+        ground
+    }
+
+    /// Where the chain starts: over the step's edge, or thrown at the wall.
+    fn start(self) -> (Mat4, Vec3) {
+        match self {
+            Self::Floor => (Mat4::from_translation(Vec3::new(-0.6, 1.2, 0.0)), Vec3::ZERO),
+            Self::Step => (Mat4::from_translation(Vec3::new(-0.4, 1.0, 0.1)), Vec3::ZERO),
+            Self::Wall => (Mat4::from_translation(Vec3::new(-0.9, 1.0, 0.0)), Vec3::new(4.0, 1.0, 0.0)),
+        }
+    }
+}
+
+/// Drops the chain on `bed` at `frames` a second and `quality`, for at most `seconds`, checking after
+/// every frame that nothing has passed through; returns how long it took to sleep.
+fn drop_chain(bed: Bed, frames: f32, quality: RagdollQuality, seconds: f32) -> Option<f32> {
+    let pose = chain_pose();
+    let mut ragdoll = Ragdoll::new(&chain_profile(), &pose).expect("a valid profile");
+    let (place, velocity) = bed.start();
+    // The pose a frame ago stood back along the throw, and turned a little, so the chain spins too.
+    let mut before = pose.rest().to_vec();
+    before[0].translation -= velocity / frames;
+    before[0].rotation = quat_from_axis_angle(Vec3::Z, 0.3 / frames);
+    ragdoll.start(pose.rest(), &before, 1.0 / frames, &place);
+    let ground = bed.ground();
+    let mut owner = 0.0;
+    while owner < seconds {
+        ragdoll.update(1.0 / frames, &ground, quality);
+        owner += 1.0 / frames;
+        for shape in ground.shapes() {
+            let clearance = ragdoll.clearance(shape);
+            assert!(
+                clearance > -SKIN,
+                "{bed:?} at {frames} a second, {quality:?}: {clearance} m into {shape:?}"
+            );
+        }
+        if matches!(bed, Bed::Wall) {
+            let past = ragdoll.bodies().map(|(middle, _)| middle.x).fold(f32::NEG_INFINITY, f32::max);
+            assert!(past < 0.8, "{bed:?}: a body went through the wall, to x = {past}");
+        }
+        for (middle, turn) in ragdoll.bodies() {
+            assert!(middle.is_finite() && turn.is_finite(), "{bed:?}: {middle} {turn}");
+        }
+        if ragdoll.is_asleep() {
+            return Some(owner);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_chain_settles_on_a_floor_a_step_and_a_wall_without_passing_through() {
+    for bed in [Bed::Floor, Bed::Step, Bed::Wall] {
+        for frames in [30.0, 60.0] {
+            for substeps in [2, 4] {
+                for iterations in [1, 2] {
+                    let quality = RagdollQuality { substeps, iterations };
+                    let slept = drop_chain(bed, frames, quality, 3.0);
+                    assert!(
+                        slept.is_some(),
+                        "{bed:?} at {frames} a second, {quality:?}: still moving after 3 s"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frozen_clock_moves_nothing() {
+    let pose = chain_pose();
+    let mut ragdoll = Ragdoll::new(&chain_profile(), &pose).expect("a valid profile");
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &Mat4::from_translation(Vec3::Y));
+    let ground = Bed::Floor.ground();
+    for _ in 0..10 {
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    let mut locals = pose.rest().to_vec();
+    ragdoll.write_pose(&mut locals);
+    let (held, written) = (ragdoll.clone(), locals.clone());
+    for _ in 0..30 {
+        let work = ragdoll.update(0.0, &ground, RagdollQuality::DESKTOP_HIGH);
+        assert!(!work.stepped);
+    }
+    ragdoll.write_pose(&mut locals);
+    assert_eq!(ragdoll, held, "a frozen clock stepped the ragdoll");
+    assert!(locals.iter().zip(&written).all(|(a, b)| bits(a) == bits(b)), "the pose moved");
+}
+
+#[test]
+fn nothing_steps_before_a_start_or_while_asleep() {
+    let pose = chain_pose();
+    let mut ragdoll = Ragdoll::new(&chain_profile(), &pose).expect("a valid profile");
+    let ground = Bed::Floor.ground();
+    assert!(!ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_LOW).stepped);
+    let mut locals = pose.rest().to_vec();
+    ragdoll.write_pose(&mut locals);
+    assert_eq!(locals, pose.rest(), "before a start it writes the rest it was made with");
+    // Dropped, and stepped until it sleeps: then an update steps nothing and every body holds its bits.
+    let (place, _) = Bed::Floor.start();
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+    let mut frames = 0;
+    while !ragdoll.is_asleep() {
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_LOW);
+        frames += 1;
+        assert!(frames < 180, "slept within 3 s");
+    }
+    let bits = |ragdoll: &Ragdoll| -> Vec<[u32; 7]> {
+        ragdoll
+            .bodies()
+            .map(|(middle, turn)| {
+                let [x, y, z] = middle.to_array();
+                let [a, b, c, d] = turn.to_array();
+                [x, y, z, a, b, c, d].map(f32::to_bits)
+            })
+            .collect()
+    };
+    let asleep = bits(&ragdoll);
+    for _ in 0..30 {
+        assert!(!ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_LOW).stepped);
+    }
+    assert_eq!(bits(&ragdoll), asleep, "asleep, nothing moves");
+}
+
+#[test]
+fn a_written_pose_keeps_the_bodies_where_they_lie() {
+    let pose = chain_pose();
+    let mut ragdoll = Ragdoll::new(&chain_profile(), &pose).expect("a valid profile");
+    let place = Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0));
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+    let ground = Bed::Floor.ground();
+    for _ in 0..40 {
+        ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    let mut locals = pose.rest().to_vec();
+    ragdoll.write_pose(&mut locals);
+    // Each link's bone, walked from the written pose, runs along its body's capsule.
+    let mut frame = Frame::rigid(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY);
+    for (link, (middle, _)) in ragdoll.bodies().enumerate() {
+        frame = frame.then(&locals[link]);
+        let bone_middle = frame.point(Vec3::X * (LINK * 0.5));
+        // The root's place is the body's; the rest keep their bones' lengths, so they can sit a little off.
+        let slack = if link == 0 { 1e-4 } else { 0.02 };
+        assert!(bone_middle.distance(middle) < slack, "link {link}: {bone_middle} against {middle}");
+    }
+}
+
+#[test]
+fn a_profile_that_isnt_a_tree_is_refused() {
+    let mut profile = chain_profile();
+    profile.joints.swap(0, 1);
+    assert_eq!(profile.check(LINKS), Err(RagdollError::NotATree(0)));
+    let mut profile = chain_profile();
+    profile.joints.pop();
+    assert_eq!(profile.check(LINKS), Err(RagdollError::Unjoined(1)));
+    let mut profile = chain_profile();
+    profile.bodies[2].mass = 0.0;
+    assert_eq!(profile.check(LINKS), Err(RagdollError::BadBody(2)));
+    let mut profile = chain_profile();
+    profile.bodies[1].joint = 0;
+    assert_eq!(profile.check(LINKS), Err(RagdollError::SameJoint(0, 1)));
+    assert_eq!(
+        chain_profile().check(LINKS - 1),
+        Err(RagdollError::NoSuchJoint { body: 4, joint: 4, joints: 4 })
+    );
+    let mut profile = chain_profile();
+    profile.joints[1].limit = JointLimit::Hinge { min: 1.0, max: 0.0 };
+    assert_eq!(profile.check(LINKS), Err(RagdollError::BadJoint(1)));
+}
+
+/// A transform's bits.
+fn bits(transform: &Transform) -> [u32; 10] {
+    let [tx, ty, tz] = transform.translation.to_array();
+    let [rx, ry, rz, rw] = transform.rotation.to_array();
+    let [sx, sy, sz] = transform.scale.to_array();
+    [tx, ty, tz, rx, ry, rz, rw, sx, sy, sz].map(f32::to_bits)
+}
+
+/// The sub-steps a frame takes: the tier's at rest, more as the chain's fastest probe's travel over the
+/// last sub-step passes its contact reach (a link's radius and the contacts' 5 cm, 10 cm), spin and
+/// gravity's whole gain over the frame included, up to the cap; a box's probes are its corners, held at
+/// the contacts' 5 cm alone; a NaN keeps the tier's.
+#[test]
+fn a_frame_takes_more_sub_steps_as_its_fastest_probe_travels_further() {
+    let pose = chain_pose();
+    let mut ragdoll = Ragdoll::new(&chain_profile(), &pose).expect("a valid profile");
+    let (place, _) = Bed::Floor.start();
+    let tier = RagdollQuality::MOBILE_LOW.substeps;
+    let mut count = |velocity: Vec3, spin: Vec3, seconds: f32| {
+        ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+        ragdoll.throw(velocity, spin);
+        ragdoll.substeps_for(seconds, tier)
+    };
+    assert_eq!(count(Vec3::ZERO, Vec3::ZERO, 1.0 / 60.0), tier, "at rest, the tier's");
+    assert_eq!(count(Vec3::ZERO, Vec3::ZERO, 1.0 / 15.0), tier, "at rest in a hitch, the tier's");
+    // 6 m/s down over 1/30 s: (6 + 9.81 / 30) / 30 = 0.21 m, over 10 cm: 3.
+    let down = Vec3::new(0.0, -6.0, 0.0);
+    assert_eq!(count(down, Vec3::ZERO, 1.0 / 30.0), 3);
+    // Over a 1/15 s hitch: 0.44 m, 5; at the solver's 12 m/s, 0.84 m, past the cap of 8.
+    assert_eq!(count(down, Vec3::ZERO, 1.0 / 15.0), 5);
+    assert_eq!(count(down * 2.0, Vec3::ZERO, 1.0 / 15.0), MAX_RAGDOLL_SUBSTEPS);
+    // 4 m/s down over 1/15 s: (4 + 9.81 / 15) / 15 = 0.31 m, 4; half of gravity's gain would give 3.
+    assert_eq!(count(Vec3::new(0.0, -4.0, 0.0), Vec3::ZERO, 1.0 / 15.0), 4);
+    assert_eq!(count(Vec3::NAN, Vec3::ZERO, 1.0 / 30.0), tier, "a NaN keeps the tier's");
+    // Each link spinning in place at 30 rad/s with no speed (a throw's spin moves the links too), a
+    // link's end 10 cm from its middle moves 3 m/s: over 1/15 s, (3 + 9.81 / 15) / 15 = 0.24 m, 3.
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+    for body in &mut ragdoll.bodies {
+        body.spin = Vec3::new(0.0, 30.0, 0.0);
+    }
+    assert_eq!(ragdoll.substeps_for(1.0 / 15.0, tier), 3);
+
+    // Each link a box, its corners 13 cm from its middle and held at the contacts' 5 cm alone.
+    let mut boxes = chain_profile();
+    for body in &mut boxes.bodies {
+        body.shape = BodyShape::Box { half_extents: Vec3::new(0.04, 0.12, 0.03) };
+    }
+    let mut ragdoll = Ragdoll::new(&boxes, &pose).expect("a valid profile");
+    // 3 m/s down over 1/30 s: (3 + 9.81 / 30) / 30 = 0.11 m, over 5 cm, 3; a capsule's 10 cm would give 2.
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+    ragdoll.throw(Vec3::new(0.0, -3.0, 0.0), Vec3::ZERO);
+    assert_eq!(ragdoll.substeps_for(1.0 / 30.0, tier), 3);
+    // Spinning in place at 21.5 rad/s, its corners move 2.8 m/s: over 1/30 s, (2.8 + 9.81 / 30) / 30 =
+    // 0.104 m, 3; its longest half side's 12 cm would give 2.
+    ragdoll.start(pose.rest(), pose.rest(), 0.0, &place);
+    for body in &mut ragdoll.bodies {
+        body.spin = Vec3::new(0.0, 0.0, 21.5);
+    }
+    assert_eq!(ragdoll.substeps_for(1.0 / 30.0, tier), 3);
+}

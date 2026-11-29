@@ -29,7 +29,10 @@
 //! the entry it concerns.
 //!
 //! Capsules stand along their local +Y, as characters' do. A mesh's vertices are in its collider's
-//! space, and its triangles are two-sided.
+//! space, and its triangles are two-sided to every query, but one-sided to a ragdoll (M6 A10), which a
+//! triangle pushes out its front only: its winding's side, counter-clockwise seen from the front. So a
+//! floor wound facing down lets a ragdoll fall through it while it still stops a character; nothing at
+//! cook time checks a mesh's winding ([`ColliderShape::Mesh`] says how a ground mesh is made).
 
 use std::collections::BTreeSet;
 
@@ -108,7 +111,11 @@ pub enum ColliderShape {
         radius: f32,
     },
     /// A two-sided triangle mesh. Prefer boxes: a capsule resting on a box costs one sweep test,
-    /// on a mesh one for each triangle it might reach.
+    /// on a mesh one for each triangle it might reach. A mesh a ragdoll lands on (M6 A10) is wound to
+    /// face out, each triangle counter-clockwise seen from outside, and is an open surface or thicker
+    /// than how far behind a triangle a ragdoll's point is still held out its front (the point's
+    /// radius, 5 cm of reach and its travel over a sub-step: some 15 cm at rest, more landing hard), or
+    /// a body resting on its top can be pushed out its bottom.
     Mesh {
         vertices: Vec<[f32; 3]>,
         indices: Vec<[u32; 3]>,

@@ -1,5 +1,6 @@
 //! Evaluating a pose allocates nothing once it is made: sampling, blending, additive layers,
-//! constraints, local-to-model, the palette and spring bones all run every frame for every character.
+//! constraints, local-to-model, the palette, spring bones and ragdolls all run every frame for every
+//! character.
 //! Installs
 //! `CountingAllocator` as this test binary's global allocator.
 
@@ -7,9 +8,10 @@ use std::alloc::System;
 
 use sapphire_anim::{
     CharacterPose, Clip, ClothSheet, FeetInput, FootGround, Grip, GroundHit, Hand, HeldWeapon, IkInput,
-    Joint, JointMask, JointTransform, LookInput, PackedRotation, RotationTrack, Skeleton, SpringBones,
-    SpringFloor, SpringFrame, SpringPace, Substeps, Transform, VectorRange, VectorTrack, WeaponPlace, add,
-    blend, local_to_model, make_delta, root_motion, sample,
+    Joint, JointMask, JointTransform, LookInput, PackedRotation, Ragdoll, RagdollGround, RagdollProfile,
+    RagdollQuality, RagdollShape, RotationTrack, Skeleton, SpringBones, SpringFloor, SpringFrame, SpringPace,
+    Substeps, Transform, VectorRange, VectorTrack, WeaponPlace, add, blend, local_to_model, make_delta,
+    root_motion, sample,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::{DEFAULT_RATE, RootMotion};
@@ -527,6 +529,55 @@ fn a_face_allocates_nothing_once_it_is_bound() {
         sum
     });
     assert!(sum.is_finite() && weights.iter().all(|weight| (0.0..=1.0).contains(weight)));
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "{counts:?}");
+    }
+}
+
+/// A ragdoll's start, its steps against ground gathered again each second, and its pose written, over
+/// drops that sleep and start again (M6 A10).
+#[test]
+fn a_ragdoll_allocates_nothing_once_it_is_made() {
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let profile = RagdollProfile::humanoid(&pose, &bones).expect("a humanoid's ragdoll");
+    let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    let mut ground = RagdollGround::new();
+    let rest = pose.rest().to_vec();
+    let (sum, counts) = alloc::count_in_scope(|| {
+        let mut sum = 0.0;
+        for frame in 0..1_200_u32 {
+            if frame % 240 == 0 {
+                let place = Mat4::from_translation(Vec3::new(0.0, 0.1, frame as f32 * 0.01));
+                ragdoll.start(&rest, &rest, 1.0 / 60.0, &place);
+                ragdoll.throw(Vec3::new(0.5, 0.0, -1.0), Vec3::X * -1.5);
+            }
+            if frame % 60 == 0 {
+                ground.clear();
+                ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+                ground.push(RagdollShape::Box {
+                    center: Vec3::new(1.0, 0.1, 0.0),
+                    rotation: Quat::IDENTITY,
+                    half_extents: Vec3::new(0.5, 0.1, 2.0),
+                });
+                ground.push(RagdollShape::Triangle {
+                    a: Vec3::new(-2.0, 0.0, -2.0),
+                    b: Vec3::new(2.0, 0.0, -2.0),
+                    c: Vec3::new(0.0, 1.0, -3.0),
+                });
+            }
+            let quality =
+                if frame % 2 == 0 { RagdollQuality::DESKTOP_HIGH } else { RagdollQuality::MOBILE_LOW };
+            let work = ragdoll.update(1.0 / 60.0, &ground, quality);
+            ragdoll.write_pose(pose.locals_mut());
+            pose.finish();
+            sum += pose.model()[0].translation.y + work.contacts as f32 * 1e-6;
+        }
+        sum
+    });
+    assert!(sum.is_finite());
     if PER_THREAD_COUNTS {
         assert_eq!(counts.allocations, 0, "{counts:?}");
     }

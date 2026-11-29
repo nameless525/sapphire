@@ -1163,6 +1163,17 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         clearance_whole: a.clearance_whole + b.clearance_whole,
         teleports: a.teleports + b.teleports,
         ik: a.ik + b.ik,
+        ragdolls: a.ragdolls + b.ragdolls,
+        ragdolls_stepped: a.ragdolls_stepped + b.ragdolls_stepped,
+        ragdolls_refused: a.ragdolls_refused + b.ragdolls_refused,
+        ragdolls_lost: a.ragdolls_lost + b.ragdolls_lost,
+        ragdoll_bodies: a.ragdoll_bodies + b.ragdoll_bodies,
+        ragdoll_substeps: a.ragdoll_substeps + b.ragdoll_substeps,
+        ragdoll_contacts: a.ragdoll_contacts + b.ragdoll_contacts,
+        ragdoll_joint_solves: a.ragdoll_joint_solves + b.ragdoll_joint_solves,
+        ragdoll_most_contacts: a.ragdoll_most_contacts.max(b.ragdoll_most_contacts),
+        ragdoll_dropped: a.ragdoll_dropped + b.ragdoll_dropped,
+        ragdoll_time: a.ragdoll_time + b.ragdoll_time,
         time: a.time + b.time,
     }
 }

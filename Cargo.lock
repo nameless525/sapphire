@@ -4234,6 +4234,7 @@ dependencies = [
  "sapphire_math",
  "sapphire_reflect",
  "sapphire_serialize",
+ "sapphire_time",
  "serde",
  "thiserror 2.0.21",
 ]

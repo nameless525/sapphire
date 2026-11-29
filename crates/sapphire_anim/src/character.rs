@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::SpringWork;
+use crate::{RagdollWork, SpringWork};
 
 /// How many jobs a frame's characters split into for each thread that runs them, the calling thread
 /// among them: more than one, so a dear character (the one on field, with its springs) doesn't leave
@@ -77,6 +77,29 @@ pub struct AnimStats {
     pub teleports: u32,
     /// Poses evaluated that solved IK.
     pub ik: u32,
+    /// Ragdolls held (M6 A10), awake or asleep: what the tier's cap counts.
+    pub ragdolls: u32,
+    /// Of those, the ones that stepped this frame.
+    pub ragdolls_stepped: u32,
+    /// Ragdolls asked for this frame past the tier's cap, which kept their authored motion.
+    pub ragdolls_refused: u32,
+    /// Drops ended this frame after too long in the air (falling past everything), their slots given
+    /// back.
+    pub ragdolls_lost: u32,
+    /// The bodies of the ragdolls that stepped; their sub-steps, contacts found and joint solves (a joint's
+    /// anchors and its limits one each), all ragdolls and sub-steps together; and the most contacts one
+    /// ragdoll found in one sub-step.
+    pub ragdoll_bodies: u32,
+    pub ragdoll_substeps: u32,
+    pub ragdoll_contacts: u32,
+    pub ragdoll_joint_solves: u32,
+    pub ragdoll_most_contacts: u32,
+    /// What the ragdolls that stepped had no room for: body and shape pairs, contacts and ground shapes,
+    /// all together. Any is a limb that may fall through something; its count row's budget is 0.
+    pub ragdoll_dropped: u32,
+    /// The time the ragdolls took, all together, writing their poses included: spec §3.2's "Physical
+    /// animation" row. Within [`Self::time`], unless jobs ran side by side.
+    pub ragdoll_time: Duration,
     /// Wall time of the whole of it, the jobs and handing their results over.
     pub time: Duration,
 }
@@ -91,6 +114,21 @@ impl AnimStats {
         self.clearance_solves += u32::from(work.clearance_parts > 0);
         self.clearance_parts += work.clearance_parts;
         self.clearance_whole += u32::from(work.clearance_whole);
+    }
+
+    /// Counts one ragdoll's frame: what it did, `work`, in `time`. The ragdolls held and refused are the
+    /// stage's to count.
+    pub fn count_ragdoll(&mut self, work: RagdollWork, time: Duration) {
+        if work.stepped {
+            self.ragdolls_stepped += 1;
+            self.ragdoll_bodies += work.bodies;
+            self.ragdoll_dropped += work.pairs_dropped + work.contacts_dropped + work.shapes_dropped;
+        }
+        self.ragdoll_substeps += work.substeps;
+        self.ragdoll_contacts += work.contacts;
+        self.ragdoll_joint_solves += work.joint_solves;
+        self.ragdoll_most_contacts = self.ragdoll_most_contacts.max(work.most_contacts);
+        self.ragdoll_time += time;
     }
 }
 

@@ -65,7 +65,8 @@ pub enum CookedShape {
     },
 }
 
-/// A two-sided triangle mesh, in its collider's space.
+/// A two-sided triangle mesh, in its collider's space. A ragdoll's ground (M6 A10) takes each triangle as
+/// one-sided, its front its winding's side: see `ColliderShape::Mesh` for how ground meshes are made.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 pub struct CookedMesh {

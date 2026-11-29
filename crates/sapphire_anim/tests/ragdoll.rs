@@ -1,0 +1,527 @@
+//! The humanoid ragdoll (M6 A10): dropped on seven beds (a floor, a step, a wall, a two-triangle mesh, a
+//! 4 cm slab, a terrain with a hole and a closed mesh block) it settles within 3 s of owner time and
+//! passes through none of them, at every tier's quality (its least sub-steps: more as it moves fast) and
+//! 30 and 60 frames a second; a frozen clock moves nothing; a settled drop's pose is the same bytes on
+//! every architecture; and ten minutes of drops grow nothing and make no NaN.
+
+use sapphire_anim::ragdoll::GRAVITY;
+use sapphire_anim::{
+    CharacterPose, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape, Skeleton, Transform,
+};
+use sapphire_math::det::quat_from_axis_angle;
+use sapphire_math::rng::Pcg32;
+use sapphire_math::{Mat4, Quat, Vec3};
+
+#[expect(dead_code, reason = "the ragdoll stands the test humanoid but doesn't solve its IK")]
+mod humanoid;
+
+/// What the humanoid falls on, as the sandbox's look-dev bed has it (`--ragdoll-drop`): the paving, a
+/// step 18 cm high whose edge runs 5 cm left of the middle, and a wall; and the ground as a mesh gives
+/// it (two triangles) and a slab 4 cm thick with nothing under it; and a terrain as M6 W12b's height
+/// fields give it, its squares cut as theirs are, sloping, with a hole away from the drop; and a block
+/// 20 cm thick as a closed mesh, every face out, whose bottom a body resting on its top lies behind.
+#[derive(Clone, Copy, Debug)]
+enum Bed {
+    Floor,
+    Step,
+    Wall,
+    Mesh,
+    Slab,
+    Terrain,
+    Block,
+}
+
+/// The terrain bed's height at `(x, z)`: rising 1 in 10 along +X.
+fn terrain_height(x: f32, _z: f32) -> f32 {
+    0.1 * (x + 6.0)
+}
+
+/// How far into a shape, or under a mesh's, a slab's, a block's or a terrain's top, a frame may end. A
+/// landing's depth moves with its trajectory: M6 A10's fifth round's count moved the terrain's fall,
+/// likely by one more sub-step on a frame of it, and took its drop here from 5.7 to 20.3 mm at 2
+/// sub-steps and 2 iterations and 30 frames a second. This is the most deep
+/// `a_terrain_landing_from_every_height_stays_within_the_skin` finds, the landing dropped from heights
+/// 1 mm apart across a whole frame of its fall, rounded up to the next 5 mm: that sweep's maximum, not a
+/// bound on every landing, so re-run it after a change that moves trajectories (M6 A10's seventh round:
+/// 160 drops from 1 mm to 16 cm up end 0.8 to 44.4 mm deep, the worst from 2.5 cm up and 11 past 30 mm;
+/// it was 3 cm from 21 drops between 4 and 6 cm). Nothing goes through.
+const SKIN: f32 = 0.045;
+
+/// How far into a shape a frame of the soak's drops may end: thrown harder than the settle tests' (up to
+/// 2 m/s and 3 rad/s), at one iteration a landing sinks past 2 cm for a frame, 46 mm at worst (the 183rd
+/// drop, on the terrain, at 4 sub-steps and 1 iteration) and 21.2 mm at a tier's own quality (the 193rd,
+/// on the floor, at the phones'; M6 A10's fifth round); nothing goes through.
+const THROWN_SKIN: f32 = 0.05;
+
+const FLOOR: RagdollShape = RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 };
+const STEP: RagdollShape = RagdollShape::Box {
+    center: Vec3::new(3.05, 0.09, 0.0),
+    rotation: Quat::IDENTITY,
+    half_extents: Vec3::new(3.0, 0.09, 3.0),
+};
+const WALL: RagdollShape = RagdollShape::Box {
+    center: Vec3::new(0.0, 1.25, -0.75),
+    rotation: Quat::IDENTITY,
+    half_extents: Vec3::new(3.0, 1.25, 0.2),
+};
+
+impl Bed {
+    const ALL: [Self; 7] =
+        [Self::Floor, Self::Step, Self::Wall, Self::Mesh, Self::Slab, Self::Terrain, Self::Block];
+
+    fn ground(self) -> RagdollGround {
+        let mut ground = RagdollGround::new();
+        match self {
+            Self::Floor => _ = ground.push(FLOOR),
+            Self::Step => {
+                ground.push(FLOOR);
+                ground.push(STEP);
+            }
+            Self::Wall => {
+                ground.push(FLOOR);
+                ground.push(WALL);
+            }
+            // Wound to face up, as ground meshes are authored.
+            Self::Mesh => {
+                let [a, b, c, d] =
+                    [(-5.0, -5.0), (-5.0, 5.0), (5.0, 5.0), (5.0, -5.0)].map(|(x, z)| Vec3::new(x, 0.0, z));
+                ground.push(RagdollShape::Triangle { a, b, c });
+                ground.push(RagdollShape::Triangle { a, b: c, c: d });
+            }
+            Self::Slab => {
+                ground.push(RagdollShape::Box {
+                    center: Vec3::new(0.0, -0.02, 0.0),
+                    rotation: Quat::IDENTITY,
+                    half_extents: Vec3::new(5.0, 0.02, 5.0),
+                });
+            }
+            // 5 by 5 squares 2.4 m apart from (-6, -6) (48 triangles, under the ground's 128), each cut
+            // from its -X -Z corner to its +X +Z one into two triangles counter-clockwise from above, as a
+            // height field's are; the square at the +X +Z corner, 3.6 m out both ways, is a hole.
+            Self::Terrain => {
+                let at = |i: u32, j: u32| {
+                    let (x, z) = (-6.0 + 2.4 * i as f32, -6.0 + 2.4 * j as f32);
+                    Vec3::new(x, terrain_height(x, z), z)
+                };
+                for j in 0..5 {
+                    for i in 0..5 {
+                        if (i, j) == (4, 4) {
+                            continue;
+                        }
+                        let [p00, p10, p01, p11] = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+                        ground.push(RagdollShape::Triangle { a: p00, b: p01, c: p11 });
+                        ground.push(RagdollShape::Triangle { a: p00, b: p11, c: p10 });
+                    }
+                }
+            }
+            // 10 m square and 20 cm thick, its top at 0: two triangles a face, each wound to face out.
+            Self::Block => {
+                let (low, high) = (Vec3::new(-5.0, -0.2, -5.0), Vec3::new(5.0, 0.0, 5.0));
+                let corner = |x: bool, y: bool, z: bool| {
+                    Vec3::new(
+                        if x { high.x } else { low.x },
+                        if y { high.y } else { low.y },
+                        if z { high.z } else { low.z },
+                    )
+                };
+                for axis in 0..3 {
+                    for far in [false, true] {
+                        let normal = Vec3::from_array(std::array::from_fn(|i| {
+                            if i == axis { if far { 1.0 } else { -1.0 } } else { 0.0 }
+                        }));
+                        // The face's corners round it in order, by the two other axes.
+                        let [p0, p1, p2, p3] = [(false, false), (true, false), (true, true), (false, true)]
+                            .map(|(u, v)| {
+                                let mut sides = [far; 3];
+                                sides[(axis + 1) % 3] = u;
+                                sides[(axis + 2) % 3] = v;
+                                corner(sides[0], sides[1], sides[2])
+                            });
+                        for [a, b, c] in [[p0, p1, p2], [p0, p2, p3]] {
+                            let (b, c) = if (b - a).cross(c - a).dot(normal) > 0.0 { (b, c) } else { (c, b) };
+                            ground.push(RagdollShape::Triangle { a, b, c });
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(ground.dropped(), 0, "{self:?}: the bed doesn't fit the ground");
+        ground
+    }
+
+    /// The shapes a probe is held out of, as clearance reads them: the ground's own, but the block as the
+    /// box it bounds, since a triangle is read however deep behind it a point lies and the block's far
+    /// faces would read a body on its top as 20 cm in.
+    fn solids(self, ground: &RagdollGround) -> Vec<RagdollShape> {
+        match self {
+            Self::Block => vec![RagdollShape::Box {
+                center: Vec3::new(0.0, -0.1, 0.0),
+                rotation: Quat::IDENTITY,
+                half_extents: Vec3::new(5.0, 0.1, 5.0),
+            }],
+            _ => ground.shapes().to_vec(),
+        }
+    }
+
+    /// The ground's top under a mesh, a slab, a block or a terrain, as a plane, which reads a point
+    /// however deep under it: every probe stays above it, never through. A box's own clearance is read
+    /// from its nearest face, so a corner past a thin slab's middle would show as near its bottom.
+    fn surface(self) -> Option<RagdollShape> {
+        match self {
+            Self::Mesh | Self::Slab | Self::Block => Some(FLOOR),
+            Self::Terrain => {
+                let normal = Vec3::new(-0.1, 1.0, 0.0).normalize();
+                Some(RagdollShape::Plane {
+                    normal,
+                    offset: normal.dot(Vec3::new(0.0, terrain_height(0.0, 0.0), 0.0)),
+                })
+            }
+            Self::Floor | Self::Step | Self::Wall => None,
+        }
+    }
+
+    /// Where it stands as it falls, and how it was moving: tipping back on the paving, sideways onto the
+    /// step, and thrown back against the wall.
+    fn start(self) -> (Vec3, Vec3, Vec3) {
+        match self {
+            Self::Floor | Self::Mesh | Self::Slab | Self::Block => {
+                (Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.0, 0.0, -1.0), Vec3::X * -1.5)
+            }
+            Self::Terrain => (
+                Vec3::new(0.0, terrain_height(0.0, 0.0) + 0.05, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+                Vec3::X * -1.5,
+            ),
+            Self::Step => (Vec3::new(-0.3, 0.2, 0.0), Vec3::new(1.5, 0.0, 0.0), Vec3::Z * -1.5),
+            Self::Wall => (Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.0, 1.0, -3.0), Vec3::X * -2.0),
+        }
+    }
+}
+
+struct Dropped {
+    pose: CharacterPose,
+    ragdoll: Ragdoll,
+}
+
+/// The humanoid as a ragdoll, at rest.
+fn humanoid() -> Dropped {
+    let (skeleton, bones): (Skeleton, _) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let bones: Vec<_> = bones.into_iter().collect();
+    let profile =
+        RagdollProfile::humanoid(&pose, &bones).expect("the humanoid has every bone a ragdoll needs");
+    let ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    Dropped { pose, ragdoll }
+}
+
+/// Starts `dropped` falling onto `bed` at `frames` a second.
+fn start(dropped: &mut Dropped, bed: Bed, frames: f32) {
+    let (place, velocity, spin) = bed.start();
+    start_at(dropped, place, velocity, spin, frames);
+}
+
+/// Starts `dropped` falling from `place` at `velocity` and `spin`, at `frames` a second.
+fn start_at(dropped: &mut Dropped, place: Vec3, velocity: Vec3, spin: Vec3, frames: f32) {
+    let now = dropped.pose.rest().to_vec();
+    // A frame ago the hips stood back along the fall, turned back by the spin.
+    let mut before = now.clone();
+    before[0].translation -= velocity / frames;
+    before[0].rotation = quat_from_axis_angle(spin.normalize(), -spin.length() / frames);
+    dropped.ragdoll.start(&now, &before, 1.0 / frames, &Mat4::from_translation(place));
+}
+
+/// Drops it on `bed` and steps it for at most `seconds`, holding after every frame that nothing has
+/// gone into the ground past a skin; returns how long it took to sleep.
+fn settle(
+    dropped: &mut Dropped,
+    bed: Bed,
+    frames: f32,
+    quality: RagdollQuality,
+    seconds: f32,
+) -> Option<f32> {
+    start(dropped, bed, frames);
+    let ground = bed.ground();
+    let solids = bed.solids(&ground);
+    let mut owner = 0.0;
+    while owner < seconds {
+        dropped.ragdoll.update(1.0 / frames, &ground, quality);
+        owner += 1.0 / frames;
+        for shape in &solids {
+            let clearance = dropped.ragdoll.clearance(shape);
+            assert!(
+                clearance > -SKIN,
+                "{bed:?} at {frames} a second, {quality:?}: {clearance} m into {shape:?} at {owner} s"
+            );
+        }
+        if let Some(surface) = bed.surface() {
+            let above = dropped.ragdoll.clearance(&surface);
+            assert!(
+                above > -SKIN,
+                "{bed:?} at {frames} a second, {quality:?}: {above} m under it at {owner} s"
+            );
+        }
+        if matches!(bed, Bed::Wall) {
+            let behind = dropped.ragdoll.bodies().map(|(middle, _)| middle.z).fold(f32::INFINITY, f32::min);
+            assert!(behind > -0.55, "{bed:?}: a body went through the wall, to z = {behind}");
+        }
+        if dropped.ragdoll.is_asleep() {
+            return Some(owner);
+        }
+    }
+    None
+}
+
+#[test]
+fn drops_settle_within_three_seconds_and_pass_through_nothing() {
+    let mut dropped = humanoid();
+    for bed in Bed::ALL {
+        for frames in [30.0, 60.0] {
+            for quality in [
+                RagdollQuality::DESKTOP_HIGH,
+                RagdollQuality::DESKTOP_LOW,
+                RagdollQuality::MOBILE_LOW,
+                RagdollQuality { substeps: 4, iterations: 1 },
+            ] {
+                let slept = settle(&mut dropped, bed, frames, quality, 3.0);
+                assert!(slept.is_some(), "{bed:?} at {frames} a second, {quality:?}: still moving after 3 s");
+            }
+        }
+    }
+}
+
+/// The terrain's landing at Desktop-Low and 30 frames a second, the deepest of the settle tests',
+/// dropped from 1 mm to 16 cm over the terrain 1 mm apart, more than a frame's fall for a body landing at
+/// up to 4.8 m/s, so every phase of a frame it can land in: prints each drop's deepest frame end and
+/// holds the worst within [`SKIN`], which is set from it. Ignored, since it is a measurement: run it in
+/// release after a change that moves trajectories, with
+/// `cargo test --release -p sapphire_anim --test ragdoll -- --ignored --nocapture a_terrain_landing`.
+#[test]
+#[ignore = "a sweep that sets SKIN: run it after a change that moves trajectories"]
+#[expect(clippy::print_stdout, reason = "the sweep's measurement is what it prints")]
+fn a_terrain_landing_from_every_height_stays_within_the_skin() {
+    let (bed, frames, quality) = (Bed::Terrain, 30.0, RagdollQuality::DESKTOP_LOW);
+    let ground = bed.ground();
+    let solids = bed.solids(&ground);
+    let surface = bed.surface();
+    let mut dropped = humanoid();
+    let mut worst = (0.0_f32, 0.0_f32);
+    for millimetres in 1..=160 {
+        let lift = millimetres as f32 * 0.001;
+        let (place, velocity, spin) = bed.start();
+        let place = Vec3::new(place.x, terrain_height(place.x, place.z) + lift, place.z);
+        start_at(&mut dropped, place, velocity, spin, frames);
+        let (mut deepest, mut at, mut owner) = (0.0_f32, 0.0, 0.0);
+        while owner < 3.0 && !dropped.ragdoll.is_asleep() {
+            dropped.ragdoll.update(1.0 / frames, &ground, quality);
+            owner += 1.0 / frames;
+            for shape in solids.iter().chain(surface.iter()) {
+                let depth = -dropped.ragdoll.clearance(shape);
+                if depth > deepest {
+                    (deepest, at) = (depth, owner);
+                }
+            }
+        }
+        println!("{lift:.3} m up: {:.2} mm deep at {at:.3} s", deepest * 1000.0);
+        if deepest > worst.0 {
+            worst = (deepest, lift);
+        }
+    }
+    println!("worst: {:.2} mm, from {:.3} m up", worst.0 * 1000.0, worst.1);
+    assert!(worst.0 < SKIN, "{:.2} mm from {:.3} m up, past the skin", worst.0 * 1000.0, worst.1);
+}
+
+#[test]
+fn a_frozen_clock_holds_the_pose_to_the_bit() {
+    let mut dropped = humanoid();
+    start(&mut dropped, Bed::Step, 60.0);
+    let ground = Bed::Step.ground();
+    for _ in 0..20 {
+        dropped.ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH);
+    }
+    let mut locals = dropped.pose.rest().to_vec();
+    dropped.ragdoll.write_pose(&mut locals);
+    let held = locals.iter().map(bits).collect::<Vec<_>>();
+    let bodies: Vec<_> = dropped.ragdoll.bodies().collect();
+    for _ in 0..120 {
+        assert!(!dropped.ragdoll.update(0.0, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+        dropped.ragdoll.write_pose(&mut locals);
+    }
+    assert_eq!(locals.iter().map(bits).collect::<Vec<_>>(), held, "hitstop moved the pose");
+    assert_eq!(dropped.ragdoll.bodies().collect::<Vec<_>>(), bodies);
+    // And it goes on falling from there once the clock runs.
+    assert!(dropped.ragdoll.update(1.0 / 60.0, &ground, RagdollQuality::DESKTOP_HIGH).stepped);
+}
+
+/// The settled drop on the step at Desktop-High's quality and 60 frames a second, hashed over the bits
+/// of the pose it writes: the same on every architecture, since the solver is scalar `f32` and `det`.
+/// A change to the solver, the humanoid profile or the drop moves it on purpose; a difference between
+/// CI's operating systems is a determinism bug, never a value to record by architecture.
+#[test]
+fn a_settled_drop_is_the_same_bytes_everywhere() {
+    let mut dropped = humanoid();
+    let slept = settle(&mut dropped, Bed::Step, 60.0, RagdollQuality::DESKTOP_HIGH, 3.0);
+    assert!(slept.is_some());
+    let mut locals = dropped.pose.rest().to_vec();
+    dropped.ragdoll.write_pose(&mut locals);
+    let hash = locals.iter().flat_map(bits).fold(0xcbf2_9ce4_8422_2325_u64, |hash, word| {
+        word.to_le_bytes()
+            .iter()
+            .fold(hash, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    });
+    assert_eq!(hash, SETTLED_ON_THE_STEP, "the settled drop's pose is {hash:#018x}, slept at {slept:?} s");
+}
+
+/// The step drop's settled pose, FNV-1a 64 over its bits: taken on aarch64, and held on x86-64 by CI's
+/// Linux and Windows runs. A change to the solver that moves it says so.
+const SETTLED_ON_THE_STEP: u64 = 0xef62_31cf_9baa_1dcc;
+
+/// Ten minutes of the owner's clock in drops each unlike the last, from a seeded generator: a bed, a
+/// frame rate (30 or 60), a tier's quality, where it stands, and a throw and spin; every third one thrown
+/// again without a start, while it falls or after it sleeps. No body becomes NaN, none passes through,
+/// every drop sleeps, and nothing grows (the allocation test in `tests/allocations.rs` holds that no frame
+/// allocates). About 2 s in a debug build, so it runs with the rest.
+#[test]
+fn ten_minutes_of_drops_stay_finite_and_on_the_ground() {
+    let mut dropped = humanoid();
+    let mut random = Pcg32::new(0xa10, 7);
+    let between = |random: &mut Pcg32, low: f32, high: f32| low + (high - low) * random.unit_f32();
+    let (mut drops, mut owner) = (0_u32, 0.0_f32);
+    let mut locals = dropped.pose.rest().to_vec();
+    let qualities = [
+        RagdollQuality::DESKTOP_HIGH,
+        RagdollQuality::DESKTOP_LOW,
+        RagdollQuality::MOBILE_LOW,
+        RagdollQuality { substeps: 4, iterations: 1 },
+    ];
+    while owner < 600.0 {
+        let bed = Bed::ALL[random.below(Bed::ALL.len() as u32) as usize];
+        let frames = [30.0, 60.0][random.below(2) as usize];
+        let quality = qualities[random.below(4) as usize];
+        let (place, _, _) = bed.start();
+        let place = place + Vec3::new(between(&mut random, -0.3, 0.3), 0.0, between(&mut random, -0.2, 0.2));
+        let velocity = Vec3::new(
+            between(&mut random, -2.0, 2.0),
+            between(&mut random, -0.5, 1.5),
+            between(&mut random, -2.0, 2.0),
+        );
+        let spin = Vec3::new(
+            between(&mut random, -3.0, 3.0),
+            between(&mut random, -1.0, 1.0),
+            between(&mut random, -3.0, 3.0),
+        );
+        let now = dropped.pose.rest().to_vec();
+        dropped.ragdoll.start(&now, &now, 0.0, &Mat4::from_translation(place));
+        dropped.ragdoll.throw(velocity, spin);
+        // Thrown again, without a start: mid-fall, or once it sleeps.
+        let again = drops % 3 == 2;
+        let (mut seconds, mut thrown) = (0.0_f32, false);
+        let ground = bed.ground();
+        let solids = bed.solids(&ground);
+        while !dropped.ragdoll.is_asleep() || (again && !thrown) {
+            if again && !thrown && (dropped.ragdoll.is_asleep() || seconds > 0.4 && random.below(2) == 0) {
+                dropped.ragdoll.throw(velocity * -0.5, spin * 0.5);
+                thrown = true;
+            }
+            dropped.ragdoll.update(1.0 / frames, &ground, quality);
+            seconds += 1.0 / frames;
+            for shape in &solids {
+                let clearance = dropped.ragdoll.clearance(shape);
+                assert!(
+                    clearance > -THROWN_SKIN,
+                    "drop {drops} on {bed:?} at {quality:?}: {clearance} m into {shape:?}"
+                );
+            }
+            if let Some(surface) = bed.surface() {
+                let above = dropped.ragdoll.clearance(&surface);
+                assert!(above > -THROWN_SKIN, "drop {drops} on {bed:?} at {quality:?}: {above} m under it");
+            }
+            assert!(seconds < 8.0, "drop {drops} on {bed:?} at {frames} a second, {quality:?} didn't sleep");
+        }
+        owner += seconds;
+        dropped.ragdoll.write_pose(&mut locals);
+        assert!(locals.iter().all(|local| local.translation.is_finite() && local.rotation.is_finite()));
+        drops += 1;
+    }
+    assert!(drops > 100, "{drops} drops in ten minutes");
+}
+
+/// Off the end of a ramp (the reviews of M6 A10): a drop that slides down a 45° ramp for over a second
+/// and leaves it into the air, its low end 6 m over the floor, falls at full speed and sleeps lying on
+/// the floor, never frozen or slowed in the air by the time it spent on the ramp.
+#[test]
+fn a_drop_that_slides_off_sleeps_on_the_ground_not_in_the_air() {
+    let mut dropped = humanoid();
+    let slope = std::f32::consts::FRAC_PI_4;
+    let turn = quat_from_axis_angle(Vec3::X, slope);
+    let (normal, down) = (turn * Vec3::Y, turn * Vec3::Z);
+    // Its top face's low end 6 m over the floor, 4 m down the slope from its high end.
+    let low_end = Vec3::new(0.0, 6.0, 0.0);
+    let half = Vec3::new(1.0, 0.1, 2.0);
+    let ramp = RagdollShape::Box {
+        center: low_end - down * half.z - normal * half.y,
+        rotation: turn,
+        half_extents: half,
+    };
+    let mut ground = RagdollGround::new();
+    ground.push(FLOOR);
+    ground.push(ramp);
+    for (frames, quality) in [(60.0, RagdollQuality::DESKTOP_HIGH), (30.0, RagdollQuality::MOBILE_LOW)] {
+        // Lying on its back along the ramp, feet first down it, its head 0.2 m down from the high end.
+        let lying = Mat4::from_rotation_translation(
+            quat_from_axis_angle(Vec3::X, slope - std::f32::consts::FRAC_PI_2),
+            low_end - down * (2.0 * half.z - 0.2 - 1.75) + normal * 0.2,
+        );
+        let now = dropped.pose.rest().to_vec();
+        dropped.ragdoll.start(&now, &now, 0.0, &lying);
+        dropped.ragdoll.throw(down, Vec3::ZERO);
+        let (mut seconds, mut on_ramp, mut aloft) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut was = middle_height(&dropped.ragdoll);
+        // Its fall speed once clear of the ramp's edge, and when; then what it gained since against g·t.
+        let (mut clear, mut gained) = (None, 0.0_f32);
+        while !dropped.ragdoll.is_asleep() {
+            dropped.ragdoll.update(1.0 / frames, &ground, quality);
+            seconds += 1.0 / frames;
+            assert!(seconds < 8.0, "{quality:?}: never slept");
+            let now = middle_height(&dropped.ragdoll);
+            let falling = (was - now) * frames;
+            if dropped.ragdoll.clearance(&ramp) < 0.05 {
+                on_ramp = seconds;
+            } else if dropped.ragdoll.clearance(&FLOOR) > 0.05 {
+                aloft += 1.0 / frames;
+                match clear {
+                    None if aloft >= 0.2 => clear = Some((aloft, falling)),
+                    Some((since, speed)) if aloft - since >= 0.2 => {
+                        gained = (falling - speed) / (GRAVITY * (aloft - since));
+                    }
+                    _ => {}
+                }
+            }
+            was = now;
+        }
+        assert!(on_ramp > 1.0, "{quality:?}: off the ramp at {on_ramp} s, too soon to show anything");
+        assert!(aloft > 0.5, "{quality:?}: {aloft} s in the air");
+        assert!(gained > 0.8, "{quality:?}: its fall gained {gained} of g·t by its landing");
+        let lowest = dropped.ragdoll.clearance(&FLOOR);
+        assert!(
+            lowest < 0.01 && lowest > -SKIN,
+            "{quality:?}: slept at {seconds} s with its lowest point {lowest} m from the floor"
+        );
+    }
+}
+
+/// The mean height of its bodies' middles.
+fn middle_height(ragdoll: &Ragdoll) -> f32 {
+    let bodies = ragdoll.bodies();
+    let count = bodies.len() as f32;
+    bodies.map(|(middle, _)| middle.y).sum::<f32>() / count
+}
+
+/// A transform's bits.
+fn bits(transform: &Transform) -> [u32; 10] {
+    let [tx, ty, tz] = transform.translation.to_array();
+    let [rx, ry, rz, rw] = transform.rotation.to_array();
+    let [sx, sy, sz] = transform.scale.to_array();
+    [tx, ty, tz, rx, ry, rz, rw, sx, sy, sz].map(f32::to_bits)
+}

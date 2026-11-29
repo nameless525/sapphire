@@ -1,6 +1,6 @@
 [package]
 name = "sapphire_anim"
-description = "Presentation animation, secondary motion and the shared CPU pose facade."
+description = "Presentation animation, secondary motion, ragdolls and the shared CPU pose facade."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,10 @@ sapphire_reflect.workspace = true
 sapphire_serialize.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+# The ragdoll bench's stopwatch (`examples/ragdoll_bench.rs`, M6 A10).
+sapphire_time.workspace = true
 
 [lints]
 workspace = true

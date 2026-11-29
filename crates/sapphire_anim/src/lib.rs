@@ -1,15 +1,20 @@
 //! Character animation for presentation.
 //!
-//! Re-exports the shared CPU pose evaluator and owns the jobs and secondary motion that surround it.
+//! Re-exports the shared CPU pose evaluator and owns the jobs and secondary motion that surround it, and
+//! the ragdolls a character falls as ([`ragdoll`], M6 A10).
 
 mod character;
 pub mod face;
 mod motion;
+pub mod ragdoll;
 mod springs;
 
 pub use character::{AnimStats, evaluate_all, reuse_list};
 pub use face::{FaceLayer, FaceOrder, Mouth};
 pub use motion::{CharacterMotion, CharacterMotionError};
+pub use ragdoll::{
+    Ragdoll, RagdollError, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape, RagdollWork,
+};
 pub use sapphire_body_pose::graph::{FixedGraphHistory, GraphStepStamp};
 pub use sapphire_body_pose::{
     AimGoal, AnimGraph, ArchivedClip, ArchivedGraphProgram, ArchivedJointTransform, ArchivedRootMotion,

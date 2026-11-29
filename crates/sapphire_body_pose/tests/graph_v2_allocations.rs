@@ -4,7 +4,8 @@
 //! fixed step's, with a debug snapshot taken every frame and `speed` overridden and let go along the way
 //! (M6 A9), the eyes (M6 A22) jumping and blinking, their share turned down and back, and every move a hit
 //! from behind plays its row's variant with the impact swinging (M6 A8), and the feet fitted to the
-//! controller (M6 A7). Installs `CountingAllocator` as this test binary's global allocator.
+//! controller (M6 A7), with the blend warped on the strafes and the body leaning into a turning facing
+//! (M6 A7b). Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::sync::Arc;
@@ -77,6 +78,8 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
                 player.replace(Arc::clone(&presentation));
             }
             player.set_eyes_share((frame % 5) as f32 / 4.0);
+            // Her facing turning, 3 rad/s, so the fit's lean reads a turn (M6 A7b).
+            player.set_facing((step.input.ticks * 0.05) as f32);
             // A hit from behind started each move, and a light one from the front lands every 9 frames.
             if let Some(combat) = step.input.combat {
                 let started = step.input.ticks - combat.position;

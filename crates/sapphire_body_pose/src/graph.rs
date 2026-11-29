@@ -1011,6 +1011,10 @@ pub struct GraphPlayer {
     hits: [Option<HitTaken>; MAX_HITS],
     /// The feet's fit to the controller this frame ([`fit`]): presentation only.
     fit: fit::FitFrame,
+    /// The character's facing as presentation last set it ([`Self::set_facing`]), and as of the last frame
+    /// the fit leaned by: what the lean reads a turn from.
+    facing: Option<f32>,
+    facing_seen: Option<f32>,
     stats: GraphStats,
     /// What a test's script reached ([`Reached`]).
     #[cfg(test)]
@@ -1096,6 +1100,8 @@ impl GraphPlayer {
             eyes_share: 1.0,
             hits: [None; MAX_HITS],
             fit: fit::FitFrame::default(),
+            facing: None,
+            facing_seen: None,
             stats: GraphStats::default(),
             #[cfg(test)]
             reached: 0,
@@ -1227,6 +1233,7 @@ impl GraphPlayer {
         }
         let launch_catch = self.launch_phase(&input, drawn);
         self.layers.update_blend(&self.graph, &input, &self.slots, &self.overrides);
+        self.warp_blend(&input, dt);
         let speed = self.layers.velocity.length();
         let rate = if self.gather_started.is_some()
             || self.footwork.is_some_and(|step| step.waiting_for_heel(now))
@@ -1463,6 +1470,7 @@ impl GraphPlayer {
         self.choose_move_clip();
         self.layers.defeated = input.defeated;
         self.layers.update_blend(&self.graph, input, &self.slots, &self.overrides);
+        self.warp_blend(input, f32::INFINITY);
         self.fit_feet(input, self.layers.velocity.length(), f32::INFINITY, clips);
         let combat = self.layers.combat.map_or(0.0, |playing| playing.position);
         let moment = Moment::at(now, self.layers.phase, combat);
@@ -1963,6 +1971,41 @@ impl GraphPlayer {
         self.drawn = Some(now);
     }
 
+    /// Reads the ground's velocity blend turned by the fit's warp ([`fit::warp_for`]), `dt` ticks on from the
+    /// last: toward the nearer sample where the motion falls in a gap of more than a quarter turn, eased on
+    /// the owner's clock over [`fit::EASE_TICKS`] as the fit's turn is, so the weights never jump, and back to
+    /// none out of the fit. Before the gait's rate, which plays the samples it reads. Nothing for a graph
+    /// without a fit, or the fixed step.
+    fn warp_blend(&mut self, input: &GraphInput, dt: f32) {
+        let Some(bound) = self.graph.fit.as_ref().filter(|_| self.layers.math != PoseMath::Pinned) else {
+            return;
+        };
+        let space = match &self.graph.states[usize::from(self.layers.state)].motion {
+            Motion::Blend(space) if matches!(space.axes, Axes::Velocity) => Some(space),
+            _ => None,
+        };
+        let wanted = space.filter(|_| self.fit_wanted(input));
+        let target = wanted.map_or(0.0, |space| {
+            fit::warp_for(&space.samples, self.layers.velocity, bound.orient(), self.fit.warp)
+        });
+        // A quarter of the way a tick, and no further than a quarter of the most: a change of side swings
+        // the hips over eight ticks rather than half the way in one.
+        let step = if dt.is_finite() { (dt.max(0.0) / fit::EASE_TICKS).min(1.0) } else { 1.0 };
+        let most = if dt.is_finite() { bound.orient() * step } else { f32::INFINITY };
+        self.fit.warp += ((target - self.fit.warp) * step).clamp(-most, most);
+        if self.fit.warp.abs() < fit::LEAN_STILL {
+            self.fit.warp = 0.0;
+        }
+        if let Some(space) = space.filter(|_| self.fit.warp != 0.0) {
+            let (sin, cos) = sapphire_math::det::sin_cos(self.fit.warp);
+            let velocity = self.layers.velocity;
+            // The velocity turned by the warp the other way, toward the sample it reads.
+            let at =
+                BlendPoint::new(velocity.x * cos - velocity.y * sin, velocity.y * cos + velocity.x * sin);
+            blend_weights_with_math(&space.points, at, &mut self.layers.blend, self.layers.math);
+        }
+    }
+
     /// This frame's fit of the feet to the controller ([`fit`]), `dt` ticks on from the last: in over the
     /// ground's blend at `speed` (the smoothed velocity's), with no move, reaction or footwork playing, and
     /// out over anything else. Over the blend, moving, it takes the unsynced samples' share (the idle's) of its
@@ -1998,6 +2041,47 @@ impl GraphPlayer {
             None
         };
         self.fit = self.fit.ease(target, ticks(fit::EASE_TICKS), shown);
+        // The lean, from the smoothed velocity's rate and a turn's centripetal acceleration, over the ground's
+        // blend on the ground with no move, reaction, defeat or takeoff playing (a start's, a stop's, a
+        // gather's or a turn's step too, since it moves nothing below the spine), toward none otherwise; held
+        // where the clock is. Once a move, reaction, defeat or takeoff starts, it fades out over the fit's
+        // fade, so it's gone as the rest of the fit is.
+        let quiet = !input.locomotion.grounded
+            || input.locomotion.preparing_jump
+            || self.layers.combat.is_some()
+            || self.layers.reaction.is_some()
+            || self.layers.defeated;
+        let leaning = space.is_some() && !quiet;
+        let seconds = |ticks: f32| ticks / CLOCK_RATE as f32;
+        let turning = match (self.facing, self.facing_seen) {
+            (Some(now), Some(then)) if dt.is_finite() && dt > 0.0 => {
+                let rate = sapphire_math::det::wrap_angle(now - then) / seconds(dt);
+                // A snap isn't a turn.
+                if rate.abs() > fit::FACING_SNAP { 0.0 } else { rate }
+            }
+            _ => 0.0,
+        };
+        if dt != 0.0 {
+            self.facing_seen = self.facing;
+        }
+        let wanted = if leaning {
+            let accel = self.layers.velocity_rate / seconds(1.0);
+            bound.lean_toward(accel, self.layers.velocity.length() * turning)
+        } else {
+            Vec2::ZERO
+        };
+        let fade = ticks(fit::FADE_TICKS);
+        self.fit.lean_shown =
+            if quiet { (self.fit.lean_shown - fade).max(0.0) } else { (self.fit.lean_shown + fade).min(1.0) };
+        let step = if dt.is_finite() {
+            1.0 - sapphire_math::det::exp2(-dt.max(0.0) / fit::LEAN_HALF_LIFE)
+        } else {
+            1.0
+        };
+        self.fit.lean += (wanted - self.fit.lean) * step;
+        if self.fit.lean.length() < fit::LEAN_STILL || self.fit.lean_shown == 0.0 {
+            self.fit.lean = Vec2::ZERO;
+        }
     }
 
     /// Whether the layers ask for the fit ([`fit`]): over the ground's velocity blend on the ground, with no
@@ -2090,6 +2174,14 @@ impl GraphPlayer {
     #[must_use]
     pub fn stats(&self) -> GraphStats {
         self.stats
+    }
+
+    /// The character's facing in the world, radians about +Y (+Z ahead at 0, turning toward +X), as the
+    /// controller turns it (M6 A7b): what a graph's fit leans into a turn by, set before each evaluation.
+    /// Presentation only: the fixed step's player is never handed one, and its program has no fit. A facing
+    /// that isn't a number is left out. With none set, the lean sees no turn. Allocates nothing.
+    pub fn set_facing(&mut self, yaw: f32) {
+        self.facing = yaw.is_finite().then_some(yaw);
     }
 
     /// How far its eyes turn, 0 to 1 of what their gaze says, on a rig whose look-at turns eye bones: what
@@ -2377,8 +2469,11 @@ impl GraphPlayer {
         self.stats = other.stats;
         // What a person pinned holds for the new version, by name, as through a replacement (M6 A9).
         self.overrides = other.overrides;
-        // The fit goes on as it was, rather than dropping for a frame and fading back in (M6 A7).
+        // The fit goes on as it was, rather than dropping for a frame and fading back in (M6 A7), and so do
+        // its warp and lean (M6 A7b).
         self.fit = other.fit;
+        self.facing = other.facing;
+        self.facing_seen = other.facing_seen;
         self.key = None;
         let same = self.pose.compatible_with(&other.pose);
         if same {

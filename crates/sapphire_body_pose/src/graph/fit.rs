@@ -10,10 +10,20 @@
 //!   gaits, in proportion, all of it from [`IDLE_SPEED`] of the blend's speed on.
 //! - **Orientation:** where the feet travel another way than the controller, the hips turn toward the
 //!   motion by up to [`Fit::orient`], and the spine turns back by as much, so the chest keeps its facing.
+//!   Where the motion falls between two samples more than a quarter turn apart (a strafe square to the side,
+//!   between the forward diagonal and the step back), the blend is read toward the nearer by up to as much
+//!   ([`warp_for`], M6 A7b), so its feet travel one way rather than crossing, and the hips' turn makes up
+//!   what the feet's travel there leaves of the motion.
 //! - **Stride:** each ankle's place along the motion, about the hips' place on the ground, is scaled by the
 //!   ratio of the controller's ground speed along it to the feet's, held to [`Fit::stride`], and each leg's
 //!   two-bone solve carries its ankle there with the foot kept as it was turned. Past the clamp the rest
 //!   slides, as before.
+//!
+//! - **Lean** (M6 A7b): from the spine up, into the ground blend's smoothed acceleration and a turn's
+//!   centripetal acceleration, its speed times the facing's turn rate ([`Fit::lean`]), so a turn in place
+//!   leans nothing; eased on the owner's clock over [`LEAN_HALF_LIFE`]. It moves nothing below the spine, so
+//!   no planted sole, and plays over starts, stops, gathers and a turn's step as well as the gaits; where a
+//!   move, reaction, defeat or takeoff starts it fades out over [`FADE_TICKS`], as the rest of the fit does.
 //!
 //! The feet's speed is each synced clip's travel a cycle on its planted ankle, measured as the graph binds
 //! ([`travel_of`]), by the blend's weights at the cycles a second its rate plays. Foot IK then grounds what
@@ -22,11 +32,12 @@
 //!
 //! **Presentation only.** The fixed step never fits the feet: a fixed body binds no fit
 //! (`GraphProgram::for_fixed_step`) and a pinned player skips it. It reads the speed and heading that
-//! [`GraphInput`](super::GraphInput) already has, never a field of its own, and samples no clip once bound.
-//! Allocates nothing once bound.
+//! [`GraphInput`](super::GraphInput) already has, and the facing presentation hands it
+//! ([`GraphPlayer::set_facing`](super::GraphPlayer::set_facing)), never a field of its own, and samples no
+//! clip once bound. Allocates nothing once bound.
 
 use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::graph::Fit;
+use sapphire_assets::graph::{Fit, FitLean};
 use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
 use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Affine3A, Vec2, Vec3, det};
@@ -51,6 +62,29 @@ pub(super) const IDLE_SPEED: f32 = 0.5;
 /// Under this ground speed, metres a second, of the feet or the controller, there's no stride to fit.
 const STILL: f32 = 0.05;
 
+/// Ticks of the owner's clock the lean takes to go half the way to what a frame asks.
+pub(super) const LEAN_HALF_LIFE: f32 = 3.0;
+
+/// Under this lean or warp, radians (about 0.006°), there's none: what an eased one settles to, rather
+/// than tending to none forever and turning the spine, or reading the blend again, every frame.
+pub(super) const LEAN_STILL: f32 = 1e-4;
+
+/// How far past the middle of a gap between two samples, radians (10°), the motion must go before the
+/// warp reads toward the other side: so a heading near the middle doesn't flip the reading each tick.
+const WARP_MARGIN: f32 = 10.0 * std::f32::consts::PI / 180.0;
+
+/// Above this turn of the facing in a tick, radians a second (about 690°/s), it's a snap rather than a
+/// turn (a teleport or a yaw set without a cut): the lean reads no turn from it.
+pub(super) const FACING_SNAP: f32 = 12.0;
+
+/// A [`FitLean`] in radians: for each m/s², for each radian a second, and at most.
+#[derive(Clone, Copy, Debug)]
+struct BoundLean {
+    accel: f32,
+    turn: f32,
+    most: f32,
+}
+
 /// A graph's fit, resolved for one character's rig.
 #[derive(Clone, Debug)]
 pub(super) struct BoundFit {
@@ -62,6 +96,7 @@ pub(super) struct BoundFit {
     stride: [f32; 2],
     /// Radians.
     orient: f32,
+    lean: Option<BoundLean>,
     /// How far each of the binding's clips carries the body a cycle on its planted feet, metres across the
     /// ground in the model's space (+X its left, +Y ahead), measured from the clip as it binds
     /// ([`travel_of`]): `None` for a clip no velocity blend syncs, or one whose feet never plant.
@@ -80,18 +115,36 @@ pub(super) struct FitFrame {
     /// The direction the feet travel once turned, in the model's space across the ground (+X its left,
     /// +Y ahead), unit length.
     pub(super) along: Vec2,
+    /// How far the blend is read turned from the motion, radians about +Y ([`warp_for`]): the hips' turn
+    /// makes it up.
+    pub(super) warp: f32,
+    /// How far the body leans from the spine up, radians toward each axis of the ground in the model's space
+    /// (+X its left, +Y ahead), whatever [`Self::shown`] says.
+    pub(super) lean: Vec2,
+    /// How much of the lean shows, 0 to 1: falling over [`FADE_TICKS`] once a move, reaction, defeat or
+    /// takeoff starts, so the lean is gone within the fit's fade, and rising as long once none plays.
+    pub(super) lean_shown: f32,
 }
 
 impl Default for FitFrame {
     /// Nothing shown, and nothing to fit by.
     fn default() -> Self {
-        Self { shown: 0.0, ratio: 1.0, turn: 0.0, along: Vec2::Y }
+        Self {
+            shown: 0.0,
+            ratio: 1.0,
+            turn: 0.0,
+            along: Vec2::Y,
+            warp: 0.0,
+            lean: Vec2::ZERO,
+            lean_shown: 1.0,
+        }
     }
 }
 
 impl FitFrame {
     /// `self` eased `step` of the way (0 to 1) toward `target`'s stride and turn, showing `shown`; `target`
-    /// `None` asks for no fit, and the stride's direction stays where it was.
+    /// `None` asks for no fit, and the stride's direction stays where it was. The warp and the lean are
+    /// eased apart, and kept.
     pub(super) fn ease(self, target: Option<Self>, step: f32, shown: f32) -> Self {
         let target = target.unwrap_or(Self { along: self.along, ..Self::default() });
         let toward = |from: f32, to: f32| from + (to - from) * step;
@@ -100,6 +153,7 @@ impl FitFrame {
             ratio: toward(self.ratio, target.ratio),
             turn: toward(self.turn, target.turn),
             along: target.along,
+            ..self
         }
     }
 }
@@ -127,6 +181,11 @@ pub(super) fn bind_fit(
         ],
         stride: fit.stride,
         orient: fit.orient.to_radians(),
+        lean: fit.lean.map(|FitLean { accel, turn, most }| BoundLean {
+            accel: accel.to_radians(),
+            turn: turn.to_radians(),
+            most: most.to_radians(),
+        }),
         travel: Vec::new(),
     })
 }
@@ -184,7 +243,58 @@ pub(super) fn take_the_idles_share(samples: &[super::Sample], weights: &mut [f32
     }
 }
 
+/// How far to turn the blend's reading of `velocity` (radians about +Y, toward the character's left) so it
+/// falls on the nearer of the synced `samples` either side of it, where those two are more than a quarter
+/// turn apart, as far as `orient`: 0 where the samples either side are close enough to blend, or there's no
+/// motion. A strafe square to the side otherwise blends the forward diagonal with the step back, whose feet
+/// cross rather than travel one way. It keeps reading toward the side `previous` (the warp as it was) reads
+/// until the motion passes the gap's middle by [`WARP_MARGIN`]. Allocates nothing.
+pub(super) fn warp_for(samples: &[super::Sample], velocity: Vec2, orient: f32, previous: f32) -> f32 {
+    use std::f32::consts::FRAC_PI_2;
+    if velocity.length() < STILL {
+        return 0.0;
+    }
+    let heading = det::yaw_of_direction(Vec3::new(velocity.x, 0.0, velocity.y));
+    // The nearest sample each way round from the motion: toward its left, and toward its right.
+    let (mut left, mut right) = (f32::INFINITY, f32::INFINITY);
+    for sample in samples.iter().filter(|sample| sample.sync && sample.at.speed() >= STILL) {
+        let at = sample.at.position();
+        let away = det::wrap_angle(det::atan2(at.x, at.y) - heading);
+        if away >= 0.0 { left = left.min(away) } else { right = right.min(-away) }
+    }
+    if !(left.is_finite() && right.is_finite()) || left + right <= FRAC_PI_2 {
+        return 0.0;
+    }
+    // Read at the heading less the turn, so a sample to the right is a turn toward the left.
+    // The nearer side, held past the middle by the margin toward the side read already.
+    let margin = if previous > 0.0 {
+        2.0 * WARP_MARGIN
+    } else if previous < 0.0 {
+        -2.0 * WARP_MARGIN
+    } else {
+        0.0
+    };
+    let warp = if right <= left + margin { right } else { -left };
+    warp.clamp(-orient, orient)
+}
+
 impl BoundFit {
+    /// The most the hips turn toward the motion, radians.
+    pub(super) fn orient(&self) -> f32 {
+        self.orient
+    }
+
+    /// The lean (radians toward +X its left, +Y ahead) for the ground blend's smoothed acceleration `accel`
+    /// (metres a second a second, in the character's space) and a turn's centripetal acceleration
+    /// `centripetal` (its speed times its facing's turn rate, m/s², positive toward its left), at most the
+    /// fit's: none for a fit without a lean.
+    pub(super) fn lean_toward(&self, accel: Vec2, centripetal: f32) -> Vec2 {
+        let Some(lean) = self.lean else { return Vec2::ZERO };
+        let wanted = accel * lean.accel + Vec2::new(centripetal * lean.turn, 0.0);
+        let size = wanted.length();
+        if size > lean.most { wanted * (lean.most / size) } else { wanted }
+    }
+
     /// Each clip's [`travel_of`], for the clips `synced` names, in the binding's clip order of `clips`.
     pub(super) fn measure<'a>(
         &mut self,
@@ -226,26 +336,45 @@ impl BoundFit {
         // From still to the idle's speed the fit comes in by the slower of the two, so the stride and the
         // turn grow from none as she starts and shrink to none as she stops, rather than jumping at still.
         let near = ((pace.min(speed) - STILL) / (IDLE_SPEED - STILL)).clamp(0.0, 1.0);
-        Some(FitFrame { shown: 1.0, ratio: 1.0 + (ratio - 1.0) * near, turn: turn * near, along })
+        Some(FitFrame {
+            shown: 1.0,
+            ratio: 1.0 + (ratio - 1.0) * near,
+            turn: turn * near,
+            along,
+            ..FitFrame::default()
+        })
     }
 
-    /// Fits `pose`'s legs by `frame`, over whatever the layers left. Whether it moved anything.
+    /// Fits `pose`'s legs by `frame`, and leans it from the spine up, over whatever the layers left. Whether
+    /// it moved anything.
     pub(super) fn apply(&self, frame: FitFrame, pose: &mut CharacterPose, math: PoseMath) -> bool {
         let turn = frame.turn * frame.shown;
         let ratio = 1.0 + (frame.ratio - 1.0) * frame.shown;
-        if turn == 0.0 && ratio == 1.0 {
+        let lean = frame.lean * frame.lean_shown;
+        let lean = if self.spine.is_some() && lean.length() >= LEAN_STILL { lean } else { Vec2::ZERO };
+        if turn == 0.0 && ratio == 1.0 && lean == Vec2::ZERO {
             return false;
         }
         let mut solving = pose.solving();
         for leg in &self.legs {
             solving.refresh_chain(leg.end);
         }
-        if turn != 0.0 {
+        if turn != 0.0 || lean != Vec2::ZERO {
             let toward = det::quat_from_rotation_y(turn);
-            solving.turn(self.hips, toward);
+            if turn != 0.0 {
+                solving.turn(self.hips, toward);
+            }
             if let Some(spine) = self.spine {
+                // Back by the hips' turn, so the chest keeps its facing, then over toward the lean: about the
+                // ground's axis square to it, so leaning ahead tips the head forward and leaning left, left.
+                let size = lean.length();
+                let over = if size >= LEAN_STILL {
+                    det::quat_from_axis_angle(Vec3::new(lean.y, 0.0, -lean.x) / size, size)
+                } else {
+                    sapphire_math::Quat::IDENTITY
+                };
                 solving.refresh_chain(spine);
-                solving.turn(spine, math.normalize(toward.inverse()));
+                solving.turn(spine, math.normalize(math.multiply(over, toward.inverse())));
             }
             for leg in &self.legs {
                 solving.refresh_chain(leg.end);

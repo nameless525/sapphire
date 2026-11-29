@@ -79,6 +79,7 @@ use sapphire_render::Renderer;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
+use sapphire_world::weather::WeatherAudio;
 
 use crate::LOG_TARGET;
 use crate::content::{BASE_VOICE_LANGUAGE, Content};
@@ -237,9 +238,19 @@ pub struct SceneSound {
     pub(crate) rooms: Option<Arc<[Room]>>,
     /// Where the zone's origin lies in the world.
     pub(crate) rooms_origin: Vec3,
+    /// The weather's audio parameters this frame (M6 Y3): its states' precipitation, wind and thunder, and the
+    /// air's speed and gust at the listener, from the frame's wind field. The zone's ambience (U7) maps them to
+    /// its cues' parameters; nothing plays by them yet.
+    pub(crate) weather: WeatherAudio,
 }
 
 impl SceneSound {
+    /// The weather's audio parameters this frame (M6 Y3), for the zone's ambience (U7) to map to its cues.
+    #[must_use]
+    pub fn weather(&self) -> WeatherAudio {
+        self.weather
+    }
+
     fn rooms(&self) -> Rooms<'_> {
         self.rooms.as_deref().map_or(Rooms::NONE, |rooms| Rooms { rooms, origin: self.rooms_origin })
     }
@@ -1272,6 +1283,7 @@ mod tests {
             tier: TierId::DesktopHigh,
             rooms: None,
             rooms_origin: Vec3::ZERO,
+            weather: WeatherAudio::default(),
         };
         // Each frame: what the mouth read after the update, and the mix's power over the frame after it, for a
         // line asked for from `ASKED` on and held over `held`.

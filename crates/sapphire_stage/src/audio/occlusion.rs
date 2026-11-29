@@ -314,6 +314,7 @@ mod tests {
             tier,
             rooms: None,
             rooms_origin: Vec3::ZERO,
+            weather: sapphire_world::weather::WeatherAudio::default(),
         }
     }
 

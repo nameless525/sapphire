@@ -509,3 +509,20 @@ fn a_gust_moves_a_strand_that_leans_and_spring_wind_off_is_the_calm_path() {
     }
     assert!(counted && moved, "the gust moved the strand: {moved}, counted: {counted}");
 }
+
+/// The weather's audio hears the air at the listener (M6 Y3): in a gust, its speed from the frame's own wind
+/// field, on the sound the audio reads; in calm air, none.
+#[test]
+fn the_weathers_audio_hears_the_air_at_the_listener() {
+    let bytes = held().to_cooked().expect("cooked");
+    let held = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage(true);
+    scene.set_wind(Wind { direction: Vec3::X, strength: 3.5, gustiness: 0.3 });
+    tick(&mut scene, held);
+    let heard = scene.weather_audio();
+    assert!(heard.wind_speed > 2.0, "{heard:?}");
+    assert_eq!(heard, scene.sound().weather());
+    scene.set_wind(Wind::CALM);
+    tick(&mut scene, held);
+    assert_eq!((scene.weather_audio().wind_speed, scene.weather_audio().gust), (0.0, 0.0));
+}

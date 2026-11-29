@@ -88,6 +88,9 @@ use sapphire_zone::CookedWeatherPlan;
 
 use crate::tod::{TimeOfDay, VolumeShape};
 
+/// What the audio reads of the weather each frame (M6 W8a, Y3), as the stage publishes it.
+pub use sapphire_look::WeatherAudio;
+
 /// The shipped weather states' document (see [`default_weather`]).
 const PRESETS: &str = include_str!("../../../content/weather/presets.weather.ron");
 

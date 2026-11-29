@@ -127,7 +127,7 @@ use sapphire_world::light_rig::{
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack, tick_screen_effects};
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument, WeatherError};
 use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
-use sapphire_world::weather::{WeatherClock, WeatherPlan, WeatherSystem};
+use sapphire_world::weather::{WeatherAudio, WeatherClock, WeatherPlan, WeatherSystem};
 
 use crate::LOG_TARGET;
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
@@ -690,6 +690,9 @@ pub struct Scene {
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
     /// world's component IDs), so the weather keeps out of the world.
     weather_system: WeatherSystem,
+    /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
+    /// and the air at the listener.
+    weather_audio: WeatherAudio,
     /// Post without its compositing layers (`--plain-post`).
     plain_post: bool,
     /// Merges every thread's debug draws into each frame's packet (M2 T1).
@@ -869,6 +872,7 @@ impl Scene {
             weather: None,
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
+            weather_audio: WeatherAudio::default(),
             plain_post: false,
             debug_draw: Collector::new(),
             #[cfg(feature = "samples")]
@@ -2982,6 +2986,7 @@ impl Scene {
         let vfx = &mut self.vfx;
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
+        let weather_audio = &mut self.weather_audio;
         if let Some(aspect) = drawable_aspect(target_size) {
             self.view_aspect = aspect;
         }
@@ -3046,6 +3051,10 @@ impl Scene {
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);
             packet.wind.choose(wind_volumes, probe, wind_cap);
+            // What the audio hears of the weather (M6 Y3): the states' keys and the air at the listener, from the
+            // field everything else reads this frame.
+            *weather_audio =
+                weather_frame.audio.with_air(&packet.wind, camera.listener().position, packet.time_seconds);
             // The effects gameplay pushed, over whatever post's look is (M1 P3).
             packet.post.effects = effects.resolve(alpha);
             show.adjust_post(&mut packet.post);
@@ -3210,8 +3219,15 @@ impl Scene {
         self.ecs.world_mut().resource_mut()
     }
 
+    /// What the audio hears of the weather in the last frame written (M6 Y3): its states' keyed
+    /// precipitation, wind and thunder, and the air's speed and gust at the listener, from the frame's wind
+    /// field. It rides on [`Self::sound`] for the zone's ambience (U7).
+    pub fn weather_audio(&self) -> WeatherAudio {
+        self.weather_audio
+    }
+
     /// What the audio system hears of the scene this frame (M2 E1): the camera, the world's clock,
-    /// and where the character stands and whether hitstop holds it.
+    /// where the character stands and whether hitstop holds it, and the weather's audio (M6 Y3).
     pub fn sound(&self) -> SceneSound {
         let world = self.ecs.world();
         let place = world.get::<RenderTransform>(self.character);
@@ -3225,6 +3241,7 @@ impl Scene {
             tier: self.tier,
             rooms: self.zone.as_ref().map(|_| Arc::clone(&self.zone_air.rooms)),
             rooms_origin: self.zone.as_ref().map_or(Vec3::ZERO, |zone| -zone.stand),
+            weather: self.weather_audio,
         }
     }
 

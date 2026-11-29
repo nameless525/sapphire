@@ -372,13 +372,38 @@ pub enum Temperature {
     Freezing,
 }
 
-/// The audio's weather parameters (M6 W8a), each 0 to 1: what the zone's ambience (U7) fades its
-/// beds by.
+/// The audio's weather parameters (M6 W8a, Y3): what the zone's ambience (U7) fades its beds by.
+///
+/// The first three are the weather states' keys blended (W8a), each 0 to 1. The last two are the air itself
+/// at the listener (Y3), from the frame's wind field, the same field foliage sways and springs lean in: the
+/// stage fills them each frame (`SceneSound::weather`), and a state's blend leaves them 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WeatherAudio {
     pub precipitation: f32,
     pub wind: f32,
     pub thunder: f32,
+    /// How fast the air moves at the listener, in the wind's units (`WindField::sample`): 0 is calm, 1 the
+    /// breeze foliage is authored at, a gale a few.
+    pub wind_speed: f32,
+    /// How far a gust front lifts the global wind at the listener, 0 (steady, or a lull) to the wind's
+    /// gustiness (at most 1): the swell's rise over the mean, which travels downwind (`WindState::gust`).
+    pub gust: f32,
+}
+
+impl WeatherAudio {
+    /// These parameters with the air at `position` in `field` at `time_seconds`: its speed, and the gust's
+    /// rise there (M6 Y3).
+    #[must_use]
+    pub fn with_air(self, field: &crate::WindField, position: Vec3, time_seconds: f64) -> Self {
+        let resolved = field.resolve(time_seconds);
+        let wind_speed = resolved.air(position, crate::wind::MAX_WIND_VOLUMES).length();
+        let gust = if resolved.state.strength() > 0.0 {
+            (resolved.state.gust(position) - 1.0).max(0.0)
+        } else {
+            0.0
+        };
+        Self { wind_speed, gust, ..self }
+    }
 }
 
 /// The environment's keyed groups (M6 W8a), for readers still to land (V's cover, rain rings, the
@@ -468,6 +493,27 @@ impl WeatherFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The air at the listener (M6 Y3): its speed is the field's sample there, the gust its rise over the
+    /// mean within the gustiness, and calm air is 0 for both, leaving the states' keys as they were.
+    #[test]
+    fn the_air_at_the_listener_is_the_fields_speed_and_its_gusts_rise() {
+        let keys = WeatherAudio { precipitation: 0.5, wind: 0.25, thunder: 0.1, ..WeatherAudio::default() };
+        let calm = keys.with_air(&crate::WindField::CALM, Vec3::ZERO, 3.0);
+        assert_eq!(calm, keys);
+        let field = crate::WindField::new(crate::Wind { direction: Vec3::X, strength: 3.5, gustiness: 0.3 });
+        let mut rose = false;
+        for step in 0..200 {
+            let seconds = f64::from(step) * 0.25;
+            let listener = Vec3::new(4.0, 1.6, -2.0);
+            let heard = keys.with_air(&field, listener, seconds);
+            assert_eq!(heard.wind_speed, field.sample(listener, seconds).length());
+            assert!((0.0..=0.3 + 1e-6).contains(&heard.gust), "{heard:?}");
+            assert_eq!((heard.precipitation, heard.wind, heard.thunder), (0.5, 0.25, 0.1));
+            rose |= heard.gust > 0.2;
+        }
+        assert!(rose, "a gust front passes in 50 s");
+    }
 
     #[test]
     fn no_state_leaves_the_zones_wind_and_a_state_lays_its_own_over_it() {

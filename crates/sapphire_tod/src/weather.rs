@@ -305,7 +305,8 @@ pub struct WeatherAudioKey {
 
 impl From<WeatherAudioKey> for WeatherAudio {
     fn from(key: WeatherAudioKey) -> Self {
-        Self { precipitation: key.precipitation, wind: key.wind, thunder: key.thunder }
+        // The air's speed and gust are the stage's to fill, from the wind field (M6 Y3).
+        Self { precipitation: key.precipitation, wind: key.wind, thunder: key.thunder, ..Self::default() }
     }
 }
 

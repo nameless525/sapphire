@@ -18,6 +18,9 @@
 //! - **The voice** (M6 U1): every sound plays as the engine's own sound on kira's public `Sound` trait,
 //!   holding its samples in their authored channels as 16-bit integers where they fit, with its own
 //!   low-pass, and counted in [`AudioStats::decoded_bytes`].
+//! - **Streams** (M6 U8a): a sound added to be streamed ([`AudioSystem::add_streamed_sound`]) stays its cooked file,
+//!   and each voice of it reads a ring of a pool of [`MAX_STREAMS`] that one audio-IO worker keeps filled, decoding
+//!   the file as it plays; it plays what the whole sound would, sample for sample, and counts in [`StreamStats`].
 //! - **Cue playback** ([`AudioSystem`]): a [`Cue`](sapphire_assets::cue::Cue)'s variation, picked
 //!   from randomness the caller owns ([`CueRandom`], [`CueRng`]), and voices placed by distance and
 //!   side from the [`Listener`], following their [`Emitter`] by [`EmitterId`].
@@ -77,6 +80,11 @@
 //! writes lock-free commands to it. Nothing here runs until an app makes a system: an app without
 //! audio has no thread, no device and no cost but the code's size.
 //!
+//! The audio-IO worker (`sapphire-audio-io`, M6 U8a) is one thread for every stream, started with the first streamed
+//! sound, so an app that streams nothing has none. It wakes every [`STREAM_WAKE`], and at once when a stream opens,
+//! tops every ring up and sleeps; the audio thread only reads rings and never wakes it. Its scheduling class is the
+//! app's, through [`KiraBackend::set_stream_start`].
+//!
 //! A warmed cue allocates a little on the calling thread, all of it a voice's command buffers and kira's
 //! box for it: see
 //! `tests/allocations.rs`, which holds it to a bound, and holds the mixing path to none. Cues fired
@@ -91,9 +99,11 @@ mod mix;
 mod mock;
 mod music;
 mod output;
+mod ring;
 mod rng;
 mod room_reverb;
 mod rooms;
+mod stream;
 mod system;
 mod voice;
 mod voice_sound;
@@ -110,6 +120,7 @@ pub use music::{LEAD_SECONDS, MusicRequest};
 pub use output::{CpalOutput, OfflineOutput, Output, device_opens};
 pub use rng::{CueRandom, CueRng};
 pub use rooms::{Room, RoomShape, Rooms, Space};
+pub use stream::{MAX_STREAMS, RING_SAMPLES, SEEK_FRAMES, STREAM_WAKE, StreamStats};
 pub use system::{
     AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine, LineRequest,
     Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS,

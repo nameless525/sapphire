@@ -7,14 +7,16 @@
 //! project, m2-plan §3) needs only these calls.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Bus, SILENCE_DB};
 use sapphire_assets::mix::{Mix, OutputProfile, Reverb};
-use sapphire_assets::sound::DecodedSound;
+use sapphire_assets::sound::{DecodedSound, Sound};
 
 use crate::master::DynamicRange;
+use crate::stream::StreamStats;
 
 /// A voice's place in the backend: an index below twice [`MAX_VOICES`](crate::MAX_VOICES), so the voices a frame
 /// lets go can fade while as many start, reused once [`AudioBackend::voice_finished`] has said so.
@@ -185,7 +187,7 @@ impl DeviceStatus {
 pub enum StartError {
     /// No [`AudioBackend::add_sound`] for that sound.
     UnknownSound(AssetId),
-    /// The mixer has no room for another sound.
+    /// The mixer has no room for another sound, or for a streamed sound (M6 U8a), every stream is open.
     MixerFull,
 }
 
@@ -215,6 +217,11 @@ pub trait AudioBackend {
 
     /// Forgets a sound. Voices already playing it go on.
     fn remove_sound(&mut self, id: AssetId);
+
+    /// Makes a sound playable by streaming it (M6 U8a), in place of any [`Self::add_sound`] gave the same id: its
+    /// cooked file stays as it is, shared, never decoded whole, and each voice of it opens a stream that a worker
+    /// decodes into as it plays. Load-time work: the first one makes the backend's streams.
+    fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>);
 
     /// Makes `mix`'s buses, sends and profiles (M6 U2), in place of the last mix's: before any voice plays or
     /// music loads, since what plays on the last mix's buses ends. Load-time work: the mixer allocates for each
@@ -314,7 +321,11 @@ pub trait AudioBackend {
     /// A device's own latency comes after it. None before the mixer has run.
     fn mix_latency(&self) -> Duration;
 
-    /// The bytes of decoded sound the backend holds for [`Self::add_sound`]'s sounds (M6 U1): what playing
-    /// them costs in memory, beside their cooked bytes in the asset server's ledger.
+    /// The bytes of decoded sound the backend holds for [`Self::add_sound`]'s sounds (M6 U1), and its streams' rings
+    /// (M6 U8a): what playing them costs in memory, beside their cooked bytes in the asset server's ledger.
     fn decoded_bytes(&self) -> u64;
+
+    /// What the streams have done (M6 U8a): open now, underruns, their rings' bytes (in [`Self::decoded_bytes`] too),
+    /// the streamed sounds' Ogg bytes and the worker's time.
+    fn streams(&self) -> StreamStats;
 }

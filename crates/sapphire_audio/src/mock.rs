@@ -1,22 +1,26 @@
 //! [`MockBackend`]: records what was asked, so game logic is tested with no device and no mixer.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
 use sapphire_assets::mix::{Mix, OutputProfile, Reverb};
-use sapphire_assets::sound::DecodedSound;
+use sapphire_assets::sound::{DecodedSound, Sound};
 
 use crate::backend::{
     AudioBackend, BusId, BusParams, DeviceState, DeviceStatus, MixRefused, StartError, StemStart,
     VoiceParams, VoiceSlot, VoiceStart,
 };
 use crate::master::DynamicRange;
+use crate::stream::StreamStats;
 
 /// One thing asked of a [`MockBackend`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MockCall {
     AddSound(AssetId),
+    /// A sound to stream (M6 U8a).
+    AddStreamedSound(AssetId),
     RemoveSound(AssetId),
     /// A mix with this many buses.
     SetMix {
@@ -90,7 +94,7 @@ pub enum MockCall {
 
 /// A backend that plays nothing and writes everything down. Voices last until [`Self::finish`], and
 /// the music's clock reads what [`Self::set_music_beats`] says. It says it holds each sound as it was
-/// given, `f32` samples.
+/// given, `f32` samples, and nothing for a streamed one, whose voices it starts as it does any other.
 #[derive(Debug, Default)]
 pub struct MockBackend {
     calls: Vec<MockCall>,
@@ -158,6 +162,11 @@ impl AudioBackend for MockBackend {
     fn remove_sound(&mut self, id: AssetId) {
         self.sounds.remove(&id);
         self.calls.push(MockCall::RemoveSound(id));
+    }
+
+    fn add_streamed_sound(&mut self, id: AssetId, _sound: Arc<Sound>) {
+        self.sounds.insert(id, 0);
+        self.calls.push(MockCall::AddStreamedSound(id));
     }
 
     fn set_mix(&mut self, mix: &Mix) -> Result<(), MixRefused> {
@@ -289,5 +298,10 @@ impl AudioBackend for MockBackend {
 
     fn decoded_bytes(&self) -> u64 {
         self.sounds.values().sum()
+    }
+
+    /// The mock streams nothing.
+    fn streams(&self) -> StreamStats {
+        StreamStats::default()
     }
 }

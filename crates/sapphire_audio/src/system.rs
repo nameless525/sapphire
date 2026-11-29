@@ -1,6 +1,7 @@
 //! [`AudioSystem`]: cues, lines and music in, voices out, once a frame.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
@@ -8,7 +9,7 @@ use sapphire_assets::cue::{Attenuation, Bus, Cue, HitstopResponse, LimitRule, SI
 use sapphire_assets::mix::{DuckFollow, Mix, MixError, OcclusionCurve, OutputProfile, Reverb, VoiceGroup};
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::score::Score;
-use sapphire_assets::sound::DecodedSound;
+use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::VoiceLines;
 use sapphire_core::Name;
 use sapphire_math::Vec3;
@@ -25,6 +26,7 @@ use crate::mix::MixState;
 use crate::music::{Music, MusicRequest};
 use crate::rng::CueRandom;
 use crate::rooms::{Rooms, Space};
+use crate::stream::StreamStats;
 use crate::voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 
 /// The most voices mixed at once (M6 U3, Desktop-High's real voices): [`VoiceCaps::real`] at most. Past it,
@@ -316,8 +318,11 @@ pub struct AudioStats {
     /// The output's own counters.
     pub device: DeviceStatus,
     /// The bytes of decoded sound the mixer holds (M6 U1): [`AudioBackend::decoded_bytes`], kept with each
-    /// [`AudioSystem::add_sound`].
+    /// [`AudioSystem::add_sound`]. The streams' rings are in it (M6 U8a), and in [`StreamStats::ring_bytes`] alone.
     pub decoded_bytes: u64,
+    /// What the streams have done (M6 U8a): open, underruns, their rings' bytes, the streamed sounds' Ogg bytes and
+    /// the audio-IO worker's time.
+    pub streams: StreamStats,
     /// What measuring the emitters' occlusion did (M6 U6). The system measures nothing and leaves this empty:
     /// whoever measures (`sapphire_stage::audio`) fills it in what it reports, so the overlay shows it with the
     /// rest.
@@ -780,6 +785,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.decoded_bytes = self.backend.decoded_bytes();
     }
 
+    /// Makes a cooked sound playable by streaming it (M6 U8a), as [`AudioBackend::add_streamed_sound`] says: its
+    /// voices play as a decoded sound's do, each holding one of [`MAX_STREAMS`](crate::MAX_STREAMS) rings while it
+    /// plays. Load-time work: the first one makes the rings and starts the audio-IO worker.
+    pub fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>) {
+        self.lengths.insert(id, f64::from(sound.frames) / f64::from(sound.sample_rate.max(1)));
+        self.backend.add_streamed_sound(id, sound);
+        self.stats.decoded_bytes = self.backend.decoded_bytes();
+        self.stats.streams = self.backend.streams();
+    }
+
     /// Makes a score playable, once its stems' sounds are added. Load-time work.
     pub fn add_score(&mut self, id: AssetId, score: Score) {
         self.music.add_score(id, score);
@@ -930,6 +945,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let timer = Stopwatch::start();
         self.stats.device = self.backend.status();
         self.stats.decoded_bytes = self.backend.decoded_bytes();
+        self.stats.streams = self.backend.streams();
         // What was asked comes first: `CpalOutput` stops on a thread of its own and reads `Running` for
         // a while after, when a voice started now would sound, or wait to sound on the way back. The
         // stats keep the output's own word.
@@ -1863,6 +1879,23 @@ mod tests {
                 _ => None,
             })
             .expect("a voice started")
+    }
+
+    /// M6 U8a: a streamed sound is added as its cooked file, which the mock records, and a cue plays it as any
+    /// other, its length known from the cook and nothing decoded.
+    #[test]
+    fn a_streamed_sound_plays_as_any_other() {
+        let mut system = AudioSystem::new(MockBackend::new());
+        let sound =
+            Sound { sample_rate: 48_000, channels: 2, frames: 96_000, vorbis: Vec::new(), mouth: None };
+        system.add_streamed_sound(SOUND_A, Arc::new(sound));
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::AddStreamedSound(SOUND_A)]);
+        assert_eq!(system.lengths[&SOUND_A], 2.0);
+        system.add_cue(CUE, plain_cue());
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[], &play(CueTarget::Flat)), &mut rng);
+        assert_eq!(started(&mut system), VoiceParams::NEUTRAL);
+        assert_eq!((system.stats().voices, system.stats().decoded_bytes), (1, 0));
     }
 
     #[test]

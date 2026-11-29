@@ -8,6 +8,9 @@
 //! engine's own sound on kira's public `Sound` trait (M6 U1, `voice_sound`), on its bus's track: it keeps each
 //! sound in its authored channels and filters on its own.
 //!
+//! A sound added to be streamed (M6 U8a, `stream`) stays its cooked file: each voice of it opens a stream, a ring of
+//! a pool the audio-IO worker keeps filled, both made with the first such sound.
+//!
 //! The room's reverb (M6 U5, `room_reverb`) is one send track no bus feeds: each voice sends it its own share of
 //! what it plays, and it crossfades two Freeverbs on a change of room.
 //!
@@ -37,7 +40,7 @@ use sapphire_assets::AssetId;
 use sapphire_assets::cue::Bus;
 use sapphire_assets::mix::{BusEffect, EqKind, Mix, OutputProfile, Reverb};
 use sapphire_assets::score::MAX_STEMS;
-use sapphire_assets::sound::DecodedSound;
+use sapphire_assets::sound::{DecodedSound, Sound};
 
 use crate::LOG_TARGET;
 use crate::backend::{
@@ -47,8 +50,9 @@ use crate::backend::{
 use crate::master::{DynamicRange, MasterBuilder, MasterControl};
 use crate::output::Output;
 use crate::room_reverb::{RoomHandle, RoomReverbBuilder, RoomTap};
+use crate::stream::{StreamStats, Streams};
 use crate::system::MAX_SLOTS;
-use crate::voice_sound::{LoopRegion, SoundStorage, Start, Voice, VoiceHandle, VoiceSettings};
+use crate::voice_sound::{LoopRegion, SoundStorage, Source, Start, Voice, VoiceHandle, VoiceSettings};
 
 /// Frames between the mixer's parameter updates: kira's default, about 3 ms.
 const INTERNAL_BUFFER_FRAMES: usize = 128;
@@ -113,6 +117,15 @@ pub struct KiraBackend<O: Output> {
     sounds: HashMap<AssetId, Arc<SoundStorage>>,
     /// What `sounds` hold, in bytes.
     decoded_bytes: u64,
+    /// The sounds played by streaming them (M6 U8a), as their cooked files.
+    streamed: HashMap<AssetId, Arc<Sound>>,
+    /// The rings and the audio-IO worker, made with the first of `streamed`. After the mixer, so they end after
+    /// every voice reading them.
+    streams: Option<Streams>,
+    /// What the worker runs first as it starts.
+    stream_start: Option<fn()>,
+    /// A stream was refused for want of a ring, and said so: once, until one opens again.
+    streams_full: bool,
     voices: Vec<Option<VoiceHandle>>,
     /// What every voice sends the room's reverb.
     room: Arc<RoomTap>,
@@ -151,6 +164,10 @@ impl<O: Output> KiraBackend<O> {
             mix,
             sounds: HashMap::new(),
             decoded_bytes: 0,
+            streamed: HashMap::new(),
+            streams: None,
+            stream_start: None,
+            streams_full: false,
             voices: std::iter::repeat_with(|| None).take(MAX_SLOTS).collect(),
             room,
             reverb_slots: 2,
@@ -163,6 +180,66 @@ impl<O: Output> KiraBackend<O> {
     /// The output, for what only it can do: rendering, for an offline one.
     pub fn output_mut(&mut self) -> &mut O {
         self.manager.backend_mut()
+    }
+
+    /// Has the audio-IO worker run `start` first as it starts (M6 U8a): how an app sets its scheduling class
+    /// (`sapphire_platform::set_thread_class`), which this crate can't name. It keeps the default class, as the other
+    /// IO workers do (M6 J3): it fills rings only a sixth of a second deep, and a lower class starved decoding under load. Called before the first streamed sound; a worker already running keeps its class.
+    pub fn set_stream_start(&mut self, start: fn()) {
+        self.stream_start = Some(start);
+    }
+
+    /// Holds the audio-IO worker where it is, filling no ring, or lets it go on (M6 U8a): what a test does to
+    /// starve a stream. Nothing without a streamed sound.
+    pub fn hold_streams(&mut self, held: bool) {
+        if let Some(streams) = &self.streams {
+            streams.hold(held);
+        }
+    }
+
+    /// Wakes the audio-IO worker and waits, up to ten seconds, until it has filled every open ring or written its
+    /// stream's end (M6 U8a): whether it did. An offline render, which runs faster than real time, calls it between
+    /// blocks shorter than a ring for the time a device's pace gives the worker. False with no streamed sound, or
+    /// the worker held.
+    pub fn settle_streams(&mut self) -> bool {
+        self.streams.as_ref().is_some_and(Streams::settle)
+    }
+
+    /// What a voice of `sound` plays, from `from_seconds` into it, round and round if `looped`: the source, the
+    /// frame it starts from and the region it loops. A streamed sound opens its stream here.
+    fn source(
+        &mut self,
+        sound: AssetId,
+        from_seconds: f64,
+        looped: bool,
+    ) -> Result<(Source, usize, Option<LoopRegion>), StartError> {
+        // Rounded to the frame: a revived voice lands within one of where it would be.
+        let start = |sample_rate: u32, frames: usize| {
+            let mut from = (from_seconds.max(0.0) * f64::from(sample_rate)).round() as usize;
+            if looped && frames > 0 {
+                from %= frames;
+            }
+            (from, looped.then_some(LoopRegion { start: 0, end: frames }))
+        };
+        if let Some(storage) = self.sounds.get(&sound) {
+            let (from, region) = start(storage.sample_rate(), storage.frames());
+            return Ok((Source::Whole(Arc::clone(storage)), from, region));
+        }
+        let encoded = self.streamed.get(&sound).ok_or(StartError::UnknownSound(sound))?;
+        let frames = encoded.frames as usize;
+        let (from, region) = start(encoded.sample_rate, frames);
+        let region = LoopRegion::within(region, frames);
+        let Some(stream) = self.streams.as_ref().and_then(|streams| streams.open(encoded, from, region))
+        else {
+            // A waiting voice asks again every frame: said once, until a ring opens again.
+            if !self.streams_full {
+                tracing::warn!(target: LOG_TARGET, "every stream is open: a streamed sound waits or is dropped");
+                self.streams_full = true;
+            }
+            return Err(StartError::MixerFull);
+        };
+        self.streams_full = false;
+        Ok((Source::Streamed { stream, sample_rate: encoded.sample_rate, frames }, from, region))
     }
 
     fn voice(&mut self, slot: VoiceSlot) -> Option<&mut VoiceHandle> {
@@ -413,6 +490,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     }
 
     fn add_sound(&mut self, id: AssetId, sound: &DecodedSound) {
+        self.streamed.remove(&id);
         let storage = SoundStorage::new(sound);
         self.decoded_bytes += storage.bytes();
         if let Some(old) = self.sounds.insert(id, Arc::new(storage)) {
@@ -420,10 +498,19 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
         }
     }
 
+    fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>) {
+        self.remove_sound(id);
+        self.streamed.insert(id, sound);
+        if self.streams.is_none() {
+            self.streams = Some(Streams::start(self.stream_start));
+        }
+    }
+
     fn remove_sound(&mut self, id: AssetId) {
         if let Some(old) = self.sounds.remove(&id) {
             self.decoded_bytes -= old.bytes();
         }
+        self.streamed.remove(&id);
     }
 
     fn start_voice(
@@ -433,22 +520,16 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
         bus: BusId,
         start: VoiceStart,
     ) -> Result<(), StartError> {
-        let storage = Arc::clone(self.sounds.get(&sound).ok_or(StartError::UnknownSound(sound))?);
-        let frames = storage.frames();
-        // Rounded to the frame: a revived voice lands within one of where it would be.
-        let mut from = (start.from_seconds.max(0.0) * f64::from(storage.sample_rate())).round() as usize;
-        if start.looped && frames > 0 {
-            from %= frames;
-        }
+        let (source, from, looped) = self.source(sound, start.from_seconds, start.looped)?;
         let settings = VoiceSettings {
             params: start.params,
             start: Start::Now,
             from,
-            looped: start.looped.then_some(LoopRegion { start: 0, end: frames }),
+            looped,
             frozen: start.frozen,
             fade_in: start.fade_in,
         };
-        let voice = Voice { storage, settings, room: Some(Arc::clone(&self.room)) };
+        let voice = Voice { source, settings, room: Some(Arc::clone(&self.room)) };
         let Some(BusTrack { track, .. }) = self.mix.buses.get_mut(bus.index()) else {
             tracing::warn!(target: LOG_TARGET, bus = bus.0, "a sound asked for a bus the mix hasn't");
             return Err(StartError::MixerFull);
@@ -548,17 +629,20 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
         self.music.clock.set_speed(ClockSpeed::TicksPerMinute(f64::from(tempo_bpm)), tween(Duration::ZERO));
         let first_beat = Start::OnClock(ClockTime::from_ticks_u64(&self.music.clock, 0));
         for stem in stems {
-            let Some(storage) = self.sounds.get(&stem.sound) else {
-                self.music.end(Duration::ZERO);
-                return Err(StartError::UnknownSound(stem.sound));
+            let (source, from, looped) = match self.source(stem.sound, 0.0, true) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.music.end(Duration::ZERO);
+                    return Err(error);
+                }
             };
             let voice = Voice {
-                storage: Arc::clone(storage),
+                source,
                 settings: VoiceSettings {
                     params: stem_params(stem.gain_db),
                     start: first_beat,
-                    from: 0,
-                    looped: Some(LoopRegion { start: 0, end: storage.frames() }),
+                    from,
+                    looped,
                     frozen: false,
                     fade_in: Duration::ZERO,
                 },
@@ -629,7 +713,14 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     }
 
     fn decoded_bytes(&self) -> u64 {
-        self.decoded_bytes
+        self.decoded_bytes + self.streams().ring_bytes
+    }
+
+    fn streams(&self) -> StreamStats {
+        StreamStats {
+            encoded_bytes: self.streamed.values().map(|sound| sound.vorbis.len() as u64).sum(),
+            ..self.streams.as_ref().map(Streams::stats).unwrap_or_default()
+        }
     }
 }
 

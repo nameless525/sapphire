@@ -8,6 +8,13 @@
 //! by equal power, as kira does. It can start part way in, wait for a clock's tick, and loop a region. What it
 //! plays goes to the room's reverb too, by its own level (M6 U5, [`RoomTap`]).
 //!
+//! A voice's frames come from its [`Source`]: a sound held whole, or a stream (M6 U8a, `stream`), whose ring the
+//! audio-IO worker fills with the frames in the order they play, a loop's seams unrolled, on the same 16-bit grid a
+//! whole sound is held on. The playhead moves the same way over either, so a streamed voice plays what a whole one
+//! would, sample for sample; when its ring holds too little for a buffer it plays that buffer as silence and counts
+//! an underrun. A voice started now (a line) holds its place; one started on a clock (a score's stem) keeps time,
+//! its playhead moving on and the frames it passed dropped from its ring as they come.
+//!
 //! The audio thread allocates nothing for a voice: its parameters arrive through kira's command
 //! buffers, made with the voice on the calling thread, and a voice that has played out is handed back
 //! to that thread to be dropped. Parameters move once an internal buffer (about 3 ms), and inside it each
@@ -27,7 +34,9 @@ use sapphire_assets::cue::SILENCE_DB;
 use sapphire_assets::sound::DecodedSound;
 
 use crate::backend::VoiceParams;
+use crate::ring::Readable;
 use crate::room_reverb::RoomTap;
+use crate::stream::Stream;
 
 /// What an integer sample's full scale is, either way.
 const INTEGER_SCALE: f32 = 32_767.0;
@@ -87,6 +96,13 @@ impl SoundStorage {
     }
 }
 
+/// A decoded sample as a voice hears it: on the 16-bit grid a whole sound is held on where it fits, so a streamed
+/// sound plays a whole one's samples (M6 U8a); past full scale, as decoded. A sound held whole with a sample past
+/// full scale keeps every sample as decoded, so streamed it differs by under half a step of that grid, -96 dB.
+pub(crate) fn as_heard(sample: f32) -> f32 {
+    if sample.abs() <= 1.0 { ((sample * INTEGER_SCALE).round() as i16).amplitude() } else { sample }
+}
+
 /// One sample, in whatever the storage holds.
 trait Sample: Copy {
     fn amplitude(self) -> f32;
@@ -142,6 +158,62 @@ impl<T: Sample> Frames for Stereo<'_, T> {
     }
 }
 
+/// Where a voice reads its frames, as its playhead moves: from frame `index` to `to`, whether round a loop.
+trait Reader {
+    /// The sound's length in frames.
+    fn len(&self) -> usize;
+    /// The frame at `index`, and `next`, the one that plays after it.
+    fn pair(&self, index: usize, next: usize) -> (Frame, Frame);
+    /// The playhead moved on from frame `index` to frame `to`, round its loop's end if `wrapped`.
+    fn moved(&mut self, index: usize, to: usize, wrapped: bool);
+}
+
+/// A sound held whole, read where the playhead is.
+struct Held<F>(F);
+
+impl<F: Frames> Reader for Held<F> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline(always)]
+    fn pair(&self, index: usize, next: usize) -> (Frame, Frame) {
+        (self.0.at(index), self.0.at(next))
+    }
+
+    #[inline(always)]
+    fn moved(&mut self, _index: usize, _to: usize, _wrapped: bool) {}
+}
+
+/// A stream's ring, read in the order its frames play (M6 U8a): the playhead's frame is `offset` frames into what
+/// the ring holds, and the one after it the next. Round a loop, it takes the nearest way, since each time round is
+/// the same frames.
+struct Streaming<'a> {
+    readable: Readable<'a>,
+    offset: usize,
+    length: usize,
+    looped: Option<LoopRegion>,
+}
+
+impl Reader for Streaming<'_> {
+    fn len(&self) -> usize {
+        self.length
+    }
+
+    #[inline(always)]
+    fn pair(&self, _index: usize, _next: usize) -> (Frame, Frame) {
+        (self.readable.at(self.offset), self.readable.at(self.offset + 1))
+    }
+
+    #[inline(always)]
+    fn moved(&mut self, index: usize, to: usize, wrapped: bool) {
+        self.offset += match self.looped {
+            Some(region) if wrapped => (region.end - index) + (to - region.start),
+            _ => to - index,
+        };
+    }
+}
+
 /// When a voice starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Start {
@@ -156,6 +228,22 @@ pub(crate) enum Start {
 pub(crate) struct LoopRegion {
     pub start: usize,
     pub end: usize,
+}
+
+impl LoopRegion {
+    /// `looped` within a sound of `frames`: nothing if that leaves it empty.
+    pub(crate) fn within(looped: Option<Self>, frames: usize) -> Option<Self> {
+        looped
+            .map(|region| Self { start: region.start, end: region.end.min(frames) })
+            .filter(|region| region.start < region.end)
+    }
+
+    /// Where a voice looping it starts from `from`: there, or for a frame at or past its end, as far into it as the
+    /// loop would have gone round, so a whole voice and a stream agree before either reads a frame. A frame before
+    /// it plays on into it.
+    pub(crate) fn enter(self, from: usize) -> usize {
+        if from >= self.end { self.start + (from - self.start) % (self.end - self.start) } else { from }
+    }
 }
 
 /// How a voice begins.
@@ -183,10 +271,35 @@ impl VoiceSettings {
     }
 }
 
+/// What a voice plays.
+pub(crate) enum Source {
+    /// A sound held whole, shared with every voice that plays it.
+    Whole(Arc<SoundStorage>),
+    /// A stream of a sound of `frames` frames at `sample_rate` (M6 U8a), opened from the voice's start frame and
+    /// with its loop, which its settings must repeat.
+    Streamed { stream: Stream, sample_rate: u32, frames: usize },
+}
+
+impl Source {
+    fn frames(&self) -> usize {
+        match self {
+            Self::Whole(storage) => storage.frames(),
+            Self::Streamed { frames, .. } => *frames,
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Whole(storage) => storage.sample_rate,
+            Self::Streamed { sample_rate, .. } => *sample_rate,
+        }
+    }
+}
+
 /// A sound to play, as a kira track takes it: [`kira::track::TrackHandle::play`] returns its
 /// [`VoiceHandle`].
 pub(crate) struct Voice {
-    pub storage: Arc<SoundStorage>,
+    pub source: Source,
     pub settings: VoiceSettings,
     /// Where it sends the room's reverb what it plays, by [`VoiceParams::send_db`].
     pub room: Option<Arc<RoomTap>>,
@@ -282,9 +395,9 @@ impl Playhead {
     /// Mixes `out` from `frames`, ramping from `from` to `to` and fading toward `fade_to` by `fade_step` a
     /// frame; whether the sound played out.
     #[inline(always)]
-    fn render<F: Frames, const FILTER: bool>(
+    fn render<R: Reader, const FILTER: bool>(
         &mut self,
-        frames: F,
+        frames: &mut R,
         out: &mut [Frame],
         from: Ramp,
         to: Ramp,
@@ -324,7 +437,7 @@ impl Playhead {
                 Some(region) if index + 1 == region.end => region.start,
                 _ => index + 1,
             };
-            let (now, then) = (frames.at(index), frames.at(next));
+            let (now, then) = frames.pair(index, next);
             let sample = now + (then - now) * fraction;
             if FILTER {
                 filtered += (sample - filtered) * coefficient;
@@ -335,11 +448,13 @@ impl Playhead {
             *frame = Frame::new(filtered.left * left * gain, filtered.right * right * gain);
 
             self.position += step;
+            let mut wrapped = false;
             match self.looped {
                 Some(region) => {
                     let (start, end) = (region.start as f64, region.end as f64);
                     if self.position >= end {
                         self.position = start + (self.position - start) % (end - start);
+                        wrapped = true;
                     }
                 }
                 None if self.position >= length => {
@@ -349,6 +464,7 @@ impl Playhead {
                 }
                 None => {}
             }
+            frames.moved(index, self.position as usize, wrapped);
         }
         self.filtered = filtered;
         self.fade = fade;
@@ -356,10 +472,30 @@ impl Playhead {
     }
 }
 
+/// How a streamed voice sits a buffer out (M6 U8a).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SitOut {
+    /// Its stream can't go on: it ends.
+    Broken,
+    /// Short of frames, it holds its place.
+    Hold,
+    /// Short of frames, it keeps time: its playhead moves on, and the frames it passed are dropped as they come.
+    KeepTime,
+}
+
 /// The audio thread's half of a voice.
 struct VoiceSound {
-    storage: Arc<SoundStorage>,
+    source: Source,
+    sample_rate: u32,
     start: Start,
+    /// A streamed voice started now that hasn't yet had its first frames, which its ring's first fill brings: a
+    /// wait, not an underrun.
+    first_fill: bool,
+    /// A streamed voice started on a clock (a score's stem) keeps time through an underrun, its playhead moving on
+    /// over silence; one started now (a line) holds its place.
+    keeps_time: bool,
+    /// Frames a voice keeping time passed over in an underrun and drops from its ring as they come.
+    owed: usize,
     playhead: Playhead,
     gain_db: Parameter<f32>,
     pan: Parameter<f32>,
@@ -385,24 +521,24 @@ impl SoundData for Voice {
     type Handle = VoiceHandle;
 
     fn into_sound(self) -> Result<(Box<dyn Sound>, VoiceHandle), Infallible> {
-        let Self { storage, settings, room } = self;
+        let Self { source, settings, room } = self;
         let (set_writer, set) = command_writer_and_reader();
         let (freeze_writer, freeze) = command_writer_and_reader();
         let (stop_writer, stop) = command_writer_and_reader();
         let state = if settings.frozen { State::Paused } else { State::Playing };
         let shared = Arc::new(AtomicU8::new(state as u8));
-        let frames = storage.frames();
-        let looped = settings
-            .looped
-            .map(|region| LoopRegion { start: region.start, end: region.end.min(frames) })
-            .filter(|region| region.start < region.end);
+        let looped = LoopRegion::within(settings.looped, source.frames());
         let params = settings.params;
         let fixed = |value: f32| Parameter::new(Value::Fixed(value), value);
         let sound = VoiceSound {
-            storage,
+            sample_rate: source.sample_rate(),
+            first_fill: settings.start == Start::Now,
+            keeps_time: matches!(settings.start, Start::OnClock(_)),
+            owed: 0,
+            source,
             start: settings.start,
             playhead: Playhead {
-                position: settings.from as f64,
+                position: looped.map_or(settings.from, |region| region.enter(settings.from)) as f64,
                 looped,
                 filtered: Frame::ZERO,
                 fade: if settings.frozen || !settings.fade_in.is_zero() { 0.0 } else { 1.0 },
@@ -443,6 +579,41 @@ impl VoiceSound {
     fn set_state(&mut self, state: State) {
         self.state = state;
         self.shared.store(state as u8, Ordering::Release);
+        // Ended, it reads its ring no more.
+        if state == State::Stopped
+            && let Source::Streamed { stream, .. } = &self.source
+        {
+            stream.release();
+        }
+    }
+
+    /// Whether a streamed voice sits a buffer of `frames` out, moving at most `step` of its sound's frames a frame,
+    /// and how. First it drops what it owes from an underrun before, as far as its ring holds it. It sits out if its
+    /// ring still owes, or holds too little of what the buffer needs (the frames it moves over, the one after the
+    /// last, and a margin for the step's rounding) and isn't all there is to come: counted as an underrun unless the
+    /// voice is still waiting for its first frames. A voice held whole never does.
+    fn sits_out(&mut self, frames: usize, step: f64) -> Option<SitOut> {
+        let Source::Streamed { stream, .. } = &self.source else { return None };
+        if stream.broken() {
+            return Some(SitOut::Broken);
+        }
+        // Asked first: complete, the ring then holds every frame there is to come.
+        let complete = stream.complete();
+        if self.owed > 0 {
+            let dropped = self.owed.min(stream.readable().len());
+            stream.skip(dropped);
+            // At the stream's end there's no more to owe.
+            self.owed = if complete { 0 } else { self.owed - dropped };
+        }
+        let need = ((frames as f64 * step).ceil() as usize + 3).min(stream.capacity());
+        if self.owed > 0 || (!complete && stream.readable().len() < need) {
+            if !self.first_fill {
+                stream.underrun();
+            }
+            return Some(if self.keeps_time { SitOut::KeepTime } else { SitOut::Hold });
+        }
+        self.first_fill = false;
+        None
     }
 
     /// What the parameters ask of this buffer, at `rate` frames a second.
@@ -454,8 +625,7 @@ impl VoiceSound {
             // Equal power, as kira's own panning: both sides whole at the centre, and √2 on one side at an end.
             left: (1.0 - pan).sqrt(),
             right: (1.0 + pan).sqrt(),
-            step: f64::from(self.storage.sample_rate) * f64::from(self.pitch.value().max(0.0))
-                / f64::from(rate),
+            step: f64::from(self.sample_rate) * f64::from(self.pitch.value().max(0.0)) / f64::from(rate),
             coefficient: 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp(),
             send: if self.send_db.value() > SILENCE_DB {
                 Decibels(self.send_db.value()).as_amplitude()
@@ -530,33 +700,71 @@ impl Sound for VoiceSound {
         let fade_to = if self.state == State::Playing { 1.0 } else { 0.0 };
         let fade_step = self.fade_rate * dt as f32;
         let filter = !(self.opening && self.cutoff_hz.value() >= OPEN_CUTOFF_HZ);
+        let sitting_out = self.sits_out(out.len(), from.step.max(to.step));
+        if let Some(how @ (SitOut::Broken | SitOut::Hold)) = sitting_out {
+            out.fill(Frame::ZERO);
+            // Holding its place, a fade to a pause or a stop is there at once; a stream that can't go on ends.
+            match self.state {
+                _ if how == SitOut::Broken => self.set_state(State::Stopped),
+                State::Pausing => self.set_state(State::Paused),
+                State::Stopping => self.set_state(State::Stopped),
+                _ => {}
+            }
+            return;
+        }
+        // Keeping time, it moves on over nothing, owing the frames it passed.
+        let keeping_time = sitting_out == Some(SitOut::KeepTime);
         let playhead = &mut self.playhead;
-        let ended = match (&self.storage.samples, self.storage.stereo, filter) {
-            (Samples::Integer(samples), false, true) => {
-                playhead.render::<_, true>(Mono(samples), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Integer(samples), false, false) => {
-                playhead.render::<_, false>(Mono(samples), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Integer(samples), true, true) => {
-                playhead.render::<_, true>(Stereo(samples.as_chunks().0), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Integer(samples), true, false) => {
-                playhead.render::<_, false>(Stereo(samples.as_chunks().0), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Float(samples), false, true) => {
-                playhead.render::<_, true>(Mono(samples), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Float(samples), false, false) => {
-                playhead.render::<_, false>(Mono(samples), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Float(samples), true, true) => {
-                playhead.render::<_, true>(Stereo(samples.as_chunks().0), out, from, to, fade_to, fade_step)
-            }
-            (Samples::Float(samples), true, false) => {
-                playhead.render::<_, false>(Stereo(samples.as_chunks().0), out, from, to, fade_to, fade_step)
+        let ended = match &self.source {
+            Source::Whole(storage) => match (&storage.samples, storage.stereo, filter) {
+                (Samples::Integer(samples), false, true) => {
+                    playhead.render::<_, true>(&mut Held(Mono(samples)), out, from, to, fade_to, fade_step)
+                }
+                (Samples::Integer(samples), false, false) => {
+                    playhead.render::<_, false>(&mut Held(Mono(samples)), out, from, to, fade_to, fade_step)
+                }
+                (Samples::Integer(samples), true, true) => {
+                    let frames = &mut Held(Stereo(samples.as_chunks().0));
+                    playhead.render::<_, true>(frames, out, from, to, fade_to, fade_step)
+                }
+                (Samples::Integer(samples), true, false) => {
+                    let frames = &mut Held(Stereo(samples.as_chunks().0));
+                    playhead.render::<_, false>(frames, out, from, to, fade_to, fade_step)
+                }
+                (Samples::Float(samples), false, true) => {
+                    playhead.render::<_, true>(&mut Held(Mono(samples)), out, from, to, fade_to, fade_step)
+                }
+                (Samples::Float(samples), false, false) => {
+                    playhead.render::<_, false>(&mut Held(Mono(samples)), out, from, to, fade_to, fade_step)
+                }
+                (Samples::Float(samples), true, true) => {
+                    let frames = &mut Held(Stereo(samples.as_chunks().0));
+                    playhead.render::<_, true>(frames, out, from, to, fade_to, fade_step)
+                }
+                (Samples::Float(samples), true, false) => {
+                    let frames = &mut Held(Stereo(samples.as_chunks().0));
+                    playhead.render::<_, false>(frames, out, from, to, fade_to, fade_step)
+                }
+            },
+            Source::Streamed { stream, frames, .. } => {
+                let readable = if keeping_time { stream.readable().nothing() } else { stream.readable() };
+                let mut reader = Streaming { readable, offset: 0, length: *frames, looped: playhead.looped };
+                let ended = if filter {
+                    playhead.render::<_, true>(&mut reader, out, from, to, fade_to, fade_step)
+                } else {
+                    playhead.render::<_, false>(&mut reader, out, from, to, fade_to, fade_step)
+                };
+                if keeping_time {
+                    self.owed += reader.offset;
+                } else {
+                    stream.consume(reader.offset);
+                }
+                ended
             }
         };
+        if keeping_time {
+            out.fill(Frame::ZERO);
+        }
         if let Some(room) = &self.room
             && (from.send > 0.0 || to.send > 0.0)
         {
@@ -590,7 +798,8 @@ mod tests {
     }
 
     fn play(storage: &Arc<SoundStorage>, settings: VoiceSettings) -> (Box<dyn Sound>, VoiceHandle) {
-        let Ok(played) = Voice { storage: Arc::clone(storage), settings, room: None }.into_sound();
+        let Ok(played) =
+            Voice { source: Source::Whole(Arc::clone(storage)), settings, room: None }.into_sound();
         played
     }
 
@@ -790,9 +999,12 @@ mod tests {
         let tap = Arc::new(RoomTap::new(BUFFER));
         let params = VoiceParams { gain_db: -6.0, pan: 0.5, send_db: -12.0, ..VoiceParams::NEUTRAL };
         let settings = VoiceSettings::once(params, false);
-        let Ok((mut sound, _)) =
-            Voice { storage: storage(vec![0.5; 4_800], 1), settings, room: Some(Arc::clone(&tap)) }
-                .into_sound();
+        let Ok((mut sound, _)) = Voice {
+            source: Source::Whole(storage(vec![0.5; 4_800], 1)),
+            settings,
+            room: Some(Arc::clone(&tap)),
+        }
+        .into_sound();
         let heard = render(&mut *sound, BUFFER, &info);
         let mut sent = vec![Frame::ZERO; BUFFER];
         tap.take_into(&mut sent);
@@ -808,11 +1020,128 @@ mod tests {
         assert!(again.iter().all(|frame| *frame == Frame::ZERO), "taken, it's clear");
 
         let quiet = VoiceSettings::once(VoiceParams { send_db: SILENCE_DB, ..params }, false);
-        let Ok((mut sound, _)) =
-            Voice { storage: storage(vec![0.5; 4_800], 1), settings: quiet, room: Some(Arc::clone(&tap)) }
-                .into_sound();
+        let Ok((mut sound, _)) = Voice {
+            source: Source::Whole(storage(vec![0.5; 4_800], 1)),
+            settings: quiet,
+            room: Some(Arc::clone(&tap)),
+        }
+        .into_sound();
         let _ = render(&mut *sound, BUFFER, &info);
         tap.take_into(&mut again);
         assert!(again.iter().all(|frame| *frame == Frame::ZERO), "silence sends nothing");
+    }
+
+    fn cooked(path: &str) -> Arc<sapphire_assets::sound::Sound> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content").join(path);
+        Arc::new(sapphire_assets::sound::Sound::from_vorbis(std::fs::read(path).unwrap()).unwrap())
+    }
+
+    /// Plays `sound` whole and streamed from each `(from, pitch)`, looping `region`, for `blocks` blocks of 2,048
+    /// frames, the worker filling every ring before each: the two the same, sample for sample. Each stream takes
+    /// the one ring again, given back by the stream before.
+    fn streams_as_whole(
+        sound: &Arc<sapphire_assets::sound::Sound>,
+        region: LoopRegion,
+        cases: &[(usize, f32)],
+        blocks: usize,
+    ) {
+        use crate::stream::Streams;
+
+        let storage = Arc::new(SoundStorage::new(&sound.decode().unwrap()));
+        let frames = storage.frames();
+        let streams = Streams::start(None);
+        let info = MockInfoBuilder::new().build();
+        for (case, &(from, pitch)) in cases.iter().enumerate() {
+            let params = VoiceParams { pitch, ..VoiceParams::NEUTRAL };
+            let settings = VoiceSettings { from, looped: Some(region), ..VoiceSettings::once(params, false) };
+            let (mut whole, _) = play(&storage, settings);
+            // The stream before has given its ring back, and the worker has freed it.
+            assert!(streams.settle());
+            let stream = streams.open(sound, from, Some(region)).expect("a free ring");
+            assert_eq!(stream.generation(), case as u64 + 1, "the one ring, taken again");
+            let source = Source::Streamed { stream, sample_rate: sound.sample_rate, frames };
+            let Ok((mut streamed, _)) = Voice { source, settings, room: None }.into_sound();
+            for block in 0..blocks {
+                assert!(streams.settle());
+                let (expected, heard) =
+                    (render(&mut *whole, 2_048, &info), render(&mut *streamed, 2_048, &info));
+                assert!(heard == expected, "from {from} at pitch {pitch}: block {block} differs");
+                assert!(heard.iter().any(|frame| *frame != Frame::ZERO));
+            }
+            assert_eq!(streams.stats().underruns, 0);
+        }
+    }
+
+    /// M6 U8a: a streamed voice plays a whole one's samples round a loop region that starts part way into its
+    /// sound, the worker decoding the file from its start again at each seam, from a start before the region,
+    /// inside it and past its end (which goes round into it), at a pitch that steps over frames.
+    #[test]
+    fn a_stream_loops_a_region_part_way_in_as_a_whole_voice_does() {
+        let sound = cooked("third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
+        let frames = sound.frames as usize;
+        let region = LoopRegion { start: frames / 3, end: frames * 2 / 3 };
+        let cases = [(0, 1.0), (frames / 2, 1.3), (frames / 3 + 7, 0.7), (region.end + 5, 1.0)];
+        assert_eq!(region.enter(region.end + 5), region.start + 5);
+        streams_as_whole(&sound, region, &cases, frames * 3 / 2_048);
+    }
+
+    /// M6 U8a: a region whose lead-in is more than a pass decodes ([`crate::SEEK_FRAMES`]) takes passes back to back
+    /// at each seam, and plays the whole sound's samples with no underrun when the worker has the time.
+    #[test]
+    fn a_seam_that_takes_more_than_one_pass_plays_the_whole_sounds_samples() {
+        let sound = cooked("audio/generated/music/lantern_pulse.ogg");
+        let frames = sound.frames as usize;
+        let region = LoopRegion { start: frames * 5 / 8, end: frames * 3 / 4 };
+        assert!(region.start > crate::SEEK_FRAMES, "a lead-in of {} frames", region.start);
+        // A second of the region at 24 kHz, two of the mix's: about three and a half times round.
+        let blocks = (region.end - region.start) * 2 * 7 / 2 / 2_048;
+        streams_as_whole(&sound, region, &[(region.start + 7, 1.0), (region.end + 5, 1.3)], blocks);
+    }
+
+    /// M6 U8a: a streamed voice on a clock (a score's stem) keeps time through an underrun: silence while its ring
+    /// is empty, counted, and then the whole voice's very samples where the whole voice is, the frames it passed
+    /// dropped from its ring as they came.
+    #[test]
+    fn a_stream_on_a_clock_keeps_time_through_an_underrun() {
+        use crate::stream::Streams;
+
+        let sound = cooked("third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
+        let storage = Arc::new(SoundStorage::new(&sound.decode().unwrap()));
+        let frames = storage.frames();
+        let region = LoopRegion { start: 0, end: frames };
+        let mut ticking = MockInfoBuilder::new();
+        let clock = ticking.add_clock(true, 0, 0.0);
+        let info = ticking.build();
+        let start = Start::OnClock(ClockTime { clock, ticks: 0, fraction: 0.0 });
+        let settings =
+            VoiceSettings { start, looped: Some(region), ..VoiceSettings::once(VoiceParams::NEUTRAL, false) };
+        let (mut whole, _) = play(&storage, settings);
+        let streams = Streams::start(None);
+        let stream = streams.open(&sound, 0, Some(region)).expect("a free ring");
+        let source = Source::Streamed { stream, sample_rate: sound.sample_rate, frames };
+        let Ok((mut streamed, _)) = Voice { source, settings, room: None }.into_sound();
+        let mut both = |settle: bool| {
+            assert!(!settle || streams.settle());
+            (render(&mut *whole, 2_048, &info), render(&mut *streamed, 2_048, &info))
+        };
+        for _ in 0..2 {
+            let (expected, heard) = both(true);
+            assert!(heard == expected);
+        }
+        // A little more than its ring holds, so what it owes fits in one refill.
+        streams.hold(true);
+        let mut silent = 0;
+        for _ in 0..5 {
+            let (_, heard) = both(false);
+            silent += heard.iter().filter(|frame| **frame == Frame::ZERO).count();
+        }
+        assert!(silent >= 4 * BUFFER, "{silent} frames of silence");
+        streams.hold(false);
+        for block in 0..8 {
+            let (expected, heard) = both(true);
+            assert!(heard == expected, "on time again: block {block} differs");
+        }
+        let stats = streams.stats();
+        assert!(stats.underruns > 0 && stats.skipped > 0, "{stats:?}");
     }
 }

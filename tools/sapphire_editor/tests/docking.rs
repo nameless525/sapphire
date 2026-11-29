@@ -115,6 +115,23 @@ fn a_pane_splits_by_call_and_the_tree_draws_it() {
     assert!(harness.state().rect_of(Pane::Device).top() >= after.bottom());
 }
 
+/// A pane the layout lacks opened beside another (M6 T17b: Graph beside the timeline's tabs) splits that pane's
+/// tile in two, half and half, rather than taking a column at the root.
+#[test]
+fn a_pane_the_layout_lacks_opens_beside_the_tile_asked_for() {
+    let mut harness = harness();
+    harness.run_steps(2);
+    harness.state_mut().shell.close(Pane::Graph);
+    harness.run_steps(2);
+    let before = harness.state().rect_of(Pane::Timeline);
+    harness.state_mut().shell.open_beside(Pane::Graph, Pane::Timeline);
+    harness.run_steps(3);
+    let (timeline, graph) = (harness.state().rect_of(Pane::Timeline), harness.state().rect_of(Pane::Graph));
+    assert!(timeline.width() < before.width() * 0.7, "{before:?} against {timeline:?}");
+    assert!((graph.width() - timeline.width()).abs() < 4.0, "half and half: {timeline:?} {graph:?}");
+    assert!(graph.left() >= timeline.right() && (graph.top() - timeline.top()).abs() < 2.0);
+}
+
 /// Every tab's close button is a node called the same, with nothing to say whose. It's 12 points across, 8 from
 /// the tab's right end (`Behavior::close_button_outer_size` and `tab_title_spacing`), so a test clicks there.
 #[test]

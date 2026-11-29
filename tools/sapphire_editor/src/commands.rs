@@ -279,7 +279,8 @@ pub enum Command {
     /// Sends a transition of the graph pane's graph to another state, keeping its condition and its place, as a
     /// wire pulled onto another state does.
     GraphRewire { machine: String, transition: usize, to: String },
-    /// Moves a transition of the graph pane's graph `by` places among its state's (-1 is one earlier).
+    /// Moves a transition of the graph pane's graph one place among its state's: `by` is -1 (earlier) or 1
+    /// (later), and anything else is refused.
     GraphReorder { machine: String, transition: usize, by: i32 },
     /// Puts nodes of the graph pane's graph where they're given in its layout, by their paths, as one step: what a
     /// drag on the canvas lands.

@@ -200,6 +200,22 @@ impl Shell {
         self.tree.tiles.insert(target, Tile::Container(container));
     }
 
+    /// Brings `pane` back, or shows it if it's a tab away; one the layout doesn't have goes beside the tile that
+    /// holds `beside` (T17b: Graph beside the timeline's tabs, for a layout saved before it or with it closed),
+    /// sharing it half and half, or at the root without one.
+    pub fn open_beside(&mut self, pane: Pane, beside: Pane) {
+        if self.find(pane).is_some() {
+            self.open(pane);
+            return;
+        }
+        let Some(tile) = self.find(beside) else {
+            self.open(pane);
+            return;
+        };
+        let target = self.tree.tiles.parent_of(tile).unwrap_or(tile);
+        self.split(target, pane, LinearDir::Horizontal);
+    }
+
     /// Brings a pane back, or shows it if it's a tab away. A new one goes at the end of what's at the root.
     pub fn open(&mut self, pane: Pane) {
         if let Some(tile) = self.find(pane) {

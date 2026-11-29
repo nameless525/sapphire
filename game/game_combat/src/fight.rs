@@ -2111,9 +2111,19 @@ impl FightShow {
     /// player plays nothing, so it has no live state to show (M6 A9, T17b).
     #[must_use]
     pub fn posed_by_fixed_step(&self, entity: Entity) -> bool {
-        self.arena.as_ref().is_some_and(|arena| {
-            arena.fighters().zip(&self.fixed_fighters).any(|((at, _), fixed)| fixed.is_some() && at == entity)
-        })
+        self.fixed_actor(entity).is_some()
+    }
+
+    /// The simulation's actor whose fixed step poses `entity`, one of the arena's fighters.
+    fn fixed_actor(&self, entity: Entity) -> Option<sapphire_gameplay::ActorId> {
+        let fixed = self.fixed_fighters.each_ref().map(|fixed| fixed.as_ref().map(|fixed| fixed.actor));
+        Self::posed(self.arena.as_deref(), fixed, entity)
+    }
+
+    /// Of the arena's two fighters (the player's first) and the actor the fixed step poses each as, if it does,
+    /// `entity`'s: A9's routing and T17b's live state share it.
+    fn posed<T: Copy>(arena: Option<&ArenaActors>, fixed: [Option<T>; 2], entity: Entity) -> Option<T> {
+        arena?.fighters().zip(fixed).find_map(|((at, _), fixed)| fixed.filter(|_| at == entity))
     }
 
     /// The characters playing `owner`'s graph here, as live link's graph trace and overrides reach them (M6
@@ -2143,9 +2153,8 @@ impl FightShow {
         fixed_fighters: [bool; 2],
     ) -> Result<Vec<(Entity, bool)>, String> {
         let fixed = |entity: Entity| {
-            self.arena.as_ref().is_some_and(|arena| {
-                arena.fighters().zip(fixed_fighters).any(|((at, _), fixed)| fixed && at == entity)
-            })
+            Self::posed(self.arena.as_deref(), fixed_fighters.map(|fixed| fixed.then_some(())), entity)
+                .is_some()
         };
         if let Some(kind) = owner.kind() {
             if character_kind != Some(kind) {
@@ -2655,6 +2664,14 @@ impl Fight {
             release,
         });
         Ok(())
+    }
+
+    /// What the graph of `entity`, a fighter the fixed step poses, is doing as of the last fixed step, into `out`:
+    /// its fixed history's current player, read only and allocating nothing (M6 T17b's graph pane; such a
+    /// fighter's presentation player plays nothing). `false` for any other entity, or before the first step.
+    pub fn fixed_graph_snapshot(&self, entity: Entity, out: &mut sapphire_anim::GraphSnapshot) -> bool {
+        let Some(actor) = self.show.fixed_actor(entity) else { return false };
+        self.combat.as_ref().is_some_and(|combat| combat.simulation().body_graph_snapshot(actor, out))
     }
 
     /// Attaches a combat after the show is built, preparing its actor-owned cue storage without following it.

@@ -32,6 +32,7 @@ use sapphire_editor::look::Side;
 use sapphire_editor::recovery::Recovery;
 use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
+use sapphire_editor::viewport::GraphSource;
 use sapphire_editor::viewport::{
     OutsideView, SETTLING_FRAMES, StageView, TimelineShown, ViewShow, ZoneMarks, on_pixels, play_frames,
     play_timeline, stand, stand_zone_stage,
@@ -530,38 +531,104 @@ fn it_costs_nothing_until_it_shows() {
     assert!(view.stage().is_none(), "closed, it goes");
 }
 
-/// The graph pane's live state (M6 T17b) from the viewport's stock fight: a heroine the fixed step poses has a
-/// graph player that plays nothing (M6 A9), so the viewport hands the pane none; one it doesn't pose gives the
-/// player's own snapshot. Behind a tab, there's none.
+/// The graph pane's live state (M6 T17b) from the viewport's stock fight, which the fixed step poses (M6 A9:
+/// its fighters' presentation players play nothing): the viewport reads the fixed history's current player, and
+/// through a run, Space pressed every second so she jumps and lands, the pane rings the state that player is in,
+/// tick for tick, across at least two changes. Stood and not yet played, nothing is live and the bar says why;
+/// behind a tab, nothing is live.
 #[test]
 #[ignore = "needs a GPU and a cook"]
-fn the_viewport_gives_the_graph_pane_no_live_state_of_a_fixed_fighter() {
+fn the_graph_pane_rings_the_stock_fighters_fixed_step_state() {
     let gpu = device();
     let painter = Painter::new(&gpu, PLAIN);
-    let options =
-        Options { file: Some(player_path()), content: Some(cook()), link: None, pipeline: None, game: None };
-    let mut harness = harness_on(&painter, Editor::new(options), (1200.0, 700.0), 1.0);
+    let mut harness = editor_harness(&painter, (1400.0, 900.0), 1.0);
     let mut view = StageView::default();
     harness.state_mut().shell_mut().open(Pane::Viewport);
     settle(&mut harness, &mut view, &gpu, &painter);
+    let graph = root().join("content/lookdev/character/character.animgraph.ron");
+    harness.state_mut().run(Command::Open(graph)).expect("the heroine's graph opens");
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".to_owned()])).expect("its machine");
+    let frame = |harness: &mut Harness<'_, Editor>, view: &mut StageView| {
+        harness.run_steps(1);
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+    };
+    frame(&mut harness, &mut view);
     let stage = view.stage().expect("stood");
-    let character = stage.scene.graph_character();
-    let fixed = character.is_some_and(|character| stage.show.fight.show.posed_by_fixed_step(character));
-    let live = harness.state_mut().viewport().graph_snapshot().copied();
-    match (character, fixed) {
-        (Some(_), true) | (None, _) => assert!(live.is_none(), "no live state: {live:?}"),
-        (Some(_), false) => {
-            let mut own = sapphire_anim::GraphSnapshot::default();
-            assert!(view.stage().expect("stood").scene.graph_snapshot(&mut own));
-            assert_eq!(live, Some(own), "the player's own");
+    let character = stage.scene.graph_character().expect("the heroine plays a graph");
+    assert!(
+        stage.show.fight.show.posed_by_fixed_step(character),
+        "the stock fight's heroine is a fixed body"
+    );
+    assert_eq!(
+        harness.state_mut().viewport().graph_source(),
+        GraphSource::FixedNotStepped,
+        "stood, not played"
+    );
+    harness.run_steps(1);
+    let _ = harness.get(egui_kittest::kittest::By::new().label_contains("hasn't stepped yet"));
+
+    harness.get_by_label("Play in viewport").click();
+    let mut nanos = 1_000_000_u64;
+    let mut press = |view: &mut StageView, tick: usize| {
+        nanos += 16_666_667;
+        let timestamp = Timestamp::from_nanos(nanos);
+        // Space down for three draws each second: a jump, its air and its landing.
+        if tick.is_multiple_of(60) || tick % 60 == 3 {
+            view.handle_event(&Event::Key(KeyEvent {
+                timestamp,
+                window: WindowId::from_raw(1),
+                scancode: Scancode::SPACE,
+                keycode: Keycode(0),
+                modifiers: Modifiers::default(),
+                down: tick.is_multiple_of(60),
+                repeat: false,
+            }));
+        }
+        view.read_input(timestamp);
+    };
+    let machine = sapphire_core::Name::new("locomotion");
+    let (mut states, mut own) = (Vec::new(), sapphire_anim::GraphSnapshot::default());
+    for tick in 0..600 {
+        press(&mut view, tick);
+        frame(&mut harness, &mut view);
+        let Some(stage) = view.stage() else { continue };
+        if !stage.show.fight.fixed_graph_snapshot(character, &mut own) {
+            continue;
+        }
+        let source = harness.state_mut().viewport().graph_source();
+        assert_eq!(source, GraphSource::FixedStep);
+        assert_eq!(
+            harness.state_mut().viewport().graph_snapshot(),
+            Some(&own),
+            "the fixed history's, this draw"
+        );
+        // The pane rings what the snapshot it read said, a pass behind the viewport's draw.
+        harness.run_steps(1);
+        let editor = harness.state();
+        let view_shown = editor.graph_view().expect("the pane shows the machine");
+        let ringed = view_shown.live().and_then(|key| view_shown.state_of(key)).map(str::to_owned);
+        let trace = own.layers().iter().find(|trace| trace.machine == machine).expect("locomotion plays");
+        let ringed = ringed.expect("a state is ringed");
+        assert_eq!(sapphire_core::Name::intern(&ringed), trace.state, "the ring is the fixed step's state");
+        if states.last() != Some(&ringed) {
+            states.push(ringed);
+        }
+        if states.len() >= 3 {
+            break;
         }
     }
-    eprintln!("the stock fight's graph character: {character:?}, posed by the fixed step: {fixed}");
+    assert!(states.len() >= 3, "two changes of state in the run: {states:?}");
+    eprintln!("the states ringed: {states:?}");
 
+    // Tabbed away while it plays: a draw with no size asked for ends the run, and it draws nothing. Two frames,
+    // since the loop's last pass laid the viewport out and only a draw takes the size it asked for (`begin_pass`
+    // leaves it), so the first draw after the tab-away still draws on it; the second has none.
+    assert!(harness.state_mut().viewport().is_playing(), "playing when tabbed away");
     harness.state_mut().shell_mut().open(Pane::Preview);
-    harness.step();
-    view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
-    assert!(harness.state_mut().viewport().graph_snapshot().is_none(), "a tab away, nothing's live");
+    frame(&mut harness, &mut view);
+    frame(&mut harness, &mut view);
+    assert_eq!(harness.state_mut().viewport().graph_source(), GraphSource::NotDrawn, "a tab away");
+    assert!(!harness.state_mut().viewport().is_playing(), "the run ended a tab away");
 }
 
 /// With nothing cooked it says so, and a click tries again rather than every frame.

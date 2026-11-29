@@ -3004,3 +3004,26 @@ fn cosmetic_finish_runs_unprotected_constraints_and_preserves_authoritative_bits
     assert!(sample.protected_matches(&presentation));
     assert_ne!(presentation.model()[usize::from(cosmetic_helper)], untouched);
 }
+
+/// The graph pane reads a fixed body's graph state from its history's current player (M6 T17b): nothing before
+/// its first step, then each step's states, with nothing allocated.
+#[test]
+fn a_fixed_body_snapshots_its_current_graph_with_no_allocation() {
+    let (fixture, legs) = body_fixture();
+    let source = fixture.source();
+    let mut body = test_body(&fixture, source.as_slice(), &legs);
+    let mut snapshot = GraphSnapshot::default();
+    assert!(!body.graph_snapshot(&mut snapshot), "nothing's stepped");
+    let mut states = Vec::new();
+    for step in body_steps() {
+        body.advance(step, floor_under).unwrap();
+        let allocation = sapphire_core::alloc::AllocScope::begin();
+        assert!(body.graph_snapshot(&mut snapshot));
+        assert_eq!(allocation.counts().allocations, 0);
+        let first = snapshot.layers().first().expect("a layer plays").state;
+        if states.last() != Some(&first) {
+            states.push(first);
+        }
+    }
+    assert!(states.len() >= 2, "the states the steps went through: {states:?}");
+}

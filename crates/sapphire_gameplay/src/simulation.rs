@@ -622,6 +622,16 @@ impl Simulation {
             && world.get_resource::<BodyAuthority>().is_some_and(|body| body.read(actor, fraction, sample))
     }
 
+    /// What `actor`'s fixed-step graph is doing as of its last step, into `out` (M6 T17b's graph pane): its
+    /// history's read-only current player's snapshot. It reads and allocates nothing the step keeps, so no
+    /// checksum can move. `false` for an actor the fixed step doesn't pose, or before its first step.
+    pub fn body_graph_snapshot(&self, actor: ActorId, out: &mut sapphire_body_pose::GraphSnapshot) -> bool {
+        let world = self.ecs.world();
+        world.resource::<ActorTable>().entity(actor).is_some()
+            && !world.resource::<Party>().is_off_field(actor)
+            && world.get_resource::<BodyAuthority>().is_some_and(|body| body.graph_snapshot(actor, out))
+    }
+
     /// The current readable body generation and clock without hashing the pose.
     #[doc(hidden)]
     pub fn body_stamp(&self, actor: ActorId) -> Option<sapphire_body_pose::GraphStepStamp> {

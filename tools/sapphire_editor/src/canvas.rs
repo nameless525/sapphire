@@ -27,8 +27,9 @@
 //! no key but Escape and is never focusable: egui's focus would stop the editor's shortcuts. A click
 //! reports a node or wire only when it leaves it selected. On the empty canvas it drags a box that selects the
 //! nodes wholly inside it (Shift adds them), and a click clears the selection. On a port it drags a wire to a
-//! port of the other side, inside the pane; on an input that has a wire it pulls the last one off, to another
-//! input or to nothing, which disconnects it. Below [`PORT_ZOOM`] ports are neither drawn nor taken, and a
+//! port of the other side, inside the pane; on an input that has a wire it pulls one off, to another input or to
+//! nothing, which disconnects it: the wire selected into it, if one is, else the last into it in the graph's
+//! order. Below [`PORT_ZOOM`] ports are neither drawn nor taken, and a
 //! press there takes the node. A primary press is the canvas's only where it was pressed inside the pane, with
 //! no other layer over it and no other widget egui would give the click to there (a button a pane puts over
 //! the canvas in its own layer takes its own clicks), and the pass's presses, moves and releases are taken in order, each where it was:
@@ -178,6 +179,12 @@ pub trait NodeGraph {
     fn node(&self, at: usize) -> Node<'_>;
     /// Port `index` on `side` of the node at `node`, below that side's count in its [`Node`].
     fn port(&self, node: usize, side: Side, index: usize) -> Port<'_>;
+    /// The node [`Canvas::frame_all`] centres on when the whole graph would show too small for its titles to
+    /// draw (T17b: a machine's start state): the fit's zoom then stays at the zoom titles draw at. `None`, the
+    /// default, fits the whole graph at whatever zoom that takes (T17a's).
+    fn focus(&self) -> Option<usize> {
+        None
+    }
     fn wire_count(&self) -> usize;
     /// The wire at `at`, below [`Self::wire_count`].
     fn wire(&self, at: usize) -> Wire;
@@ -472,7 +479,8 @@ impl Canvas {
         takes
     }
 
-    /// Fits the view to the whole graph on the next frame, when the pane's size is known.
+    /// Fits the view to the whole graph on the next frame, when the pane's size is known; a graph with a
+    /// [`NodeGraph::focus`] too big to fit at the zoom titles draw at is shown at that zoom round its focus.
     pub const fn frame_all(&mut self) {
         self.frame_all = true;
     }
@@ -487,8 +495,9 @@ impl Canvas {
         self.wires.iter().map(|wire| wire.key)
     }
 
-    /// Selects `wires` alone, by their keys at the graph's revision of the frame last shown: what a pane does when
-    /// a script names a transition. A key the graph doesn't have is passed over.
+    /// Selects `wires` alone, by their keys at the graph's revision of the frame last shown, clearing the nodes
+    /// selected: what a click on one wire does, for a test to set a selection with no pointer. A key the graph
+    /// doesn't have is passed over.
     pub fn select_wires<G: NodeGraph + ?Sized>(
         &mut self,
         graph: &G,
@@ -502,6 +511,23 @@ impl Canvas {
             }
         }
         self.changed = true;
+    }
+
+    /// Selects `wires`, by their keys at `graph`'s revision, in place of the wires selected, keeping the nodes
+    /// selected: what a pane does when it finds its selected wires again after an edit (T17b keeps a transition by
+    /// its content, which outlives a swap of lanes). A key the graph doesn't have is passed over.
+    pub fn reselect_wires<G: NodeGraph + ?Sized>(
+        &mut self,
+        graph: &G,
+        wires: impl IntoIterator<Item = WireKey>,
+    ) {
+        let before = std::mem::take(&mut self.wires);
+        for key in wires {
+            if let Some(at) = wire_place(graph, key) {
+                self.wires.push(graph.wire(at));
+            }
+        }
+        self.changed |= self.wires != before;
     }
 
     /// Disconnects the selected wires: what a pane's Delete would do with the canvas's selection, as one
@@ -550,6 +576,12 @@ impl Canvas {
             Some(Gesture::Wire(HeldWire { over: Some((_, Err(why))), .. })) => Some(why),
             _ => None,
         }
+    }
+
+    /// Where the canvas was on screen last frame.
+    #[must_use]
+    pub const fn rect(&self) -> Rect {
+        self.rect
     }
 
     /// Where canvas point `point` was on screen last frame.
@@ -673,8 +705,20 @@ impl Canvas {
             let node = graph.node(at);
             node_rect(node.at, &node)
         });
+        let size = self.rect.size();
         self.view = match bounds.reduce(Rect::union) {
-            Some(bounds) => View::fitting(self.rect.size(), bounds),
+            Some(bounds) => {
+                let fit = View::fitting(size, bounds);
+                match graph.focus().filter(|&at| at < graph.node_count()) {
+                    // Too big to show whole with its titles: at the zoom they draw at, round its focus.
+                    Some(at) if fit.zoom < paint::TEXT_ZOOM => {
+                        let node = graph.node(at);
+                        let centre = node_rect(node.at, &node).center();
+                        View { origin: centre - size / (2.0 * paint::TEXT_ZOOM), zoom: paint::TEXT_ZOOM }
+                    }
+                    _ => fit,
+                }
+            }
             None => View::default(),
         };
     }
@@ -810,6 +854,13 @@ impl Canvas {
         }
     }
 
+    /// The wire a drag from input `port` pulls off: the one selected into it (the last selected, of several),
+    /// since an input carries every wire into its node and the one aimed at is the one picked; else the last into
+    /// it in the graph's order. The selected wires are the graph's as of this frame ([`Self::recheck`]).
+    fn wire_to_pull<G: NodeGraph + ?Sized>(&self, graph: &G, port: PortRef) -> Option<Wire> {
+        self.wires.iter().rev().find(|wire| wire.to == port).copied().or_else(|| last_wire_into(graph, port))
+    }
+
     /// Follows the pointer at `at` on screen: a press that has travelled becomes a drag, and a drag moves.
     fn follow<G: NodeGraph + ?Sized>(&mut self, graph: &G, at: Pos2, output: &mut CanvasOutput) {
         let point = self.to_canvas(at);
@@ -819,7 +870,7 @@ impl Canvas {
             let from = self.to_canvas(pressed);
             self.gesture = Some(match on {
                 Hit::Port(port) => {
-                    let pulled = (port.side == Side::Input).then(|| last_wire_into(graph, port)).flatten();
+                    let pulled = (port.side == Side::Input).then(|| self.wire_to_pull(graph, port)).flatten();
                     let fixed = pulled.map_or(port, |wire| wire.from);
                     Gesture::Wire(HeldWire { fixed, pulled, end: point, over: None })
                 }
@@ -1077,7 +1128,8 @@ fn moved_to(at: Pos2, by: Vec2) -> Pos2 {
     (at + by).round()
 }
 
-/// The last wire, in the graph's order, into input `port`: the one a drag from it pulls off.
+/// The last wire, in the graph's order, into input `port`: the one a drag from it pulls off when none into it is
+/// selected.
 fn last_wire_into<G: NodeGraph + ?Sized>(graph: &G, port: PortRef) -> Option<Wire> {
     (0..graph.wire_count()).rev().map(|at| graph.wire(at)).find(|wire| wire.to == port)
 }
@@ -1213,6 +1265,31 @@ mod tests {
         fn can_connect(&self, _: PortRef, _: PortRef, _: Option<WireKey>) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    /// A drag from an input pulls the wire selected into it, the last selected of several, and with none into it
+    /// selected the last into it in the graph's order.
+    #[test]
+    fn a_pull_from_an_input_takes_the_selected_wire_into_it_else_the_last() {
+        let mut canvas = Canvas::new();
+        let input = PARALLEL[0].to;
+        assert_eq!(canvas.wire_to_pull(&Parallel, input), Some(PARALLEL[1]), "nothing selected: the last in");
+        canvas.wires = vec![PARALLEL[0]];
+        assert_eq!(
+            canvas.wire_to_pull(&Parallel, input),
+            Some(PARALLEL[0]),
+            "the selected one, though earlier"
+        );
+        canvas.wires = vec![PARALLEL[0], PARALLEL[1]];
+        assert_eq!(canvas.wire_to_pull(&Parallel, input), Some(PARALLEL[1]), "of several, the last selected");
+        let elsewhere = PortRef { node: NodeKey(1), side: Side::Input, index: 0 };
+        canvas.wires = vec![Wire { to: elsewhere, ..PARALLEL[0] }];
+        assert_eq!(
+            canvas.wire_to_pull(&Parallel, input),
+            Some(PARALLEL[1]),
+            "one into another input: the last in"
+        );
+        assert_eq!(canvas.wire_to_pull(&Parallel, elsewhere), canvas.wires.first().copied());
     }
 
     #[test]

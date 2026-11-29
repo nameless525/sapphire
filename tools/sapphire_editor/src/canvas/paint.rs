@@ -12,7 +12,7 @@ use super::{
 };
 
 /// Below this zoom, text would be under about 7 points: titles and port names go.
-const TEXT_ZOOM: f32 = 0.55;
+pub(super) const TEXT_ZOOM: f32 = 0.55;
 /// The grid's step, in canvas units, and the least it's drawn apart on screen, in points: zoomed out, the step
 /// grows fourfold until it's that far apart.
 const GRID: f32 = 32.0;

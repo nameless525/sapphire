@@ -1028,3 +1028,33 @@ fn presentation_release_preserves_live_motion_and_has_exact_endpoints() {
         assert_eq!(allocations.counts().allocations, 0);
     }
 }
+
+/// The graph pane's read of a fixed body's graph (M6 T17b) moves nothing: none before the first step, after a
+/// cut or a restart, then each step's, with the checksum and the body's receipts those of a run that never read.
+#[test]
+fn reading_a_fixed_bodys_graph_snapshot_moves_no_checksum() {
+    let (mut sim, actor) = with_body(1.0);
+    let (mut unread, _) = with_body(1.0);
+    let mut snapshot = sapphire_body_pose::GraphSnapshot::default();
+    assert!(!sim.body_graph_snapshot(actor, &mut snapshot), "nothing's stepped");
+    for _ in 0..5 {
+        sim.step(&TickActions::NEUTRAL);
+        unread.step(&TickActions::NEUTRAL);
+        assert!(sim.body_graph_snapshot(actor, &mut snapshot));
+        assert!(!snapshot.layers().is_empty(), "a layer plays");
+        assert_eq!(sim.checksum(), unread.checksum());
+        assert_eq!(sim.body_receipt(actor), unread.body_receipt(actor));
+    }
+    sim.cut_body(actor);
+    assert!(!sim.body_graph_snapshot(actor, &mut snapshot), "a cut reads nothing until the next step");
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.body_graph_snapshot(actor, &mut snapshot));
+    sim.restart_builtin_fight(SimConfig::default());
+    assert_eq!(sim.spawn(ActorSpawn::default()).unwrap(), actor);
+    assert!(!sim.body_graph_snapshot(actor, &mut snapshot), "a restart's body hasn't stepped");
+    sim.step(&TickActions::NEUTRAL);
+    assert!(
+        sim.body_graph_snapshot(actor, &mut snapshot),
+        "the body kept through the restart reads once stepped"
+    );
+}

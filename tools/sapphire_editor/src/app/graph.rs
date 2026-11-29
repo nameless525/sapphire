@@ -13,7 +13,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use sapphire_anim::GraphSnapshot;
 use sapphire_assets::AssetId;
-use sapphire_assets::graph::v2::{AnimGraph, Motion};
+use sapphire_assets::graph::v2::{AnimGraph, Machine, Motion, Transition};
 use sapphire_core::Name;
 use sapphire_document::graph_layout::{self, GraphLayout};
 use sapphire_document::{At, registry_of};
@@ -21,7 +21,8 @@ use sapphire_document::{At, registry_of};
 use super::{Editor, Notice};
 use crate::canvas::{Canvas, Drawn, WireKey};
 use crate::commands::Command;
-use crate::graph_pane::{self, GraphView, Scope, WireEdit};
+use crate::graph_pane::{self, GraphView, Scope, TransitionId, WireEdit};
+use crate::viewport::GraphSource;
 
 /// The graph the viewport's character plays, by file name, as live link routes it: the playable character's.
 pub const VIEWPORT_GRAPH: &str = "character.animgraph.ron";
@@ -46,13 +47,22 @@ pub(super) struct GraphPanel {
     snapshot: GraphSnapshot,
     /// Whether the snapshot is of the viewport's character playing the graph shown.
     live: bool,
+    /// Where the viewport's snapshot came from, or why there's none.
+    source: GraphSource,
     /// Whether a test's stand-in gives the snapshot, in place of the viewport's.
     stand_in: bool,
     /// A field a problem's row went to, for the next frame to select its node.
     select: Option<String>,
-    /// Transitions, by their places after an edit, for the next frame to select: where a reorder or a rewire
-    /// put the selected one, or what's left selected after a disconnect took a selected one.
-    reselect: Option<Vec<usize>>,
+    /// The selected transitions, by [`TransitionId`], as of the build `selected_at`: what a rebuild selects
+    /// again, so a reorder, an undo or a redo keeps the transition rather than its place or lane.
+    selected: Vec<TransitionId>,
+    /// The shown machine's transitions as of the last read of `selected`, which [`TransitionId::place_in`] holds
+    /// the list against. It's read only while something's selected, and the next draw that selects sets it.
+    read_from: Vec<Transition>,
+    selected_at: u64,
+    /// The canvas's selected wires `selected` was read from: it's read again only when they change or the view is
+    /// rebuilt, so a frame at rest clones no transition.
+    selected_keys: Vec<WireKey>,
     drawn: Drawn,
 }
 
@@ -105,9 +115,24 @@ impl Editor {
             self.graph.canvas = Canvas::new();
             self.graph.canvas.frame_all();
             self.graph.view = None;
+            self.graph.selected.clear();
         }
         self.open_layout(path);
-        self.shell.open(crate::shell::Pane::Graph);
+        self.shell.open_beside(crate::shell::Pane::Graph, crate::shell::Pane::Timeline);
+    }
+
+    /// The layout of graph `id`, opened again from disk if it was closed on its own since: as when the graph
+    /// was shown, before a draw reads it or a command edits it, so neither holds a layout the set dropped.
+    fn live_layout(&mut self, id: AssetId) -> Option<AssetId> {
+        if let Some(layout) = self.graph.layout
+            && self.documents.any(layout).is_none()
+        {
+            self.graph.layout = None;
+            if let Some(path) = self.documents.path(id).map(Path::to_owned) {
+                self.open_layout(&path);
+            }
+        }
+        self.graph.layout
     }
 
     /// Opens the layout sidecar beside the graph at `path`, if the pane holds none and the file is there.
@@ -148,15 +173,7 @@ impl Editor {
             self.graph = GraphPanel::default();
             return;
         }
-        // A layout closed on its own is opened again from disk, as when the graph was shown.
-        if let Some(layout) = self.graph.layout
-            && self.documents.any(layout).is_none()
-        {
-            self.graph.layout = None;
-            if let Some(path) = self.documents.path(id).map(Path::to_owned) {
-                self.open_layout(&path);
-            }
-        }
+        self.live_layout(id);
         let revision =
             |editor: &Self, id: AssetId| editor.documents.any(id).map(|document| document.revision());
         let built = Built {
@@ -192,7 +209,9 @@ impl Editor {
         // A scope that no longer reaches all its machines stops where it does.
         let reached = graph_pane::reached(value, &self.graph.scope);
         if reached != self.graph.scope {
+            // The selection was of a machine no longer shown.
             self.graph.scope = reached;
+            self.graph.selected.clear();
         }
         let built = Built { scope: self.graph.scope.clone(), ..built };
         self.graph.view = Some((built, view));
@@ -202,6 +221,7 @@ impl Editor {
     fn follow_live(&mut self) {
         let name = self.graph.graph.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let plays = name.is_some_and(|name| name.eq_ignore_ascii_case(VIEWPORT_GRAPH));
+        self.graph.source = self.viewport.graph_source();
         let taken = self.viewport.graph_snapshot().filter(|_| plays).copied();
         self.graph.live = taken.is_some();
         if let Some(taken) = taken {
@@ -213,12 +233,22 @@ impl Editor {
         }
     }
 
+    /// Test only: selects the transitions at `places` of the machine shown on the canvas, as clicks would, for a
+    /// script's test, which has no pointer. The next draw reads the selection as a click's.
+    #[doc(hidden)]
+    pub fn select_graph_wires_for_tests(&mut self, places: &[u64]) {
+        if let Some((_, view)) = &self.graph.view {
+            self.graph.canvas.select_wires(view, places.iter().map(|&place| WireKey(place)));
+        }
+    }
+
     /// Test only: takes a snapshot in place of the viewport's, as a test's stand-in player gives one, and from then on
     /// reads no other. What the pane rings next.
     #[doc(hidden)]
     pub fn stand_in_graph_snapshot_for_tests(&mut self, snapshot: &GraphSnapshot) {
         self.graph.snapshot = *snapshot;
         self.graph.live = true;
+        self.graph.source = GraphSource::Presentation;
         self.graph.stand_in = true;
         if let Some((_, view)) = &mut self.graph.view {
             view.show_live(Some(snapshot));
@@ -242,15 +272,35 @@ impl Editor {
             return;
         };
         let mut asked: Vec<Command> = Vec::new();
+        let Some((_, view)) = &self.graph.view else {
+            self.graph_bar(ui, value, &mut asked);
+            self.asked.extend(asked);
+            return;
+        };
+        // The selected transitions found again by `TransitionId` in a view built since they were read: an edit,
+        // an undo or a redo keeps them whatever lanes they're in now.
+        if self.graph.selected_at != self.graph.builds {
+            let machine =
+                view.machine().and_then(|machine| value.machines.iter().find(|each| each.name == machine));
+            let places: Vec<WireKey> = machine
+                .map(|machine| {
+                    self.graph
+                        .selected
+                        .iter()
+                        .filter_map(|id| id.place_in(machine, &self.graph.read_from))
+                        .map(|at| WireKey(at as u64))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.graph.canvas.reselect_wires(view, places);
+        }
+        // The bar binds the selection found again, not the one before the rebuild.
         self.graph_bar(ui, value, &mut asked);
         let Some((_, view)) = &self.graph.view else { return };
         if let Some(path) = self.graph.select.take()
             && let Some(key) = view.node_at_path(value, &path)
         {
             self.graph.canvas.select([key]);
-        }
-        if let Some(places) = self.graph.reselect.take() {
-            self.graph.canvas.select_wires(view, places.into_iter().map(|place| WireKey(place as u64)));
         }
         let selected = match self.graph.canvas.selection().iter().collect::<Vec<_>>().as_slice() {
             [only] => view.state_of(**only).map(str::to_owned),
@@ -285,6 +335,25 @@ impl Editor {
             })
             .inner;
         self.graph.drawn = output.drawn;
+        if self.graph.selected_at != self.graph.builds
+            || !canvas.selected_wires().eq(self.graph.selected_keys.iter().copied())
+        {
+            if let Some(machine) =
+                graph.machine().and_then(|machine| value.machines.iter().find(|each| each.name == machine))
+            {
+                self.graph.selected = canvas
+                    .selected_wires()
+                    .filter_map(|key| TransitionId::of(machine, usize::try_from(key.0).ok()?))
+                    .collect();
+                read_from(&mut self.graph.read_from, &self.graph.selected, machine);
+            } else {
+                self.graph.selected.clear();
+                self.graph.read_from.clear();
+            }
+            self.graph.selected_keys.clear();
+            self.graph.selected_keys.extend(canvas.selected_wires());
+        }
+        self.graph.selected_at = self.graph.builds;
         if let Some(pointer) = output.response.hover_pos()
             && let Some(key) = canvas.node_at(graph, pointer)
             && !graph.problems_of(key).is_empty()
@@ -381,10 +450,24 @@ impl Editor {
             }
         });
         let plays = if file.eq_ignore_ascii_case(VIEWPORT_GRAPH) {
-            if self.graph.live {
-                live_line(value, &self.graph.snapshot)
-            } else {
-                "The viewport's character plays this graph: show the viewport beside this pane to see its states.".to_owned()
+            match (self.graph.live, self.graph.source) {
+                (true, GraphSource::FixedStep) => {
+                    format!("{}, as its fixed step poses it", live_line(value, &self.graph.snapshot))
+                }
+                (true, _) => live_line(value, &self.graph.snapshot),
+                (false, GraphSource::NoCharacter) => {
+                    "The viewport's stage has no character playing a graph.".to_owned()
+                }
+                (false, GraphSource::NoStage) => "The viewport stands no fight: it shows the look-dev stage, has \
+                     no cook or waits on one, or its fight didn't stand."
+                    .to_owned(),
+                (false, GraphSource::FixedNotStepped) => {
+                    "The fixed step poses the viewport's fighter and hasn't stepped yet: play the viewport.".to_owned()
+                }
+                (false, _) => {
+                    "The viewport's character plays this graph: show the viewport beside this pane to see its states."
+                        .to_owned()
+                }
             }
         } else {
             format!("The viewport's character plays {VIEWPORT_GRAPH}, not this graph.")
@@ -411,35 +494,49 @@ impl Editor {
                 graph_pane::connect(&mut self.documents, id, machine, from, to).map(drop)
             }
             Command::GraphDisconnect { machine, transitions } => {
-                let result = graph_pane::disconnect(&mut self.documents, id, machine, transitions);
-                let selected: Vec<usize> = self
-                    .graph
-                    .canvas
-                    .selected_wires()
-                    .filter_map(|key| usize::try_from(key.0).ok())
+                // What's left selected keeps its place among what's left, which tells apart two transitions
+                // the same in content: each place less the places gone before it, each counted once.
+                let mut gone = transitions.clone();
+                gone.sort_unstable();
+                gone.dedup();
+                let left: Vec<usize> = self
+                    .selected_places(id, machine)
+                    .into_iter()
+                    .filter(|place| gone.binary_search(place).is_err())
+                    .map(|place| place - gone.partition_point(|&each| each < place))
                     .collect();
-                if result.is_ok() && selected.iter().any(|place| transitions.contains(place)) {
-                    // What's left selected, at its new place: the canvas would find a gone wire's sibling.
-                    let left = selected
-                        .iter()
-                        .filter(|place| !transitions.contains(place))
-                        .map(|&place| place - transitions.iter().filter(|&&gone| gone < place).count())
-                        .collect();
-                    self.graph.reselect = Some(left);
+                let result = graph_pane::disconnect(&mut self.documents, id, machine, transitions);
+                if result.is_ok() {
+                    self.select_places(id, machine, &left);
                 }
                 result
             }
             Command::GraphRewire { machine, transition, to } => {
+                // A rewire keeps every place, and changes the rewired one's content: the selection is kept by
+                // place through it.
+                let before = self.selected_places(id, machine);
                 let result = graph_pane::rewire(&mut self.documents, id, machine, *transition, to);
                 if result.is_ok() {
-                    self.graph.reselect = Some(vec![*transition]);
+                    self.select_places(id, machine, &before);
                 }
                 result
             }
             Command::GraphReorder { machine, transition, by } => {
-                graph_pane::reorder(&mut self.documents, id, machine, *transition, *by).map(|place| {
-                    self.graph.reselect = Some(vec![place]);
-                })
+                // A reorder swaps two places: a selection at either goes with its transition.
+                let before = self.selected_places(id, machine);
+                let result = graph_pane::reorder(&mut self.documents, id, machine, *transition, *by);
+                if let Ok(to) = result {
+                    let after: Vec<usize> = before
+                        .into_iter()
+                        .map(|place| match place {
+                            place if place == *transition => to,
+                            place if place == to => *transition,
+                            place => place,
+                        })
+                        .collect();
+                    self.select_places(id, machine, &after);
+                }
+                result.map(drop)
             }
             Command::GraphMove(moved) => {
                 if moved.is_empty() {
@@ -459,7 +556,7 @@ impl Editor {
                 return;
             }
             Command::GraphDropStale => {
-                let Some(layout) = self.graph.layout else {
+                let Some(layout) = self.live_layout(id) else {
                     self.refuse("the graph has no layout to drop places from");
                     return;
                 };
@@ -476,6 +573,37 @@ impl Editor {
             self.go_to(id);
         }
         self.after_property_edit(Some(id), result);
+    }
+
+    /// Whether `machine` is the one the pane shows, whose transitions the selection is of.
+    fn shows_machine(&self, machine: &str) -> bool {
+        self.graph.scope.last().is_some_and(|shown| shown == machine)
+    }
+
+    /// The places in `machine` of graph `id` of the selected transitions; none in a machine not shown.
+    fn selected_places(&self, id: AssetId, machine: &str) -> Vec<usize> {
+        if !self.shows_machine(machine) {
+            return Vec::new();
+        }
+        let Some(machine) = graph_pane::machine_of(&self.documents, id, machine).ok() else {
+            return Vec::new();
+        };
+        self.graph
+            .selected
+            .iter()
+            .filter_map(|selected| selected.place_in(machine, &self.graph.read_from))
+            .collect()
+    }
+
+    /// Keeps as selected the transitions at `places` in `machine` of graph `id`, when it's the machine shown:
+    /// an edit of another leaves the selection.
+    fn select_places(&mut self, id: AssetId, machine: &str, places: &[usize]) {
+        if !self.shows_machine(machine) {
+            return;
+        }
+        let Some(machine) = graph_pane::machine_of(&self.documents, id, machine).ok() else { return };
+        self.graph.selected = places.iter().filter_map(|&place| TransitionId::of(machine, place)).collect();
+        read_from(&mut self.graph.read_from, &self.graph.selected, machine);
     }
 
     fn graph_scope(&mut self, scope: &[String]) {
@@ -496,6 +624,7 @@ impl Editor {
         }
         if self.graph.scope != scope {
             self.graph.scope = scope.to_vec();
+            self.graph.selected.clear();
             self.graph.canvas = Canvas::new();
             self.graph.canvas.frame_all();
         }
@@ -504,7 +633,7 @@ impl Editor {
 
     /// The graph's layout, made beside it (empty) if it has none yet.
     fn graph_layout_or_new(&mut self, graph: AssetId) -> Result<AssetId, String> {
-        if let Some(layout) = self.graph.layout {
+        if let Some(layout) = self.live_layout(graph) {
             return Ok(layout);
         }
         let path = self
@@ -646,4 +775,13 @@ fn live_line(graph: &AnimGraph, snapshot: &GraphSnapshot) -> String {
         })
         .collect();
     format!("The viewport plays {}", layers.join(", "))
+}
+
+/// Keeps `machine`'s transitions in `read`, as of the selection `selected` just read from it; none while nothing's
+/// selected, so a frame with no selection clones nothing.
+fn read_from(read: &mut Vec<Transition>, selected: &[TransitionId], machine: &Machine) {
+    read.clear();
+    if !selected.is_empty() {
+        read.extend_from_slice(&machine.transitions);
+    }
 }

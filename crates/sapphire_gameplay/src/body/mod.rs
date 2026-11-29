@@ -122,6 +122,12 @@ impl BodyAuthority {
         owner.profile.owner.motion_bound(joint, radius)
     }
 
+    pub(crate) fn graph_snapshot(&self, actor: ActorId, out: &mut sapphire_body_pose::GraphSnapshot) -> bool {
+        let Ok(index) = self.index(actor) else { return false };
+        let owner = &self.owners[index];
+        owner.readable && owner.profile.owner.graph_snapshot(out)
+    }
+
     pub(crate) fn stamp(&self, actor: ActorId) -> Option<GraphStepStamp> {
         let owner = &self.owners[self.index(actor).ok()?];
         if !owner.readable {

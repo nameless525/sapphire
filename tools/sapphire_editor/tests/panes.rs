@@ -16,7 +16,7 @@ use sapphire_assets::cue::{Bus, Cue};
 use sapphire_assets::mix::Mix;
 use sapphire_core::cvar::{Cvar, CvarRegistry};
 use sapphire_editor::audio::{AudioPick, AudioSlot, AudioSlotContext, Picked};
-use sapphire_editor::canvas::{NodeGraph, WireKey};
+use sapphire_editor::canvas::{NodeGraph, Side, WireKey, port_point};
 use sapphire_editor::capture::{self, Textures};
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX};
 use sapphire_editor::edits;
@@ -1645,16 +1645,25 @@ const PAIR: &str = include_str!("graphs/pair.animgraph.ron");
 
 /// An editor on the pair graph, its graph pane looking into the machine `locomotion`.
 fn on_pair(dir: &TestDir) -> Harness<'static, Editor> {
-    let path = dir.write("pair.animgraph.ron", PAIR);
+    on_graph(dir, PAIR, &["locomotion"])
+}
+
+/// An editor on the graph `text`, its graph pane looking into the machines `scope` opens, outermost first.
+fn on_graph(dir: &TestDir, text: &str, scope: &[&str]) -> Harness<'static, Editor> {
+    let path = dir.write("pair.animgraph.ron", text);
     let mut harness = harness(&path);
     // The graph pane alone in the middle, so the machine is framed at a zoom its ports and text draw at.
     for pane in [Pane::Preview, Pane::Viewport, Pane::Audio, Pane::Timeline, Pane::Sequencer] {
         harness.state_mut().shell_mut().close(pane);
     }
     harness.run_steps(2);
-    harness.state_mut().run(Command::GraphScope(vec!["locomotion".into()])).expect("the machine opens");
+    let scope: Vec<String> = scope.iter().map(|&machine| machine.to_owned()).collect();
+    harness.state_mut().run(Command::GraphScope(scope.clone())).expect("the machine opens");
     harness.run_steps(3);
-    assert_eq!(harness.state().graph_view().and_then(|view| view.machine()), Some("locomotion"));
+    assert_eq!(
+        harness.state().graph_view().and_then(|view| view.machine()),
+        scope.last().map(String::as_str)
+    );
     harness
 }
 
@@ -1774,6 +1783,41 @@ fn a_disconnect_button_removes_the_selected_transition_as_one_step() {
     assert_eq!(text_of(&harness), PAIR);
 }
 
+/// A wire pulled off a state's input is the one selected into it, not the last in (M6 T17b's line review): air's
+/// input carries both ground-to-air transitions, and with the first selected, a pull onto nothing disconnects it,
+/// where the last in is the other.
+#[test]
+fn a_wire_pulled_off_a_states_input_is_the_selected_one() {
+    let dir = TestDir::new("graph_pull_selected");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    let input = {
+        let editor = harness.state();
+        let view = editor.graph_view().expect("a view");
+        let air = "machines[\"locomotion\"].states[\"air\"]";
+        let (_, _, corner) = view.places().find(|(_, at, _)| *at == air).expect("air is shown");
+        editor.graph_canvas().to_screen(port_point(corner, Side::Input, 0))
+    };
+    // Let go on the self-transition's loop, which stands off its node: on no port.
+    let nowhere = wire_at(&harness, 3);
+    harness.hover_at(input);
+    harness.drag_at(input);
+    for part in 1..=10 {
+        harness.hover_at(input.lerp(nowhere, part as f32 / 10.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(nowhere);
+    harness.run_steps(3);
+    let text = text_of(&harness);
+    assert!(!text.contains("when: \"!grounded\""), "the selected one, disconnected: {text}");
+    assert!(text.contains("when: \"smoothed_speed > 9.0\""), "the last in, kept: {text}");
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), PAIR, "one step");
+}
+
 #[test]
 fn a_node_dragged_in_the_graph_pane_writes_its_place_as_one_step() {
     let dir = TestDir::new("graph_move");
@@ -1818,6 +1862,384 @@ fn a_selected_parallel_transition_moved_later_stays_selected() {
     harness.get_by_label("Disconnect").click();
     harness.run_steps(3);
     assert!(wires_selected(&harness).is_empty(), "{:?}", wires_selected(&harness));
+}
+
+/// In the editor's own layout, no pane closed (M6 T17b), a machine first shows at no less than the zoom its
+/// titles and order numbers draw at, round its start state, which a press selects.
+#[test]
+fn a_machine_first_shows_round_its_start_at_a_zoom_its_titles_draw_at() {
+    let dir = TestDir::new("graph_first_fit");
+    let path = dir.write("pair.animgraph.ron", PAIR);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".into()])).expect("the machine opens");
+    harness.run_steps(3);
+    let canvas = harness.state().graph_canvas();
+    assert!(canvas.view().zoom >= 0.55, "zoom {}", canvas.view().zoom);
+    let start = node_at(&harness, r#"machines["locomotion"].states["ground"]"#);
+    assert!(harness.state().graph_canvas().rect().contains(start), "the start state shows: {start:?}");
+    press_at(&mut harness, start);
+    let editor = harness.state();
+    let selected: Vec<_> = editor.graph_canvas().selection().iter().copied().collect();
+    let view = editor.graph_view().expect("a view");
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert_eq!(selected.first().and_then(|key| view.state_of(*key)), Some("ground"));
+}
+
+/// Adds the wire under `at` to the selection, as a shift-press does.
+fn shift_press_at(harness: &mut Harness<'static, Editor>, at: egui::Pos2) {
+    harness.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run_steps(1);
+    harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run_steps(1);
+}
+
+/// The selection keeps a transition by its content (M6 T17b): moved later, undone and redone, the one selected is
+/// the one moved, at whichever place it has, not whatever transition has the lane it had.
+#[test]
+fn a_selected_transition_moved_later_undone_and_redone_stays_selected() {
+    let dir = TestDir::new("graph_later_undo");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    harness.get_by_label("Later").click();
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2], "the moved transition");
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), PAIR);
+    assert_eq!(wires_selected(&harness), [0], "the first transition again, `!grounded`");
+    harness.state_mut().run(Command::Redo).expect("redone");
+    harness.run_steps(3);
+    assert!(text_of(&harness).find("smoothed_speed > 9.0") < text_of(&harness).find("!grounded"));
+    assert_eq!(wires_selected(&harness), [2], "the moved wire, again");
+}
+
+/// A rewire selects the rewired transition only if it was selected, and leaves the rest of the selection.
+#[test]
+fn a_rewire_keeps_the_selection_as_it_was() {
+    let dir = TestDir::new("graph_rewire_selection");
+    let mut harness = on_pair(&dir);
+    let (first, back) = (wire_at(&harness, 0), wire_at(&harness, 1));
+    press_at(&mut harness, first);
+    shift_press_at(&mut harness, back);
+    assert_eq!(wires_selected(&harness), [0, 1]);
+    harness
+        .state_mut()
+        .run(Command::GraphRewire { machine: "locomotion".into(), transition: 0, to: "land".into() })
+        .expect("rewired");
+    harness.run_steps(3);
+    let mut selected = wires_selected(&harness);
+    selected.sort_unstable();
+    assert_eq!(selected, [0, 1], "the rewired wire, selected, stays so with its new end, beside the other");
+    press_at(&mut harness, back);
+    assert_eq!(wires_selected(&harness), [1]);
+    harness
+        .state_mut()
+        .run(Command::GraphRewire { machine: "locomotion".into(), transition: 0, to: "air".into() })
+        .expect("rewired back");
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), PAIR);
+    assert_eq!(wires_selected(&harness), [1], "the other wire stays selected, the rewired one isn't");
+}
+
+/// A disconnect of one selected wire leaves the rest selected, at their new places.
+#[test]
+fn a_disconnect_keeps_the_rest_of_the_selection() {
+    let dir = TestDir::new("graph_disconnect_selection");
+    let mut harness = on_pair(&dir);
+    let (back, own) = (wire_at(&harness, 1), wire_at(&harness, 3));
+    press_at(&mut harness, back);
+    shift_press_at(&mut harness, own);
+    assert_eq!(wires_selected(&harness), [1, 3]);
+    harness
+        .state_mut()
+        .run(Command::GraphDisconnect { machine: "locomotion".into(), transitions: vec![1] })
+        .expect("disconnected");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2], "the self-transition, one place earlier");
+}
+
+/// A disconnect naming a place twice removes it once, and the rest of the selection keeps its place among what's
+/// left (M6 T17b's second review).
+#[test]
+fn a_disconnect_naming_a_place_twice_keeps_the_rest_selected() {
+    let dir = TestDir::new("graph_disconnect_twice");
+    let mut harness = on_pair(&dir);
+    let back = wire_at(&harness, 1);
+    press_at(&mut harness, back);
+    assert_eq!(wires_selected(&harness), [1]);
+    harness
+        .state_mut()
+        .run(Command::GraphDisconnect { machine: "locomotion".into(), transitions: vec![0, 0] })
+        .expect("disconnected");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [0], "`grounded`, one place earlier");
+}
+
+/// An unselected transition disconnected before a selected parallel one leaves that one selected, one place
+/// earlier (round 1's case).
+#[test]
+fn a_disconnect_before_a_selected_parallel_wire_keeps_it_selected() {
+    let dir = TestDir::new("graph_disconnect_before");
+    let mut harness = on_pair(&dir);
+    let later = wire_at(&harness, 2);
+    press_at(&mut harness, later);
+    assert_eq!(wires_selected(&harness), [2]);
+    harness
+        .state_mut()
+        .run(Command::GraphDisconnect { machine: "locomotion".into(), transitions: vec![0] })
+        .expect("disconnected");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [1], "`smoothed_speed > 9.0`, one place earlier");
+}
+
+/// A rewire's undo and redo change the selected transition's own content in place: the place it was read at
+/// keeps it selected each time.
+#[test]
+fn a_rewire_undone_and_redone_keeps_its_selection() {
+    let dir = TestDir::new("graph_rewire_undo");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    harness
+        .state_mut()
+        .run(Command::GraphRewire { machine: "locomotion".into(), transition: 0, to: "land".into() })
+        .expect("rewired");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [0]);
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), PAIR);
+    assert_eq!(wires_selected(&harness), [0], "undone");
+    harness.state_mut().run(Command::Redo).expect("redone");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [0], "redone");
+}
+
+/// The property pane's edit of a selected transition's condition keeps it selected.
+#[test]
+fn a_property_edit_of_a_selected_transitions_condition_keeps_it() {
+    let dir = TestDir::new("graph_when_edit");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: r#"machines["locomotion"].transitions[0].when"#.into(),
+            value: r#""!grounded && true""#.into(),
+        })
+        .expect("edited");
+    harness.run_steps(3);
+    assert!(text_of(&harness).contains("!grounded && true"));
+    assert_eq!(wires_selected(&harness), [0]);
+}
+
+/// Two transitions of a state equal but for their decay aren't interchangeable: the one selected and moved
+/// later is the one kept selected.
+#[test]
+fn a_reorder_of_siblings_equal_but_for_decay_keeps_the_one_selected() {
+    let dir = TestDir::new("graph_decay_siblings");
+    let path = dir.write("pair.animgraph.ron", &decay_siblings());
+    let mut harness = harness(&path);
+    for pane in [Pane::Preview, Pane::Viewport, Pane::Audio, Pane::Timeline, Pane::Sequencer] {
+        harness.state_mut().shell_mut().close(pane);
+    }
+    harness.run_steps(2);
+    harness.state_mut().run(Command::GraphScope(vec!["locomotion".into()])).expect("the machine opens");
+    harness.run_steps(3);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    harness.get_by_label("Later").click();
+    harness.run_steps(3);
+    assert!(text_of(&harness).find("decay: 3") < text_of(&harness).find("decay: 6"), "{}", text_of(&harness));
+    assert_eq!(wires_selected(&harness), [2], "the one with decay 6, moved");
+}
+
+/// The pair graph with its third transition made the first's but for its decay.
+fn decay_siblings() -> String {
+    let third = "when: \"smoothed_speed > 9.0\",\n                        decay: 6,";
+    assert_eq!(PAIR.matches(third).count(), 1);
+    PAIR.replace(third, "when: \"!grounded\",\n                        decay: 3,")
+}
+
+/// The pair graph with its `air` playing a machine of its own, `upper`, whose first transition is the same as
+/// `locomotion`'s second (`air` to `land` when `grounded`) and whose second is `land` back to itself.
+fn nested() -> String {
+    let air = "plays: Clip(\n                            clip: \"fall\",\n                            looping: true,\n                        ),";
+    assert_eq!(PAIR.matches(air).count(), 1);
+    let end = "        ],\n        layers: [";
+    assert_eq!(PAIR.matches(end).count(), 1);
+    PAIR.replace(air, "plays: Machine(\"upper\"),").replace(end, &format!("{UPPER}{end}"))
+}
+
+/// The machine `nested` adds.
+const UPPER: &str = r#"            (
+                name: "upper",
+                start: "air",
+                states: [
+                    (
+                        name: "air",
+                        plays: Clip(
+                            clip: "fall",
+                            looping: true,
+                        ),
+                    ),
+                    (
+                        name: "land",
+                        plays: Clip(
+                            clip: "idle",
+                        ),
+                    ),
+                ],
+                transitions: [
+                    (
+                        from: "air",
+                        to: "land",
+                        when: "grounded",
+                        decay: 4,
+                    ),
+                    (
+                        from: "land",
+                        to: "land",
+                        when: "false",
+                        decay: 2,
+                    ),
+                ],
+            ),
+"#;
+
+/// The pair graph with its fourth transition made its third's twin, the same in everything.
+fn twins() -> String {
+    let fourth = "from: \"land\",\n                        to: \"land\",\n                        when: \"false\",\n                        decay: 2,";
+    assert_eq!(PAIR.matches(fourth).count(), 1);
+    PAIR.replace(
+        fourth,
+        "from: \"ground\",\n                        to: \"air\",\n                        when: \"smoothed_speed > 9.0\",\n                        decay: 6,",
+    )
+}
+
+/// A rename that takes away the machine the pane looks into trims the scope to its parent and clears the
+/// selection, rather than finding it again by its content there (M6 T17b's third review).
+#[test]
+fn a_rename_that_trims_the_scope_clears_the_selection() {
+    let dir = TestDir::new("graph_trim_clears");
+    let mut harness = on_graph(&dir, &nested(), &["locomotion", "upper"]);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    assert_eq!(wires_selected(&harness), [0]);
+    harness
+        .state_mut()
+        .run(Command::SetProperty { path: r#"machines["upper"].name"#.into(), value: r#""upper2""#.into() })
+        .expect("renamed");
+    harness.run_steps(3);
+    assert_eq!(harness.state().graph_view().and_then(|view| view.machine()), Some("locomotion"), "trimmed");
+    assert_eq!(wires_selected(&harness), [] as [u64; 0], "not `locomotion`'s twin of it");
+}
+
+/// An edit of a machine the pane doesn't show leaves the selection in the one it does.
+#[test]
+fn an_edit_of_another_machine_keeps_the_selection_shown() {
+    let dir = TestDir::new("graph_other_machine");
+    let mut harness = on_graph(&dir, &nested(), &["locomotion"]);
+    let later = wire_at(&harness, 2);
+    press_at(&mut harness, later);
+    assert_eq!(wires_selected(&harness), [2]);
+    harness
+        .state_mut()
+        .run(Command::GraphRewire { machine: "upper".into(), transition: 1, to: "air".into() })
+        .expect("rewired");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2]);
+}
+
+/// A transition made the same as a selected one ahead of it doesn't take the selection.
+#[test]
+fn a_twin_made_ahead_of_a_selected_transition_leaves_it_selected() {
+    let dir = TestDir::new("graph_twin_ahead");
+    let mut harness = on_pair(&dir);
+    let later = wire_at(&harness, 2);
+    press_at(&mut harness, later);
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: r#"machines["locomotion"].transitions[0].when"#.into(),
+            value: r#""smoothed_speed > 9.0""#.into(),
+        })
+        .expect("edited");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2], "not the one just edited");
+}
+
+/// An edit that makes the selected transition a later one's twin, then its undo and redo, keep the one selected:
+/// the list differs from the one read at its place alone, so it isn't looked for by its content.
+#[test]
+fn a_selected_transition_made_a_twin_keeps_its_selection_through_undo_and_redo() {
+    let dir = TestDir::new("graph_made_twin");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: r#"machines["locomotion"].transitions[0].when"#.into(),
+            value: r#""smoothed_speed > 9.0""#.into(),
+        })
+        .expect("edited");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [0], "made a twin of 2");
+    harness.state_mut().run(Command::Undo).expect("undone");
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), PAIR);
+    assert_eq!(wires_selected(&harness), [0], "undone");
+    harness.state_mut().run(Command::Redo).expect("redone");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [0], "redone");
+}
+
+/// A reorder carries the selection with it before the next draw: an edit of the moved transition straight after
+/// keeps it, not the sibling now where it was.
+#[test]
+fn an_edit_straight_after_a_reorder_keeps_the_one_moved() {
+    let dir = TestDir::new("graph_reorder_then_edit");
+    let mut harness = on_pair(&dir);
+    let first = wire_at(&harness, 0);
+    press_at(&mut harness, first);
+    harness
+        .state_mut()
+        .run(Command::GraphReorder { machine: "locomotion".into(), transition: 0, by: 1 })
+        .expect("reordered");
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: r#"machines["locomotion"].transitions[2].when"#.into(),
+            value: r#""!grounded && true""#.into(),
+        })
+        .expect("edited");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2], "the one moved and edited");
+}
+
+/// A disconnect before the later of two twins keeps that one selected: content alone can't tell which it was.
+#[test]
+fn a_disconnect_before_a_selected_twin_keeps_it_selected() {
+    let dir = TestDir::new("graph_disconnect_twin");
+    let mut harness = on_graph(&dir, &twins(), &["locomotion"]);
+    let last = wire_at(&harness, 3);
+    press_at(&mut harness, last);
+    assert_eq!(wires_selected(&harness), [3]);
+    harness
+        .state_mut()
+        .run(Command::GraphDisconnect { machine: "locomotion".into(), transitions: vec![2] })
+        .expect("disconnected");
+    harness.run_steps(3);
+    assert_eq!(wires_selected(&harness), [2], "the twin left, one place earlier");
 }
 
 #[test]

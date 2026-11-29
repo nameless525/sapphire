@@ -481,3 +481,31 @@ fn a_graph_layout_moved_and_not_saved_comes_back_as_a_layout() {
     assert!(editor.journal().expect("kept").offers().is_empty(), "its entry went, this session's holding it");
     editor.close_journal();
 }
+
+/// A layout taken back while this session's journal can't be written keeps its old entry: a crash now would
+/// otherwise lose it from both.
+#[test]
+fn a_graph_layout_taken_back_while_the_journal_fails_stays_offered() {
+    let dir = TestDir::new("graph_layout_failing");
+    let path = dir.0.join("pair.animgraph.ron");
+    fs::write(&path, include_str!("graphs/pair.animgraph.ron")).expect("a graph");
+    let mut first = editor(&dir.0, Some(path.clone()));
+    run(&mut first, r#"GraphMove([("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))])"#);
+    drop(first);
+
+    let layout = dir.0.join("pair.animgraph.layout.ron");
+    let mut second = editor(&dir.0, None);
+    assert_eq!(second.journal().expect("kept").offers().len(), 1, "the layout is offered");
+    let session = second.journal().expect("kept").session().to_owned();
+    fs::remove_dir_all(&session).expect("the session's folder goes");
+    second.run(Command::Recover(layout)).expect("taken back");
+    assert!(second.journal_failing(), "{:?}", second.notice());
+    drop(second);
+
+    let third = editor(&dir.0, None);
+    assert_eq!(
+        third.journal().expect("kept").offers().len(),
+        1,
+        "still offered: the taking back wasn't journaled"
+    );
+}

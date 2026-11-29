@@ -555,6 +555,16 @@ impl<C: ClipSource> FixedBody<C> {
         self.ik.feet().is_some_and(|feet| feet.has_landing_plant())
     }
 
+    /// Writes what the fixed step's graph is doing, as of its last accepted step, into `out`
+    /// ([`super::GraphPlayer::debug_snapshot`] of [`FixedGraphHistory::current`]): read only, allocating nothing,
+    /// so presentation can show it and never feed it back (M6 T17b). `false`, leaving `out` alone, before the
+    /// first step.
+    pub fn graph_snapshot(&self, out: &mut super::GraphSnapshot) -> bool {
+        let Some((_, player)) = self.graph.current() else { return false };
+        player.debug_snapshot(out);
+        true
+    }
+
     /// Last fixed step and the contact policy used to solve its body.
     #[must_use]
     pub fn endpoint(&self) -> Option<(GraphStepStamp, FootContact)> {

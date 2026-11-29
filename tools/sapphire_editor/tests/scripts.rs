@@ -1973,6 +1973,25 @@ mod panes {
         assert!(why.contains("no transition 5"), "{why}");
     }
 
+    /// The kittest's pull lands as the disconnect of the transition selected into air's input, the first of the
+    /// two from ground, not the last in.
+    #[test]
+    fn a_wire_pulled_off_a_states_input_is_the_selected_one() {
+        let dir = TestDir::new("graph_pull_selected");
+        let mut editor = on_pair(&dir);
+        same_as_properties(
+            &dir,
+            &mut editor,
+            r#"GraphDisconnect(machine: "locomotion", transitions: [0])"#,
+            &format!(r#"RemoveEntry("{TRANSITIONS}[0]")"#),
+        );
+        assert_same(
+            &text_of(&editor),
+            &PAIR.replacen(entry(PAIR, "!grounded"), "", 1),
+            "the first from ground",
+        );
+    }
+
     #[test]
     fn a_node_dragged_in_the_graph_pane_writes_its_place_as_one_step() {
         let dir = TestDir::new("graph_move");
@@ -2025,6 +2044,69 @@ mod panes {
         );
         let why = refused(&mut editor, r#"GraphConnect(machine: "locomotion", from: "ground", to: "*")"#);
         assert!(why.contains("no state `*`"), "{why}");
+    }
+
+    /// A graph command inside a gesture already under way is part of its step, as the property pane's edits are
+    /// (M6 T17b's line review): a connect and its condition written, between `Begin` and `End`, are one step of
+    /// undo, and so are a reorder and an edit of the transition it moved.
+    #[test]
+    fn a_graph_command_inside_a_gesture_is_part_of_its_step() {
+        let dir = TestDir::new("graph_gesture");
+        let mut editor = on_pair(&dir);
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("connect"), GraphConnect(machine: "locomotion", from: "land", to: "ground"),
+                   SetProperty(path: "{TRANSITIONS}[5].when", value: "\"grounded\""), End"#
+            ),
+        );
+        let connected = text_of(&editor);
+        let written = r#"(from: "land", to: "ground", when: "grounded", decay: 0)"#;
+        assert!(connected.contains(written), "{connected}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PAIR, "the connect and its condition, one step");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &connected, "redone whole");
+        run(&mut editor, &dir, "Undo");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("reorder"), GraphReorder(machine: "locomotion", transition: 2, by: -1),
+                   SetProperty(path: "{TRANSITIONS}[0].when", value: "\"smoothed_speed > 8.0\""), End"#
+            ),
+        );
+        assert!(text_of(&editor).contains("smoothed_speed > 8.0"), "{}", text_of(&editor));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PAIR, "the reorder and its edit, one step");
+    }
+
+    /// A reorder moves a transition one place: any `by` but -1 or 1 is refused, saying so, and edits nothing
+    /// (M6 T17b's line review: a swap two places apart would move the one passed as well).
+    #[test]
+    fn a_reorder_by_more_than_one_place_is_refused() {
+        let dir = TestDir::new("graph_reorder_far");
+        // Ground's three transitions, so a move of two places has somewhere to go.
+        let path = dir.write(
+            "pair.animgraph.ron",
+            &PAIR.replacen(
+                "from: \"land\",\n                        to: \"land\"",
+                "from: \"ground\",\n                        to: \"land\"",
+                1,
+            ),
+        );
+        let mut editor = editor(&dir, Some(&path));
+        let before = text_of(&editor);
+        for by in [2, -2, 0] {
+            let why = refused(
+                &mut editor,
+                &format!(r#"GraphReorder(machine: "locomotion", transition: 0, by: {by})"#),
+            );
+            assert!(why.contains("by -1 or 1"), "{by}: {why}");
+        }
+        assert_same(&text_of(&editor), &before, "nothing moved");
+        assert!(!editor.is_dirty());
     }
 
     #[test]
@@ -2094,6 +2176,288 @@ mod panes {
         assert_same(&text_of(&editor), &PAIR.replacen(entry(PAIR, "!grounded"), "", 1), "disconnected");
     }
 
+    /// The selection the next draw reads: a script's test selects as a click would, through a test-only entry.
+    fn selected(editor: &mut Editor) -> Vec<u64> {
+        draw(editor);
+        editor.graph_canvas().selected_wires().map(|key| key.0).collect()
+    }
+
+    fn select(editor: &mut Editor, places: &[u64]) {
+        // The view of the machine a scope just opened is built by a draw.
+        draw(editor);
+        editor.select_graph_wires_for_tests(places);
+        assert_eq!(selected(editor), places, "selected");
+    }
+
+    #[test]
+    fn a_disconnect_naming_a_place_twice_keeps_the_rest_selected() {
+        let dir = TestDir::new("graph_disconnect_twice");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[1]);
+        run(&mut editor, &dir, r#"GraphDisconnect(machine: "locomotion", transitions: [0, 0])"#);
+        assert_same(&text_of(&editor), &PAIR.replacen(entry(PAIR, "!grounded"), "", 1), "one removed");
+        assert_eq!(selected(&mut editor), [0]);
+    }
+
+    #[test]
+    fn a_disconnect_before_a_selected_parallel_wire_keeps_it_selected() {
+        let dir = TestDir::new("graph_disconnect_before");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[2]);
+        run(&mut editor, &dir, r#"GraphDisconnect(machine: "locomotion", transitions: [0])"#);
+        assert_eq!(selected(&mut editor), [1]);
+    }
+
+    #[test]
+    fn a_rewire_undone_and_redone_keeps_its_selection() {
+        let dir = TestDir::new("graph_rewire_undo");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        run(&mut editor, &dir, r#"GraphRewire(machine: "locomotion", transition: 0, to: "land")"#);
+        assert_eq!(selected(&mut editor), [0]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PAIR, "undone");
+        assert_eq!(selected(&mut editor), [0], "undone");
+        run(&mut editor, &dir, "Redo");
+        assert_eq!(selected(&mut editor), [0], "redone");
+    }
+
+    #[test]
+    fn a_property_edit_of_a_selected_transitions_condition_keeps_it() {
+        let dir = TestDir::new("graph_when_edit");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "machines[\"locomotion\"].transitions[0].when", value: "\"!grounded && true\"")"#,
+        );
+        assert!(text_of(&editor).contains("!grounded && true"));
+        assert_eq!(selected(&mut editor), [0]);
+    }
+
+    #[test]
+    fn a_reorder_of_siblings_equal_but_for_decay_keeps_the_one_selected() {
+        let dir = TestDir::new("graph_decay_siblings");
+        let mut editor = on_text(&dir, &decay_siblings());
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        run(&mut editor, &dir, r#"GraphReorder(machine: "locomotion", transition: 0, by: 1)"#);
+        assert_eq!(selected(&mut editor), [2], "the one with decay 6, moved");
+    }
+
+    /// The pair graph with its third transition made the first's but for its decay.
+    fn decay_siblings() -> String {
+        let third = "when: \"smoothed_speed > 9.0\",\n                        decay: 6,";
+        assert_eq!(PAIR.matches(third).count(), 1, "the third transition's spelling");
+        PAIR.replace(third, "when: \"!grounded\",\n                        decay: 3,")
+    }
+
+    /// The pair graph with its `air` playing a machine of its own, `upper`, whose first transition is the same as
+    /// `locomotion`'s second and whose second is `land` back to itself.
+    fn nested() -> String {
+        let air = "plays: Clip(\n                            clip: \"fall\",\n                            looping: true,\n                        ),";
+        assert_eq!(PAIR.matches(air).count(), 1);
+        let end = "        ],\n        layers: [";
+        assert_eq!(PAIR.matches(end).count(), 1);
+        let upper = r#"            (
+                name: "upper",
+                start: "air",
+                states: [
+                    (name: "air", plays: Clip(clip: "fall", looping: true)),
+                    (name: "land", plays: Clip(clip: "idle")),
+                ],
+                transitions: [
+                    (from: "air", to: "land", when: "grounded", decay: 4),
+                    (from: "land", to: "land", when: "false", decay: 2),
+                ],
+            ),
+"#;
+        PAIR.replace(air, "plays: Machine(\"upper\"),").replace(end, &format!("{upper}{end}"))
+    }
+
+    /// The pair graph with its fourth transition made its third's twin, the same in everything.
+    fn twins() -> String {
+        let fourth = "from: \"land\",\n                        to: \"land\",\n                        when: \"false\",\n                        decay: 2,";
+        assert_eq!(PAIR.matches(fourth).count(), 1);
+        PAIR.replace(
+            fourth,
+            "from: \"ground\",\n                        to: \"air\",\n                        when: \"smoothed_speed > 9.0\",\n                        decay: 6,",
+        )
+    }
+
+    /// An editor on the graph `text`, its graph pane drawn once.
+    fn on_text(dir: &TestDir, text: &str) -> Editor {
+        let path = dir.write("pair.animgraph.ron", text);
+        let mut editor = editor(dir, Some(&path));
+        draw(&mut editor);
+        editor
+    }
+
+    #[test]
+    fn a_rename_that_trims_the_scope_clears_the_selection() {
+        let dir = TestDir::new("graph_trim_clears");
+        let mut editor = on_text(&dir, &nested());
+        run(&mut editor, &dir, r#"GraphScope(["locomotion", "upper"])"#);
+        select(&mut editor, &[0]);
+        run(&mut editor, &dir, r#"SetProperty(path: "machines[\"upper\"].name", value: "\"upper2\"")"#);
+        assert_eq!(selected(&mut editor), [] as [u64; 0], "not `locomotion`'s twin of it");
+        assert_eq!(editor.graph_view().and_then(|view| view.machine()), Some("locomotion"), "trimmed");
+    }
+
+    #[test]
+    fn an_edit_of_another_machine_keeps_the_selection_shown() {
+        let dir = TestDir::new("graph_other_machine");
+        let mut editor = on_text(&dir, &nested());
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[2]);
+        run(&mut editor, &dir, r#"GraphRewire(machine: "upper", transition: 1, to: "air")"#);
+        assert!(text_of(&editor).contains(r#"from: "land", to: "air""#), "upper's rewired");
+        assert_eq!(selected(&mut editor), [2]);
+    }
+
+    #[test]
+    fn a_twin_made_ahead_of_a_selected_transition_leaves_it_selected() {
+        let dir = TestDir::new("graph_twin_ahead");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[2]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "machines[\"locomotion\"].transitions[0].when", value: "\"smoothed_speed > 9.0\"")"#,
+        );
+        assert_eq!(selected(&mut editor), [2], "not the one just edited");
+    }
+
+    #[test]
+    fn a_selected_transition_made_a_twin_keeps_its_selection_through_undo_and_redo() {
+        let dir = TestDir::new("graph_made_twin");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "machines[\"locomotion\"].transitions[0].when", value: "\"smoothed_speed > 9.0\"")"#,
+        );
+        assert_eq!(selected(&mut editor), [0], "made a twin of 2");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PAIR, "undone");
+        assert_eq!(selected(&mut editor), [0], "undone");
+        run(&mut editor, &dir, "Redo");
+        assert_eq!(selected(&mut editor), [0], "redone");
+    }
+
+    #[test]
+    fn an_edit_straight_after_a_reorder_keeps_the_one_moved() {
+        let dir = TestDir::new("graph_reorder_then_edit");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        // One script, so no draw comes between the two.
+        run(
+            &mut editor,
+            &dir,
+            r#"GraphReorder(machine: "locomotion", transition: 0, by: 1),
+            SetProperty(path: "machines[\"locomotion\"].transitions[2].when", value: "\"!grounded && true\"")"#,
+        );
+        assert_eq!(selected(&mut editor), [2], "the one moved and edited");
+    }
+
+    #[test]
+    fn a_disconnect_before_a_selected_twin_keeps_it_selected() {
+        let dir = TestDir::new("graph_disconnect_twin");
+        let mut editor = on_text(&dir, &twins());
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[3]);
+        run(&mut editor, &dir, r#"GraphDisconnect(machine: "locomotion", transitions: [2])"#);
+        assert_eq!(selected(&mut editor), [2], "the twin left, one place earlier");
+    }
+
+    /// A machine and a state named with a combining mark and a control character are edited where they are and
+    /// written as they are: a rewire onto the state writes the property pane's bytes, its path built from steps.
+    #[test]
+    fn names_with_a_combining_mark_and_a_control_character_are_edited_as_named() {
+        let dir = TestDir::new("graph_marked_names");
+        let (machine, state) = ("lo\u{301}co\u{7}", "la\u{301}nd\u{7}");
+        let quoted = |name: &str| ron::to_string(name).expect("a name");
+        let text = PAIR.replace("\"locomotion\"", &quoted(machine)).replace("\"land\"", &quoted(state));
+        let path = dir.write("pair.animgraph.ron", &text);
+        let mut editor = editor(&dir, Some(&path));
+        draw(&mut editor);
+        let field = sapphire_editor::graph_pane::transitions_path(machine)
+            .join(sapphire_document::Step::Index(0))
+            .join(sapphire_document::Step::Field("to".to_owned()));
+        let by_pane = same_as_properties(
+            &dir,
+            &mut editor,
+            &format!("GraphRewire(machine: {}, transition: 0, to: {})", quoted(machine), quoted(state)),
+            &format!("SetProperty(path: {}, value: {})", quoted(&field.to_string()), quoted(&quoted(state))),
+        );
+        let graph = sapphire_assets::graph::v2::AnimGraph::from_document(&by_pane).expect("it reads");
+        let shown = graph.machines.iter().find(|each| each.name == machine).expect("the machine, as named");
+        assert_eq!(shown.transitions[0].to, state, "the state, as named");
+    }
+
+    #[test]
+    fn a_machine_first_shows_round_its_start_at_a_zoom_its_titles_draw_at() {
+        let dir = TestDir::new("graph_first_fit");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        draw(&mut editor);
+        assert!(editor.graph_canvas().view().zoom >= 0.55, "zoom {}", editor.graph_canvas().view().zoom);
+    }
+
+    #[test]
+    fn a_selected_transition_moved_later_undone_and_redone_stays_selected() {
+        let dir = TestDir::new("graph_later_undo");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0]);
+        run(&mut editor, &dir, r#"GraphReorder(machine: "locomotion", transition: 0, by: 1)"#);
+        let later = text_of(&editor);
+        assert_eq!(selected(&mut editor), [2], "the moved transition");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PAIR, "undone");
+        assert_eq!(selected(&mut editor), [0], "undone");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &later, "redone");
+        assert_eq!(selected(&mut editor), [2], "redone");
+    }
+
+    #[test]
+    fn a_rewire_keeps_the_selection_as_it_was() {
+        let dir = TestDir::new("graph_rewire_selection");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[0, 1]);
+        run(&mut editor, &dir, r#"GraphRewire(machine: "locomotion", transition: 0, to: "land")"#);
+        assert_ne!(text_of(&editor), PAIR, "rewired");
+        let mut both = selected(&mut editor);
+        both.sort_unstable();
+        assert_eq!(both, [0, 1], "the rewired one, selected, beside the other");
+        select(&mut editor, &[1]);
+        run(&mut editor, &dir, r#"GraphRewire(machine: "locomotion", transition: 0, to: "air")"#);
+        assert_same(&text_of(&editor), PAIR, "rewired back");
+        assert_eq!(selected(&mut editor), [1], "the rewired one wasn't selected");
+    }
+
+    #[test]
+    fn a_disconnect_keeps_the_rest_of_the_selection() {
+        let dir = TestDir::new("graph_disconnect_selection");
+        let mut editor = on_pair(&dir);
+        run(&mut editor, &dir, r#"GraphScope(["locomotion"])"#);
+        select(&mut editor, &[1, 3]);
+        run(&mut editor, &dir, r#"GraphDisconnect(machine: "locomotion", transitions: [1])"#);
+        assert_same(&text_of(&editor), &PAIR.replacen(entry(PAIR, "grounded"), "", 1), "disconnected");
+        assert_eq!(selected(&mut editor), [2], "the self-transition, one place earlier");
+    }
+
     #[test]
     fn opening_a_graph_leaves_the_viewport_showing() {
         let dir = TestDir::new("graph_beside_viewport");
@@ -2142,10 +2506,34 @@ mod panes {
         let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
         run(&mut editor, &dir, &format!("GraphMove([{node}]), Save, Close"));
         draw(&mut editor);
-        run(&mut editor, &dir, &format!("GraphMove([{node}])"));
+        let elsewhere = r#"("machines[\"locomotion\"].states[\"air\"]", (420.0, 96.5))"#;
+        run(&mut editor, &dir, &format!("GraphMove([{elsewhere}])"));
         let layout = editor.graph_layout_shown().expect("the layout, open again");
         assert_eq!(editor.current().expect("current").id(), layout);
         assert_eq!(text_of(&editor).matches("node:").count(), 1, "{}", text_of(&editor));
+        assert!(
+            text_of(&editor).contains("420.0") && !text_of(&editor).contains("300.0"),
+            "{}",
+            text_of(&editor)
+        );
+    }
+
+    /// A move a script runs straight after the layout is closed, with no draw between, edits the layout opened
+    /// again, not the one closed.
+    #[test]
+    fn a_layout_closed_and_moved_with_no_draw_between_is_opened_again() {
+        let dir = TestDir::new("graph_closed_no_draw");
+        let mut editor = on_pair(&dir);
+        let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
+        let elsewhere = r#"("machines[\"locomotion\"].states[\"air\"]", (420.0, 96.5))"#;
+        run(&mut editor, &dir, &format!("GraphMove([{node}]), Save, Close, GraphMove([{elsewhere}])"));
+        let layout = editor.graph_layout_shown().expect("the layout, open again");
+        assert_eq!(editor.current().expect("current").id(), layout);
+        assert!(text_of(&editor).contains("420.0"), "{}", text_of(&editor));
+        run(&mut editor, &dir, "Save, Close, GraphDropStale");
+        let layout = editor.graph_layout_shown().expect("dropping stale places opens it again too");
+        assert_eq!(editor.current().expect("current").id(), layout, "and goes to it, a live document");
+        assert!(editor.current().expect("current").path().ends_with("pair.animgraph.layout.ron"));
     }
 }
 
@@ -2342,6 +2730,24 @@ mod docking {
         run(&mut editor, &dir, "Split(pane: Device, of: Preview, direction: Vertical)");
         assert_eq!(titles(&editor), Pane::ALL.len(), "it moved");
         assert_ne!(editor.shell().tree, before);
+        draw(&mut editor);
+    }
+
+    /// Graph closed, a graph opened puts it beside the timeline's tabs, the two halves of one split.
+    #[test]
+    fn a_pane_the_layout_lacks_opens_beside_the_tile_asked_for() {
+        let dir = TestDir::new("beside");
+        let path = dir.write("pair.animgraph.ron", include_str!("graphs/pair.animgraph.ron"));
+        let mut editor = editor(&dir, None);
+        run(&mut editor, &dir, "ClosePane(Graph)");
+        assert!(!editor.shell().is_open(Pane::Graph));
+        run(&mut editor, &dir, &format!("Open({:?})", path.display().to_string()));
+        let tiles = &editor.shell().tree.tiles;
+        let graph = editor.shell().find(Pane::Graph).expect("open again");
+        let timeline = editor.shell().find(Pane::Timeline).expect("open");
+        let tabs = tiles.parent_of(timeline).expect("the timeline's tabs");
+        let split = tiles.parent_of(graph).expect("a split");
+        assert_eq!(tiles.parent_of(tabs), Some(split), "beside the timeline's tabs, in one split");
         draw(&mut editor);
     }
 

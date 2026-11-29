@@ -10,21 +10,22 @@
 //! names it and the compiler names a refusal ([`AnimGraph::node_paths`]): the any node by its machine's own path.
 //! A node the layout doesn't place goes in a row below those it does, in the document's order.
 //!
-//! **A transition's identity** is its ends and its place among the transitions with the same ends (its
-//! [`Wire::lane`]), which an edit elsewhere in the machine leaves as it is: a wire selected or held keeps to its
+//! **A transition's identity** on the canvas is its ends and its place among the transitions with the same ends
+//! (its [`Wire::lane`]), which an edit elsewhere in the machine leaves as it is: a wire held keeps to its
 //! transition across an edit that renumbers the machine's list (the canvas finds it again by both). Of two between
-//! one pair, the one that goes first in the list is lane 0. A [`WireKey`] is the transition's place in its
-//! machine's list, good for one revision. No ID enters the document, so its format stays as it is.
+//! one pair, the one that goes first in the list is lane 0. The pane's selection keeps to its transitions by
+//! [`TransitionId`] instead. A [`WireKey`] is the transition's place in its machine's list, good for one revision.
+//! No ID enters the document, so its format stays as it is.
 //!
-//! **Edits** are the property pane's own steps, in a set gesture of one step: a connect adds a transition at the
-//! end of the machine's list (blank, as `AddEntry` makes one) and sets its `from`, `to` and `when`, [`NEW_WHEN`],
-//! a condition that never holds, so a new wire changes nothing that plays until its condition is written; a
-//! disconnect removes transitions, the latest first; a rewire sets a transition's `to`, keeping its condition and
-//! its place; a reorder moves a transition past its state's next or last one (`Document::reorder`); a move sets
-//! each node's place in the layout (`nodes[i].at[0]` and `[1]`, or a new place added as `AddEntry` adds one,
-//! then its `node` and `at`), making the sidecar first if there is none. The graph and its layout are documents
-//! of their own, each with its own history, and no edit here changes both: a move is a step of the layout's, an
-//! edit of the wires one of the graph's.
+//! **Edits** are the property pane's own steps, in a set gesture of one step, or in the gesture under way (a
+//! script's `Begin … End`): a connect adds a transition at the end of the machine's list (blank, as `AddEntry`
+//! makes one) and sets its `from`, `to` and `when`, [`NEW_WHEN`], a condition that never holds, so a new wire
+//! changes nothing that plays until its condition is written; a disconnect removes transitions, the latest first;
+//! a rewire sets a transition's `to`, keeping its condition and its place; a reorder moves a transition past its
+//! state's next or last one (`Document::reorder`); a move sets each node's place in the layout (`nodes[i].at[0]`
+//! and `[1]`, or a new place added as `AddEntry` adds one, then its `node` and `at`), making the sidecar first if
+//! there is none. The graph and its layout are documents of their own, each with its own history, and no edit
+//! here changes both: a move is a step of the layout's, an edit of the wires one of the graph's.
 
 use egui::{Color32, Pos2, Rect, pos2};
 use sapphire_anim::GraphSnapshot;
@@ -32,7 +33,7 @@ use sapphire_assets::AssetId;
 use sapphire_assets::graph::v2::{ANY_STATE, AnimGraph, LayerMotion, Motion};
 use sapphire_core::Name;
 use sapphire_document::graph_layout::GraphLayout;
-use sapphire_document::{DocumentSet, PropertyPath};
+use sapphire_document::{DocumentSet, PropertyPath, Step};
 
 use crate::canvas::{Node, NodeGraph, NodeKey, Port, PortRef, Side, Wire, WireKey, WireLook, node_size};
 
@@ -100,6 +101,8 @@ pub struct GraphView {
     rings: Vec<Option<Color32>>,
     live: Option<usize>,
     fired: Option<usize>,
+    /// The machine's start state's node, which a first fit too small for titles centres on.
+    focus: Option<usize>,
     /// The places the layout has that the graph doesn't, in the layout's order.
     stale: Vec<String>,
 }
@@ -130,11 +133,19 @@ pub fn state_path(machine: &str, state: &str) -> String {
     named(&format!("{}.states", machine_path(machine)), state)
 }
 
-/// The path of a machine's list of transitions, as a `PropertyPath` spells it, its name escaped: where the
-/// pane's edits are made.
+/// The path of a machine's list of transitions, built from its steps so any name is the machine's own: where
+/// the pane's edits are made.
 #[must_use]
-pub fn transitions_path(machine: &str) -> String {
-    format!("machines[{machine:?}].transitions")
+pub fn transitions_path(machine: &str) -> PropertyPath {
+    PropertyPath::root()
+        .join(Step::Field("machines".to_owned()))
+        .join(Step::Key(machine.to_owned()))
+        .join(Step::Field("transitions".to_owned()))
+}
+
+/// Field `field` of the entry at `at` of the list `list`.
+fn entry_field(list: &PropertyPath, at: usize, field: &str) -> PropertyPath {
+    list.join(Step::Index(at)).join(Step::Field(field.to_owned()))
 }
 
 impl GraphView {
@@ -163,6 +174,7 @@ impl GraphView {
             rings: Vec::new(),
             live: None,
             fired: None,
+            focus: None,
             stale: layout
                 .map(|layout| layout.stale(graph).into_iter().map(str::to_owned).collect())
                 .unwrap_or_default(),
@@ -227,6 +239,9 @@ impl GraphView {
         });
         for state in &machine.states {
             let path = state_path(name, &state.name);
+            if state.name == machine.start {
+                self.focus = Some(self.nodes.len());
+            }
             let start = if state.name == machine.start { " (start)" } else { "" };
             let (what, opens) = match &state.plays {
                 Motion::Machine(nested) => (format!(": machine {nested}"), Some(nested.clone())),
@@ -294,17 +309,22 @@ impl GraphView {
         }
     }
 
-    /// The node a problem at `path` falls under: a transition's by its `from`, anything else by the longest node
-    /// path that leads to it.
+    /// The node a problem at `path` falls under: a transition's by its `from`, or, when that names no state (a
+    /// typo the compiler refuses, whose wire isn't drawn), by its `to`, or else the machine's any node; anything
+    /// else by the longest node path that leads to it.
     fn node_under(&self, graph: &AnimGraph, path: &str) -> Option<usize> {
         if let Some(machine) = &self.machine {
             let list = format!("{}.transitions", machine_path(machine));
             if let Some(rest) = path.strip_prefix(&format!("{list}[")) {
                 let place: usize = rest.split(']').next()?.parse().ok()?;
-                let from =
-                    &graph.machines.iter().find(|each| &each.name == machine)?.transitions.get(place)?.from;
-                let node = if from == ANY_STATE { machine_path(machine) } else { state_path(machine, from) };
-                return self.nodes.iter().position(|each| each.path == node);
+                let transition =
+                    graph.machines.iter().find(|each| &each.name == machine)?.transitions.get(place)?;
+                let node = |state: &str| {
+                    let at =
+                        if state == ANY_STATE { machine_path(machine) } else { state_path(machine, state) };
+                    self.nodes.iter().position(|each| each.path == at)
+                };
+                return node(&transition.from).or_else(|| node(&transition.to)).or_else(|| node(ANY_STATE));
             }
         }
         let under = |node: &str| {
@@ -511,6 +531,10 @@ impl NodeGraph for GraphView {
         }
     }
 
+    fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
     fn wire_count(&self) -> usize {
         self.wires.len()
     }
@@ -584,9 +608,9 @@ fn path(text: &str) -> Result<PropertyPath, String> {
     text.parse::<PropertyPath>().map_err(|error| format!("`{text}` isn't a path: {error}"))
 }
 
-/// A string as RON spells it.
+/// A string as RON spells it: RON's own writer, since Rust's `{:?}` escapes what RON reads otherwise.
 fn quoted(text: &str) -> String {
-    format!("{text:?}")
+    ron::to_string(text).unwrap_or_else(|_| format!("{text:?}"))
 }
 
 /// A canvas coordinate as RON spells it.
@@ -594,32 +618,20 @@ fn number(value: f32) -> String {
     format!("{value:?}")
 }
 
-/// Runs `edit` on `id` as one set step under `label`, or takes it all back.
+/// Runs `edit` on `id` as one set step under `label`, or takes it all back: through [`DocumentSet::together`], as
+/// the editor's other edits of several steps go, so inside a gesture already under way (a script's `Begin … End`)
+/// it's part of that gesture's step rather than ending it.
 fn one_step(
     set: &mut DocumentSet,
     id: AssetId,
     label: &str,
     edit: impl FnOnce(&mut dyn sapphire_document::AnyDocument) -> Result<(), String>,
 ) -> Result<(), String> {
-    set.begin_gesture(label);
-    let result = match set.edit(id) {
-        Some(document) => edit(document),
-        None => Err("the document isn't open as text".to_owned()),
-    };
-    match result {
-        Ok(()) => {
-            set.end_gesture();
-            Ok(())
-        }
-        Err(why) => {
-            set.cancel_gesture();
-            Err(why)
-        }
-    }
+    set.together(label, |set| edit(set.edit(id).ok_or_else(|| "the document isn't open as text".to_owned())?))
 }
 
 /// The machine called `machine` in the graph `id`.
-fn machine_of<'a>(
+pub(crate) fn machine_of<'a>(
     set: &'a DocumentSet,
     id: AssetId,
     machine: &str,
@@ -650,9 +662,9 @@ pub fn connect(
     let at = shown.transitions.len();
     let list = transitions_path(machine);
     one_step(set, id, "connect", |document| {
-        document.insert_blank("add an entry", &path(&list)?).map_err(|error| error.to_string())?;
+        document.insert_blank("add an entry", &list).map_err(|error| error.to_string())?;
         for (field, value) in [("from", quoted(from)), ("to", quoted(to)), ("when", quoted(NEW_WHEN))] {
-            let field = path(&format!("{list}[{at}].{field}"))?;
+            let field = entry_field(&list, at, field);
             document
                 .set_spelled(&format!("edit {}", field), &field, &value)
                 .map_err(|error| error.to_string())?;
@@ -675,7 +687,7 @@ pub fn disconnect(set: &mut DocumentSet, id: AssetId, machine: &str, places: &[u
     one_step(set, id, "disconnect", |document| {
         for place in places {
             document
-                .remove_entry("remove an entry", &path(&format!("{list}[{place}]"))?)
+                .remove_entry("remove an entry", &list.join(Step::Index(place)))
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
@@ -698,10 +710,68 @@ pub fn rewire(
     if !shown.states.iter().any(|state| state.name == to) {
         return Err(format!("`{machine}` has no state `{to}`"));
     }
-    let field = path(&format!("{}[{place}].to", transitions_path(machine)))?;
+    let field = entry_field(&transitions_path(machine), place, "to");
     one_step(set, id, "rewire", |document| {
         document.set_spelled("edit to", &field, &quoted(to)).map(drop).map_err(|error| error.to_string())
     })
+}
+
+/// A transition as the pane's selection keeps it across edits, undo and redo (M6 T17b): its whole content (ends,
+/// condition, decay and rules), its place among the machine's transitions with the same content, and the place it
+/// was read at, with how many transitions the machine had then. It's found first at that place while the machine
+/// has as many transitions and either the one there has its content or the list differs from the one it was read
+/// from at that place alone: an edit of its own in place and its undo and redo, even one that made it another's
+/// twin, and a twin made ahead of it doesn't take its place. Then by its content, which outlives a reorder and its
+/// undo, where its place in the list and its lane don't. Last, when no transition has that content, at the place
+/// it was read at while the machine has as many transitions as then: it and another place both changed between
+/// two reads (a reload, or two edits with no draw between).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionId {
+    pub content: sapphire_assets::graph::v2::Transition,
+    pub nth: usize,
+    /// Where it was when read, and how many transitions the machine had then.
+    pub place: usize,
+    pub count: usize,
+}
+
+impl TransitionId {
+    /// The transition at `place` of `machine`.
+    #[must_use]
+    pub fn of(machine: &sapphire_assets::graph::v2::Machine, place: usize) -> Option<Self> {
+        let at = machine.transitions.get(place)?;
+        let nth = machine.transitions[..place].iter().filter(|other| *other == at).count();
+        Some(Self { content: at.clone(), nth, place, count: machine.transitions.len() })
+    }
+
+    /// Its place in `machine`, if it has one. `read` must be the machine's transitions as they were when this id
+    /// was read ([`TransitionId::of`]), which the first rule holds the list against.
+    #[must_use]
+    pub fn place_in(
+        &self,
+        machine: &sapphire_assets::graph::v2::Machine,
+        read: &[sapphire_assets::graph::v2::Transition],
+    ) -> Option<usize> {
+        let transitions = &machine.transitions;
+        let counted = transitions.len() == self.count && self.place < self.count;
+        let only_here = || {
+            read.len() == transitions.len()
+                && transitions
+                    .iter()
+                    .zip(read)
+                    .enumerate()
+                    .all(|(at, (now, was))| at == self.place || now == was)
+        };
+        if counted && (transitions[self.place] == self.content || only_here()) {
+            return Some(self.place);
+        }
+        transitions
+            .iter()
+            .enumerate()
+            .filter(|(_, each)| **each == self.content)
+            .nth(self.nth)
+            .map(|(at, _)| at)
+            .or_else(|| counted.then_some(self.place))
+    }
 }
 
 /// Where `machine`'s transition at `place` goes moved `by` places among its state's transitions (−1 is one
@@ -721,9 +791,10 @@ pub fn reordered(machine: &sapphire_assets::graph::v2::Machine, place: usize, by
     Some(same[target])
 }
 
-/// Moves `machine`'s transition at `place` `by` places among its state's transitions by swapping it with the one
-/// it passes, so every transition between them (another state's, or `*`'s, which the player tries in the same
-/// list) keeps its place: two `Document::reorder`s, one step. Its new place is returned.
+/// Moves `machine`'s transition at `place` one place (`by` is −1 or 1) among its state's transitions by swapping
+/// it with the one it passes, so every transition between them (another state's, or `*`'s, which the player tries
+/// in the same list) keeps its place: two `Document::reorder`s, one step. Its new place is returned. Any other
+/// `by` is refused: a swap of two that aren't neighbours among the state's would move the one passed as well.
 pub fn reorder(
     set: &mut DocumentSet,
     id: AssetId,
@@ -731,19 +802,23 @@ pub fn reorder(
     place: usize,
     by: i32,
 ) -> Result<usize, String> {
+    if !matches!(by, -1 | 1) {
+        return Err(format!("a reorder moves a transition one place, by -1 or 1, not {by}"));
+    }
     let shown = machine_of(set, id, machine)?;
     let to = reordered(shown, place, by)
         .ok_or_else(|| format!("transition {place} of `{machine}` can't move {by} among its state's"))?;
-    let list = path(&transitions_path(machine))?;
-    let document = set.get_mut::<AnimGraph>(id).ok_or("the graph isn't open")?;
+    let list = transitions_path(machine);
     let (low, high) = (place.min(to), place.max(to));
-    document
-        .together("reorder", |document| {
-            document.reorder("reorder", &list, low, high)?;
-            // The one at `high` is a place earlier now: it goes where `low`'s was.
-            document.reorder("reorder", &list, high - 1, low)
-        })
-        .map_err(|error| error.to_string())?;
+    one_step(set, id, "reorder", |document| {
+        let document = document
+            .as_any_mut()
+            .downcast_mut::<sapphire_document::Document<AnimGraph>>()
+            .ok_or("the document isn't a graph")?;
+        document.reorder("reorder", &list, low, high).map_err(|error| error.to_string())?;
+        // The one at `high` is a place earlier now: it goes where `low`'s was.
+        document.reorder("reorder", &list, high - 1, low).map(drop).map_err(|error| error.to_string())
+    })?;
     Ok(to)
 }
 
@@ -821,6 +896,23 @@ pub fn drop_stale(set: &mut DocumentSet, graph: AssetId, layout: AssetId) -> Res
 mod tests {
     use super::*;
 
+    /// The selected transition and another both changed between two reads (a reload, or two edits with no draw
+    /// between): no transition has its content and the list changed at more than its place, so the place it was
+    /// read at stands for it while the count holds, and nothing does once it changes.
+    #[test]
+    fn a_transition_changed_with_another_between_reads_is_found_at_its_place() {
+        let graph =
+            AnimGraph::from_document(include_str!("../tests/graphs/pair.animgraph.ron")).expect("it reads");
+        let machine = &graph.machines[0];
+        let id = TransitionId::of(machine, 0).expect("transition 0");
+        let mut changed = machine.clone();
+        changed.transitions[0].when = "!grounded && true".to_owned();
+        changed.transitions[1].when = "grounded && true".to_owned();
+        assert_eq!(id.place_in(&changed, &machine.transitions), Some(0), "at its place");
+        changed.transitions.pop();
+        assert_eq!(id.place_in(&changed, &machine.transitions), None, "the count changed");
+    }
+
     /// A state whose name has a quote in it is keyed as the compiler and `node_paths` spell it, so a problem at
     /// it rings it and a place the pane writes for it isn't stale.
     #[test]
@@ -839,6 +931,52 @@ mod tests {
         };
         assert!(layout.stale(&graph).is_empty(), "{:?}", layout.stale(&graph));
         // Its transitions' edits go to a path the property pane reads.
-        assert!(transitions_path("lo\"co").parse::<PropertyPath>().is_ok());
+        assert!(transitions_path("lo\"co").to_string().parse::<PropertyPath>().is_ok());
+    }
+
+    /// A transition whose `from` names no state (the compiler's refusal is at its `from`) stands on its `to`
+    /// state's node, or on the any node when that names none either: its problem rings a node and its row finds
+    /// one, though its wire isn't drawn.
+    #[test]
+    fn a_transition_from_no_state_falls_under_its_to_state_else_the_any_node() {
+        let text = include_str!("../tests/graphs/pair.animgraph.ron").replacen(
+            "from: \"air\",\n                        to: \"land\"",
+            "from: \"aer\",\n                        to: \"land\"",
+            1,
+        );
+        let graph = AnimGraph::from_document(&text).expect("it reads");
+        let scope = ["locomotion".to_owned()];
+        let at = |field: &str| format!("{}.transitions[1].{field}", machine_path("locomotion"));
+        let problems = [(at("from"), "`aer`: no such state".to_owned())];
+        let view = GraphView::build(&graph, None, &scope, &problems, 1);
+        let key = view.node_at_path(&graph, &at("from")).expect("a node");
+        assert_eq!(view.path_of(key), Some(state_path("locomotion", "land").as_str()), "its `to` state");
+        assert_eq!(view.problems_of(key), ["`aer`: no such state"]);
+        let ringed = (0..view.node_count()).find(|&at| view.node(at).key == key).map(|at| view.node(at).ring);
+        assert_eq!(ringed, Some(Some(PROBLEM)), "ringed");
+        assert_eq!(view.wire_count(), 4, "its wire isn't drawn");
+        // Neither end a state: the any node.
+        let text = text.replacen(
+            "to: \"land\",\n                        when: \"grounded\"",
+            "to: \"lnd\",\n                        when: \"grounded\"",
+            1,
+        );
+        let graph = AnimGraph::from_document(&text).expect("it reads");
+        let view = GraphView::build(&graph, None, &scope, &problems, 1);
+        let key = view.node_at_path(&graph, &at("from")).expect("a node");
+        assert_eq!(view.path_of(key), Some(machine_path("locomotion").as_str()), "the any node");
+        assert_eq!(view.problems_of(key), ["`aer`: no such state"]);
+    }
+
+    /// A machine and states named with a combining mark and a control character are edited where they are, and
+    /// their names written as they are: paths from steps, values by RON's writer.
+    #[test]
+    fn names_with_a_combining_mark_and_a_control_character_are_edited_as_named() {
+        let name = "e\u{301}\u{7}";
+        let path = transitions_path(name);
+        assert_eq!(path.steps()[1], Step::Key(name.to_owned()));
+        assert_eq!(path.to_string().parse::<PropertyPath>().as_ref(), Ok(&path), "it reads back as itself");
+        assert_eq!(entry_field(&path, 2, "to").steps()[3..], [Step::Index(2), Step::Field("to".to_owned())]);
+        assert_eq!(ron::from_str::<String>(&quoted(name)).as_deref(), Ok(name), "{}", quoted(name));
     }
 }

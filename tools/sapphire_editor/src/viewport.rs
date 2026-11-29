@@ -593,19 +593,52 @@ pub struct ViewportPane {
     look_status: Option<String>,
     /// A tier the look-dev stage couldn't build, and the tier that draws on, for the picker to go back to.
     look_refused: Option<(TierId, TierId)>,
-    /// What the graph-posed character's graph did as of the last frame drawn, for the graph pane (M6 T17b): taken
-    /// from the stage each frame it draws ([`Scene::graph_snapshot`](sapphire_stage::scene::Scene::graph_snapshot)),
-    /// with nothing allocated.
+    /// What the graph-posed character's graph did as of the last pass drawn, for the graph pane (M6 T17b): taken
+    /// from the stage each pass it draws, with nothing allocated, from the player [`GraphSource`] names.
     graph: sapphire_anim::GraphSnapshot,
-    /// Whether the last frame drawn had a character playing a graph to take it from.
-    graph_live: bool,
+    /// Where `graph` came from in the last pass, or why nothing is live.
+    graph_source: GraphSource,
+}
+
+/// Where the viewport's live graph state came from in its last pass, or why there's none (M6 T17b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GraphSource {
+    /// The viewport drew no stage in the last pass: it's behind a tab, closed or standing one.
+    #[default]
+    NotDrawn,
+    /// The viewport drew in the last pass but stood no fight: it shows the look-dev stage, has no cook, waits on
+    /// one, or failed to stand.
+    NoStage,
+    /// Its stage has no character playing a graph.
+    NoCharacter,
+    /// The character's presentation player ([`Scene::graph_snapshot`](sapphire_stage::scene::Scene::graph_snapshot)).
+    Presentation,
+    /// The fixed step's history, for a fighter it poses, whose presentation player plays nothing (M6 A9):
+    /// [`Fight::fixed_graph_snapshot`](game_combat::fight::Fight::fixed_graph_snapshot).
+    FixedStep,
+    /// A fighter the fixed step poses, before its first step.
+    FixedNotStepped,
+}
+
+impl GraphSource {
+    /// Whether the snapshot is live.
+    #[must_use]
+    pub const fn is_live(self) -> bool {
+        matches!(self, Self::Presentation | Self::FixedStep)
+    }
 }
 
 impl ViewportPane {
     /// What the viewport's graph-posed character's graph did as of the last frame drawn, if one played a graph.
     #[must_use]
     pub fn graph_snapshot(&self) -> Option<&sapphire_anim::GraphSnapshot> {
-        self.graph_live.then_some(&self.graph)
+        self.graph_source.is_live().then_some(&self.graph)
+    }
+
+    /// Where the snapshot came from in the last pass, or why there's none.
+    #[must_use]
+    pub const fn graph_source(&self) -> GraphSource {
+        self.graph_source
     }
 
     /// The pane, with `pointer` taking the pointer first, given the camera the last frame drew with and where the
@@ -914,9 +947,9 @@ impl StageView {
         frame: ViewportFrame<'_>,
     ) {
         let ViewportFrame { pane, open, content, cooked, moves, zone, timeline, screen, look, now } = frame;
-        // Live only from a pass that draws a fight's stage (M6 T17b): a pane behind a tab, closed or on another
-        // stage has no live graph state, whatever it last read.
-        pane.graph_live = false;
+        // Live only from a pass that draws a stage with a graph character (M6 T17b): a pane behind a tab, closed
+        // or standing has no live graph state, whatever it last read.
+        pane.graph_source = GraphSource::NotDrawn;
         if !open {
             self.close(painter, pane);
             return;
@@ -935,6 +968,8 @@ impl StageView {
             return;
         };
         pane.look_status = None;
+        // Drawn: until a stage is drawn, the pane shows the look-dev stage, has no cook, waits on one or failed.
+        pane.graph_source = GraphSource::NoStage;
         if let Some(look) = look.filter(|_| self.run.is_none()) {
             // The look-dev stage is the only one up while it shows.
             self.stage = None;
@@ -1371,12 +1406,21 @@ impl StageView {
             let aspect = size.0 as f32 / size.1 as f32;
             pane.camera = Some(ViewCamera::of(&stage.scene.camera().camera_data(aspect)));
         }
-        // A fighter the fixed step poses has a graph player that plays nothing (M6 A9): it shows no live state.
-        let fixed = stage
-            .scene
-            .graph_character()
-            .is_some_and(|character| stage.show.fight.show.posed_by_fixed_step(character));
-        pane.graph_live = !fixed && stage.scene.graph_snapshot(&mut pane.graph);
+        // A fighter the fixed step poses has a presentation player that plays nothing (M6 A9): its state is the
+        // fixed history's.
+        let fight = &stage.show.fight;
+        pane.graph_source = match stage.scene.graph_character() {
+            None => GraphSource::NoCharacter,
+            Some(character) if fight.show.posed_by_fixed_step(character) => {
+                if fight.fixed_graph_snapshot(character, &mut pane.graph) {
+                    GraphSource::FixedStep
+                } else {
+                    GraphSource::FixedNotStepped
+                }
+            }
+            Some(_) if stage.scene.graph_snapshot(&mut pane.graph) => GraphSource::Presentation,
+            Some(_) => GraphSource::NoCharacter,
+        };
         // A pass that laid out no image has this from the next, which `settling` asks for.
         pane.texture = self.texture;
         pane.settling = self.settling > 0 || playing.is_some();

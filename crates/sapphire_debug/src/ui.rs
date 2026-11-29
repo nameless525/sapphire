@@ -765,6 +765,21 @@ fn audio(ui: &mut Ui, stats: &sapphire_audio::AudioStats) {
             ),
         );
         row(ui, "  Decoded", format!("{} KiB of sound", stats.decoded_bytes / 1024));
+        let streams = &stats.streams;
+        row(
+            ui,
+            "  Streams",
+            format!(
+                "{} of {} open, {} underruns; {} KiB of rings (in Decoded), {} KiB of Ogg; decoding at {:.2}% of \
+                 real time",
+                streams.open,
+                streams.rings,
+                streams.underruns,
+                streams.ring_bytes / 1024,
+                streams.encoded_bytes / 1024,
+                streams.decode_load() * 100.0
+            ),
+        );
         let occlusion = &stats.occlusion;
         row(
             ui,

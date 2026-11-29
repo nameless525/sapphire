@@ -183,8 +183,9 @@ impl<O: Output> KiraBackend<O> {
     }
 
     /// Has the audio-IO worker run `start` first as it starts (M6 U8a): how an app sets its scheduling class
-    /// (`sapphire_platform::set_thread_class`), which this crate can't name. It keeps the default class, as the other
-    /// IO workers do (M6 J3): it fills rings only a sixth of a second deep, and a lower class starved decoding under load. Called before the first streamed sound; a worker already running keeps its class.
+    /// (`sapphire_platform::start_worker` with `WorkerKind::Stream`, M6 J3: the default class, since it fills rings
+    /// a sixth of a second deep, and at utility a loaded machine starves a worker), which this crate can't name.
+    /// Called before the first streamed sound; a worker already running keeps its class.
     pub fn set_stream_start(&mut self, start: fn()) {
         self.stream_start = Some(start);
     }

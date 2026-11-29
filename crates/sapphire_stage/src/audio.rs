@@ -296,6 +296,13 @@ pub struct DeviceAudio {
     report_in: f32,
 }
 
+/// The audio-IO worker's start (M6 J3): the class the platform gives a stream worker (`WorkerKind::Stream`, the
+/// default class: at utility a loaded machine starved the job system's IO workers, and a stream's ring is 171 ms
+/// deep), counted apart from the job system's pools.
+fn start_stream_worker() {
+    sapphire_platform::start_worker(sapphire_platform::WorkerKind::Stream);
+}
+
 impl DeviceAudio {
     /// `--cue`'s cue on the device. `None`, logged, if the OS won't set up audio.
     pub fn new(
@@ -349,7 +356,8 @@ impl DeviceAudio {
     /// mixer made and the sounds handed to it, which a [`DeviceOpening`] does on the warm-up pool.
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
-        let Ok(backend) = KiraBackend::<CpalOutput>::new(());
+        let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
+        backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         system.set_output_profile(output_profile(FormFactor::CURRENT));
         system.set_dynamic_range(DynamicRange::default());
@@ -838,7 +846,8 @@ impl OfflineAudio {
     }
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
-        let Ok(backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
+        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
+        backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         add_loaded(&mut system, loaded)?;
         Ok(Self {

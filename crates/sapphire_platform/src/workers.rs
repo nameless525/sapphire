@@ -1,5 +1,5 @@
-//! The job system's workers as the OS sees them (M6 J3): the class each kind is scheduled in, and which of them
-//! Android's hint session names beside the frame thread.
+//! The job system's workers and the audio-IO worker as the OS sees them (M6 J3): the class each kind is scheduled
+//! in, and which of them Android's hint session names beside the frame thread.
 //!
 //! `sapphire_jobs` sits beside this crate, not above it, so it can't call here: it runs a start hook an app
 //! gives it first on each worker, and the app's hook calls [`start_worker`] with the worker's kind. That sets the
@@ -13,6 +13,7 @@
 //! | [`WorkerKind::Frame`] | compute: work a frame waits on | user-interactive, as the frame thread of an app the user started | named |
 //! | [`WorkerKind::Io`] | async compute: decodes, IO and other long-running tasks | default | not named |
 //! | [`WorkerKind::Compile`] | warm-up: pipeline compiles no frame waits on | default | not named |
+//! | [`WorkerKind::Stream`] | none: `sapphire_audio`'s audio-IO worker, refilling streamed sounds' rings (M6 U8a) | default | not named |
 //!
 //! On macOS a thread nothing classed runs at the default class whatever the class of the thread that started it
 //! (M5 X3), so before this a frame's encoders recorded on threads the scheduler ranks below the frame thread it
@@ -20,13 +21,14 @@
 //! they ran before: at utility (the M6 plan's first choice) a busy machine starved them behind its other work,
 //! and a load screen, a boot and a texture's stream wait on them. On this Mac at a load of about 20, M6 J3's
 //! `zero_hitches` decoded its title's sounds in 3.0 s with them at utility, failing the lane, and in 88 ms at
-//! default; M5 X3 measured a warm-up pool at utility booting slower on a quieter machine.
+//! default; M5 X3 measured a warm-up pool at utility booting slower on a quieter machine. The audio-IO worker
+//! stays at default for the same reason: its rings hold 171 ms. It counts as its own kind, apart from the pools.
 
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use crate::cores::{ThreadClass, set_thread_class};
 
-/// What a job system's worker does, which decides its class and whether the hint session hears it.
+/// What a worker does, which decides its class and whether the hint session hears it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorkerKind {
     /// The compute pool's: the frame's own work (animation, culling, its encoders), which a frame waits on.
@@ -35,17 +37,23 @@ pub enum WorkerKind {
     Io,
     /// The warm-up pool's: pipeline compiles that no frame waits on.
     Compile,
+    /// The audio-IO worker's (`sapphire_audio`, M6 U8a), which the stage starts through `set_stream_start`: no
+    /// pool's, so its count stands apart from theirs.
+    Stream,
 }
 
+/// How many kinds of worker there are.
+const KINDS: usize = 4;
+
 impl WorkerKind {
-    pub const ALL: [Self; 3] = [Self::Frame, Self::Io, Self::Compile];
+    pub const ALL: [Self; KINDS] = [Self::Frame, Self::Io, Self::Compile, Self::Stream];
 
     /// The class a worker of this kind asks for.
     #[must_use]
     pub fn class(self) -> ThreadClass {
         match self {
             Self::Frame => ThreadClass::UserInteractive,
-            Self::Io | Self::Compile => ThreadClass::Default,
+            Self::Io | Self::Compile | Self::Stream => ThreadClass::Default,
         }
     }
 
@@ -56,6 +64,7 @@ impl WorkerKind {
             Self::Frame => "frame",
             Self::Io => "io",
             Self::Compile => "compile",
+            Self::Stream => "stream",
         }
     }
 
@@ -69,8 +78,8 @@ impl WorkerKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerClasses {
     /// By [`WorkerKind`], in [`WorkerKind::ALL`]'s order.
-    pub started: [u32; 3],
-    pub classed: [u32; 3],
+    pub started: [u32; KINDS],
+    pub classed: [u32; KINDS],
 }
 
 impl WorkerClasses {
@@ -82,8 +91,8 @@ impl WorkerClasses {
 }
 
 impl std::fmt::Display for WorkerClasses {
-    /// `frame 9 of 9 user-interactive, io 2 of 2 default, compile 9 of 9 default`: the workers whose class took
-    /// of those that started, by kind.
+    /// `frame 9 of 9 user-interactive, io 2 of 2 default, compile 9 of 9 default, stream 1 of 1 default`: the
+    /// workers whose class took of those that started, by kind.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (at, kind) in WorkerKind::ALL.into_iter().enumerate() {
             let (started, classed) = self.of(kind);
@@ -94,11 +103,12 @@ impl std::fmt::Display for WorkerClasses {
     }
 }
 
-static STARTED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-static CLASSED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static STARTED: [AtomicU32; KINDS] = [const { AtomicU32::new(0) }; KINDS];
+static CLASSED: [AtomicU32; KINDS] = [const { AtomicU32::new(0) }; KINDS];
 
-/// Run first on each of a job system's workers as it starts, from an app's start hook: asks for `kind`'s class,
-/// counts the worker, and records a frame worker's thread for Android's hint session. Allocates nothing.
+/// Run first on each of a job system's workers as it starts, from an app's start hook, and on the audio-IO
+/// worker: asks for `kind`'s class, counts the worker, and records a frame worker's thread for Android's hint
+/// session. Allocates nothing.
 pub fn start_worker(kind: WorkerKind) {
     STARTED[kind.index()].fetch_add(1, Ordering::Relaxed);
     if set_thread_class(kind.class()) {
@@ -112,7 +122,7 @@ pub fn start_worker(kind: WorkerKind) {
 /// The workers started so far by kind, and those whose class took.
 #[must_use]
 pub fn worker_classes() -> WorkerClasses {
-    let read = |counts: &[AtomicU32; 3]| counts.each_ref().map(|count| count.load(Ordering::Relaxed));
+    let read = |counts: &[AtomicU32; KINDS]| counts.each_ref().map(|count| count.load(Ordering::Relaxed));
     WorkerClasses { started: read(&STARTED), classed: read(&CLASSED) }
 }
 
@@ -219,6 +229,7 @@ mod tests {
         assert_eq!(WorkerKind::Frame.class(), ThreadClass::UserInteractive);
         assert_eq!(WorkerKind::Io.class(), ThreadClass::Default);
         assert_eq!(WorkerKind::Compile.class(), ThreadClass::Default);
+        assert_eq!(WorkerKind::Stream.class(), ThreadClass::Default);
     }
 
     /// The thread table keeps what it's given in order, skips a slot taken but not yet written, and drops what
@@ -248,10 +259,10 @@ mod tests {
 
     #[test]
     fn the_counts_read_by_kind() {
-        let classes = WorkerClasses { started: [9, 2, 9], classed: [9, 2, 0] };
+        let classes = WorkerClasses { started: [9, 2, 9, 1], classed: [9, 2, 0, 1] };
         assert_eq!(
             classes.to_string(),
-            "frame 9 of 9 user-interactive, io 2 of 2 default, compile 0 of 9 default"
+            "frame 9 of 9 user-interactive, io 2 of 2 default, compile 0 of 9 default, stream 1 of 1 default"
         );
     }
 }

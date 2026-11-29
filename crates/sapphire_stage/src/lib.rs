@@ -144,7 +144,8 @@ pub(crate) const LOG_TARGET: &str = "sapphire::stage";
 /// [`WorkerKind`](sapphire_platform::WorkerKind) that the game and the sandbox share, so the sandbox's probes
 /// class their workers as the game does: each in its kind's class through `sapphire_platform::start_worker`,
 /// the compute pool's as the frame's, in Android's hint session. The stage holds it because it sits over both
-/// `sapphire_jobs` and `sapphire_platform`, siblings that can't name each other.
+/// `sapphire_jobs` and `sapphire_platform`, siblings that can't name each other; it starts the audio-IO
+/// worker the same way (`audio.rs`).
 #[must_use]
 pub fn worker_starts() -> sapphire_jobs::ThreadStarts {
     use sapphire_platform::{WorkerKind, start_worker};

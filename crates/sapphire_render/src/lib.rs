@@ -1003,7 +1003,7 @@ pub use lights::capsule_bins::{BINNED_CAPSULES, CapsuleBinStats, UNBINNED_CAPSUL
 pub use lights::{LightPath, LightStats, MAX_LIGHTS};
 pub use materials::MaterialHandle;
 #[doc(hidden)]
-pub use measure::{CharacterSwitches, MaterialRead, MeasuredPixels};
+pub use measure::{CharacterSwitches, HullShadow, MaterialRead, MeasuredPixels};
 pub use memory_ledger::{LEDGER_ROWS, LedgerRow, MemoryLedger};
 pub use mesh_pool::{MeshHandle, MeshPoolStats};
 pub use pipeline_builds::{

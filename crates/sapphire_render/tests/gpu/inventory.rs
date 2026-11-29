@@ -22,7 +22,7 @@ use sapphire_pipeline::pack::pack_cooked;
 use sapphire_pipeline::samples;
 use sapphire_render::quality::TierTable;
 use sapphire_render::{
-    CharacterSwitches, MaterialRead, PipelineInventory, PipelineStats, RenderSettings, Renderer,
+    CharacterSwitches, HullShadow, MaterialRead, PipelineInventory, PipelineStats, RenderSettings, Renderer,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -323,6 +323,7 @@ fn the_measurement_switches_build_every_tiers_inventory_and_nothing_more() {
         light_cap: Some(0),
         one_received_slot: true,
         no_hull_shadow: true,
+        hull_shadow: HullShadow::Both,
         unlit_hulls: true,
         one_ramp_row: true,
         material_read: MaterialRead::Whole,

@@ -38,10 +38,10 @@
 // line's normal; in regions with a sphere weight, faces' and hair's, that normal turns toward the
 // head sphere's by the weight, as their surfaces' do), by the material's lighting weight. Lines
 // darken at night and take the light's tint, and go into a cast shadow with their surface (M1
-// R4: `cast_shadow_at`, a face's whole). Local lights don't reach them; outline hulls cast no
-// shadow. Where the material has a control map its material ID picks the region's color per
-// pixel, as on the surface; the width scale is the vertex's region's (the vertex stage reads no
-// textures). Alpha is the character's, post's character mask (M1 P2): 0 on a character's line,
+// R4: the cascades' in one read since M6 P2, `cascade_visibility_once`; a face's whole). Local
+// lights don't reach them; outline hulls cast no shadow. Where the material has a control map its
+// material ID picks the region's color per pixel, as on the surface; the width scale is the
+// vertex's region's (the vertex stage reads no textures). Alpha is the character's, post's character mask (M1 P2): 0 on a character's line,
 // as on the character it outlines, so the line belongs to the character's bloom, and 1 on an
 // unlisted instance's. Last, the line fogs like its surface (M1 W3): its character's share of the
 // frame's fog at the hull.
@@ -243,16 +243,24 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
     let rig = characters[in.character].rig;
     // A cast shadow (M1 R4) joins the occlusion as on the surface, so a line goes into the shadow
-    // tone with it: a face's whole (the face pass's) with the other characters' at the hull (M5
-    // L12), as the face takes them, any other surface's at the hull. Both are computed and one
-    // selected, without a branch around the lookups (as for WARP below).
-    // A line priced without them (M6 B6's switches) takes none.
+    // tone with it: a face's whole (the face pass's), any other surface's the cascades' at the hull
+    // in one read (M6 P2, `cascade_visibility_once`). A dark line 1 to 5 pixels wide shows no
+    // penumbra, and another character's shadow (M5 L12) is a soft darkening the line's own dark
+    // hides, so lines take neither the cascades' tent nor the received slots. Both are computed and
+    // one selected, without a branch around the read (as for WARP below).
+    // A line priced without them (M6 B6's switches) takes none; `--hull-shadow both` prices the
+    // path before P2, the cascades' tent and the received slots, selected as they were.
     var shadow = 1.0;
     if !MEASURE_NO_HULL_SHADOW && !MEASURE_UNLIT_HULLS {
         let face = materials[material].modes.z == CHARACTER_SURFACE_FACE;
-        let at_hull = cast_shadow_at(in.world_position, in.world_normal, in.character);
-        let received = received_visibility(in.world_position, safe_normalize(in.world_normal), in.character);
-        shadow = select(at_hull, face_shadow(in.character) * received, face);
+        if MEASURE_HULL_SHADOW_BOTH {
+            let at_hull = cast_shadow_at(in.world_position, in.world_normal, in.character);
+            let received = received_visibility(in.world_position, safe_normalize(in.world_normal), in.character);
+            shadow = select(at_hull, face_shadow(in.character) * received, face);
+        } else {
+            let at_hull = cascade_visibility_once(in.world_position, safe_normalize(in.world_normal));
+            shadow = select(at_hull, face_shadow(in.character), face);
+        }
     }
     let x = split_input(dot(safe_normalize(in.world_normal), rig.key_direction.xyz), in.occlusion * shadow, SHADOW_BIAS_NEUTRAL);
     let split = materials[material].split.xy;

@@ -800,15 +800,18 @@ fn quad_any(passes: bool) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Shadows (M1 R4, `sapphire_render::shadows`): the world key light's cascades, which hold
 // environment casters alone, and each character's own shadow, a tile of the character atlas
-// (desktop) or its capsule. Receivers call one of two functions:
+// (desktop) or its capsule. Receivers call one of three functions:
 // - `shadow_visibility()`: environment surfaces, which take the cascades and every character's
 //   own shadow;
 // - `cascade_visibility()`: character surfaces, which take the cascades, and the few other
 //   characters' shadows the shadow planner chose for them (M5 L12, `received_visibility` in
 //   anime_character.wgsl, through `character_map_lookup` and `capsule_lookup`), never their own,
-//   so a character never shadows itself.
-// Both return the key light's visibility, 1 lit and 0 shadowed, a smooth field (a tent filter)
-// for the receiver's light split or terminator to threshold into a clean edge. Shadows are
+//   so a character never shadows itself;
+// - `cascade_visibility_once()`: outline hulls' lines (M6 P2), which take the cascades alone in
+//   one 2 × 2 compare read, with no tent, no character's map and no capsule.
+// Each returns the key light's visibility, 1 lit and 0 shadowed, the first two a smooth field (a
+// tent filter) for the receiver's light split or terminator to threshold into a clean edge, the
+// third the hardware's 2 × 2 filter, as a line a few pixels wide needs. Shadows are
 // colored, never black: the receivers tint them (environment.wgsl keeps `frame.shadow_tint`
 // there; characters go into their authored shade tones).
 // Everything is a branch on `SHADOWS`, a pipeline constant, so pipelines without shadows compile
@@ -1022,6 +1025,46 @@ fn cascade_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
         return mix(visibility, 1.0, fade);
     }
     return 1.0;
+}
+
+// `cascade_visibility` in one read (M6 P2), for an outline hull's line (outline.wgsl): the first
+// cascade that holds the point, at `cascade_lookup`'s normal offset and depth bias, read once through
+// the comparison sampler's 2 × 2 filter, with no tent and no blend into the next cascade. A dark line
+// 1 to 5 pixels wide shows no penumbra, so its shadow needs the edge's place and not its softness. The
+// cascade is found without a read and the one read is taken whichever holds the point, then weighed
+// out where none does: no read behind a per-pixel branch and no early return (WARP's compiler,
+// outline.wgsl). `normal` is the surface's geometric normal, unit length.
+fn cascade_visibility_once(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    var visibility = 1.0;
+    if SHADOWS {
+        let count = min(shadows.counts.x, MAX_SHADOW_CASCADES);
+        let reach = shadows.camera.w;
+        let fade = smoothstep(reach * SHADOW_FADE_START, reach, distance(position, shadows.camera.xyz));
+        let n_dot_l = dot(normal, shadows.light_z.xyz);
+        let slope = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
+        let p = light_space(position);
+        let n = light_space(normal);
+        var held = false;
+        var layer = 0u;
+        var uv = vec2<f32>(0.5, 0.5);
+        var depth = 0.0;
+        for (var index = 0u; index < count; index++) {
+            let cascade = shadows.cascades[index];
+            let texel = cascade.area.w;
+            let at = p + n * (texel * shadow_offset_texels(slope));
+            let at_uv = vec2<f32>(0.5, 0.5) + (at.xy - cascade.area.xy) * cascade.area.z * vec2<f32>(1.0, -1.0);
+            let edge = max(abs(at_uv.x - 0.5), abs(at_uv.y - 0.5)) / (0.5 - SHADOW_EDGE_TEXELS / cascade.depth.z);
+            if !held && edge <= 1.0 {
+                held = true;
+                layer = index;
+                uv = at_uv;
+                depth = saturate((at.z + texel * SHADOW_DEPTH_BIAS) * cascade.depth.x + cascade.depth.y);
+            }
+        }
+        let lit = textureSampleCompareLevel(shadow_cascades, shadow_sampler, uv, layer, depth);
+        visibility = select(1.0, mix(lit, 1.0, fade), held);
+    }
+    return visibility;
 }
 
 // Character map `index`'s filtered visibility at light-space `p` on a surface with light-space

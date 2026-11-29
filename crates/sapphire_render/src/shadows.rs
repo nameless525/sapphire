@@ -134,7 +134,9 @@
 //! # Receiving
 //!
 //! `frame.wgsl` holds the receivers' functions, which every shader that shades by the key light
-//! calls: `shadow_visibility()` for environment surfaces, `cascade_visibility()` for characters.
+//! calls: `shadow_visibility()` for environment surfaces, `cascade_visibility()` for characters, and
+//! `cascade_visibility_once()` for outline hulls' lines (M6 P2), the cascades alone in one compare
+//! read, so a shipping line takes no character's map and no capsule.
 //!
 //! - **Selection:** a point takes the first cascade whose square holds it with room for the
 //!   filter, so cached cascades (drawn from where the camera was) are selected by what they
@@ -168,9 +170,10 @@
 //!   axis, against a radius that softens with distance). No map, no pass. At most
 //!   [`MAX_CAPSULES`] (64) with capsules by cluster on, the default, and 16 with them off
 //!   (`RenderSettings::capsule_bins`, M5 L18): each frame the CPU marks which capsules can reach
-//!   each light cluster (`lights::capsule_bins`), and an environment, foliage or outline pixel
-//!   multiplies only its cluster's, in index order, which with 16 or fewer is the plain loop's
-//!   every byte. A crowd's ambient characters ([`ShadowRole::Ambient`](crate::ShadowRole)) cast
+//!   each light cluster (`lights::capsule_bins`), and an environment or foliage pixel multiplies
+//!   only its cluster's, in index order, which with 16 or fewer is the plain loop's every byte
+//!   (outline pixels did too until M6 P2; a shipping line now takes no capsule, and only the dev
+//!   arm `HullShadow::Both` reads them). A crowd's ambient characters ([`ShadowRole::Ambient`](crate::ShadowRole)) cast
 //!   their capsules on desktop too, leaving the maps to the named ones.
 //!
 //! # Characters shadowing each other (M5 L12)

@@ -3,7 +3,8 @@
 //!
 //! - **Switches** ([`CharacterSwitches`]) each take one term of the character pixel away, or make it
 //!   cheaper, so a bench can price it against the shipping pixel: the rim, the local lights' loop and a
-//!   cap on it, the received character shadows past the first slot, the hull's shadow, the hull's light,
+//!   cap on it, the received character shadows past the first slot, the hull's shadow, the hull's shadow
+//!   as it was before M6 P2 (that package's arm, [`HullShadow::Both`]), the hull's light,
 //!   the second ramp row at full night, the material reads' second level, the hair styles not drawn,
 //!   `face_margin`'s maths and the control map. Each is a pipeline-overridable constant (`MEASURE_*` in
 //!   `anime_character.wgsl`) whose default is the shipping pipeline's, so a switch at its default
@@ -52,6 +53,19 @@ pub enum MaterialRead {
     Whole,
 }
 
+/// How an outline hull's line takes the key light's cast shadow ([`CharacterSwitches::hull_shadow`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HullShadow {
+    /// One hardware-filtered compare read of the cascade that holds the point, a face's line the face's
+    /// shadow alone, and no other character's shadow (m6-plan P2, `cascade_visibility_once` in
+    /// `frame.wgsl`): the shipping line.
+    #[default]
+    One,
+    /// The path before P2, for its probe's before: the cascades' tent and blend and the received slots, and
+    /// a face's line its face's shadow and its received slots, both computed and one selected.
+    Both,
+}
+
 /// The measurement switches for the anime character pixel (M6 B6). The default is the shipping pixel: every
 /// switch off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +81,8 @@ pub struct CharacterSwitches {
     pub one_received_slot: bool,
     /// Outline hulls skip their cast and received shadows (m6-plan P2).
     pub no_hull_shadow: bool,
+    /// How outline hulls take their shadow (m6-plan P2's arm): `Both` is the line before P2.
+    pub hull_shadow: HullShadow,
     /// Outline hulls are their line's color, unlit and unshadowed (m6-plan P2's next probe).
     pub unlit_hulls: bool,
     /// A frame at full night reads the ramp's deep row alone (m6-plan P3).
@@ -93,6 +109,7 @@ pub(crate) mod override_constant {
     pub const ONE_RECEIVED_SLOT: &str = "MEASURE_ONE_RECEIVED_SLOT";
     pub const NO_HULL_SHADOW: &str = "MEASURE_NO_HULL_SHADOW";
     pub const UNLIT_HULLS: &str = "MEASURE_UNLIT_HULLS";
+    pub const HULL_SHADOW_BOTH: &str = "MEASURE_HULL_SHADOW_BOTH";
     pub const ONE_RAMP_ROW: &str = "MEASURE_ONE_RAMP_ROW";
     pub const MATERIAL_READ: &str = "MEASURE_MATERIAL_READ";
     pub const ONE_HAIR_STYLE: &str = "MEASURE_ONE_HAIR_STYLE";
@@ -101,13 +118,14 @@ pub(crate) mod override_constant {
 
     /// Every one, in the order [`super::CharacterSwitches::constants`] gives them.
     #[cfg(test)]
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 12] = [
         NO_RIM,
         NO_LOCAL_LIGHTS,
         LIGHT_CAP,
         ONE_RECEIVED_SLOT,
         NO_HULL_SHADOW,
         UNLIT_HULLS,
+        HULL_SHADOW_BOTH,
         ONE_RAMP_ROW,
         MATERIAL_READ,
         ONE_HAIR_STYLE,
@@ -124,6 +142,7 @@ impl CharacterSwitches {
         light_cap: None,
         one_received_slot: false,
         no_hull_shadow: false,
+        hull_shadow: HullShadow::One,
         unlit_hulls: false,
         one_ramp_row: false,
         material_read: MaterialRead::TwoLevels,
@@ -147,6 +166,7 @@ impl CharacterSwitches {
             (name::ONE_RECEIVED_SLOT, self.one_received_slot),
             (name::NO_HULL_SHADOW, self.no_hull_shadow),
             (name::UNLIT_HULLS, self.unlit_hulls),
+            (name::HULL_SHADOW_BOTH, self.hull_shadow == HullShadow::Both),
             (name::ONE_RAMP_ROW, self.one_ramp_row),
             (name::ONE_HAIR_STYLE, self.one_hair_style),
             (name::FACE_LIGHT_CONSTANT, self.face_light_constant),
@@ -537,6 +557,7 @@ mod tests {
             light_cap: Some(0),
             one_received_slot: true,
             no_hull_shadow: true,
+            hull_shadow: HullShadow::Both,
             unlit_hulls: true,
             one_ramp_row: true,
             material_read: MaterialRead::Whole,
@@ -580,6 +601,8 @@ mod tests {
         assert_eq!(fractional.constants(), [(override_constant::MATERIAL_READ, 1.0)]);
         let capped = CharacterSwitches { light_cap: Some(8), ..CharacterSwitches::SHIPPING };
         assert_eq!(capped.constants(), [(override_constant::LIGHT_CAP, 8.0)]);
+        let before = CharacterSwitches { hull_shadow: HullShadow::Both, ..CharacterSwitches::SHIPPING };
+        assert_eq!(before.constants(), [(override_constant::HULL_SHADOW_BOTH, 1.0)]);
     }
 
     /// Every constant is one the programs that take them declare, as a bool or a u32 whose default is the

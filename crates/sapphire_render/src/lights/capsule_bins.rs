@@ -17,7 +17,8 @@
 //! - **The texture:** one `Rgba32Uint` texel per cluster (shadows' words in r and g, AO's in b and
 //!   a), [`TEXTURE_SIZE`] texels: tile x across, and tile y + 9 × slice down, so a row is 256 bytes
 //!   and copies from a buffer without padding. Group 0 binds it at [`FRAME_BINDING`] for both frame
-//!   groups (the anime character family's environment instances and outlines take the shadows),
+//!   groups (the anime character family's environment instances take the shadows; since M6 P2 a
+//!   shipping outline takes none, only the dev arm `HullShadow::Both` does),
 //!   read with `textureLoad`, which every backend has without a feature or a raised limit. A uniform
 //!   array was ruled out: 3,456 clusters × 16 bytes is 54 KiB, past the 16 KiB a downlevel device
 //!   allows; so was a storage buffer, since the characters' fragment stage has none left (M5 L1).

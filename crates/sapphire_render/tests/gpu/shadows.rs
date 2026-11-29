@@ -30,10 +30,10 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     BloomParams, CameraData, CharacterBody, CharacterFace, CharacterGi, CharacterInstance, CharacterLighting,
-    ColorGrade, DirectionalLight, FramePacketRing, InstanceId, LightLatch, MaterialDrive, MaterialHandle,
-    MeshHandle, MeshInstance, Msaa, PostParams, RenderError, RenderSettings, RenderStats, Renderer,
-    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, ShadowFilter, ShadowSettings, SkyGradient,
-    ToneCurve, ViewData, Vignette,
+    CharacterSwitches, ColorGrade, DirectionalLight, FramePacketRing, HullShadow, InstanceId, LightLatch,
+    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderError, RenderSettings,
+    RenderStats, Renderer, ShaderError, ShaderFile, ShaderSources, ShaderUpdate, ShadowFilter,
+    ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, TransientDesc, wgpu};
 
@@ -986,51 +986,120 @@ fn a_pose_past_its_bounds_keeps_its_shadow() {
     assert!(committed.shaded_at(under), "its committed shadow at rest: {:?}", committed.at(under));
 }
 
+/// The canopy's sphere with a lit green line (M1 C4: the key light through the split and the shadow tone), as a
+/// character, the slab's shadow over its top. With `slab_a_character`, the slab is listed as a character with its
+/// own body, so it casts no cascade shadow and the sphere receives its shadow as another character's (M5 L12).
+fn lined_canopy(settings: RenderSettings, name: &str, slab_a_character: bool) -> Frame {
+    let mut scene = canopy(settings);
+    if slab_a_character {
+        let body = CharacterBody::capsule(Vec3::new(-0.5, 1.85, 0.0), Vec3::new(0.5, 1.85, 0.0), 0.8);
+        scene.harness.character(scene.slab, body, None);
+    }
+    let lined = AnimeCharacterMaterial {
+        regions: vec![CharacterRegion {
+            shade_color: SHADE,
+            outline_color: [0.0, 1.0, 0.0],
+            ..CharacterRegion::default()
+        }],
+        outline: Outline { width: 6.0, z_offset: 0.0, albedo: 0.0, lighting: 1.0, ..Outline::default() },
+        ..surface(0.0)
+    };
+    let place = Mat4::from_scale_rotation_translation(Vec3::splat(0.5), Quat::IDENTITY, Vec3::Y);
+    let sphere = scene.harness.add(&sphere(), &lined, place);
+    scene.harness.removed.push(scene.sphere);
+    let body = CharacterBody::capsule(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 1.5, 0.0), 0.5);
+    scene.harness.character(sphere, body, None);
+    let frame = scene.harness.render();
+    frame.dump(&format!("outline-{name}"));
+    frame
+}
+
+/// Whether a pixel is the line's: pure green × its tone, where the surfaces are grey or blue.
+fn is_line(rgb: [f32; 3]) -> bool {
+    rgb[1] > 0.02 && rgb[0] < 0.01 && rgb[2] < 0.01
+}
+
+/// Whether the line shows in a pixel at all: alone or blended with its surface's edge, green over both other
+/// channels, where a lit surface is grey and a shaded one blue over green.
+fn shows_line(rgb: [f32; 3]) -> bool {
+    rgb[1] > rgb[0].max(rgb[2]) + 0.02
+}
+
+/// The mean green of [`lined_canopy`]'s line pixels in the sphere's upper half, under the slab (the line's edge
+/// pixels blend with the black sky, so tones are compared as a ratio).
+fn line_under_the_slab(frame: &Frame) -> f32 {
+    let top = frame.pixel_of(Vec3::new(0.0, 1.5, 0.0)).expect("in view").1;
+    let middle = frame.pixel_of(Vec3::Y).expect("in view").1;
+    let (mut sum, mut count) = (0.0, 0);
+    for y in top.saturating_sub(12)..middle {
+        for x in 0..SIZE as usize {
+            let rgb = frame.linear(x, y);
+            if is_line(rgb) {
+                sum += rgb[1];
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 20, "the line's pixels: {count}");
+    sum / count as f32
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn lit_outlines_go_into_a_cast_shadow_with_their_surface() {
-    // The canopy's sphere with a lit green line (M1 C4: the key light through the split and the
-    // shadow tone), as a character: the slab's shadow over its top takes the line on its top into
-    // the shadow tone with the surface, where with shadows off it stays lit. Line pixels are
-    // the ones without red or blue: the line is pure green × its tone, the surfaces grey or blue
-    // (the line's edge pixels blend with the black sky, so tones are compared as a ratio).
-    let line = |settings: RenderSettings, name: &str| {
-        let mut scene = canopy(settings);
-        let lined = AnimeCharacterMaterial {
-            regions: vec![CharacterRegion {
-                shade_color: SHADE,
-                outline_color: [0.0, 1.0, 0.0],
-                ..CharacterRegion::default()
-            }],
-            outline: Outline { width: 6.0, z_offset: 0.0, albedo: 0.0, lighting: 1.0, ..Outline::default() },
-            ..surface(0.0)
-        };
-        let place = Mat4::from_scale_rotation_translation(Vec3::splat(0.5), Quat::IDENTITY, Vec3::Y);
-        let sphere = scene.harness.add(&sphere(), &lined, place);
-        scene.harness.removed.push(scene.sphere);
-        let body = CharacterBody::capsule(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 1.5, 0.0), 0.5);
-        scene.harness.character(sphere, body, None);
-        let frame = scene.harness.render();
-        frame.dump(&format!("outline-{name}"));
-        // The mean green of the line's pixels in the sphere's upper half, under the slab.
-        let top = frame.pixel_of(Vec3::new(0.0, 1.5, 0.0)).expect("in view").1;
-        let middle = frame.pixel_of(Vec3::Y).expect("in view").1;
-        let (mut sum, mut count) = (0.0, 0);
-        for y in top.saturating_sub(12)..middle {
-            for x in 0..SIZE as usize {
-                let [r, g, b] = frame.linear(x, y);
-                if g > 0.02 && r < 0.01 && b < 0.01 {
-                    sum += g;
-                    count += 1;
-                }
-            }
-        }
-        assert!(count > 20, "the line's pixels: {count}");
-        sum / count as f32
-    };
-    let (lit, shadowed) = (line(RenderSettings::default(), "off"), line(desktop(), "on"));
+    // The slab's shadow over the sphere's top takes the line on its top into the shadow tone with the surface,
+    // where with shadows off it stays lit.
+    let lit = line_under_the_slab(&lined_canopy(RenderSettings::default(), "off", false));
+    let shadowed = line_under_the_slab(&lined_canopy(desktop(), "on", false));
     let ratio = shadowed / lit;
     assert!((ratio - SHADE[1]).abs() < 0.08, "the shade tone's share of the lit line: {shadowed} / {lit}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn lines_take_the_cascades_shadow_in_one_read_on_every_filter() {
+    // M6 P2: a hull's line takes the cascades in one compare read, on the desktops' 5 × 5 tent and the phones'
+    // 3 × 3 alike, and no other character's shadow; the path before it (`HullShadow::Both`, the tent and the
+    // received slots) stays a switch away. Either way the line under the slab goes into the shade tone with its
+    // surface, the slab's shadow being the cascades'. With the slab a character, its shadow is a received one: on
+    // desktop from its map and on phones from its capsule, it takes the line into the shade tone under `both` and
+    // leaves it lit under the one read, so an arm left unwired or swapped fails here. The arms differ only on the
+    // line's pixels and the edge pixels it shares with its sphere, since the switch reaches no surface's program.
+    let lit = line_under_the_slab(&lined_canopy(RenderSettings::default(), "off", false));
+    let switches = CharacterSwitches { hull_shadow: HullShadow::Both, ..CharacterSwitches::SHIPPING };
+    for (tier, settings) in [("desktop", receiving(desktop(), 4)), ("mobile", receiving(mobile(), 2))] {
+        let before = RenderSettings { character_switches: switches, ..settings };
+        for (arm, settings) in [("one", settings), ("both", before)] {
+            let ratio = line_under_the_slab(&lined_canopy(settings, &format!("{tier}-{arm}"), false)) / lit;
+            assert!(
+                (ratio - SHADE[1]).abs() < 0.08,
+                "{tier} {arm}: the shade tone's share of the lit line: {ratio}"
+            );
+        }
+        let one = lined_canopy(settings, &format!("{tier}-one-received"), true);
+        let both = lined_canopy(before, &format!("{tier}-both-received"), true);
+        let (one_line, both_line) = (line_under_the_slab(&one) / lit, line_under_the_slab(&both) / lit);
+        assert!(one_line > 0.9, "{tier}: the one read takes no other character's shadow: {one_line}");
+        assert!(
+            (both_line - SHADE[1]).abs() < 0.08,
+            "{tier}: `both` takes the slab's shadow into the shade tone: {both_line}"
+        );
+        // A pixel the line shows in or touches, in either frame.
+        let by_line = |x: usize, y: usize| {
+            let near = |at: usize| at.saturating_sub(1)..(at + 2).min(SIZE as usize);
+            near(x).any(|x| near(y).any(|y| shows_line(one.linear(x, y)) || shows_line(both.linear(x, y))))
+        };
+        let mut kept = 0;
+        for (index, (a, b)) in one.pixels.iter().zip(&both.pixels).enumerate() {
+            let (x, y) = (index % SIZE as usize, index / SIZE as usize);
+            if a != b {
+                assert!(by_line(x, y), "{tier}: ({x}, {y}) {a:?} {b:?}, off the line");
+            } else if !by_line(x, y) {
+                kept += 1;
+            }
+        }
+        assert!(kept > (SIZE * SIZE / 2) as usize, "{tier}: the frame's other pixels: {kept}");
+    }
 }
 
 #[test]

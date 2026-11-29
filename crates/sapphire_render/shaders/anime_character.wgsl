@@ -326,6 +326,9 @@ override MEASURE_FACE_LIGHT_CONSTANT: bool = false;
 override MEASURE_NO_HULL_SHADOW: bool = false;
 // Outline hulls are their line color, unlit and unshadowed (outline.wgsl).
 override MEASURE_UNLIT_HULLS: bool = false;
+// Outline hulls take the shadow path before M6 P2: the cascades' tent and the received slots, both
+// computed, one selected (outline.wgsl), not the cascades' one read.
+override MEASURE_HULL_SHADOW_BOTH: bool = false;
 // The control map is never read, as if unbound: each pixel takes its vertex's region and the neutral
 // mask, bias and threshold (m6-plan K4's probe; surfaces and hulls).
 override MEASURE_CONTROL_UNBOUND: bool = false;
@@ -516,8 +519,8 @@ fn cast_shadow(in: CharacterVaryings) -> f32 {
 }
 
 // `cast_shadow` at `position`, on a surface whose geometric normal is `normal` (any length), of an
-// instance whose character entry is `character`: the outline shader's lit lines take it too
-// (outline.wgsl), so a line goes into a cast shadow with its surface.
+// instance whose character entry is `character`. The outline shader's lines take the cascades' in
+// one read instead (M6 P2, `cascade_visibility_once`), and this only under `MEASURE_HULL_SHADOW_BOTH`.
 fn cast_shadow_at(position: vec3<f32>, normal: vec3<f32>, character: u32) -> f32 {
     if !SHADOWS {
         return 1.0;

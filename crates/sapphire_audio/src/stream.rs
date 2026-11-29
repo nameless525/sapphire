@@ -33,11 +33,13 @@
 //! allocations and 3.2 MiB a second of a 44.1 kHz stereo stream (each packet's working buffers and samples), and
 //! 7,500 and 700 KiB to read a file's headers, at each open and each time round a loop (`tests/allocations.rs`).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::Duration;
 
+use sapphire_assets::AssetId;
 use sapphire_assets::sound::{Sound, SoundError, VorbisPackets};
 use sapphire_time::Stopwatch;
 
@@ -70,6 +72,154 @@ pub const SEEK_FRAMES: usize = 96_000;
 
 /// How long [`Streams::settle`] waits for the worker at most.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The shortest sound, or loop region, that streams (M6 U8b): one under it is held whole. Each stream reads its
+/// file's headers at its open and at each seam, 7,500 allocations and 700 KiB on the worker, which a region under a
+/// second pays more than once a second; and held whole it costs little more than the ring it would take (a second of
+/// mono at 48 kHz is 96,000 bytes as 16-bit samples, a ring 65,536), so streaming it saves next to nothing.
+pub const SHORTEST_STREAMED: Duration = Duration::from_secs(1);
+
+/// The longest lead-in before a loop's region that streams (M6 U8b), a phone's figure: a loop whose region starts
+/// past it is held whole. At each seam the worker decodes the file again from its start to the region's, while the
+/// voice plays its ring, 171 ms of stereo at 48 kHz: about 50 s of lead-in on an unloaded Apple M5 core
+/// ([`SEEK_FRAMES`]), and a fifth of that on a phone's efficiency core, which is what a stream has to hold on the
+/// tiers it ships to.
+pub const LONGEST_LEAD_IN: Duration = Duration::from_secs(10);
+
+/// What a sound plays as in a game (M6 U8b), which says whether it streams ([`Holding::of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundUse {
+    /// An effect cue's sound: short, fired often and many at once, so held whole; a ring each would empty the
+    /// pool in a fight.
+    Effect,
+    /// A voice line's sound, played from its start, once at a time.
+    Line,
+    /// A sound played round a loop whose region starts `lead_in` frames in: a score's stem, which loops whole
+    /// (`lead_in` 0).
+    Loop {
+        /// The frames before the loop's region, decoded again at each seam.
+        lead_in: u32,
+    },
+}
+
+/// What uses a sound (M6 U8b): what [`SoundUses`] reads its use from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsedBy {
+    /// An effect cue: any cue a show's table names, a voice line's cue too.
+    Effect,
+    /// A voice line's cue, in no show's table.
+    Line,
+    /// A score, its stems.
+    Score,
+}
+
+impl UsedBy {
+    /// What a cue is to its sounds, the stage's mapping and every test's that holds sounds as the game does: one a
+    /// show's table names is an effect cue, even if a voice line says it too; one only a voice line says is a line's.
+    #[must_use]
+    pub fn of_cue(in_a_table: bool) -> Self {
+        if in_a_table { Self::Effect } else { Self::Line }
+    }
+}
+
+/// Each sound's [`SoundUse`] as the game holds it (M6 U8b), from what uses it: the stage's one way to decide, and
+/// what the tests that hold the shipped sounds as the game does call. An effect wins wherever a sound is both an
+/// effect's and a line's or a score's, so it's held whole; a score's stem loops whole (`lead_in` 0); a line's
+/// sound is a line's.
+#[derive(Clone, Debug, Default)]
+pub struct SoundUses {
+    uses: HashMap<AssetId, SoundUse>,
+    /// The effects' sounds a line or a score uses too: held whole because an effect shares them.
+    shared: HashSet<AssetId>,
+}
+
+impl SoundUses {
+    /// The uses of every sound `users` name, each user with its sounds.
+    pub fn of<S: IntoIterator<Item = AssetId>>(users: impl IntoIterator<Item = (UsedBy, S)>) -> Self {
+        let mut by: HashMap<AssetId, [bool; 3]> = HashMap::new();
+        for (user, sounds) in users {
+            for sound in sounds {
+                by.entry(sound).or_default()[user as usize] = true;
+            }
+        }
+        let mut uses = Self::default();
+        for (sound, [effect, line, score]) in by {
+            let used = if effect {
+                if line || score {
+                    uses.shared.insert(sound);
+                }
+                SoundUse::Effect
+            } else if score {
+                SoundUse::Loop { lead_in: 0 }
+            } else {
+                SoundUse::Line
+            };
+            uses.uses.insert(sound, used);
+        }
+        uses
+    }
+
+    /// The use of `sound`: an effect's if nothing named it.
+    #[must_use]
+    pub fn of_sound(&self, sound: AssetId) -> SoundUse {
+        self.uses.get(&sound).copied().unwrap_or(SoundUse::Effect)
+    }
+
+    /// Whether `sound` is held whole only because an effect shares it with a line or a score.
+    #[must_use]
+    pub fn shared(&self, sound: AssetId) -> bool {
+        self.shared.contains(&sound)
+    }
+}
+
+/// Whether the mixer is given a sound to stream or decoded whole (M6 U8b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// Streamed: never decoded whole, a ring of the pool's for each voice of it.
+    Streamed,
+    /// Decoded whole, and why.
+    Whole(WholeBecause),
+}
+
+/// Why a sound is held whole (M6 U8b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WholeBecause {
+    /// It's an effect's ([`SoundUse::Effect`]).
+    Effect,
+    /// It, or its loop's region, is under [`SHORTEST_STREAMED`].
+    Short,
+    /// Its loop's lead-in passes [`LONGEST_LEAD_IN`].
+    LeadIn,
+}
+
+impl Holding {
+    /// The rule (M6 U8b), from the cooked sound's own fields: a score's stems and the voice lines' sounds stream,
+    /// but for one under [`SHORTEST_STREAMED`] (or whose loop's region is) and a loop whose lead-in passes
+    /// [`LONGEST_LEAD_IN`]; an effect's sound is held whole.
+    #[must_use]
+    pub fn of(sound: &Sound, used: SoundUse) -> Self {
+        let rate = f64::from(sound.sample_rate.max(1));
+        let seconds = |frames: u32| Duration::from_secs_f64(f64::from(frames) / rate);
+        let (lead_in, region) = match used {
+            SoundUse::Effect => return Self::Whole(WholeBecause::Effect),
+            SoundUse::Line => (0, sound.frames),
+            SoundUse::Loop { lead_in } => (lead_in, sound.frames.saturating_sub(lead_in)),
+        };
+        if seconds(region) < SHORTEST_STREAMED {
+            Self::Whole(WholeBecause::Short)
+        } else if seconds(lead_in) > LONGEST_LEAD_IN {
+            Self::Whole(WholeBecause::LeadIn)
+        } else {
+            Self::Streamed
+        }
+    }
+
+    /// Whether it streams.
+    #[must_use]
+    pub fn streams(self) -> bool {
+        self == Self::Streamed
+    }
+}
 
 /// What the streams have done (M6 U8a, rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -643,6 +793,38 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../content/third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
         Arc::new(Sound::from_vorbis(std::fs::read(path).unwrap()).unwrap())
+    }
+
+    /// M6 U8b: stems and lines stream, effects never; a sound or a loop's region under a second, and a loop whose
+    /// lead-in passes a phone's bound, are held whole.
+    #[test]
+    fn stems_and_lines_stream_but_short_sounds_and_long_lead_ins() {
+        const RATE: u32 = 48_000;
+        let sound = |seconds: f64| Sound {
+            sample_rate: RATE,
+            channels: 1,
+            frames: (seconds * f64::from(RATE)) as u32,
+            vorbis: Vec::new(),
+            mouth: None,
+        };
+        let stem = SoundUse::Loop { lead_in: 0 };
+        let lead_in = |seconds: f64| SoundUse::Loop { lead_in: (seconds * f64::from(RATE)) as u32 };
+        let cases = [
+            (8.0, stem, Holding::Streamed),
+            (2.0, SoundUse::Line, Holding::Streamed),
+            (1.0, SoundUse::Line, Holding::Streamed),
+            (0.99, SoundUse::Line, Holding::Whole(WholeBecause::Short)),
+            (0.5, stem, Holding::Whole(WholeBecause::Short)),
+            (30.0, SoundUse::Effect, Holding::Whole(WholeBecause::Effect)),
+            (20.0, lead_in(10.0), Holding::Streamed),
+            (20.0, lead_in(10.01), Holding::Whole(WholeBecause::LeadIn)),
+            // A region under a second, past a lead-in well inside the bound.
+            (3.0, lead_in(2.5), Holding::Whole(WholeBecause::Short)),
+        ];
+        for (seconds, used, expected) in cases {
+            assert_eq!(Holding::of(&sound(seconds), used), expected, "{seconds} s used as {used:?}");
+        }
+        assert_eq!(LONGEST_LEAD_IN.as_secs(), 10, "a fifth of the M5's 50 s");
     }
 
     /// A worker that dies breaks every open stream, so its voice ends; opens no more; and a wait to settle

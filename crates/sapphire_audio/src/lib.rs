@@ -21,6 +21,8 @@
 //! - **Streams** (M6 U8a): a sound added to be streamed ([`AudioSystem::add_streamed_sound`]) stays its cooked file,
 //!   and each voice of it reads a ring of a pool of [`MAX_STREAMS`] that one audio-IO worker keeps filled, decoding
 //!   the file as it plays; it plays what the whole sound would, sample for sample, and counts in [`StreamStats`].
+//!   Which sounds stream is one rule over the cooked fields ([`Holding::of`], M6 U8b): a score's stems and the voice
+//!   lines' sounds, but for one under [`SHORTEST_STREAMED`] and a loop whose lead-in passes [`LONGEST_LEAD_IN`].
 //! - **Cue playback** ([`AudioSystem`]): a [`Cue`](sapphire_assets::cue::Cue)'s variation, picked
 //!   from randomness the caller owns ([`CueRandom`], [`CueRng`]), and voices placed by distance and
 //!   side from the [`Listener`], following their [`Emitter`] by [`EmitterId`].
@@ -129,7 +131,10 @@ pub use music::{LEAD_SECONDS, MusicRequest};
 pub use output::{CpalOutput, OfflineOutput, Output, device_opens};
 pub use rng::{CueRandom, CueRng};
 pub use rooms::{Room, RoomShape, Rooms, Space};
-pub use stream::{MAX_STREAMS, RING_SAMPLES, SEEK_FRAMES, STREAM_WAKE, StreamStats};
+pub use stream::{
+    Holding, LONGEST_LEAD_IN, MAX_STREAMS, RING_SAMPLES, SEEK_FRAMES, SHORTEST_STREAMED, STREAM_WAKE,
+    SoundUse, SoundUses, StreamStats, UsedBy, WholeBecause,
+};
 pub use system::{
     AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine, LineRequest,
     Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS,

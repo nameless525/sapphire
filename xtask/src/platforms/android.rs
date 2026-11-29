@@ -1539,14 +1539,20 @@ esac
             assert!(dir.join("adb.probed").is_file(), "the process was probed before its log arrived");
             assert!(dir.join("adb.ready").is_file(), "the death marker followed the log write");
         }
-        let pid = fs::read_to_string(dir.join("adb.pid")).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("the Unix kill command");
-        assert!(!alive.success(), "the fake logcat process outlived follow_logcat");
+        // A bound can give up before the fake's shell has run its first line, on a loaded machine,
+        // and then it wrote no pid: `follow_logcat` killed and reaped it, so it's gone.
+        match fs::read_to_string(dir.join("adb.pid")) {
+            Ok(pid) => {
+                let alive = Command::new("kill")
+                    .args(["-0", pid.trim()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .expect("the Unix kill command");
+                assert!(!alive.success(), "the fake logcat process outlived follow_logcat");
+            }
+            Err(why) => assert!(surface_bound.is_some(), "the fake logcat wrote no pid: {why}"),
+        }
         drop(fake);
         // Checked within the turn, before another test makes it again.
         assert!(!dir.exists(), "the fake adb's directory outlived it");

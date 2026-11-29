@@ -36,8 +36,8 @@
 use std::time::Duration;
 
 use sapphire_anim::{
-    ArchivedClip, CharacterPose, SPRING_TICK_HZ, SpringBones, SpringFrame, SpringPace, SpringWork,
-    StaggerQuality, Substeps, root_motion,
+    ArchivedClip, CharacterPose, RagdollQuality, RagdollWork, SPRING_TICK_HZ, SpringBones, SpringFrame,
+    SpringPace, SpringWork, StaggerQuality, Substeps, root_motion,
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Frustum, Mat4, Sphere, Vec3};
@@ -49,6 +49,7 @@ use sapphire_world::light_rig::CharacterLightRig;
 use crate::extract::{RenderPose, RenderTransform};
 use crate::ik::IkDriver;
 use crate::lookdev::FigureJoints;
+use crate::ragdolls::{RagdollDriver, RagdollSlots};
 use crate::scene::Figure;
 
 /// How a fight's springs run and enter, for the sandbox's `--spring-interval`, `--spring-close` and
@@ -307,6 +308,9 @@ pub struct ClipPlayer {
     teleports: u32,
     /// Its IK, with `--ik on`.
     ik: Option<IkDriver>,
+    /// Its ragdoll (M6 A10), with `--ragdoll-drop`: while it holds a slot it poses the character, and the
+    /// clip, IK and root motion wait.
+    ragdoll: Option<RagdollDriver>,
 }
 
 impl ClipPlayer {
@@ -324,6 +328,7 @@ impl ClipPlayer {
             springs_on: true,
             teleports: 0,
             ik: None,
+            ragdoll: None,
         }
     }
 
@@ -384,6 +389,28 @@ impl ClipPlayer {
     /// Whether it solves IK.
     pub(crate) fn has_ik(&self) -> bool {
         self.ik.is_some()
+    }
+
+    /// This player, able to fall as a ragdoll ([`RagdollDriver::ask`]).
+    #[must_use]
+    pub fn with_ragdoll(self, ragdoll: RagdollDriver) -> Self {
+        Self { ragdoll: Some(ragdoll), ..self }
+    }
+
+    /// Its ragdoll, for whatever asks for a drop or hands the pose back.
+    pub fn ragdoll_mut(&mut self) -> Option<&mut RagdollDriver> {
+        self.ragdoll.as_mut()
+    }
+
+    /// Whether its ragdoll has work this frame, standing at `transform`, whatever the clip's position
+    /// does.
+    pub(crate) fn ragdoll_due(&self, transform: &Mat4) -> bool {
+        self.ragdoll.as_ref().is_some_and(|ragdoll| ragdoll.is_due(transform))
+    }
+
+    /// Whether its ragdoll holds the pose, so the clip and its IK wait.
+    pub(crate) fn ragdoll_holds(&self) -> bool {
+        self.ragdoll.as_ref().is_some_and(RagdollDriver::is_active)
     }
 
     /// Its pose, as of its last evaluation.
@@ -521,7 +548,9 @@ impl ClipPlayer {
         let (position, lap) = self.position(clip, ticks);
         if lap != self.lap {
             self.lap = lap;
-            if self.root_motion && loop_teleports(clip) {
+            // Not while a ragdoll holds the pose: the clip's laps run on under it, and a lying body's
+            // springs would start over on each.
+            if self.root_motion && loop_teleports(clip) && !self.ragdoll_holds() {
                 self.teleports += 1;
                 if let Some(springs) = &mut self.springs {
                     springs.reset();
@@ -588,13 +617,51 @@ pub(crate) struct Evaluation<'a> {
     /// What its springs did.
     pub(crate) spring_work: SpringWork,
     pub(crate) spring_time: Duration,
+    /// How its ragdoll steps, and the stage's ragdolls against the tier's cap (M6 A10).
+    pub(crate) ragdoll_quality: RagdollQuality,
+    pub(crate) ragdoll_slots: &'a mut RagdollSlots,
+    /// What its ragdoll did.
+    pub(crate) ragdoll_work: RagdollWork,
+    pub(crate) ragdoll_time: Duration,
 }
 
 impl Evaluation<'_> {
-    /// Samples `clip`, finishes the pose, runs the springs and hands it over. Allocates nothing.
+    /// Samples `clip`, or steps the ragdoll that holds the pose instead, finishes the pose, runs the
+    /// springs and hands it over. Allocates nothing.
     pub(crate) fn run(&mut self, clip: &ArchivedClip) {
         let player = &mut *self.player;
-        if let Some(position) = self.position {
+        let mut moved = false;
+        let transform = self.transform.0;
+        if let Some(ragdoll) = player.ragdoll.as_mut().filter(|ragdoll| ragdoll.is_due(&transform)) {
+            let started = Stopwatch::start();
+            // Where the clip plays, or where it was last drawn while it holds still (a clip held at its
+            // end), so a drop asked for then starts.
+            let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
+            let (wrote, work) = ragdoll.frame(
+                &mut player.pose,
+                clip,
+                self.position.or(drawn),
+                self.ticks,
+                &self.transform.0,
+                self.ragdoll_quality,
+                self.ragdoll_slots,
+            );
+            self.ragdoll_work = work;
+            self.ragdoll_time = started.elapsed();
+            if wrote {
+                player.pose.finish();
+                let figure = player.joints.moving(&player.pose);
+                *self.figure = figure;
+                self.rig.head = figure.head;
+                moved = true;
+            }
+        }
+        if let Some(ragdoll) = player.ragdoll.as_mut() {
+            ragdoll.note_place(self.ticks, &self.transform.0);
+        }
+        let held = player.ragdoll.as_ref().is_some_and(RagdollDriver::is_active);
+        if let Some(position) = self.position.filter(|_| !held) {
+            moved = true;
             player.pose.sample(clip, position);
             if player.root_motion {
                 let root = root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
@@ -611,8 +678,7 @@ impl Evaluation<'_> {
         if let Some(springs) = &mut player.springs {
             let started = Stopwatch::start();
             // On the ground its IK's feet stand on, while they show at all (M5 C2).
-            let due =
-                self.position.is_some() || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0));
+            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0));
             if self.springs_run && due && springs.pace() != SpringPace::Wait {
                 let ik = player.ik.as_ref().filter(|ik| self.floor && ik.feet_weight() > 0.0);
                 springs.set_floor(ik.and_then(|ik| ik.spring_floor(&mut player.pose, self.transform.0)));
@@ -620,13 +686,13 @@ impl Evaluation<'_> {
             let frame = SpringFrame {
                 world_from_model: Affine3A::from_mat4(self.transform.0),
                 ticks: self.ticks,
-                pose_moved: self.position.is_some(),
+                pose_moved: moved,
                 active: self.springs_run,
             };
             self.spring_work = springs.update(&mut player.pose, &frame);
             self.spring_time = started.elapsed();
         }
-        if self.position.is_some() || self.spring_work.wrote_pose {
+        if moved || self.spring_work.wrote_pose {
             let render = &mut *self.render;
             player.pose.write_palette(&mut render.palette);
             render.morph_weights.copy_from_slice(player.pose.weights());

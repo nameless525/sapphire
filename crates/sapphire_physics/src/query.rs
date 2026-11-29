@@ -676,7 +676,7 @@ pub(crate) fn shape_hit(target: HitTarget, sweep: Sweep, max_distance: f32) -> S
 }
 
 /// Keeps `out` sorted while it fills, dropping whichever sorts last once it's full.
-fn insert_sorted<T: Copy>(
+pub(crate) fn insert_sorted<T: Copy>(
     out: &mut [T],
     written: &mut usize,
     value: T,

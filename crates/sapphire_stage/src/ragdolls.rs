@@ -1,0 +1,851 @@
+//! Ragdolls on the stage (M6 A10): the seam between `sapphire_anim`'s solver, which takes the ground as
+//! plain data, and the physics world that knows it, as [`crate::ik`] is for the feet.
+//!
+//! - **[`RagdollSlots`]** is how many ragdolls the stage holds, against its tier's cap (spec §5.13: 4,
+//!   2, 2 and 1 on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low, set by
+//!   [`Scene::set_motion_tier`](crate::scene::Scene::set_motion_tier)). A request past the cap is
+//!   refused and counted, and whoever asked keeps its authored motion (M6 A11 plays its defeat clip).
+//!   A slot is given back when it is dropped, wherever that happens (a player removed or despawned with
+//!   its driver), so no path can hold one for good.
+//! - **[`RagdollDriver`]** is what a character keeps beside its pose: its [`Ragdoll`], its slot while
+//!   it holds one, the ground gathered round it and the world gathered from. It starts from the pose
+//!   and the pose a frame before, steps on the character's own clock (a frozen clock steps nothing, and
+//!   the pose holds to the bit), and writes the pose's bones each frame it moves or the character's
+//!   transform does. A drop [`LOST_AFTER`] in the air (through a terrain's hole, off the world's edge),
+//!   or whose pose went to NaN, is ended: its slot goes back, the clip has the pose again at once, and
+//!   it is counted ([`RagdollSlots::take_lost`]).
+//! - **[`gather_ground`]** reads a [`PhysicsWorld`]'s statics in the world group near a box, through
+//!   [`PhysicsWorld::statics_meeting`], the statics' tree in ID order, which counts nothing the simulation
+//!   tallies, into a [`RagdollGround`]:
+//!   boxes, spheres and capsules as themselves, a mesh's triangles one by one, and a terrain's squares
+//!   (M6 W12b's height fields) as their two triangles each, holes left out. A driver gathers as its
+//!   ragdoll starts, with room round it, and again before any frame whose reach (each body's travel at
+//!   its speed and under gravity, [`Ragdoll::swept_bounds`]) leaves what it gathered, so no frame steps
+//!   into ground it never gathered.
+//! - **[`RagdollBed`]** is the look-dev test bed, `--ragdoll-drop floor|step|wall`: IK's paving and step
+//!   ([`IkGround`]), and a wall behind the character.
+//!
+//! Nothing here reaches a hit volume, the simulation or a checksum.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use sapphire_anim::ragdoll::{MAX_FRAME_SECONDS, MAX_GROUND_SHAPES, RagdollProfile};
+use sapphire_anim::{
+    ArchivedClip, CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, RagdollWork,
+};
+use sapphire_assets::rig::HumanBone;
+use sapphire_math::det::{quat_conjugate, quat_rotate};
+use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_physics::{
+    Group, PhysicsWorld, Pose, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
+};
+use sapphire_render::quality::TierId;
+use sapphire_time::TICK_HZ;
+
+use crate::ik::IkGround;
+
+/// How many ragdolls a tier holds at once (spec §5.13's decision).
+pub fn ragdoll_cap(tier: TierId) -> u32 {
+    match tier {
+        TierId::DesktopHigh => 4,
+        TierId::DesktopLow | TierId::MobileHigh => 2,
+        TierId::MobileLow => 1,
+    }
+}
+
+/// How finely a tier steps its ragdolls.
+pub fn ragdoll_quality(tier: TierId) -> RagdollQuality {
+    match tier {
+        TierId::DesktopHigh => RagdollQuality::DESKTOP_HIGH,
+        TierId::DesktopLow => RagdollQuality::DESKTOP_LOW,
+        TierId::MobileHigh => RagdollQuality::MOBILE_HIGH,
+        TierId::MobileLow => RagdollQuality::MOBILE_LOW,
+    }
+}
+
+/// How far round a ragdoll's reach over a frame its ground is gathered, in metres: room to fall and roll
+/// before gathering again (a frame's travel at the solver's top speed is 0.82 m at most). A terrain's
+/// squares (two triangles a metre square, M6 W12b) round a ragdoll lying with its arms out across the
+/// grid come to about 72 triangles falling straight down, and about 84 moving sideways at its top speed
+/// over a 1/15 s frame, inside the ground's [`MAX_GROUND_SHAPES`].
+const GATHER_ROOM: f32 = 1.0;
+
+/// How long a drop may go without a contact pushing before the driver ends it, in seconds of its
+/// clock: it is falling past everything, through a terrain's hole or off the world's edge, about 29 m
+/// down (7.3 m to the solver's top speed of 12 m/s, then 21 m at it).
+pub const LOST_AFTER: f32 = 3.0;
+
+/// The stage's ragdolls against its tier's cap: see the [module docs](self).
+#[derive(Debug)]
+pub struct RagdollSlots {
+    cap: u32,
+    /// Slots out, which each slot gives back as it drops.
+    held: Arc<AtomicU32>,
+    /// Requests refused since the last [`Self::take_refused`].
+    refused: u32,
+    /// Drops ended in the air since the last [`Self::take_lost`].
+    lost: u32,
+}
+
+/// One of a stage's ragdolls, held until it drops ([`RagdollSlots::give_back`] says so where it does).
+#[derive(Debug)]
+#[must_use = "a slot dropped at once gives its ragdoll back at once"]
+pub struct RagdollSlot(Arc<AtomicU32>);
+
+impl Drop for RagdollSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl RagdollSlots {
+    /// Room for `cap` ragdolls, none held.
+    pub fn new(cap: u32) -> Self {
+        Self { cap, held: Arc::new(AtomicU32::new(0)), refused: 0, lost: 0 }
+    }
+
+    /// A slot, or `None` with the request counted as refused when the cap is reached. Allocates nothing.
+    pub fn take(&mut self) -> Option<RagdollSlot> {
+        if self.held() >= self.cap {
+            self.refused += 1;
+            return None;
+        }
+        self.held.fetch_add(1, Ordering::Relaxed);
+        Some(RagdollSlot(Arc::clone(&self.held)))
+    }
+
+    /// Hands a slot back, as dropping it anywhere does.
+    pub fn give_back(&mut self, slot: RagdollSlot) {
+        drop(slot);
+    }
+
+    /// Holds `cap` ragdolls from now on. Those held past a lower cap play on; no request is granted until
+    /// fewer are held than it.
+    pub fn set_cap(&mut self, cap: u32) {
+        self.cap = cap;
+    }
+
+    pub fn cap(&self) -> u32 {
+        self.cap
+    }
+
+    /// Ragdolls held now, awake or asleep.
+    pub fn held(&self) -> u32 {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// Requests refused since the last call, which starts the count again.
+    pub fn take_refused(&mut self) -> u32 {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Drops ended [`LOST_AFTER`] in the air since the last call, which starts the count again.
+    pub fn take_lost(&mut self) -> u32 {
+        std::mem::take(&mut self.lost)
+    }
+}
+
+/// Fills `ground` with `world`'s static scenery (the world group) that reaches into the box from `low` to
+/// `high`, as plain shapes in the world's space. Only the statics whose boxes meet the box are read, found
+/// through the world's tree in ID order ([`PhysicsWorld::statics_meeting`]), so a gather costs what is
+/// near it, not the zone's size, except a met mesh's triangles, each tested (a zone-wide collider mesh
+/// makes every gather cost all of its triangles), and offers its shapes in the order a walk of every
+/// static would. Past
+/// the ground's room the shapes nearest the box's middle are kept, and each refused is counted
+/// ([`RagdollGround::dropped`]). Returns how many statics it read. Allocates nothing.
+pub fn gather_ground(world: &PhysicsWorld, low: Vec3, high: Vec3, ground: &mut RagdollGround) -> u32 {
+    let mut gathering = Gathering::new(low, high, ground);
+    world.statics_meeting(low, high, |view| gathering.offer_static(view, ground))
+}
+
+/// A gather under way: the box, and how far each shape kept lies from its middle.
+struct Gathering {
+    low: Vec3,
+    high: Vec3,
+    middle: Vec3,
+    /// How far each shape kept lies from the middle, squared: the farthest gives way when full.
+    gaps: [f32; MAX_GROUND_SHAPES],
+}
+
+impl Gathering {
+    /// Starts a gather over the box from `low` to `high`, clearing `ground`.
+    fn new(low: Vec3, high: Vec3, ground: &mut RagdollGround) -> Self {
+        ground.clear();
+        Self { low, high, middle: (low + high) * 0.5, gaps: [0.0; MAX_GROUND_SHAPES] }
+    }
+
+    fn meets(&self, a: Vec3, b: Vec3) -> bool {
+        a.cmple(self.high).all() && self.low.cmple(b).all()
+    }
+
+    fn offer(&mut self, ground: &mut RagdollGround, shape: RagdollShape, a: Vec3, b: Vec3) {
+        let gap = (self.middle.clamp(a, b) - self.middle).length_squared();
+        let count = ground.shapes().len();
+        if ground.push(shape) {
+            self.gaps[count] = gap;
+        } else if count >= MAX_GROUND_SHAPES {
+            let (index, most) =
+                self.gaps.iter().enumerate().fold((0, self.gaps[0]), |best, (index, &gap)| {
+                    if gap > best.1 { (index, gap) } else { best }
+                });
+            if gap < most && ground.replace(index, shape) {
+                self.gaps[index] = gap;
+            }
+        }
+    }
+
+    /// Offers what of one static reaches into the box.
+    fn offer_static(&mut self, view: StaticView<'_>, ground: &mut RagdollGround) {
+        let StaticView { geometry, pose, memberships, .. } = view;
+        if !memberships.intersects(Group::World.mask()) {
+            return;
+        }
+        match geometry {
+            StaticGeometryView::Convex(shape) => {
+                let shape = convex(shape, pose);
+                let (a, b) = reach(&shape);
+                if self.meets(a, b) {
+                    self.offer(ground, shape, a, b);
+                }
+            }
+            // Its triangles one by one: the tree has already found its box meets the gather's.
+            StaticGeometryView::Mesh { vertices, triangles } => {
+                for triangle in triangles {
+                    let [a, b, c] = triangle
+                        .map(|index| pose.position + quat_rotate(pose.rotation, vertices[index as usize]));
+                    let (least, most) = (a.min(b).min(c), a.max(b).max(c));
+                    if self.meets(least, most) {
+                        self.offer(ground, RagdollShape::Triangle { a, b, c }, least, most);
+                    }
+                }
+            }
+            // A terrain (M6 W12b): the squares whose cells the box reaches, each as the two triangles every
+            // query meets ([`HeightField::square`], counter-clockwise from above, so their fronts face up,
+            // as the solver's triangles want), holes skipped.
+            StaticGeometryView::HeightField(field) => {
+                let (low, high) = (self.low, self.high);
+                let undo = quat_conjugate(pose.rotation);
+                let (mut field_low, mut field_high) =
+                    (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                for corner in 0..8 {
+                    let pick = |bit: u32, low: f32, high: f32| if corner & bit == 0 { low } else { high };
+                    let at =
+                        Vec3::new(pick(1, low.x, high.x), pick(2, low.y, high.y), pick(4, low.z, high.z));
+                    let local = quat_rotate(undo, at - pose.position);
+                    (field_low, field_high) = (field_low.min(local), field_high.max(local));
+                }
+                let Some(columns) = squares_reached(field_low.x, field_high.x, field.spacing, field.columns)
+                else {
+                    return;
+                };
+                let Some(rows) = squares_reached(field_low.z, field_high.z, field.spacing, field.rows) else {
+                    return;
+                };
+                for j in rows {
+                    for i in columns.clone() {
+                        let Some(square) = field.square(i, j) else { continue };
+                        for [a, b, c] in square {
+                            let [a, b, c] =
+                                [a, b, c].map(|at| pose.position + quat_rotate(pose.rotation, at));
+                            let (least, most) = (a.min(b).min(c), a.max(b).max(c));
+                            if self.meets(least, most) {
+                                self.offer(ground, RagdollShape::Triangle { a, b, c }, least, most);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The squares along one axis of a field with `samples` samples `spacing` apart whose cells reach from
+/// `low` to `high` (in the field's space), by their −X or −Z sample; `None` past the field.
+fn squares_reached(low: f32, high: f32, spacing: f32, samples: u32) -> Option<std::ops::RangeInclusive<u32>> {
+    if !(low.is_finite() && high.is_finite()) {
+        return None;
+    }
+    let last = samples.checked_sub(2)? as f32;
+    let (first, end) = ((low / spacing).floor(), (high / spacing).floor());
+    if end < 0.0 || first > last {
+        return None;
+    }
+    Some(first.max(0.0) as u32..=end.min(last) as u32)
+}
+
+/// A convex collider at `pose` as a ragdoll's shape.
+fn convex(shape: Shape, pose: Pose) -> RagdollShape {
+    match shape {
+        Shape::Box { half_extents } => {
+            RagdollShape::Box { center: pose.position, rotation: pose.rotation, half_extents }
+        }
+        Shape::Sphere { radius } => RagdollShape::Sphere { center: pose.position, radius },
+        Shape::Capsule { half_height, radius } => {
+            let along = quat_rotate(pose.rotation, Vec3::Y * half_height);
+            RagdollShape::Capsule { a: pose.position - along, b: pose.position + along, radius }
+        }
+    }
+}
+
+/// The box round a convex shape.
+fn reach(shape: &RagdollShape) -> (Vec3, Vec3) {
+    match *shape {
+        RagdollShape::Box { center, rotation, half_extents } => {
+            let reach = quat_rotate(rotation, Vec3::X * half_extents.x).abs()
+                + quat_rotate(rotation, Vec3::Y * half_extents.y).abs()
+                + quat_rotate(rotation, Vec3::Z * half_extents.z).abs();
+            (center - reach, center + reach)
+        }
+        RagdollShape::Sphere { center, radius } => {
+            (center - Vec3::splat(radius), center + Vec3::splat(radius))
+        }
+        RagdollShape::Capsule { a, b, radius } => {
+            (a.min(b) - Vec3::splat(radius), a.max(b) + Vec3::splat(radius))
+        }
+        RagdollShape::Plane { .. } | RagdollShape::Triangle { .. } => (Vec3::NEG_INFINITY, Vec3::INFINITY),
+    }
+}
+
+/// How a drop starts moving: a blow's velocity and spin, in the world's space.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RagdollThrow {
+    pub velocity: Vec3,
+    pub spin: Vec3,
+}
+
+/// A character's ragdoll: see the [module docs](self).
+pub struct RagdollDriver {
+    ragdoll: Ragdoll,
+    ground: RagdollGround,
+    world: Arc<PhysicsWorld>,
+    /// The box its ground was gathered over.
+    gathered: (Vec3, Vec3),
+    slot: Option<RagdollSlot>,
+    /// A drop asked for and not yet started: it starts on the next frame its clip is evaluated.
+    asked: Option<RagdollThrow>,
+    /// The time its clock last read, in ticks, while it holds a slot.
+    seen: f64,
+    /// Where the character stood at the last frame it was evaluated, and when (ticks): a drop starts with
+    /// the character's own motion as well as its clip's.
+    placed: Option<(f64, Mat4)>,
+    /// Where the character stood when the pose was last written, so a sleeping ragdoll is placed again
+    /// when the character's transform moves.
+    drawn_at: Mat4,
+    /// Scratch: the pose a frame before a drop.
+    before: Vec<sapphire_anim::Transform>,
+}
+
+impl RagdollDriver {
+    /// A ragdoll of `profile` for a character posed as `pose` is, gathering its ground from `world`.
+    /// Allocates; nothing after it does.
+    pub fn new(
+        profile: &RagdollProfile,
+        pose: &CharacterPose,
+        world: Arc<PhysicsWorld>,
+    ) -> Result<Self, String> {
+        let ragdoll =
+            Ragdoll::new(profile, pose).map_err(|error| format!("the character's ragdoll: {error}"))?;
+        Ok(Self {
+            ragdoll,
+            ground: RagdollGround::new(),
+            world,
+            gathered: (Vec3::ZERO, Vec3::ZERO),
+            slot: None,
+            asked: None,
+            seen: 0.0,
+            placed: None,
+            drawn_at: Mat4::IDENTITY,
+            before: pose.rest().to_vec(),
+        })
+    }
+
+    /// A ragdoll for a humanoid character, from its rig's humanoid map ([`RagdollProfile::humanoid`]).
+    pub fn humanoid(
+        pose: &CharacterPose,
+        bones: &[(HumanBone, usize)],
+        world: Arc<PhysicsWorld>,
+    ) -> Result<Self, String> {
+        let profile = RagdollProfile::humanoid(pose, bones)
+            .map_err(|error| format!("the character's ragdoll: {error}"))?;
+        Self::new(&profile, pose, world)
+    }
+
+    /// Asks for a drop on the next frame the character's clip is evaluated, moving as its clip moves and
+    /// thrown by `throw` besides; or, while it holds the pose already, throws it at once (a second blow
+    /// on a falling body), waking it if it slept.
+    pub fn ask(&mut self, throw: RagdollThrow) {
+        if self.slot.is_some() {
+            self.ragdoll.throw(throw.velocity, throw.spin);
+        } else {
+            self.asked = Some(throw);
+        }
+    }
+
+    /// Whether it holds the pose: started, with a slot.
+    pub fn is_active(&self) -> bool {
+        self.slot.is_some()
+    }
+
+    /// Whether it has work this frame, the character standing at `world_from_model`: a drop asked for,
+    /// or a slot held and awake, or asleep with the character moved since its pose was written.
+    pub fn is_due(&self, world_from_model: &Mat4) -> bool {
+        self.asked.is_some()
+            || (self.slot.is_some() && (!self.ragdoll.is_asleep() || self.drawn_at != *world_from_model))
+    }
+
+    pub fn ragdoll(&self) -> &Ragdoll {
+        &self.ragdoll
+    }
+
+    /// Gathers its ground from `world` from now on (the stage's world after a zone change), at once.
+    pub fn set_world(&mut self, world: Arc<PhysicsWorld>) {
+        self.world = world;
+        self.gathered = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    }
+
+    /// Notes where the character stands at `ticks`, each frame it is evaluated.
+    pub(crate) fn note_place(&mut self, ticks: f64, world_from_model: &Mat4) {
+        self.placed = Some((ticks, *world_from_model));
+    }
+
+    /// Hands its pose back to its clip, and its slot to `slots`, and forgets a drop asked for.
+    pub fn release(&mut self, slots: &mut RagdollSlots) {
+        self.asked = None;
+        if let Some(slot) = self.slot.take() {
+            slots.give_back(slot);
+        }
+    }
+
+    /// A frame of the character's pose, `ticks` on its clock, standing at `world_from_model`: starts an
+    /// asked-for drop when `position` (where `clip` plays) is given and `slots` has room, steps the
+    /// ragdoll it holds at `quality` and writes `pose`'s locals as its bodies lie. Returns whether it
+    /// wrote the pose, which then needs finishing, and what the ragdoll did. Allocates nothing.
+    #[expect(clippy::too_many_arguments, reason = "a frame's pose, clip, clock, place, tier and cap")]
+    pub fn frame(
+        &mut self,
+        pose: &mut CharacterPose,
+        clip: &ArchivedClip,
+        position: Option<f32>,
+        ticks: f64,
+        world_from_model: &Mat4,
+        quality: RagdollQuality,
+        slots: &mut RagdollSlots,
+    ) -> (bool, RagdollWork) {
+        if let (Some(throw), Some(position)) = (self.asked, position)
+            && self.slot.is_none()
+        {
+            self.asked = None;
+            let Some(slot) = slots.take() else { return (false, RagdollWork::default()) };
+            self.slot = Some(slot);
+            // The pose now and a key before (or as far back as the clip goes), as the clip plays them.
+            let back = position.clamp(0.0, 1.0);
+            pose.sample(clip, position);
+            sapphire_anim::sample(clip, position - back, pose.rest(), &mut self.before);
+            let seconds = back / clip.rate.to_native() as f32;
+            // Where it stood that long ago, by how it moved since the last frame it was evaluated.
+            let placed_before = match self.placed {
+                Some((at, placed)) if ticks > at => {
+                    let share = seconds / ((ticks - at) / f64::from(TICK_HZ)) as f32;
+                    let mut before = *world_from_model;
+                    before.w_axis -= (world_from_model.w_axis - placed.w_axis) * share;
+                    before
+                }
+                _ => *world_from_model,
+            };
+            self.ragdoll.start_moving(pose.locals(), &self.before, seconds, world_from_model, &placed_before);
+            self.ragdoll.throw(throw.velocity, throw.spin);
+            self.seen = ticks;
+            let (low, high) = self.ragdoll.swept_bounds(MAX_FRAME_SECONDS);
+            if low.is_finite() && high.is_finite() {
+                self.gather(low, high);
+            }
+            self.ragdoll.write_pose(pose.locals_mut());
+            self.drawn_at = *world_from_model;
+            return (true, RagdollWork::default());
+        }
+        if self.slot.is_none() {
+            return (false, RagdollWork::default());
+        }
+        let seconds = ((ticks - self.seen) / TICK_HZ as f64) as f32;
+        self.seen = ticks;
+        let mut work = RagdollWork::default();
+        if !self.ragdoll.is_asleep() {
+            // All the frame can reach, its bodies' travel included, or a fall steps into ground it
+            // never gathered. A pose gone to NaN steps nothing and is ended as a lost drop is.
+            let (low, high) = self.ragdoll.swept_bounds(seconds);
+            if !(low.is_finite() && high.is_finite()) {
+                self.release(slots);
+                slots.lost += 1;
+                return (false, work);
+            }
+            if !(low.cmpge(self.gathered.0).all() && high.cmple(self.gathered.1).all()) {
+                self.gather(low, high);
+            }
+            work = self.ragdoll.update(seconds, &self.ground, quality);
+            if self.ragdoll.seconds_aloft() >= LOST_AFTER {
+                // Falling past everything: the slot goes back, and the clip has the pose again.
+                self.release(slots);
+                slots.lost += 1;
+                return (false, work);
+            }
+        }
+        let wrote = work.stepped || self.drawn_at != *world_from_model;
+        if wrote {
+            // Against where the character is drawn now, so the pose stays where its bodies lie.
+            self.ragdoll.place_at(world_from_model);
+            self.ragdoll.write_pose(pose.locals_mut());
+            self.drawn_at = *world_from_model;
+        }
+        (wrote, work)
+    }
+
+    /// Gathers the ground round the box from `low` to `high` (all a frame can reach), with room to fall.
+    fn gather(&mut self, low: Vec3, high: Vec3) {
+        let room = Vec3::splat(GATHER_ROOM);
+        self.gathered = (low - room, high + room);
+        gather_ground(&self.world, self.gathered.0, self.gathered.1, &mut self.ground);
+    }
+}
+
+impl std::fmt::Debug for RagdollDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RagdollDriver")
+            .field("active", &self.is_active())
+            .field("asleep", &self.ragdoll.is_asleep())
+            .field("ground", &self.ground.shapes().len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the look-dev character falls onto (`--ragdoll-drop`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RagdollBed {
+    /// The square's paving, tipping back.
+    #[default]
+    Floor,
+    /// IK's step under its left foot, tipping toward it.
+    Step,
+    /// A wall behind it, thrown back against it.
+    Wall,
+}
+
+/// The wall behind the character: its half extents and its middle.
+const WALL_HALF: Vec3 = Vec3::new(3.0, 1.25, 0.2);
+const WALL_MIDDLE: Vec3 = Vec3::new(0.0, 1.25, -0.75);
+
+impl RagdollBed {
+    pub const ALL: [Self; 3] = [Self::Floor, Self::Step, Self::Wall];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Floor => "floor",
+            Self::Step => "step",
+            Self::Wall => "wall",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|bed| bed.name() == name)
+    }
+
+    /// IK's bed under it.
+    fn ik(self) -> IkGround {
+        if self == Self::Step { IkGround::Step } else { IkGround::Flat }
+    }
+
+    /// Its colliders: IK's paving and step, and the wall.
+    pub(crate) fn world(self) -> PhysicsWorld {
+        let mut colliders: Vec<StaticCollider> = self.ik().world().statics().map(collider_of).collect();
+        if self == Self::Wall {
+            colliders.push(StaticCollider {
+                id: sapphire_physics::ColliderId(colliders.len() as u32),
+                shape: StaticShape::Convex(Shape::Box { half_extents: WALL_HALF }),
+                pose: Pose::at(WALL_MIDDLE),
+                memberships: Group::World.mask(),
+            });
+        }
+        PhysicsWorld::new(colliders, 0).expect("the test bed's colliders are valid")
+    }
+
+    /// Where the stage's stone box goes for each block: IK's, and the wall.
+    pub(crate) fn blocks(self) -> Vec<Mat4> {
+        let mut blocks = self.ik().blocks();
+        if self == Self::Wall {
+            let base = WALL_MIDDLE - Vec3::Y * WALL_HALF.y;
+            blocks.push(Mat4::from_scale_rotation_translation(WALL_HALF * 2.0, Quat::IDENTITY, base));
+        }
+        blocks
+    }
+
+    /// How the character is thrown as it drops: tipped back on the paving, toward the step, back against
+    /// the wall.
+    pub fn throw(self) -> RagdollThrow {
+        match self {
+            Self::Floor => RagdollThrow { velocity: Vec3::new(0.0, 0.0, -1.0), spin: Vec3::X * -1.5 },
+            Self::Step => RagdollThrow { velocity: Vec3::new(1.2, 0.0, 0.0), spin: Vec3::Z * -1.5 },
+            Self::Wall => RagdollThrow { velocity: Vec3::new(0.0, 1.0, -3.0), spin: Vec3::X * -2.0 },
+        }
+    }
+}
+
+/// A static collider as a world is built from, from how a world holds it: the test bed's are boxes.
+fn collider_of(view: StaticView<'_>) -> StaticCollider {
+    let StaticGeometryView::Convex(shape) = view.geometry else {
+        unreachable!("IK's test bed is boxes");
+    };
+    StaticCollider {
+        id: view.id,
+        shape: StaticShape::Convex(shape),
+        pose: view.pose,
+        memberships: view.memberships,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_hold_on_every_tier() {
+        for (tier, cap) in [
+            (TierId::DesktopHigh, 4),
+            (TierId::DesktopLow, 2),
+            (TierId::MobileHigh, 2),
+            (TierId::MobileLow, 1),
+        ] {
+            assert_eq!(ragdoll_cap(tier), cap);
+            let mut slots = RagdollSlots::new(ragdoll_cap(tier));
+            let held: Vec<RagdollSlot> = (0..cap + 3).filter_map(|_| slots.take()).collect();
+            assert_eq!((held.len() as u32, slots.held(), slots.take_refused()), (cap, cap, 3), "{tier:?}");
+            assert_eq!(slots.take_refused(), 0, "a count taken starts again");
+            let mut held = held.into_iter();
+            slots.give_back(held.next().expect("one held"));
+            let again = slots.take().expect("room for one once one is given back");
+            assert!(slots.take().is_none(), "{tier:?}: past the cap again");
+            for slot in held.chain([again]) {
+                slots.give_back(slot);
+            }
+            assert_eq!(slots.held(), 0);
+        }
+    }
+
+    #[test]
+    fn a_lower_cap_lets_those_held_play_on_and_refuses_the_rest() {
+        let mut slots = RagdollSlots::new(4);
+        let held: Vec<_> = (0..4).filter_map(|_| slots.take()).collect();
+        slots.set_cap(1);
+        assert_eq!(slots.held(), 4);
+        assert!(slots.take().is_none());
+        for slot in held {
+            slots.give_back(slot);
+        }
+        let one = slots.take().expect("under the cap");
+        assert!(slots.take().is_none());
+        slots.give_back(one);
+    }
+
+    #[test]
+    fn a_slot_dropped_anywhere_is_given_back() {
+        let mut slots = RagdollSlots::new(1);
+        // Kept in something that goes away (a player removed or despawned, its driver with it).
+        let kept = vec![slots.take().expect("room")];
+        assert!(slots.take().is_none());
+        drop(kept);
+        assert_eq!(slots.held(), 0);
+        assert!(slots.take().is_some(), "room again once the holder is gone");
+    }
+
+    /// A terrain zone's ground (M6 W12b): one field, 8 by 8 squares a metre apart, rising along X, set 10 m
+    /// out along X, with a hole two squares from the box gathered. The gather takes the squares the box
+    /// reaches as two triangles each, facing up, and leaves the hole out.
+    #[test]
+    fn the_ground_gathered_takes_a_terrains_squares_and_leaves_its_holes() {
+        let (columns, rows) = (9_u32, 9_u32);
+        let heights = (0..rows).flat_map(|_| (0..columns).map(|i| (i * 2_000) as u16)).collect();
+        let mut holes = vec![0_u32; sapphire_physics::HeightField::hole_words(columns, rows)];
+        // The square at (4, 2): two squares along -Z from the box's.
+        let hole = 2 * (columns - 1) + 4;
+        holes[hole as usize / 32] |= 1 << (hole % 32);
+        let field = sapphire_physics::HeightField {
+            spacing: 1.0,
+            columns,
+            rows,
+            height_min: 0.0,
+            height_max: 2.0,
+            heights,
+            holes,
+        };
+        let world = PhysicsWorld::new(
+            vec![StaticCollider {
+                id: sapphire_physics::ColliderId(0),
+                shape: StaticShape::HeightField(field.clone()),
+                pose: Pose::at(Vec3::new(10.0, 0.0, 0.0)),
+                memberships: Group::World.mask(),
+            }],
+            0,
+        )
+        .expect("a valid field");
+        let mut ground = RagdollGround::new();
+        // Over squares 3 to 5 along X and 3 to 5 along Z, and high enough to meet them all.
+        gather_ground(&world, Vec3::new(13.5, -1.0, 3.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
+        assert_eq!((ground.shapes().len(), ground.dropped()), (18, 0), "nine squares, two triangles each");
+        for shape in ground.shapes() {
+            let RagdollShape::Triangle { a, b, c } = *shape else { panic!("{shape:?}") };
+            assert!((b - a).cross(c - a).y > 0.0, "faces up: {shape:?}");
+            assert!(a.x >= 13.0 && c.x <= 16.0 && a.z >= 3.0 && b.z <= 6.0, "{shape:?}");
+        }
+        // Reaching the hole's row too: its square is left out.
+        gather_ground(&world, Vec3::new(13.5, -1.0, 2.5), Vec3::new(15.5, 3.0, 5.5), &mut ground);
+        assert_eq!(ground.shapes().len(), 2 * (12 - 1), "twelve squares, one a hole");
+        assert!(field.square(4, 2).is_none());
+    }
+
+    #[test]
+    fn the_ground_gathered_is_the_scenery_near_the_box() {
+        let world = RagdollBed::Wall.world();
+        let mut ground = RagdollGround::new();
+        gather_ground(&world, Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0), &mut ground);
+        // The paving and the wall; nothing else is there.
+        assert_eq!(ground.shapes().len(), 2, "{:?}", ground.shapes());
+        assert!(ground.shapes().iter().any(|shape| matches!(
+            shape,
+            RagdollShape::Box { center, .. } if (*center - WALL_MIDDLE).length() < 1e-6
+        )));
+        gather_ground(&world, Vec3::new(10.0, 3.0, 10.0), Vec3::new(11.0, 4.0, 11.0), &mut ground);
+        assert!(ground.shapes().is_empty(), "nothing up in the air");
+    }
+
+    /// A zone-sized mixed world: a 20 by 20 grid of statics 4 m apart (turned boxes, spheres, capsules, two-
+    /// triangle mesh ramps, and every seventh a camera blocker the ragdolls never meet), over one terrain
+    /// 80 m square: 401 statics.
+    fn mixed_world() -> PhysicsWorld {
+        let mut colliders = Vec::new();
+        for k in 0..400_u32 {
+            let at = Vec3::new((k % 20) as f32 * 4.0 - 38.0, 0.6, (k / 20) as f32 * 4.0 - 38.0);
+            let shape = match k % 4 {
+                0 => StaticShape::Convex(Shape::Box { half_extents: Vec3::new(0.8, 0.6, 0.5) }),
+                1 => StaticShape::Convex(Shape::Sphere { radius: 0.7 }),
+                2 => StaticShape::Convex(Shape::Capsule { half_height: 0.5, radius: 0.3 }),
+                _ => StaticShape::Mesh {
+                    vertices: vec![
+                        Vec3::new(-1.0, -0.6, -1.0),
+                        Vec3::new(-1.0, -0.6, 1.0),
+                        Vec3::new(1.0, 0.4, 1.0),
+                        Vec3::new(1.0, 0.4, -1.0),
+                    ],
+                    indices: vec![[0, 1, 2], [0, 2, 3]],
+                },
+            };
+            let memberships = if k % 7 == 0 { Group::CameraBlocker.mask() } else { Group::World.mask() };
+            let turn = Quat::from_rotation_y(k as f32 * 0.3);
+            colliders.push(StaticCollider {
+                id: sapphire_physics::ColliderId(k + 1),
+                shape,
+                pose: Pose::new(at, turn),
+                memberships,
+            });
+        }
+        let side = 81_u32;
+        let heights = (0..side * side).map(|k| ((k * 7_919) % 4_000) as u16).collect();
+        let field = sapphire_physics::HeightField {
+            spacing: 1.0,
+            columns: side,
+            rows: side,
+            height_min: -0.2,
+            height_max: 0.2,
+            heights,
+            holes: vec![0_u32; sapphire_physics::HeightField::hole_words(side, side)],
+        };
+        colliders.push(StaticCollider {
+            id: sapphire_physics::ColliderId(0),
+            shape: StaticShape::HeightField(field),
+            pose: Pose::at(Vec3::new(-40.0, 0.0, -40.0)),
+            memberships: Group::World.mask(),
+        });
+        PhysicsWorld::new(colliders, 0).expect("a valid world")
+    }
+
+    /// The box 3 m square round the grid's static `k` (see [`mixed_world`]), from under the terrain to over it.
+    fn round_static(k: u32) -> (Vec3, Vec3) {
+        let at = Vec3::new((k % 20) as f32 * 4.0 - 38.0, 0.5, (k / 20) as f32 * 4.0 - 38.0);
+        (at - Vec3::new(1.5, 1.5, 1.5), at + Vec3::new(1.5, 1.5, 1.5))
+    }
+
+    /// Boxes a gather is asked for: a ragdoll's with its room round a capsule, a mesh ramp, a box and a sphere
+    /// (statics 170 to 173), round a ramp that is a camera blocker (175), at the terrain's corner, up in the
+    /// air, and one wide enough to fill the ground past its room.
+    fn boxes() -> [(Vec3, Vec3); 8] {
+        [
+            round_static(170),
+            round_static(171),
+            round_static(172),
+            round_static(173),
+            round_static(175),
+            (Vec3::new(-41.0, -1.0, -41.0), Vec3::new(-39.5, 1.5, -39.5)),
+            (Vec3::new(5.0, 6.0, 5.0), Vec3::new(8.0, 8.0, 8.0)),
+            (Vec3::new(-12.0, -1.0, -12.0), Vec3::new(12.0, 2.0, 12.0)),
+        ]
+    }
+
+    /// The walk A10 built first, of every static in ID order: what a gather through the tree must match.
+    fn gather_by_walking(world: &PhysicsWorld, low: Vec3, high: Vec3, ground: &mut RagdollGround) {
+        let mut gathering = Gathering::new(low, high, ground);
+        for view in world.statics() {
+            gathering.offer_static(view, ground);
+        }
+    }
+
+    /// A gather through the statics' tree fills the ground the walk of every static does, shape for shape
+    /// and in the same order (the order moves where a ragdoll rests), whether the ground has room or fills
+    /// past it and keeps the nearest.
+    #[test]
+    fn the_ground_gathered_through_the_tree_is_the_walks_in_order() {
+        let world = mixed_world();
+        let (mut through_tree, mut walked) = (RagdollGround::new(), RagdollGround::new());
+        let mut kinds = [0_u32; 3];
+        for (low, high) in boxes() {
+            gather_ground(&world, low, high, &mut through_tree);
+            gather_by_walking(&world, low, high, &mut walked);
+            assert_eq!(through_tree.shapes(), walked.shapes(), "the box from {low} to {high}");
+            assert_eq!(through_tree, walked, "the box from {low} to {high}: its bounds and its refusals");
+            for shape in walked.shapes() {
+                kinds[match shape {
+                    RagdollShape::Triangle { .. } => 0,
+                    RagdollShape::Box { .. } => 1,
+                    _ => 2,
+                }] += 1;
+            }
+        }
+        assert!(kinds.iter().all(|&count| count > 0), "triangles, boxes and the rest: {kinds:?}");
+        // The wide box fills the ground past its room: the same nearest shapes are kept either way.
+        let (low, high) = boxes()[7];
+        gather_ground(&world, low, high, &mut through_tree);
+        assert_eq!(through_tree.shapes().len(), MAX_GROUND_SHAPES);
+        assert!(through_tree.dropped() > 0);
+    }
+
+    /// A gather reads the statics near its box, not the world's: for a ragdoll's box in a world of 401, it
+    /// reads the terrain and the few grid statics round the box. And it allocates nothing.
+    #[test]
+    fn a_gather_reads_only_the_statics_near_it_and_allocates_nothing() {
+        let world = mixed_world();
+        assert_eq!(world.static_count(), 401);
+        let mut ground = RagdollGround::new();
+        let [capsule, .., air, wide] = boxes();
+        let read = gather_ground(&world, capsule.0, capsule.1, &mut ground);
+        assert_eq!(read, 2, "the terrain and the capsule, of {} statics", world.static_count());
+        let wide = gather_ground(&world, wide.0, wide.1, &mut ground);
+        assert_eq!(wide, 37, "the wide box: the terrain and 6 by 6 of the grid, of {}", world.static_count());
+        assert_eq!(gather_ground(&world, air.0, air.1, &mut ground), 0, "nothing up in the air");
+
+        let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
+            for _ in 0..50 {
+                for (low, high) in boxes() {
+                    gather_ground(&world, low, high, &mut ground);
+                }
+            }
+        });
+        assert_eq!(counts.allocations, 0, "{} bytes allocated gathering", counts.bytes);
+    }
+}

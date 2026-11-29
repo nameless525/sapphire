@@ -101,7 +101,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AnimStats, ArchivedClip, SpringQuality, SpringWork};
+use sapphire_anim::{AnimStats, ArchivedClip, RagdollWork, SpringQuality, SpringWork};
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
@@ -137,6 +137,7 @@ use crate::audio::SceneSound;
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
+use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality};
 
 /// A cut-in stand's springs, being readied off the frame ([`Scene::prepare_cutin`]).
 enum CutInSprings {
@@ -624,6 +625,8 @@ pub struct Scene {
     spring_quality: SpringQuality,
     /// The tier [`Self::set_motion_tier`] was last given, whose voice caps the sound takes (M6 U3).
     tier: TierId,
+    /// The ragdolls held against the tier's cap (M6 A10).
+    ragdoll_slots: RagdollSlots,
     /// Frames animated, which turn the rotation of who steps their springs (M5 C2): a count, never a clock.
     spring_turn: u64,
     /// Whether springs lie on the ground under the feet ([`Self::set_spring_floor`]).
@@ -825,6 +828,7 @@ impl Scene {
             ambient: Box::default(),
             spring_quality: SpringQuality::DESKTOP_HIGH,
             tier: TierId::DesktopHigh,
+            ragdoll_slots: RagdollSlots::new(ragdoll_cap(TierId::DesktopHigh)),
             spring_turn: 0,
             spring_floor: true,
             spring_turns: 0,
@@ -1610,6 +1614,11 @@ impl Scene {
         let mut character = world.entity_mut(entity);
         let start = character.get::<EntityClock>().map_or(0.0, |clock| clock.0.presented_ticks(1.0));
         let base = character.get::<RenderTransform>().map_or(Mat4::IDENTITY, |transform| transform.0);
+        if let Some(mut old) = character.get_mut::<ClipPlayer>()
+            && let Some(ragdoll) = old.ragdoll_mut()
+        {
+            ragdoll.release(&mut self.ragdoll_slots);
+        }
         player.start_at(start, base);
         let pose = player.render_pose();
         character.remove::<Turntable>();
@@ -1665,6 +1674,35 @@ impl Scene {
         Ok(driver)
     }
 
+    /// Sets the look-dev character up to fall as a ragdoll onto `bed` (`--ragdoll-drop`, M6 A10): the bed's
+    /// blocks drawn with `block` (where IK's go), and the character standing on it. Call it before
+    /// [`Self::play_clip`], give the driver it returns to the player ([`ClipPlayer::with_ragdoll`]) and
+    /// ask it for the drop ([`RagdollDriver::ask`]).
+    pub fn start_ragdoll_drop(
+        &mut self,
+        bed: RagdollBed,
+        block: MeshHandle,
+        content: &Content,
+        pose: &sapphire_anim::CharacterPose,
+    ) -> Result<RagdollDriver, String> {
+        let kind = lookdev::character_kind(content)?;
+        let bones = lookdev::humanoid_bones(content, kind)?;
+        let ground = Arc::new(bed.world());
+        let driver = RagdollDriver::humanoid(pose, &bones, ground.clone())?;
+        let height = IkGround::stand(&ground, 0.0, 0.0);
+        let world = self.ecs.world_mut();
+        self.ik_blocks = bed
+            .blocks()
+            .into_iter()
+            .map(|place| world.spawn((RenderMesh(block), RenderTransform(place))).id())
+            .collect();
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
+            transform.0 = Mat4::from_translation(Vec3::new(0.0, height, 0.0)) * transform.0;
+        }
+        world.resource_mut::<OrbitCamera>().raise_target(height);
+        Ok(driver)
+    }
+
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
     pub fn set_ik_block_mesh(&mut self, mesh: MeshHandle) {
         for &block in &self.ik_blocks {
@@ -1695,6 +1733,10 @@ impl Scene {
                             tracing::warn!(target: LOG_TARGET, error, "the look-dev character's new rig has no IK");
                         }
                     }
+                }
+                // A new version of the character stands up again: its clip poses it.
+                if let Some(ragdoll) = playing.ragdoll_mut() {
+                    ragdoll.release(&mut self.ragdoll_slots);
                 }
                 let pose = player.render_pose();
                 let figure = player.render_figure();
@@ -1973,10 +2015,14 @@ impl Scene {
                 }
                 let position = player.next_position(clip, version, ticks, transform.0);
                 let springs_run = player.springs_run(&view, &transform, &figure, key);
-                if position.is_none() && !(springs_run && player.springs_due(ticks, &transform)) {
+                if position.is_none()
+                    && !player.ragdoll_due(&transform.0)
+                    && !(springs_run && player.springs_due(ticks, &transform))
+                {
                     continue;
                 }
-                if position.is_some() {
+                // What the clip poses: nothing while a ragdoll holds the pose.
+                if position.is_some() && !player.ragdoll_holds() {
                     stats.evaluated += 1;
                     stats.joints += player.joint_count() as u32;
                     stats.ik += u32::from(player.has_ik());
@@ -1993,11 +2039,19 @@ impl Scene {
                     floor: view.floor(),
                     spring_work: SpringWork::default(),
                     spring_time: Duration::ZERO,
+                    ragdoll_quality: ragdoll_quality(self.tier),
+                    ragdoll_slots: &mut self.ragdoll_slots,
+                    ragdoll_work: RagdollWork::default(),
+                    ragdoll_time: Duration::ZERO,
                 };
                 job.run(clip);
                 stats.count_springs(job.spring_work, job.spring_time);
+                stats.count_ragdoll(job.ragdoll_work, job.ragdoll_time);
             }
         }
+        stats.ragdolls = self.ragdoll_slots.held();
+        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
+        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
         stats.time = started.elapsed();
         self.anim_stats = stats;
     }
@@ -2022,6 +2076,7 @@ impl Scene {
     /// quality, its animation levels (M5 C1) and how many ambient characters it draws (M5 C10).
     pub fn set_motion_tier(&mut self, tier: TierId) {
         self.tier = tier;
+        self.ragdoll_slots.set_cap(ragdoll_cap(tier));
         self.spring_quality = spring_quality(tier);
         self.anim_levels = anim_levels(tier);
         self.set_ambient_tier(tier);
@@ -3857,6 +3912,319 @@ mod tests {
             assert_ne!(scene.ecs.world().get::<RenderTransform>(character).expect("transform").0, base);
             scene.animate_clip(Some((rootless, 1)), 1.0);
             assert_eq!(scene.ecs.world().get::<RenderTransform>(character).expect("transform").0, base);
+        }
+
+        /// The test skeleton's hips and spine as a ragdoll of two bodies (M6 A10).
+        fn ragdoll(world: Arc<PhysicsWorld>) -> RagdollDriver {
+            use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
+            let profile = sapphire_anim::RagdollProfile {
+                bodies: vec![
+                    RagdollBody {
+                        joint: 0,
+                        shape: BodyShape::Box { half_extents: Vec3::new(0.15, 0.1, 0.1) },
+                        mass: 9.0,
+                        offset: Vec3::ZERO,
+                        turn: Quat::IDENTITY,
+                    },
+                    RagdollBody {
+                        joint: 1,
+                        shape: BodyShape::Capsule { half_height: 0.1, radius: 0.1 },
+                        mass: 7.0,
+                        offset: Vec3::new(0.0, 0.2, 0.0),
+                        turn: Quat::IDENTITY,
+                    },
+                ],
+                joints: vec![RagdollJoint {
+                    parent: 0,
+                    child: 1,
+                    anchor_in_parent: Vec3::new(0.0, 0.4, 0.0),
+                    anchor_in_child: Vec3::new(0.0, -0.2, 0.0),
+                    axis_in_parent: Vec3::Y,
+                    axis_in_child: Vec3::Y,
+                    reference_in_parent: Vec3::Z,
+                    reference_in_child: Vec3::Z,
+                    limit: JointLimit::ConeTwist { swing: 0.5, twist_min: -0.4, twist_max: 0.4 },
+                }],
+            };
+            RagdollDriver::new(&profile, &skeleton_pose_rest(), world).expect("a valid ragdoll")
+        }
+
+        /// A terrain's height field 16 m square, rising 1 in 10 along +X, in a world of its own.
+        fn terrain_world() -> (Arc<PhysicsWorld>, sapphire_anim::RagdollShape) {
+            use sapphire_physics::{ColliderId, Group, HeightField, Pose, StaticCollider, StaticShape};
+            // 0.1 m a column: a sample is a ten-thousandth of a metre.
+            let (columns, rows) = (17_u32, 17_u32);
+            let heights = (0..rows).flat_map(|_| (0..columns).map(|i| (i * 1_000) as u16)).collect();
+            let field = HeightField {
+                spacing: 1.0,
+                columns,
+                rows,
+                height_min: 0.0,
+                height_max: 6.5535,
+                heights,
+                holes: vec![0; HeightField::hole_words(columns, rows)],
+            };
+            let world = PhysicsWorld::new(
+                vec![StaticCollider {
+                    id: ColliderId(0),
+                    shape: StaticShape::HeightField(field),
+                    pose: Pose::at(Vec3::new(-8.0, 0.0, -8.0)),
+                    memberships: Group::World.mask(),
+                }],
+                0,
+            )
+            .expect("a valid field");
+            let normal = Vec3::new(-0.1, 1.0, 0.0).normalize();
+            let surface =
+                sapphire_anim::RagdollShape::Plane { normal, offset: normal.dot(Vec3::new(0.0, 0.8, 0.0)) };
+            (Arc::new(world), surface)
+        }
+
+        /// Thrown down at 6 m/s and along the terrain's rise at 3 m/s over its height field of 1 m
+        /// squares, in frames of 1/15 s, from heights a centimetre apart across more than a gather's
+        /// cycle of fall (the model's origin 0 to 1.5 m over the terrain), so that for some the landing
+        /// frame starts inside what was last gathered and ends on ground below it, a ragdoll gathers its
+        /// ground ahead of each frame's travel, so every probe ends every frame above the terrain and it
+        /// sleeps on it, at Desktop-High's sub-steps and Mobile-Low's (M6 A10's reviews: gathering only
+        /// once the ragdoll's box left what was gathered let such a frame step onto ground it never
+        /// gathered, and through it).
+        #[test]
+        fn a_ragdoll_thrown_over_a_terrain_sleeps_on_it() {
+            use crate::ragdolls::{RagdollSlots, RagdollThrow};
+            use sapphire_anim::RagdollQuality;
+            let bytes = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&bytes).expect("clip");
+            let (world, surface) = terrain_world();
+            let frame_ticks = f64::from(TICK_HZ) / 15.0;
+            let throw = RagdollThrow { velocity: Vec3::new(3.0, -6.0, 0.0), spin: Vec3::ZERO };
+            let heights = (0..=150).map(|centimetres| centimetres as f32 / 100.0);
+            let qualities = [RagdollQuality::DESKTOP_HIGH, RagdollQuality::MOBILE_LOW];
+            for (up, quality) in heights.flat_map(|up| qualities.map(|quality| (up, quality))) {
+                let height = format!("{quality:?} from {up} m up");
+                let mut driver = ragdoll(world.clone());
+                let (mut slots, mut pose) = (RagdollSlots::new(1), skeleton_pose_rest());
+                let place = Mat4::from_translation(Vec3::new(-2.0, 0.6 + up, 0.0));
+                driver.ask(throw);
+                driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+                assert!(driver.is_active(), "{height}: started");
+                let mut frames = 0_u32;
+                while driver.is_due(&place) {
+                    frames += 1;
+                    let ticks = f64::from(frames) * frame_ticks;
+                    driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                    assert!(frames < 15 * 8, "{height}: never slept");
+                    let above = driver.ragdoll().clearance(&surface);
+                    assert!(above > -0.02, "{height}: {above} m under the terrain at frame {frames}");
+                }
+                let lowest = driver.ragdoll().clearance(&surface);
+                assert!(driver.is_active() && lowest < 0.02, "{height}: slept {lowest} m over the terrain");
+            }
+        }
+
+        /// A drop falling past everything (a world with nothing in it) is ended after `LOST_AFTER` in
+        /// the air: its slot goes back and it is counted once; a pose gone to NaN is ended at once, the
+        /// same way, stepping nothing (M6 A10).
+        #[test]
+        fn a_lost_drop_gives_its_slot_back_and_is_counted() {
+            use crate::ragdolls::{LOST_AFTER, RagdollSlots, RagdollThrow};
+            use sapphire_anim::RagdollQuality;
+            let bytes = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&bytes).expect("clip");
+            let empty = Arc::new(PhysicsWorld::new(Vec::new(), 0).expect("an empty world"));
+            let quality = RagdollQuality::DESKTOP_HIGH;
+            let frame_ticks = f64::from(TICK_HZ) / 30.0;
+            let (mut driver, mut slots, mut pose) =
+                (ragdoll(empty.clone()), RagdollSlots::new(1), skeleton_pose_rest());
+            driver.ask(RagdollThrow::default());
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &Mat4::IDENTITY, quality, &mut slots);
+            assert_eq!((driver.is_active(), slots.held()), (true, 1));
+            let mut frames = 0_u32;
+            while driver.is_active() {
+                frames += 1;
+                let ticks = f64::from(frames) * frame_ticks;
+                driver.frame(&mut pose, clip, None, ticks, &Mat4::IDENTITY, quality, &mut slots);
+                assert!(frames <= 30 * 4, "never ended");
+            }
+            let seconds = frames as f32 / 30.0;
+            assert!((LOST_AFTER..LOST_AFTER + 0.05).contains(&seconds), "ended after {seconds} s");
+            assert_eq!((slots.held(), slots.take_lost(), slots.take_lost()), (0, 1, 0));
+            assert!(!driver.is_due(&Mat4::IDENTITY), "nothing waits");
+
+            // Started where nothing is finite: the next frame steps nothing and ends it.
+            let nowhere = Mat4::from_translation(Vec3::NAN);
+            driver.ask(RagdollThrow::default());
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &nowhere, quality, &mut slots);
+            assert!(driver.is_active());
+            let (wrote, work) =
+                driver.frame(&mut pose, clip, None, frame_ticks, &Mat4::IDENTITY, quality, &mut slots);
+            assert!(!wrote && !work.stepped, "{work:?}");
+            assert_eq!((driver.is_active(), slots.held(), slots.take_lost()), (false, 0, 1));
+        }
+
+        /// A sleeping ragdoll whose character's transform moves is placed again once, its pose written
+        /// against the new transform without a step, and is then not due again (M6 A10).
+        #[test]
+        fn a_sleeping_ragdoll_is_placed_again_when_its_character_moves() {
+            use crate::ragdolls::{RagdollBed, RagdollSlots, RagdollThrow};
+            use sapphire_anim::RagdollQuality;
+            let bytes = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&bytes).expect("clip");
+            let quality = RagdollQuality::DESKTOP_HIGH;
+            let frame_ticks = f64::from(TICK_HZ) / 30.0;
+            let (mut driver, mut slots, mut pose) =
+                (ragdoll(Arc::new(RagdollBed::Floor.world())), RagdollSlots::new(1), skeleton_pose_rest());
+            let place = Mat4::IDENTITY;
+            driver.ask(RagdollThrow::default());
+            driver.frame(&mut pose, clip, Some(0.0), 0.0, &place, quality, &mut slots);
+            let mut frames = 0_u32;
+            while driver.is_due(&place) {
+                frames += 1;
+                let ticks = f64::from(frames) * frame_ticks;
+                driver.frame(&mut pose, clip, None, ticks, &place, quality, &mut slots);
+                assert!(frames < 30 * 8, "never slept");
+            }
+            assert!(driver.is_active() && driver.ragdoll().is_asleep());
+            let moved = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
+            assert!(driver.is_due(&moved), "due once the character moved");
+            let root = pose.locals()[0].translation;
+            let ticks = f64::from(frames + 1) * frame_ticks;
+            let (wrote, work) = driver.frame(&mut pose, clip, None, ticks, &moved, quality, &mut slots);
+            assert!(wrote && !work.stepped, "{work:?}");
+            assert!((pose.locals()[0].translation - root).length() > 0.5, "placed against the new transform");
+            assert!(!driver.is_due(&moved), "then not again");
+        }
+
+        /// A drop asked for while the clip holds still (no new position to draw, as at a held clip's
+        /// end) starts from where the clip was last drawn (M6 A10).
+        #[test]
+        fn a_drop_asked_while_the_clip_holds_still_starts() {
+            use crate::ragdolls::RagdollBed;
+            let bytes = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&bytes).expect("clip");
+            let mut scene = stage();
+            let driver = ragdoll(Arc::new(RagdollBed::Floor.world()));
+            scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
+            let character = scene.character;
+            scene.step();
+            scene.animate_clip(Some((clip, 0)), 1.0);
+            scene.end_frame();
+            // The clock held: the clip gives no new position.
+            let mut playing = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("a player");
+            playing.ragdoll_mut().expect("its ragdoll").ask(RagdollBed::Floor.throw());
+            scene.animate_clip(Some((clip, 0)), 1.0);
+            scene.end_frame();
+            let stats = scene.anim_stats();
+            assert_eq!(stats.ragdolls, 1, "started: {stats:?}");
+            let playing = scene.ecs.world().get::<ClipPlayer>(character).expect("a player");
+            assert!(playing.ragdoll_holds());
+        }
+
+        /// On every tier a drop asked for past the cap is refused and the clip plays on; one asked for
+        /// once a slot is free poses the character from that frame, a frozen clock holds it to the bit,
+        /// and its frames allocate nothing (M6 A10).
+        #[test]
+        fn a_ragdoll_drop_holds_the_tiers_cap_and_a_frozen_clock() {
+            use crate::ragdolls::RagdollBed;
+            let bytes = clip().to_cooked().expect("cooked");
+            let clip = Clip::read(&bytes).expect("clip");
+            let world = Arc::new(RagdollBed::Floor.world());
+            for (tier, cap) in [
+                (TierId::DesktopHigh, 4),
+                (TierId::DesktopLow, 2),
+                (TierId::MobileHigh, 2),
+                (TierId::MobileLow, 1),
+            ] {
+                let mut scene = stage();
+                scene.set_motion_tier(tier);
+                // Every slot held by others' ragdolls.
+                let mut others: Vec<_> =
+                    (0..cap).map(|_| scene.ragdoll_slots.take().expect("room")).collect();
+                let mut driver = ragdoll(world.clone());
+                driver.ask(RagdollBed::Floor.throw());
+                scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
+                let character = scene.character;
+                let frame = |scene: &mut Scene, step: bool| {
+                    if step {
+                        scene.step();
+                    }
+                    scene.animate_clip(Some((clip, 0)), 1.0);
+                    scene.end_frame();
+                    scene.anim_stats()
+                };
+                let refused = frame(&mut scene, true);
+                assert_eq!((refused.ragdolls, refused.ragdolls_refused), (cap, 1), "{tier:?}: past the cap");
+                let was_active_asking_again = |scene: &mut Scene| {
+                    let mut player =
+                        scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("a player");
+                    let active = player.ragdoll_mut().expect("its ragdoll").is_active();
+                    player.ragdoll_mut().expect("its ragdoll").ask(RagdollBed::Floor.throw());
+                    active
+                };
+                assert!(!was_active_asking_again(&mut scene), "{tier:?}: refused, the clip plays on");
+
+                // A slot given back, the drop asked for again starts.
+                scene.ragdoll_slots.give_back(others.pop().expect("one"));
+                let started = frame(&mut scene, true);
+                assert_eq!((started.ragdolls, started.ragdolls_refused), (cap, 0), "{tier:?}");
+                let stepped = frame(&mut scene, true);
+                assert_eq!(
+                    (stepped.ragdolls_stepped, stepped.ragdoll_bodies),
+                    (1, 2),
+                    "{tier:?}: {stepped:?}"
+                );
+                assert!(stepped.ragdoll_substeps >= 2, "{stepped:?}");
+
+                // A frozen clock: no step, nothing moves.
+                let palette = |scene: &Scene| {
+                    scene.ecs.world().get::<RenderPose>(character).expect("a pose").palette.clone()
+                };
+                let held = palette(&scene);
+                for _ in 0..5 {
+                    assert_eq!(frame(&mut scene, false).ragdolls_stepped, 0, "{tier:?}");
+                }
+                assert_eq!(palette(&scene), held, "{tier:?}: a frozen clock moved the ragdoll");
+
+                // Its frames allocate nothing.
+                let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
+                    for _ in 0..30 {
+                        frame(&mut scene, true);
+                    }
+                });
+                if sapphire_core::alloc::PER_THREAD_COUNTS {
+                    assert_eq!(counts.allocations, 0, "{tier:?}: {counts:?}");
+                }
+                for slot in others {
+                    scene.ragdoll_slots.give_back(slot);
+                }
+
+                // Asked again while it holds the pose: thrown at once, nothing kept for after its release.
+                let mut playing = scene.ecs.world_mut().get_mut::<ClipPlayer>(character).expect("a player");
+                let driver = playing.ragdoll_mut().expect("its ragdoll");
+                driver.ask(RagdollBed::Floor.throw());
+                assert!(driver.is_due(&Mat4::IDENTITY), "{tier:?}: the throw wakes it");
+                driver.release(&mut scene.ragdoll_slots);
+                assert!(
+                    !driver.is_due(&Mat4::IDENTITY),
+                    "{tier:?}: released, nothing waits to drop it again"
+                );
+                let after = frame(&mut scene, true);
+                assert_eq!((after.ragdolls, after.ragdolls_stepped), (0, 0), "{tier:?}: the clip has it");
+
+                // A player removed while its ragdoll holds a slot (as a switch to the graph does, or a
+                // despawn) gives the slot back: the next drop starts even on a cap of one.
+                let mut driver = ragdoll(world.clone());
+                driver.ask(RagdollBed::Floor.throw());
+                scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
+                assert_eq!(frame(&mut scene, true).ragdolls, 1, "{tier:?}");
+                scene.ecs.world_mut().entity_mut(character).remove::<ClipPlayer>();
+                assert_eq!(scene.ragdoll_slots.held(), 0, "{tier:?}: the removed player's slot came back");
+                scene.ragdoll_slots.set_cap(1);
+                let mut driver = ragdoll(world.clone());
+                driver.ask(RagdollBed::Floor.throw());
+                scene.play_clip(player().with_root_motion(false).with_ragdoll(driver));
+                let again = frame(&mut scene, true);
+                assert_eq!((again.ragdolls, again.ragdolls_refused), (1, 0), "{tier:?}: room for the next");
+            }
         }
 
         #[test]

@@ -6,7 +6,7 @@ use glam::{Quat, Vec3};
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HeightField, PhysicsStats, PhysicsWorld,
-    Pose, QueryFilter, Shape, StaticCollider, StaticGeometryView, StaticShape,
+    Pose, QueryFilter, Shape, StaticCollider, StaticGeometryView, StaticShape, StaticView,
 };
 
 #[global_allocator]
@@ -157,5 +157,62 @@ fn looking_changes_no_state_and_no_counter_and_allocates_nothing() {
     }
     assert_eq!(canonical(&world), before);
     let at_rest = PhysicsStats { statics: 4, bodies: 2, ..PhysicsStats::default() };
+    assert_eq!(world.take_stats(), at_rest, "looking isn't work");
+}
+
+/// The statics whose boxes meet a box, found through the tree (M6 A10's ragdolls gather by it), come in ID order,
+/// each once, as a walk of every static keeping those whose boxes meet it gives them: for a few, for more than the
+/// 64 a pass sorts on the stack, for all and for none. Counted, and with nothing moved or allocated.
+#[test]
+fn statics_meeting_a_box_come_in_id_order_through_the_tree() {
+    // 300 boxes 0.8 m across on a grid a metre apart, their IDs scattered over it (7 is prime to 300).
+    let statics = (0..300_u32)
+        .map(|k| StaticCollider {
+            id: ColliderId(k * 7 % 300),
+            shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::splat(0.4) }),
+            pose: Pose::at(Vec3::new((k % 20) as f32, 0.0, (k / 20) as f32)),
+            memberships: Group::World.mask(),
+        })
+        .collect();
+    let world = PhysicsWorld::new(statics, 0).unwrap();
+    let walked = |low: Vec3, high: Vec3| -> Vec<u32> {
+        let meets = |view: &StaticView<'_>| {
+            let middle = view.pose.position;
+            (middle - 0.4).cmple(high).all() && low.cmple(middle + 0.4).all()
+        };
+        world.statics().filter(meets).map(|view| view.id.0).collect()
+    };
+    let boxes = [
+        (Vec3::new(2.5, -1.0, 2.5), Vec3::new(4.5, 1.0, 4.5)),
+        (Vec3::new(-0.5, -1.0, -0.5), Vec3::new(9.5, 1.0, 9.5)),
+        (Vec3::splat(-5.0), Vec3::splat(25.0)),
+        (Vec3::new(0.0, 3.0, 0.0), Vec3::new(5.0, 4.0, 5.0)),
+    ];
+    let mut visits = Vec::new();
+    for (low, high) in boxes {
+        let mut seen = Vec::new();
+        let visited = world.statics_meeting(low, high, |view| seen.push(view.id.0));
+        assert_eq!(seen, walked(low, high), "the box from {low} to {high}");
+        assert_eq!(visited as usize, seen.len());
+        visits.push(visited);
+    }
+    assert_eq!(visits, [4, 100, 300, 0], "a few, past a pass's 64, all and none");
+
+    let before = canonical(&world);
+    let (visited, counts) = alloc::count_in_scope(|| {
+        let mut visited = 0;
+        for (low, high) in boxes {
+            visited += world.statics_meeting(low, high, |view| {
+                std::hint::black_box(view);
+            });
+        }
+        visited
+    });
+    assert_eq!(visited, 404);
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0);
+    }
+    assert_eq!(canonical(&world), before);
+    let at_rest = PhysicsStats { statics: 300, ..PhysicsStats::default() };
     assert_eq!(world.take_stats(), at_rest, "looking isn't work");
 }

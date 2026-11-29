@@ -46,6 +46,7 @@ use sapphire_stage::content::Content;
 use sapphire_stage::scene::{Scene, ZoneLoad, ZoneTarget};
 use sapphire_time::Stopwatch;
 use sapphire_world::streaming::StreamSettings;
+use sapphire_zone::SurfaceMap;
 
 use super::{Fight, FightShow};
 use crate::LOG_TARGET;
@@ -427,7 +428,7 @@ impl Fight {
         if trip.error.is_some() && !same && scene.zone_load(target.zone) != ZoneLoad::Ready {
             return;
         }
-        let ground = match zone_ground(content, target.zone) {
+        let (ground, surfaces) = match zone_ground(content, target.zone) {
             Ok(ground) => ground,
             Err(error) => {
                 trip.error.get_or_insert(error);
@@ -451,7 +452,7 @@ impl Fight {
             // where they came in.
             show.follow_roster(scene, combat.simulation(), combat.cast());
             if let Some(arena) = &mut show.arena {
-                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground));
+                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces);
             }
         }
         // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
@@ -464,7 +465,9 @@ impl Fight {
 }
 
 /// What the stage stands on in zone `zone`: its colliders and its terrain, as the simulation's are, or none.
-fn zone_ground(content: &Content, zone: AssetId) -> Result<Arc<PhysicsWorld>, String> {
+/// The zone's collision as presentation stands on it, and the kinds of ground its `surfaces` name there (M6 A6),
+/// resolved against the same collider set, so a trip's fight hears its zone's ground as a loaded one does.
+fn zone_ground(content: &Content, zone: AssetId) -> Result<(Arc<PhysicsWorld>, SurfaceMap), String> {
     let bytes = content.cooked_bytes(zone).ok_or_else(|| format!("zone {zone} isn't loaded"))?;
     let read = sapphire_zone::Zone::read(bytes).map_err(|error| error.to_string())?;
     let set = match read.simulation.colliders.as_ref().copied() {
@@ -475,8 +478,16 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<Arc<PhysicsWorld>, St
         }
         None => None,
     };
+    let surfaces = match (read.presentation.surfaces.as_ref(), set) {
+        (Some(surfaces), Some(set)) => {
+            SurfaceMap::new(surfaces, set.colliders.iter().map(|collider| collider.name.as_str()))
+        }
+        // No collider set: every ID is the terrain's, so only its kind can be named.
+        (Some(surfaces), None) => SurfaceMap::new(surfaces, std::iter::empty()),
+        (None, _) => SurfaceMap::default(),
+    };
     let statics = zone_statics(set, read.simulation.terrain.as_ref()).map_err(|error| error.to_string())?;
-    Ok(Arc::new(PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?))
+    Ok((Arc::new(PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?), surfaces))
 }
 
 #[cfg(test)]

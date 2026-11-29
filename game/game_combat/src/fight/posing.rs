@@ -150,6 +150,7 @@ impl FightShow {
             posing,
             fighter_jobs,
             falls,
+            cues,
             ..
         } = self
         else {
@@ -244,6 +245,9 @@ impl FightShow {
             .is_some_and(|actor| actor.controls.current.stick == sapphire_gameplay::Stick::CENTER);
         let mut fixed_slots = fixed_fighters.each_mut().map(Option::as_mut);
         let mut work: Vec<FighterJob<'_>> = reuse_list(std::mem::take(fighter_jobs));
+        if let Some(cues) = cues.as_mut() {
+            cues.forget_footed();
+        }
         for fighter in gathered.drain(..) {
             let Gathered { index, mut driver, render, figure, rig, fits, cue, pace, fall, .. } = fighter;
             if !fits {
@@ -400,11 +404,30 @@ impl FightShow {
             work.iter_mut().for_each(FighterJob::run);
         }
 
+        // Footsteps' rays (M6 A6), on the ground's statics-only copy.
+        let mut rays = sapphire_physics::RayTally::default();
         for job in work.drain(..) {
             match job {
                 FighterJob::Graph { index, evaluation, .. } => {
                     stats.teleports += evaluation.driver.player.teleports();
                     stats.count_ragdoll(evaluation.ragdoll_work, evaluation.ragdoll_time);
+                    // A fighter whose graph presentation plays, on a frame its pose judged a foot's markers, hears
+                    // its plants from those (M6 A6), not from its moves' `step`: a move clip with no markers keeps
+                    // its `step`, and so does a fixed body, whose graph isn't played. While a ragdoll holds the
+                    // pose the graph isn't shown, so its last frame's mark is ignored.
+                    if !evaluation.ragdoll_holds()
+                        && evaluation.driver.player.judged_feet()
+                        && let (Some(cues), Some(actor)) = (cues.as_mut(), arena.actor_of(index))
+                    {
+                        cues.foot(actor);
+                    }
+                    if evaluation.evaluated
+                        && let Some(cues) = cues.as_mut()
+                    {
+                        // What its pose passed this frame (M6 A6): its footsteps, at its feet.
+                        let (player, at) = (&evaluation.driver.player, evaluation.world_from_model());
+                        cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
+                    }
                     if evaluation.evaluated {
                         stats.evaluated += 1;
                         stats.joints += evaluation.driver.player.pose().joint_count() as u32;
@@ -435,6 +458,8 @@ impl FightShow {
                 }
             }
         }
+        // Footsteps' own count, apart from IK's `limb_rays`, which the bench reads for climbing alone.
+        stats.footstep_rays += rays.rays;
         *posing = reuse_list(gathered);
         *fighter_jobs = reuse_list(work);
         let slots = scene.ragdoll_slots_mut();

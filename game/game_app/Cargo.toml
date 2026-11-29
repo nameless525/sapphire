@@ -47,6 +47,9 @@ embed-resource.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# A step's sound and where it plays, for `reaches_the_fight`'s footsteps (M6 A6).
+sapphire_audio.workspace = true
+sapphire_cues.workspace = true
 # The conversation's IDs, for `opens_the_guide`, and a save's place for `plays_the_ward`.
 sapphire_gameplay.workspace = true
 # A debug line's ends, for `zero_hitches` to draw one nothing declares.

@@ -86,6 +86,7 @@ use sapphire_assets::AssetId;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
 use sapphire_core::debug_draw::{Color, Shape, Style};
+use sapphire_cues::Underfoot;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
@@ -102,6 +103,7 @@ use sapphire_time::{SimDuration, TICK_HZ};
 use sapphire_ui::{
     BossBar, FighterValues, HudValues, OtherFoes, PartyMember, PartyValues, SkillValues, UltimateValues,
 };
+use sapphire_zone::SurfaceMap;
 use sapphire_zone::terrain::ArchivedCookedTerrainField;
 
 use crate::combat_views::{self, Canvas};
@@ -395,6 +397,9 @@ pub struct ArenaGround {
     world: Arc<PhysicsWorld>,
     /// Where the fight stands its two fighters.
     spawns: ArenaSpawns,
+    /// The kinds of ground its colliders are, by the zone's `surfaces` (M6 A6): empty for ground no zone names,
+    /// where every footstep plays its cue's default.
+    surfaces: SurfaceMap,
 }
 
 impl ArenaGround {
@@ -422,7 +427,20 @@ impl ArenaGround {
         if place.statics != world.statics_digest() {
             return Err(ArenaError::StaleCook);
         }
-        Ok(Self { world: Arc::new(world), spawns })
+        Ok(Self { world: Arc::new(world), spawns, surfaces: SurfaceMap::default() })
+    }
+
+    /// The ground, with its colliders' kinds of ground (M6 A6): a zone's `surfaces` resolved against the set it
+    /// was built from.
+    #[must_use]
+    pub fn with_surfaces(self, surfaces: SurfaceMap) -> Self {
+        Self { surfaces, ..self }
+    }
+
+    /// What a footstep's ray is cast on and names the ground by (M6 A6): the statics-only world, so it never
+    /// reaches the simulation's counters.
+    pub(crate) fn underfoot(&self) -> Underfoot<'_> {
+        Underfoot { world: &self.world, surfaces: &self.surfaces }
     }
 
     /// Where the fight stands its two fighters.
@@ -433,7 +451,7 @@ impl ArenaGround {
     /// A zone's collision, as a trip arrives in it (M3 W4), with the fighters standing at `spawns`: its
     /// spawners are the zone's to check.
     pub(crate) fn of_zone(world: Arc<PhysicsWorld>, spawns: ArenaSpawns) -> Self {
-        Self { world, spawns }
+        Self { world, spawns, surfaces: SurfaceMap::default() }
     }
 
     /// The world, for what else reads it: IK's casts for a character's feet ([`sapphire_stage::ik::IkDriver`]).
@@ -1287,6 +1305,16 @@ impl ArenaActors {
         self.ground.share()
     }
 
+    /// What a footstep stands on (M6 A6): the ground, and the kinds its zone names.
+    pub(crate) fn underfoot(&self) -> Underfoot<'_> {
+        self.ground.underfoot()
+    }
+
+    /// The actor `fighter` draws, as of the last step: `None` for one no simulation stands.
+    pub(crate) fn actor_of(&self, fighter: usize) -> Option<ActorId> {
+        self.seen.get(fighter)?.as_ref().map(|seen| seen.id)
+    }
+
     /// Tells `fighter`'s graph to cut, for hot reload's tests of when it hears.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn cut_next(&mut self, fighter: usize) {
@@ -1469,7 +1497,13 @@ impl ArenaActors {
     /// Stands the fighters where `simulation` has them after a zone entry, on `ground`, the camera cut there
     /// (M3 W4): as a new fight does, though the tick goes on. Whoever didn't come has left the roster first
     /// ([`Self::next_change`]), so everyone here is drawn where they stand.
-    pub(crate) fn arrive(&mut self, simulation: &Simulation, cast: &[ActorId], ground: Arc<PhysicsWorld>) {
+    pub(crate) fn arrive(
+        &mut self,
+        simulation: &Simulation,
+        cast: &[ActorId],
+        ground: Arc<PhysicsWorld>,
+        surfaces: SurfaceMap,
+    ) {
         let mut spawns = self.ground.spawns();
         self.followed_run = Some((simulation.world().id(), simulation.run_generation(), simulation.tick()));
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
@@ -1490,7 +1524,7 @@ impl ArenaActors {
                 _ => {}
             }
         }
-        self.ground = ArenaGround::of_zone(ground, spawns);
+        self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
             camera.start_over();

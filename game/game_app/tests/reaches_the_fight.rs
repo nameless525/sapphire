@@ -23,13 +23,15 @@ use sapphire_platform::{
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::wgpu;
 use sapphire_stage::anim_graph::GraphDriver;
-use sapphire_stage::{FrameLaps, Readback, Stage, headless_gpu};
+use sapphire_stage::{FrameLaps, Readback, SceneShow, Stage, headless_gpu};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
 /// A script that swings: long enough that someone's been hurt.
 const STEPS: u32 = 600;
+/// The `step` cue's sound (`default_cues.ron`), which her graph's footsteps share.
+const STEP_SOUND: &str = "c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3";
 /// More title frames than the fades the boot leaves to warm there take to build, even on lavapipe.
 const MOST_WARM_FRAMES: u32 = 100_000;
 
@@ -128,10 +130,32 @@ impl App for OutsideCaller {
         let open = frame(&mut stage)?;
         assert_ne!(title, open, "the title goes");
 
-        for _ in 0..STEPS {
-            stage.step();
+        // Her footsteps on the real fixed path (M6 A6's third review): each step's own `step` cues of hers sound
+        // once, on her emitter, none silenced. She is a fixed body, never footed, and the loop draws no frame, so
+        // the marks are the open frame's and no graph footstep sounds here: the step's sound is hers alone. Read
+        // after the step and before its frame ends, which hands the requests to the audio and clears them.
+        let mut steps_heard = 0;
+        for at in 0..STEPS {
+            stage.fixed_step();
+            let combat = stage.show.shown.fight.combat.as_ref().expect("a fight stands");
+            let her = combat.cast()[0];
+            let step = sapphire_core::Name::new("step");
+            let cued = combat.simulation().cues().filter(|cue| cue.cue == step && cue.actor == her).count();
+            let on_her = sapphire_audio::CueTarget::On(sapphire_cues::emitter_of(her));
+            let sound = STEP_SOUND.parse::<sapphire_serialize::AssetId>().expect("an asset id");
+            let heard = stage
+                .show
+                .cue_sounds()
+                .requests
+                .iter()
+                .filter(|request| request.cue == sound && request.target == on_her)
+                .count();
+            assert_eq!(heard, cued, "tick {at}: her `step` cues and the step's sounds on her");
+            steps_heard += heard;
+            stage.show.end_steps(&mut stage.scene, 1.0 / sapphire_time::TICK_HZ as f32);
             stage.show.drive_view(Duration::from_millis(16));
         }
+        assert!(steps_heard > 0, "her moves stepped in {STEPS} ticks");
         assert_eq!(tick(&stage), u64::from(STEPS), "each step a tick");
         let (values, _) = stage.show.shown.fight.show.hud_values().expect("the fight says how it's going");
         let enemy = values.enemy.expect("an enemy stands there");

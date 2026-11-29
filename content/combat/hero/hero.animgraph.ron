@@ -249,5 +249,11 @@
             speed: 6.0,
             blink_chance: 0.3,
         )),
+        // Footsteps (M6 A6): each foot's contact marker, as the pose shown passes it, which the cue table's `events`
+        // rows play at the foot on the zone's kind of ground. Presentation's alone: the fixed step sends none.
+        events: [
+            (name: "footstep_left", from: Foot((foot: Left, contact: Down))),
+            (name: "footstep_right", from: Foot((foot: Right, contact: Down))),
+        ],
     ),
 )

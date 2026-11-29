@@ -161,7 +161,10 @@
                 effects: [(effect: "dust_puff", at: Feet)],
                 sounds: ["1f0dcb93-8aa6-4159-8008-200561bf0872"], // body_fall
             ),
-            // A foot taking the weight, and braking at the end of a dash.
+            // A foot taking the weight, as a move publishes it. A fighter whose own graph, played by presentation,
+            // judged a foot's markers on the frame (M6 A6: the heroine's, hero's and wren's graphs send their feet)
+            // hears its plants from `events` below instead, so the fight drops this cue for it then; a move clip
+            // with no markers, and a fixed-body fighter, whose graph presentation doesn't play, still hear it here.
             (cue: "step", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
             (
                 cue: "skid",

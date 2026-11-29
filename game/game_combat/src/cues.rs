@@ -25,18 +25,20 @@
 
 use std::time::Duration;
 
+use sapphire_anim::GraphPlayer;
 use sapphire_audio::{Emitter, HeardLine, LineKey};
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId, ShakeStack};
 use sapphire_core::Name;
 use sapphire_cues::{
     CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, RumbleSink, ShakeSink, Stand,
-    actor_emitter,
+    Underfoot, actor_emitter, contacts_of,
 };
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::WorldClock;
-use sapphire_gameplay::{ActorView, CueEvent, EncounterPhase, Simulation};
-use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_gameplay::{ActorId, ActorView, CueEvent, EncounterPhase, Simulation};
+use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_moves::EnemyPhase;
+use sapphire_physics::RayTally;
 use sapphire_platform::{GamepadId, Platform};
 use sapphire_render::{PostVariants, VfxFrame};
 use sapphire_sequencer::FiredCue;
@@ -254,6 +256,19 @@ impl RumbleSink for PadRumble<'_> {
     }
 }
 
+/// A move's cue for a foot taking the weight (M6 A6).
+const STEP: &str = "step";
+
+/// The fighters whose feet a fight's cues hold room for without allocating.
+const FOOTED: usize = 16;
+
+/// Whether a simulation's cue plays (M6 A6): all do but a move's `step` for an actor in `footed`, whose graph
+/// presentation plays and judged a foot's markers this frame, so its plants are heard from those. A fixed body is
+/// never footed.
+fn plays(cue: &CueEvent, footed: &[ActorId]) -> bool {
+    cue.cue != Name::new(STEP) || !footed.contains(&cue.actor)
+}
+
 /// What's firing, and what it fires into that the scene doesn't hold itself.
 pub struct CueShow {
     table: CueTable,
@@ -280,6 +295,9 @@ pub struct CueShow {
     boss_phase: Option<Name>,
     /// The lines said last, while their captions are up.
     captions: Captions,
+    /// The actors whose graphs presentation plays and whose poses judged their feet (M6 A6), as of the last
+    /// poses: a move's `step` isn't played for them, since their plants are heard from the graph's events.
+    footed: Vec<ActorId>,
 }
 
 impl CueShow {
@@ -330,6 +348,7 @@ impl CueShow {
             music_phase: None,
             boss_phase: None,
             captions: Captions::default(),
+            footed: Vec::with_capacity(FOOTED),
         })
     }
 
@@ -424,7 +443,12 @@ impl CueShow {
         };
         let mut step =
             CueStep { vfx: &mut self.world, screen, presets, shakes, view_projection, stand_of: &stand_of };
-        let cues = sim.cues().map(|cue| stand.map_or(cue, |stand| on_stage(cue, sim, stand)));
+        // A move's `step` for a fighter whose pose judged its feet is heard from those (M6 A6), never twice.
+        let footed = &self.footed;
+        let cues = sim
+            .cues()
+            .filter(|cue| plays(cue, footed))
+            .map(|cue| stand.map_or(cue, |stand| on_stage(cue, sim, stand)));
         let said_before = self.dispatcher.said().len();
         self.dispatcher.read_step(tick, cues, &mut step);
         let player = fighters.first().and_then(|player| Some(player.as_ref()?.id));
@@ -478,6 +502,51 @@ impl CueShow {
         for cue in fired {
             self.dispatcher.fire_at(cue.cue, cue.place, &mut step);
         }
+    }
+
+    /// The actors whose poses judged their feet, as of the last poses (M6 A6).
+    #[cfg(test)]
+    pub(crate) fn footed(&self) -> &[ActorId] {
+        &self.footed
+    }
+
+    /// Forgets which fighters' poses judged their feet (M6 A6), before the poses say again with [`Self::foot`].
+    pub(crate) fn forget_footed(&mut self) {
+        self.footed.clear();
+    }
+
+    /// `actor`'s graph is played by presentation and its pose judged its feet this frame (M6 A6): its move's
+    /// `step` is dropped, since its footsteps are heard from the graph. Allocates nothing for the fighters
+    /// [`FOOTED`] covers.
+    pub(crate) fn foot(&mut self, actor: ActorId) {
+        if !self.footed.contains(&actor) {
+            self.footed.push(actor);
+        }
+    }
+
+    /// Fires the clip events `player`'s evaluation this frame sent (M6 A6), for a fighter drawn at
+    /// `world_from_model` whose actor is `actor`: each at its foot, on the ground `underfoot` names, its sounds
+    /// with the next frame's audio, as a timeline's are, since a frame's audio runs before its poses. Call it once
+    /// an evaluation, after the pose is finished. Its rays go into `tally`, never a step's counters. Allocates
+    /// nothing.
+    pub(crate) fn fire_contacts(
+        &mut self,
+        player: &GraphPlayer,
+        world_from_model: Affine3A,
+        actor: Option<ActorId>,
+        underfoot: Underfoot<'_>,
+        tally: &mut RayTally,
+    ) {
+        let (dispatcher, world) = (&mut self.dispatcher, &mut self.world);
+        contacts_of(player, world_from_model, actor, Some(underfoot), tally, |contact| {
+            dispatcher.fire_contact(contact, world);
+        });
+    }
+
+    /// This frame's clip events where they happened (M6 A6), until the frame's end.
+    #[cfg(test)]
+    pub(crate) fn contacts(&self) -> &[sapphire_cues::Contact] {
+        self.dispatcher.contacts()
     }
 
     /// Moves the effects by `dt` seconds with the simulation held under a cutscene, which has no step to
@@ -1260,6 +1329,36 @@ mod tests {
         };
         show.dispatcher.read_step(tick, [event], &mut step);
         fired.0
+    }
+
+    /// A move's `step` plays for a fighter the poses don't mark this frame (a fixed body, as the stock fight's
+    /// pair are, one whose graph sends no feet, or one showing a clip with no markers) and is dropped for one they
+    /// mark, whose pose judged its feet and whose plants its graph's events play: a plant is heard once either way
+    /// (M6 A6's second and third reviews). The row keeps its sound.
+    #[test]
+    fn a_moves_step_plays_unless_the_fighters_pose_judged_its_feet() {
+        let mut show =
+            CueShow::new(VfxBudget::DESKTOP_LOW, &ScreenLibrary::default_effects()).expect("it resolves");
+        let step = show.table.rows().iter().find(|row| row.cue == STEP).expect("the step row");
+        assert!(!step.sounds.is_empty(), "the step row keeps its sound, for a fixed body");
+        let (footed, fixed) =
+            (ActorId::from_raw(1).expect("not zero"), ActorId::from_raw(2).expect("not zero"));
+        let cue = |actor, name: &str| CueEvent {
+            actor,
+            cue: Name::intern(name),
+            tick: 1,
+            local_time: SimTime::ZERO,
+            move_time: SimDuration::ZERO,
+            hit: None,
+        };
+        show.foot(footed);
+        show.foot(footed);
+        assert_eq!(show.footed(), [footed], "marked once");
+        assert!(!plays(&cue(footed, STEP), &show.footed), "heard from her graph's footsteps instead");
+        assert!(plays(&cue(fixed, STEP), &show.footed), "a fixed body's step");
+        assert!(plays(&cue(footed, "swing"), &show.footed), "her other cues");
+        show.forget_footed();
+        assert!(plays(&cue(footed, STEP), &show.footed), "forgotten until the poses mark her again");
     }
 
     /// New camera tuning moves shake IDs, which the table's are resolved against again, so a row still

@@ -1187,6 +1187,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         ragdoll_dropped: a.ragdoll_dropped + b.ragdoll_dropped,
         ragdoll_time: a.ragdoll_time + b.ragdoll_time,
         limb_rays: a.limb_rays + b.limb_rays,
+        footstep_rays: a.footstep_rays + b.footstep_rays,
         time: a.time + b.time,
     }
 }

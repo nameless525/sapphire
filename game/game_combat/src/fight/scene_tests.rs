@@ -1398,6 +1398,132 @@ fn a_fight_without_the_flag_fires_nothing() {
     assert!(scene.cue_sounds().requests.is_empty());
 }
 
+/// M6 A6: a fighter's graph event plays in the fight, once each time its pose passes it. The player's clip sends
+/// `plant` halfway through each loop, which her graph sends as `footstep_left`: it lands on the square's floor
+/// under her, as a clip's own event (no foot), its sound on her emitter with the next frame's audio. Each tick is
+/// drawn twice, as a fast display draws it, so the second frame finds nothing changed and doesn't evaluate: its
+/// pose sent nothing new, and nothing fires twice. The player clearing that frame's events and the fight firing
+/// only an evaluated graph's are each enough for that: without both, every plant fires on two frames running.
+#[test]
+fn a_fighters_graph_event_plays_once_a_loop_where_she_stands() {
+    use sapphire_assets::clip::ClipEvent;
+    use sapphire_assets::graph::v2::program::{ProgramEvent, ProgramEventSource};
+    use sapphire_assets::graph::v2::{Contact, Foot};
+    use sapphire_audio::CueTarget;
+
+    let mut planting = clip();
+    planting.events = vec![ClipEvent { tick: 30, name: "plant".into() }];
+    let bytes = planting.to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let mut program = graph();
+    program.events.push(ProgramEvent {
+        name: "footstep_left".into(),
+        from: ProgramEventSource::Clip("plant".into()),
+        min_weight: 0.0,
+    });
+    // A foot's marker too, which this clip has none of: with no marker to judge, her moves' `step` plays.
+    program.events.push(ProgramEvent {
+        name: "footstep_right".into(),
+        from: ProgramEventSource::Foot { foot: Foot::Right, contact: Contact::Down },
+        min_weight: 0.5,
+    });
+    let player = driver_of(&table, &program).with_right_hand(1);
+    let (mut scene, mut sim, cast) = fighting_on(player, driver(&table), crate::arena::FIGHT_SCENARIO);
+    scene.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+
+    let mut fired = Vec::new();
+    for frame in 0..480 {
+        if frame % 2 == 0 {
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            scene.follow_simulation(&sim, &cast);
+        }
+        let before = scene.cue_show().expect("cues").stats().clip_events;
+        scene.animate_fighters(&table, &table, 1.0);
+        let show = scene.cue_show().expect("cues");
+        let contacts = show.contacts();
+        assert_eq!(show.stats().clip_events - before, contacts.len() as u64);
+        for contact in contacts {
+            assert_eq!(contact.event, sapphire_core::Name::new("footstep_left"));
+            assert_eq!(contact.actor, Some(cast[0]), "the player's");
+            assert_eq!(contact.foot, None, "a clip's own event");
+            let stands = sim.actor(cast[0]).expect("alive").position;
+            assert!(
+                (contact.at.y - stands.y).abs() < 0.05,
+                "on the floor she stands on: {contact:?} at {stands}"
+            );
+            let sounds = scene.cue_sounds();
+            let hers = CueTarget::On(sapphire_cues::emitter_of(cast[0]));
+            assert!(
+                sounds.requests.iter().any(|request| request.target == hers),
+                "its sound, on her emitter"
+            );
+            fired.push(frame);
+        }
+        scene.end_cue_frame(1.0 / TICK_HZ as f32, 1.0 / TICK_HZ as f32, 1.0, &mut ());
+        scene.end_frame();
+    }
+    // 240 ticks, the clip's loop at least once a second: a plant a loop, never two in a row of frames.
+    assert!(fired.len() >= 2, "{fired:?}");
+    // Marked a frame at a time (M6 A6's third review): her clip has no foot markers for her graph's foot event
+    // to judge, so her moves' `step` still sounds, as a move clip with none keeps its own.
+    assert!(scene.cue_show().expect("cues").footed().is_empty(), "no marker judged, so none footed");
+    for pair in fired.windows(2) {
+        assert!(pair[1] - pair[0] > 20, "one plant a loop: {fired:?}");
+    }
+}
+
+/// A fighter whose pose judges her feet is footed (M6 A6's fourth review): her clip lands her right foot once a
+/// loop and her graph sends that foot's `Down`, so her moves' `step` is dropped for her, while the enemy, whose
+/// graph sends no feet, isn't marked; her footstep sounds on her emitter. Each tick is drawn twice and only the
+/// first evaluates her graph: the second keeps the player's mark from the first, so nearly every frame marks her.
+#[test]
+fn a_fighter_whose_pose_judges_her_feet_is_footed() {
+    use sapphire_assets::clip::{ContactTrack, FootMarker, Marker};
+    use sapphire_assets::graph::v2::program::{ProgramEvent, ProgramEventSource};
+    use sapphire_assets::graph::v2::{Contact, Foot};
+    use sapphire_assets::rig::HumanBone;
+
+    let mut stepping = clip();
+    stepping.contacts = vec![ContactTrack {
+        foot: HumanBone::RightFoot,
+        joint: 2,
+        planted: false,
+        markers: vec![FootMarker { tick: 30, marker: Marker::Down }],
+        slide: 0.0,
+    }];
+    let bytes = stepping.to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let mut program = graph();
+    program.events.push(ProgramEvent {
+        name: "footstep_right".into(),
+        from: ProgramEventSource::Foot { foot: Foot::Right, contact: Contact::Down },
+        min_weight: 0.5,
+    });
+    let player = driver_of(&table, &program).with_right_hand(1);
+    let (mut scene, mut sim, cast) = fighting_on(player, driver(&table), crate::arena::FIGHT_SCENARIO);
+    scene.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+
+    let (mut marked, mut steps) = (0, 0);
+    for frame in 0..240 {
+        if frame % 2 == 0 {
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            scene.follow_simulation(&sim, &cast);
+        }
+        scene.animate_fighters(&table, &table, 1.0);
+        let show = scene.cue_show().expect("cues");
+        let footed = show.footed();
+        assert!(footed.is_empty() || footed == [cast[0]], "only she is footed: {footed:?}");
+        marked += usize::from(footed == [cast[0]]);
+        steps += show.contacts().iter().filter(|contact| contact.foot.is_some()).count();
+        scene.end_cue_frame(1.0 / TICK_HZ as f32, 1.0 / TICK_HZ as f32, 1.0, &mut ());
+        scene.end_frame();
+    }
+    assert!(marked > 200, "her pose judged her feet: footed on {marked} of 240 frames");
+    assert!(steps >= 2, "and her right foot sounded: {steps}");
+}
+
 /// M6 U14: a fight's line goes up for its length as the audio heard it and `CAPTION_TAIL`, carried as an app's
 /// frame carries it: the step says it, the audio's update hears it, `Fight::hear` hands it to the cues, and the
 /// frame's end starts its time. A line nobody heard (`Heard::NOTHING`, as with no device) stays up 2.5 s.

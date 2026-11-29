@@ -820,6 +820,18 @@ impl<'a> GraphEvaluation<'a> {
         Self { ragdoll, ragdoll_quality: quality, ..self }
     }
 
+    /// Where the character is this frame: what its clip events' contacts are carried by (M6 A6).
+    #[must_use]
+    pub fn world_from_model(&self) -> Affine3A {
+        self.world_from_model
+    }
+
+    /// Whether its ragdoll holds the pose (M6 A11): what the graph last sent isn't shown.
+    #[must_use]
+    pub fn ragdoll_holds(&self) -> bool {
+        self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active)
+    }
+
     /// Evaluates the graph, or steps the ragdoll that holds the pose instead, runs the springs and hands over
     /// what changed. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
     /// cut, where its defeat has got to. Allocates nothing.

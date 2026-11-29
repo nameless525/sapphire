@@ -52,6 +52,7 @@ use sapphire_world::fade::ProximityFade;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 #[cfg(feature = "dev")]
 use sapphire_world::screen_effects::EffectLibrary;
+use sapphire_zone::SurfaceMap;
 
 use crate::LOG_TARGET;
 use crate::arena::{
@@ -933,6 +934,14 @@ impl FightShow {
         // Its terrain, if it has one, stands beside the set, as the simulation stands it (M6 W12b).
         let terrain = content.read(&zone).and_then(|zone| zone.simulation.terrain.as_ref());
         let ground = ArenaGround::at(set, terrain, place).map_err(AppInitError::msg)?;
+        // The kinds of ground its colliders are (M6 A6), by name against the set the world stands, so a footstep
+        // hears grass over the lawn: presentation's half of the zone, read once here.
+        let surfaces = content.read(&zone).and_then(|zone| zone.presentation.surfaces.as_ref());
+        let names = set.colliders.iter().map(|collider| collider.name.as_str());
+        let ground = match surfaces {
+            Some(surfaces) => ground.with_surfaces(SurfaceMap::new(surfaces, names)),
+            None => ground,
+        };
         self.assets.colliders = Some(handle);
         Ok(ground)
     }

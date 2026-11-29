@@ -115,6 +115,9 @@ pub struct AnimStats {
     /// Rays cast for hands and feet on a climbed face (M6 A16b), presentation's own, outside the simulation's
     /// per-step tally: one a limb, four a climber.
     pub limb_rays: u32,
+    /// Rays cast for a fight's footsteps (M6 A6), one a foot's landing heard on the ground under it: presentation's
+    /// own, on the fight's statics-only world, apart from IK's.
+    pub footstep_rays: u32,
     /// Wall time of the whole of it, the jobs and handing their results over.
     pub time: Duration,
 }

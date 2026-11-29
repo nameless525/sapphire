@@ -1450,7 +1450,7 @@ mod tests {
     /// neither language has is captioned for [`UNHEARD_CAPTION_SECONDS`]. Frames as a game's: the steps say the
     /// lines, the audio's update starts them, the captions hear it, the frame ends.
     fn captions_last_their_lines(language: &str, lacking: Option<(&str, &str)>) {
-        use sapphire_audio::{AudioFrame, CueRng, CueTarget, LineRequest, Listener, Rooms};
+        use sapphire_audio::{AudioFrame, CueRng, CueTarget, LineRequest, Listener};
 
         const DT: f32 = 1.0 / 60.0;
         let (mut system, lengths) = speaking_without(language, lacking);
@@ -1463,16 +1463,8 @@ mod tests {
                     captions.say(key, true);
                 }
                 let update = AudioFrame {
-                    dt: DT,
-                    listener: Listener::default(),
-                    world_time_scale: 1.0,
-                    snapshots: &[],
-                    emitters: &[],
-                    cues: &[],
                     lines: if frame == 0 { &asked } else { &[] },
-                    speech: None,
-                    music: None,
-                    rooms: Rooms::NONE,
+                    ..AudioFrame::new(DT, Listener::default())
                 };
                 system.update(&update, &mut CueRng::new(1));
                 captions.hear(system.heard_lines());

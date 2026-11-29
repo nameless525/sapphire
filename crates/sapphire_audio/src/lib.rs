@@ -28,6 +28,12 @@
 //!   layer, switch and blend, laid out flat as the cue is added, reading the [`CueParameters`] it was asked with,
 //!   and draws the same count of numbers whatever the tree; the sounds it reaches are its voices, counted once
 //!   toward a limit.
+//! - **Live parameters and curves** (M6 U4b): a cue's [`CueCurve`](sapphire_assets::cue::CueCurve)s move its voices'
+//!   volume, pitch, low-pass and send as they play, and a blend's share follows its parameter, each reading its
+//!   emitter's [`EmitterParameters`], then the frame's [`FrameParameters`], then its start's [`CueParameters`]. A
+//!   voice following none looks nothing up, but every voice carries what following needs, so each is larger than
+//!   U4a's (spec §5.15's "As built (M6 U4b)" says by how much and how it's priced). All of it on the calling
+//!   thread, in [`AudioSystem::update`].
 //! - **The mix** (M6 U2): a [`Mix`](sapphire_assets::mix::Mix) document's bus tree under the five categories,
 //!   each bus's effects and reverb sends, made once on the mixer ([`AudioSystem::set_mix`]); its snapshots,
 //!   offsets to buses moved by attack, release and priority, asked for by name ([`AudioFrame::snapshots`],
@@ -112,7 +118,10 @@ pub use backend::{
     AudioBackend, BusId, BusParams, DeviceState, DeviceStatus, MixRefused, STOP_FADE, StartError, StemStart,
     VIRTUAL_FADE, VoiceParams, VoiceSlot, VoiceStart,
 };
-pub use events::{CueParameters, MAX_CUE_PARAMETERS, ParameterValue, SURFACE};
+pub use events::{
+    CueParameters, EmitterParameters, FrameParameters, MAX_CUE_PARAMETERS, MAX_EMITTER_PARAMETERS,
+    MAX_FRAME_PARAMETERS, ParameterValue, Parameters, SURFACE,
+};
 pub use kira_backend::KiraBackend;
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
 pub use mock::{MockBackend, MockCall};

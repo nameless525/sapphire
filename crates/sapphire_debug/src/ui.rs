@@ -764,6 +764,7 @@ fn audio(ui: &mut Ui, stats: &sapphire_audio::AudioStats) {
                 stats.virtual_voices, stats.voices_stolen, stats.voices_virtualized, stats.voices_revived
             ),
         );
+        row(ui, "  Following", format!("{} voices following parameters", stats.voices_following));
         row(ui, "  Decoded", format!("{} KiB of sound", stats.decoded_bytes / 1024));
         let streams = &stats.streams;
         row(

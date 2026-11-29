@@ -5,6 +5,8 @@
 //! The master's limiter and dynamic range alone (M6 U10): the same with `what_the_master_costs`.
 //! Occlusion's audio half (M6 U6): the same with `what_occlusion_costs`; its rays are timed by `sapphire_stage`'s
 //! `audio::occlusion::tests::what_occlusion_rays_cost`, in its library's tests.
+//! Live parameters (M6 U4b): the same with `what_curves_cost`, 48 voices following curves and blends against 48
+//! following nothing.
 //! Update/mix lines give the observed minimum and median pooled across all rounds; decoding gives
 //! the observed minimum. These describe this instrumented workload, not stable tail estimates.
 //! One immutable tone is synthesized per process; mixer construction and PCM conversion still
@@ -22,8 +24,8 @@ use sapphire_assets::mix::Mix;
 use sapphire_assets::score::{Phase, Score, Stem};
 use sapphire_assets::sound::{DecodedSound, decode_vorbis};
 use sapphire_audio::{
-    AudioFrame, AudioSystem, BusId, CueRequest, CueRng, CueTarget, Emitter, EmitterId, KiraBackend, Listener,
-    MAX_VOICES, MusicRequest, OfflineOutput, Room, RoomShape, Rooms, VoiceCaps,
+    AudioFrame, AudioSystem, BusId, CueRequest, CueRng, CueTarget, Emitter, EmitterId, FrameParameters,
+    KiraBackend, Listener, MAX_VOICES, MusicRequest, OfflineOutput, Room, RoomShape, Rooms, VoiceCaps,
 };
 use sapphire_core::Name;
 use sapphire_math::Vec3;
@@ -68,16 +70,10 @@ fn frame_at<'a>(tick: usize, emitters: &'a mut [Emitter; 1], cues: &'a [CueReque
     emitters[0].position = Vec3::new(angle.sin() * 6.0, 1.0, angle.cos() * 6.0);
     let listener = Listener { position: Vec3::new(0.0, 1.6, angle.cos()), ..Listener::default() };
     AudioFrame {
-        dt: 1.0 / 60.0,
-        listener,
         world_time_scale: 0.6 + 0.4 * angle.sin(),
-        snapshots: &[],
         emitters,
         cues,
-        lines: &[],
-        speech: None,
-        music: None,
-        rooms: Rooms::NONE,
+        ..AudioFrame::new(1.0 / 60.0, listener)
     }
 }
 
@@ -572,18 +568,7 @@ fn what_occlusion_costs() {
         })
     };
     fn frame<'a>(emitters: &'a [Emitter], cues: &'a [CueRequest]) -> AudioFrame<'a> {
-        AudioFrame {
-            dt: 1.0 / 60.0,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters,
-            cues,
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        }
+        AudioFrame { emitters, cues, ..AudioFrame::new(1.0 / 60.0, Listener::default()) }
     }
     let arm = |moving: bool| {
         let mut system = system(&sound);
@@ -629,6 +614,100 @@ fn what_occlusion_costs() {
     }
     println!(
         "occlusion's audio half over open, at the median: the update {:.1} us (the row, rays and all: 50 us on the desktops, 80 on the phones), the mix {:.2}% of real time",
+        micros(updates[0].1.saturating_sub(updates[1].1)),
+        share(mixes[0].1.saturating_sub(mixes[1].1))
+    );
+}
+
+/// M6 U4b: live parameters on the calling thread. 24 of the test rain bed (`testdata/rain_bed.cue.ron`), each a
+/// looped blend of two loops with four curves, so 48 voices following, their `rain` and `indoors` moving every
+/// frame so every voice's targets are worked out again and sent; against 48 plain looped voices with the same
+/// frame, which follow nothing. The same voice count, so the update's difference is the curves' and blends' alone
+/// (24 beds rather than 48: 48 would be 96 voices, past the real voices' cap). The mix of a block is printed
+/// beside it, and differs by more than the sets' glides: the bed's low-pass curve has a cutoff whenever it's
+/// indoors at all, which is almost every frame, so the beds' voices take the filtered path the plain loops skip,
+/// and the difference includes 48 voices' filter. Each round starts fresh systems; the starts are outside the
+/// timing. It prices following against following nothing at today's voice, not the voice's growth since U4a:
+/// that's `what_audio_costs`'s "update, 64 voices moving" at U4b's base against its head (spec §5.15).
+#[test]
+#[ignore = "prints what live parameters cost the mixer: run it optimized, by hand"]
+fn what_curves_cost() {
+    const BEDS: usize = 24;
+    const VOICES: usize = 2 * BEDS;
+    const BED: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000b0");
+    const LOOP: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c0");
+    let sound = sound();
+    let bed = Cue::from_document(include_str!("../testdata/rain_bed.cue.ron")).unwrap();
+    let emitters: [Emitter; VOICES] = std::array::from_fn(|n| {
+        Emitter::new(EmitterId(200 + n as u32), Vec3::new(n as f32 - 24.0, 1.0, -6.0), false)
+    });
+    let weather = |tick: usize| {
+        let along = (tick as f32 * 0.1).sin() * 0.5 + 0.5;
+        FrameParameters::NONE
+            .with(Name::new("rain"), sapphire_audio::ParameterValue::Number(along))
+            .with(Name::new("indoors"), sapphire_audio::ParameterValue::Number(1.0 - along))
+    };
+    let arm = |curved: bool| {
+        let mut system = system(&sound);
+        for id in bed.sounds() {
+            system.add_sound(id, &sound);
+        }
+        system.add_cue(BED, bed.clone());
+        system.add_cue(LOOP, Cue { play: CueNode::one_of(vec![SOUND]), looped: true, ..Cue::default() });
+        let mut random = CueRng::new(7);
+        let requests: Vec<CueRequest> = if curved {
+            emitters[..BEDS].iter().map(|emitter| CueRequest::new(BED, CueTarget::On(emitter.id))).collect()
+        } else {
+            emitters.iter().map(|emitter| CueRequest::new(LOOP, CueTarget::On(emitter.id))).collect()
+        };
+        let frame = AudioFrame {
+            emitters: &emitters,
+            cues: &requests,
+            parameters: weather(0),
+            ..AudioFrame::new(1.0 / 60.0, Listener::default())
+        };
+        system.update(&frame, &mut random);
+        assert_eq!(system.stats().voices as usize, VOICES);
+        assert_eq!(system.stats().voices_following as usize, if curved { VOICES } else { 0 });
+        (system, random)
+    };
+    let arms = [("following curves and blends", true), ("following nothing", false)];
+    let mut updates: [Vec<Duration>; 2] = Default::default();
+    let mut mixes: [Vec<Duration>; 2] = Default::default();
+    for _ in 0..ROUNDS {
+        let mut systems = arms.map(|(_, curved)| arm(curved));
+        let mut block = vec![0.0; BLOCK * 2];
+        for tick in 1..64 {
+            let frame = AudioFrame {
+                emitters: &emitters,
+                parameters: weather(tick),
+                ..AudioFrame::new(1.0 / 60.0, Listener::default())
+            };
+            for (index, (system, random)) in systems.iter_mut().enumerate() {
+                let timer = Stopwatch::start();
+                system.update(&frame, random);
+                updates[index].push(timer.elapsed());
+                let timer = Stopwatch::start();
+                system.backend_mut().output_mut().render_into(&mut block);
+                mixes[index].push(timer.elapsed());
+            }
+        }
+    }
+    let length = Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE));
+    let share = |time: Duration| time.as_secs_f64() / length.as_secs_f64() * 100.0;
+    let updates = updates.each_mut().map(|times| min_and_median(times));
+    let mixes = mixes.each_mut().map(|times| min_and_median(times));
+    for (((name, _), (fastest, median)), (_, mix_median)) in arms.iter().zip(updates).zip(mixes) {
+        println!(
+            "update of {VOICES} voices, {name}: {:.1} us, median {:.1} us; mix of {BLOCK} frames, median {:.1} us, {:.2}% of real time",
+            micros(fastest),
+            micros(median),
+            micros(mix_median),
+            share(mix_median)
+        );
+    }
+    println!(
+        "curves and blends over nothing, at the median: the update {:.1} us for {VOICES} voices, the mix {:.2}% of real time",
         micros(updates[0].1.saturating_sub(updates[1].1)),
         share(mixes[0].1.saturating_sub(mixes[1].1))
     );

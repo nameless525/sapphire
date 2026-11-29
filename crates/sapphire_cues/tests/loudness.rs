@@ -27,7 +27,7 @@ use sapphire_assets::voice::VoiceLines;
 use sapphire_audio::loudness::{Loudness, measure};
 use sapphire_audio::{
     AudioFrame, AudioSystem, CueRng, DynamicRange, KiraBackend, LIMITER_CEILING_DB, Listener, MusicRequest,
-    OfflineOutput, PAUSE_SNAPSHOT, Rooms,
+    OfflineOutput, PAUSE_SNAPSHOT,
 };
 use sapphire_camera::{CameraDirector, CameraTuning};
 use sapphire_core::Name;
@@ -189,18 +189,7 @@ fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
                 samples: &mut Vec<f32>| {
         let mut block = vec![0.0; BLOCK];
         for _ in 0..CALM_SECONDS * 60 {
-            let frame = AudioFrame {
-                dt: FRAME,
-                listener: Listener::default(),
-                world_time_scale: 1.0,
-                snapshots,
-                emitters: &[],
-                cues: &[],
-                lines: &[],
-                speech: None,
-                music: phase,
-                rooms: Rooms::NONE,
-            };
+            let frame = AudioFrame { snapshots, music: phase, ..AudioFrame::new(FRAME, Listener::default()) };
             audio.update(&frame, random);
             audio.backend_mut().output_mut().render_into(&mut block);
             samples.extend_from_slice(&block);
@@ -233,16 +222,11 @@ fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
         let listener =
             Listener { position: stands + Vec3::new(0.0, ABOVE, -BEHIND), forward: Vec3::Z, up: Vec3::Y };
         let frame = AudioFrame {
-            dt: FRAME,
-            listener,
-            world_time_scale: 1.0,
-            snapshots: &[],
             emitters: &emitters,
             cues: cues.sounds(),
             lines: cues.lines(),
-            speech: None,
             music,
-            rooms: Rooms::NONE,
+            ..AudioFrame::new(FRAME, listener)
         };
         audio.update(&frame, &mut random);
         audio.backend_mut().output_mut().render_into(&mut block);

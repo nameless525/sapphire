@@ -328,16 +328,10 @@ mod tests {
         lines: &[LineRequest],
     ) -> Vec<MockCall> {
         let frame = AudioFrame {
-            dt: 1.0 / 60.0,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
-            cues: &[],
             lines,
-            speech: None,
             music,
             rooms: crate::Rooms::NONE,
+            ..AudioFrame::new(1.0 / 60.0, Listener::default())
         };
         system.update(&frame, &mut CueRng::new(1));
         system.backend_mut().take_calls()

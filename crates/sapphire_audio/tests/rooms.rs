@@ -107,16 +107,10 @@ fn step(
 ) -> Vec<f32> {
     let walker = [Emitter::new(WALKER, at, false)];
     let frame = AudioFrame {
-        dt: GAME_FRAME as f32 / RATE as f32,
-        listener: Listener { position: at, ..Listener::default() },
-        world_time_scale: 1.0,
-        snapshots: &[],
         emitters: &walker,
         cues,
-        lines: &[],
-        speech: None,
-        music: None,
         rooms,
+        ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener { position: at, ..Listener::default() })
     };
     system.update(&frame, rng);
     left(&system.backend_mut().output_mut().render(GAME_FRAME))

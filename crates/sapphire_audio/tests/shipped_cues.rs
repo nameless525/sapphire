@@ -10,7 +10,7 @@ use sapphire_assets::cue::{Cue, CueNode};
 use sapphire_assets::sound::DecodedSound;
 use sapphire_audio::{
     AudioFrame, AudioSystem, CueRandom, CueRequest, CueRng, CueTarget, Listener, MockBackend, MockCall,
-    ParameterValue, Rooms, SURFACE,
+    ParameterValue, SURFACE,
 };
 use sapphire_core::Name;
 
@@ -179,18 +179,7 @@ fn played(cue: &Cue, seed: u64, request: impl Fn(AssetId) -> CueRequest) -> Vec<
     let mut sounds = Vec::with_capacity(STARTS);
     for _ in 0..STARTS {
         let asked = [request(ID)];
-        let frame = AudioFrame {
-            dt: 1.0 / 60.0,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
-            cues: &asked,
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        };
+        let frame = AudioFrame { cues: &asked, ..AudioFrame::new(1.0 / 60.0, Listener::default()) };
         system.update(&frame, &mut rng);
         // Each voice ends as soon as it has started, so no limit or cap ever stands in the way.
         for call in system.backend_mut().take_calls() {

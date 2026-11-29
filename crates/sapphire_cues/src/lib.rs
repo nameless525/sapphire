@@ -84,16 +84,11 @@
 //! // Once a frame, after its steps: what the steps asked for that can't happen in one.
 //! audio.update(
 //!     &AudioFrame {
-//!         dt: 1.0 / 60.0,
-//!         listener: Listener::default(),
-//!         world_time_scale: 1.0,
-//!         snapshots: &[], // By name: `PAUSE_SNAPSHOT` while the game is paused.
-//!         emitters: &[],
 //!         cues: cues.sounds(),
 //!         lines: cues.lines(),
-//!         speech: None,
-//!         music: None, // A score's phase, if the table names a score.
-//!         rooms: sapphire_audio::Rooms::NONE,
+//!         // The rest as the game has them: snapshots by name (`PAUSE_SNAPSHOT` while it's paused), emitters,
+//!         // the world's speed, a score's phase, rooms and the game's parameters (the weather's, say: M6 U4b).
+//!         ..AudioFrame::new(1.0 / 60.0, Listener::default())
 //!     },
 //!     &mut random,
 //! );

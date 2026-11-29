@@ -71,16 +71,9 @@ fn play_until(
     let mut lines = lines;
     while out.len() < until {
         let frame = AudioFrame {
-            dt: GAME_FRAME as f32 / RATE as f32,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
-            cues: &[],
             lines: std::mem::take(&mut lines),
-            speech: None,
             music: Some(MusicRequest { score: SCORE, phase, instead: None }),
-            rooms: sapphire_audio::Rooms::NONE,
+            ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
         };
         system.update(&frame, &mut CueRng::new(1));
         system.backend_mut().output_mut().render_into(&mut block);

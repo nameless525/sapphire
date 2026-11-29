@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
-use sapphire_assets::cue::{Attenuation, Bus, Cue, HitstopResponse, LimitRule, SILENCE_DB};
+use sapphire_assets::cue::{Attenuation, Bus, Cue, HitstopResponse, LimitRule, MAX_VOLUME_DB, SILENCE_DB};
 use sapphire_assets::mix::{DuckFollow, Mix, MixError, OcclusionCurve, OutputProfile, Reverb, VoiceGroup};
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::score::Score;
@@ -20,7 +20,9 @@ use crate::backend::{
     AudioBackend, BusId, BusParams, DeviceState, DeviceStatus, MixRefused, STOP_FADE, StartError,
     VIRTUAL_FADE, VoiceParams, VoiceSlot, VoiceStart,
 };
-use crate::events::{CueParameters, CuePlan, ParameterValue};
+use crate::events::{
+    BlendPath, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs, ParameterValue,
+};
 use crate::master::DynamicRange;
 use crate::mix::MixState;
 use crate::music::{Music, MusicRequest};
@@ -118,13 +120,16 @@ pub struct Emitter {
     /// sounds and at once while none does. A value that isn't a number is open, and one outside 0 to 1 is held
     /// to it. The system casts nothing: the stage measures this (`sapphire_stage::audio`).
     pub occlusion: f32,
+    /// Its own parameters (M6 U4b), which its voices' curves, blends and starting switches read first, before the
+    /// frame's and their start's: a car's engine speed, a fire's size.
+    pub parameters: EmitterParameters,
 }
 
 impl Emitter {
-    /// An emitter at `position`, open to the listener.
+    /// An emitter at `position`, open to the listener, with no parameters of its own.
     #[must_use]
     pub const fn new(id: EmitterId, position: Vec3, hitstop: bool) -> Self {
-        Self { id, position, hitstop, occlusion: 0.0 }
+        Self { id, position, hitstop, occlusion: 0.0, parameters: EmitterParameters::NONE }
     }
 }
 
@@ -173,7 +178,9 @@ impl CueRequest {
         Self { cue, target, parameters: CueParameters::NONE }
     }
 
-    /// The same, with `name` set to `value` if there's room ([`MAX_CUE_PARAMETERS`](crate::MAX_CUE_PARAMETERS)).
+    /// The same, with `name` set to `value`: [`MAX_CUE_PARAMETERS`](crate::MAX_CUE_PARAMETERS) at most, past
+    /// which a debug build asserts and a release build leaves the value out, as
+    /// [`Parameters::with`](crate::Parameters::with) does.
     #[must_use]
     pub fn with(self, name: Name, value: ParameterValue) -> Self {
         Self { parameters: self.parameters.with(name, value), ..self }
@@ -252,6 +259,31 @@ pub struct AudioFrame<'a> {
     /// Where the listener and the emitters stand among the zone's rooms (M6 U5): the listener's chooses the reverb,
     /// and a voice reaches it from the same space. [`Rooms::NONE`] plays none.
     pub rooms: Rooms<'a>,
+    /// The game's parameters this frame (M6 U4b): what every voice's curves, blends and starting switches read
+    /// after its emitter's own and before its start's. [`FrameParameters::NONE`] gives none.
+    pub parameters: FrameParameters,
+}
+
+impl AudioFrame<'_> {
+    /// A frame of `dt` seconds heard by `listener`, with nothing else in it: the world at its normal speed, and no
+    /// snapshot, emitter, cue, line, speech, music, room or parameter (M6 U4b). Fill the rest by struct update,
+    /// `AudioFrame { cues, ..AudioFrame::new(dt, listener) }`, so a field added later moves no caller.
+    #[must_use]
+    pub const fn new(dt: f32, listener: Listener) -> Self {
+        Self {
+            dt,
+            listener,
+            world_time_scale: 1.0,
+            snapshots: &[],
+            emitters: &[],
+            cues: &[],
+            lines: &[],
+            speech: None,
+            music: None,
+            rooms: Rooms::NONE,
+            parameters: FrameParameters::NONE,
+        }
+    }
 }
 
 /// Why [`AudioSystem::set_mix`] left the last mix playing: the mix doesn't check, or the backend has no room for
@@ -327,6 +359,9 @@ pub struct AudioStats {
     /// whoever measures (`sapphire_stage::audio`) fills it in what it reports, so the overlay shows it with the
     /// rest.
     pub occlusion: OcclusionStats,
+    /// Voices that follow live parameters now (M6 U4b), real or virtual: those of a cue with curves, and those
+    /// under a blend. Only they read parameters as they play; every other voice costs what it did before.
+    pub voices_following: u32,
 }
 
 /// What measuring the emitters' [`Emitter::occlusion`] did (M6 U6, rule R9), against the measurer's own budget a
@@ -430,6 +465,17 @@ struct Voice {
     /// The gain and pitch the cue picked.
     gain_db: f32,
     pitch: f32,
+    /// What it sounds like while it follows nothing: what its tree took off its gain at the start, its blends'
+    /// shares (M6 U4a), and no curves; or, once its cue was replaced while it followed, where its shares and
+    /// curves had it then (M6 U4b).
+    holds: Followed,
+    /// The blends above its sound, whose shares it follows as it plays (M6 U4b).
+    blends: BlendPath,
+    /// What its start was asked with: what its curves and blends read when nothing live names a parameter.
+    asked: CueParameters,
+    /// Whether it follows live parameters (M6 U4b): its cue has curves, or a blend is above it, until its cue is
+    /// added again with another tree or curves, when it holds where they had it.
+    follows: bool,
     /// What the backend was last told, while it's real.
     sent: VoiceParams,
     /// Waiting where it is: what the backend was told, while it's real.
@@ -624,6 +670,8 @@ pub struct AudioSystem<B: AudioBackend> {
     occlusion: Option<OcclusionCurve>,
     /// The output profile asked for (M6 U10), kept through a change of mix.
     profile: OutputProfile,
+    /// The frame's parameters, as the last update was given them (M6 U4b).
+    parameters: FrameParameters,
     stats: AudioStats,
     /// A dropped cue's reason has been logged once.
     warned_unknown: bool,
@@ -669,6 +717,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             reverb_slots: 2,
             occlusion: None,
             profile: OutputProfile::Home,
+            parameters: FrameParameters::NONE,
             stats: AudioStats::default(),
             warned_unknown: false,
             warned_group: false,
@@ -770,10 +819,28 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mouths.get(&sound)
     }
 
-    /// Makes a cue playable, its random nodes and sequences remembering nothing yet. Load-time work, as is
-    /// [`Self::add_sound`] for each of its sounds.
+    /// Makes a cue playable, its random nodes and sequences remembering nothing yet and its curves laid out.
+    /// Load-time work, as is [`Self::add_sound`] for each of its sounds.
+    ///
+    /// A cue added again over one with voices playing (an editor's hot reload, U12a; M6 U4b): with the same tree
+    /// and curves (a priority or a limit edited, say), its voices go on following. With either changed, each
+    /// voice following keeps what it sounds like: its blends' shares and its curves' volume, pitch, low-pass and
+    /// send as they are now become what it holds, and it stops following, since its place in the old tree needn't
+    /// be one in the new. Nothing jumps; only a new start follows the new cue.
     pub fn add_cue(&mut self, id: AssetId, cue: Cue) {
-        let plan = CuePlan::new(&cue.play);
+        let plan = CuePlan::new(&cue);
+        let changed =
+            self.cues.get(&id).is_some_and(|(old, _)| old.play != cue.play || old.curves != cue.curves);
+        if changed {
+            for index in 0..self.voices.len() {
+                let voice = &self.voices[index];
+                if voice.cue == id && voice.follows {
+                    let held = self.followed(voice);
+                    let voice = &mut self.voices[index];
+                    (voice.holds, voice.follows) = (held, false);
+                }
+            }
+        }
         self.cues.insert(id, (cue, plan));
     }
 
@@ -951,6 +1018,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         // stats keep the output's own word.
         let suspended = self.background || self.interrupted;
         let state = if suspended { DeviceState::Suspended } else { self.stats.device.state };
+        self.parameters = frame.parameters;
 
         if state == DeviceState::Running {
             self.reap_voices();
@@ -997,6 +1065,7 @@ impl<B: AudioBackend> AudioSystem<B> {
 
         let real = self.voices.iter().filter(|voice| matches!(voice.mode, Mode::Real(_))).count();
         self.stats.voices = (real + self.ending.len()) as u32;
+        self.stats.voices_following = self.voices.iter().filter(|voice| voice.follows).count() as u32;
         self.stats.virtual_voices = (self.voices.len() - real) as u32;
         self.stats.update = timer.elapsed();
         self.stats.update_peak = self.stats.update_peak.max(self.stats.update);
@@ -1158,11 +1227,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Ends each loop whose emitter this frame didn't report: it plays only while what makes it is there.
     fn end_loops_left_behind(&mut self) {
         for index in 0..self.voices.len() {
-            let voice = self.voices[index];
-            let Place::On(id) = voice.place else { continue };
+            let (place, looped) = (self.voices[index].place, self.voices[index].looped);
+            let Place::On(id) = place else { continue };
             let reported =
                 || self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.reported);
-            if voice.looped && !reported() {
+            if looped && !reported() {
                 self.end_voice(index, STOP_FADE);
             }
         }
@@ -1324,6 +1393,14 @@ impl<B: AudioBackend> AudioSystem<B> {
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
+        let emitter = match request.target {
+            CueTarget::On(id) => self
+                .emitters
+                .iter()
+                .find(|tracked| tracked.emitter.id == id)
+                .map(|tracked| &tracked.emitter.parameters),
+            CueTarget::Flat | CueTarget::At(_) => None,
+        };
         let Some((cue, plan)) = self.cues.get_mut(&request.cue) else {
             self.count_unknown(|| format!("cue {} isn't loaded", request.cue));
             return None;
@@ -1331,8 +1408,10 @@ impl<B: AudioBackend> AudioSystem<B> {
         // Always the same three numbers, whatever the cue's tree and ranges, so one cue's shape moves no other's
         // picks.
         let (pick, volume, pitch) = (random.next_u32(), random.next_unit(), random.next_unit());
-        let picks = plan.pick(pick, &request.parameters);
-        let Some(&(sound, tree_db)) = picks.as_slice().first() else {
+        let inputs = Inputs { emitter, frame: &self.parameters, start: &request.parameters };
+        let picks = plan.pick(pick, &inputs);
+        let curved = plan.has_curves();
+        let Some(&first) = picks.as_slice().first() else {
             self.count_unknown(|| format!("cue {} picked no sound", request.cue));
             return None;
         };
@@ -1353,20 +1432,24 @@ impl<B: AudioBackend> AudioSystem<B> {
             mode: Mode::Asked,
             start: id,
             cue: request.cue,
-            sound,
+            sound: first.sound,
             place,
             priority: cue.priority,
             group: group.map(|group| group as u16),
             looped: cue.looped,
-            length: self.lengths.get(&sound).copied().unwrap_or_default(),
+            length: self.lengths.get(&first.sound).copied().unwrap_or_default(),
             protected: speech.is_some(),
             params: VoiceParams::NEUTRAL,
             bus: cue.bus,
             seconds: 0.0,
             attenuation: cue.attenuation,
             hitstop: cue.hitstop,
-            gain_db: gain_db + tree_db,
+            gain_db,
             pitch: slow + (fast - slow) * pitch,
+            holds: Followed { tree_db: first.tree_db, ..Followed::NONE },
+            blends: first.blends,
+            asked: request.parameters,
+            follows: curved || !first.blends.is_empty(),
             sent: VoiceParams::NEUTRAL,
             frozen: false,
             playing_out: 0.0,
@@ -1387,8 +1470,14 @@ impl<B: AudioBackend> AudioSystem<B> {
         voice.params = self.params_of(&voice, listener);
         // The start is judged by its loudest voice, as one already playing is (`judged`).
         let mut new = voice;
-        for &(sound, tree_db) in &picks.as_slice()[1..] {
-            let side = Voice { sound, gain_db: gain_db + tree_db, ..voice };
+        for side in &picks.as_slice()[1..] {
+            let side = Voice {
+                sound: side.sound,
+                holds: Followed { tree_db: side.tree_db, ..Followed::NONE },
+                blends: side.blends,
+                follows: curved || !side.blends.is_empty(),
+                ..voice
+            };
             new.params.gain_db = new.params.gain_db.max(self.params_of(&side, listener).gain_db);
         }
         // The conversation's line is outside the room the rest share; the sounds layered with it aren't.
@@ -1415,13 +1504,15 @@ impl<B: AudioBackend> AudioSystem<B> {
                 tracing::warn!(target: LOG_TARGET, cue = %request.cue, group = ?name, "a cue names a voice group the mix hasn't: no group limits it");
             }
         }
-        for (index, &(sound, tree_db)) in picks.as_slice().iter().enumerate() {
+        for (index, side) in picks.as_slice().iter().enumerate() {
             let mut voice = voice;
             if index > 0 {
                 voice.id = VoiceId(self.next_id);
-                (voice.protected, voice.sound) = (false, sound);
-                voice.length = self.lengths.get(&sound).copied().unwrap_or_default();
-                voice.gain_db = gain_db + tree_db;
+                (voice.protected, voice.sound) = (false, side.sound);
+                voice.length = self.lengths.get(&side.sound).copied().unwrap_or_default();
+                voice.holds = Followed { tree_db: side.tree_db, ..Followed::NONE };
+                voice.blends = side.blends;
+                voice.follows = curved || !side.blends.is_empty();
                 voice.params = self.params_of(&voice, listener);
             }
             self.next_id += 1;
@@ -1516,9 +1607,13 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// it would be. Then the backend hears of each change, oldest voice first.
     fn place_voices(&mut self, listener: &Listener, rooms: &Rooms<'_>) {
         for index in 0..self.voices.len() {
-            let voice = self.voices[index];
-            let send_db = self.send_of(&voice, rooms);
-            self.voices[index].params = VoiceParams { send_db, ..self.params_of(&voice, listener) };
+            let voice = &self.voices[index];
+            let (params, followed) = self.heard(voice, listener);
+            // A send curve moves what reaches the room's reverb, and sends nothing where nothing would reach it.
+            let send_db = self.send_of(voice, rooms);
+            let send_db =
+                if send_db > SILENCE_DB { (send_db + followed.send_db).max(SILENCE_DB) } else { send_db };
+            self.voices[index].params = VoiceParams { send_db, ..params };
         }
         let voices = &self.voices;
         self.order.clear();
@@ -1546,23 +1641,25 @@ impl<B: AudioBackend> AudioSystem<B> {
 
     /// Takes the voice at `index` real if `real`, virtual if only `kept`, or ends it, telling the backend.
     fn place(&mut self, index: usize, real: bool, kept: bool) {
-        let voice = self.voices[index];
-        let frozen = self.is_frozen(&voice);
+        let voice = &self.voices[index];
+        let frozen = self.is_frozen(voice);
+        // Only what this reads, not the whole voice (fixed after M6 U4b's review: a voice is 328 bytes).
+        let (mode, params, sent, was_frozen) = (voice.mode, voice.params, voice.sent, voice.frozen);
         // A freeze plays out over its fade, and a voice that sounds counts it, real or virtual, so a virtual
         // voice's playhead is held as a real one's is (fixed after M6 U2's review). A virtual voice coming back
         // starts frozen, silent, so it has none to play.
-        let reviving = matches!(voice.mode, Mode::Virtual) && real;
-        if frozen != voice.frozen && matches!(voice.mode, Mode::Real(_) | Mode::Virtual) && !reviving {
+        let reviving = matches!(mode, Mode::Virtual) && real;
+        if frozen != was_frozen && matches!(mode, Mode::Real(_) | Mode::Virtual) && !reviving {
             self.voices[index].playing_out = if frozen { STOP_FADE.as_secs_f32() } else { 0.0 };
         }
-        match (voice.mode, real, kept) {
+        match (mode, real, kept) {
             (Mode::Real(slot), true, _) => {
-                if frozen != voice.frozen {
+                if frozen != was_frozen {
                     self.backend.freeze_voice(slot, frozen);
                 }
-                if moved(voice.params, voice.sent) {
-                    self.backend.set_voice(slot, voice.params);
-                    self.voices[index].sent = voice.params;
+                if moved(params, sent) {
+                    self.backend.set_voice(slot, params);
+                    self.voices[index].sent = params;
                 }
                 self.voices[index].frozen = frozen;
             }
@@ -1699,8 +1796,32 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.emitter.hitstop)
     }
 
-    /// What `voice` should sound like now.
+    /// What `voice` should sound like now, sending nothing to a room's reverb.
     fn params_of(&self, voice: &Voice, listener: &Listener) -> VoiceParams {
+        self.heard(voice, listener).0
+    }
+
+    /// What its curves and blends make of `voice` now (M6 U4b), read from its emitter's parameters, then the
+    /// frame's, then its start's: for one that follows none, what it holds (`Voice::holds`), with no lookup.
+    fn followed(&self, voice: &Voice) -> Followed {
+        if !voice.follows {
+            return voice.holds;
+        }
+        let Some((_, plan)) = self.cues.get(&voice.cue) else { return voice.holds };
+        let emitter = match voice.place {
+            Place::On(id) => self
+                .emitters
+                .iter()
+                .find(|tracked| tracked.emitter.id == id)
+                .map(|tracked| &tracked.emitter.parameters),
+            Place::Flat | Place::At(_) => None,
+        };
+        plan.follow(&voice.blends, &Inputs { emitter, frame: &self.parameters, start: &voice.asked })
+    }
+
+    /// What `voice` should sound like now, sending nothing, and what its curves and blends made of it.
+    fn heard(&self, voice: &Voice, listener: &Listener) -> (VoiceParams, Followed) {
+        let followed = self.followed(voice);
         let position = self.position_of(voice);
         // The music bus carries the player's music volume itself, for the score's stems
         // ([`Self::follow_bus_gains`]), so a cue on it takes it there and not again here (M4 A8). The overall
@@ -1709,7 +1830,9 @@ impl<B: AudioBackend> AudioSystem<B> {
             Bus::Music => 0.0,
             bus => self.bus_volume_db[bus.index()],
         };
-        let mut gain_db = voice.gain_db + volume_db;
+        // What the cue asks for, its pick and its curves together, never passes the loudest a cue may ask for.
+        let asked_db = (voice.gain_db + followed.gain_db).min(MAX_VOLUME_DB);
+        let mut gain_db = asked_db + followed.tree_db + volume_db;
         let mut pan = 0.0;
         if let (Some(position), Some(attenuation)) = (position, voice.attenuation) {
             let (distance, side) = relative(listener, position);
@@ -1723,17 +1846,18 @@ impl<B: AudioBackend> AudioSystem<B> {
         {
             gain_db += db;
         }
-        let pitch = voice.pitch * self.mix.now(BusId::category(voice.bus).index()).pitch;
-        // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it.
-        let mut low_pass_hz = f32::INFINITY;
+        let pitch = voice.pitch * self.mix.now(BusId::category(voice.bus).index()).pitch * followed.pitch;
+        // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it. The
+        // lower of its cutoff and the curves' wins (M6 U4b).
+        let mut low_pass_hz = followed.low_pass_hz;
         if let (Some(curve), Place::On(id)) = (&self.occlusion, voice.place)
             && let Some(occlusion) = self.heard_occlusion(id)
         {
             let (occluded_db, occluded_hz) = occluded(curve, occlusion);
             gain_db += occluded_db;
-            low_pass_hz = occluded_hz;
+            low_pass_hz = low_pass_hz.min(occluded_hz);
         }
-        VoiceParams { gain_db, pan, pitch, low_pass_hz, ..VoiceParams::NEUTRAL }
+        (VoiceParams { gain_db, pan, pitch, low_pass_hz, ..VoiceParams::NEUTRAL }, followed)
     }
 }
 
@@ -1791,7 +1915,9 @@ fn low_pass_moved(now: f32, sent: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::cue::{AttenuationCurve, CueNode, Limit};
+    use sapphire_assets::cue::{
+        AttenuationCurve, BlendNode, BlendPoint, CueCurve, CueNode, CurvePoint, CurveTarget, Limit,
+    };
 
     use super::*;
     use crate::mock::{MockBackend, MockCall};
@@ -1837,18 +1963,7 @@ mod tests {
 
     /// A frame at normal speed, with a listener at the origin facing -Z.
     fn frame<'a>(emitters: &'a [Emitter], cues: &'a [CueRequest]) -> AudioFrame<'a> {
-        AudioFrame {
-            dt: FRAME,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters,
-            cues,
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        }
+        AudioFrame { emitters, cues, ..AudioFrame::new(FRAME, Listener::default()) }
     }
 
     /// The game's mix, as shipped.
@@ -3606,5 +3721,336 @@ mod tests {
         system.stop_voices();
         system.update(&frame(&[closed_by(7.0)], &play(CueTarget::On(ACTOR))), &mut rng);
         assert_heard_through(started(&mut system), 1.0);
+    }
+
+    const WET: Name = Name::new("wetness");
+
+    fn point(at: f32, value: f32) -> CurvePoint {
+        CurvePoint { at, value }
+    }
+
+    fn wet_curve(target: CurveTarget, points: Vec<CurvePoint>) -> CueCurve {
+        CueCurve { on: "wetness".to_owned(), target, points, default: 0.0 }
+    }
+
+    /// A cue with every target on `wetness`: 0 to -12 dB, a rate of 1 to 0.5, open to 1 kHz from 0.5 on, and the
+    /// send 0 to -6 dB.
+    fn curved_cue() -> Cue {
+        Cue {
+            curves: vec![
+                wet_curve(CurveTarget::Volume, vec![point(0.0, 0.0), point(1.0, -12.0)]),
+                wet_curve(CurveTarget::Pitch, vec![point(0.0, 1.0), point(1.0, 0.5)]),
+                wet_curve(CurveTarget::LowPass, vec![point(0.5, 20_000.0), point(1.0, 1_000.0)]),
+                wet_curve(CurveTarget::Send, vec![point(0.0, 0.0), point(1.0, -6.0)]),
+            ],
+            ..plain_cue()
+        }
+    }
+
+    fn wet(value: f32) -> EmitterParameters {
+        EmitterParameters::NONE.with(WET, ParameterValue::Number(value))
+    }
+
+    fn wet_actor(value: f32) -> Emitter {
+        Emitter { parameters: wet(value), ..actor_at(Vec3::NEG_Z) }
+    }
+
+    /// M6 U4b: a live voice follows each of its curves at its emitter's parameter, exactly at the curve's ends and
+    /// between its points, each frame its value moves sending it one change; a value that stays sends nothing.
+    #[test]
+    fn a_live_voice_follows_its_curves() {
+        let mut system = system_with(curved_cue());
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        let first = started(&mut system);
+        assert_eq!((first.gain_db, first.pitch, first.low_pass_hz), (0.0, 1.0, f32::INFINITY));
+        assert_eq!(system.stats().voices_following, 1);
+        for (value, gain_db, pitch, hz) in [
+            (0.25, -3.0, 0.875, f32::INFINITY),
+            (0.75, -9.0, 0.625, 20_000.0_f32.sqrt() * 1_000.0_f32.sqrt()),
+            (1.0, -12.0, 0.5, 1_000.0),
+        ] {
+            system.update(&frame(&[wet_actor(value)], &[]), &mut rng);
+            let calls = system.backend_mut().take_calls();
+            let sets: Vec<VoiceParams> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    MockCall::SetVoice { params, .. } => Some(*params),
+                    _ => None,
+                })
+                .collect();
+            let [params] = sets[..] else { panic!("at {value}: {calls:?}") };
+            assert_eq!((params.gain_db, params.pitch), (gain_db, pitch), "at {value}");
+            assert!(
+                params.low_pass_hz == hz || (params.low_pass_hz / hz - 1.0).abs() < 1e-5,
+                "at {value}: {}",
+                params.low_pass_hz
+            );
+        }
+        // Past its last point it's held there, so nothing moves and nothing is sent.
+        system.update(&frame(&[wet_actor(4.0)], &[]), &mut rng);
+        assert_eq!(moved_to(&mut system), None, "nothing moved, nothing sent");
+    }
+
+    /// M6 U4b: a voice reads its emitter's value first, then the frame's, then its start's, then the curve's default.
+    #[test]
+    fn a_voice_reads_its_emitter_then_the_frame_then_its_start() {
+        let cue = Cue {
+            curves: vec![CueCurve {
+                default: 0.5,
+                ..wet_curve(CurveTarget::Volume, vec![point(0.0, 0.0), point(1.0, -12.0)])
+            }],
+            ..plain_cue()
+        };
+        let mut system = system_with(cue);
+        let mut rng = CueRng::new(1);
+        let asked = [CueRequest::new(CUE, CueTarget::On(ACTOR)).with(WET, ParameterValue::Number(0.25))];
+        let dry = actor_at(Vec3::NEG_Z);
+        system.update(&frame(&[dry], &asked), &mut rng);
+        assert_eq!(started(&mut system).gain_db, -3.0, "the start's");
+        let rain = FrameParameters::NONE.with(WET, ParameterValue::Number(0.75));
+        system.update(&AudioFrame { parameters: rain, ..frame(&[dry], &[]) }, &mut rng);
+        assert_eq!(moved_to(&mut system).map(|params| params.gain_db), Some(-9.0), "the frame's");
+        system.update(&AudioFrame { parameters: rain, ..frame(&[wet_actor(1.0)], &[]) }, &mut rng);
+        assert_eq!(moved_to(&mut system).map(|params| params.gain_db), Some(-12.0), "the emitter's");
+        system.update(&frame(&[dry], &[]), &mut rng);
+        assert_eq!(moved_to(&mut system).map(|params| params.gain_db), Some(-3.0), "the start's again");
+
+        system.stop_voices();
+        system.update(&frame(&[dry], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(started(&mut system).gain_db, -6.0, "with none, the curve's default");
+        system.update(&AudioFrame { parameters: rain, ..frame(&[], &play(CueTarget::Flat)) }, &mut rng);
+        assert_eq!(started(&mut system).gain_db, -9.0, "a flat voice reads the frame's");
+    }
+
+    /// M6 U4b: the lower of a low-pass curve's cutoff and occlusion's wins, and their gains add.
+    #[test]
+    fn the_lower_cutoff_wins_against_occlusion() {
+        let cue = Cue {
+            curves: vec![
+                wet_curve(CurveTarget::LowPass, vec![point(0.0, 20_000.0), point(1.0, 500.0)]),
+                wet_curve(CurveTarget::Volume, vec![point(0.0, 0.0), point(1.0, -3.0)]),
+            ],
+            ..plain_cue()
+        };
+        let mut system = occluding(cue, Some(CURVE));
+        let mut rng = CueRng::new(1);
+        let closed = |wetness: f32| Emitter { parameters: wet(wetness), ..closed_by(1.0) };
+        system.update(&frame(&[closed(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_heard_through(started(&mut system), 1.0);
+        system.update(&frame(&[closed(1.0)], &[]), &mut rng);
+        let params = moved_to(&mut system).expect("the curve moved it");
+        assert!((params.low_pass_hz - 500.0).abs() < 1e-2, "the curve's is lower: {}", params.low_pass_hz);
+        assert!((params.gain_db - (CURVE.closed_db - 3.0)).abs() < 1e-4, "{}", params.gain_db);
+        let open = |wetness: f32| Emitter { parameters: wet(wetness), ..closed_by(0.0) };
+        system.update(&frame(&[open(1.0)], &[]), &mut rng);
+        for _ in 0..30 {
+            system.update(&frame(&[open(1.0)], &[]), &mut rng);
+        }
+        system.backend_mut().take_calls();
+        system.update(&frame(&[closed(1.0)], &[]), &mut rng);
+        let params = moved_to(&mut system).expect("closing moved it");
+        assert!(
+            (params.low_pass_hz - 500.0).abs() < 1e-2,
+            "still the curve's, under occlusion's opening: {}",
+            params.low_pass_hz
+        );
+    }
+
+    /// M6 U4b: a send curve moves what reaches the room's reverb, and sends nothing where nothing would.
+    #[test]
+    fn a_send_curve_moves_the_rooms_send() {
+        let mut system = system_with(Cue { attenuation: placed_cue().attenuation, ..curved_cue() });
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let rooms = shelter("shelter");
+        let (room, inside) = (Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.0, 0.0, -4.0));
+        let sfx = shipped().room_db(Bus::Sfx.index()).unwrap();
+        let here = |wetness| [Emitter { parameters: wet(wetness), ..actor_at(inside) }];
+        system.backend_mut().take_calls();
+        system.update(&at(room, &rooms, &here(1.0), &play(CueTarget::On(ACTOR))), &mut rng);
+        assert!((started(&mut system).send_db - (sfx - 6.0)).abs() < 0.01);
+        system.update(&at(Vec3::ZERO, &rooms, &here(1.0), &[]), &mut rng);
+        assert_eq!(moved_to(&mut system).map(|params| params.send_db), Some(SILENCE_DB), "no room outdoors");
+    }
+
+    /// M6 U4b: a blend's voices follow its parameter live by equal power; a cue with no curves or blend follows
+    /// nothing and sends nothing new.
+    #[test]
+    fn a_blend_moves_its_share_live() {
+        let blend = CueNode::Blend(BlendNode {
+            on: "wetness".to_owned(),
+            points: vec![
+                BlendPoint { at: 0.0, play: CueNode::Sound(SOUND_A) },
+                BlendPoint { at: 1.0, play: CueNode::Sound(SOUND_B) },
+            ],
+        });
+        let mut system = system_with(Cue { play: blend, ..plain_cue() });
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[wet_actor(0.5)], &play(CueTarget::On(ACTOR))), &mut rng);
+        let starts: Vec<(AssetId, f32)> = system
+            .backend_mut()
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::StartVoice { sound, params, .. } => Some((sound, params.gain_db)),
+                _ => None,
+            })
+            .collect();
+        let db = |share: f32| if share > 0.0 { (20.0 * share.log10()).max(SILENCE_DB) } else { SILENCE_DB };
+        // Gains within a few ulps: the libm a test is built with can round differently from the one the code
+        // runs on (x86-64's glibc and Apple's differ in the last place).
+        let near = |got: &[f32], want: [f32; 2]| {
+            got.len() == 2 && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-5)
+        };
+        let half = 0.5 * std::f32::consts::FRAC_PI_2;
+        let sounds: Vec<AssetId> = starts.iter().map(|&(sound, _)| sound).collect();
+        let gains: Vec<f32> = starts.iter().map(|&(_, gain)| gain).collect();
+        assert_eq!(sounds, [SOUND_A, SOUND_B]);
+        assert!(near(&gains, [db(half.cos()), db(half.sin())]), "{starts:?}");
+        assert_eq!(system.stats().voices_following, 2);
+        for wetness in [0.25_f32, 0.9, 1.0] {
+            system.update(&frame(&[wet_actor(wetness)], &[]), &mut rng);
+            let sets: Vec<f32> = system
+                .backend_mut()
+                .take_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    MockCall::SetVoice { params, .. } => Some(params.gain_db),
+                    _ => None,
+                })
+                .collect();
+            let angle = wetness * std::f32::consts::FRAC_PI_2;
+            assert!(near(&sets, [db(angle.cos()), db(angle.sin())]), "at {wetness}: {sets:?}");
+        }
+
+        let mut plain = system_with(plain_cue());
+        plain.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        plain.update(&frame(&[wet_actor(1.0)], &[]), &mut rng);
+        assert_eq!(plain.stats().voices_following, 0);
+        assert!(
+            !plain.backend_mut().take_calls().iter().any(|call| matches!(call, MockCall::SetVoice { .. }))
+        );
+    }
+
+    /// A looped blend of the two sounds along `wetness`, with [`curved_cue`]'s four curves on it.
+    fn wet_bed(play: CueNode) -> Cue {
+        Cue { play, looped: true, ..curved_cue() }
+    }
+
+    fn wet_blend() -> CueNode {
+        CueNode::Blend(BlendNode {
+            on: "wetness".to_owned(),
+            points: vec![
+                BlendPoint { at: 0.0, play: CueNode::Sound(SOUND_A) },
+                BlendPoint { at: 1.0, play: CueNode::Sound(SOUND_B) },
+            ],
+        })
+    }
+
+    fn heard_now(system: &AudioSystem<MockBackend>) -> Vec<VoiceParams> {
+        system.voices.iter().map(|voice| voice.params).collect()
+    }
+
+    /// M6 U4b: a cue added again with another tree while its looped blend plays (an editor's hot reload) leaves
+    /// its voices sounding as they did: started dry, made wet, their shares and curves where the wet has them are
+    /// held, the frame after and with the parameter moving on, rather than the old tree's places being read in
+    /// the new one or the start's shares coming back. They stop following; a new start follows the new tree.
+    #[test]
+    fn a_replaced_cue_keeps_what_its_voices_sound_like() {
+        let mut system = system_with(wet_bed(wet_blend()));
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        system.update(&frame(&[wet_actor(0.75)], &[]), &mut rng);
+        let wet = heard_now(&system);
+        assert_eq!(wet.len(), 2);
+        assert!(wet[1].gain_db > wet[0].gain_db, "wet, the heavy loop is the louder: {wet:?}");
+        assert!(wet[0].pitch < 1.0 && wet[0].low_pass_hz.is_finite(), "the curves are under way: {wet:?}");
+        assert_eq!(system.stats().voices_following, 2);
+
+        // A node ahead of the blend moves every place in the tree along by one.
+        system.add_cue(CUE, wet_bed(CueNode::Layer(vec![CueNode::Sound(SOUND_B), wet_blend()])));
+        system.backend_mut().take_calls();
+        for wetness in [0.75, 0.0, 1.0] {
+            system.update(&frame(&[wet_actor(wetness)], &[]), &mut rng);
+            assert_eq!(heard_now(&system), wet, "at {wetness}, as they were");
+            assert_eq!(system.stats().voices_following, 0);
+        }
+        assert!(
+            !system.backend_mut().take_calls().iter().any(|call| matches!(call, MockCall::SetVoice { .. })),
+            "nothing was sent"
+        );
+        system.update(&frame(&[wet_actor(1.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(system.stats().voices_following, 3, "the new start follows the new tree");
+    }
+
+    /// M6 U4b: a cue added again with the same tree and curves (its priority edited) leaves its voices following.
+    #[test]
+    fn a_cue_added_again_unchanged_keeps_its_voices_following() {
+        let mut system = system_with(wet_bed(wet_blend()));
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        system.add_cue(CUE, Cue { priority: 200, ..wet_bed(wet_blend()) });
+        system.backend_mut().take_calls();
+        system.update(&frame(&[wet_actor(1.0)], &[]), &mut rng);
+        assert_eq!(system.stats().voices_following, 2);
+        let mut alone = system_with(wet_bed(wet_blend()));
+        alone.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut CueRng::new(1));
+        alone.update(&frame(&[wet_actor(1.0)], &[]), &mut CueRng::new(1));
+        assert_eq!(heard_now(&system), heard_now(&alone), "as a cue never added again follows");
+
+        // The same tree with one curve edited: the voices hold where they are, as with another tree.
+        let wet_now = heard_now(&system);
+        let mut edited = wet_bed(wet_blend());
+        edited.curves[0] = wet_curve(CurveTarget::Volume, vec![point(0.0, 0.0), point(1.0, -3.0)]);
+        system.add_cue(CUE, edited);
+        for wetness in [1.0, 0.5] {
+            system.update(&frame(&[wet_actor(wetness)], &[]), &mut rng);
+            assert_eq!(
+                heard_now(&system),
+                wet_now,
+                "at {wetness}, with only its curves edited, as they were"
+            );
+            assert_eq!(system.stats().voices_following, 0);
+        }
+    }
+
+    /// M6 U4b: a cue replaced while its voice plays in a room holds what its send curve made of the room's send.
+    #[test]
+    fn a_replaced_cue_holds_its_send_into_the_room() {
+        let cue = || Cue { attenuation: placed_cue().attenuation, looped: true, ..curved_cue() };
+        let mut system = system_with(cue());
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let rooms = shelter("shelter");
+        let (room, inside) = (Vec3::new(0.0, 0.0, -5.0), Vec3::new(0.0, 0.0, -4.0));
+        let sfx = shipped().room_db(Bus::Sfx.index()).unwrap();
+        let here = |wetness| [Emitter { parameters: wet(wetness), ..actor_at(inside) }];
+        system.update(&at(room, &rooms, &here(1.0), &play(CueTarget::On(ACTOR))), &mut rng);
+        let sent = heard_now(&system)[0].send_db;
+        assert!((sent - (sfx - 6.0)).abs() < 0.01, "the curve's 6 dB off the room's send: {sent}");
+
+        let mut edited = cue();
+        edited.curves[3] = wet_curve(CurveTarget::Send, vec![point(0.0, 0.0), point(1.0, -20.0)]);
+        system.add_cue(CUE, edited);
+        for wetness in [1.0, 0.0] {
+            system.update(&at(room, &rooms, &here(wetness), &[]), &mut rng);
+            assert_eq!(heard_now(&system)[0].send_db, sent, "at {wetness}, the send held");
+        }
+    }
+
+    /// M6 U4b: a voice's volume, the cue's pick and its curves' together, never passes the loudest a cue may ask
+    /// for, however loud each is alone.
+    #[test]
+    fn a_voices_volume_never_passes_the_loudest_a_cue_may_ask_for() {
+        let loud = Cue {
+            volume_db: [MAX_VOLUME_DB, MAX_VOLUME_DB],
+            curves: vec![wet_curve(CurveTarget::Volume, vec![point(0.0, MAX_VOLUME_DB)])],
+            ..plain_cue()
+        };
+        let mut system = system_with(loud);
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
+        assert_eq!(started(&mut system).gain_db, MAX_VOLUME_DB);
     }
 }

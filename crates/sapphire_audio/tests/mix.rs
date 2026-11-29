@@ -65,18 +65,7 @@ fn cue_on(bus: Bus, sound: AssetId, volume_db: f32) -> Cue {
 }
 
 fn frame<'a>(world_time_scale: f32, snapshots: &'a [Name], cues: &'a [CueRequest]) -> AudioFrame<'a> {
-    AudioFrame {
-        dt: FRAME_SECONDS,
-        listener: Listener::default(),
-        world_time_scale,
-        snapshots,
-        emitters: &[],
-        cues,
-        lines: &[],
-        speech: None,
-        music: None,
-        rooms: sapphire_audio::Rooms::NONE,
-    }
+    AudioFrame { world_time_scale, snapshots, cues, ..AudioFrame::new(FRAME_SECONDS, Listener::default()) }
 }
 
 /// One game frame: the update, then its sixtieth of a second of the mix, the left channel.

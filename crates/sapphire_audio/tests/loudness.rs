@@ -11,7 +11,7 @@ use sapphire_assets::sound::DecodedSound;
 use sapphire_audio::loudness::measure;
 use sapphire_audio::{
     AudioFrame, AudioSystem, CueRequest, CueRng, CueTarget, DynamicRange, KiraBackend, LIMITER_CEILING_DB,
-    Listener, Master, OfflineOutput, Rooms,
+    Listener, Master, OfflineOutput,
 };
 
 const RATE: u32 = 48_000;
@@ -77,18 +77,7 @@ fn render(
             .filter(|(at, _)| *at == frame)
             .map(|&(_, cue)| CueRequest::new(cue, CueTarget::Flat))
             .collect();
-        let frame = AudioFrame {
-            dt: 1.0 / 60.0,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
-            cues: &requests,
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        };
+        let frame = AudioFrame { cues: &requests, ..AudioFrame::new(1.0 / 60.0, Listener::default()) };
         system.update(&frame, &mut rng);
         system.backend_mut().output_mut().render_into(&mut block);
         samples.extend_from_slice(&block);

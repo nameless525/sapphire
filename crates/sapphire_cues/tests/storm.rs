@@ -106,16 +106,9 @@ impl Sinks {
 fn end_frame<B: AudioBackend>(cues: &mut CueDispatcher, audio: &mut AudioSystem<B>, random: &mut CueRng) {
     audio.update(
         &AudioFrame {
-            dt: FRAME,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
             cues: cues.sounds(),
             lines: cues.lines(),
-            speech: None,
-            music: None,
-            rooms: sapphire_audio::Rooms::NONE,
+            ..AudioFrame::new(FRAME, Listener::default())
         },
         random,
     );

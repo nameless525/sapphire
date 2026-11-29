@@ -411,8 +411,6 @@ impl DeviceAudio {
         self.emitters.extend_from_slice(fight.emitters);
         occlude(&mut self.occlusion, &self.system, &scene, &fight, cues, &mut self.emitters);
         let frame = AudioFrame {
-            dt,
-            listener: scene.listener,
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
             emitters: &self.emitters,
@@ -421,6 +419,7 @@ impl DeviceAudio {
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
+            ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
         self.system.set_reverb_slots(reverb_slots(scene.tier));
@@ -512,6 +511,7 @@ impl DeviceAudio {
             dropped_voice_limit = stats.dropped_voice_limit,
             dropped_unknown = stats.dropped_unknown,
             groups_unknown = stats.groups_unknown,
+            following = stats.voices_following,
             lines = stats.lines_asked,
             lines_in_base = stats.lines_in_base,
             lines_missing = stats.lines_missing,
@@ -882,8 +882,6 @@ impl OfflineAudio {
         self.emitters.extend_from_slice(fight.emitters);
         occlude(&mut self.occlusion, &self.system, &scene, &fight, fight.requests, &mut self.emitters);
         let frame = AudioFrame {
-            dt,
-            listener: scene.listener,
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
             emitters: &self.emitters,
@@ -892,6 +890,7 @@ impl OfflineAudio {
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
+            ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
         self.system.set_reverb_slots(reverb_slots(scene.tier));
@@ -1082,18 +1081,7 @@ mod tests {
 
         assert!(system.set_voice_language(&loaded.value.locale.voice));
         let dodge = [LineRequest { line: LineKey::of("perfect-dodge"), target: CueTarget::Flat }];
-        let frame = AudioFrame {
-            dt: 1.0 / 60.0,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &[],
-            cues: &[],
-            lines: &dodge,
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        };
+        let frame = AudioFrame { lines: &dodge, ..AudioFrame::new(1.0 / 60.0, Listener::default()) };
         system.backend_mut().take_calls();
         system.update(&frame, &mut CueRng::new(1));
         let spoken = system.backend().calls().iter().find_map(|call| match *call {

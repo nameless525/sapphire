@@ -178,16 +178,10 @@ fn fight(sinks: &mut Sinks, samples: &mut Vec<Sample>) {
         sinks.emitters.extend(sim.actors().map(|actor| actor_emitter(&actor)));
         let sounds = cues.sounds().len();
         let audio_frame = AudioFrame {
-            dt: FRAME,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
             emitters: &sinks.emitters,
             cues: cues.sounds(),
             lines: cues.lines(),
-            speech: None,
-            music: None,
-            rooms: sapphire_audio::Rooms::NONE,
+            ..AudioFrame::new(FRAME, Listener::default())
         };
         let timer = Stopwatch::start();
         let ((), update) = count_in_scope(|| sinks.audio.update(&audio_frame, &mut sinks.random));

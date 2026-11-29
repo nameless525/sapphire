@@ -498,16 +498,9 @@ mod through_the_system {
             let cues: &[CueRequest] = request.as_slice();
             system.update(
                 &AudioFrame {
-                    dt: GAME_FRAME as f32 / RATE as f32,
-                    listener: Listener::default(),
                     world_time_scale: time_scale,
-                    snapshots: &[],
-                    emitters: &[],
                     cues,
-                    lines: &[],
-                    speech: None,
-                    music: None,
-                    rooms: sapphire_audio::Rooms::NONE,
+                    ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
                 },
                 &mut rng,
             );
@@ -860,18 +853,7 @@ mod streams {
         for frame in 0..30 {
             let cues: &[CueRequest] = if frame == 0 { &requests } else { &[] };
             system.update(
-                &AudioFrame {
-                    dt: GAME_FRAME as f32 / RATE as f32,
-                    listener: Listener::default(),
-                    world_time_scale: 1.0,
-                    snapshots: &[],
-                    emitters: &[],
-                    cues,
-                    lines: &[],
-                    speech: None,
-                    music: None,
-                    rooms: sapphire_audio::Rooms::NONE,
-                },
+                &AudioFrame { cues, ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default()) },
                 &mut rng,
             );
             assert!(system.backend_mut().settle_streams());

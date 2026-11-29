@@ -14,8 +14,9 @@ use sapphire_assets::score::{Phase, Score, Stem};
 use sapphire_assets::sound::DecodedSound;
 use sapphire_audio::{
     AudioBackend, AudioFrame, AudioSystem, BusId, CueRequest, CueRng, CueTarget, Emitter, EmitterId,
-    KiraBackend, Listener, MAX_VOICES, MockBackend, MockCall, MusicRequest, OfflineOutput, PAUSE_SNAPSHOT,
-    ParameterValue, Room, RoomShape, Rooms, SURFACE, VoiceCaps, VoiceParams, VoiceSlot, VoiceStart,
+    FrameParameters, KiraBackend, Listener, MAX_VOICES, MockBackend, MockCall, MusicRequest, OfflineOutput,
+    PAUSE_SNAPSHOT, ParameterValue, Room, RoomShape, Rooms, SURFACE, VoiceCaps, VoiceParams, VoiceSlot,
+    VoiceStart,
 };
 use sapphire_core::Name;
 use sapphire_core::alloc::{EngineAllocator, PER_THREAD_COUNTS, count_in_scope, engine_allocator};
@@ -52,18 +53,7 @@ fn cue() -> Cue {
 }
 
 fn frame<'a>(emitters: &'a [Emitter], cues: &'a [CueRequest]) -> AudioFrame<'a> {
-    AudioFrame {
-        dt: GAME_FRAME as f32 / RATE as f32,
-        listener: Listener::default(),
-        world_time_scale: 1.0,
-        snapshots: &[],
-        emitters,
-        cues,
-        lines: &[],
-        speech: None,
-        music: None,
-        rooms: Rooms::NONE,
-    }
+    AudioFrame { emitters, cues, ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default()) }
 }
 
 #[test]
@@ -135,6 +125,7 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     assert_eq!(converting.allocations, 0, "converting the mix allocated, on the audio callback");
 
     a_tree_starts_as_a_list_does(play.allocations);
+    curves_follow_with_no_allocation(play.allocations);
     every_voice_filtering_mixes_with_no_allocation();
     music_changes_phase_with_no_allocation();
     the_mix_moves_with_no_allocation();
@@ -371,6 +362,105 @@ fn a_tree_starts_as_a_list_does(list: u64) {
     assert!(start.allocations <= list, "a tree's start took {}, a list's {list}", start.allocations);
     assert!(default.allocations <= list, "its default's took {}, a list's {list}", default.allocations);
     assert!(two.allocations <= 2 * list, "a layer of two took {}", two.allocations);
+}
+
+/// Live parameters (M6 U4b): the test rain bed (a looped blend of two loops under four curves) on 24 emitters, each
+/// emitter's `wind` and the frame's `rain` and `indoors` moving every frame, so every voice follows its curves and
+/// its blend's share all the while. Following allocates nothing, through the mock or kira, and a warmed start of the
+/// bed takes no more than its two sounds' worth of a list's start, `list` each.
+fn curves_follow_with_no_allocation(list: u64) {
+    let bed = Cue::from_document(include_str!("../testdata/rain_bed.cue.ron")).unwrap();
+    let bed_id = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000b0");
+    let sounds = bed.sounds();
+    assert_eq!(sounds.len(), 2);
+    let mut emitters: Vec<Emitter> = (0..24)
+        .map(|n| Emitter::new(EmitterId(100 + n), Vec3::new(n as f32 - 12.0, 0.0, -4.0), false))
+        .collect();
+    let requests: Vec<CueRequest> =
+        emitters.iter().map(|emitter| CueRequest::new(bed_id, CueTarget::On(emitter.id))).collect();
+    /// The `n`th frame: each emitter's `wind`, and the frame's `rain` and `indoors`, on their own waves.
+    fn follow<B: AudioBackend>(
+        system: &mut AudioSystem<B>,
+        emitters: &mut [Emitter],
+        rng: &mut CueRng,
+        n: usize,
+    ) {
+        for (place, emitter) in emitters.iter_mut().enumerate() {
+            emitter.parameters.set(Name::new("wind"), ParameterValue::Number(((n + place) % 20) as f32));
+        }
+        let wave = |period: usize| (n % period) as f32 / period as f32;
+        let weather = FrameParameters::NONE
+            .with(Name::new("rain"), ParameterValue::Number(wave(37)))
+            .with(Name::new("indoors"), ParameterValue::Number(wave(23)));
+        system.update(&AudioFrame { parameters: weather, ..frame(emitters, &[]) }, rng);
+    }
+
+    let mut system = AudioSystem::new(MockBackend::new());
+    for &sound in &sounds {
+        system.add_sound(sound, &sound_of_seconds(2.0));
+    }
+    system.add_cue(bed_id, bed.clone());
+    system.backend_mut().reserve_calls(1 << 16);
+    let mut rng = CueRng::new(3);
+    system.update(&frame(&emitters, &requests), &mut rng);
+    for n in 0..30 {
+        follow(&mut system, &mut emitters, &mut rng, n);
+    }
+    let ((), alone) = count_in_scope(|| {
+        for n in 30..120 {
+            follow(&mut system, &mut emitters, &mut rng, n);
+        }
+    });
+    assert_eq!(system.stats().voices_following, 48, "every loop follows");
+    assert_eq!(alone.allocations, 0, "following curves allocated on the system's own account");
+
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    for &sound in &sounds {
+        system.add_sound(sound, &sound_of_seconds(2.0));
+    }
+    system.add_cue(bed_id, bed);
+    let mut buffer = vec![0.0; GAME_FRAME * 2];
+    let mut rng = CueRng::new(3);
+    system.update(&frame(&emitters, &requests), &mut rng);
+    for n in 0..30 {
+        follow(&mut system, &mut emitters, &mut rng, n);
+        system.backend_mut().output_mut().render_into(&mut buffer);
+    }
+    let ((), moving) = count_in_scope(|| {
+        for n in 30..120 {
+            follow(&mut system, &mut emitters, &mut rng, n);
+            system.backend_mut().output_mut().render_into(&mut buffer);
+        }
+    });
+    // One more bed on an emitter of its own, warmed by the rest, once one has gone.
+    system.update(&frame(&emitters[1..], &[]), &mut rng);
+    for _ in 0..4 {
+        system.backend_mut().output_mut().render_into(&mut buffer);
+        system.update(&frame(&emitters[1..], &[]), &mut rng);
+    }
+    let ((), start) = count_in_scope(|| system.update(&frame(&emitters, &requests[..1]), &mut rng));
+    #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+    {
+        println!(
+            "90 frames of 48 voices following curves and blends: {} allocations; a warmed start of the bed's two \
+             loops: {}",
+            moving.allocations, start.allocations
+        );
+    }
+    assert_eq!(system.stats().voices_following, 48, "every loop follows");
+    assert!(buffer.iter().any(|sample| *sample != 0.0), "it's heard");
+    assert_eq!(moving.allocations, 0, "following curves allocated");
+    assert!(
+        start.allocations <= 2 * list,
+        "the bed's start took {}, two of a list's {}",
+        start.allocations,
+        2 * list
+    );
+}
+
+/// A steady quarter of full scale, `seconds` long.
+fn sound_of_seconds(seconds: f32) -> DecodedSound {
+    DecodedSound { sample_rate: RATE, channels: 1, samples: vec![0.25; (RATE as f32 * seconds) as usize] }
 }
 
 /// The case `grass` of [`SURFACE`].

@@ -358,18 +358,7 @@ mod tests {
         let fight = CueSounds { requests: cues, scenery: Some(world), ..CueSounds::NONE };
         let mut emitters = [Emitter::new(ENEMY, enemy, false)];
         occlude(occlusion, system, &scene, &fight, cues, &mut emitters);
-        let audio = AudioFrame {
-            dt: DT,
-            listener: scene.listener,
-            world_time_scale: 1.0,
-            snapshots: &[],
-            emitters: &emitters,
-            cues,
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
-        };
+        let audio = AudioFrame { emitters: &emitters, cues, ..AudioFrame::new(DT, scene.listener) };
         system.update(&audio, &mut CueRng::new(1));
         system
             .backend_mut()
@@ -630,18 +619,7 @@ mod tests {
             let fight = CueSounds { requests: cues, scenery: Some(world), ..CueSounds::NONE };
             let mut emitters = [Emitter::new(ENEMY, BEHIND, false), Emitter::new(OTHER, IN_VIEW, false)];
             occlude(&mut occlusion, system, &scene, &fight, cues, &mut emitters);
-            let audio = AudioFrame {
-                dt: DT,
-                listener: scene.listener,
-                world_time_scale: 1.0,
-                snapshots: &[],
-                emitters: &emitters,
-                cues,
-                lines: &[],
-                speech: None,
-                music: None,
-                rooms: Rooms::NONE,
-            };
+            let audio = AudioFrame { emitters: &emitters, cues, ..AudioFrame::new(DT, scene.listener) };
             system.update(&audio, &mut CueRng::new(1));
         };
         let (walled, open) = (world(true), world(false));

@@ -165,16 +165,10 @@ impl Fight {
         self.emitters.extend(sim.actors().map(|actor| actor_emitter(&actor)));
         self.audio.update(
             &AudioFrame {
-                dt: FRAME,
-                listener: Listener::default(),
-                world_time_scale: 1.0,
-                snapshots: &[],
                 emitters: &self.emitters,
                 cues: self.cues.sounds(),
                 lines: self.cues.lines(),
-                speech: None,
-                music: None,
-                rooms: sapphire_audio::Rooms::NONE,
+                ..AudioFrame::new(FRAME, Listener::default())
             },
             &mut self.random,
         );

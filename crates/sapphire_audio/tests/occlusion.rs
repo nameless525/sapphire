@@ -8,7 +8,7 @@ use sapphire_assets::mix::Mix;
 use sapphire_assets::sound::DecodedSound;
 use sapphire_audio::{
     AudioFrame, AudioSystem, CueRequest, CueRng, CueTarget, Emitter, EmitterId, KiraBackend, Listener,
-    OfflineOutput, Rooms,
+    OfflineOutput,
 };
 use sapphire_math::Vec3;
 
@@ -72,16 +72,9 @@ fn play(closed: impl Fn(usize) -> f32) -> Vec<f32> {
         let behind =
             [Emitter { occlusion: closed(frame), ..Emitter::new(BEHIND, Vec3::new(0.0, 0.0, -4.0), false) }];
         let audio = AudioFrame {
-            dt: GAME_FRAME as f32 / RATE as f32,
-            listener: Listener::default(),
-            world_time_scale: 1.0,
-            snapshots: &[],
             emitters: &behind,
             cues: if frame == 0 { &hum } else { &[] },
-            lines: &[],
-            speech: None,
-            music: None,
-            rooms: Rooms::NONE,
+            ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
         };
         system.update(&audio, &mut rng);
         let stereo = system.backend_mut().output_mut().render(GAME_FRAME);

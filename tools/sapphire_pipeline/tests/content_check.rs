@@ -38,14 +38,17 @@ fn the_content_passes_its_check() {
             ("combat/enemy/warrior.glb", Role::Enemy),
             ("combat/hero/hero.vrm", Role::Hero),
             ("combat/lancer/lancer.glb", Role::Enemy),
+            // The player's dusk look (M6 W19), a variant judged as worn at its base's role (M6 C9).
+            ("combat/player/looks/dusk.variant.ron", Role::Hero),
             ("combat/wren/wren.vrm", Role::Hero),
             ("lookdev/character/character.vrm", Role::Hero),
         ],
         "{report}"
     );
 
-    // What's waived, and only that: the look-dev character's 13 slots. Its 155 joints and Aster's 200 meet
-    // the phones' 140, which their sidecars cut the mobile cook's skeletons to (M6 C8).
+    // What's waived, and only that: the look-dev character's 13 slots, and her dusk look's (M6 W19), which
+    // wears no more than she does and so keeps her waiver (M6 C9). Her 155 joints and Aster's 200 meet the
+    // phones' 140, which their sidecars cut the mobile cook's skeletons to (M6 C8).
     let waived: Vec<(&str, Rule, Option<Cook>)> = report
         .findings
         .iter()
@@ -55,6 +58,8 @@ fn the_content_passes_its_check() {
     assert_eq!(
         waived,
         [
+            ("combat/player/looks/dusk.variant.ron", Rule::Slots, Some(Cook::Desktop)),
+            ("combat/player/looks/dusk.variant.ron", Rule::Slots, Some(Cook::Mobile)),
             ("lookdev/character/character.vrm", Rule::Slots, Some(Cook::Desktop)),
             ("lookdev/character/character.vrm", Rule::Slots, Some(Cook::Mobile)),
         ],

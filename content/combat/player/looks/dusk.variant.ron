@@ -1,0 +1,15 @@
+// The heroine's second look (M6 W19), a costume over her own mesh: her top in a cool blue, and her back hair's
+// shell left off, the cap under her strands, which cover it, so it shows only as a draw fewer. A playable
+// kind's `looks` name it (`heroine.playable.ron`); the wardrobe lists it after her own look. Made from what
+// the repository holds: her look-dev mesh and a material of this engine's over her top's map.
+(
+    type: "sapphire::assets::CharacterVariant",
+    version: 1,
+    data: (
+        // `content/lookdev/character/character.vrm`.
+        base: "6f8a81b6-29c4-485f-b161-847b001d561f",
+        // `dusk_top.material.ron`.
+        materials: [(slot: "Tops_01_CLOTH", material: "f44c5ea4-0d39-4d84-a851-93115aff95a2")],
+        hidden: ["HairBack_00_HAIR"],
+    ),
+)

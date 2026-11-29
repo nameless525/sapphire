@@ -1,0 +1,72 @@
+// The heroine's top in her dusk look (M6 W19): her own top's material (`Tops_01_CLOTH.material.ron`) with
+// its painted colour multiplied to a light cool blue and a bluer shade, over the same map, ramp and
+// outline. Written for this engine, from the look-dev character's material: nothing third-party is copied.
+(
+    type: "sapphire::render::AnimeCharacterMaterial",
+    version: 2,
+    data: (
+        surface: Body,
+        base_color: (0.36, 0.44, 0.78, 1.0),
+        base_color_map: Some("7e284682-ed5a-4d9c-9920-164363fa9d8d"),
+        alpha: Opaque,
+        control_map: None,
+        normal_map: None,
+        light_split: (
+            threshold: 0.05,
+            softness: 0.02,
+        ),
+        diffuse: Ramp((
+            map: "7f3ff017-6e48-4d56-a9de-0f90453658dc",
+            mix: 1.0,
+        )),
+        regions: [
+            (
+                shade_color: (0.5, 0.56, 0.95),
+                deep_shade_color: (0.4, 0.35, 0.55),
+                ramp_row: Some(2),
+                night_ramp_row: Some(10),
+                subsurface_color: (1.0, 1.0, 1.0),
+                specular_color: (0.0, 0.0, 0.0),
+                specular_size: 32.0,
+                rim_color: (1.0, 1.0, 1.0),
+                rim_strength: 1.0,
+                rim_width: 1.0,
+                rim_overlap: 1.0,
+                outline_color: (0.05, 0.045, 0.05),
+                outline_width: 1.0,
+                gi: (
+                    sphere: 0.0,
+                    skin: 0.0,
+                ),
+            ),
+        ],
+        rim: (
+            width: 3.0,
+            strength: 0.55,
+            threshold: 0.1,
+            fresnel: 0.45,
+            light_gate: 0.7,
+            back_light: 0.6,
+        ),
+        specular: (
+            model: Blinn,
+            softness: 0.05,
+        ),
+        matcap: None,
+        outline: (
+            width: 1.3,
+            z_offset: 0.0,
+            curve: (
+                near: (0.5, 1.4),
+                mid: 3.0,
+                far: (20.0, 0.4),
+                cutoff: 80.0,
+            ),
+            model_scale: 1.0,
+            flatten: 0.1,
+            albedo: 0.0,
+            lighting: 1.0,
+        ),
+        double_sided: true,
+    ),
+)

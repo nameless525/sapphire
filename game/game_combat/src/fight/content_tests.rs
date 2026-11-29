@@ -1017,6 +1017,130 @@ fn the_stock_profile_does_not_move_with_the_heroines_kind() {
     assert!(refused.is_some_and(|error| error.contains("another mesh")), "a kind on other assets stood");
 }
 
+/// M6 W19: every look every playable kind lists is a variant its pack declares the pipelines of, a key for each
+/// slot it draws in another material, so the load's prewarm covers every look before one is worn. Reads the
+/// desktop cook (`cargo xtask content`), and stops without one.
+#[test]
+fn every_look_of_every_kind_declares_what_it_draws_through() {
+    use sapphire_assets::pack::{PACK_EXTENSION, PACK_VERSION, PackError, PackReader};
+    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
+    let Ok(files) = std::fs::read_dir(&packs) else { return };
+    let mut assets = std::collections::HashMap::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some(PACK_EXTENSION) {
+            continue;
+        }
+        let bytes = std::fs::read(&path).expect("a pack that reads");
+        let reader = match PackReader::new(&bytes) {
+            Ok(reader) => reader,
+            // A cook from before this build's pack format: skipped, not failed, as the GPU suite skips one.
+            Err(PackError::UnsupportedVersion(found)) => {
+                eprintln!(
+                    "skipped: {} is pack format {found}, this build reads {PACK_VERSION}; run `cargo xtask content`",
+                    path.display()
+                );
+                return;
+            }
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        for entry in reader.toc().entries() {
+            if matches!(entry.kind, AssetKind::Playable | AssetKind::Variant) {
+                let cooked = reader.read(entry.id).expect("its bytes");
+                assets.insert(entry.id, (entry.kind, cooked, reader.toc().pipeline_keys_of(entry).to_vec()));
+            }
+        }
+    }
+    let mut looks = 0;
+    for (kind, (asset_kind, cooked, _)) in &assets {
+        if *asset_kind != AssetKind::Playable {
+            continue;
+        }
+        let playable = sapphire_moves::Playable::from_cooked(cooked).expect("a playable kind");
+        for look in &playable.looks {
+            let (_, variant, keys) =
+                assets.get(look).unwrap_or_else(|| panic!("kind {kind}'s look {look} is packed"));
+            let variant = sapphire_assets::variant::Variant::read(variant).expect("a variant");
+            assert_eq!(
+                keys.len(),
+                variant.materials.len(),
+                "kind {kind}'s look {look}: a key a slot it re-materials"
+            );
+            looks += 1;
+        }
+    }
+    assert!(looks > 0, "the heroine lists a look");
+}
+
+/// M6 W19: a look is drawing alone. The heroine's kind stands the same stock fight, to its table hash and its
+/// first checksum, in her own look and wearing each look her document lists. The fight stands once before her
+/// kind is on the renderer, as a zone's does, and after each wear starts over as a fight after a wardrobe switch
+/// does, off the frame on the bodies it kept (M6 J2), which read no content: so what this holds is that wearing a
+/// look reaches nothing a run starting over reads. Reads the desktop cook (`cargo xtask content`), and stops
+/// without one.
+#[test]
+#[ignore = "needs a GPU"]
+fn every_look_of_the_heroine_stands_the_same_fight() {
+    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
+    let host = sapphire_platform::Host::with_content_at(&packs);
+    let Ok(mut content) = Content::new(&host, playable::KIND, SKY) else { return };
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    let heroine = playable::tests::heroine();
+    assert!(!heroine.looks.is_empty(), "her document lists a look besides her own");
+    let option = CombatOption::Fight { script: None, party: false };
+    let mut fight = Fight::default();
+    let first = fight.prepare_stock_combat(&option, &mut content).expect("the stock fight stands");
+    let first = (first.simulation().tables_hash(), first.simulation().checksum());
+    lookdev::load(&mut content, &heroine, &mut renderer, &gpu).expect("her kind loads");
+    // What the mounted packs declare, every look of every kind among it, prewarmed as a load does: wearing a look
+    // then builds no pipeline, the packer's `of_variant` keys being the ones the renderer builds.
+    renderer.prewarm(&content.pipeline_inventory());
+    let worn: Vec<Option<AssetId>> = std::iter::once(None)
+        .chain(heroine.looks.iter().copied().map(Some))
+        .chain(std::iter::once(None))
+        .collect();
+    let digests: Vec<(u64, u64)> = worn
+        .iter()
+        .map(|&look| {
+            let before = renderer.stats().pipelines.first_use_builds;
+            content.wear(playable::KIND, look, &mut renderer, &gpu).expect("the look is worn");
+            assert_eq!(content.worn(playable::KIND), look);
+            // A party's members are drawn from her own mesh whatever she wears, and only `follow_look` puts the
+            // look on (M6 W19): `own_mesh` giving what she draws now would hand a recolor the look.
+            let own = content.mesh_on_renderer(heroine.mesh).expect("her own mesh");
+            let drawn = content.playable_mesh_on_renderer(playable::KIND).expect("what she draws");
+            assert_eq!(own_mesh(&content, playable::KIND), Some(own), "wearing {look:?}");
+            assert_eq!(
+                drawn == own,
+                look.is_none(),
+                "wearing {look:?}, she draws her own mesh only in her own"
+            );
+            let built = renderer.stats().pipelines.first_use_builds - before;
+            eprintln!("wearing {look:?} built {built} pipelines as a first use");
+            assert_eq!(built, 0, "wearing {look:?} built pipelines its packs declared");
+            let mut next = fight.prepare_run_off_frame(&option, true);
+            let mut polls = 0_u32;
+            let combat = loop {
+                let polled =
+                    next.poll(&mut fight, || Err(AppInitError::msg("the kept bodies read no content")));
+                if let Some(combat) = polled.expect("the stock fight starts over") {
+                    break combat;
+                }
+                polls += 1;
+                assert!(polls < 10_000, "still preparing after ten seconds");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            (combat.simulation().tables_hash(), combat.simulation().checksum())
+        })
+        .collect();
+    assert!(
+        digests.iter().all(|digest| *digest == first),
+        "a look moved the fight: {first:?} then {worn:?} {digests:?}"
+    );
+}
+
 /// M6 J2: once a `Fight`'s first stock fight has loaded the arena's bodies, a run starting over is prepared on the
 /// warm-up pool with the bodies it kept, reading no content, and stands the fight a setup on the frame stands, to
 /// its tables, its checksum and its cast. Reads the desktop cook (`cargo xtask content`), and stops without one.

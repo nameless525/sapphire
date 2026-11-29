@@ -6,7 +6,7 @@
 // must stay the arena's.
 (
     type: "sapphire::moves::PlayableDocument",
-    version: 3,
+    version: 4,
     data: (
         // Her name's key in the game's words, which the HUD names her by: Wanderer.
         name: "character-name-wanderer",
@@ -32,5 +32,7 @@
             // A soft, relaxed face, which her face layer rests on.
             expression: Some((preset: "relaxed", weight: 0.35)),
         ),
+        // Her other looks (M6 W19), in the order the wardrobe lists them after her own: `looks/dusk.variant.ron`.
+        looks: ["8f6a9009-2c86-4dea-9dd5-bc69006c8f18"],
     ),
 )

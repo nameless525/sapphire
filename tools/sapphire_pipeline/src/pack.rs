@@ -7,7 +7,9 @@
 //! asset goes in exactly as the cook wrote it, with its kind (from the cooked format's extension) and
 //! the assets it references, read from its bytes by the runtime's own check
 //! ([`AssetKind::references`]), as dependencies. A mesh goes in with what each of its slots draws through
-//! ([`PipelineKey`], M3 K1), from its materials wherever they're packed; nothing else has any. Packs are
+//! ([`PipelineKey`], M3 K1), from its materials wherever they're packed, and a costume or skin variant with what
+//! its re-materialled slots draw through over its base (M6 W19), so a load declares every look a kind can wear;
+//! nothing else has any. Packs are
 //! deterministic: the same cooked assets make the same bytes.
 //!
 //! # Groups
@@ -133,6 +135,7 @@ use sapphire_assets::material::Material;
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::pack::{self as format, Codec, PACK_EXTENSION, PackAsset};
 use sapphire_assets::texture_level::{self, TextureLevel};
+use sapphire_assets::variant::Variant;
 use sapphire_assets::voice::{self, VoiceLines};
 use sapphire_assets::{AssetError, AssetId, AssetKind, PipelineKey, SlotMaterial};
 use sapphire_serialize::cooked::AlignedVec;
@@ -145,7 +148,7 @@ use crate::zone;
 /// The packer as cache keys know it. Its name carries the encoders' versions, which a test keeps
 /// in step with `Cargo.lock`: a new zstd or lz4_flex may compress differently, so it re-encodes
 /// everything. Bump the version when the codec policy, block encoding or pack layout changes.
-pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 5 };
+pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 6 };
 
 /// The most bytes a pack's file holds: a pack larger is cut into parts (see "Parts" in the [module docs](self)).
 pub const PART_CAP: u64 = 128 << 20;
@@ -154,8 +157,8 @@ pub const PART_CAP: u64 = 128 << 20;
 /// same bytes ([`AssetKind::reach`]).
 pub(crate) const REACH: Stage = Stage { name: "pack reach", version: 1 };
 
-/// What reads a mesh's pipeline keys, as cache keys know it. Bump the version whenever they change for the
-/// same bytes ([`PipelineKey::of_mesh`]).
+/// What reads a mesh's or a variant's pipeline keys, as cache keys know it. Bump the version whenever they change
+/// for the same bytes ([`PipelineKey::of_mesh`], [`PipelineKey::of_variant`]).
 const PIPELINE_KEYS: Stage = Stage { name: "pack pipeline keys", version: 2 };
 
 /// zstd's level for pack blocks. Encoding is cached, and decoding speed barely depends on the
@@ -730,16 +733,18 @@ fn reach_of(asset: &CookedAsset, of: AssetKind, cache: Option<&Cache>) -> Result
     Ok(reach)
 }
 
-/// What mesh `asset` draws through ([`PipelineKey::of_mesh`]), from the cache if its bytes and those of what
-/// it references have been asked before. Its materials may be in any pack, so `assets` is the whole cook's.
+/// What mesh `asset` draws through ([`PipelineKey::of_mesh`]), or what variant `asset` adds to its base's
+/// ([`PipelineKey::of_variant`], M6 W19), from the cache if its bytes and those of what it references have been
+/// asked before. Its materials may be in any pack, so `assets` is the whole cook's.
 fn pipeline_keys_of(
     asset: &CookedAsset,
+    of: AssetKind,
     assets: &HashMap<AssetId, &CookedAsset>,
     cache: Option<&Cache>,
 ) -> Result<Vec<PipelineKey>, PackError> {
     let path = &asset.output;
     let missing = |id| PackError::MissingDependency { path: path.clone(), id };
-    let references = reach_of(asset, AssetKind::Mesh, cache)?
+    let references = reach_of(asset, of, cache)?
         .into_iter()
         .map(|id| assets.get(&id).copied().ok_or_else(|| missing(id)))
         .collect::<Result<Vec<_>, _>>()?;
@@ -763,9 +768,17 @@ fn pipeline_keys_of(
         }
     }
     let bytes = cooked_bytes(asset)?;
-    let mesh = Mesh::read(&bytes)
-        .map_err(|source| PackError::Invalid { path: path.clone(), source: source.into() })?;
-    let keys = PipelineKey::of_mesh(mesh, |id| materials.get(&id).copied()).map_err(missing)?;
+    let invalid = |path: &PathBuf, source: AssetError| PackError::Invalid { path: path.clone(), source };
+    let keys = if of == AssetKind::Variant {
+        let variant = Variant::read(&bytes).map_err(|source| invalid(path, source.into()))?;
+        let base = assets.get(&variant.base).copied().ok_or_else(|| missing(variant.base))?;
+        let base_bytes = cooked_bytes(base)?;
+        let mesh = Mesh::read(&base_bytes).map_err(|source| invalid(&base.output, source.into()))?;
+        PipelineKey::of_variant(variant, mesh, |id| materials.get(&id).copied()).map_err(missing)?
+    } else {
+        let mesh = Mesh::read(&bytes).map_err(|source| invalid(path, source.into()))?;
+        PipelineKey::of_mesh(mesh, |id| materials.get(&id).copied()).map_err(missing)?
+    };
     if let Some(cache) = cache {
         cache.put(&key, &rows_of_keys(&keys))?;
     }
@@ -845,8 +858,11 @@ fn pack_group(
             let kind =
                 kind(&asset.output).ok_or_else(|| PackError::UnknownKind { path: asset.output.clone() })?;
             let codec = codec(kind);
-            let pipeline_keys =
-                if kind == AssetKind::Mesh { pipeline_keys_of(asset, ids, cache)? } else { Vec::new() };
+            let pipeline_keys = if kind.has_pipeline_keys() {
+                pipeline_keys_of(asset, kind, ids, cache)?
+            } else {
+                Vec::new()
+            };
             Ok(Packing {
                 asset,
                 kind,

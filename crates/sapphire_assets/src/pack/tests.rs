@@ -467,6 +467,20 @@ fn a_meshs_pipeline_keys_are_its_own_in_slot_order() {
     assert_eq!(toc.pipeline_keys(), [outlined, plain, outlined, plain], "in entry order");
 }
 
+/// A costume variant's keys (M6 W19), what wearing it adds to its base's, are held as a mesh's are.
+#[test]
+fn a_variants_pipeline_keys_are_its_own() {
+    let [outlined, plain] = two_keys();
+    let mut variant =
+        PackAsset::encode(id(4), AssetKind::Variant, Codec::Lz4, &[4; 64], Vec::new(), ZSTD_LEVEL).unwrap();
+    variant.pipeline_keys = vec![outlined];
+    let bytes = write_pack(vec![mesh_with_keys(2, vec![plain]), variant]).unwrap();
+    let reader = PackReader::new(&bytes).unwrap();
+    let toc = reader.toc();
+    assert_eq!(toc.pipeline_keys_of(toc.find(id(4)).unwrap()), [outlined]);
+    assert_eq!(toc.pipeline_keys(), [plain, outlined]);
+}
+
 #[test]
 fn pipeline_keys_a_reader_cant_trust_are_refused() {
     let [outlined, plain] = two_keys();
@@ -497,7 +511,7 @@ fn pipeline_keys_a_reader_cant_trust_are_refused() {
     assert_eq!(reason(edit(keys + 4, &[0xff; 4])), "unknown material flags");
     assert_eq!(reason(edit(keys + 2, &[2])), "unknown reflection byte");
     assert_eq!(reason(edit(keys + 3, &[1])), "reserved bytes aren't zero");
-    assert_eq!(reason(edit(rig_entry + 18, &[1])), "only a mesh has pipeline keys");
+    assert_eq!(reason(edit(rig_entry + 18, &[1])), "only a mesh or a variant has pipeline keys");
     assert_eq!(reason(edit(mesh_entry + 18, &[3])), "pipeline keys run past the table");
     assert_eq!(reason(edit(mesh_entry + 18, &[1])), "blocks, dependencies or keys belong to no entry");
     assert_eq!(reason(edit(mesh_entry + 36, &[1])), "pipeline keys aren't in entry order");
@@ -521,12 +535,11 @@ fn a_pack_from_before_parts_is_refused_with_what_to_do() {
     assert_eq!(refused, PackError::UnsupportedVersion(4));
     assert_eq!(
         refused.to_string(),
-        "pack format 4 is older than this build's 5, which cuts packs into parts: cook the content again \
-         (`cargo xtask content`)"
+        "pack format 4 is older than this build's 6: cook the content again (`cargo xtask content`)"
     );
-    bytes[4..8].copy_from_slice(&6u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&7u32.to_le_bytes());
     let refused = PackReader::new(&bytes).unwrap_err().to_string();
-    assert!(refused.contains("newer than this build's 5"), "{refused}");
+    assert!(refused.contains("newer than this build's 6"), "{refused}");
 }
 
 #[test]

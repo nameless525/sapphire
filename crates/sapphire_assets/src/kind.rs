@@ -407,6 +407,12 @@ impl AssetKind {
         )
     }
 
+    /// Whether a pack's table may say what an asset of this kind draws through ([`crate::PipelineKey`]): a mesh's
+    /// slots, and a variant's slots it gives other materials (M6 W19).
+    pub const fn has_pipeline_keys(self) -> bool {
+        matches!(self, Self::Mesh | Self::Variant)
+    }
+
     /// Whether uploading an asset of this kind binds its dependencies' GPU objects, so it must be
     /// sent again when hot reload replaces one: a material binds its textures. A mesh names its
     /// materials by the renderer's handles, which a material reloaded in place keeps. Such kinds

@@ -1,4 +1,5 @@
-//! What a mesh's material slot draws through, as data (M3 K1, spec §5.12's permutation inventory).
+//! What a mesh's material slot draws through, as data (M3 K1, spec §5.12's permutation inventory), and what a
+//! costume or skin variant's slots draw through over its base (M6 W19).
 //!
 //! The renderer builds a mesh's pipelines from three things: its material's family and flags, and the
 //! position format its draws read. [`PipelineKey`] is that triple, and whether the material reads the reflection
@@ -19,6 +20,7 @@ use std::fmt;
 use crate::AssetId;
 use crate::material::{MaterialFamily, MaterialFlags};
 use crate::mesh::{ArchivedMesh, ArchivedSlotMaterial, PositionFormat};
+use crate::variant::ArchivedVariant;
 
 /// What a material asset tells a mesh's key: its family and flags, and whether it reads the reflection cube
 /// ([`ArchivedMaterial::reads_reflection`](crate::material::ArchivedMaterial::reads_reflection)).
@@ -57,6 +59,23 @@ impl PipelineKey {
                     }
                     ArchivedSlotMaterial::Asset(id) => material(*id).ok_or(*id)?,
                 };
+                Ok(Self { family, flags, format, reflection })
+            })
+            .collect()
+    }
+
+    /// One key per slot the variant `variant` (M6 W19) draws with another material, in its order, at the draw
+    /// format of `base`, its base as the same cook made it: what drawing it adds to its base's keys, which its
+    /// other slots draw through. The asset a slot binds that `material` doesn't know, otherwise.
+    pub fn of_variant(
+        variant: &ArchivedVariant,
+        base: &ArchivedMesh,
+        mut material: impl FnMut(AssetId) -> Option<SlotMaterial>,
+    ) -> Result<Vec<Self>, AssetId> {
+        let format = base.draw_format();
+        (variant.materials.iter())
+            .map(|slot| {
+                let (family, flags, reflection) = material(slot.material).ok_or(slot.material)?;
                 Ok(Self { family, flags, format, reflection })
             })
             .collect()

@@ -142,8 +142,8 @@ impl PackAsset {
         {
             return Err(invalid("its dependencies aren't sorted and distinct, or include itself"));
         }
-        if !self.pipeline_keys.is_empty() && self.kind != AssetKind::Mesh {
-            return Err(invalid("only a mesh has pipeline keys"));
+        if !self.pipeline_keys.is_empty() && !self.kind.has_pipeline_keys() {
+            return Err(invalid("only a mesh or a variant has pipeline keys"));
         }
         if u16::try_from(self.pipeline_keys.len()).is_err() {
             return Err(invalid("it has more than 65,535 pipeline keys"));

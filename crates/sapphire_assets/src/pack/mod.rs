@@ -76,8 +76,10 @@
 //!
 //! # Pipeline keys
 //!
-//! A mesh's run says what each of its material slots draws through (M3 K1, [`PipelineKey`]), so a load
-//! can build a pack's pipelines before anything draws, with no asset decoded. The table holds them
+//! A mesh's run says what each of its material slots draws through (M3 K1, [`PipelineKey`]), and a costume or
+//! skin variant's what each slot it gives another material draws through over its base (M6 W19,
+//! [`PipelineKey::of_variant`]), so a load can build a pack's pipelines before anything draws, a look worn
+//! later among them, with no asset decoded. The table holds them
 //! rather than the mesh because a slot may bind a material asset, whose flags can change without the
 //! mesh's bytes changing. A key says too whether its material reads the reflection cube, whose prefilter is what
 //! such a material's frames build beyond its own pipelines. Format 1 had no keys, and format 3's had no reflection
@@ -94,9 +96,10 @@
 //! set whose parts disagree on their place, their count or their cut. The packer decides the cut and its stamp
 //! (`sapphire_pipeline::pack`'s "Parts"); a small pack is one part, under its own name.
 //!
-//! **Format 5** added the part fields where format 4 had reserved bytes. A pack of another format is refused,
-//! saying what to do ([`PackError::UnsupportedVersion`]). Nothing needs to read an older pack: an app reads only
-//! what its own cook wrote, or a patch made for that cook (`sapphire_patch`), so a cook made before format 5 is
+//! **Format 5** added the part fields where format 4 had reserved bytes. **Format 6** (M6 W19) lets a costume
+//! variant's run hold keys, which a format 5 reader refuses. A pack of another format is refused, saying what
+//! to do ([`PackError::UnsupportedVersion`]). Nothing needs to read an older pack: an app reads only
+//! what its own cook wrote, or a patch made for that cook (`sapphire_patch`), so a cook made before format 6 is
 //! simply cooked again.
 //!
 //! [`PackReader`] reads packs held in memory (tools and tests). The runtime reads ranges through
@@ -119,7 +122,7 @@ pub use write::{PACK_OVERHEAD, PackAsset, StoredBlock, write_pack, write_part};
 /// Conventional file extension for packs.
 pub const PACK_EXTENSION: &str = "spack";
 /// The pack layout this build reads and writes. Readers reject other versions (see "Parts" above).
-pub const PACK_VERSION: u32 = 5;
+pub const PACK_VERSION: u32 = 6;
 /// The most parts a pack's header can count. A release names at most [`crate::manifest::MAX_PACKS`] files
 /// of packs, parts included, and the packer holds a cook to that, so a shipped pack has fewer.
 pub const MAX_PARTS: u32 = 4096;
@@ -259,8 +262,8 @@ pub enum PackError {
 fn unsupported_version(found: u32) -> String {
     if found < PACK_VERSION {
         format!(
-            "pack format {found} is older than this build's {PACK_VERSION}, which cuts packs into parts: cook the \
-             content again (`cargo xtask content`)"
+            "pack format {found} is older than this build's {PACK_VERSION}: cook the content again (`cargo xtask \
+             content`)"
         )
     } else {
         format!(
@@ -542,8 +545,8 @@ impl Toc {
             if key_run.0 != next_key {
                 return Err(fail("pipeline keys aren't in entry order"));
             }
-            if key_run.1 > 0 && kind != AssetKind::Mesh {
-                return Err(fail("only a mesh has pipeline keys"));
+            if key_run.1 > 0 && !kind.has_pipeline_keys() {
+                return Err(fail("only a mesh or a variant has pipeline keys"));
             }
             next_key =
                 next_key.checked_add(key_run.1.into()).ok_or_else(|| fail("too many pipeline keys"))?;

@@ -340,6 +340,9 @@ pub struct ImpactJoint {
 pub const FIT_STRIDE_RANGE: [f32; 2] = [0.25, 4.0];
 /// The furthest a [`Fit`] may turn the lower body toward the motion, in degrees.
 pub const MAX_FIT_ORIENT_DEGREES: f32 = 60.0;
+/// The most a [`FitLean`] may lean the body for each m/s² of acceleration and for each m/s² of a turn's
+/// centripetal acceleration, and the furthest it may lean at all, in degrees.
+pub const MAX_FIT_LEAN_DEGREES: [f32; 3] = [5.0, 10.0, 25.0];
 
 /// How the feet fit the controller (M6 A7): the locomotion blend's legs warped so a planted foot keeps
 /// pace with the ground the character covers. Presentation only: the fixed step never warps them, and a
@@ -363,19 +366,66 @@ pub struct Fit {
     /// rest slides. Within [`FIT_STRIDE_RANGE`], the least at most 1 and the most at least 1.
     pub stride: [f32; 2],
     /// The most the lower body turns toward the motion where the blend's feet travel another way, in
-    /// degrees, with the spine turned back as far so the chest keeps its facing. 0 turns nothing.
+    /// degrees, with the spine turned back as far so the chest keeps its facing. 0 turns nothing. Where the
+    /// motion falls between two of a velocity blend's samples more than a quarter turn apart, the blend is
+    /// read toward the nearer one by up to as much (M6 A7b), so its feet travel one way.
     pub orient: f32,
+    /// How the body leans from the spine up into the controller's acceleration and turns (M6 A7b): none
+    /// where it says none.
+    #[serde(default)]
+    pub lean: Option<FitLean>,
+}
+
+/// How a [`Fit`] leans the body from the spine up (M6 A7b): forward as the character speeds up, back as it
+/// slows, to a side as it pushes off that way, and into a turn by the turn's centripetal acceleration (its
+/// speed times its facing's turn rate), so a turn in place leans nothing, eased on the owner's clock. The legs keep
+/// what the rest of the fit gave them, so no planted sole moves. Each within [`MAX_FIT_LEAN_DEGREES`].
+#[derive(
+    Reflect,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    rkyv::Archive,
+    rkyv::Serialize,
+    rkyv::Deserialize,
+)]
+#[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitLean {
+    /// Degrees for each m/s² of the ground blend's smoothed acceleration, toward it.
+    pub accel: f32,
+    /// Degrees for each m/s² of a turn's centripetal acceleration: the ground blend's smoothed speed times
+    /// the radians a second the character's facing turns, toward the turn's inside.
+    pub turn: f32,
+    /// The furthest it leans, degrees.
+    pub most: f32,
+}
+
+impl FitLean {
+    /// Whether a compile lets it through: each from 0 to its [`MAX_FIT_LEAN_DEGREES`].
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        [self.accel, self.turn, self.most]
+            .iter()
+            .zip(MAX_FIT_LEAN_DEGREES)
+            .all(|(value, most)| (0.0..=most).contains(value))
+    }
 }
 
 impl Fit {
     /// Whether it's one a compile lets through: the stride's least from [`FIT_STRIDE_RANGE`]'s low end to 1,
-    /// its most from 1 to the high end, and the turn 0 to [`MAX_FIT_ORIENT_DEGREES`].
+    /// its most from 1 to the high end, the turn 0 to [`MAX_FIT_ORIENT_DEGREES`], and its lean
+    /// [`FitLean::is_valid`].
     #[must_use]
     pub fn is_valid(&self) -> bool {
         let ([least, most], [floor, ceiling]) = (self.stride, FIT_STRIDE_RANGE);
         (floor..=1.0).contains(&least)
             && (1.0..=ceiling).contains(&most)
             && (0.0..=MAX_FIT_ORIENT_DEGREES).contains(&self.orient)
+            && self.lean.as_ref().is_none_or(FitLean::is_valid)
     }
 }
 

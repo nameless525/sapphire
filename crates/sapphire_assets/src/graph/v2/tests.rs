@@ -1,5 +1,6 @@
 use super::program::{BlendAxes, ConditionOp, PoseOp, ProgramFootwork, Span};
 use super::*;
+use crate::graph::FitLean;
 
 const SOURCE: &str = "9a29e8c0-f131-4ea4-98b9-04879740413d";
 const TARGET: &str = "6f8a81b6-29c4-485f-b161-847b001d561f";
@@ -767,10 +768,16 @@ fn an_impact_compiles_into_the_program_and_what_cant_play_is_refused() {
     }
 }
 
-const FIT_LINE: &str = "fit: Some((stride: (0.5, 2.5), orient: 35.0)),";
+const FIT_LINE: &str =
+    "fit: Some((stride: (0.5, 2.5), orient: 35.0, lean: Some((accel: 1.5, turn: 4.0, most: 12.0)))),";
 
-/// The fit (M6 A7) as a document says it, each refusal by its path, a cooked program held to the same; a graph
-/// with none compiles to none.
+/// A program's fit's lean, to break.
+fn lean(program: &mut GraphProgram) -> &mut FitLean {
+    program.fit.as_mut().expect("a fit").lean.as_mut().expect("a lean")
+}
+
+/// The fit (M6 A7) as a document says it, its lean too (M6 A7b), each refusal by its path, a cooked program
+/// held to the same; a graph with none compiles to none, and a fit without a lean to one with none.
 #[test]
 fn a_fit_compiles_into_the_program_and_what_cant_play_is_refused() {
     let text = document().replacen(BLINK_LINE, &format!("{BLINK_LINE}\n        {FIT_LINE}"), 1);
@@ -779,12 +786,16 @@ fn a_fit_compiles_into_the_program_and_what_cant_play_is_refused() {
     let program = graph.compile().unwrap_or_else(|error| panic!("{error}"));
     let fit = program.fit.clone().expect("a fit");
     assert_eq!((fit.stride, fit.orient), ([0.5, 2.5], 35.0));
+    assert_eq!(fit.lean, Some(FitLean { accel: 1.5, turn: 4.0, most: 12.0 }));
     let read = GraphProgram::read(&program.to_cooked().expect("it cooks")).expect("it reads");
     assert_eq!(read.fit, Some(fit));
-    let broken: [&dyn Fn(&mut GraphProgram); 3] = [
+    let broken: [&dyn Fn(&mut GraphProgram); 6] = [
         &|program| program.fit.as_mut().expect("a fit").stride[0] = 1.5,
         &|program| program.fit.as_mut().expect("a fit").stride[1] = f32::NAN,
         &|program| program.fit.as_mut().expect("a fit").orient = 90.0,
+        &|program| lean(program).accel = -1.0,
+        &|program| lean(program).turn = f32::NAN,
+        &|program| lean(program).most = 40.0,
     ];
     for (case, breaking) in broken.iter().enumerate() {
         let mut bad = program.clone();
@@ -799,7 +810,31 @@ fn a_fit_compiles_into_the_program_and_what_cant_play_is_refused() {
         ("stride: (0.5, 9.0), orient: 30.0", "fit.stride", "from 1 to 4"),
         ("stride: (0.5, 2.0), orient: -1.0", "fit.orient", "0 to 60 degrees"),
         ("stride: (0.5, 2.0), orient: 75.0", "fit.orient", "0 to 60 degrees"),
+        (
+            "stride: (0.5, 2.0), orient: 30.0, lean: Some((accel: 6.0, turn: 1.0, most: 5.0))",
+            "fit.lean.accel",
+            "0 to 5 degrees",
+        ),
+        (
+            "stride: (0.5, 2.0), orient: 30.0, lean: Some((accel: 1.0, turn: -1.0, most: 5.0))",
+            "fit.lean.turn",
+            "0 to 10 degrees",
+        ),
+        (
+            "stride: (0.5, 2.0), orient: 30.0, lean: Some((accel: 1.0, turn: 1.0, most: 30.0))",
+            "fit.lean.most",
+            "0 to 25 degrees",
+        ),
     ];
+    let upright = document().replacen(
+        BLINK_LINE,
+        &format!("{BLINK_LINE}\n        fit: Some((stride: (0.5, 2.0), orient: 30.0)),"),
+        1,
+    );
+    let mut upright = AnimGraph::from_document(&upright).expect("a good document");
+    upright.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
+    let upright = upright.compile().unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(upright.fit.expect("a fit").lean, None, "a fit that says no lean has none");
     for (fit, path, word) in rows {
         let issues = issues_with(BLINK_LINE, &format!("{BLINK_LINE}\n        fit: Some(({fit})),"));
         assert!(

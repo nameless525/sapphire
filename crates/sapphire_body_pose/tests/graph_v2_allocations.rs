@@ -41,7 +41,11 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
         damping: 0.3,
         degrees: [4.0, 7.0, 11.0],
     });
-    graph.fit = Some(Fit { stride: [0.25, 4.0], orient: 45.0 });
+    graph.fit = Some(Fit {
+        stride: [0.25, 4.0],
+        orient: 45.0,
+        lean: Some(sapphire_assets::graph::FitLean { accel: 1.0, turn: 3.0, most: 10.0 }),
+    });
     // Every move's row plays the next row's clip from behind.
     for layer in &mut graph.layers {
         if let LayerMotion::Combat(combat) = &mut layer.plays {

@@ -21,9 +21,10 @@ use super::{
 };
 use crate::clip::MAX_EVENT_NAME;
 use crate::graph::{
-    Blink, Eyes, FIT_STRIDE_RANGE, Fit, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_FIT_ORIENT_DEGREES,
-    MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS, MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES, MAX_IMPACT_FREQUENCY,
-    MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS, MAX_REACTIONS, MIN_IMPACT_DAMPING, MIN_IMPACT_FREQUENCY,
+    Blink, Eyes, FIT_STRIDE_RANGE, Fit, Impact, MAX_BLEND_SAMPLES, MAX_DECAY_TICKS, MAX_FIT_LEAN_DEGREES,
+    MAX_FIT_ORIENT_DEGREES, MAX_GAZE_DEGREES, MAX_GRAPH_CLIPS, MAX_GRAPH_MOVES, MAX_IMPACT_DEGREES,
+    MAX_IMPACT_FREQUENCY, MAX_IMPACT_JOINTS, MAX_MASK_BONES, MAX_MASKS, MAX_REACTIONS, MIN_IMPACT_DAMPING,
+    MIN_IMPACT_FREQUENCY,
 };
 
 /// One thing wrong with a document, by where it is.
@@ -1063,6 +1064,15 @@ fn check_fit(fit: &Fit, issues: &mut Issues) {
     }
     if !(0.0..=MAX_FIT_ORIENT_DEGREES).contains(&fit.orient) {
         issues.push("fit.orient", format!("{} isn't 0 to {MAX_FIT_ORIENT_DEGREES} degrees", fit.orient));
+    }
+    if let Some(lean) = &fit.lean {
+        let values =
+            [("fit.lean.accel", lean.accel), ("fit.lean.turn", lean.turn), ("fit.lean.most", lean.most)];
+        for ((path, value), most) in values.into_iter().zip(MAX_FIT_LEAN_DEGREES) {
+            if !(0.0..=most).contains(&value) {
+                issues.push(path, format!("{value} isn't 0 to {most} degrees"));
+            }
+        }
     }
 }
 

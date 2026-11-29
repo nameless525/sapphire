@@ -163,13 +163,17 @@ fn the_eyes_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
     assert_ne!(plain.fingerprint(), held.fingerprint(), "a state that plays otherwise moves it");
 }
 
-/// A graph's fit is presentation's alone (M6 A7): a body binds a graph with one though its rig has no legs to
-/// fit, named or cooked, and it leaves the body's fingerprint.
+/// A graph's fit is presentation's alone (M6 A7): a body binds a graph with one, its lean too (M6 A7b), though
+/// its rig has no legs to fit or spine to lean, named or cooked, and it leaves the body's fingerprint.
 #[test]
 fn the_fit_binds_nothing_in_the_fixed_step_and_leaves_the_fingerprint() {
     let with = |fit: bool| {
         let mut graph = test_graph();
-        graph.fit = fit.then_some(sapphire_assets::graph::Fit { stride: [0.5, 2.5], orient: 35.0 });
+        graph.fit = fit.then_some(sapphire_assets::graph::Fit {
+            stride: [0.5, 2.5],
+            orient: 35.0,
+            lean: Some(sapphire_assets::graph::FitLean { accel: 1.5, turn: 4.0, most: 12.0 }),
+        });
         let program = graph.compile_for(Target::Simulation).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(program.fit.is_some(), fit, "the document's fit is the program's");
         let mut assets = test_assets();

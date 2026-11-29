@@ -114,7 +114,8 @@ impl Versioned for GraphProgram {
     /// 3: [`GraphProgram::eyes`] (M6 A22).
     /// 4: [`GraphProgram::impact`] (M6 A8).
     /// 5: [`GraphProgram::fit`] (M6 A7).
-    const VERSION: u32 = 5;
+    /// 6: the fit's [`lean`](crate::graph::Fit::lean) (M6 A7b).
+    const VERSION: u32 = 6;
 }
 
 /// Where a program runs, which says what its compile refuses.
@@ -902,21 +903,22 @@ impl ArchivedGraphProgram {
 mod tests {
     use super::*;
 
-    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 4's sizes, so a field
+    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 6's sizes, so a field
     /// or a variant that grows the archive fails here first, where an rkyv enum grown under an unchanged
     /// version would read old bytes wrongly.
     #[test]
-    fn the_archived_layout_is_version_5s() {
-        use crate::graph::{ArchivedEyes, ArchivedFit, ArchivedImpact, ArchivedImpactJoint};
-        assert_eq!(GraphProgram::VERSION, 5);
+    fn the_archived_layout_is_version_6s() {
+        use crate::graph::{ArchivedEyes, ArchivedFit, ArchivedFitLean, ArchivedImpact, ArchivedImpactJoint};
+        assert_eq!(GraphProgram::VERSION, 6);
         assert_eq!(size_of::<ArchivedEyes>(), 24);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedEyes>>(), 28);
         assert_eq!(size_of::<ArchivedImpactJoint>(), 8);
         assert_eq!(size_of::<ArchivedImpact>(), 28);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedImpact>>(), 32);
-        assert_eq!(size_of::<ArchivedFit>(), 12);
-        assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedFit>>(), 16);
-        assert_eq!(size_of::<ArchivedGraphProgram>(), 272);
+        assert_eq!(size_of::<ArchivedFitLean>(), 12);
+        assert_eq!(size_of::<ArchivedFit>(), 28);
+        assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedFit>>(), 32);
+        assert_eq!(size_of::<ArchivedGraphProgram>(), 288);
     }
 
     #[test]

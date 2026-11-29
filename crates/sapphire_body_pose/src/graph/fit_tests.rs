@@ -1,15 +1,16 @@
 //! The feet fitted to the controller (M6 A7): presentation fits the ground blend's legs where its feet
 //! don't keep pace, changes nothing else a frame says, and the fixed step never fits them.
 
-use sapphire_assets::graph::Fit;
 use sapphire_assets::graph::v2::{AnimGraph, GraphProgram, Target};
+use sapphire_assets::graph::{Fit, FitLean};
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 use super::*;
 
 use super::v2_tests::humanoid::{Humanoid, Script, Step, frozen, moving_at, read, session};
 
-const FIT: Fit = Fit { stride: [0.25, 4.0], orient: 45.0 };
+const FIT: Fit =
+    Fit { stride: [0.25, 4.0], orient: 45.0, lean: Some(FitLean { accel: 1.0, turn: 3.0, most: 10.0 }) };
 
 /// The frozen heroine's graph, with `fit` or none, compiled for `target`.
 fn heroine(fit: Option<Fit>, target: Target) -> (Humanoid, GraphProgram, AnimGraph) {

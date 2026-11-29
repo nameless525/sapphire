@@ -451,9 +451,11 @@ impl Fight {
             // where they came in.
             show.follow_roster(scene, combat.simulation(), combat.cast());
             if let Some(arena) = &mut show.arena {
-                arena.arrive(combat.simulation(), combat.cast(), ground);
+                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground));
             }
         }
+        // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
+        show.falls.arrive(scene.ragdoll_slots_mut(), &ground);
         if let Some(cues) = &mut show.cues {
             scene.with_screen_effects(|stack, _| cues.start_over(stack));
         }

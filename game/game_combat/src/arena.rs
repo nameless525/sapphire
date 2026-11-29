@@ -596,6 +596,13 @@ struct FighterSignals {
     /// one counts and plays nothing for. One in a step that also forced a move asks for none: the move is
     /// the reaction.
     absorbed: u32,
+    /// Whether its fall has been asked for since it last stood anew (M6 A11): its defeat's, or a dev burst's.
+    /// A restart, a swap, a teleport, a zone trip or a new actor clears it, with the rest.
+    fell: bool,
+    /// Whether its fall came to rest and gave its ragdoll back (M6 A11): it lies as it fell, its pose and
+    /// graph held, until it stands anew, as `fell` is cleared. Nothing wakes it: ragdolls don't meet, and a
+    /// defeated actor takes no hits.
+    lies: bool,
 }
 
 /// The reaction an absorbed hit asks a fighter's graph for (M6 A8): an additive over whatever it plays.
@@ -1003,6 +1010,69 @@ impl ArenaActors {
     /// player's `GraphPlayer::set_hits` takes (M6 A8).
     pub(crate) fn hits(&self, fighter: usize) -> [Option<HitTaken>; MAX_HITS] {
         self.fighters[fighter].signals.hits
+    }
+
+    /// `fighter`'s fall, once (M6 A11): the first time it is asked after the fighter's defeat (or, with
+    /// `forced`, whether it is defeated or not), the latest hit it took, the defeating blow, if any. `None`
+    /// before a defeat and ever after the first, until it stands anew. Allocates nothing.
+    pub(crate) fn take_fall(&mut self, fighter: usize, forced: bool) -> Option<Option<HitTaken>> {
+        let defeated = self.seen[fighter].is_some_and(|view| view.fighter.is_defeated());
+        let signals = &mut self.fighters[fighter].signals;
+        // A burst (`forced`) asks again of one refused or lost, never of one lying as it fell.
+        if (signals.fell && !forced) || signals.lies || !(defeated || forced) || self.seen[fighter].is_none()
+        {
+            return None;
+        }
+        signals.fell = true;
+        Some(signals.hits[0])
+    }
+
+    /// The time on `fighter`'s graph's clock `alpha` of the way from the step before the latest to the
+    /// latest, in ticks, as [`Self::graph_input`] reads it.
+    pub(crate) fn ticks_at(&self, fighter: usize, alpha: f32) -> Option<f64> {
+        let view = self.seen[fighter].as_ref()?;
+        let alpha = if alpha >= 0.0 { f64::from(alpha.min(1.0)) } else { 0.0 };
+        Some(time_ticks(view.clock_now) - (1.0 - alpha) * duration_ticks(view.clock_delta))
+    }
+
+    /// The simulation's tick at the last step followed, if one was.
+    pub(crate) fn followed_tick(&self) -> Option<u64> {
+        self.followed_run.map(|(_, _, tick)| tick)
+    }
+
+    /// Whether `fighter`'s fall was asked for since it last stood anew ([`Self::take_fall`]).
+    pub(crate) fn has_fallen(&self, fighter: usize) -> bool {
+        self.fighters[fighter].signals.fell
+    }
+
+    /// Lays `fighter` down as its fall came to rest (M6 A11): it holds that pose until it stands anew.
+    pub(crate) fn lie_down(&mut self, fighter: usize) {
+        self.fighters[fighter].signals.lies = true;
+    }
+
+    /// Whether `fighter` lies as its fall came to rest ([`Self::lie_down`]).
+    pub(crate) fn lies(&self, fighter: usize) -> bool {
+        self.fighters[fighter].signals.lies
+    }
+
+    /// Stops every fighter of the kind at `kind` lying as it fell, still fallen (a new version of the kind
+    /// replaced the pose it lay in): each fallen one, lying or with its fall restocked away in flight, plays
+    /// its graph's defeat end again from a cut, as after a lost drop, so neither its pose nor its springs
+    /// carry over from where it lay. A fighter `--defeat-burst` asked to fall counts as fallen though the
+    /// tier's cap refused it and it stands: its graph is cut too, its blends and springs starting afresh
+    /// (development only, a burst and a reload of its kind).
+    pub(crate) fn stand_kind_up(&mut self, kind: usize) {
+        for fighter in &mut self.fighters {
+            if fighter.kind == FighterKind::Enemy(kind) && fighter.signals.fell {
+                fighter.signals.lies = false;
+                fighter.signals.cut = true;
+            }
+        }
+    }
+
+    /// The place of the fighter `entity` draws, if one does.
+    pub(crate) fn place_of_entity(&self, entity: Entity) -> Option<usize> {
+        self.fighters.iter().position(|fighter| fighter.entity == entity)
     }
 
     /// Says how far, in ticks, the fighters' graphs' clocks run ahead of their own under a timeline's hold,

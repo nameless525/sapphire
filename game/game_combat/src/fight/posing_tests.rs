@@ -100,27 +100,43 @@ fn a_crowd_allocates_nothing_but_the_job_systems() {
     for scenario in ["crowd-15", "crowd-60"] {
         for jobs in [false, true] {
             let (mut scene, mut sim, cast) = crowd(&table, scenario);
+            // Falls stocked, and a burst inside the counted frames, so drops and their steps count too.
+            falls_tests::stock(&mut scene);
+            scene.show.set_defeat_burst(&[20]);
             scene.scene.set_anim_jobs(jobs);
             // Levels off, so every frame poses every fighter: the most work a frame's lists hold.
             scene.scene.set_anim_levels_on(false);
             scene.animate_fighters(&table, &table, 1.0);
+            // The job system's bound, each frame by its own jobs.
+            let (mut bound, mut most_jobs) = (0, 0);
             let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
                 for _ in 0..FRAMES {
                     sim.step(&TickActions::NEUTRAL);
                     scene.follow_simulation(&sim, &cast);
                     scene.animate_fighters(&table, &table, 0.5);
+                    let jobs = scene.anim_stats().jobs;
+                    bound += 4 + u64::from(jobs);
+                    most_jobs = most_jobs.max(jobs);
                 }
             });
             let stats = scene.anim_stats();
             assert_eq!(stats.characters as usize, scenario[6..].parse::<usize>().expect("its count"));
+            let arena = scene.show.arena.as_ref().expect("built");
+            let down = (1..arena.fighter_count())
+                .filter(|&index| scene.show.falls.holds(arena.entity(index)) || arena.lies(index))
+                .count();
+            assert!(down > 0, "{scenario}: the burst dropped nobody");
             if !sapphire_core::alloc::PER_THREAD_COUNTS {
                 continue;
             }
             if jobs {
-                assert!(stats.jobs > 1, "{scenario}: {stats:?}");
+                // Some frame ran in jobs: falls come to rest and leave the jobs, so the last may not.
+                assert!(most_jobs > 1, "{scenario}: {stats:?}");
                 // The job system's: a few a call and one a job, which its threads bound.
-                let bound = FRAMES * (4 + u64::from(stats.jobs));
-                assert!(counts.allocations <= bound, "{scenario}: {counts:?} over {FRAMES} frames");
+                assert!(
+                    counts.allocations <= bound,
+                    "{scenario}: {counts:?} over {FRAMES} frames, past {bound}"
+                );
                 per_frame.push(counts.allocations / FRAMES);
             } else {
                 assert_eq!(counts.allocations, 0, "{scenario} one after another: {counts:?}");

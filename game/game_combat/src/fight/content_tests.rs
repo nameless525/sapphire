@@ -599,11 +599,17 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
     let joints = stage.enemy_joints();
     let held = look().held.expect("it holds its blade");
     assert_eq!(joints, enemy::joint_names(Some(&held.joint)).len());
+    // The warrior lies as a fall left it (M6 A11): the new version stands it up, still fallen.
+    let arena = stage.show.arena.as_deref_mut().expect("an arena");
+    assert!(arena.take_fall(1, true).is_some(), "it can fall");
+    arena.lie_down(1);
 
     // The character's in the pack too, and while part of it has landed its pose may not fit.
     stage.recook(0.0, 1);
     stage.frames_until(|stage| stage.enemy_joints() != joints && stage.versions() == (1, 1, 1));
     assert_eq!(stage.enemy_joints(), joints + 1, "the enemy's driver is on the new skeleton");
+    let arena = stage.show.arena.as_deref().expect("an arena");
+    assert!(!arena.lies(1) && arena.has_fallen(1), "stood up from lying, still fallen");
     for _ in 0..30 {
         let stats = stage.step_fight(&mut fight);
         assert_eq!(stats.ignored_poses, 0, "{stats:?}");

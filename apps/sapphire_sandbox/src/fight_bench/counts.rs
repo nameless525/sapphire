@@ -190,6 +190,10 @@ pub(crate) struct Counted {
     pub ragdoll_contacts: u32,
     pub ragdoll_joint_solves: u32,
     pub ragdoll_dropped: u32,
+    /// Pairs of held ragdolls whose boxes met (M6 A11): ragdolls pass through each other.
+    pub ragdolls_meeting: u32,
+    /// Falls that came to rest and gave their ragdoll back, their fighters lying as they fell (M6 A11).
+    pub ragdolls_rested: u32,
 }
 
 impl Counted {
@@ -229,6 +233,8 @@ impl Counted {
             ragdoll_contacts: anim.ragdoll_contacts,
             ragdoll_joint_solves: anim.ragdoll_joint_solves,
             ragdoll_dropped: anim.ragdoll_dropped,
+            ragdolls_meeting: anim.ragdolls_meeting,
+            ragdolls_rested: anim.ragdolls_rested,
             ..self
         }
     }
@@ -431,7 +437,7 @@ const GROUPS: [&str; 16] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10).
-pub(crate) const COUNT_ROWS: [CountRow; 119] = [
+pub(crate) const COUNT_ROWS: [CountRow; 121] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -638,6 +644,11 @@ pub(crate) const COUNT_ROWS: [CountRow; 119] = [
         read: |c| u64::from(c.ragdoll_dropped),
         budget: Budget::Tiers([Some(0); 4]),
     },
+    // Pairs of held ragdolls whose boxes met (M6 A11): they pass through each other (spec §5.13), so this is
+    // how often a fight's falls could show it.
+    row(RAGDOLLS, "ragdolls meeting", |c| u64::from(c.ragdolls_meeting)),
+    // Falls come to rest, their ragdolls given back for the next defeat (M6 A11).
+    row(RAGDOLLS, "ragdolls rested", |c| u64::from(c.ragdolls_rested)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

@@ -8,6 +8,7 @@
 //! [`Fight`] is that beside the simulation it follows, as a stage runs them: one step of each, in spec §4.5's
 //! order.
 
+mod falls;
 mod overhead_profile;
 mod posing;
 mod stock_arena;
@@ -41,6 +42,7 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
+use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
 use sapphire_time::{SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
 use sapphire_timeline::Timeline;
 use sapphire_vfx::VfxBudget;
@@ -558,6 +560,8 @@ pub struct FightShow {
     /// The frame's fighters as it poses them, and their work, kept empty between frames so a frame's lists
     /// allocate nothing (M5 C1, [`posing`]).
     posing: Vec<posing::Gathered<'static>>,
+    /// The ragdolls its enemies fall as when their defeats land (M6 A11), a few for each kind.
+    falls: falls::Falls,
     fighter_jobs: Vec<posing::FighterJob<'static>>,
     /// Last world, retained-storage run and simulation tick followed.
     followed_run: Option<(WorldId, u64, u64)>,
@@ -651,10 +655,49 @@ impl FightShow {
             };
             table.push(StagedKind { set: kind.set, place, name: kind.name.clone() });
         }
+        for place in 0..self.assets.kinds.len() {
+            if !self.falls.has_kind(place) {
+                self.stock_falls(place, content, None);
+            }
+        }
         if let Some(arena) = &mut self.arena {
             arena.set_kinds(table);
         }
         Ok(())
+    }
+
+    /// Makes the falls of the kind at `place` (M6 A11), in a fight whose fighters play graphs, in place of
+    /// any it had, which give their slots back to `slots`. A kind that can't fall (a reload included) has
+    /// none, so it plays its authored defeat and never lends a fall made for other joints.
+    fn stock_falls(&mut self, place: usize, content: &Content, slots: Option<&mut RagdollSlots>) {
+        let drivers = self.make_falls(place, content).unwrap_or_else(|error| {
+            if self.fighters_posed {
+                tracing::warn!(target: LOG_TARGET, %error, "a kind of enemy plays its defeat and doesn't fall");
+            }
+            Vec::new()
+        });
+        self.falls.stock(place, drivers, slots);
+    }
+
+    /// The falls of the kind at `place`, or why it has none.
+    fn make_falls(&self, place: usize, content: &Content) -> Result<Vec<RagdollDriver>, String> {
+        let ground = self.arena.as_ref().filter(|_| self.fighters_posed).map(|arena| arena.ground());
+        let ground = ground.ok_or("its fighters don't play graphs")?;
+        let kind = self.kind_assets(place).map_err(|error| error.to_string())?;
+        let skin = content.mesh_copy(kind.look.mesh).and_then(|mesh| mesh.skin.as_ref());
+        let skeleton = kind.skeleton.as_ref().and_then(|skeleton| content.read(skeleton));
+        let (Some(skin), Some(skeleton)) = (skin, skeleton) else {
+            return Err("its skin or skeleton isn't loaded".to_owned());
+        };
+        enemy::falls(skin, skeleton, &ground, falls::PER_KIND)
+    }
+
+    /// Asks every enemy standing that neither holds a fall nor lies as one fell to fall as a ragdoll at the
+    /// first frame on or past each of the simulation's `ticks`, defeated or not, each once a run
+    /// (`--defeat-burst`, M6 A11): a dev tool, what fills a tier's ragdoll cap in a fight with too few
+    /// defeats to, and what falls once those have come to rest. Empty stops it.
+    pub fn set_defeat_burst(&mut self, ticks: &[u64]) {
+        self.falls.set_burst(ticks);
     }
 
     /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver on `ground` if there's
@@ -1815,6 +1858,13 @@ impl FightShow {
             if driver.is_some() {
                 stock.driver = driver;
             }
+        }
+        // Its falls on its new joints, the old ones' slots given back: none if the new version can't fall,
+        // and again if an old one couldn't. Those lying as they fell lie in the old pose no longer, so they
+        // play their graph's defeat end.
+        self.stock_falls(place, content, Some(scene.ragdoll_slots_mut()));
+        if let Some(arena) = &mut self.arena {
+            arena.stand_kind_up(place);
         }
     }
 
@@ -3282,6 +3332,8 @@ mod restart_tests {
 mod clock_tests;
 #[cfg(all(test, feature = "dev"))]
 mod content_tests;
+#[cfg(test)]
+mod falls_tests;
 #[cfg(test)]
 mod posing_tests;
 #[cfg(test)]

@@ -46,6 +46,7 @@ use sapphire_stage::anim_graph::GraphDriver;
 use sapphire_stage::ik::{IkControls, IkDriver};
 use sapphire_stage::lookdev::{FigureJoints, FigureShape};
 use sapphire_stage::pose::{self, RigJoints};
+use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::Figure;
 
 /// The warrior as a kind of enemy, by its sidecar's ID (`content/combat/enemy/warrior.enemy.ron.meta`):
@@ -276,6 +277,22 @@ pub(crate) fn driver(
     let figure = FigureJoints::new(&pose, &joints, head, 0.0, SHAPE);
     let ik = IkDriver::new(ik_rig(skeleton, &pose)?, ground, IkControls::of(motion), motion, body);
     Ok(GraphDriver::new(GraphPlayer::new(binding, pose, GRAPH_SEED), figure).with_ik(ik))
+}
+
+/// `count` ragdolls of the warrior's kind posed on `skin` and `skeleton`, gathering their ground from
+/// `ground` (M6 A11): one profile ([`sapphire_stage::ragdolls::humanoid_profile`], from the same humanoid
+/// map its IK and its simulated body read), so each costs its solver's room and nothing more.
+pub(crate) fn falls(
+    skin: &Skin,
+    skeleton: &ArchivedSkeleton,
+    ground: &Arc<PhysicsWorld>,
+    count: usize,
+) -> Result<Vec<RagdollDriver>, String> {
+    check_counts(skin, skeleton)?;
+    let joints = rig_joints(skeleton)?;
+    let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
+    let profile = sapphire_stage::ragdolls::humanoid_profile(&pose, &ik_bones(skeleton)?)?;
+    (0..count).map(|_| RagdollDriver::new(&profile, &pose, Arc::clone(ground))).collect()
 }
 
 /// Fails if `skin` wasn't cooked for `skeleton`, as for a moment when a new version of one lands before

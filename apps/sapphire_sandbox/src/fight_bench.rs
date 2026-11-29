@@ -697,6 +697,9 @@ struct Run<'a> {
     next_run: Option<NextRun>,
     /// Whether the fight stood on the arena (`--arena`), so its next run is checked for it as its first was.
     on_the_arena: bool,
+    /// Ragdolls refused, lost and come to rest on frames not drawn since the last drawn one (M6 A11), for
+    /// the next.
+    ragdoll_events: [u32; 3],
 }
 
 /// The render and compute pipelines the stage's device has: zero where its backend can't say.
@@ -752,6 +755,7 @@ pub(crate) fn run(
         waits: GpuWait::new(options.bench_overlap),
         next_run: None,
         on_the_arena: options.arena.is_some(),
+        ragdoll_events: [0; 3],
     };
     if option.is_none() && run.stage.scene.time_of_day().clock().day_length().is_some() {
         run.walk_hour = Some(run.stage.scene.time_of_day().clock().hours(1.0));
@@ -986,10 +990,21 @@ impl Run<'_> {
         // since the last, so none on a frame that wasn't drawn goes uncounted.
         let drawn = self.draw_every.is_none_or(|every| frame.is_multiple_of(every.get()));
         let loads = sapphire_core::frame_loads::loads().total();
-        let counted = counts::Counted {
+        let mut counted = counts::Counted {
             frame_thread_loads: if drawn { loads - std::mem::replace(&mut self.loads, loads) } else { 0 },
             ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
         };
+        // Ragdolls refused and lost are a frame's events, as loads are: a drawn frame takes those since the
+        // last (M6 A11), so a burst of defeats on a frame not drawn is still counted.
+        // An undrawn frame keeps none of its own, so a trace doesn't count them twice.
+        let events =
+            [&mut counted.ragdolls_refused, &mut counted.ragdolls_lost, &mut counted.ragdolls_rested];
+        for (event, carried) in events.into_iter().zip(&mut self.ragdoll_events) {
+            *carried += std::mem::take(event);
+            if drawn {
+                *event = std::mem::take(carried);
+            }
+        }
         self.assets = assets;
         Ok(Traced {
             phase,

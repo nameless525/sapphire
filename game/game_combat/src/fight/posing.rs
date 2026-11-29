@@ -15,6 +15,10 @@
 //!   every frame, as before. Neither does it thin the one on field, nor a fighter a timeline's track or a
 //!   conversation's role names. Everyone else takes the tier's levels ([`sapphire_stage::anim_levels`]),
 //!   which decide when presentation poses them and never what the simulation steps.
+//! - **Falls (M6 A11).** Before anyone is posed, on the frame's thread, a defeated enemy asks for its fall
+//!   and takes a slot ([`super::falls`]); a fighter with one is lent its ragdoll for its graph's frame
+//!   ([`GraphEvaluation::with_ragdoll`]), is pinned while it lies there, and its job steps only that
+//!   ragdoll. After the jobs, a drop lost in the air is counted and its fighter gets its graph back.
 
 use std::time::Duration;
 
@@ -31,6 +35,7 @@ use sapphire_stage::anim_levels::{AnimPace, LevelClock};
 use sapphire_stage::animate::{SpringKey, SpringView};
 use sapphire_stage::content::Content;
 use sapphire_stage::ik::IkDriver;
+use sapphire_stage::ragdolls::RagdollDriver;
 use sapphire_stage::scene::{CharacterLevels, Figure, Scene};
 use sapphire_time::Stopwatch;
 use sapphire_world::light_rig::CharacterLightRig;
@@ -46,6 +51,9 @@ pub(super) const JOBS_FROM: usize = 12;
 /// One fighter's components for a frame, gathered from the world before any is posed.
 pub(super) struct Gathered<'f> {
     index: usize,
+    entity: Entity,
+    /// Its ragdoll, while it falls or lies there (M6 A11).
+    fall: Option<&'f mut RagdollDriver>,
     driver: Mut<'f, GraphDriver>,
     render: Mut<'f, RenderPose>,
     figure: Mut<'f, Figure>,
@@ -127,6 +135,7 @@ impl FightShow {
         let mouth = self.dialogue_faces.mouth(self.said);
         let face_dt = std::mem::take(&mut self.face_dt);
         let (jobs_on, levels) = (scene.anim_jobs(), scene.level_view());
+        let ragdoll_quality = scene.ragdoll_quality();
         let mut view = scene.spring_view();
         let Self {
             arena: Some(arena),
@@ -140,6 +149,7 @@ impl FightShow {
             impact,
             posing,
             fighter_jobs,
+            falls,
             ..
         } = self
         else {
@@ -148,6 +158,13 @@ impl FightShow {
         let arena = &mut **arena;
         let (generation, held_ticks, kinds) = (*timeline_generation, *held_ticks, &assets.kinds);
         let timeline = timeline.as_ref();
+
+        // Falls (M6 A11), on this thread, before anyone is posed: what stood anew or left gives its ragdoll
+        // back, then each enemy whose defeat landed asks for one, thrown by the blow that felled it.
+        let burst = falls.take_burst(arena.followed_tick());
+        let fixed = fixed_fighters.each_ref().map(Option::is_some);
+        falls.ask_all(arena, fixed, (burst, alpha, held_ticks), scene.ragdoll_slots_mut());
+
         let world = scene.world_mut();
 
         let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(posing));
@@ -158,6 +175,8 @@ impl FightShow {
             let fits = driver.fits(&render);
             gathered.push(Gathered {
                 index,
+                entity,
+                fall: None,
                 driver,
                 render,
                 figure,
@@ -169,6 +188,11 @@ impl FightShow {
             });
         }
         gathered.sort_unstable_by_key(|fighter| fighter.index);
+        for (entity, fall) in falls.held() {
+            if let Some(fighter) = gathered.iter_mut().find(|fighter| fighter.entity == entity) {
+                fighter.fall = Some(fall);
+            }
+        }
 
         // Each fighter's level, before anyone takes a place in the springs' rotation, since a fighter held
         // or with its springs out takes none.
@@ -178,7 +202,11 @@ impl FightShow {
             let speaks = mouth.is_some_and(|(role, _)| names(arena, role, index))
                 || dialogue_faces.held().any(|(role, _)| names(arena, role, index));
             let fixed = fixed_fighters.get(index).is_some_and(Option::is_some);
-            let pinned = index == 0 || fixed || fighter.cue.is_some() || speaks;
+            // One falling is posed every frame, its ragdoll stepped on its whole clock; one lying as it fell
+            // holds its pose, at the detail its size on screen gives.
+            let lies = arena.lies(index) && fighter.fall.is_none();
+            let pinned =
+                !lies && (index == 0 || fixed || fighter.cue.is_some() || speaks || fighter.fall.is_some());
             // Whoever is never thinned also never draws coarser (M5 D5); the others by their size on
             // screen. Written only on a change, so a still fight marks nothing changed.
             if let Some(levels) = &mut fighter.levels {
@@ -186,6 +214,7 @@ impl FightShow {
                 levels.set_if_neq(CharacterLevels(detail));
             }
             fighter.pace = match arena.clock_ticks(index) {
+                _ if lies => AnimPace::Hold { off_screen: false },
                 Some(ticks) if !pinned => {
                     let clock = LevelClock {
                         tick: (ticks + held_ticks).max(0.0) as u64,
@@ -216,7 +245,7 @@ impl FightShow {
         let mut fixed_slots = fixed_fighters.each_mut().map(Option::as_mut);
         let mut work: Vec<FighterJob<'_>> = reuse_list(std::mem::take(fighter_jobs));
         for fighter in gathered.drain(..) {
-            let Gathered { index, mut driver, render, figure, rig, fits, cue, pace, .. } = fighter;
+            let Gathered { index, mut driver, render, figure, rig, fits, cue, pace, fall, .. } = fighter;
             if !fits {
                 continue;
             }
@@ -241,6 +270,12 @@ impl FightShow {
             }
             let level = match pace {
                 AnimPace::Update(level) => level,
+                // One lying as its fall came to rest: nothing runs, so its pose stays as the ragdoll left it.
+                AnimPace::Hold { .. } if arena.lies(index) => {
+                    stats.characters += 1;
+                    stats.held += 1;
+                    continue;
+                }
                 AnimPace::Hold { off_screen } => {
                     stats.characters += 1;
                     stats.held += 1;
@@ -354,7 +389,8 @@ impl FightShow {
                 });
             }
             let key = spring_key(index, drawn);
-            let evaluation = GraphEvaluation::new(driver, render, figure, rig, input, place, view, key);
+            let evaluation = GraphEvaluation::new(driver, render, figure, rig, input, place, view, key)
+                .with_ragdoll(fall, ragdoll_quality);
             work.push(FighterJob::Graph { index, evaluation, clips });
         }
 
@@ -368,15 +404,19 @@ impl FightShow {
             match job {
                 FighterJob::Graph { index, evaluation, .. } => {
                     stats.teleports += evaluation.driver.player.teleports();
+                    stats.count_ragdoll(evaluation.ragdoll_work, evaluation.ragdoll_time);
                     if evaluation.evaluated {
                         stats.evaluated += 1;
                         stats.joints += evaluation.driver.player.pose().joint_count() as u32;
                         stats.ik += u32::from(evaluation.driver.has_ik());
                         stats.limb_rays += evaluation.driver.ik().map_or(0, IkDriver::limb_rays);
-                        if let Some(hand) = arena.blade_hand(index) {
-                            let hand = evaluation.driver.player.pose().model()[hand];
-                            arena.hold_blade(index, Mat4::from(hand));
-                        }
+                    }
+                    // A fallen warrior's blade stays in its hand as the ragdoll lies.
+                    if (evaluation.evaluated || evaluation.ragdoll_wrote)
+                        && let Some(hand) = arena.blade_hand(index)
+                    {
+                        let hand = evaluation.driver.player.pose().model()[hand];
+                        arena.hold_blade(index, Mat4::from(hand));
                     }
                     stats.count_springs(evaluation.spring_work, evaluation.spring_time);
                 }
@@ -397,6 +437,11 @@ impl FightShow {
         }
         *posing = reuse_list(gathered);
         *fighter_jobs = reuse_list(work);
+        let slots = scene.ragdoll_slots_mut();
+        (stats.ragdolls_meeting, stats.ragdolls_rested) = falls.after_frame(arena, slots);
+        stats.ragdolls = slots.held();
+        stats.ragdolls_refused = slots.take_refused();
+        stats.ragdolls_lost = slots.take_lost();
         stats.time = started.elapsed();
         scene.set_anim_stats(stats);
     }

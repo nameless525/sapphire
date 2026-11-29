@@ -35,7 +35,9 @@
 //! - its **motion** (M5 C4): how stiff its springs are, how much of its IK shows, and which of its spring
 //!   chains it wears as cloth, a motion document (`sapphire_anim`'s `CharacterMotion`) of its own that
 //!   [`PlayableLookDocument::motion`] names. A kind that names none moves by the game's shared one, as every
-//!   kind did before. Cloth names the rig's chains, which is why it's the kind's to name.
+//!   kind did before. Cloth names the rig's chains, which is why it's the kind's to name, and so does the
+//!   wind (M6 Y3). Since Y3 every shipped playable names its own, the heroine `heroine.motion.ron`, so live
+//!   tuning's and a game's shared motion reach none of them: tune each in its own document.
 //!
 //! **Its looks** (M6 C9) are variant documents (`sapphire_assets::variant`): its mesh with other materials,
 //! slots hidden or meshes attached, each a costume or a skin a player could wear. The kind names them and the

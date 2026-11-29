@@ -130,7 +130,9 @@ pub enum Document {
     /// fight under way keeps the table its bodies were bound on.
     Body,
     /// Hair, cloth and how much of the IK shows (`default_character_motion.ron`, M3 S3): what stands takes
-    /// them, wherever it's got to, and so does what's built later.
+    /// them, wherever it's got to, and so does what's built later. It reaches only the kinds that name no
+    /// motion of their own: the enemies' IK, and no shipped playable since M6 Y3. The heroine, Aster and Wren
+    /// are tuned in their own motion documents (`heroine.motion.ron`, ...), which hot reload takes up.
     CharacterMotion,
     /// Where the HUD's pieces go (`default_hud.ron`, M3 S3): it lays out again, if there's one.
     Hud,

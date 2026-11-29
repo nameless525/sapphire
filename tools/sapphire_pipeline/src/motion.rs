@@ -115,7 +115,7 @@ mod tests {
 
     /// Every shipped playable kind that names a motion of its own names a shipped motion whose cloth's and
     /// wind's chains are its rig's, as the stage checks when it loads the two together: Aster's skirt is her
-    /// VRM's twelve panels.
+    /// VRM's twelve panels, and the heroine's wind names her VRM's `Hair` (M6 Y3).
     #[test]
     fn the_shipped_kinds_motions_fit_their_rigs() {
         // The whole of `content/`, since a kind's model may live outside `combat/` (the heroine's is look-dev's).
@@ -157,6 +157,7 @@ mod tests {
         }
         // Whatever the documents say (M5 C12): a new kind with a motion of its own needs no change here.
         assert!(!fitted.is_empty(), "no shipped kind names a motion of its own");
+        assert!(fitted.iter().any(|kind| kind == "heroine.playable.ron"), "the heroine's motion: {fitted:?}");
     }
 
     #[test]

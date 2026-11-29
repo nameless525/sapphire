@@ -14,7 +14,7 @@
         moves: "6fc61cbc-8189-4b6d-a4a0-b0e09475c6ce",
         look: (
             // `content/lookdev/character/character.vrm`, and its rig, which the cook derives from it. Her
-            // springs are the VRM's own, cooked into that rig.
+            // springs are the VRM's own, cooked into that rig; how they take the air is her motion's.
             mesh: "6f8a81b6-29c4-485f-b161-847b001d561f",
             rig: "4b4073fd-44c5-8437-a712-1cccad486da3",
             // `content/lookdev/character/character.animgraph.ron`.
@@ -31,6 +31,8 @@
             )),
             // A soft, relaxed face, which her face layer rests on.
             expression: Some((preset: "relaxed", weight: 0.35)),
+            // `heroine.motion.ron`: the shared springs' numbers, with her hair and shirt in the air (M6 Y3).
+            motion: Some("cb7f27bd-266f-49a6-89fe-2e91cf71159e"),
         ),
         // Her other looks (M6 W19), in the order the wardrobe lists them after her own: `looks/dusk.variant.ron`.
         looks: ["8f6a9009-2c86-4dea-9dd5-bc69006c8f18"],

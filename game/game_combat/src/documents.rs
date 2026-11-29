@@ -22,7 +22,8 @@ pub struct FightDocuments {
     /// How bodies place their feet and turn their heads: in the simulation, and so in a replay's hash, and in
     /// presentation's IK.
     pub body: BodyTuning,
-    /// Hair, cloth and how much of the IK shows.
+    /// Hair, cloth and how much of the IK shows, for the kinds that name no motion of their own: the enemies'
+    /// IK, and no shipped playable since M6 Y3 (each names its own, `heroine.motion.ron` the heroine's).
     pub motion: CharacterMotion,
     /// Where the combat HUD's pieces go.
     pub hud: HudDesign,

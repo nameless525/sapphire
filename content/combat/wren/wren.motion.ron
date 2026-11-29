@@ -1,9 +1,10 @@
 // How Wren's hair and coat take a fight (M5 C12): `sapphire_anim`'s `CharacterMotion`, which the kind's
 // document names. The springs and the IK's weights are the shipped document's numbers; what Wren has of
-// its own is the coat's tails, worn as cloth so they hold a surface through a stride, a turn and a fall.
+// its own is the coat's tails, worn as cloth so they hold a surface through a stride, a turn and a fall, and
+// how hard the air pushes the hair and the coat (M6 Y3).
 (
     type: "sapphire::anim::CharacterMotion",
-    version: 2,
+    version: 3,
     data: (
         springs: (
             root_inertia: 0.25,
@@ -25,6 +26,12 @@
                 lateral_compliance: 0.000001,
                 bend_compliance: 0.0001,
             ),
+        ],
+        wind: [
+            // The ponytail and the five bangs, the light strands the air lifts first.
+            (chains: ["ponytail", "bang_00", "bang_01", "bang_02", "bang_03", "bang_04"], response: 0.3),
+            // The coat's seven tails: heavier cloth, half the hair's.
+            (chains: ["coat_00", "coat_01", "coat_02", "coat_03", "coat_04", "coat_05", "coat_06"], response: 0.15),
         ],
     ),
 )

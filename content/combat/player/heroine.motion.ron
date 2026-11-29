@@ -1,0 +1,28 @@
+// How the heroine's hair and shirt take a fight and the air (M6 Y3): `sapphire_anim`'s `CharacterMotion`,
+// which her kind's document names. Her springs and the IK's weights are the shipped document's numbers, and her
+// chains are her VRM's own; what she has of her own is how hard the air pushes them.
+//
+// Her springs and IK weights here are `default_character_motion.ron`'s numbers by copy: since she names
+// this document, the shared one (and live tuning's or a game's `motion`) no longer reaches her, so a retune of
+// the shared springs must be carried here by hand.
+(
+    type: "sapphire::anim::CharacterMotion",
+    version: 3,
+    data: (
+        springs: (
+            root_inertia: 0.25,
+            anchor_inertia: 0.4,
+            swing_limit: 0.87266463, // 50°
+            bend_limit: 0.34906587, // 20°
+        ),
+        feet_weight: 1.0,
+        look_weight: 1.0,
+        wind: [
+            // Her twelve strands, which the VRM names alike: the light chains the air lifts first.
+            (chains: ["Hair"], response: 0.3),
+            // The shirt's six tails over her thighs: cloth, half the hair's. Its sleeves' four keep out of the
+            // air, close to the arm.
+            (chains: ["TopsUpperLeg"], response: 0.15),
+        ],
+    ),
+)

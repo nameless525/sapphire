@@ -1,9 +1,10 @@
 // How Aster's hair and skirt take a fight (M5 C4): `sapphire_anim`'s `CharacterMotion`, which her kind's
 // document names. Her springs and the IK's weights are the shipped document's numbers; what she has of her own
-// is her skirt, worn as cloth so its pleats hold a surface through a stride, a turn and a fall.
+// is her skirt, worn as cloth so its pleats hold a surface through a stride, a turn and a fall, and how hard
+// the air pushes her hair, skirt and ribbons (M6 Y3).
 (
     type: "sapphire::anim::CharacterMotion",
-    version: 2,
+    version: 3,
     data: (
         springs: (
             root_inertia: 0.25,
@@ -27,6 +28,25 @@
                 closed: true,
                 lateral_compliance: 0.000001,
                 bend_compliance: 0.0001,
+            ),
+        ],
+        wind: [
+            // Her hair, the light strands the air lifts first: eight at the back, five bangs, two side locks.
+            (
+                chains: [
+                    "hair_back_00", "hair_back_01", "hair_back_02", "hair_back_03", "hair_back_04",
+                    "hair_back_05", "hair_back_06", "hair_back_07", "bang_00", "bang_01", "bang_02", "bang_03",
+                    "bang_04", "lock_l", "lock_r",
+                ],
+                response: 0.3,
+            ),
+            // The skirt's panels and the ribbon's tails at her waist: heavier cloth, half the hair's.
+            (
+                chains: [
+                    "skirt_00", "skirt_01", "skirt_02", "skirt_03", "skirt_04", "skirt_05",
+                    "skirt_06", "skirt_07", "skirt_08", "skirt_09", "skirt_10", "skirt_11", "ribbon_l", "ribbon_r",
+                ],
+                response: 0.15,
             ),
         ],
     ),

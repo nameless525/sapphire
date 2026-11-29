@@ -92,12 +92,13 @@ const SWING_TICKS: u16 = 30;
 const GRAPH: AssetId = AssetId::from_bytes([0x60; 16]);
 
 /// What draws the test character: the heroine's playable kind, mesh, rig and sword, with [`GRAPH`], the
-/// sword in the test skeleton's right hand.
+/// sword in the test skeleton's right hand, and the content's motion in place of her own (M6 Y3), which
+/// names her chains on her rig, not the test skeleton's, and isn't in the test's pack.
 fn heroine_look() -> PlayableLook {
     let heroine = playable::tests::heroine();
     let hand = HumanBone::REQUIRED.iter().position(|&bone| bone == HumanBone::RightHand).expect("required");
     let held = heroine.held.map(|held| HeldWeapon { joint: format!("joint {hand}"), ..held });
-    PlayableLook { graph: GRAPH, held, ..heroine }
+    PlayableLook { graph: GRAPH, held, motion: None, ..heroine }
 }
 
 /// A cooked set of moves, as the graph show plays.

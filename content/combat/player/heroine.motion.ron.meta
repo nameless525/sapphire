@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "cb7f27bd-266f-49a6-89fe-2e91cf71159e",
+        importer: Motion(()),
+    ),
+)

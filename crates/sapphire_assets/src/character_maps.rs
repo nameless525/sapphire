@@ -59,7 +59,8 @@
 //! mirror-symmetric about `u = 0.5`. A one-channel map reads G as 1 (its texture's swizzle is
 //! `r101`, A2's SDF class): nothing on it turns to shadow as the light rises.
 //!
-//! **Head space** (M1 C3). The shader expresses the light in the head's basis: head-right
+//! **Head space** (M1 C3). The light is expressed in the head's basis, by the renderer once a
+//! character as it packs the character's entry (M6 P3), not by the shader a pixel: head-right
 //! `R = forward × up` (the character's own right; models face +Z with +Y up, so it is −X at
 //! rest), head-up `U` and head-forward `F`. For the unit vector toward the light, with
 //! `x = L·R`, `y = L·U`, `z = L·F` ([`face_sdf::HeadLight::new`]):

@@ -8,7 +8,7 @@
 //!   ([`CharacterFace::default`]) and no shadow probe. It is rewritten whole when any entry
 //!   changes (while the hour runs, the camera moves for a rig whose key, GI or camera rim
 //!   depends on it, or a head, an expression, a body, an opacity or a drive changes, the
-//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 352 bytes a
+//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 368 bytes a
 //!   character. With shadows on, the face pass (M1 R4) writes each entry's `shadow.visibility`
 //!   on the GPU, after the upload, in every frame where a face or an eye draws; with a probe
 //!   grid, the character ambient pass (M1 W5) writes its `ambient`.
@@ -91,6 +91,7 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use sapphire_assets::character_maps::face_sdf::HeadLight;
 use sapphire_rhi::wgpu;
 
 use crate::ambient::reflection_probes::{NO_PROBE, ProbePicker};
@@ -166,7 +167,8 @@ pub(crate) struct GpuRig {
     pub skin_tint: [f32; 4],
 }
 
-/// A character's face as the shader reads it (WGSL `CharacterFace`, M1 C3). 48 bytes.
+/// A character's face as the shader reads it (WGSL `CharacterFace`, M1 C3). 64 bytes since M6 P3
+/// added its light.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuFace {
@@ -176,6 +178,11 @@ pub(crate) struct GpuFace {
     pub up: [f32; 4],
     /// x: blush; y: gloom; zw: 0.
     pub expression: [f32; 4],
+    /// The rig's key light in the head's basis ([`head_light`], M6 P3), which the face shader compares
+    /// its face map with: x, y [`HeadLight::horizontal`] and [`HeadLight::vertical`]; z
+    /// [`HeadLight::side`]; w 1 where [`HeadLight::mirrored`], else 0. Taken here once a character
+    /// rather than by every face pixel, since the key and the head are the character's.
+    pub light: [f32; 4],
 }
 
 /// A character's shadow as the shaders read it (WGSL `CharacterShadow`, M1 R4). 64 bytes.
@@ -363,16 +370,27 @@ impl GpuCharacterShadow {
     }
 }
 
+/// The light toward `toward_light` (unit, world space) in the head whose unit `forward` and `up` are
+/// given, as the face shader compares its map with it: its components along the head's right, up and
+/// forward, the right being `forward × up` (`-X` at rest, since models face `+Z` with `+Y` up), the
+/// rule the shader's `cross(forward, up)` follows under `MEASURE_CHARACTER_CLEANUPS_OFF`.
+pub(crate) fn head_light(toward_light: Vec3, forward: Vec3, up: Vec3) -> HeadLight {
+    let right = forward.cross(up);
+    HeadLight::new([toward_light.dot(right), toward_light.dot(up), toward_light.dot(forward)])
+}
+
 impl GpuFace {
-    /// `face` packed, its head orthonormalized: at rest if it has no basis, which valid faces
-    /// do.
-    fn new(face: &CharacterFace) -> Self {
+    /// `face` packed, its head orthonormalized (at rest if it has no basis, which valid faces
+    /// do), with the key light toward `toward_key` in its head.
+    fn new(face: &CharacterFace, toward_key: Vec3) -> Self {
         let (forward, up) = face.head.orthonormalized().unwrap_or((Vec3::Z, Vec3::Y));
         let expression = face.expression;
+        let light = head_light(toward_key, forward, up);
         Self {
             forward: forward.extend(0.0).to_array(),
             up: up.extend(0.0).to_array(),
             expression: [expression.blush, expression.gloom, 0.0, 0.0],
+            light: [light.horizontal, light.vertical, light.side, if light.mirrored { 1.0 } else { 0.0 }],
         }
     }
 }
@@ -405,7 +423,7 @@ impl GpuCharacter {
                 ],
                 skin_tint: gi.skin_tint.extend(0.0).to_array(),
             },
-            face: GpuFace::new(face),
+            face: GpuFace::new(face, toward_key),
             shadow: GpuCharacterShadow::new(lighting, body),
             ambient: GpuCharacterAmbient::new(
                 ambient,
@@ -1070,6 +1088,88 @@ mod tests {
         assert_eq!(packed.forward, [1.0, 0.0, 0.0, 0.0], "unit length");
         assert_eq!(packed.up, [0.0, 1.0, 0.0, 0.0], "square to forward");
         assert_eq!(packed.expression, [0.25, 2.0, 0.0, 0.0], "as given: the shader clamps");
+    }
+
+    /// M6 P3: the entry carries the rig's key in head space as `HeadLight::new` takes it, for lights all
+    /// round and heads turned, the head's right being its rest right (`-X`) turned with it, the rule the
+    /// face shader's `cross(forward, up)` follows.
+    #[test]
+    fn entries_pack_the_key_light_in_head_space() {
+        use std::f32::consts::FRAC_PI_2;
+
+        use glam::Quat;
+
+        let ambient = AmbientLight::default();
+        let turns = [
+            Quat::IDENTITY,
+            Quat::from_rotation_y(0.7),
+            Quat::from_rotation_y(-2.4) * Quat::from_rotation_x(0.3),
+            Quat::from_rotation_z(0.5) * Quat::from_rotation_y(FRAC_PI_2),
+        ];
+        // Each off the head's forward–up plane under every turn, so the side it lies on isn't a rounding residue.
+        let lights = [
+            Vec3::new(1.0, 0.0, 0.3),
+            Vec3::new(-1.0, 0.5, 1.0),
+            Vec3::new(0.3, 0.9, -0.6),
+            Vec3::new(0.2, -0.4, 1.0),
+            // Near overhead, off the pole, where `asin` turns the rounding of a turned basis into ten-thousandths.
+            Vec3::new(0.1, 1.0, 0.05),
+        ];
+        for turn in turns {
+            let face = CharacterFace { head: HeadBasis::turned(turn), ..CharacterFace::default() };
+            for light in lights {
+                let toward = light.normalize();
+                let key =
+                    DirectionalLight { direction: -toward, intensity: 1.0, ..DirectionalLight::default() };
+                let packed = GpuCharacter::new(
+                    &CharacterLighting::unstyled(key),
+                    &face,
+                    &CharacterBody::default(),
+                    &ambient,
+                    0.0,
+                    &MaterialDrive::NONE,
+                )
+                .face;
+                let (right, up, forward) = (turn * -Vec3::X, turn * Vec3::Y, turn * Vec3::Z);
+                let expected = HeadLight::new([toward.dot(right), toward.dot(up), toward.dot(forward)]);
+                let [horizontal, vertical, side, mirrored] = packed.light;
+                let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+                assert!(
+                    near(horizontal, expected.horizontal)
+                        && near(vertical, expected.vertical)
+                        && near(side, expected.side)
+                        && (mirrored == 1.0) == expected.mirrored
+                        && (mirrored == 0.0) != expected.mirrored,
+                    "{turn:?}, toward {toward}: packed {:?}, expected {expected:?}",
+                    packed.light
+                );
+            }
+        }
+        // At rest a light from +X is on the head's left, so the map reads mirrored; from -X, on its right.
+        let at_rest = |toward: Vec3| {
+            let key = DirectionalLight { direction: -toward, intensity: 1.0, ..DirectionalLight::default() };
+            let lighting = CharacterLighting::unstyled(key);
+            let none = CharacterBody::default();
+            GpuCharacter::new(
+                &lighting,
+                &CharacterFace::default(),
+                &none,
+                &ambient,
+                0.0,
+                &MaterialDrive::NONE,
+            )
+            .face
+            .light
+        };
+        let [horizontal, vertical, side, mirrored] = at_rest(Vec3::X);
+        assert!((horizontal - 0.5).abs() < 1e-6, "a quarter turn: {horizontal}");
+        assert_eq!([vertical, side, mirrored], [0.0, 1.0, 1.0], "level, on the left");
+        assert_eq!(at_rest(-Vec3::X)[3], 0.0, "on the right");
+        // Straight overhead the yaw is undefined (`HeadLight::new`'s level guard): no horizontal angle, the
+        // vertical a quarter turn, neither side.
+        let [horizontal, vertical, side, mirrored] = at_rest(Vec3::Y);
+        assert!((vertical - 0.5).abs() < 1e-6, "a quarter turn up: {vertical}");
+        assert_eq!([horizontal, side, mirrored], [0.0, 0.0, 0.0], "overhead");
     }
 
     #[test]

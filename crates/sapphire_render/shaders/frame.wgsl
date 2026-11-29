@@ -154,8 +154,8 @@ struct CharacterRig {
 }
 
 // A character's face (M1 C3) for the frame (`sapphire_render::CharacterFace`): its head's pose,
-// which the face permutation takes the key light into (anime_character.wgsl), and its
-// expression weights.
+// its expression weights, and its key light in head space, which the face permutation compares
+// its face map with (anime_character.wgsl).
 struct CharacterFace {
     // xyz: unit head-forward, world space.
     forward: vec4<f32>,
@@ -163,6 +163,11 @@ struct CharacterFace {
     up: vec4<f32>,
     // x: blush; y: gloom (unclamped).
     expression: vec4<f32>,
+    // The rig's key light in the head's basis, right = forward × up, taken on the CPU (M6 P3;
+    // `character_maps::face_sdf::HeadLight`): x, y its horizontal and vertical angles as stored
+    // values; z how much the horizontal channel reads the light's side alone; w 1 where the light
+    // is on the head's left, so that channel reads the map mirrored, else 0.
+    light: vec4<f32>,
 }
 
 // A character's shadow (M1 R4): where the environment's shadow over its face is sampled, and

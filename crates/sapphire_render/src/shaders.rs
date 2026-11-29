@@ -1702,7 +1702,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("CharacterFade", offsets!(GpuCharacterFade { amount })),
             ("CharacterDrive", offsets!(GpuCharacterDrive { levels, flash })),
             ("CharacterRig", offsets!(GpuRig { key_direction, key_radiance, head, gi, skin_tint })),
-            ("CharacterFace", offsets!(GpuFace { forward, up, expression })),
+            ("CharacterFace", offsets!(GpuFace { forward, up, expression, light })),
             ("CharacterShadow", offsets!(GpuCharacterShadow { probe, visibility, received })),
             ("CharacterReceived", offsets!(GpuReceived { casters, weights })),
             (

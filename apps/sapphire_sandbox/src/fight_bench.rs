@@ -1598,8 +1598,12 @@ mod tests {
                         args.extend(variant.iter().cloned());
                         let args: Vec<String> =
                             args.iter().map(|arg| arg.replace("{replays}", "replays")).collect();
-                        let dev_only =
-                            |arg: &String| arg.starts_with("--measure-") || arg.starts_with("--hull-shadow");
+                        // The bench builds with `dev`; a plain build refuses the flags only `dev` reads.
+                        let dev_only = |arg: &String| {
+                            arg.starts_with("--measure-")
+                                || arg.starts_with("--hull-shadow")
+                                || arg == "--max-encoders"
+                        };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;
                         }

@@ -22,7 +22,8 @@
 //! - **Core kinds:** each frame samples which kind of core the main thread was on as its CPU work ended
 //!   (`sapphire_platform::current_core`), and each phase logs its frames' CPU and GPU times split by kind,
 //!   which is what explains a ×2.6–3 spread between runs of one build: a frame on an efficiency core. Beside
-//!   them, the thread's CPU time over those frames (M6 B3), which says whether a slow frame worked or waited.
+//!   them, the thread's CPU time over those frames (M6 B3), which says whether a slow frame worked or waited,
+//!   and how many took over 4 ms of CPU frame (`cpu_over_4ms`: M6 J3's kill line, by the kind of core).
 
 use std::time::Duration;
 
@@ -610,6 +611,9 @@ pub(super) fn report_drawn(trace: &[Traced], phase: Phase, every: u32, budgets: 
     rows(|| frames().map(|frame| (&frame.counted, frame.tick, frame.walked)), "drawn", budgets);
 }
 
+/// A tail frame's CPU frame: J3's kill line counts the frames over it (docs/m6-plan.md, Track J).
+const TAIL: Duration = Duration::from_millis(4);
+
 /// Logs each count row over `phase`'s frames, and its frames' times by the kind of core they ran on.
 pub(super) fn report(trace: &[Traced], phase: Phase, budgets: &RunBudgets) {
     let frames = || trace.iter().filter(move |frame| frame.phase == phase && frame.read());
@@ -628,12 +632,14 @@ pub(super) fn report(trace: &[Traced], phase: Phase, budgets: &RunBudgets) {
         // Beside the kind, how much of the frame its thread spent on a core (M6 B3).
         let on_core = spread(on().filter_map(|frame| Some((frame.cpu_on_core?, frame.tick))));
         let micros = |duration: Duration| format!("{:.1}", duration.as_secs_f64() * 1e6);
+        let tails = on().filter(|frame| frame.cpu > TAIL).count();
         tracing::info!(
             target: LOG_TARGET,
             phase = phase.name(),
             core = core.map_or("unknown", CoreKind::name),
             samples,
             share = format_args!("{:.3}", samples as f64 / frames().count() as f64),
+            cpu_over_4ms = tails,
             cpu_us_p50 = micros(cpu.p50),
             cpu_us_p95 = micros(cpu.p95),
             cpu_us_worst = micros(cpu.worst),

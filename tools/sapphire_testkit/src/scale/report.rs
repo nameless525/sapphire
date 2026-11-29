@@ -878,18 +878,23 @@ fn spans_table(out: &mut String, rounds: &Rounds) {
     if cores.is_empty() {
         return;
     }
-    let _ =
-        writeln!(out, "Its CPU frames by the kind of core they ended on (r{}), p50 / p95:\n", round.round);
-    let _ = writeln!(out, "| Core | Frames | Share | CPU frame | On core |");
-    let _ = writeln!(out, "|---|---|---|---|---|");
+    let _ = writeln!(
+        out,
+        "Its CPU frames by the kind of core they ended on (r{}), p50 / p95, and those over 4 ms of CPU frame (M6 \
+         J3's kill line):\n",
+        round.round
+    );
+    let _ = writeln!(out, "| Core | Frames | Share | CPU frame | On core | Over 4 ms |");
+    let _ = writeln!(out, "|---|---|---|---|---|---|");
     for ((_, core), by) in cores {
         let on_core = match (by.on_core_p50, by.on_core_p95) {
             (Some(p50), Some(p95)) => format!("{} / {}", ms(p50), ms(p95)),
             _ => "not read".to_owned(),
         };
+        let tails = by.over_4ms.map_or_else(|| "not read".to_owned(), thousands);
         let _ = writeln!(
             out,
-            "| {} | {} | {:.1}% | {} / {} | {on_core} |",
+            "| {} | {} | {:.1}% | {} / {} | {on_core} | {tails} |",
             capital(core),
             thousands(by.samples),
             by.share * 100.0,
@@ -2437,8 +2442,8 @@ mod tests {
                 cpu_line("record on core", [350.0, 500.0, 900.0]),
                 cpu_line("gpu wait on core", [20.0, 40.0, 80.0]),
                 "x INFO sapphire::sandbox: frames by core phase=\"cpu\" core=\"performance\" samples=980 share=0.980 \
-                 cpu_us_p50=\"990.0\" cpu_us_p95=\"1400.0\" cpu_us_worst=\"9000.0\" on_core_us_p50=\"900.0\" \
-                 on_core_us_p95=\"1000.0\"\n"
+                 cpu_over_4ms=12 cpu_us_p50=\"990.0\" cpu_us_p95=\"1400.0\" cpu_us_worst=\"9000.0\" \
+                 on_core_us_p50=\"900.0\" on_core_us_p95=\"1000.0\"\n"
                     .to_owned(),
             ]
             .concat()
@@ -2458,7 +2463,7 @@ mod tests {
             line("Gpu wait"),
             "| Gpu wait | 3.000 / 4.000 / 6.000 (r1) | 0.020 / 0.040 / 0.080 | 2.980 |"
         );
-        assert!(out.contains("| Performance | 980 | 98.0% | 0.990 / 1.400 | 0.900 / 1.000 |"), "{out}");
+        assert!(out.contains("| Performance | 980 | 98.0% | 0.990 / 1.400 | 0.900 / 1.000 | 12 |"), "{out}");
         assert!(
             out.contains("| Span | Wall | On core | Wall p50 less on-core p50 |")
                 && out.contains("difference of medians"),

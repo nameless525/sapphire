@@ -24,12 +24,14 @@
 //   against 1, the bound; E2 adds the fractional field, and its 1.5 arm, in its own pull request.
 // - E4's trip unit with 20 or more reflection probes: no zone a trip reaches has probes, and the district's first
 //   show of its set lands in the cold phase alone (M6 B4), which no timed row reads. E4 adds the unit.
-// - J3's thread classes on and off: J3 adds the switch; `fight-pool` is its first reading.
 // - J4's streamer split, with its count of textures skipped: the counter is J4's own, so J4 adds the counted
 //   streaming arm beside the batch's `counted-streaming` units. P7, F4, X3 and Z1 wait on B9 but read their own
 //   spike, B2's passes timed alone, the phone session and the exit run.
 // - Each later package's own arms (W1's nature units, the G, H, Y, V and N probes) join here in that package's pull
-//   request, after every run above, so no earlier sitting moves.
+//   request, after every run above. That keeps every earlier run's units in their order, not its sittings' numbers:
+//   units run by round, then tier, then run, so a run added at the end lands inside its tiers' blocks and moves
+//   every later tier's and round's sittings. Plan again after each landing (`bench-scale plan --probes`), and
+//   name a unit by its name, never a sitting by a number from before.
 //
 // Planning figures are `bench/scale.ron`'s: they size the sittings and measure nothing.
 (
@@ -446,7 +448,10 @@
             // The district's fight on a phone-shaped CPU (M6 B7, moved here from `bench/scale.ron`): the job system's
             // compute pool at one thread and at three, as a phone's cores leave the frame room for, beside this
             // Mac's own (a physical core less one, nine on the M5). J3 reads its tails, the frames over 4 ms by the
-            // kind of core, from the traces.
+            // kind of core, from the traces. Since J3 the tiers cap a frame's encoders (`tiers.ron`'s
+            // `max_encoders`): `mac` records into 4 on Mobile-High and 3 on Mobile-Low, where it recorded into 6, and
+            // `three` into 3 on Mobile-Low, where it recorded into 4, so a reading from before J3 isn't this one's
+            // (`encoder-cap-phones` prices the difference).
             (
                 name: "fight-pool",
                 about: "the district's fight on the phones with the compute pool at one thread, at three and at this Mac's own",
@@ -692,6 +697,79 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P2"],
+            ),
+            // J3: the job system's workers in their classes (the compute pool's user-interactive; the IO and
+            // compile pools' default, as before) against as they started before (`--worker-class off`, M6 J3),
+            // on the district's fight by `fight-pool`'s arguments: Desktop-Low at its own pool, and the phones at
+            // their pools' two shapes, one and three workers. The bench's own thread is user-interactive in every
+            // arm.
+            // The kill line reads the frames over 4 ms of CPU frame, by the kind of core each ended on (`frames by
+            // core`'s `cpu_over_4ms`, the report's table under the spans): if the count doesn't fall with the
+            // classes on, J3's classes are killed; the done when is that it falls on a valid round on Desktop-Low
+            // and on both phone shapes. `record` and `cpu frame` read beside it.
+            (
+                name: "worker-class",
+                about: "the district's fight on Desktop-Low with the job system's workers in their classes against unclassed",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "classed", args: []),
+                    (name: "unclassed", args: ["--worker-class", "off"]),
+                ],
+                rows: ["cpu frame", "record", "animation and ik", "gpu wait"],
+                settles: ["J3"],
+            ),
+            (
+                name: "worker-class-phones",
+                about: "the district's fight on the phones' pool shapes, one and three workers, with the workers in their classes against unclassed",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "one-classed", args: ["--compute-threads", "1"]),
+                    (name: "one-unclassed", args: ["--compute-threads", "1", "--worker-class", "off"]),
+                    (name: "three-classed", args: ["--compute-threads", "3"]),
+                    (name: "three-unclassed", args: ["--compute-threads", "3", "--worker-class", "off"]),
+                ],
+                rows: ["cpu frame", "record", "animation and ik", "gpu wait"],
+                settles: ["J3"],
+            ),
+            // J3's encoder cap on the phones, on this Mac's own pool (no `--compute-threads`, as `bench/scale.ron`'s
+            // phone units and `fight-pool`'s `mac` arm run): since J3 a frame there records into 4 encoders on
+            // Mobile-High and 3 on Mobile-Low, where it recorded into 6 before, so their measured `cpu frame` and
+            // `render` rows move with it. `six` puts the 6 back (`--max-encoders`, `dev` builds), so one sitting
+            // prices what the cap moved.
+            (
+                name: "encoder-cap-phones",
+                about: "the district's fight on the phones at this Mac's pool with the tier's encoder cap against six",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "tier", args: []),
+                    (name: "six", args: ["--max-encoders", "6"]),
+                ],
+                rows: ["cpu frame", "record", "render", "gpu wait"],
+                settles: ["J3"],
             ),
         ],
     ),

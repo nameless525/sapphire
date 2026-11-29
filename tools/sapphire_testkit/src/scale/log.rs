@@ -219,6 +219,8 @@ pub struct ByCore {
     pub cpu_p95: f64,
     pub on_core_p50: Option<f64>,
     pub on_core_p95: Option<f64>,
+    /// Its frames over 4 ms of CPU frame (M6 J3's kill line), which a log from before J3 doesn't have.
+    pub over_4ms: Option<u64>,
 }
 
 /// A counting walk's end (M5 Z2, exit test 2's floor): the zone taken down and its pack unmounted, as a trip
@@ -352,6 +354,7 @@ impl Log {
                         cpu_p95,
                         on_core_p50: float("on_core_us_p50"),
                         on_core_p95: float("on_core_us_p95"),
+                        over_4ms: int("cpu_over_4ms"),
                     },
                 ));
             } else if has(line, "fight gpu reading") {
@@ -749,8 +752,8 @@ mod tests {
              cpu_us_worst=\"2500.0\" worst_tick=1 restart_us_p50=\"4.6\" restart_us_worst=\"21.0\" \
              restart_allocations_worst=4 allocations=19692 allocations_worst=8754\n\
              x  INFO sapphire::sandbox: frames by core phase=\"cpu\" core=\"efficiency\" samples=20 share=0.020 \
-             cpu_us_p50=\"2230.0\" cpu_us_p95=\"3000.0\" cpu_us_worst=\"4000.0\" on_core_us_p50=\"1100.0\" \
-             on_core_us_p95=\"1500.0\" gpu_us_p50=None\n\
+             cpu_over_4ms=3 cpu_us_p50=\"2230.0\" cpu_us_p95=\"3000.0\" cpu_us_worst=\"4000.0\" \
+             on_core_us_p50=\"1100.0\" on_core_us_p95=\"1500.0\" gpu_us_p50=None\n\
              x  INFO sapphire::sandbox: frames by core phase=\"first\" core=\"performance\" samples=5 share=1.000 \
              cpu_us_p50=\"900.0\" cpu_us_p95=\"990.0\" cpu_us_worst=\"999.0\"",
         );
@@ -773,7 +776,9 @@ mod tests {
             (efficiency.samples, efficiency.cpu_p50, efficiency.on_core_p50),
             (20, 2230.0, Some(1100.0))
         );
+        assert_eq!(efficiency.over_4ms, Some(3));
         assert_eq!(log.by_core[1].1.on_core_p95, None, "a line from before the thread's CPU time");
+        assert_eq!(log.by_core[1].1.over_4ms, None, "a line from before J3");
         assert!(log.timed.is_empty(), "neither is a fight row");
     }
 

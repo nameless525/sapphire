@@ -510,6 +510,28 @@ fn a_gust_moves_a_strand_that_leans_and_spring_wind_off_is_the_calm_path() {
     assert!(counted && moved, "the gust moved the strand: {moved}, counted: {counted}");
 }
 
+/// A frame of a clip whose springs lean into a gust allocates nothing (M6 Y3): taking the frame's air and
+/// pushing the springs by it, as `a_frame_of_a_clip_allocates_nothing` holds for a calm one.
+#[test]
+fn a_frame_whose_springs_lean_into_a_gust_allocates_nothing() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    let mut scene = stage_playing(player_leaning(true, 0.3));
+    scene.set_wind(Wind { direction: Vec3::X, strength: 3.5, gustiness: 0.3 });
+    for _ in 0..3 {
+        tick(&mut scene, clip);
+    }
+    scene.step();
+    let ((), counts) = sapphire_core::alloc::count_in_scope(|| {
+        scene.take_spring_air(1.0);
+        scene.animate_clip(Some((clip, 0)), 1.0);
+    });
+    let stats = scene.anim_stats();
+    assert!(stats.spring_substeps > 0, "the springs stepped: {stats:?}");
+    assert_eq!((stats.wind_rigs, stats.wind_chains), (1, 1), "in the gust");
+    assert_eq!(counts.allocations, 0, "{counts:?}");
+}
+
 /// The weather's audio hears the air at the listener (M6 Y3): in a gust, its speed from the frame's own wind
 /// field, on the sound the audio reads; in calm air, none.
 #[test]

@@ -10,12 +10,23 @@
 //! time waiting for a free swapchain image, and told that time, the session would read the frame as
 //! long and raise the CPU's clocks for nothing, which is heat on a device that may be trying to cool.
 //! `sapphire_rhi`'s surface times its acquire and present into `sapphire_core::frame_waits`, and the
-//! frame clock leaves them out. Worker threads aren't in the session: the frame thread's wall time
-//! covers the work it waits for on them.
+//! frame clock leaves them out.
+//!
+//! The session names the frame thread and the job system's compute workers (M6 J3): the frame thread's
+//! wall time covers the work it waits for on them (its encoders, animation, culling), and the OS raises
+//! only the threads a session names, so a worker left out records its share of a frame at whatever its
+//! core idles at. Each compute worker records its thread as it starts (`workers.rs`), and the job system
+//! starts every worker before the app's platform runs, so a session started on the first frame names them
+//! all, with no later `setThreads` (API 34) to keep up with. Where no worker recorded one (an app that
+//! gave the pools no start hooks, or the sandbox's `--worker-class off`) the session names the frame
+//! thread alone, as before. The IO and compile workers stay out: no frame waits on them, and raising
+//! their clocks is heat.
 //!
 //! `APerformanceHint_*` came in Android 13 (API 33), past the app's minimum (29), so it is resolved
 //! at run time, as the thermal manager and the choreographer's newer calls are. The session starts
-//! on the first frame with a budget, for the thread that runs it; elsewhere there is none to start.
+//! on the first frame with a budget, for the thread that runs it and the workers; a session the OS
+//! refuses (one naming a thread it won't take, say) is tried once more for the frame thread alone, both
+//! logged, and only a refusal of that fails for the run, as before. Elsewhere there is none to start.
 
 use std::time::Duration;
 
@@ -38,6 +49,11 @@ impl HintSession {
     pub fn live(&self) -> Option<bool> {
         self.0.live()
     }
+
+    /// The threads the live session names, the frame thread among them: 0 while none is live.
+    pub fn threads(&self) -> u32 {
+        self.0.threads()
+    }
 }
 
 /// A duration in the NDK's nanoseconds, which must be positive: at least 1.
@@ -53,6 +69,7 @@ mod imp {
     use std::sync::OnceLock;
 
     use crate::LOG_TARGET;
+    use crate::workers::{MOST_FRAME_WORKERS, frame_workers};
 
     type GetManager = unsafe extern "C" fn() -> *mut c_void;
     type CreateSession =
@@ -108,6 +125,8 @@ mod imp {
             session: NonNull<c_void>,
             /// The budget the session was last given, in nanoseconds.
             budget: i64,
+            /// The threads it names: the frame thread and the compute workers.
+            threads: u32,
         },
         /// The OS refused a session or a call: no more are tried this run.
         Failed,
@@ -123,7 +142,7 @@ mod imp {
             match *self {
                 Self::Absent | Self::Failed => {}
                 Self::Idle => *self = start(api, budget),
-                Self::Live { session, budget: ref mut given } => {
+                Self::Live { session, budget: ref mut given, .. } => {
                     if *given != budget {
                         // SAFETY: the session is live (only dropping this state closes it), and only
                         // its thread calls it, as `performance_hint.h` asks.
@@ -150,6 +169,13 @@ mod imp {
             }
         }
 
+        pub fn threads(&self) -> u32 {
+            match *self {
+                Self::Live { threads, .. } => threads,
+                Self::Absent | Self::Idle | Self::Failed => 0,
+            }
+        }
+
         /// A call failed (EPIPE: the system service went away): closes the session (dropping the live
         /// state does) for the rest of the run.
         fn fail(&mut self, call: &str, status: c_int) {
@@ -158,7 +184,7 @@ mod imp {
         }
     }
 
-    /// A session for the calling thread, at `budget`.
+    /// A session for the calling thread and the compute workers that recorded theirs, at `budget`.
     fn start(api: &Api, budget: i64) -> Session {
         // SAFETY: no arguments and no preconditions; null on failure.
         let Some(manager) = NonNull::new(unsafe { (api.get_manager)() }) else {
@@ -166,19 +192,41 @@ mod imp {
             return Session::Failed;
         };
         // SAFETY: no preconditions; Android's thread IDs fit `pid_t`, which is `i32`.
-        let thread = unsafe { libc::gettid() };
-        // SAFETY: the manager is the process's, never released; the one thread ID is this process's,
-        // and the budget is positive.
-        match NonNull::new(unsafe { (api.create_session)(manager.as_ptr(), &thread, 1, budget) }) {
-            Some(session) => {
-                tracing::info!(target: LOG_TARGET, thread, budget_ns = budget, "ADPF hint session started");
-                Session::Live { session, budget }
-            }
-            None => {
-                tracing::warn!(target: LOG_TARGET, thread, "the OS refused an ADPF hint session");
-                Session::Failed
-            }
+        let frame = unsafe { libc::gettid() };
+        let mut workers = [0; MOST_FRAME_WORKERS];
+        let worker_count = frame_workers(&mut workers);
+        let mut threads = [0; 1 + MOST_FRAME_WORKERS];
+        threads[0] = frame;
+        threads[1..=worker_count].copy_from_slice(&workers[..worker_count]);
+        // A session naming the workers that the OS refuses (one over its size, or a thread it won't take) is
+        // tried once more for the frame thread alone, the session M4 T7 proved, so the frame keeps its clocks.
+        let tries = [1 + worker_count, 1];
+        // With no workers recorded, the first try is the frame thread alone.
+        for &named in &tries[usize::from(worker_count == 0)..] {
+            // SAFETY: the manager is the process's, never released; `threads` holds at least `named` thread IDs,
+            // each this process's (the frame thread's and its own workers'), and the budget is positive.
+            let made = unsafe { (api.create_session)(manager.as_ptr(), threads.as_ptr(), named, budget) };
+            let Some(session) = NonNull::new(made) else {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    thread = frame,
+                    threads = named,
+                    "the OS refused an ADPF hint session"
+                );
+                continue;
+            };
+            let threads = u32::try_from(named).unwrap_or(u32::MAX);
+            tracing::info!(
+                target: LOG_TARGET,
+                thread = frame,
+                threads,
+                workers = named - 1,
+                budget_ns = budget,
+                "ADPF hint session started for the frame thread and its compute workers"
+            );
+            return Session::Live { session, budget, threads };
         }
+        Session::Failed
     }
 
     impl Drop for Session {
@@ -208,6 +256,10 @@ mod imp {
         pub fn live(&self) -> Option<bool> {
             None
         }
+
+        pub fn threads(&self) -> u32 {
+            0
+        }
     }
 }
 
@@ -228,8 +280,10 @@ mod tests {
         session.report(Duration::from_millis(16), Duration::from_millis(9));
         if cfg!(target_os = "android") {
             assert!(session.live().is_some());
+            assert_eq!(session.threads() > 0, session.live() == Some(true));
         } else {
             assert_eq!(session.live(), None);
+            assert_eq!(session.threads(), 0);
         }
     }
 }

@@ -88,8 +88,9 @@ pub fn thread_class() -> Option<ThreadClass> {
 }
 
 /// Asks for the calling thread to be scheduled in `class`, and says whether the OS took it. `false` where
-/// the OS has no such classes. A bench sets its own threads' class so a run started from a background
-/// shell measures what a game started by the user would.
+/// the OS has no such classes. A bench sets its own thread's class so a run started from a background
+/// shell measures what a game started by the user would; the job system's workers take theirs as they start,
+/// through [`start_worker`](crate::start_worker) (M6 J3).
 pub fn set_thread_class(class: ThreadClass) -> bool {
     os::set_thread_class(class)
 }

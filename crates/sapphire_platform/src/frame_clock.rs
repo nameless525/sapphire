@@ -40,6 +40,19 @@ pub struct FramePacing {
     pub stats: PacingStats,
     /// The frames' work and their waits on the display, summed since the start (M4 T7).
     pub work: FrameWork,
+    /// Android's ADPF hint session, which hears the frames' work: `None` where the OS has none.
+    pub hint: Option<HintStats>,
+}
+
+/// The hint session as the stats see it (M6 J3, rule R9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HintStats {
+    /// Whether it's live: not before the first frame with a budget, nor after the OS refused it or a call
+    /// failed.
+    pub live: bool,
+    /// The threads it names, the frame thread among them (the rest the compute workers): 0 while it isn't
+    /// live.
+    pub threads: u32,
 }
 
 /// Frames' work as the hint session hears it, and what was left out of it, summed (rule R9): a stats
@@ -161,6 +174,7 @@ impl FrameClock {
             interval: self.interval,
             stats: self.pacer.stats(),
             work: self.work.totals,
+            hint: self.hint.live().map(|live| HintStats { live, threads: self.hint.threads() }),
         }
     }
 

@@ -39,6 +39,10 @@
 //! - **Heat and power** (M4 T1): [`Platform::thermal`]'s [`ThermalReading`] a frame, from each
 //!   source the OS has (Android's thermal status, headroom and hint session, iOS's thermal state
 //!   and Low Power Mode), and the [`CVARS`] that force one.
+//! - **Cores and thread classes** (M5 B4, M6 J3): the kind of core a thread is on and the class its OS
+//!   schedules it in, and the job system's workers' classes: each pool's start hook calls
+//!   [`start_worker`] with its [`WorkerKind`], which sets the kind's class, counts it
+//!   ([`worker_classes`]) and puts the compute workers in Android's hint session.
 //!
 //! # Does not own
 //!
@@ -52,7 +56,7 @@
 //!
 //! - Memory-mapping pack files where the OS allows (desktop, iOS, and packs downloaded into
 //!   Android's internal storage, spec §6.4), so raw blocks are read in place; and the IO
-//!   thread's priority above normal, with the job system's thread priorities (spec §5.5).
+//!   thread's priority above normal (the job system's workers take their classes since M6 J3).
 //! - Desktop's player frame cap (spec §6.2) on the same pacer. Android's loop has the shape it
 //!   needs (the engine waits before each iteration and the pacer gates it), but a desktop has no
 //!   vsync to wait for through SDL: the cap would sleep to the time the pacer says the next frame
@@ -168,6 +172,7 @@ mod system;
 mod thermal;
 mod usage;
 mod window;
+mod workers;
 
 #[doc(hidden)]
 pub use app::__private;
@@ -184,7 +189,7 @@ pub use event::{
     LifecycleEvent, Modifiers, MouseButton, MouseButtonEvent, MouseMotionEvent, MouseWheelEvent, Scancode,
     TextEvent, Timestamp, TouchDeviceId, TouchEvent, TouchPhase, WindowEvent,
 };
-pub use frame_clock::{FramePacing, FrameWork};
+pub use frame_clock::{FramePacing, FrameWork, HintStats};
 pub use host::Host;
 pub use io::{ContentReader, IoFile, IoPriority, IoThread, IoTicket, ReadCallback, ReadError};
 pub use log::{PlatformLogSink, sdl_log};
@@ -201,3 +206,4 @@ pub use usage::{CoreTicks, ProcessReads, Ticks, core_ticks, process_reads, threa
 pub use window::{
     Rect, Size, SurfaceHandle, TextInputKind, Window, WindowDesc, WindowId, points_per_coordinate,
 };
+pub use workers::{WorkerClasses, WorkerKind, start_worker, worker_classes};

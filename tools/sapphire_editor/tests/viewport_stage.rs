@@ -1629,15 +1629,9 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A prefab no cook has seen, named by a placement and saved, draws with no step but the save: a script saves, the
-/// editor's passes go on as a window's do, the cook its save asked for lands after its quiet, and the viewport
-/// remounts the zone's pack and lays the zone out again. It then shows what a stage stood on the new cook captures,
-/// the beacon's pipelines were built when its pack was read again rather than on first use, and the counters say
-/// one cook, none refused.
-#[test]
-#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content --cook editor"]
-fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
-    let (dir, plan) = cooked_copy("new_prefab");
+/// The beacon beside the proving ground's prefabs in the copy at `dir`, with a sidecar of its own: the pillar's,
+/// with the beacon's ID and iron for stone.
+fn add_beacon(dir: &Path) {
     let prefabs = dir.join("content/zones/proving_ground/prefabs");
     std::fs::write(prefabs.join("beacon.assembly.ron"), BEACON).expect("the prefab");
     let pillar = std::fs::read_to_string(prefabs.join("pillar.assembly.ron.meta")).expect("a sidecar");
@@ -1647,6 +1641,18 @@ fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
     );
     assert!(beacon_meta.contains(BEACON_ID) && beacon_meta.contains("iron"), "{beacon_meta}");
     std::fs::write(prefabs.join("beacon.assembly.ron.meta"), beacon_meta).expect("its sidecar");
+}
+
+/// A prefab no cook has seen, named by a placement and saved, draws with no step but the save: a script saves, the
+/// editor's passes go on as a window's do, the cook its save asked for lands after its quiet, and the viewport
+/// remounts the zone's pack and lays the zone out again. It then shows what a stage stood on the new cook captures,
+/// the beacon's pipelines were built when its pack was read again rather than on first use, and the counters say
+/// one cook, none refused.
+#[test]
+#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content --cook editor"]
+fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
+    let (dir, plan) = cooked_copy("new_prefab");
+    add_beacon(&dir);
     let zone = dir.join("content/zones/proving_ground/proving_ground.zone.ron");
 
     let gpu = device();
@@ -2609,4 +2615,275 @@ fn a_tier_picked_back_or_refused_leaves_the_one_that_draws() {
     );
     let status = harness.state_mut().viewport().look_status().map(str::to_owned);
     assert_eq!(status.as_deref(), Some("Mobile-High can't be built here: Desktop-High draws on"));
+}
+
+// The browser's thumbnails and a placement from it (M6 T10).
+
+/// Every assembly under `content/` with its sidecar's ID, from what the editor's set found under the roots.
+fn shipped_assemblies(editor: &Editor) -> Vec<(PathBuf, sapphire_assets::AssetId)> {
+    let content = root().join("content").canonicalize().expect("the content tree");
+    let sidecars = editor.documents().sidecars();
+    let mut assemblies: Vec<_> = sidecars
+        .documents()
+        .filter(|(path, kind)| {
+            *kind == sapphire_document::Kind::Assembly
+                && path.canonicalize().is_ok_and(|path| path.starts_with(&content))
+        })
+        .filter_map(|(path, _)| {
+            Some((path.to_owned(), sidecars.assets().find(|(source, _)| source == path)?.1))
+        })
+        .collect();
+    assemblies.sort();
+    assemblies
+}
+
+/// Every shipped assembly has a thumbnail, drawn on a stage that builds every pipeline it draws through at its load
+/// and none after: each drawn by the stage itself, then through the browser's queue as a window draws them, a few
+/// a frame, to PNGs read back as the rows' pictures. A texture's thumbnail is its index's tail level, uploaded.
+#[test]
+#[ignore = "needs a GPU and an editor's cook"]
+fn every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline() {
+    use sapphire_editor::browse::Subject;
+    use sapphire_editor::thumbs::{self, State, ThumbnailView};
+
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let options = Options {
+        file: Some(root().join("content/zones/proving_ground/proving_ground.zone.ron")),
+        content: Some(editor_cook()),
+        link: None,
+        pipeline: None,
+        game: None,
+    };
+    let mut editor = Editor::new(options);
+    let ctx = egui::Context::default();
+    let assemblies = shipped_assemblies(&editor);
+    assert!(assemblies.len() >= 40, "the shipped assemblies: {}", assemblies.len());
+    // None kept from an earlier run: a thumbnail asked for below would be read back, never drawn.
+    let thumbs = root().join("target").join(sapphire_editor::browse::THUMBS_FOLDER);
+    let _ = std::fs::remove_dir_all(&thumbs);
+    let _ = editor.ask_thumbnail(assemblies[0].1, &ctx);
+    let thumbnailing = editor.thumbnails().thumbnailing().expect("an editor's cook and its index").clone();
+    // Two have none, and say why: the town, which its zone splits into cells, and a planter no zone places, whose
+    // sidecar cooks no mesh of its own.
+    let (drawable, none): (Vec<_>, Vec<_>) =
+        assemblies.iter().partition(|(_, id)| thumbnailing.subject(*id).is_ok());
+    let none: Vec<(String, String)> = (none.iter())
+        .map(|(path, id)| {
+            let name = path.file_name().expect("a file").to_string_lossy().into_owned();
+            let missing = thumbnailing.subject(*id).expect_err("none");
+            assert!(
+                matches!(missing, sapphire_editor::browse::Missing::None(_)),
+                "{missing:?}: none, not failed"
+            );
+            (name, missing.why().to_owned())
+        })
+        .collect();
+    let names: Vec<&str> = none.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["town.assembly.ron", "planter_long.assembly.ron"], "by path: {none:?}");
+    assert!(none[0].1.starts_with("split into its zone's cells"), "{none:?}");
+    assert!(none[1].1.starts_with("no zone places it as it stands"), "{none:?}");
+    println!("{} of {} shipped assemblies drawn; none for {none:?}", drawable.len(), assemblies.len());
+
+    // By the stage alone: what its load built is all any thumbnail draws through.
+    let packs = thumbnailing.packs();
+    let standing = Stopwatch::start();
+    let mut stage = thumbs::stand_thumbnail_stage(&editor_cook(), &gpu, &packs).expect("stands");
+    let stood_in = standing.elapsed();
+    let loaded = stage.renderer.stats().pipelines;
+    let thumbnail_time = Stopwatch::start();
+    for (path, id) in &drawable {
+        let subject = thumbnailing.subject(*id).unwrap_or_else(|why| panic!("{}: {why:?}", path.display()));
+        let Subject::Mesh { pack, mesh, .. } = subject else { panic!("{}: not a mesh", path.display()) };
+        let capture = thumbs::draw_thumbnail(&mut stage, &pack, mesh)
+            .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        let mut colours: Vec<&[u8]> = capture.pixels.chunks(4).collect();
+        colours.sort_unstable();
+        colours.dedup();
+        assert!(colours.len() > 50, "{}: {} colours", path.display(), colours.len());
+    }
+    println!("{} thumbnails drawn in {:?}", drawable.len(), thumbnail_time.elapsed());
+    let drawn = stage.renderer.stats().pipelines;
+    assert_eq!(
+        (drawn.built(), drawn.first_use_builds, drawn.frame_thread_builds),
+        (loaded.built(), 0, 0),
+        "{} assemblies drawn over {} packs: {}",
+        drawable.len(),
+        packs.len(),
+        stage.renderer.first_use_report()
+    );
+    drop(stage);
+
+    // As a window draws them: the browser's rows ask, frames draw a few each, the PNGs are read back.
+    let texture = (thumbnailing.index().assets.iter())
+        .find(|(_, entry)| entry.texture.is_some() && !entry.part)
+        .map(|(id, _)| *id)
+        .expect("a texture in the cook");
+    let mut view = ThumbnailView::default();
+    let ask = |editor: &mut Editor| {
+        for (_, id) in &drawable {
+            let _ = editor.ask_thumbnail(*id, &ctx);
+        }
+        let _ = editor.ask_thumbnail(texture, &ctx);
+    };
+    let waited = Stopwatch::start();
+    let (mut first, mut first_idle) = (true, true);
+    loop {
+        ask(&mut editor);
+        let counts = editor.thumbnails().counts();
+        if counts.waiting == 0 {
+            break;
+        }
+        assert!(waited.elapsed().as_secs() < 600, "the queue never emptied: {counts:?}");
+        // A frame that isn't idle draws nothing, and stands nothing.
+        let mut busy = editor.thumbnail_frame();
+        busy.idle = false;
+        view.draw(&gpu, &mut painter.renderer.write(), busy);
+        assert_eq!(editor.thumbnails().counts().drawn, counts.drawn, "nothing drawn while not idle");
+        if first {
+            assert!(view.stage().is_none() && !view.is_making(), "nothing stood or made while not idle");
+            first = false;
+        }
+        // An idle one draws at most two, and one while input moves.
+        let mut frame = editor.thumbnail_frame();
+        frame.per_frame = if counts.drawn.is_multiple_of(2) { 2 } else { 1 };
+        let most = frame.per_frame as u32;
+        view.draw(&gpu, &mut painter.renderer.write(), frame);
+        if first_idle {
+            // The first idle frame starts the make on the warm-up pool and stands nothing itself.
+            assert!(view.is_making() && view.stage().is_none(), "the stage is made off the frame");
+            first_idle = false;
+            // Busy frames for twice as long as the stand took above, by which the make has most likely finished:
+            // none takes it, since taking it uploads the character and the sky's material.
+            let busy_for = Stopwatch::start();
+            while busy_for.elapsed() < (stood_in * 2).min(Duration::from_secs(120)) {
+                let mut busy = editor.thumbnail_frame();
+                busy.idle = false;
+                view.draw(&gpu, &mut painter.renderer.write(), busy);
+                assert!(view.stage().is_none(), "a busy frame takes no made stage");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let drawn = editor.thumbnails().counts().drawn - counts.drawn;
+        assert!(drawn <= most, "{drawn} drawn in a frame that may draw {most}");
+        if !view.is_warm() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let counts = editor.thumbnails().counts();
+    let failed: Vec<String> = (drawable.iter())
+        .filter_map(|(path, id)| match editor.thumbnails().state(*id) {
+            Some(State::Shown(_)) => None,
+            other => Some(format!("{}: {other:?}", path.display())),
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    let shown = editor.thumbnails().state(texture);
+    assert!(matches!(shown, Some(State::Shown(thumbs::Shown::Native(_)))), "{texture}: {shown:?}");
+    assert_eq!(counts.shown as usize, drawable.len() + 1, "{counts:?}");
+    assert_eq!(counts.drawn as usize, drawable.len(), "each drawn once: {counts:?}");
+    let pipelines = view.stage().expect("stood").renderer.stats().pipelines;
+    assert_eq!(pipelines.first_use_builds, 0);
+    // Every build of the stage's renderer ran on the warm-up pool, its base pipelines among them, and the
+    // character's upload on the frame built nothing.
+    assert_eq!(pipelines.frame_thread_builds, 0, "{pipelines:?}");
+    assert_eq!(pipelines.prewarmed, pipelines.warmed_off_frame, "{pipelines:?}");
+}
+
+/// A script places the beacon, a prefab no cook has seen, where a ray through the viewport's middle meets the
+/// proving ground, and saves; the cook the save asks for lands, and the viewport's stage draws it, building nothing
+/// on first use and showing what a capture of the same layout on the new cook does. One undo gives back the zone's
+/// bytes.
+#[test]
+#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content --cook editor"]
+fn a_scripted_placement_from_the_browser_draws_after_its_cook() {
+    let (dir, plan) = cooked_copy("place_from_browser");
+    add_beacon(&dir);
+    let zone = dir.join("content/zones/proving_ground/proving_ground.zone.ron");
+    let original = std::fs::read_to_string(&zone).expect("the zone");
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let options = Options {
+        file: Some(zone.clone()),
+        content: Some(plan.packs.clone()),
+        link: None,
+        pipeline: None,
+        game: None,
+    };
+    let mut editor = Editor::new(options);
+    editor.cook_with(Box::new(Pipeline::new(plan.clone())));
+    editor.shell_mut().open(Pane::Viewport);
+    let mut harness = harness_on(&painter, editor, (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None);
+    let opened = zone_as_shown(&mut harness);
+
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let camera = *harness.state_mut().viewport().camera().expect("a frame's camera");
+    let ray = camera.ray(rect.center(), rect);
+    let script = dir.join(format!("place{SCRIPT_SUFFIX}"));
+    let commands = format!(
+        "PlaceAt(prefab: \"{BEACON_ID}\", from: {:?}, toward: {:?}), Save",
+        ray.origin.to_array(),
+        ray.direction.to_array()
+    )
+    .replace('[', "(")
+    .replace(']', ")");
+    std::fs::write(&script, format!("(version: 1, commands: [{commands}])")).expect("a script");
+    harness.state_mut().run_script(&Script::read(&script).expect("reads")).expect("runs");
+    let placed = sapphire_zone::ZoneDocument::from_ron(&std::fs::read_to_string(&zone).expect("saved"))
+        .expect("reads")
+        .placements
+        .last()
+        .cloned()
+        .expect("placed");
+    assert_eq!(placed.prefab.to_string(), BEACON_ID);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let note = harness.state_mut().viewport().note().map(ToOwned::to_owned);
+    assert!(note.as_deref().is_some_and(|note| note.starts_with("1 placements aren't drawn")), "{note:?}");
+
+    let waited = Stopwatch::start();
+    while harness.state().cooks_landed() == 0 {
+        assert!(
+            waited.elapsed().as_secs() < 300,
+            "the cook never landed: {:?}",
+            harness.state().cook_refusal()
+        );
+        harness.step();
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stats = harness.state().cook_stats().expect("a cook ran");
+    assert_eq!((stats.started, stats.cooks, stats.cooks_failed), (1, 1, 0));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the beacon draws, at {:?}", placed.at);
+    let draws = view.stage().expect("stood").renderer.stats();
+    assert_eq!(
+        draws.pipelines.first_use_builds,
+        0,
+        "{}",
+        view.stage().expect("stood").renderer.first_use_report()
+    );
+    let shell = painter.paint(&gpu, &harness);
+    // Where the pane is now: the top bar's cook and thumbnail counts can wrap it lower than before the cook.
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let outside = view.stage().expect("stood").show.outside;
+    let shown = zone_as_shown(&mut harness);
+    assert_eq!(shown.0.len(), opened.0.len() + 1, "one more laid out");
+    let (_, frame) = capture_zone(&gpu, &plan.packs, pixels, outside, &[opened, shown]);
+    keep(&frame, "zone_placed_beacon");
+    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+    // As the beacon's other test: the pane drew the cook's wait, the beacon missing, which temporal AA's history
+    // keeps.
+    assert!(
+        most <= 40 && count < all / 20,
+        "after the cook: {count} of {all} pixels differ, by up to {most}"
+    );
+
+    harness.state_mut().run(Command::Undo).expect("undoes");
+    assert_eq!(harness.state().current().expect("the zone").text(), original, "one undo is the file's bytes");
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
 }

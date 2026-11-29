@@ -228,6 +228,7 @@ fn saves(name: &str) -> Result<PathBuf, AppInitError> {
         zone: id(WARD),
         start: ZoneStart { checkpoint: Some(CHECKPOINT.to_owned()), cleared },
         flags: FlagValues::default(),
+        looks: Vec::new(),
     };
     let store = store(&dir);
     store.write(&store.snapshot(&saved).map_err(AppInitError::msg)?).map_err(AppInitError::msg)?;

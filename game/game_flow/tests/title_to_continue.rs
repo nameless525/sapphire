@@ -167,6 +167,7 @@ fn a_save_made_at_the_win_continues_without_winning_again() {
         zone: GROUND,
         start: ZoneStart { checkpoint: None, cleared: vec![CART_YARD] },
         flags: FlagValues::default(),
+        looks: Vec::new(),
     };
     store.write(&store.snapshot(&won).expect("snapshots")).expect("writes");
     let mut game = game(&dir);
@@ -214,6 +215,7 @@ fn a_beats_step_that_saves_nothing_allocates_nothing() {
         zone: WARD,
         start: ZoneStart { checkpoint: Some("court".to_owned()), cleared },
         flags: FlagValues::default(),
+        looks: Vec::new(),
     };
     store.write(&store.snapshot(&at_court).expect("snapshots")).expect("writes");
     let content =

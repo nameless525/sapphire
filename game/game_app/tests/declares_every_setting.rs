@@ -247,6 +247,7 @@ fn saves(n: usize) -> Result<PathBuf, AppInitError> {
         zone: id(WARD),
         start: ZoneStart { checkpoint: Some("court".to_owned()), cleared },
         flags: FlagValues::default(),
+        looks: Vec::new(),
     };
     let store = progress_store(&dir, |path, bytes| std::fs::write(path, bytes));
     store.write(&store.snapshot(&saved).map_err(AppInitError::msg)?).map_err(AppInitError::msg)?;

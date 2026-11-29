@@ -307,7 +307,11 @@ impl Game {
     fn act(&mut self, action: FlowAction<'static>) -> Option<FlowAction<'static>> {
         match action {
             FlowAction::NewProgress => {
-                let fresh = Progress::new_game(self.flow.document().zone);
+                // The looks the player chose stay theirs (M6 W19): a new game starts where the run does.
+                let mut fresh = Progress::new_game(self.flow.document().zone);
+                if let Some(progress) = &self.progress {
+                    fresh.looks.clone_from(&progress.looks);
+                }
                 self.keep(&fresh);
                 self.progress = Some(fresh);
                 None
@@ -387,6 +391,17 @@ impl Game {
             flags = next.flags.flags.len(),
             "saved"
         );
+        self.keep(&next);
+        self.progress = Some(next);
+    }
+
+    /// Keeps in the save that the playable kind `kind` wears `look` (M6 W19), `None` its own, once there's a
+    /// save: what a continue, a restart or the next launch puts on it again. The stage wears it.
+    pub fn wear(&mut self, kind: AssetId, look: Option<AssetId>) {
+        let Some(next) = self.progress.as_ref().and_then(|progress| progress.wearing(kind, look)) else {
+            return;
+        };
+        tracing::info!(target: LOG_TARGET, %kind, look = ?look, "a look is saved");
         self.keep(&next);
         self.progress = Some(next);
     }
@@ -660,5 +675,31 @@ mod tests {
         let restarting =
             FlowState::Restarting { run: Run::New, then: crate::flow::After::Playing, covered: false };
         assert_eq!(game.flow().state(), restarting);
+    }
+
+    /// M6 W19: a look worn is kept in the save once there's one, and a new game keeps the looks chosen.
+    #[test]
+    fn a_look_worn_is_saved_and_a_new_game_keeps_it() {
+        let document = FlowDocument::from_ron(TRIP_FLOW).expect("reads");
+        let zone = document.zone;
+        let content = FlowContent { document, registered: Vec::new() };
+        let mut game = Game::new(content, GameSetup::default()).expect("stands");
+        let (kind, look) = (AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16]));
+        game.wear(kind, Some(look));
+        assert_eq!(game.progress(), None, "no save to keep it in");
+        game.command(FlowCommand::NewGame);
+        let worn = |game: &Game| game.progress().and_then(|progress| progress.look(kind));
+        assert_eq!(worn(&game), None, "a new game's kinds wear their own");
+        game.wear(kind, Some(look));
+        assert_eq!(worn(&game), Some(look));
+        game.command(FlowCommand::Pause);
+        game.command(FlowCommand::ToTitle);
+        game.wipe(true, false);
+        game.command(FlowCommand::NewGame);
+        game.wipe(true, true);
+        let fresh = Progress::new_game(zone).wearing(kind, Some(look));
+        assert_eq!(game.progress(), fresh.as_ref(), "a new game's save, in the look chosen");
+        game.wear(kind, None);
+        assert_eq!(worn(&game), None, "and back to its own");
     }
 }

@@ -154,6 +154,7 @@ impl App for OutsideCaller {
             zone: id(WARD),
             start: ZoneStart { checkpoint: Some(CHECKPOINT.to_owned()), cleared },
             flags: FlagValues::default(),
+            looks: Vec::new(),
         };
         store.write(&store.snapshot(&saved).map_err(AppInitError::msg)?).map_err(AppInitError::msg)?;
 

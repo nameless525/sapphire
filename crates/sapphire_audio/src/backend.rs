@@ -282,6 +282,12 @@ pub trait AudioBackend {
     /// allocates for each stem.
     fn load_music(&mut self, tempo_bpm: f32, stems: &[StemStart], fade: Duration) -> Result<(), StartError>;
 
+    /// Whether the music [`Self::load_music`] readied can start with its sound (M6 U8b): every streamed stem's ring
+    /// holds its first frames, so none starts behind the clock. A decoded stem is always ready.
+    fn music_ready(&mut self) -> bool {
+        true
+    }
+
     /// Starts the music [`Self::load_music`] readied, from the mixer's next buffer.
     fn play_music(&mut self);
 

@@ -228,6 +228,8 @@ pub struct StreamStats {
     pub open: u32,
     /// The rings there are: [`MAX_STREAMS`] once a streamed sound has been added, and none before.
     pub rings: u32,
+    /// The rings a stream can open on now (M6 U8b): neither open nor given back and waiting for the worker to free.
+    pub free: u32,
     /// Buffers a streamed voice played silence for, its ring holding too little, all told: never one waiting for
     /// its first frames.
     pub underruns: u64,
@@ -390,6 +392,8 @@ impl Streams {
             open: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == OPEN).count()
                 as u32,
             rings: slots.len() as u32,
+            free: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == FREE).count()
+                as u32,
             underruns: slots.iter().map(|slot| slot.underruns.load(Ordering::Relaxed)).sum(),
             skipped: slots.iter().map(|slot| slot.skipped.load(Ordering::Relaxed)).sum(),
             encoded_bytes: 0,
@@ -505,6 +509,31 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+impl Stream {
+    /// A look at the stream from outside its voice (M6 U8b).
+    pub(crate) fn probe(&self) -> Probe {
+        Probe { slot: Arc::clone(&self.slot), generation: self.generation }
+    }
+}
+
+/// A look at a stream from outside its voice (M6 U8b): whether its first frames are in.
+pub(crate) struct Probe {
+    slot: Arc<Slot>,
+    generation: u64,
+}
+
+impl Probe {
+    /// Whether the stream's ring holds its first frames, or never will (it can't be decoded on, or its ring went
+    /// to another): what a clock waits for before its streamed voices start, so they start with their sound.
+    pub(crate) fn ready(&self) -> bool {
+        let slot = &self.slot;
+        slot.lease.load(Ordering::Acquire) >> 2 != self.generation
+            || slot.ring.started()
+            || slot.complete.load(Ordering::Acquire)
+            || slot.broken.load(Ordering::Relaxed)
     }
 }
 
@@ -708,6 +737,9 @@ impl Worker {
                 OPEN => {}
                 RELEASED => {
                     *filling = None;
+                    // A stream given back before a pass took up its request lets its sound go now, not when its
+                    // ring opens again.
+                    drop(slot.request.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
                     slot.lease.store(generation << 2 | FREE, Ordering::Release);
                     continue;
                 }

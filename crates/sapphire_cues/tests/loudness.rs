@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Bus, Cue};
@@ -26,8 +26,8 @@ use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::VoiceLines;
 use sapphire_audio::loudness::{Loudness, measure};
 use sapphire_audio::{
-    AudioFrame, AudioSystem, CueRng, DynamicRange, KiraBackend, LIMITER_CEILING_DB, Listener, MusicRequest,
-    OfflineOutput, PAUSE_SNAPSHOT,
+    AudioFrame, AudioSystem, CueRng, DynamicRange, Holding, KiraBackend, LIMITER_CEILING_DB, Listener,
+    MusicRequest, OfflineOutput, PAUSE_SNAPSHOT, SoundUses, UsedBy,
 };
 use sapphire_camera::{CameraDirector, CameraTuning};
 use sapphire_core::Name;
@@ -67,14 +67,15 @@ fn sources_in(folder: &Path, found: &mut HashMap<AssetId, PathBuf>) {
     }
 }
 
-/// What the shipped table plays, read from its sources: the documents as they ship and the sounds decoded.
+/// What the shipped table plays, read from its sources: the documents as they ship and the sounds cooked, with
+/// how the game holds each (M6 U8b), and decoded.
 struct Shipped {
     table: CueTable,
     mix: Mix,
     score: (AssetId, Score),
     voices: Vec<VoiceLines>,
     cues: Vec<(AssetId, Cue)>,
-    sounds: Vec<(AssetId, DecodedSound)>,
+    sounds: Vec<(AssetId, Arc<Sound>, Holding, DecodedSound)>,
     mouths: Vec<(AssetId, MouthCurve)>,
 }
 
@@ -97,37 +98,51 @@ static SHIPPED: LazyLock<Shipped> = LazyLock::new(|| {
     cue_ids.dedup();
     let cues: Vec<(AssetId, Cue)> =
         cue_ids.iter().map(|&id| (id, Cue::from_document(&text(id)).expect("a cue"))).collect();
+    // Each sound with whether its cue speaks, and how the game uses it, by the stage's rule (`SoundUses`): a cue
+    // the table names is an effect's, a voice line's too.
+    let effect_cues = table.sound_cues();
+    let users = cues
+        .iter()
+        .map(|(id, cue)| (UsedBy::of_cue(effect_cues.contains(id)), cue.sounds()))
+        .chain([(UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect())]);
+    let uses = SoundUses::of(users);
     let mut sound_ids: Vec<(AssetId, bool)> = cues
         .iter()
-        .flat_map(|(_, cue)| cue.sounds().into_iter().map(|sound| (sound, cue.bus == Bus::Voice)))
+        .flat_map(|(_, cue)| cue.sounds().into_iter().map(move |sound| (sound, cue.bus == Bus::Voice)))
+        .chain(score.stems.iter().map(|stem| (stem.sound, false)))
         .collect();
-    sound_ids.extend(score.stems.iter().map(|stem| (stem.sound, false)));
-    sound_ids.sort_unstable();
+    // A sound a voiced cue says is analyzed for its mouth.
+    sound_ids.sort_unstable_by_key(|&(id, voiced)| (id, !voiced));
     sound_ids.dedup_by_key(|(id, _)| *id);
     let mut sounds = Vec::new();
     let mut mouths = Vec::new();
     for (id, voiced) in sound_ids {
+        let used = uses.of_sound(id);
         let sound = Sound::from_vorbis(fs::read(&sources[&id]).expect("reads")).expect("a sound");
         let decoded = sound.decode().expect("decodes");
         if voiced {
             mouths.push((id, MouthCurve::analyze(&decoded)));
         }
-        sounds.push((id, decoded));
+        let holding = Holding::of(&sound, used);
+        sounds.push((id, Arc::new(sound), holding, decoded));
     }
     Shipped { table, mix, score: (score_id, score), voices, cues, sounds, mouths }
 });
 
-/// How the player hears it: the output profile, the dynamic range and the overall volume, a share of full.
+/// How the player hears it: the output profile, the dynamic range and the overall volume, a share of full; and
+/// whether every sound is decoded whole, as before M6 U8b, rather than the stems and lines streamed as the game
+/// holds them.
 #[derive(Clone, Copy, Debug)]
 struct Heard {
     profile: OutputProfile,
     range: DynamicRange,
     volume: f32,
+    decoded: bool,
 }
 
 impl Heard {
     const fn at(profile: OutputProfile, range: DynamicRange) -> Self {
-        Self { profile, range, volume: 1.0 }
+        Self { profile, range, volume: 1.0, decoded: false }
     }
 }
 
@@ -140,8 +155,12 @@ fn mixer(heard: Heard) -> AudioSystem<KiraBackend<OfflineOutput>> {
     audio.set_output_profile(heard.profile);
     audio.set_dynamic_range(heard.range);
     audio.set_volume(heard.volume);
-    for (id, sound) in &shipped.sounds {
-        audio.add_sound(*id, sound);
+    for (id, sound, holding, decoded) in &shipped.sounds {
+        if holding.streams() && !heard.decoded {
+            audio.add_streamed_sound(*id, Arc::clone(sound));
+        } else {
+            audio.add_sound(*id, decoded);
+        }
     }
     for (id, cue) in &shipped.cues {
         audio.add_cue(*id, cue.clone());
@@ -156,6 +175,14 @@ fn mixer(heard: Heard) -> AudioSystem<KiraBackend<OfflineOutput>> {
     }
     assert!(audio.set_voice_language("en"));
     audio
+}
+
+/// A frame's mix into `block`, the streams' rings filled first for the time a device's pace gives the audio-IO
+/// worker, since a render runs faster than real time.
+fn mix_into(audio: &mut AudioSystem<KiraBackend<OfflineOutput>>, block: &mut [f32]) {
+    // False with nothing streamed.
+    let _settled = audio.backend_mut().settle_streams();
+    audio.backend_mut().output_mut().render_into(block);
 }
 
 /// How long a session waits in the score's calm before the fight, and how long it's paused after.
@@ -191,7 +218,7 @@ fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
         for _ in 0..CALM_SECONDS * 60 {
             let frame = AudioFrame { snapshots, music: phase, ..AudioFrame::new(FRAME, Listener::default()) };
             audio.update(&frame, random);
-            audio.backend_mut().output_mut().render_into(&mut block);
+            mix_into(audio, &mut block);
             samples.extend_from_slice(&block);
         }
     };
@@ -229,7 +256,7 @@ fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
             ..AudioFrame::new(FRAME, listener)
         };
         audio.update(&frame, &mut random);
-        audio.backend_mut().output_mut().render_into(&mut block);
+        mix_into(&mut audio, &mut block);
         samples.extend_from_slice(&block);
         cues.end_frame(FRAME, &mut ());
     }
@@ -242,7 +269,7 @@ fn render(replay: &str, heard: Heard, session: bool) -> Vec<f32> {
 fn read(replay: &str, heard: Heard, session: bool) -> Loudness {
     let loudness = measure(&render(replay, heard, session), RATE);
     let what = if session { "a session of " } else { "" };
-    let Heard { profile, range, volume } = heard;
+    let Heard { profile, range, volume, .. } = heard;
     println!(
         "{what}{replay}, {profile:?}, {range:?}, volume {volume}: {:.2} LUFS, range {:.2} LU, true peak {:.2} dBTP, \
          {:.1} s",
@@ -281,6 +308,22 @@ fn each_fight_plays_at_its_profiles_loudness() {
         }
     }
     assert!(misses.is_empty(), "set the profile's `volume_db` in game.mix.ron:\n{}", misses.join("\n"));
+}
+
+/// M6 U8b: the stems and lines the game streams read as they did decoded whole, to the bit: a session of the dodge
+/// and its counter, the score's calm, the fight's music and the line ducking it, then the pause. And something
+/// streams.
+#[test]
+fn streaming_moves_no_reading() {
+    let streamed = SHIPPED.sounds.iter().filter(|(_, _, holding, _)| holding.streams()).count();
+    assert!(streamed >= SHIPPED.score.1.stems.len(), "{streamed} sounds stream: the stems at least");
+    let heard = Heard::at(OutputProfile::Home, DynamicRange::Wide);
+    let replay = REPLAYS[1];
+    let as_shipped = render(replay, heard, true);
+    let decoded = render(replay, Heard { decoded: true, ..heard }, true);
+    let first = as_shipped.iter().zip(&decoded).position(|(a, b)| a.to_bits() != b.to_bits());
+    assert_eq!(first, None, "{replay} streamed departs from decoded at a sample");
+    assert_eq!(measure(&as_shipped, RATE), measure(&decoded, RATE));
 }
 
 /// Night narrows a session's loudness range by at least 6 LU from Wide's, at home: the calm before the longest

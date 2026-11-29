@@ -122,6 +122,18 @@ impl Music {
         self.failed = None;
     }
 
+    /// The sounds of the stems the score `request` asks for would start, as [`Self::update`] would start it now if
+    /// the output plays (M6 U8b): none while it plays already, if it failed, or if it isn't loaded.
+    pub fn starting(&self, request: Option<MusicRequest<'_>>) -> impl Iterator<Item = AssetId> + '_ {
+        let score = request.map(|request| request.score).filter(|&score| {
+            self.playing.as_ref().is_none_or(|playing| playing.score != score) && self.failed != Some(score)
+        });
+        score
+            .and_then(|score| self.scores.get(&score))
+            .into_iter()
+            .flat_map(|loaded| loaded.score.stems.iter().map(|stem| stem.sound))
+    }
+
     /// One frame: starts, changes or ends the music as `request` asks. `plays` says whether the output
     /// would be heard, without which nothing starts.
     pub fn update(
@@ -139,7 +151,8 @@ impl Music {
         };
         match &mut self.playing {
             Some(playing) if playing.score == request.score => {
-                if !playing.started {
+                // A streamed stem's first frames first, so the first beat comes with its sound (M6 U8b).
+                if !playing.started && backend.music_ready() {
                     playing.started = true;
                     backend.play_music();
                 }
@@ -365,6 +378,87 @@ mod tests {
         );
         assert_eq!(system.stats().music_unknown_phases, 0);
         assert_eq!(system.stats().music_phase_changes, 2);
+    }
+
+    /// M6 U8b, after its second review: a backend with no rings (the mock, or a mixer that streams its own way) is
+    /// no pool. A score of streamed stems starts on it as a decoded one does, a frame after it loads, a streamed line
+    /// asked on its frame starts with it, and nothing is ended or held back for rings it hasn't got.
+    #[test]
+    fn a_backend_with_no_rings_starts_a_streamed_score() {
+        let mut system = system();
+        let cooked = std::sync::Arc::new(sapphire_assets::sound::Sound {
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 96_000,
+            vorbis: vec![0],
+            mouth: None,
+        });
+        for id in STEMS.into_iter().chain([LINE_EN]) {
+            system.add_streamed_sound(id, std::sync::Arc::clone(&cooked));
+        }
+        system.add_voice_lines(&voice_lines("en", LINE_EN)).unwrap();
+        assert!(system.set_voice_language("en"));
+        system.backend_mut().take_calls();
+        assert_eq!(system.stats().streams.rings, 0, "the mock has no rings");
+        // A streamed line asked on the score's frame: neither waits for the other, nor for rings.
+        let dodge = [LineRequest { line: LineKey::of("perfect-dodge"), target: CueTarget::Flat }];
+        let calls = update(&mut system, Some("waiting"), &dodge);
+        assert!(calls.contains(&MockCall::LoadMusic { tempo_bpm: 120.0, fade: Duration::ZERO }), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| matches!(call, MockCall::StartVoice { sound: LINE_EN, .. })),
+            "the line starts with the score: {calls:?}"
+        );
+        assert_eq!(update(&mut system, Some("waiting"), &[]), [MockCall::PlayMusic], "a frame later");
+        let stats = system.stats();
+        assert_eq!((stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit), (0, 0, 0));
+    }
+
+    /// M6 U8b, after its third review: the conversation's line starting on a stream is placed first, so it is ahead
+    /// of the frame's other asks for a ring: asked on the same frame as a streamed line, and after it in the frame's
+    /// voices, it is the one the backend starts first.
+    #[test]
+    fn the_conversations_streamed_line_is_placed_first() {
+        let mut system = system();
+        let cooked = std::sync::Arc::new(sapphire_assets::sound::Sound {
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 96_000,
+            vorbis: vec![0],
+            mouth: None,
+        });
+        for id in [LINE_EN, LINE_JA] {
+            system.add_streamed_sound(id, std::sync::Arc::clone(&cooked));
+        }
+        let lines = vec![
+            VoiceLine { key: "perfect-dodge".to_owned(), cue: LINE_EN },
+            VoiceLine { key: "talk".to_owned(), cue: LINE_JA },
+        ];
+        system.add_voice_lines(&VoiceLines { locale: "en".to_owned(), lines }).unwrap();
+        assert!(system.set_voice_language("en"));
+        system.backend_mut().take_calls();
+        let dodge = [LineRequest { line: LineKey::of("perfect-dodge"), target: CueTarget::Flat }];
+        let talk = crate::SpeechRequest {
+            line: LineKey::of("talk"),
+            serial: 1,
+            target: CueTarget::Flat,
+            held: false,
+        };
+        let frame = AudioFrame {
+            lines: &dodge,
+            speech: Some(talk),
+            ..AudioFrame::new(1.0 / 60.0, Listener::default())
+        };
+        system.update(&frame, &mut CueRng::new(1));
+        let started: Vec<AssetId> = system
+            .backend_mut()
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::StartVoice { sound, .. } => Some(sound),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, [LINE_JA, LINE_EN], "the conversation's line first");
     }
 
     #[test]

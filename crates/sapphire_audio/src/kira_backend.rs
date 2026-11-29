@@ -50,7 +50,7 @@ use crate::backend::{
 use crate::master::{DynamicRange, MasterBuilder, MasterControl};
 use crate::output::Output;
 use crate::room_reverb::{RoomHandle, RoomReverbBuilder, RoomTap};
-use crate::stream::{StreamStats, Streams};
+use crate::stream::{Probe, StreamStats, Streams};
 use crate::system::MAX_SLOTS;
 use crate::voice_sound::{LoopRegion, SoundStorage, Source, Start, Voice, VoiceHandle, VoiceSettings};
 
@@ -97,6 +97,8 @@ struct MixTracks {
 struct Music {
     clock: ClockHandle,
     stems: Vec<VoiceHandle>,
+    /// The streamed stems' streams, which the clock waits for (M6 U8b).
+    probes: Vec<Probe>,
 }
 
 impl Music {
@@ -106,6 +108,7 @@ impl Music {
             stem.stop(fade);
         }
         self.stems.clear();
+        self.probes.clear();
         self.clock.stop();
     }
 }
@@ -171,7 +174,11 @@ impl<O: Output> KiraBackend<O> {
             voices: std::iter::repeat_with(|| None).take(MAX_SLOTS).collect(),
             room,
             reverb_slots: 2,
-            music: Music { clock, stems: Vec::with_capacity(MAX_STEMS) },
+            music: Music {
+                clock,
+                stems: Vec::with_capacity(MAX_STEMS),
+                probes: Vec::with_capacity(MAX_STEMS),
+            },
             mono,
             master,
         })
@@ -637,6 +644,9 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
                     return Err(error);
                 }
             };
+            if let Source::Streamed { stream, .. } = &source {
+                self.music.probes.push(stream.probe());
+            }
             let voice = Voice {
                 source,
                 settings: VoiceSettings {
@@ -660,6 +670,10 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
             }
         }
         Ok(())
+    }
+
+    fn music_ready(&mut self) -> bool {
+        self.music.probes.iter().all(Probe::ready)
     }
 
     fn play_music(&mut self) {

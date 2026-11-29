@@ -53,6 +53,11 @@ impl Ring {
         self.read.store(0, Ordering::Relaxed);
     }
 
+    /// Whether anything has been written since its reset: its stream's first frames are in.
+    pub(crate) fn started(&self) -> bool {
+        self.written.load(Ordering::Acquire) > 0
+    }
+
     /// Its stream's channels.
     pub(crate) fn channels(&self) -> usize {
         self.channels.load(Ordering::Relaxed)

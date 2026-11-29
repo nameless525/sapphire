@@ -127,7 +127,8 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     a_tree_starts_as_a_list_does(play.allocations);
     curves_follow_with_no_allocation(play.allocations);
     every_voice_filtering_mixes_with_no_allocation();
-    music_changes_phase_with_no_allocation();
+    music_changes_phase_with_no_allocation(false);
+    music_changes_phase_with_no_allocation(true);
     the_mix_moves_with_no_allocation();
     voice_limits_place_with_no_allocation();
     rooms_cross_with_no_allocation(2);
@@ -620,8 +621,9 @@ fn every_voice_filtering_mixes_with_no_allocation() {
 
 const SCORE: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-000000000001");
 
-/// Four stems of a bar at 120 beats a minute, each in its own phase, so every change fades two.
-fn music_changes_phase_with_no_allocation() {
+/// Four stems of a bar at 120 beats a minute, each in its own phase, so every change fades two: decoded, and
+/// streamed as the game holds a score's stems (M6 U8b), the ward's own four, their rings filled before each frame.
+fn music_changes_phase_with_no_allocation(streamed: bool) {
     let stems: Vec<AssetId> =
         (0..4).map(|n| format!("5c0e0000-0000-4000-8000-0000000000a{n}").parse().unwrap()).collect();
     let score = Score {
@@ -635,8 +637,15 @@ fn music_changes_phase_with_no_allocation() {
     };
     let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
     let stem = DecodedSound { sample_rate: RATE, channels: 1, samples: vec![0.1; 2 * RATE as usize] };
-    for &id in &stems {
-        system.add_sound(id, &stem);
+    let music = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/audio/generated/music");
+    for (&id, name) in stems.iter().zip(["pad", "pulse", "drums", "bells"]) {
+        if streamed {
+            let vorbis = std::fs::read(music.join(format!("lantern_{name}.ogg"))).unwrap();
+            let sound = sapphire_assets::sound::Sound::from_vorbis(vorbis).unwrap();
+            system.add_streamed_sound(id, std::sync::Arc::new(sound));
+        } else {
+            system.add_sound(id, &stem);
+        }
     }
     system.add_score(SCORE, score);
     let mut rng = CueRng::new(1);
@@ -645,6 +654,7 @@ fn music_changes_phase_with_no_allocation() {
     let mut frame_at = |system: &mut AudioSystem<KiraBackend<OfflineOutput>>, phase: &str| {
         let music = Some(MusicRequest { score: SCORE, phase, instead: None });
         system.update(&AudioFrame { music, ..frame(&[], &[]) }, &mut rng);
+        assert_eq!(system.backend_mut().settle_streams(), streamed);
         system.backend_mut().output_mut().render_into(&mut buffer);
     };
     // Started, and round every phase twice: warm.
@@ -662,10 +672,15 @@ fn music_changes_phase_with_no_allocation() {
     });
     #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
     {
-        println!("eight phase changes and 240 frames of music: {} allocations", changing.allocations);
+        println!(
+            "eight phase changes and 240 frames of music (streamed {streamed}): {} allocations",
+            changing.allocations
+        );
     }
-    assert_eq!(system.stats().music_phase_changes, 15);
+    let stats = system.stats();
+    assert_eq!(stats.music_phase_changes, 15);
     assert_eq!(changing.allocations, 0, "a phase change or the music's mix allocated");
+    assert_eq!((stats.streams.open, stats.streams.underruns), (if streamed { 4 } else { 0 }, 0));
 }
 
 /// Voice limits (M6 U3) under a storm: 200 requests a frame against a group's limit, the tier's caps and the

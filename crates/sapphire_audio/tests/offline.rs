@@ -2,6 +2,7 @@
 //! samples. `AudioSystem`'s own decisions are tested against the mock, next to it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cpal::Sample;
 use sapphire_assets::AssetId;
@@ -11,7 +12,8 @@ use sapphire_assets::score::Score;
 use sapphire_assets::sound::{DecodedSound, Sound, decode_vorbis};
 use sapphire_audio::{
     AudioBackend, AudioFrame, AudioSystem, BusId, BusParams, CueRequest, CueRng, CueTarget, DeviceState,
-    KiraBackend, Listener, OfflineOutput, STOP_FADE, VoiceParams, VoiceSlot, VoiceStart,
+    Holding, KiraBackend, Listener, MAX_STREAMS, OfflineOutput, RING_SAMPLES, STOP_FADE, SoundUse, SoundUses,
+    UsedBy, VoiceParams, VoiceSlot, VoiceStart,
 };
 use sapphire_math::Vec3;
 
@@ -400,29 +402,57 @@ fn files_under(folder: &Path, suffix: &str) -> Vec<PathBuf> {
 
 /// Every sound the shipped cue documents (the game's and each voice language's) and scores play, by its file:
 /// each cue's tree and each score's stems, found by the sounds' sidecars' IDs. The set the M6 U1 note's
-/// numbers are of (fixed after its review: they were of a hand-kept list of 20).
-fn shipped_sounds(content: &Path) -> Vec<PathBuf> {
+/// numbers are of (fixed after its review: they were of a hand-kept list of 20). Each with how the game uses it
+/// (M6 U8b), by [`SoundUses`] and [`UsedBy::of_cue`], the stage's own mapping: a cue the shipped table names is an
+/// effect's, a voice line's too, and so is one no voice line says.
+fn shipped_sounds(content: &Path) -> Vec<(PathBuf, SoundUse)> {
     let read = |path: &Path| std::fs::read_to_string(path).expect("reads");
-    let mut by_id = std::collections::HashMap::new();
-    for sidecar in files_under(content, ".ogg.meta") {
-        let text = read(&sidecar);
+    let id_of = |sidecar: &Path| -> AssetId {
+        let text = read(sidecar);
         let id = text.split("id: \"").nth(1).and_then(|rest| rest.split('"').next()).expect("a sidecar's ID");
-        let id: AssetId = id.parse().expect("an ID");
-        by_id.insert(id, sidecar.with_extension(""));
+        id.parse().expect("an ID")
+    };
+    let by_id: std::collections::HashMap<AssetId, PathBuf> = files_under(content, ".ogg.meta")
+        .into_iter()
+        .map(|sidecar| (id_of(&sidecar), sidecar.with_extension("")))
+        .collect();
+    let mut line_cues = std::collections::HashSet::new();
+    for lines in files_under(content, ".voice.ron") {
+        let lines = sapphire_assets::voice::VoiceLines::from_document(&read(&lines)).expect("shipped lines");
+        line_cues.extend(lines.lines.iter().map(|line| line.cue));
     }
-    let mut played = std::collections::BTreeSet::new();
-    for cue in files_under(content, ".cue.ron") {
+    // The shipped cue table, which `sapphire_cues` compiles in: the cues it names, as the game reads them
+    // (`sound_cues`).
+    let table = read(&content.join("../crates/sapphire_cues/default_cues.ron"));
+    let tables: std::collections::HashSet<AssetId> = sapphire_assets::cue_table::CueTable::from_ron(&table)
+        .expect("the shipped table")
+        .sound_cues()
+        .into_iter()
+        .collect();
+    let mut users = Vec::new();
+    for path in files_under(content, ".cue.ron") {
         let cue =
-            Cue::from_document(&read(&cue)).unwrap_or_else(|error| panic!("{}: {error}", cue.display()));
-        played.extend(cue.sounds());
+            Cue::from_document(&read(&path)).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let id = id_of(&path.with_extension("ron.meta"));
+        // The game plays a cue through a table or a voice line: one no line says is a table's.
+        let in_a_table = tables.contains(&id) || !line_cues.contains(&id);
+        users.push((UsedBy::of_cue(in_a_table), cue.sounds()));
     }
     for score in files_under(content, ".score.ron") {
         let score = Score::from_document(&read(&score)).expect("a shipped score");
-        played.extend(score.stems.iter().map(|stem| stem.sound));
+        users.push((UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect()));
     }
+    let played: std::collections::BTreeSet<AssetId> =
+        users.iter().flat_map(|(_, sounds)| sounds.clone()).collect();
+    let uses = SoundUses::of(users);
     played
         .iter()
-        .map(|id| by_id.get(id).unwrap_or_else(|| panic!("{id} has no sound's sidecar")).clone())
+        .map(|&id| {
+            (
+                by_id.get(&id).unwrap_or_else(|| panic!("{id} has no sound's sidecar")).clone(),
+                uses.of_sound(id),
+            )
+        })
         .collect()
 }
 
@@ -434,7 +464,7 @@ fn the_shipped_sounds_take_half_the_memory_or_less() {
     let sounds = shipped_sounds(&content);
     let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("an offline mixer");
     let mut as_kira_frames = 0_u64;
-    for (n, path) in sounds.iter().enumerate() {
+    for (n, (path, _)) in sounds.iter().enumerate() {
         let vorbis = std::fs::read(path).expect("the sound is in the tree");
         let sound = decode_vorbis(&vorbis).expect("it decodes");
         as_kira_frames += sound.frames() as u64 * 8;
@@ -452,11 +482,55 @@ fn the_shipped_sounds_take_half_the_memory_or_less() {
     assert!(held * 2 <= as_kira_frames, "{held} bytes against {as_kira_frames}");
     // Replacing a sound counts it once, and removing it takes it away.
     let first: AssetId = "5c0e0000-0000-4000-8000-000000000000".parse().unwrap();
-    let again = decode_vorbis(&std::fs::read(&sounds[0]).unwrap()).unwrap();
+    let again = decode_vorbis(&std::fs::read(&sounds[0].0).unwrap()).unwrap();
     backend.add_sound(first, &again);
     assert_eq!(backend.decoded_bytes(), held);
     backend.remove_sound(first);
     assert!(backend.decoded_bytes() < held);
+}
+
+/// Decoded PCM held as the game holds it (M6 U8b, `Holding::of`): the shipped stems and the voice lines' longer
+/// takes streamed, the rest decoded, against every one decoded. The streams' rings are decoded audio the mixer
+/// holds, a fixed 1.5 MiB, so the saving is what the streamed sounds would take whole less that; it prints both.
+#[test]
+fn the_shipped_sounds_held_as_the_game_holds_them() {
+    let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let sounds = shipped_sounds(&content);
+    let mut whole = KiraBackend::<OfflineOutput>::new(RATE).expect("an offline mixer");
+    let mut held = KiraBackend::<OfflineOutput>::new(RATE).expect("an offline mixer");
+    let mut streamed = Vec::new();
+    for (n, (path, used)) in sounds.iter().enumerate() {
+        let id: AssetId = format!("5c0e0000-0000-4000-8000-{n:012x}").parse().unwrap();
+        let sound =
+            Sound::from_vorbis(std::fs::read(path).expect("the sound is in the tree")).expect("cooks");
+        let decoded = sound.decode().expect("it decodes");
+        whole.add_sound(id, &decoded);
+        let holding = Holding::of(&sound, *used);
+        if holding.streams() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            streamed.push((name, *used, sound.frames, decoded.frames()));
+            held.add_streamed_sound(id, Arc::new(sound));
+        } else {
+            held.add_sound(id, &decoded);
+        }
+    }
+    let (before, after) = (whole.decoded_bytes(), held.decoded_bytes());
+    let (rings, encoded) = (held.streams().ring_bytes, held.streams().encoded_bytes);
+    #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+    {
+        println!(
+            "the shipped sounds held as the game holds them: {} of {} streamed, {after} bytes decoded (the rings' \
+             {rings} among them) against {before} all decoded, and the streamed sounds' {encoded} cooked bytes the \
+             mixer holds, its one copy (the asset server lets its own go); streamed: {streamed:?}",
+            streamed.len(),
+            sounds.len()
+        );
+    }
+    assert!(encoded > 0, "the mixer holds the streamed sounds' cooked bytes");
+    let stems = sounds.iter().filter(|(_, used)| matches!(used, SoundUse::Loop { .. })).count();
+    assert!(stems >= 5 && streamed.len() > stems, "the ward's stems and some lines stream: {streamed:?}");
+    assert!(after < before, "{after} bytes held against {before} decoded");
+    assert_eq!(rings, (MAX_STREAMS * RING_SAMPLES * 4) as u64);
 }
 
 /// The whole path, frame by frame, as a game drives it.
@@ -635,10 +709,9 @@ mod through_the_system {
 /// decoded whole. An offline render runs far faster than real time, so it renders a block shorter than a ring at a
 /// time and lets the worker fill every ring between (`KiraBackend::settle_streams`), as a device's pace would.
 mod streams {
-    use std::sync::Arc;
     use std::time::Duration;
 
-    use sapphire_audio::{MAX_STREAMS, RING_SAMPLES, StartError};
+    use sapphire_audio::StartError;
 
     use super::*;
 

@@ -1,6 +1,6 @@
 //! [`AudioSystem`]: cues, lines and music in, voices out, once a frame.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -627,6 +627,19 @@ pub struct AudioSystem<B: AudioBackend> {
     order: Vec<u16>,
     /// Slots of voices told to end, kept until they have.
     ending: Vec<VoiceSlot>,
+    /// The sounds [`Self::add_streamed_sound`] made streamed (M6 U8b): each voice of one holds a ring.
+    streamed: HashSet<AssetId>,
+    /// Of [`Self::ending`], the slots of streamed lines ended to give their rings to a score or the conversation's
+    /// line (M6 U8b): rings on their way back.
+    yielded: Vec<VoiceSlot>,
+    /// The rings a score waits for this frame, every ring its stems take, while fewer are free (M6 U8b): it starts
+    /// once they are.
+    music_rings: usize,
+    /// The conversation's line waits for a ring (M6 U8b), refused one as it was placed.
+    speech_rings: bool,
+    /// While a score or the conversation's line waits for rings, no other voice opens a stream (M6 U8b): they're
+    /// theirs as they free.
+    rings_owed: bool,
     /// Slots no voice holds, as a stack.
     free_slots: Vec<VoiceSlot>,
     next_id: u64,
@@ -692,6 +705,11 @@ impl<B: AudioBackend> AudioSystem<B> {
             voices: Vec::with_capacity(MAX_LIVE + 1),
             order: Vec::with_capacity(MAX_LIVE + 1),
             ending: Vec::with_capacity(MAX_SLOTS),
+            streamed: HashSet::new(),
+            yielded: Vec::with_capacity(crate::MAX_STREAMS),
+            music_rings: 0,
+            speech_rings: false,
+            rings_owed: false,
             free_slots: (0..MAX_SLOTS as u32).rev().map(VoiceSlot).collect(),
             next_id: 0,
             caps: VoiceCaps::MAX,
@@ -848,6 +866,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn add_sound(&mut self, id: AssetId, sound: &DecodedSound) {
         let frames = sound.samples.len() / sound.channels.max(1) as usize;
         self.lengths.insert(id, frames as f64 / f64::from(sound.sample_rate.max(1)));
+        self.streamed.remove(&id);
         self.backend.add_sound(id, sound);
         self.stats.decoded_bytes = self.backend.decoded_bytes();
     }
@@ -857,6 +876,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// plays. Load-time work: the first one makes the rings and starts the audio-IO worker.
     pub fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>) {
         self.lengths.insert(id, f64::from(sound.frames) / f64::from(sound.sample_rate.max(1)));
+        self.streamed.insert(id);
         self.backend.add_streamed_sound(id, sound);
         self.stats.decoded_bytes = self.backend.decoded_bytes();
         self.stats.streams = self.backend.streams();
@@ -1055,7 +1075,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         self.follow_speech(frame.speech, state, &frame.listener, random);
-        self.music.update(frame.music, state.plays(), &mut self.backend);
+        self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
+        self.music.update(frame.music, state.plays() && self.music_rings == 0, &mut self.backend);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
         if state.plays() {
@@ -1174,10 +1195,12 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
             !finished
         });
+        let yielded = &mut self.yielded;
         self.ending.retain(|&slot| {
             let finished = backend.voice_finished(slot);
             if finished {
                 free_slots.push(slot);
+                yielded.retain(|&given| given != slot);
             }
             !finished
         });
@@ -1604,7 +1627,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Brings every voice up to date and decides which are mixed (M6 U3): ranked by [`standing`], the first
     /// [`VoiceCaps::real`] are real and the next [`VoiceCaps::virtual_voices`] that can wait are virtual, and the
     /// rest end. A voice going virtual fades out over [`VIRTUAL_FADE`] and one coming back fades in over it, where
-    /// it would be. Then the backend hears of each change, oldest voice first.
+    /// it would be. Then the backend hears of each change: the conversation's line starting on a stream first (M6
+    /// U8b), so it is ahead of the frame's other asks for a ring, then the rest, oldest voice first.
     fn place_voices(&mut self, listener: &Listener, rooms: &Rooms<'_>) {
         for index in 0..self.voices.len() {
             let voice = &self.voices[index];
@@ -1633,10 +1657,72 @@ impl<B: AudioBackend> AudioSystem<B> {
                 keeps[usize::from(index)] = true;
             }
         }
-        for index in 0..self.voices.len() {
+        self.rings_owed = self.music_rings > 0 || self.speech_rings;
+        self.speech_rings = false;
+        // The conversation's line starting on a stream is placed first, ahead of the frame's other asks for a ring.
+        let (voices, streamed) = (&self.voices, &self.streamed);
+        let speech = voices.iter().position(|voice| {
+            voice.protected && voice.mode == Mode::Asked && streamed.contains(&voice.sound)
+        });
+        if let Some(index) = speech {
             self.place(index, wants[index], keeps[index]);
         }
+        for index in (0..self.voices.len()).filter(|&index| Some(index) != speech) {
+            self.place(index, wants[index], keeps[index]);
+        }
+        self.yield_rings();
         self.voices.retain(Voice::live);
+    }
+
+    /// Every ring the stems of the score `music` would start take, if fewer are free (M6 U8b): the score waits for
+    /// them, as the one playing plays on, rather than failing for want of a ring. None if it starts now.
+    fn rings_for_music(&self, music: Option<MusicRequest<'_>>) -> usize {
+        let wanted = self.music.starting(music).filter(|sound| self.streamed.contains(sound)).count();
+        if wanted == 0 {
+            return 0;
+        }
+        // A backend with no rings (the mock, or a mixer streaming its own way) has no pool to wait for.
+        let StreamStats { rings, free, .. } = self.backend.streams();
+        if rings > 0 && wanted > free as usize { wanted } else { 0 }
+    }
+
+    /// Gives the rings a score or the conversation's line waits for (M6 U8b): when fewer are free or on their way
+    /// back than they want, the lowest-standing streamed voices other than the conversation's line end, as stolen
+    /// ones do, and give theirs. One that can wait goes virtual and comes back as rings free, counted in
+    /// `voices_virtualized`; a line under [`SHORTEST_VIRTUAL_SECONDS`] ends, counted in `voices_stolen`.
+    fn yield_rings(&mut self) {
+        let wanted = self.music_rings + usize::from(self.speech_rings);
+        if wanted == 0 {
+            return;
+        }
+        let StreamStats { rings, open, .. } = self.backend.streams();
+        if rings == 0 {
+            return;
+        }
+        // A ring given back but not yet freed is on its way too. The count can be off for a frame, and puts itself
+        // right the next: a yielded voice stopped but not yet reaped counts twice, and a voice going virtual by the
+        // caps, whose ring comes back after its fade, not at all.
+        let coming = rings.saturating_sub(open) as usize + self.yielded.len();
+        for _ in coming..wanted {
+            let (voices, streamed) = (&self.voices, &self.streamed);
+            let lowest = (0..voices.len())
+                .filter(|&index| {
+                    let voice = &voices[index];
+                    matches!(voice.mode, Mode::Real(_)) && !voice.protected && streamed.contains(&voice.sound)
+                })
+                .max_by(|&a, &b| standing(&voices[a], &voices[b]));
+            let Some(index) = lowest else { return };
+            let Mode::Real(slot) = voices[index].mode else { return };
+            let waits = voices[index].can_wait();
+            self.end_voice(index, STOP_FADE);
+            self.yielded.push(slot);
+            if waits {
+                self.voices[index].mode = Mode::Virtual;
+                self.stats.voices_virtualized += 1;
+            } else {
+                self.stats.voices_stolen += 1;
+            }
+        }
     }
 
     /// Takes the voice at `index` real if `real`, virtual if only `kept`, or ends it, telling the backend.
@@ -1712,8 +1798,14 @@ impl<B: AudioBackend> AudioSystem<B> {
         } else {
             once
         };
+        // A ring freeing is for the score or the conversation's line waiting for it.
+        let refused = self.rings_owed && !voice.protected && self.streamed.contains(&voice.sound);
         let result = match self.free_slots.pop() {
             None => Err(StartError::MixerFull),
+            Some(slot) if refused => {
+                self.free_slots.push(slot);
+                Err(StartError::MixerFull)
+            }
             Some(slot) => {
                 let started = self.backend.start_voice(slot, voice.sound, BusId::category(voice.bus), start);
                 if started.is_err() {
@@ -1732,6 +1824,15 @@ impl<B: AudioBackend> AudioSystem<B> {
                 } else {
                     self.stats.cues_played += u64::from(self.first_to_play(index));
                 }
+            }
+            // The conversation's line is never dropped for want of a ring: it waits to start, its playhead with it,
+            // while another streamed voice gives it one.
+            Err(StartError::MixerFull)
+                if voice.protected
+                    && self.streamed.contains(&voice.sound)
+                    && self.stats.streams.rings > 0 =>
+            {
+                self.speech_rings = true;
             }
             Err(StartError::MixerFull) if kept && voice.can_wait() => {
                 if !revived {

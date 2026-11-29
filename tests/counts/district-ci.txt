@@ -120,7 +120,9 @@ desktop-high-dusk | spot draws | not exercised
 desktop-high-dusk | spot load bytes | not exercised
 desktop-high-dusk | spot tiles cached | not exercised
 desktop-high-dusk | spot tiles redrawn | not exercised
+desktop-high-dusk | spring chains in wind | not exercised
 desktop-high-dusk | spring entries | not exercised
+desktop-high-dusk | spring rigs in wind | not exercised
 desktop-high-dusk | spring rigs stepped | not exercised
 desktop-high-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-dusk | streamed texture pool | not exercised
@@ -248,7 +250,9 @@ desktop-high-night | spot draws | not exercised
 desktop-high-night | spot load bytes | not exercised
 desktop-high-night | spot tiles cached | not exercised
 desktop-high-night | spot tiles redrawn | not exercised
+desktop-high-night | spring chains in wind | not exercised
 desktop-high-night | spring entries | not exercised
+desktop-high-night | spring rigs in wind | not exercised
 desktop-high-night | spring rigs stepped | not exercised
 desktop-high-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-night | streamed texture pool | not exercised
@@ -376,7 +380,9 @@ desktop-low-dusk | spot draws | not exercised
 desktop-low-dusk | spot load bytes | not exercised
 desktop-low-dusk | spot tiles cached | not exercised
 desktop-low-dusk | spot tiles redrawn | not exercised
+desktop-low-dusk | spring chains in wind | not exercised
 desktop-low-dusk | spring entries | not exercised
+desktop-low-dusk | spring rigs in wind | not exercised
 desktop-low-dusk | spring rigs stepped | not exercised
 desktop-low-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-dusk | streamed texture pool | not exercised
@@ -504,7 +510,9 @@ desktop-low-night | spot draws | not exercised
 desktop-low-night | spot load bytes | not exercised
 desktop-low-night | spot tiles cached | not exercised
 desktop-low-night | spot tiles redrawn | not exercised
+desktop-low-night | spring chains in wind | not exercised
 desktop-low-night | spring entries | not exercised
+desktop-low-night | spring rigs in wind | not exercised
 desktop-low-night | spring rigs stepped | not exercised
 desktop-low-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-night | streamed texture pool | not exercised
@@ -632,7 +640,9 @@ mobile-high-dusk | spot draws | not exercised
 mobile-high-dusk | spot load bytes | not exercised
 mobile-high-dusk | spot tiles cached | not exercised
 mobile-high-dusk | spot tiles redrawn | not exercised
+mobile-high-dusk | spring chains in wind | not exercised
 mobile-high-dusk | spring entries | not exercised
+mobile-high-dusk | spring rigs in wind | not exercised
 mobile-high-dusk | spring rigs stepped | not exercised
 mobile-high-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-high-dusk | streamed texture pool | not exercised
@@ -760,7 +770,9 @@ mobile-high-night | spot draws | not exercised
 mobile-high-night | spot load bytes | not exercised
 mobile-high-night | spot tiles cached | not exercised
 mobile-high-night | spot tiles redrawn | not exercised
+mobile-high-night | spring chains in wind | not exercised
 mobile-high-night | spring entries | not exercised
+mobile-high-night | spring rigs in wind | not exercised
 mobile-high-night | spring rigs stepped | not exercised
 mobile-high-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-high-night | streamed texture pool | not exercised
@@ -888,7 +900,9 @@ mobile-low-dusk | spot draws | not exercised
 mobile-low-dusk | spot load bytes | not exercised
 mobile-low-dusk | spot tiles cached | not exercised
 mobile-low-dusk | spot tiles redrawn | not exercised
+mobile-low-dusk | spring chains in wind | not exercised
 mobile-low-dusk | spring entries | not exercised
+mobile-low-dusk | spring rigs in wind | not exercised
 mobile-low-dusk | spring rigs stepped | not exercised
 mobile-low-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-low-dusk | streamed texture pool | not exercised
@@ -1016,7 +1030,9 @@ mobile-low-night | spot draws | not exercised
 mobile-low-night | spot load bytes | not exercised
 mobile-low-night | spot tiles cached | not exercised
 mobile-low-night | spot tiles redrawn | not exercised
+mobile-low-night | spring chains in wind | not exercised
 mobile-low-night | spring entries | not exercised
+mobile-low-night | spring rigs in wind | not exercised
 mobile-low-night | spring rigs stepped | not exercised
 mobile-low-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
 mobile-low-night | streamed texture pool | not exercised
@@ -1144,7 +1160,9 @@ nature-desktop-high-dusk | spot draws | not exercised
 nature-desktop-high-dusk | spot load bytes | not exercised
 nature-desktop-high-dusk | spot tiles cached | not exercised
 nature-desktop-high-dusk | spot tiles redrawn | not exercised
+nature-desktop-high-dusk | spring chains in wind | not exercised
 nature-desktop-high-dusk | spring entries | not exercised
+nature-desktop-high-dusk | spring rigs in wind | not exercised
 nature-desktop-high-dusk | spring rigs stepped | not exercised
 nature-desktop-high-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-high-dusk | streamed texture pool | not exercised
@@ -1272,7 +1290,9 @@ nature-desktop-low-dusk | spot draws | not exercised
 nature-desktop-low-dusk | spot load bytes | not exercised
 nature-desktop-low-dusk | spot tiles cached | not exercised
 nature-desktop-low-dusk | spot tiles redrawn | not exercised
+nature-desktop-low-dusk | spring chains in wind | not exercised
 nature-desktop-low-dusk | spring entries | not exercised
+nature-desktop-low-dusk | spring rigs in wind | not exercised
 nature-desktop-low-dusk | spring rigs stepped | not exercised
 nature-desktop-low-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-low-dusk | streamed texture pool | not exercised
@@ -1400,7 +1420,9 @@ nature-mobile-high-dusk | spot draws | not exercised
 nature-mobile-high-dusk | spot load bytes | not exercised
 nature-mobile-high-dusk | spot tiles cached | not exercised
 nature-mobile-high-dusk | spot tiles redrawn | not exercised
+nature-mobile-high-dusk | spring chains in wind | not exercised
 nature-mobile-high-dusk | spring entries | not exercised
+nature-mobile-high-dusk | spring rigs in wind | not exercised
 nature-mobile-high-dusk | spring rigs stepped | not exercised
 nature-mobile-high-dusk | streamed texture bytes | p50 25058149 p95 25058149 worst 25058149 total 28566289860
 nature-mobile-high-dusk | streamed texture pool | not exercised
@@ -1528,7 +1550,9 @@ nature-mobile-low-dusk | spot draws | not exercised
 nature-mobile-low-dusk | spot load bytes | not exercised
 nature-mobile-low-dusk | spot tiles cached | not exercised
 nature-mobile-low-dusk | spot tiles redrawn | not exercised
+nature-mobile-low-dusk | spring chains in wind | not exercised
 nature-mobile-low-dusk | spring entries | not exercised
+nature-mobile-low-dusk | spring rigs in wind | not exercised
 nature-mobile-low-dusk | spring rigs stepped | not exercised
 nature-mobile-low-dusk | streamed texture bytes | p50 25058149 p95 25058149 worst 25058149 total 28566289860
 nature-mobile-low-dusk | streamed texture pool | not exercised

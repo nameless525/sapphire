@@ -771,6 +771,29 @@
                 rows: ["cpu frame", "record", "render", "gpu wait"],
                 settles: ["J3"],
             ),
+            // Y3's measure first: `fight-springs` in a gust of 3.5 times the town's breeze (`--wind 3.5`), the springs
+            // leaning into the air by their chains' wind responses against the same gust with them kept out of it
+            // (`--spring-wind off`, the path from before the wind, to the bit), so only the springs' work differs.
+            // Y3's kill line reads Desktop-Low's worst secondary-motion frame; its count rows `spring rigs in wind`
+            // and `spring chains in wind` read on the gust arm (M6 Y3).
+            (
+                name: "fight-springs-wind",
+                about: "the district's fight in a 3.5x gust with hair and cloth leaning into the air against kept out of it",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "gust", args: ["--wind", "3.5"]),
+                    (name: "calm", args: ["--wind", "3.5", "--spring-wind", "off"]),
+                ],
+                rows: ["secondary motion", "cpu frame", "animation and ik"],
+                settles: ["Y3"],
+            ),
         ],
     ),
 )

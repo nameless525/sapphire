@@ -1125,6 +1125,7 @@ mod tests {
             "df-switches",
             "fight-springs",
             "fight-springs-interval",
+            "fight-springs-wind",
             "mh-ao-fight",
             "fight-pool",
             "received-slots",

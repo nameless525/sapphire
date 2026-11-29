@@ -102,6 +102,10 @@ pub(crate) struct Counted {
     pub clearance_solves: u32,
     pub clearance_parts: u32,
     pub clearance_whole: u32,
+    /// The air on hair and cloth (M6 Y3, `AnimStats`): characters whose springs stepped leaning into air that
+    /// isn't calm, each one sample of the wind field, and the chains it moved, all told.
+    pub wind_rigs: u32,
+    pub wind_chains: u32,
     /// A zone's ambient characters (M5 C10, `AmbientStats`): those standing, and of them those a view or
     /// its shadow shows.
     pub ambient_spawned: u32,
@@ -221,6 +225,8 @@ impl Counted {
             clearance_solves: anim.clearance_solves,
             clearance_parts: anim.clearance_parts,
             clearance_whole: anim.clearance_whole,
+            wind_rigs: anim.wind_rigs,
+            wind_chains: anim.wind_chains,
             ambient_spawned: ambient.spawned,
             ambient_in_view: ambient.in_view,
             ambient_middle_band: ambient.middle_band,
@@ -437,7 +443,7 @@ const GROUPS: [&str; 16] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10).
-pub(crate) const COUNT_ROWS: [CountRow; 121] = [
+pub(crate) const COUNT_ROWS: [CountRow; 123] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -582,6 +588,10 @@ pub(crate) const COUNT_ROWS: [CountRow; 121] = [
     row(ANIMATION, "clearance solves", |c| u64::from(c.clearance_solves)),
     row(ANIMATION, "clearance parts solved", |c| u64::from(c.clearance_parts)),
     row(ANIMATION, "clearance whole solves", |c| u64::from(c.clearance_whole)),
+    // The air on hair and cloth (M6 Y3): spec §3.2's "Springs' and cloth's wind" row's work, one field sample
+    // a rig.
+    row(ANIMATION, "spring rigs in wind", |c| u64::from(c.wind_rigs)),
+    row(ANIMATION, "spring chains in wind", |c| u64::from(c.wind_chains)),
     row(CROWD, "ambient characters spawned", |c| u64::from(c.ambient_spawned)),
     row(CROWD, "ambient characters in view", |c| u64::from(c.ambient_in_view)),
     // Of those in view, by animation band, and those holding springs, which none may (M5 C11).

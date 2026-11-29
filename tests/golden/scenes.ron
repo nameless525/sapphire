@@ -1630,6 +1630,19 @@
                        "--capture-step", "1"],
                 ci_seconds: (lavapipe: 14.6, warp: 34.2),
             ),
+            // A ragdoll (M6 A10) dropped as its idle starts, tipped back onto the paving, settled and asleep
+            // inside its 3 s: every limb on the stone and none through it, each bone turned only as far as
+            // its joint's limits let it, and the pose's own bounds frame its shadow and outline. A ragdoll
+            // steps only on the frames the stage evaluates, so the capture draws 45 of them 4 ticks apart
+            // (2.9 s at 15 frames a second, the solver's longest frame) for the drop to reach its sleep.
+            (
+                name: "lookdev-ragdoll-floor",
+                ticks: 200,
+                args: ["--springs", "off", "--look-dev", "down", "--clip", "idle", "--clip-in-place",
+                       "--ragdoll-drop", "floor", "--time-of-day", "17",
+                       "--tier", "desktop-high", "--ao", "off", "--capture-frames", "45",
+                       "--capture-step", "4"],
+            ),
             // A defeat (M2 N4) through the graph, after its move has ended: the character is on its back
             // where `death_back` has left it, eyes shut, and nothing's breathing. Its whole body is past the
             // cooked sphere, so this is posed bounds' frame: under a low sun its shadow is one piece on the

@@ -251,6 +251,7 @@ impl Options {
             display: OffscreenDisplay::default(),
             shadow_cache: None,
             local_air: None,
+            spring_wind: None,
         }
     }
 }
@@ -352,6 +353,7 @@ mod tests {
                 display: OffscreenDisplay::default(),
                 shadow_cache: None,
                 local_air: None,
+                spring_wind: None,
             }
         );
         assert!(!options.saves());

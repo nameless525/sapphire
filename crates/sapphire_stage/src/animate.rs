@@ -41,8 +41,8 @@ use sapphire_anim::{
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Frustum, Mat4, Sphere, Vec3};
-use sapphire_render::CameraData;
 use sapphire_render::quality::TierId;
+use sapphire_render::{CameraData, WindField};
 use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_world::light_rig::CharacterLightRig;
 
@@ -62,6 +62,50 @@ const _: () = assert!(SPRING_TICK_HZ == TICK_HZ, "springs count the ticks clocks
 /// takes to be off screen. Hair that wakes as this sphere reaches the frame starts out of sight.
 pub(crate) const CHARACTER_REACH: f32 = 1.5;
 
+/// The air springs lean into this frame (M6 Y3): the last frame's wind field, which the frame's packet resolved
+/// from the zone's wind, the weather's over it and the volumes chosen for the camera, at this frame's presented
+/// time. A frame poses its characters before it writes its packet, so the field is one frame old, and the gusts
+/// and turbulence are on time. Each character with chains that lean into it samples it once, at the middle of its
+/// body ([`SpringView::air`]). Calm, as a scene starts and as `--spring-wind off` keeps it, the springs step as they
+/// did before the wind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringAir {
+    field: WindField,
+    seconds: f64,
+}
+
+impl SpringAir {
+    /// No air.
+    pub const CALM: Self = Self { field: WindField::CALM, seconds: 0.0 };
+
+    /// `field` at `seconds` of presentation time (`FramePacket::time_seconds`'s clock).
+    #[must_use]
+    pub fn new(field: WindField, seconds: f64) -> Self {
+        Self { field, seconds }
+    }
+
+    /// The air at `position` in the world.
+    #[must_use]
+    pub fn at(&self, position: Vec3) -> Vec3 {
+        if self.field == WindField::CALM { Vec3::ZERO } else { self.field.sample(position, self.seconds) }
+    }
+
+    /// The air `springs` lean into, for a character standing as `transform` and `figure` say: the air at the
+    /// middle of its body, sampled only for springs with a chain that leans into it, and zero for the rest.
+    pub(crate) fn on(&self, springs: &SpringBones, transform: &Mat4, figure: &Figure) -> Vec3 {
+        if springs.wind_chains() == 0 {
+            return Vec3::ZERO;
+        }
+        self.at(transform.transform_point3((figure.head + figure.feet) * 0.5))
+    }
+}
+
+impl Default for SpringAir {
+    fn default() -> Self {
+        Self::CALM
+    }
+}
+
 /// Where a stand playing on a clock of its own stands this frame, for [`ClipPlayer::pose_at`] (M5 L10).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StandFrame {
@@ -73,6 +117,8 @@ pub(crate) struct StandFrame {
     pub(crate) clearance: Option<u32>,
     /// How its springs enter ([`SpringBones::set_entry`], M6 J1).
     pub(crate) entry: SpringEntry,
+    /// The air it stands in (M6 Y3, [`SpringFrame::wind`]).
+    pub(crate) wind: Vec3,
 }
 
 impl StandFrame {
@@ -87,7 +133,13 @@ impl StandFrame {
             substeps: quality.substeps,
             clearance: quality.clearance.interval_at(reach),
             entry: SpringEntry::Settle,
+            wind: Vec3::ZERO,
         }
+    }
+
+    /// The same stand in air `wind`.
+    pub(crate) fn in_air(self, wind: Vec3) -> Self {
+        Self { wind, ..self }
     }
 }
 
@@ -212,13 +264,28 @@ pub struct SpringView {
     schedule: SpringSchedule,
     /// Whether the springs lie on the ground under the feet.
     floor: bool,
+    /// The air they lean into (M6 Y3).
+    air: SpringAir,
 }
 
 impl SpringView {
-    pub(crate) fn new(camera: &CameraData, quality: SpringQuality, frame: u64, floor: bool) -> Self {
+    pub(crate) fn new(
+        camera: &CameraData,
+        quality: SpringQuality,
+        frame: u64,
+        floor: bool,
+        air: SpringAir,
+    ) -> Self {
         let frustum = Frustum::from_view_proj(&(camera.proj * camera.view));
         let schedule = SpringSchedule::new(frame, quality.stagger);
-        Self { frustum, eye: camera.position, quality, schedule, floor }
+        Self { frustum, eye: camera.position, quality, schedule, floor, air }
+    }
+
+    /// The air `springs` lean into this frame, for a character standing as `transform` and `figure` say:
+    /// the frame's air at the middle of its body ([`SpringAir`]), sampled only for springs with a chain that
+    /// leans into it, and zero for the rest (M6 Y3).
+    pub(crate) fn air(&self, springs: &SpringBones, transform: &Mat4, figure: &Figure) -> Vec3 {
+        self.air.on(springs, transform, figure)
     }
 
     /// Puts the character `key` names into this frame's rotation. Enter every character with springs
@@ -468,7 +535,7 @@ impl ClipPlayer {
         render: &mut RenderPose,
         figure: &mut Figure,
     ) {
-        let StandFrame { ticks, world_from_model, substeps, clearance, entry } = stand;
+        let StandFrame { ticks, world_from_model, substeps, clearance, entry, wind } = stand;
         if !self.fits(clip, render) {
             return;
         }
@@ -484,7 +551,7 @@ impl ClipPlayer {
                 ticks,
                 pose_moved: true,
                 active: true,
-                wind: Vec3::ZERO,
+                wind,
             };
             springs.update(&mut self.pose, &frame);
         }
@@ -582,11 +649,28 @@ impl ClipPlayer {
         self.springs.as_mut().is_some_and(|springs| view.decide(springs, transform, figure, key, true))
     }
 
-    /// Whether running springs have anything to do at `ticks` on a frame whose pose didn't move.
-    pub(crate) fn springs_due(&self, ticks: f64, transform: &RenderTransform) -> bool {
+    /// Whether running springs have anything to do at `ticks` in air `wind` on a frame whose pose didn't
+    /// move.
+    pub(crate) fn springs_due(&self, ticks: f64, transform: &RenderTransform, wind: Vec3) -> bool {
         self.springs
             .as_ref()
-            .is_some_and(|springs| springs.is_due(ticks, &Affine3A::from_mat4(transform.0), Vec3::ZERO))
+            .is_some_and(|springs| springs.is_due(ticks, &Affine3A::from_mat4(transform.0), wind))
+    }
+
+    /// The air its springs lean into this frame where `view` sees it (M6 Y3, [`SpringView::air`]): zero
+    /// without springs.
+    pub(crate) fn springs_air(
+        &self,
+        view: &SpringView,
+        transform: &RenderTransform,
+        figure: &Figure,
+    ) -> Vec3 {
+        self.springs_air_at(&view.air, &transform.0, figure)
+    }
+
+    /// The same in `air`, for a stand no view decides (a cut-in's).
+    pub(crate) fn springs_air_at(&self, air: &SpringAir, transform: &Mat4, figure: &Figure) -> Vec3 {
+        self.springs.as_ref().map_or(Vec3::ZERO, |springs| air.on(springs, transform, figure))
     }
 
     /// How many sub-steps a tick its springs run: `None` without any.
@@ -617,6 +701,8 @@ pub(crate) struct Evaluation<'a> {
     pub(crate) springs_run: bool,
     /// Whether its springs lie on the ground under its feet ([`SpringView::floor`]).
     pub(crate) floor: bool,
+    /// The air its springs lean into ([`ClipPlayer::springs_air`], M6 Y3).
+    pub(crate) wind: Vec3,
     /// What its springs did.
     pub(crate) spring_work: SpringWork,
     pub(crate) spring_time: Duration,
@@ -681,7 +767,7 @@ impl Evaluation<'_> {
         if let Some(springs) = &mut player.springs {
             let started = Stopwatch::start();
             // On the ground its IK's feet stand on, while they show at all (M5 C2).
-            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0), Vec3::ZERO);
+            let due = moved || springs.is_due(self.ticks, &Affine3A::from_mat4(self.transform.0), self.wind);
             if self.springs_run && due && springs.pace() != SpringPace::Wait {
                 let ik = player.ik.as_ref().filter(|ik| self.floor && ik.feet_weight() > 0.0);
                 springs.set_floor(ik.and_then(|ik| ik.spring_floor(&mut player.pose, self.transform.0)));
@@ -691,7 +777,7 @@ impl Evaluation<'_> {
                 ticks: self.ticks,
                 pose_moved: moved,
                 active: self.springs_run,
-                wind: Vec3::ZERO,
+                wind: self.wind,
             };
             self.spring_work = springs.update(&mut player.pose, &frame);
             self.spring_time = started.elapsed();

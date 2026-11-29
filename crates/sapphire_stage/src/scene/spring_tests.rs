@@ -5,7 +5,7 @@ use core::f32::consts::{FRAC_1_SQRT_2, PI};
 
 use sapphire_anim::{
     CharacterPose, Clip, Joint, JointTransform, PackedRotation, RotationTrack, Skeleton, SpringBones,
-    SpringQuality, Substeps, VectorRange, VectorTrack,
+    SpringQuality, Substeps, VectorRange, VectorTrack, WindResponse,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::clip::{DEFAULT_RATE, RootMotion};
@@ -88,6 +88,11 @@ fn held() -> Clip {
 }
 
 fn player(springs: bool) -> ClipPlayer {
+    player_leaning(springs, 0.0)
+}
+
+/// [`player`] with its strand leaning into the air by `response` (M6 Y3).
+fn player_leaning(springs: bool, response: f32) -> ClipPlayer {
     let skeleton_bytes = skeleton().to_cooked().expect("cooked");
     let skeleton = Skeleton::read(&skeleton_bytes).expect("a valid skeleton");
     let binds: Vec<SkinBind> = (0..JOINTS as u16)
@@ -115,7 +120,11 @@ fn player(springs: bool) -> ClipPlayer {
     };
     let rig_bytes = rig.to_cooked().expect("cooked");
     let rig = CharacterRig::read(&rig_bytes).expect("a valid rig");
-    let made = SpringBones::new(rig, &pose);
+    let made = SpringBones::new(rig, &pose).map(|mut made| {
+        let responses = [WindResponse { chains: vec!["strand".into()], response }];
+        made.set_wind(rig, if response > 0.0 { &responses } else { &[] }).expect("it has a strand");
+        made
+    });
     let rest = CharacterPose::new(skeleton, &[], &[], Vec::new());
     ClipPlayer::new(pose, FigureJoints::of_joints(&rest, 2, 0.0, [3, 4]))
         .with_springs(made)
@@ -148,6 +157,7 @@ fn stage(springs: bool) -> Scene {
 
 /// One frame: the palette its packet sends, if it sends one.
 fn frame(scene: &mut Scene, clip: &ArchivedClip, alpha: f32) -> Option<Vec<[f32; 12]>> {
+    scene.take_spring_air(alpha);
     scene.animate_clip(Some((clip, 0)), alpha);
     let id = extract::instance_id(scene.character);
     let packet = scene.frame_packet(alpha, Some((1920, 1080)), &mut ());
@@ -461,4 +471,41 @@ fn a_new_version_of_the_character_keeps_the_motion() {
     // Its motion carries to a thread, as each job's does.
     fn sends<T: Send>(_: &T) {}
     sends(&new);
+}
+
+/// Air on the springs through a scene (M6 Y3): in a gust, a strand that leans moves off the path it takes
+/// in calm air and the stats count it; with the scene's spring wind off, or a strand with no response, every
+/// palette is the bits of the strand that doesn't lean.
+#[test]
+fn a_gust_moves_a_strand_that_leans_and_spring_wind_off_is_the_calm_path() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let clip = Clip::read(&bytes).expect("a valid clip");
+    let bytes = held().to_cooked().expect("cooked");
+    let held = Clip::read(&bytes).expect("a valid clip");
+    let gust = Wind { direction: Vec3::X, strength: 3.5, gustiness: 0.3 };
+    let mut leaning = stage_playing(player_leaning(true, 0.3));
+    let mut pinned = stage_playing(player_leaning(true, 0.3));
+    pinned.set_spring_wind(false);
+    let mut plain = stage(true);
+    for scene in [&mut leaning, &mut pinned, &mut plain] {
+        scene.set_wind(gust);
+    }
+    let (mut moved, mut counted) = (false, false);
+    for at in 0..180 {
+        let clip = if at < 45 { clip } else { held };
+        let ours = tick(&mut leaning, clip);
+        let calm = tick(&mut plain, clip);
+        assert_eq!(tick(&mut pinned, clip), calm, "pinned off at {at}");
+        let (stats, off) = (leaning.anim_stats(), pinned.anim_stats());
+        assert_eq!((off.wind_rigs, off.wind_chains), (0, 0));
+        assert_eq!(plain.anim_stats().wind_chains, 0);
+        if stats.spring_substeps > 0 && at > 0 {
+            assert_eq!((stats.wind_rigs, stats.wind_chains), (1, 1), "at {at}");
+            counted = true;
+        }
+        if let (Some(ours), Some(calm)) = (ours, calm) {
+            moved |= strand_end(&ours).distance(strand_end(&calm)) > 0.01;
+        }
+    }
+    assert!(counted && moved, "the gust moved the strand: {moved}, counted: {counted}");
 }

@@ -1102,6 +1102,8 @@ impl Scene {
                 place: transform,
                 springs_run: false,
                 floor: false,
+                // A crowd holds no springs (M5 C11), so no air.
+                wind: Vec3::ZERO,
                 evaluated: false,
                 spring_work: sapphire_anim::SpringWork::default(),
                 spring_time: Duration::ZERO,

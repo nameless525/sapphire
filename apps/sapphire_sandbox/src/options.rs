@@ -65,6 +65,7 @@ Common options:
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
+  --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
   --look-dev <scene>        Select a look-development scene
   --day <file>              The look-dev town's day (a partial one over it), from this document
@@ -456,6 +457,11 @@ pub(crate) struct Options {
     /// (M5 C2). On unless it says off; a golden from before it pins it off. Needs `--clip`, `--graph` or
     /// `--arena`.
     pub spring_floor: Option<bool>,
+    /// `--spring-wind on|off`: whether hair and cloth lean into the frame's wind field, by each chain's wind
+    /// response (M6 Y3). On unless it says off; off is the path from before the wind, to the bit, which a
+    /// golden from before it pins and `fight-springs-wind`'s calm arm runs. Needs `--clip`, `--graph`,
+    /// `--arena`, `--zone` or `--game`.
+    pub spring_wind: Option<bool>,
     /// `--spring-interval <ticks>`: the ticks between solves of a character's clothes' clearance near the
     /// camera, close-ups too, in place of the tier's (`ClearanceQuality::interval` and `close`, M6 B9: J1's
     /// probe prices Desktop-High's at 2 against 1, which is every tick). Presentation only, as the springs
@@ -1597,6 +1603,13 @@ impl Options {
                         other => return Err(format!("--spring-floor expects on or off, got {other:?}")),
                     });
                 }
+                "--spring-wind" => {
+                    options.spring_wind = Some(match value("--spring-wind")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--spring-wind expects on or off, got {other:?}")),
+                    });
+                }
                 "--anim-levels" => {
                     options.anim_levels = Some(match value("--anim-levels")?.as_str() {
                         "on" => true,
@@ -2392,6 +2405,18 @@ impl Options {
         {
             return Err(
                 "--spring-floor lays springs on the ground: it needs --clip, --graph or --arena".to_owned()
+            );
+        }
+        if options.spring_wind.is_some()
+            && options.clip.is_none()
+            && options.graph.is_none()
+            && options.arena.is_none()
+            && options.zone.is_none()
+            && options.game.is_none()
+        {
+            return Err(
+                "--spring-wind leans springs into the air: it needs --clip, --graph, --arena, --zone or --game"
+                    .to_owned(),
             );
         }
         if (options.anim_levels.is_some() || options.anim_jobs.is_some()) && options.arena.is_none() {
@@ -3527,6 +3552,11 @@ mod tests {
         assert_eq!(parse(&floor).unwrap().0.spring_floor, Some(false));
         assert_eq!(parse(&["--look-dev", "down", "--graph", "defeat"]).unwrap().0.spring_floor, None);
         assert!(parse(&["--look-dev", "hero", "--spring-floor", "on"]).unwrap_err().contains("--graph"));
+        let calm = ["--arena", "--wind", "3.5", "--spring-wind", "off"];
+        assert_eq!(parse(&calm).unwrap().0.spring_wind, Some(false));
+        assert_eq!(parse(&["--look-dev", "hero", "--clip", "idle"]).unwrap().0.spring_wind, None);
+        assert!(parse(&["--look-dev", "hero", "--spring-wind", "on"]).unwrap_err().contains("--arena"));
+        assert!(parse(&["--arena", "--spring-wind", "gusty"]).unwrap_err().contains("on or off"));
         let crowd = ["--arena", "--anim-levels", "off", "--anim-jobs", "on"];
         let crowd = parse(&crowd).unwrap().0;
         assert_eq!((crowd.anim_levels, crowd.anim_jobs), (Some(false), Some(true)));

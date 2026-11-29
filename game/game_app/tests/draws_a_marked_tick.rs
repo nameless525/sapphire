@@ -46,6 +46,7 @@ fn draw(platform: &Platform, at_tick: u64, frames: u32) -> Result<Vec<u64>, AppI
         display: OffscreenDisplay::default(),
         shadow_cache: None,
         local_air: None,
+        spring_wind: None,
     };
     let mut ticks = Vec::new();
     capture_with(platform.host(), show, &first, &capture, None, |stage| ticks.extend(run_tick(stage)))?;

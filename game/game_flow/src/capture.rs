@@ -78,6 +78,10 @@ pub struct GameCapture {
     /// the field pins it off, as the sandbox's `--local-air` does for its own scenes. As with
     /// [`shadow_cache`](Self::shadow_cache), a capture that boots refuses it.
     pub local_air: Option<LocalAir>,
+    /// Whether hair and cloth lean into the wind field's air, if not as they do (M6 Y3): a golden from before
+    /// the springs' wind pins it off, as the sandbox's `--spring-wind` does for its own scenes. As with
+    /// [`shadow_cache`](Self::shadow_cache), a capture that boots refuses it.
+    pub spring_wind: Option<bool>,
 }
 
 /// A capture's last frame.
@@ -117,9 +121,9 @@ pub fn capture_with(
     show.stand_for(capture.display);
     let gpu = headless_gpu()?;
     let (mut stage, boot) = if capture.boot {
-        if capture.shadow_cache.is_some() || capture.local_air.is_some() {
+        if capture.shadow_cache.is_some() || capture.local_air.is_some() || capture.spring_wind.is_some() {
             return Err(AppInitError::msg(
-                "a capture that boots takes the tier's shadow cascades and local air as they are",
+                "a capture that boots takes the tier's shadow cascades, local air and springs' wind as they are",
             ));
         }
         let mut boot = Boot::start(host, Arc::new(gpu), FORMAT, capture.quality, show, first)?;
@@ -140,6 +144,9 @@ pub fn capture_with(
         let combat = show.shown.fight.prepare_stock_combat(first, &mut content)?;
         let mut stage = Stage::new_with_content(gpu, desc, content)?.with_show(show);
         let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
+        if let Some(wind) = capture.spring_wind {
+            scene.set_spring_wind(wind);
+        }
         show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;
         (Box::new(stage), None)
     };

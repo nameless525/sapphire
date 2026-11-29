@@ -280,6 +280,10 @@
 //! - `--spring-floor on|off` (with `--clip`, `--graph` or `--arena`): lays springs and cloth on the ground
 //!   the feet's IK probes find, on by default (M5 C2). Scenes from before it whose springs touch the
 //!   ground pin it off; `lookdev-death-back-springs` shows it.
+//! - `--spring-wind on|off` (with `--clip`, `--graph`, `--arena`, `--zone` or `--game`): leans hair and cloth
+//!   into the frame's wind field by each chain's wind response, on by default (M6 Y3). Off is the path from
+//!   before the wind, to the bit: scenes from before it whose springs stand in a breeze pin it off;
+//!   `lookdev-idle-gust` shows it, and `fight-springs-wind`'s calm arm prices it.
 //! - `--spring-interval <ticks>` (with `--arena`): solves a fight's characters' clothes' clearance every `ticks`
 //!   ticks near the camera, close-ups too, in place of the tier's (M6 B9, `ClearanceQuality::interval`:
 //!   Desktop-High's 1, Desktop-Low's 4 and the phones' 8 since M6 J1), for J1's probe of a coarser interval.

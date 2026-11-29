@@ -644,6 +644,12 @@ impl GraphDriver {
         self.springs.as_mut().is_some_and(|springs| view.decide(springs, transform, figure, key, level))
     }
 
+    /// The air its springs lean into this frame where `view` sees it (M6 Y3, [`SpringView::air`]): zero
+    /// without springs.
+    pub(crate) fn springs_air(&self, view: &SpringView, transform: &Mat4, figure: &Figure) -> Vec3 {
+        self.springs.as_ref().map_or(Vec3::ZERO, |springs| view.air(springs, transform, figure))
+    }
+
     /// Whether it has springs, which a frame enters in its rotation ([`SpringView::enter`]).
     pub fn has_springs(&self) -> bool {
         self.springs.is_some()
@@ -667,7 +673,7 @@ impl GraphDriver {
         let Some(springs) = &mut self.springs else { return (SpringWork::default(), Duration::ZERO) };
         let started = Stopwatch::start();
         // A waiting frame steps nothing, and a resting one does nothing, so they need no ground.
-        let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model, Vec3::ZERO);
+        let due = frame.pose_moved || springs.is_due(frame.ticks, &frame.world_from_model, frame.wind);
         if frame.active && due && springs.pace() != SpringPace::Wait {
             let ground = floor.filter(|_| grounded).zip(self.ik.as_ref());
             springs.set_floor(ground.and_then(|(place, ik)| ik.spring_floor(self.player.pose_mut(), place)));
@@ -755,6 +761,8 @@ pub struct GraphEvaluation<'a> {
     pub(crate) springs_run: bool,
     /// Whether its springs lie on the ground under its feet ([`SpringView::floor`]).
     pub(crate) floor: bool,
+    /// The air its springs lean into ([`GraphDriver::springs_air`], M6 Y3).
+    pub(crate) wind: Vec3,
     pub evaluated: bool,
     pub spring_work: SpringWork,
     pub spring_time: Duration,
@@ -782,6 +790,7 @@ impl<'a> GraphEvaluation<'a> {
         key: SpringKey,
     ) -> Self {
         let springs_run = driver.springs_run(view, &RenderTransform(place), &figure, key);
+        let wind = if springs_run { driver.springs_air(view, &place, &figure) } else { Vec3::ZERO };
         Self {
             driver,
             render,
@@ -792,6 +801,7 @@ impl<'a> GraphEvaluation<'a> {
             place,
             springs_run,
             floor: view.floor(),
+            wind,
             evaluated: false,
             spring_work: SpringWork::default(),
             spring_time: Duration::ZERO,
@@ -846,7 +856,7 @@ impl<'a> GraphEvaluation<'a> {
             ticks: self.input.ticks,
             pose_moved: posed,
             active: self.springs_run,
-            wind: Vec3::ZERO,
+            wind: self.wind,
         };
         let floor = self.floor.then_some(self.place);
         (self.spring_work, self.spring_time) =

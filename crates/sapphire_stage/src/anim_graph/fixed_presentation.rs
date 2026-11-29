@@ -180,12 +180,14 @@ impl FixedBodyRenderer {
         self.last_pose = key;
         self.last_eyes = eyes;
         let ticks = self.impact_release.map_or_else(|| body_now, |(_, ticks)| ticks);
+        // The air on the body as presented, as every other character's (M6 Y3): springs are presentation.
+        let wind = if active { driver.springs_air(view, &Mat4::from(root), figure) } else { Vec3::ZERO };
         let frame = SpringFrame {
             world_from_model: Affine3A::from_mat4(Mat4::from(root)),
             ticks,
             pose_moved,
             active,
-            wind: Vec3::ZERO,
+            wind,
         };
         let (springs, elapsed) = driver.run_springs(
             &frame,

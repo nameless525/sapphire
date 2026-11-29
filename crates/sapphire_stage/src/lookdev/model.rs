@@ -147,6 +147,8 @@ pub fn hold(
             if let Some(mut springs) = SpringBones::new(rig_view, &pose) {
                 let world_from_model = Affine3A::from_mat4(place * root);
                 for tick in 0..=SETTLE_TICKS {
+                    // Settled once for a portrait that never moves again, before any frame has air: calm, so the
+                    // face is drawn as it was authored (M6 Y3).
                     let frame = SpringFrame {
                         world_from_model,
                         ticks: f64::from(tick),

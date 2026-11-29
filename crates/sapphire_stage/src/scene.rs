@@ -132,7 +132,7 @@ use sapphire_world::weather::{WeatherClock, WeatherPlan, WeatherSystem};
 use crate::LOG_TARGET;
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation, GraphShow};
 use crate::anim_levels::{AnimLevels, LevelView, anim_levels};
-use crate::animate::{ClipPlayer, Evaluation, SpringKey, SpringRole, SpringView, spring_quality};
+use crate::animate::{ClipPlayer, Evaluation, SpringAir, SpringKey, SpringRole, SpringView, spring_quality};
 use crate::audio::SceneSound;
 use crate::content::Content;
 use crate::content::GraphKey;
@@ -635,6 +635,10 @@ pub struct Scene {
     spring_turn: u64,
     /// Whether springs lie on the ground under the feet ([`Self::set_spring_floor`]).
     spring_floor: bool,
+    /// Whether springs lean into the air ([`Self::set_spring_wind`], M6 Y3), and the air they lean into this
+    /// frame, which [`Self::animate`] takes from the last packet's wind field.
+    spring_wind: bool,
+    spring_air: SpringAir,
     /// How many characters the look-dev character takes turns with, itself among them, or 0 to lead
     /// ([`Self::set_spring_turns`]).
     spring_turns: u32,
@@ -837,6 +841,8 @@ impl Scene {
             graph_fell: false,
             spring_turn: 0,
             spring_floor: true,
+            spring_wind: true,
+            spring_air: SpringAir::CALM,
             spring_turns: 0,
             anim_levels: AnimLevels::DESKTOP_HIGH,
             anim_levels_on: true,
@@ -1952,6 +1958,7 @@ impl Scene {
     /// per frame (the module docs).
     pub fn animate(&mut self, content: &Content, alpha: f32, show: &mut impl SceneShow) {
         self.spring_turn = self.spring_turn.wrapping_add(1);
+        self.take_spring_air(alpha);
         if self.animating {
             self.animate_clip(content.clip(), alpha);
         }
@@ -1960,6 +1967,17 @@ impl Scene {
         }
         show.animate(self, content, alpha);
         self.animate_ambient(content, alpha);
+    }
+
+    /// Takes the air the springs lean into this frame (M6 Y3): the last packet's wind field, which the packet
+    /// this frame writes will carry, at this frame's presented time; calm with [`Self::set_spring_wind`] off.
+    fn take_spring_air(&mut self, alpha: f32) {
+        self.spring_air = if self.spring_wind {
+            let clock = &self.ecs.world().resource::<WorldClock>().0;
+            SpringAir::new(self.packet().wind, clock.presented_ticks(alpha) / f64::from(TICK_HZ))
+        } else {
+            SpringAir::CALM
+        };
     }
 
     /// Plays the show's frame on the character. Allocates nothing: the show has one character, so
@@ -1975,7 +1993,13 @@ impl Scene {
         let travel = show.travel(alpha);
         let world = self.ecs.world_mut();
         let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
-        let mut view = SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor);
+        let mut view = SpringView::new(
+            &camera,
+            self.spring_quality,
+            self.spring_turn,
+            self.spring_floor,
+            self.spring_air,
+        );
         let key = look_dev_key(&mut view, self.spring_turns);
         if let Ok((mut driver, render, figure, rig, mut transform)) =
             self.graph_players.get_mut(world, self.character)
@@ -1999,6 +2023,8 @@ impl Scene {
                     fall.ask(DeathFall::shipped().throw(blow.as_ref(), &transform.0));
                     fall.take_slot(&mut self.ragdoll_slots);
                 }
+                let wind =
+                    if springs_run { driver.springs_air(&view, &transform.0, &figure) } else { Vec3::ZERO };
                 let mut job = GraphEvaluation {
                     driver,
                     render,
@@ -2009,6 +2035,7 @@ impl Scene {
                     place: transform.0,
                     springs_run,
                     floor: view.floor(),
+                    wind,
                     evaluated: false,
                     spring_work: SpringWork::default(),
                     spring_time: Duration::ZERO,
@@ -2056,7 +2083,13 @@ impl Scene {
         if let Some((clip, version)) = clip {
             let world = self.ecs.world_mut();
             let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
-            let mut view = SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor);
+            let mut view = SpringView::new(
+                &camera,
+                self.spring_quality,
+                self.spring_turn,
+                self.spring_floor,
+                self.spring_air,
+            );
             let key = look_dev_key(&mut view, self.spring_turns);
             for (mut player, clock, render, figure, rig, transform) in self.players.iter_mut(world) {
                 stats.characters += 1;
@@ -2071,9 +2104,11 @@ impl Scene {
                 }
                 let position = player.next_position(clip, version, ticks, transform.0);
                 let springs_run = player.springs_run(&view, &transform, &figure, key);
+                let wind =
+                    if springs_run { player.springs_air(&view, &transform, &figure) } else { Vec3::ZERO };
                 if position.is_none()
                     && !player.ragdoll_due(&transform.0)
-                    && !(springs_run && player.springs_due(ticks, &transform))
+                    && !(springs_run && player.springs_due(ticks, &transform, wind))
                 {
                     continue;
                 }
@@ -2093,6 +2128,7 @@ impl Scene {
                     ticks,
                     springs_run,
                     floor: view.floor(),
+                    wind,
                     spring_work: SpringWork::default(),
                     spring_time: Duration::ZERO,
                     ragdoll_quality: ragdoll_quality(self.tier),
@@ -2183,6 +2219,13 @@ impl Scene {
     /// unless told otherwise. A golden from before it pins it off.
     pub fn set_spring_floor(&mut self, floor: bool) {
         self.spring_floor = floor;
+    }
+
+    /// Leans springs into the frame's air, or keeps them in calm air, from the next frame on (M6 Y3,
+    /// `--spring-wind`): on unless told otherwise. Off is the path from before the wind, to the bit, which a
+    /// golden from before it pins and the probe's calm arm runs. Nothing the simulation reads moves either way.
+    pub fn set_spring_wind(&mut self, wind: bool) {
+        self.spring_wind = wind;
     }
 
     /// Puts the character playing a clip or a graph here in a rotation of `characters`, itself the first,
@@ -2360,7 +2403,9 @@ impl Scene {
         let ticks = f64::from(seconds.max(0.0)) * f64::from(TICK_HZ);
         let place = transform.0;
         let stand = &mut *stand;
-        let frame = crate::animate::StandFrame::new(ticks, place, &self.spring_quality, stand.reach);
+        let wind = stand.player.springs_air_at(&self.spring_air, &place, &figure);
+        let frame =
+            crate::animate::StandFrame::new(ticks, place, &self.spring_quality, stand.reach).in_air(wind);
         stand.player.pose_at(clip, position, frame, &mut render, &mut figure);
         rig.head = figure.head;
         let framed = stand.framed_joint().and_then(|joint| stand.player.joint_position(joint));
@@ -2440,7 +2485,7 @@ impl Scene {
     /// the tier's quality.
     pub fn spring_view(&self) -> SpringView {
         let camera = self.camera().camera_data(self.aspect);
-        SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor)
+        SpringView::new(&camera, self.spring_quality, self.spring_turn, self.spring_floor, self.spring_air)
     }
 
     /// Says what animation did in this frame, for a show that evaluates its own (rule R9).

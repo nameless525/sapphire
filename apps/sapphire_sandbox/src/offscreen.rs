@@ -92,7 +92,7 @@ impl App for OffscreenApp {
                     path,
                     game,
                     frame,
-                    (quality, options.shadow_cache, options.local_air),
+                    (quality, options.shadow_cache, options.local_air, options.spring_wind),
                 )?;
             }
             OffscreenMode::Capture { path, ticks, frames } => {
@@ -491,6 +491,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             show.fight.show.set_effect_scale(scale);
         }
         scene.set_spring_floor(options.spring_floor != Some(false));
+        scene.set_spring_wind(options.spring_wind != Some(false));
         scene.set_spring_turns(options.spring_turns.unwrap_or(0));
         scene.set_anim_levels_on(options.anim_levels != Some(false));
         scene.set_anim_jobs(options.anim_jobs != Some(false));

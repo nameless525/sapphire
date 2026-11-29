@@ -231,6 +231,7 @@ impl App for SandboxApp {
         let mut scene =
             Box::new(Scene::with_character(renderer.character, renderer.character_bounds, options.skinned));
         scene.set_spring_floor(options.spring_floor != Some(false));
+        scene.set_spring_wind(options.spring_wind != Some(false));
         scene.set_spring_turns(options.spring_turns.unwrap_or(0));
         scene.set_anim_levels_on(options.anim_levels != Some(false));
         scene.set_anim_jobs(options.anim_jobs != Some(false));

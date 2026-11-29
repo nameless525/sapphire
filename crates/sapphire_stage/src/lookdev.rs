@@ -949,9 +949,9 @@ fn springs_of(
     Some(springs)
 }
 
-/// Makes `springs`, made from `rig`, move by `motion`: its tuning and its cloth, in place, so tails stay where
-/// they are (a hot reload of the motion, M5 C4). A sheet the rig can't wear, which loading the motion checked
-/// already, is warned of and left off.
+/// Makes `springs`, made from `rig`, move by `motion`: its tuning, its cloth and its chains' wind responses (M6
+/// Y3), in place, so tails stay where they are (a hot reload of the motion, M5 C4). A sheet the rig can't wear,
+/// or a response for a chain it lacks, which loading the motion checked already, is warned of and left off.
 pub(crate) fn wear_motion(
     springs: &mut SpringBones,
     motion: &sapphire_anim::CharacterMotion,
@@ -962,6 +962,10 @@ pub(crate) fn wear_motion(
         tracing::warn!(target: LOG_TARGET, %error, "the character wears its chains as springs alone");
         // An error leaves what it had: off, rather than a sheet of another motion.
         let _ = springs.set_cloth(rig, &[]);
+    }
+    // An error leaves every chain out of the air.
+    if let Err(error) = springs.set_wind(rig, &motion.wind) {
+        tracing::warn!(target: LOG_TARGET, %error, "the character's chains keep out of the air");
     }
 }
 

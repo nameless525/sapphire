@@ -29,6 +29,7 @@ mod killed_fragments;
 mod level_switches;
 mod levels;
 mod lost_frames;
+mod one_prepass;
 mod runs;
 mod scale_views;
 mod sequences;
@@ -609,12 +610,25 @@ fn mesh_relative_indices_draw_every_mesh() {
     assert_eq!(stats.mesh_pool_bytes, 4 * sphere_bytes);
 }
 
-/// The mean of each channel's absolute difference, in 8-bit steps, and how many pixels differ by
-/// more than `threshold` steps in some channel.
+/// The mean of each channel's absolute difference, in 8-bit steps, and how many texels differ by
+/// more than `threshold` steps in some channel: all four bytes of each, since a target's fourth
+/// channel can carry data (an ID's high byte, a mask).
 fn difference(a: &[[u8; 4]], b: &[[u8; 4]], threshold: u8) -> (f64, usize) {
-    let total: u64 = a.iter().zip(b).flat_map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c])))).sum();
-    let differing = a.iter().zip(b).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > threshold)).count();
-    (total as f64 / (3 * a.len()) as f64, differing)
+    channel_difference(a, b, threshold, 4)
+}
+
+/// [`difference`] over red, green and blue alone: for a lit color whose alpha means nothing.
+fn color_difference(a: &[[u8; 4]], b: &[[u8; 4]], threshold: u8) -> (f64, usize) {
+    channel_difference(a, b, threshold, 3)
+}
+
+fn channel_difference(a: &[[u8; 4]], b: &[[u8; 4]], threshold: u8, channels: usize) -> (f64, usize) {
+    assert_eq!(a.len(), b.len(), "the same size");
+    let total: u64 =
+        a.iter().zip(b).flat_map(|(a, b)| (0..channels).map(|c| u64::from(a[c].abs_diff(b[c])))).sum();
+    let differing =
+        a.iter().zip(b).filter(|(a, b)| (0..channels).any(|c| a[c].abs_diff(b[c]) > threshold)).count();
+    (total as f64 / (channels * a.len()) as f64, differing)
 }
 
 #[test]
@@ -662,7 +676,7 @@ fn quantized_meshes_match_their_f32_reference() {
     };
     let reference = render(PositionFormat::Float32);
     let quantized = render(PositionFormat::Unorm16);
-    let (mean, differing) = difference(&reference, &quantized, 8);
+    let (mean, differing) = color_difference(&reference, &quantized, 8);
     eprintln!("quantized vs f32 positions: mean {mean:.4} steps, {differing} pixels differ by more than 8");
     // Positions are within 13 µm here, under 1/1000 of a pixel, so only a few silhouette pixels
     // whose MSAA samples sit right on an edge may flip (4 of 76 800 on an M5).
@@ -777,7 +791,7 @@ fn skinned_meshes_draw_in_bind_pose_until_posed() {
     let (rest_pixels, rest_stats) = render(&skinned, None);
     assert!(rest_pixels == plain_pixels, "never posed: the bind pose, and the default morph weight unused");
     let (identity_pixels, identity_stats) = render(&skinned, Some(vec![Affine3A::IDENTITY; 2]));
-    let (mean, differing) = difference(&plain_pixels, &identity_pixels, 8);
+    let (mean, differing) = color_difference(&plain_pixels, &identity_pixels, 8);
     eprintln!(
         "identity palette vs unskinned: mean {mean:.4} steps, {differing} pixels differ by more than 8"
     );
@@ -832,13 +846,13 @@ fn posed_skins_and_morphs_match_the_same_mesh_deformed_on_the_cpu() {
     {
         let gpu_pixels = render(&skinned, Some((palette.clone(), weights.clone())));
         let cpu_pixels = render(&skinned_on_the_cpu(&skinned, &palette, &weights), None);
-        let (mean, differing) = difference(&cpu_pixels, &gpu_pixels, 8);
+        let (mean, differing) = color_difference(&cpu_pixels, &gpu_pixels, 8);
         eprintln!(
             "{weights:?}: GPU vs CPU deformation: mean {mean:.4} steps, {differing} pixels differ by more than 8"
         );
         assert!(mean < 0.1 && differing <= 30, "mean {mean} steps, {differing} pixels");
         let bind = render(&sphere(material.clone()), None);
-        assert!(difference(&bind, &gpu_pixels, 8).1 > 200, "the pose moved the sphere");
+        assert!(color_difference(&bind, &gpu_pixels, 8).1 > 200, "the pose moved the sphere");
     }
 }
 

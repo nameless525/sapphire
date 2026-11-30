@@ -227,6 +227,8 @@ pub(super) struct Side {
     /// The character prepass's depth and IDs, the scene prepass's depth, normals, outlines and
     /// velocity (where the tier writes it).
     reads: [Readback; 6],
+    /// Whether the fading listed characters with a twin stand 1 cm off it ([`Self::untie_fading_twins`]).
+    untied: bool,
 }
 
 impl Side {
@@ -254,7 +256,15 @@ impl Side {
             })
             .collect();
         let reads = std::array::from_fn(|_| Readback::new(gpu, SIZE));
-        Self { frames, handles, reads }
+        Self { frames, handles, reads, untied: false }
+    }
+
+    /// Moves each fading listed character that has an unlisted twin 1 cm along z, so the two no
+    /// longer tie exactly in depth anywhere (M6 F4: `render::one_prepass`, whose exactness test
+    /// draws the scene without that tie and whose tie test with it).
+    pub(super) fn untie_fading_twins(mut self) -> Self {
+        self.untied = true;
+        self
     }
 
     /// Draws the scene at `scale` of the target's size from the next frame (1 from [`Self::new`]).
@@ -296,7 +306,14 @@ impl Side {
             packet.instances.changed.push(instance(COVERING, self.handles[kinds + 2], tied));
             packet.instances.changed.push(instance(TIED, self.handles[kinds + 1], tied));
             for id in 0..SCATTERED {
-                packet.instances.changed.push(instance(id, self.handles[mesh(id)], place(id)));
+                // The party below: every third instance listed, one in four of them fading.
+                let fading_twin = id % 3 == 0 && id % 4 == 0 && id % 5 == 0;
+                let at = if self.untied && fading_twin {
+                    Mat4::from_translation(Vec3::new(0.0, 0.0, 0.01)) * place(id)
+                } else {
+                    place(id)
+                };
+                packet.instances.changed.push(instance(id, self.handles[mesh(id)], at));
                 if id % 5 == 0 {
                     packet.instances.changed.push(instance(TWINS + id, self.handles[mesh(id)], place(id)));
                 }

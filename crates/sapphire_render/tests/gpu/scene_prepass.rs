@@ -15,7 +15,7 @@ use sapphire_assets::texture::Swizzle;
 use sapphire_core::debug_draw::{Color, DebugLine, Depth};
 use sapphire_render::debug_view::DebugView;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
-use sapphire_render::quality::{LadderState, OptionalPass, Rung, TierId, TierTable};
+use sapphire_render::quality::{LadderState, OptionalPass, OptionalPasses, Rung, TierId, TierTable};
 use sapphire_render::{
     CameraData, DirectionalLight, FramePacketRing, InstanceId, MeshInstance, PipelineInventory,
     RenderSettings, Renderer, SCENE_PREPASS, ViewData,
@@ -142,6 +142,24 @@ impl Frames {
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
         self.read_back()
+    }
+
+    /// A frame with no view: prepared and its empty graph executed, never recorded (`record` needs a main view), as a
+    /// host runs one while nothing is shown. The pool counts it as a frame, so it evicts what no frame uses.
+    fn render_viewless(&mut self) {
+        let packet = self.packets.begin();
+        packet.instances.changed.append(&mut self.added);
+        let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        self.renderer.prepare(&self.gpu, self.packets.current());
+        self.graph.execute(&self.gpu, FrameGraph::new()).expect("an empty graph");
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    /// The textures and views the renderer's user holds, as RC-3's test counts them (`fog.rs`).
+    fn held(&self) -> (usize, usize) {
+        let report = self.gpu.instance().raw().generate_report().expect("a wgpu-core backend");
+        (report.hub.textures.num_kept_from_user, report.hub.texture_views.num_kept_from_user)
     }
 
     fn read_back(&self) -> Vec<u8> {
@@ -279,6 +297,73 @@ fn mobile_high_sheds_the_scene_prepass_with_gtao() {
     frames.render(&[]);
     assert!(frames.prepass_ran() && frames.ran(AMBIENT), "both come back at the top");
     assert_eq!(frames.pipelines(), built, "and build nothing coming back");
+}
+
+/// What Mobile-High's renderer holds ([`Frames::held`]) after four frames that share the scene prepass, and again
+/// after a stretch past the pool's eviction: shed to `shed`, or with no view at all if `shed` is `None`.
+fn held_across(settings: RenderSettings, shed: Option<OptionalPasses>) -> ((usize, usize), (usize, usize)) {
+    let mut frames = Frames::new(settings);
+    frames.add_every_kind();
+    for _ in 0..4 {
+        frames.render(&[]);
+    }
+    let sharing = frames.held();
+    if let Some(shed) = shed {
+        frames.renderer.set_shed(shed).expect("sheds in place");
+    }
+    for _ in 0..sapphire_rhi::EVICT_AFTER_FRAMES + 8 {
+        match shed {
+            Some(_) => {
+                frames.render(&[]);
+            }
+            None => frames.render_viewless(),
+        }
+    }
+    (sharing, frames.held())
+}
+
+/// Mobile-High's settings, and its twin's that never shares the pass (`measure_separate_prepasses`).
+fn mobile_high_and_twin() -> (RenderSettings, RenderSettings) {
+    let settings = TierTable::shipped().get(TierId::MobileHigh).render_settings();
+    (settings, RenderSettings { measure_separate_prepasses: true, ..settings })
+}
+
+/// The unpacking triangle's cached group (M6 F4) lets `character values` go with the pass. While Mobile-High's
+/// frames share the pass the renderer holds a texture and a view more than its twin; once the ladder sheds GTAO
+/// they share nothing, the pool evicts the colour, and it holds what the twin holds. A group kept past the shed
+/// would hold one texture and one view more.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_shed_lets_the_shared_colour_go() {
+    let table = TierTable::shipped();
+    let tier = table.get(TierId::MobileHigh);
+    let depth = 1 + tier
+        .ladder
+        .iter()
+        .position(|rung| matches!(rung, Rung::Shed(passes) if passes.contains(&OptionalPass::Gtao)))
+        .expect("Mobile-High's ladder sheds GTAO");
+    let shed = LadderState::of(&tier.ladder[..depth]).shed;
+    let (settings, twin) = mobile_high_and_twin();
+    let (shared, separate) = (held_across(settings, Some(shed)), held_across(twin, Some(shed)));
+    assert!(
+        shared.0.0 > separate.0.0 && shared.0.1 > separate.0.1,
+        "sharing holds more: {shared:?} {separate:?}"
+    );
+    assert_eq!(shared.1, separate.1, "textures and views held after the shed");
+}
+
+/// As [`a_shed_lets_the_shared_colour_go`], past a stretch of frames with no view: `prepare` lets the group go
+/// beside the fog cards' (`no_view`), since nothing records while the pool still evicts.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_stretch_with_no_view_lets_the_shared_colour_go() {
+    let (settings, twin) = mobile_high_and_twin();
+    let (shared, separate) = (held_across(settings, None), held_across(twin, None));
+    assert!(
+        shared.0.0 > separate.0.0 && shared.0.1 > separate.0.1,
+        "sharing holds more: {shared:?} {separate:?}"
+    );
+    assert_eq!(shared.1, separate.1, "textures and views held after a stretch with no view");
 }
 
 /// Debug lines read the pass: their first frame on Mobile-Low builds it for all that's drawn and tests

@@ -202,11 +202,15 @@ pub struct FrameCounts {
     /// The spot lights' shadows (M5 L16): every tile of the spot layer drawn this frame, the tiles'
     /// clears among its calls where the pass loads the layer.
     pub spots: PassCounts,
+    /// The triangle that unpacks the characters' depth and IDs from the scene prepass's character
+    /// section (M6 F4): one fullscreen triangle on a frame that draws the characters there, none on
+    /// one that draws the two passes, so the character prepass's own counts are the same either way.
+    pub character_unpack: PassCounts,
 }
 
 impl FrameCounts {
     /// Every pass, with the name a bench's row gives it.
-    pub fn passes(&self) -> [(&'static str, &PassCounts); 10 + MAX_CASCADES + MAX_INSETS] {
+    pub fn passes(&self) -> [(&'static str, &PassCounts); 11 + MAX_CASCADES + MAX_INSETS] {
         let [c0, c1, c2, c3] = &self.cascades;
         let [i0, i1] = &self.insets;
         [
@@ -226,6 +230,7 @@ impl FrameCounts {
             ("ui", &self.ui),
             ("debug", &self.debug),
             ("spot shadows", &self.spots),
+            ("character unpack", &self.character_unpack),
         ]
     }
 
@@ -258,10 +263,12 @@ pub(crate) enum Counted {
     Debug,
     /// The spot shadows' pass (M5 L16).
     Spots,
+    /// The character section's unpacking triangle (M6 F4).
+    CharacterUnpack,
 }
 
 impl Counted {
-    const SLOTS: usize = 10 + MAX_CASCADES + MAX_INSETS;
+    const SLOTS: usize = 11 + MAX_CASCADES + MAX_INSETS;
 
     fn slot(self) -> usize {
         match self {
@@ -277,6 +284,7 @@ impl Counted {
             Self::Ui => 7 + MAX_CASCADES + MAX_INSETS,
             Self::Debug => 8 + MAX_CASCADES + MAX_INSETS,
             Self::Spots => 9 + MAX_CASCADES + MAX_INSETS,
+            Self::CharacterUnpack => 10 + MAX_CASCADES + MAX_INSETS,
         }
     }
 }
@@ -492,6 +500,7 @@ impl PassCounters {
             ui: read(Counted::Ui),
             debug: read(Counted::Debug),
             spots: read(Counted::Spots),
+            character_unpack: read(Counted::CharacterUnpack),
         }
     }
 }
@@ -521,6 +530,7 @@ mod tests {
             Counted::Ui,
             Counted::Debug,
             Counted::Spots,
+            Counted::CharacterUnpack,
         ];
         assert_eq!(passes.len(), Counted::SLOTS);
         for (index, pass) in passes.into_iter().enumerate() {

@@ -401,6 +401,7 @@ fn without_calls(passes: FrameCounts) -> FrameCounts {
         ui: calls(passes.ui),
         debug: calls(passes.debug),
         spots: calls(passes.spots),
+        character_unpack: calls(passes.character_unpack),
     }
 }
 

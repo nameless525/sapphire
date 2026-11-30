@@ -298,7 +298,10 @@ fn cluster_slice(depth: f32) -> u32 {
 // the scene's size, which the anime character shader reads for its rim, the bangs' shadow on
 // faces, eyes through the bangs and the eyes' layers. The IDs' R is the nearest surface's, G the
 // nearest surface's but for hair (M1 C6): where G is a character's eye, its eye would show but
-// for its bangs, the eye depth mask. The pass that writes them binds no group 0.
+// for its bangs, the eye depth mask. Drawn apart, the pass that writes them binds no group 0; where
+// the scene prepass draws the characters first (M6 F4), a triangle unpacks them from its
+// `character values` (prepass.wgsl), a layout of its own that binds only that, at binding 24:
+// reserved for it, so this file's numbering never takes it (lib.rs, "Binding budget").
 @group(0) @binding(8) var character_depth: texture_depth_2d;
 @group(0) @binding(9) var character_ids: texture_2d<u32>;
 // Nearest, clamped to the edge: gathers of both.

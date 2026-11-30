@@ -88,13 +88,27 @@ pub(crate) mod outline_mask {
 /// temporal AA; the slot stays, empty, so the mask keeps its location) and the outline mask, which
 /// every nearest surface replaces: ordinary surfaces write 0, hulls and fading characters
 /// their respective codes. Draw ordering across variants cannot leave a farther surface's mask.
-fn scene_prepass_targets(velocity: bool) -> [Option<wgpu::ColorTargetState>; 3] {
+///
+/// Where the scene prepass draws the characters' depth and IDs too (`shared`, M6 F4), the character
+/// prepass's IDs and depth packed in one colour follow (`character_prepass::SHARED_FORMAT`), which only
+/// the character section's pipelines write (`characters`, with hair's IDs writing R alone); every
+/// other pipeline of the pass writes nothing there, through an empty mask and no output.
+fn scene_prepass_targets(
+    velocity: bool,
+    shared: bool,
+    characters: Option<wgpu::ColorWrites>,
+) -> Vec<Option<wgpu::ColorTargetState>> {
     let target = |format, write_mask| Some(wgpu::ColorTargetState { format, blend: None, write_mask });
-    [
+    let mut targets = vec![
         target(NORMALS_FORMAT, wgpu::ColorWrites::ALL),
         velocity.then(|| target(VELOCITY_FORMAT, wgpu::ColorWrites::ALL)).flatten(),
         target(OUTLINES_FORMAT, wgpu::ColorWrites::ALL),
-    ]
+    ];
+    if shared {
+        let writes = characters.unwrap_or(wgpu::ColorWrites::empty());
+        targets.push(target(character_prepass::SHARED_FORMAT, writes));
+    }
+    targets
 }
 
 /// Vertex buffer slots. Every mesh pass binds the draw record and positions; a position-only
@@ -998,10 +1012,14 @@ pub(crate) enum FrameGroup {
     /// depth and IDs. It keeps the prepass's nearest sampler, which the effects gather the
     /// scene's depth with.
     World,
+    /// The scene prepass's surfaces and hulls of every family but foliage on a renderer whose
+    /// scene prepass draws the characters' depth and IDs too (M6 F4, [`Pipelines::shares_characters`]):
+    /// the characters' group but for the character prepass's depth and IDs, which that pass writes.
+    Prepass,
 }
 
 impl FrameGroup {
-    pub(crate) const ALL: [Self; 2] = [Self::Characters, Self::World];
+    pub(crate) const ALL: [Self; 3] = [Self::Characters, Self::World, Self::Prepass];
 
     pub(crate) const fn index(self) -> usize {
         self as usize
@@ -1019,6 +1037,7 @@ impl FrameGroup {
         match self {
             Self::Characters => "frame characters",
             Self::World => "frame world",
+            Self::Prepass => "frame prepass",
         }
     }
 
@@ -1037,6 +1056,10 @@ impl FrameGroup {
                 binding,
                 frame_binding::CHARACTERS | frame_binding::CHARACTER_DEPTH | frame_binding::CHARACTER_IDS
             ),
+            Self::Prepass => {
+                Self::Characters.binds(binding)
+                    && !matches!(binding, frame_binding::CHARACTER_DEPTH | frame_binding::CHARACTER_IDS)
+            }
         }
     }
 }
@@ -1060,7 +1083,15 @@ pub(crate) struct Layouts {
     pub scene: [wgpu::BindGroupLayout; MESH_FAMILIES.len()],
     /// Group 3 per [`MaterialFamily::ALL`] entry: the family's texture slots and samplers.
     pub materials: [wgpu::BindGroupLayout; MaterialFamily::ALL.len()],
+    /// The characters' IDs and depth packed in one colour, which the scene prepass's character
+    /// section wrote, read by the pass that unpacks them into the character prepass's targets (M6
+    /// F4): group 0, binding [`CHARACTER_VALUES_BINDING`].
+    pub character_depth: wgpu::BindGroupLayout,
 }
+
+/// `prepass.wgsl`'s `character_values_written` (M6 F4): past frame.wgsl's group 0 bindings, on a layout
+/// of its own, and reserved there (lib.rs, "Binding budget"), so group 0's numbering never takes it.
+pub(crate) const CHARACTER_VALUES_BINDING: u32 = 24;
 
 impl Layouts {
     /// The layouts on `device`, whose shaders read reflection probes' cubes as `read` says.
@@ -1073,6 +1104,19 @@ impl Layouts {
             view: layout("view", &[view_entry()]),
             scene: MESH_FAMILIES.map(|family| layout(family.name(), &scene_entries(family))),
             materials: MaterialFamily::ALL.map(|family| layout(family.name(), &material_entries(family))),
+            character_depth: layout(
+                "character depth",
+                &[wgpu::BindGroupLayoutEntry {
+                    binding: CHARACTER_VALUES_BINDING,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            ),
         }
     }
 
@@ -1328,6 +1372,10 @@ pub(crate) struct MeshPipelines {
     /// [`Coverage::DEPTH_WRITING`] entry: plain and masked. Each is built with the format's first
     /// two-sided variant that draws through it.
     two_sided: [TwoSidedPrepasses; Coverage::DEPTH_WRITING.len()],
+    /// The scene prepass's character section (M6 F4), per [`SharedPrepass::ALL`] entry, on a renderer
+    /// whose scene prepass draws the characters' depth and IDs: each built with the format's first
+    /// variant that draws through it, while something reads that pass.
+    shared: [Option<wgpu::RenderPipeline>; MeshPipelines::CHARACTER_PREPASSES],
     /// Eyes and brows through the character's hair (M1 C5), per [`SurfaceVariant::THROUGH_HAIR`]
     /// entry, built with the first draw of a face or eye material that draws through.
     through_hair: [Option<wgpu::RenderPipeline>; SurfaceVariant::THROUGH_HAIR.len()],
@@ -1367,6 +1415,64 @@ impl MaskedPrepasses {
             character: build_character_prepass(device, target, modules, format, true, false, sides),
             character_hair: build_character_prepass(device, target, modules, format, true, true, sides),
         }
+    }
+}
+
+/// A pipeline of the scene prepass's character section (M6 F4): the listed characters' surfaces of
+/// one coverage, side and part, drawn first in that pass into its targets and the character
+/// prepass's ([`build_shared_prepass`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SharedPrepass {
+    pub masked: bool,
+    pub sides: Sides,
+    pub hair: bool,
+}
+
+impl SharedPrepass {
+    /// In drawing order, the character prepass's ([`MeshPipelines::character_prepasses`]): every part but
+    /// hair, then hair, which writes the nearest surface's ID alone; each opaque, alpha-tested, two-sided
+    /// opaque, two-sided alpha-tested.
+    pub(crate) const ALL: [Self; MeshPipelines::CHARACTER_PREPASSES] = [
+        Self::at(0),
+        Self::at(1),
+        Self::at(2),
+        Self::at(3),
+        Self::at(4),
+        Self::at(5),
+        Self::at(6),
+        Self::at(7),
+    ];
+
+    const fn at(index: usize) -> Self {
+        Self {
+            masked: index % 2 == 1,
+            sides: if index / 2 % 2 == 1 { Sides::Two } else { Sides::One },
+            hair: index >= 4,
+        }
+    }
+
+    /// The variants it draws, as the character prepass's pipeline in its place.
+    pub(crate) const fn variants(self) -> &'static [SurfaceVariant] {
+        match (self.hair, self.sides, self.masked) {
+            (false, Sides::One, false) => &SurfaceVariant::CHARACTER_OPAQUE_BUT_HAIR,
+            (false, Sides::One, true) => &SurfaceVariant::CHARACTER_ALPHA_TEST_BUT_HAIR,
+            (false, Sides::Two, false) => &SurfaceVariant::TWO_SIDED_OPAQUE_BUT_HAIR,
+            (false, Sides::Two, true) => &SurfaceVariant::TWO_SIDED_ALPHA_TEST_BUT_HAIR,
+            (true, Sides::One, false) => &SurfaceVariant::HAIR_OPAQUE,
+            (true, Sides::One, true) => &SurfaceVariant::HAIR_ALPHA_TEST,
+            (true, Sides::Two, false) => &SurfaceVariant::TWO_SIDED_HAIR_OPAQUE,
+            (true, Sides::Two, true) => &SurfaceVariant::TWO_SIDED_HAIR_ALPHA_TEST,
+        }
+    }
+
+    /// Its place in [`Self::ALL`].
+    const fn index(self) -> usize {
+        self.masked as usize + 2 * matches!(self.sides, Sides::Two) as usize + 4 * self.hair as usize
+    }
+
+    /// The one that draws `variant`, an anime character variant that writes depth.
+    fn of(variant: SurfaceVariant) -> Option<Self> {
+        Self::ALL.into_iter().find(|shared| shared.variants().contains(&variant))
     }
 }
 
@@ -1427,6 +1533,8 @@ enum Piece {
         hair: bool,
     },
     TwoSidedScenePrepass(Coverage),
+    /// The scene prepass's character section (M6 F4).
+    Shared(SharedPrepass),
     FoliagePrepass(Coverage),
     FoliageCaster(Coverage),
     MaskedCaster,
@@ -1487,6 +1595,7 @@ impl Piece {
                 let masked = coverage == Coverage::AlphaTest;
                 build_scene_prepass(device, target, modules, format, masked, Sides::Two)
             }
+            Self::Shared(shared) => build_shared_prepass(device, target, modules, format, shared),
             Self::FoliagePrepass(coverage) => {
                 build_foliage_prepass(device, target, modules, format, coverage)
             }
@@ -1560,7 +1669,7 @@ impl MeshPipelines {
     fn missing(
         &self,
         draw: Drawn,
-        (casters, scene_prepass, equal): (bool, bool, bool),
+        (casters, scene_prepass, equal, shares_characters): (bool, bool, bool, bool),
         pieces: &mut Vec<Piece>,
     ) {
         let add = |pieces: &mut Vec<Piece>, piece| {
@@ -1598,7 +1707,7 @@ impl MeshPipelines {
                 }
             }
             if scene_prepass {
-                self.missing_scene_prepass(variant, pieces);
+                self.missing_scene_prepass(variant, shares_characters, pieces);
             }
         }
         if surface && equal && variant.shares_prepass_depth() {
@@ -1620,8 +1729,14 @@ impl MeshPipelines {
     }
 
     /// Adds what `variant`'s surface and hull draw through in the scene prepass, beyond the format's
-    /// plain pipeline, that isn't built and isn't in `pieces` already, to `pieces`.
-    fn missing_scene_prepass(&self, variant: SurfaceVariant, pieces: &mut Vec<Piece>) {
+    /// plain pipeline, that isn't built and isn't in `pieces` already, to `pieces`: with
+    /// `shares_characters` (M6 F4), a listed character's surface's in the character section too.
+    fn missing_scene_prepass(
+        &self,
+        variant: SurfaceVariant,
+        shares_characters: bool,
+        pieces: &mut Vec<Piece>,
+    ) {
         let coverage = variant.coverage;
         let mut add = |built: bool, piece| {
             if !built && !pieces.contains(&piece) {
@@ -1640,6 +1755,9 @@ impl MeshPipelines {
         }
         if variant.two_sided && coverage != Coverage::Transparent {
             add(self.two_sided[coverage.index()].scene.is_some(), Piece::TwoSidedScenePrepass(coverage));
+        }
+        if shares_characters && let Some(shared) = SharedPrepass::of(variant) {
+            add(self.shared[shared.index()].is_some(), Piece::Shared(shared));
         }
     }
 
@@ -1684,6 +1802,12 @@ impl MeshPipelines {
         ];
         pieces.extend(built.into_iter().filter(|&(built, _)| built).map(|(_, piece)| piece));
         pieces.extend(
+            SharedPrepass::ALL
+                .into_iter()
+                .filter(|shared| self.shared[shared.index()].is_some())
+                .map(Piece::Shared),
+        );
+        pieces.extend(
             (0..SurfaceVariant::THROUGH_HAIR.len())
                 .filter(|&index| self.through_hair[index].is_some())
                 .map(Piece::ThroughHair),
@@ -1717,6 +1841,7 @@ impl MeshPipelines {
                 *(if hair { &mut two_sided.character_hair } else { &mut two_sided.character }) = built;
             }
             Piece::TwoSidedScenePrepass(coverage) => self.two_sided[coverage.index()].scene = built,
+            Piece::Shared(shared) => self.shared[shared.index()] = built,
             Piece::FoliagePrepass(coverage) => self.foliage_prepass[coverage.index()] = built,
             Piece::FoliageCaster(coverage) => self.foliage_casters[coverage.index()] = built,
             Piece::MaskedCaster => self.masked_caster = built,
@@ -1786,6 +1911,16 @@ impl MeshPipelines {
             (opaque.scene.as_ref(), MeshPass::ScenePrepass, &SurfaceVariant::TWO_SIDED_OPAQUE),
             (alpha_test.scene.as_ref(), MeshPass::MaskedScenePrepass, &SurfaceVariant::TWO_SIDED_ALPHA_TEST),
         ]
+    }
+
+    /// The scene prepass's character section (M6 F4) in drawing order, as [`Self::character_prepasses`]
+    /// lists the character prepass's: each pipeline once built, the mesh pass it draws (the scene
+    /// prepass's streams) and its variants.
+    pub(crate) fn shared_prepasses(&self) -> [PrepassDraws<'_>; Self::CHARACTER_PREPASSES] {
+        SharedPrepass::ALL.map(|shared| {
+            let pass = if shared.masked { MeshPass::MaskedScenePrepass } else { MeshPass::ScenePrepass };
+            (self.shared[shared.index()].as_ref(), pass, shared.variants())
+        })
     }
 
     /// The outline hulls' scene prepass pipelines, likewise: the opaque anime character
@@ -1909,10 +2044,12 @@ impl MeshPipelines {
                 let masked_outline = usize::from(self.masked_outline.is_some());
                 let masked_caster = usize::from(self.masked_caster.is_some());
                 let two_sided: usize = self.two_sided.iter().map(TwoSidedPrepasses::count).sum();
+                let shared = self.shared.iter().flatten().count();
                 self.outline.iter().flatten().count()
                     + self.equal_outline.iter().flatten().count()
                     + self.through_hair.iter().flatten().count()
                     + masked
+                    + shared
                     + masked_scene
                     + masked_outline
                     + masked_caster
@@ -2103,6 +2240,10 @@ pub(crate) struct Pipelines {
     scene_prepass: bool,
     /// The environment's surfaces for the weather the frame isn't in (M5 L4, [`Self::set_wet`]).
     other_weather: OtherWeather,
+    /// The pass that writes the characters' depth from the scene prepass's character section (M6 F4,
+    /// `fs_character_depth`): built with the renderer where that section draws
+    /// ([`Self::shares_characters`]).
+    character_depth: Option<wgpu::RenderPipeline>,
 }
 
 /// The environment's surfaces built for the weather the frame isn't in (M5 L4): what [`Pipelines::set_wet`]
@@ -2224,6 +2365,17 @@ struct PipelineTarget {
     /// Groups 1–3, the anime character family's group 3 for the alpha test: the masked character
     /// prepass (M1 C7).
     masked_character_layout: wgpu::PipelineLayout,
+    /// The scene prepass's layouts where it draws the characters' depth and IDs too (M6 F4,
+    /// [`Self::shares_characters`]): [`Self::layout`] and the anime character family's with
+    /// [`FrameGroup::Prepass`] in group 0, which leaves out the IDs that pass writes.
+    prepass_layouts: [wgpu::PipelineLayout; 2],
+    /// Group 0 alone, the colour the scene prepass's character section wrote: the pass that writes
+    /// it into the characters' depth (M6 F4, `fs_character_depth`).
+    character_depth_layout: wgpu::PipelineLayout,
+    /// The scene prepass draws the characters' depth and IDs, its character section first (M6 F4):
+    /// it runs on this renderer's frames (`RenderSettings::reads_scene_prepass`) and no measurement
+    /// asks for the two passes apart (`RenderSettings::measure_separate_prepasses`).
+    shares_characters: bool,
     /// Groups 0–3 per [`MESH_FAMILIES`] entry, with that family's frame group
     /// ([`FrameGroup::of`]), scene group and group 3: the passes that shade with it (its
     /// surfaces, and the anime character family's outlines).
@@ -2293,6 +2445,20 @@ impl Pipelines {
         self.target.equal_depth
     }
 
+    /// Whether the scene prepass draws the characters' depth and IDs (M6 F4): its targets end with the
+    /// character prepass's IDs and depth packed in one colour, its group 0 is [`FrameGroup::Prepass`],
+    /// and on a frame it runs on the listed characters draw in it once, first, rather than in a
+    /// character prepass of their own.
+    pub(crate) fn shares_characters(&self) -> bool {
+        self.target.shares_characters
+    }
+
+    /// The pass that writes the characters' depth from the colour the scene prepass's character section
+    /// wrote (M6 F4), where it draws.
+    pub(crate) fn character_depth(&self) -> Option<&wgpu::RenderPipeline> {
+        self.character_depth.as_ref()
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "the device's targets and the tier's shader settings, each read once"
@@ -2307,7 +2473,13 @@ impl Pipelines {
         builds: &PipelineBuilds,
         sources: &ShaderSources,
         shadows: Option<&ShadowSettings>,
-        (card_depth_fade, velocity, scene_prepass, equal_depth): (bool, bool, bool, bool),
+        (card_depth_fade, velocity, scene_prepass, equal_depth, shares_characters): (
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
         ambient: Vec<(&'static str, f64)>,
         character_switches: &CharacterSwitches,
     ) -> Self {
@@ -2330,6 +2502,29 @@ impl Pipelines {
                 Some(&layouts.scene[0]),
                 Some(&layouts.materials[MaterialFamily::AnimeCharacter.index()]),
             ],
+            immediate_size: 0,
+        });
+        let prepass = layouts.frame(FrameGroup::Prepass);
+        let prepass_layouts = [
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("scene prepass shared"),
+                bind_group_layouts: &[Some(prepass), Some(&layouts.view), Some(&layouts.scene[0])],
+                immediate_size: 0,
+            }),
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("scene prepass shared masked"),
+                bind_group_layouts: &[
+                    Some(prepass),
+                    Some(&layouts.view),
+                    Some(&layouts.scene[0]),
+                    Some(&layouts.materials[MaterialFamily::AnimeCharacter.index()]),
+                ],
+                immediate_size: 0,
+            }),
+        ];
+        let character_depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("character depth"),
+            bind_group_layouts: &[Some(&layouts.character_depth)],
             immediate_size: 0,
         });
         let family_layouts = std::array::from_fn(|group| {
@@ -2362,6 +2557,9 @@ impl Pipelines {
             layout,
             character_layout,
             masked_character_layout,
+            prepass_layouts,
+            character_depth_layout,
+            shares_characters,
             family_layouts,
             color_format,
             sample_count,
@@ -2399,8 +2597,17 @@ impl Pipelines {
             foliage: next(),
         };
         let other_weather = OtherWeather::default();
-        let mut pipelines =
-            Self { mesh: [None, None], target, modules, generation: 0, scene_prepass, other_weather };
+        let character_depth =
+            target.shares_characters.then(|| build_character_depth(device, &target, &modules));
+        let mut pipelines = Self {
+            mesh: [None, None],
+            target,
+            modules,
+            generation: 0,
+            scene_prepass,
+            other_weather,
+            character_depth,
+        };
         pipelines.prepare_format(device, PositionFormat::Unorm16, BuildOn::Jobs);
         pipelines
     }
@@ -2468,7 +2675,11 @@ impl Pipelines {
                 draws.extend(fade_draws(mesh));
             }
             for draw in draws {
-                mesh.missing(draw, (casters, self.scene_prepass, self.target.equal_depth), &mut pieces);
+                mesh.missing(
+                    draw,
+                    (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters),
+                    &mut pieces,
+                );
             }
             if !pieces.is_empty() {
                 return true;
@@ -2613,6 +2824,13 @@ impl Pipelines {
                 opaque.rebuilt(device, (target, &modules), format, false, &mut rebuild),
                 alpha_test.rebuilt(device, (target, &modules), format, true, &mut rebuild),
             ];
+            let shared = SharedPrepass::ALL.map(|shared| {
+                old.shared[shared.index()].as_ref().map(|old| {
+                    rebuild(Program::Prepass, old, &|| {
+                        build_shared_prepass(device, target, &modules, format, shared)
+                    })
+                })
+            });
             let mut pipelines = MeshPipelines {
                 surfaces: std::array::from_fn(|_| None),
                 outline: Default::default(),
@@ -2626,6 +2844,7 @@ impl Pipelines {
                 masked_scene,
                 masked_outline,
                 two_sided,
+                shared,
                 through_hair: Default::default(),
                 foliage_prepass: Default::default(),
                 foliage_casters: Default::default(),
@@ -2691,8 +2910,19 @@ impl Pipelines {
         let main = changed.iter().any(|&program| program.is_mesh() && program != Program::Prepass);
         let generation = self.generation + u32::from(main);
         let scene_prepass = self.scene_prepass;
-        let pipelines =
-            Self { mesh, target: self.target.clone(), modules, generation, scene_prepass, other_weather };
+        let character_depth = self
+            .character_depth
+            .as_ref()
+            .map(|old| rebuild(Program::Prepass, old, &|| build_character_depth(device, target, &modules)));
+        let pipelines = Self {
+            mesh,
+            target: self.target.clone(),
+            modules,
+            generation,
+            scene_prepass,
+            other_weather,
+            character_depth,
+        };
         (pipelines, built)
     }
 
@@ -2712,6 +2942,11 @@ impl Pipelines {
         ];
         if self.scene_prepass {
             pieces.extend([Piece::ScenePrepass, Piece::OutlinePrepass]);
+            // The opaque surface's place in the scene prepass's character section (M6 F4), which
+            // `MeshPipelines::missing` never asks for, the surface being built here.
+            if self.target.shares_characters {
+                pieces.extend(SharedPrepass::of(opaque).map(Piece::Shared));
+            }
         }
         if self.target.equal_depth {
             pieces.extend([Piece::EqualSurface(opaque), Piece::EqualOutline(opaque.coverage)]);
@@ -2735,6 +2970,7 @@ impl Pipelines {
             masked_scene: None,
             masked_outline: None,
             two_sided: Default::default(),
+            shared: Default::default(),
             through_hair: Default::default(),
             foliage_prepass: Default::default(),
             foliage_casters: Default::default(),
@@ -2759,7 +2995,7 @@ impl Pipelines {
             let mut pieces = vec![Piece::ScenePrepass];
             for variant in SurfaceVariant::ALL.into_iter().filter(|&variant| mesh.surface(variant).is_some())
             {
-                mesh.missing_scene_prepass(variant, &mut pieces);
+                mesh.missing_scene_prepass(variant, self.target.shares_characters, &mut pieces);
             }
             let (target, modules) = (&self.target, &self.modules);
             let builds =
@@ -2817,7 +3053,11 @@ impl Pipelines {
         let mut pieces = Vec::new();
         let casters = self.target.foliage_caster_layout.is_some();
         for draw in draws {
-            mesh.missing(*draw, (casters, self.scene_prepass, self.target.equal_depth), &mut pieces);
+            mesh.missing(
+                *draw,
+                (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters),
+                &mut pieces,
+            );
         }
         let (target, modules) = (&self.target, &self.modules);
         let builds =
@@ -2976,7 +3216,10 @@ impl Pipelines {
         let families =
             |mesh: &MeshPipelines| MESH_FAMILIES.iter().map(|&family| mesh.built(family)).sum::<u32>();
         let twins = self.other_weather.twins.len() as u32;
-        self.mesh.iter().flatten().map(|mesh| shared(mesh) + families(mesh)).sum::<u32>() + twins
+        let character_depth = u32::from(self.character_depth.is_some());
+        self.mesh.iter().flatten().map(|mesh| shared(mesh) + families(mesh)).sum::<u32>()
+            + twins
+            + character_depth
     }
 
     /// The mesh pipelines for `format`, once [`Self::prepare_format`] built them.
@@ -3166,9 +3409,9 @@ fn build_scene_prepass(
     sides: Sides,
 ) -> wgpu::RenderPipeline {
     let (name, pass, layout) = if masked {
-        ("scene prepass masked", MeshPass::MaskedScenePrepass, target.character_family_layout())
+        ("scene prepass masked", MeshPass::MaskedScenePrepass, target.masked_scene_prepass_layout())
     } else {
-        ("scene prepass", MeshPass::ScenePrepass, &target.layout)
+        ("scene prepass", MeshPass::ScenePrepass, target.scene_prepass_layout())
     };
     let mut constants = target.prepass_constants(masked);
     constants.push(target.velocity_constant());
@@ -3180,9 +3423,88 @@ fn build_scene_prepass(
         (name, sides.cull()),
         &modules.prepass,
         &pass.buffers(format),
-        &scene_prepass_targets(target.velocity),
+        &target.scene_prepass_targets(None),
         (layout, constants.as_slice()),
     )
+}
+
+/// The character section's pipeline of the scene prepass (M6 F4, [`SharedPrepass`]) for meshes in
+/// `format`: the scene prepass's vertex stage, constants and targets, the character prepass's
+/// layout (no group 0) and its IDs and depth packed in one colour, hair writing its ID to R alone.
+fn build_shared_prepass(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+    shared: SharedPrepass,
+) -> wgpu::RenderPipeline {
+    let SharedPrepass { masked, sides, hair } = shared;
+    let (name, pass, layout) = if masked {
+        ("character scene prepass masked", MeshPass::MaskedScenePrepass, &target.masked_character_layout)
+    } else {
+        ("character scene prepass", MeshPass::ScenePrepass, &target.character_layout)
+    };
+    let mut constants = target.prepass_constants(masked);
+    constants.push(target.velocity_constant());
+    if sides == Sides::Two {
+        constants.push((override_constant::TWO_SIDED, 1.0));
+    }
+    target.build_prepass(
+        device,
+        (name, sides.cull()),
+        &modules.prepass,
+        &pass.buffers(format),
+        &target.scene_prepass_targets(Some(character_prepass::shared_writes(hair))),
+        (layout, constants.as_slice()),
+    )
+}
+
+/// The pipeline that unpacks the characters' depth and IDs from the colour the scene prepass's
+/// character section wrote into the character prepass's targets (M6 F4, `fs_character_depth`): a
+/// triangle over the target, testing nothing, writing every texel.
+fn build_character_depth(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+) -> wgpu::RenderPipeline {
+    tracing::debug!(target: LOG_TARGET, pipeline = "character depth", "building a mesh pipeline");
+    let pipeline = target.builds.render(
+        device,
+        PipelineFamily::Mesh,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some("character depth"),
+            layout: Some(&target.character_depth_layout),
+            vertex: wgpu::VertexState {
+                module: &modules.prepass,
+                entry_point: Some("vs_character_depth"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &modules.prepass,
+                entry_point: Some("fs_character_depth"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: character_prepass::IDS_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: target.builds.cache(),
+        },
+    );
+    tracing::debug!(target: LOG_TARGET, pipeline = "character depth", "built a mesh pipeline");
+    pipeline
 }
 
 /// Foliage's scene prepass pipeline of `coverage` for meshes in `format`: the scene prepass's
@@ -3203,7 +3525,7 @@ fn build_foliage_prepass(
         ("foliage prepass", foliage::cull(coverage)),
         &modules.foliage,
         &MeshPass::FoliagePrepass.buffers(format),
-        &scene_prepass_targets(target.velocity),
+        &target.scene_prepass_targets(None),
         (&target.family_layouts[Shading::Foliage.scene_group()], &constants),
     )
 }
@@ -3328,9 +3650,9 @@ fn build_outline_prepass(
     masked: bool,
 ) -> wgpu::RenderPipeline {
     let (name, pass, layout) = if masked {
-        ("outline prepass masked", MeshPass::MaskedOutlinePrepass, target.character_family_layout())
+        ("outline prepass masked", MeshPass::MaskedOutlinePrepass, target.masked_scene_prepass_layout())
     } else {
-        ("outline prepass", MeshPass::OutlinePrepass, &target.layout)
+        ("outline prepass", MeshPass::OutlinePrepass, target.scene_prepass_layout())
     };
     let mut constants = target.prepass_constants(masked);
     constants.push(target.velocity_constant());
@@ -3339,7 +3661,7 @@ fn build_outline_prepass(
         (name, Some(wgpu::Face::Front)),
         &modules.outline,
         &pass.buffers(format),
-        &scene_prepass_targets(target.velocity),
+        &target.scene_prepass_targets(None),
         (layout, constants.as_slice()),
     )
 }
@@ -3423,6 +3745,26 @@ impl PipelineTarget {
     /// prepasses (M1 C7), which bind its group 3.
     fn character_family_layout(&self) -> &wgpu::PipelineLayout {
         &self.family_layouts[Shading::Character(Part::Body).scene_group()]
+    }
+
+    /// The plain scene prepass's and plain outline prepass's layout: group 0 the characters', or
+    /// [`FrameGroup::Prepass`] where that pass writes the IDs (M6 F4).
+    fn scene_prepass_layout(&self) -> &wgpu::PipelineLayout {
+        if self.shares_characters { &self.prepass_layouts[0] } else { &self.layout }
+    }
+
+    /// The masked ones' (M1 C7), likewise: the anime character family's.
+    fn masked_scene_prepass_layout(&self) -> &wgpu::PipelineLayout {
+        if self.shares_characters { &self.prepass_layouts[1] } else { self.character_family_layout() }
+    }
+
+    /// The scene prepass's colour targets on this renderer ([`scene_prepass_targets`]): a pipeline of
+    /// its character section's writes the IDs through `characters` (M6 F4).
+    fn scene_prepass_targets(
+        &self,
+        characters: Option<wgpu::ColorWrites>,
+    ) -> Vec<Option<wgpu::ColorTargetState>> {
+        scene_prepass_targets(self.velocity, self.shares_characters, characters)
     }
 
     /// The proximity fade's sample count constant for anime character pipelines of `coverage`

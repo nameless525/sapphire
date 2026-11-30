@@ -32,11 +32,22 @@
 //!   (8 bytes a pixel, about 6 MB a frame at Mobile-Low's 1280 × 590; 6 and 4.5 MB before M1
 //!   C6's second ID) and sampled by the main pass. Its draws are position-only, about one per
 //!   character part.
+//! - **Drawn with the scene prepass (M6 F4):** on a frame whose scene prepass runs for the
+//!   renderer's own readers (temporal AA or GTAO: the desktop tiers and Mobile-High), these draws
+//!   move into the scene prepass instead of a pass of their own: first, in this pass's order,
+//!   writing that pass's targets as its other surfaces do, and the IDs and the bits of the depth
+//!   into one more colour ([`SHARED_FORMAT`], hair writing its ID and depth alone,
+//!   [`shared_writes`]). A fullscreen triangle then unpacks that colour into the targets above,
+//!   byte for byte, so the readers find what this pass wrote. This pass's own draws run on
+//!   Mobile-Low, on a frame whose scene prepass nothing of the renderer's reads, for the insets, and
+//!   under `RenderSettings::measure_separate_prepasses`, the measurement arm.
 //!
 //! # Later milestones
 //!
 //! - On tilers, packing the depth into the ID target as linear depth (one `Rg16Float`-sized
-//!   texel) and keeping the depth attachment transient, if the store shows up in captures.
+//!   texel) and keeping the depth attachment transient, if the store shows up in captures. M6 F4's
+//!   shared colour already packs the depth's bits beside the IDs, though in a wider texel and
+//!   unpacked again into these two targets.
 
 use std::mem::offset_of;
 
@@ -50,6 +61,24 @@ use crate::scene::DrawList;
 
 /// The character IDs' format: R the nearest surface's ID, G the nearest non-hair surface's.
 pub(crate) const IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
+
+/// The characters' IDs and depth in one colour, which the scene prepass's character section writes
+/// where it draws them (M6 F4): R and G the IDs as [`IDS_FORMAT`] holds them (hair writing R and the
+/// depth alone, [`HAIR_ID_WRITES`]), B and A the depth's bits, low half then high, reverse-Z, cleared
+/// to 0 as that depth is. One target, not two, since a pass binds four colour targets at the device
+/// floor and the scene prepass already binds three. `fs_character_depth` unpacks it into
+/// [`CharacterPrepassTargets`].
+pub(crate) const SHARED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+
+/// What the character section writes of [`SHARED_FORMAT`]: everything, but hair, which writes its ID
+/// to R alone, as [`HAIR_ID_WRITES`] says, and the depth.
+pub(crate) const fn shared_writes(hair: bool) -> wgpu::ColorWrites {
+    if hair {
+        HAIR_ID_WRITES.union(wgpu::ColorWrites::BLUE).union(wgpu::ColorWrites::ALPHA)
+    } else {
+        wgpu::ColorWrites::ALL
+    }
+}
 
 /// What hair writes of the IDs: R alone, drawn after every other part, so G keeps the nearest
 /// surface that isn't hair (M1 C6).

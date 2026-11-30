@@ -507,8 +507,12 @@ fn a_merged_character_draws_fewer_ranges_and_the_same_picture() {
                     );
                     let outlines = before.outline_draws - after.outline_draws;
                     assert!(outlines == 0 || outlines == 2, "{label}: {name}");
+                    // Where the scene prepass draws the characters' surfaces in its character section
+                    // (M6 F4), they count as the character prepass's, so it merges only hulls.
+                    let surfaces = if before.draws > before.outline_draws { 2 } else { 0 };
                     let fewer = (before.draws - after.draws, before.considered - after.considered);
-                    assert_eq!(fewer, (2 + outlines, 2 + outlines), "{label}: {name}");
+                    assert_eq!(fewer, (surfaces + outlines, surfaces + outlines), "{label}: {name}");
+                    assert!(surfaces + outlines > 0, "{label}: {name}");
                 }
                 let main =
                     (plain_counts.main.draws - merged_counts.main.draws, merged_counts.main.outline_draws);

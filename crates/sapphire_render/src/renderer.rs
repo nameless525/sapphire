@@ -65,7 +65,7 @@ use crate::pipeline_builds::{
 use crate::pipelines::{
     Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
     MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, OUTLINES_FORMAT, Part, Pipelines,
-    SCENE_COLOR_FORMAT, Shading, SurfaceVariant, VELOCITY_FORMAT, frame_binding,
+    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, VELOCITY_FORMAT, frame_binding,
 };
 use crate::post::{
     DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants,
@@ -299,9 +299,28 @@ pub struct RenderSettings {
     /// frame is the same to the byte either way, and each builds two pipelines.
     #[doc(hidden)]
     pub resolve_outputs: ResolveOutputs,
+    /// The characters draw in a character prepass of their own as well as in the scene prepass, as before M6 F4,
+    /// rather than once, first in the scene prepass (`shares_characters`): a measurement switch in B6's style,
+    /// set only by a dev sandbox's `--character-prepass separate`, so a timed run prices F4's pass against the
+    /// two before it. Off by default and on every tier. The frame is the same either way but where a listed
+    /// character's surface ties exactly in depth: there the character section's order decides the scene
+    /// prepass's targets (against another instance the character, drawn first; among the listed characters'
+    /// own surfaces, that section's order), where apart the scene prepass's own order decided (spec §5.12,
+    /// "As built (M6 F4)").
+    #[doc(hidden)]
+    pub measure_separate_prepasses: bool,
 }
 
 impl RenderSettings {
+    /// Whether the scene prepass draws the characters' depth and IDs too (M6 F4): where the frame reads it
+    /// ([`Self::reads_scene_prepass`]: the desktop tiers and Mobile-High), the listed characters draw once, first in
+    /// that pass, rather than again in a character prepass of their own, unless a measurement asks for the two
+    /// ([`Self::measure_separate_prepasses`]). Mobile-Low, which draws no scene prepass, keeps its character prepass,
+    /// and so does a frame whose scene prepass nothing reads (Mobile-High's ladder shedding GTAO).
+    pub(crate) fn shares_characters(&self) -> bool {
+        self.reads_scene_prepass() && !self.measure_separate_prepasses
+    }
+
     /// Whether the main pass may load the scene prepass's depth (M5 D10): asked for, and the prepass
     /// is single-sampled at the scene's size as the main pass is, and runs on every frame, which
     /// temporal AA reads. A renderer that may builds each depth-writing surface's and hull's main
@@ -362,6 +381,7 @@ impl Default for RenderSettings {
             measure_pixels: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
+            measure_separate_prepasses: false,
         }
     }
 }
@@ -826,6 +846,10 @@ pub struct Renderer {
     characters: Characters,
     /// The character prepass's depth and IDs, which group 0 binds (M1 C5).
     character_prepass: CharacterPrepassTargets,
+    /// The unpacking triangle's group of the scene prepass's `character values` (M6 F4), kept while the
+    /// pool hands the same texture, so steady frames create none, and let go on a frame that doesn't
+    /// share (or has no view), so it never keeps a texture the pool let go.
+    character_values_group: crate::bind_cache::CachedBindGroup<1>,
     /// Scratch for counting the characters with the bangs' shadow.
     character_scratch: Vec<u32>,
     /// The key light's shadow maps, their passes and each frame's plan. Boxed: with the spot tiles it
@@ -1049,6 +1073,7 @@ impl Renderer {
                                 settings.writes_velocity(),
                                 settings.reads_scene_prepass(),
                                 settings.main_depth_from_prepass(),
+                                settings.shares_characters(),
                             ),
                             crate::ambient::constants(&settings.ambient_occlusion, None, None),
                             &settings.character_switches,
@@ -1245,6 +1270,7 @@ impl Renderer {
             lights,
             characters,
             character_prepass,
+            character_values_group: Default::default(),
             character_scratch: Vec::new(),
             shadows: Box::new(shadows),
             wind,
@@ -3085,6 +3111,8 @@ impl Renderer {
             self.fog_cards.sort(&view.camera, list, slots, meshes, materials, fog)
         } else {
             self.fog_cards.no_view();
+            // As the cards' groups: a stretch with no view records nothing, while the pool still evicts.
+            self.character_values_group = Default::default();
             0
         };
         if unsupported_cards != 0 && self.stats.fog.unsupported_cards == 0 {
@@ -3407,6 +3435,7 @@ impl Renderer {
             ref mut lights,
             ref mut characters,
             ref character_prepass,
+            ref mut character_values_group,
             ref shadows,
             ref wind,
             ref mut ambient,
@@ -3480,6 +3509,10 @@ impl Renderer {
         let (sky_uniforms, sky_buffer, sky_draw, sky_cube) = sky.record(material_records);
         // Whether GTAO draws, so the scene prepass's depth is written without temporal AA (M5 L13's shafts).
         let gtao_runs = ambient.gtao_runs();
+        // Whether the listed characters draw once, first in the scene prepass, into its targets and the
+        // character prepass's (M6 F4): on a renderer built for it, on a frame whose scene prepass runs for
+        // the renderer's own readers, temporal AA or GTAO. Any other frame draws the two passes apart.
+        let shared = pipelines.shares_characters() && (temporal_targets.is_some() || gtao_runs);
         let ambient = ambient.split_for_record(sky_cube.as_ref().map_or(0..0, |cube| cube.faces()));
         let ambient_upload = ambient.upload;
         let (light_uploads, cluster_pass) = lights.split_for_record();
@@ -3507,7 +3540,8 @@ impl Renderer {
             };
             let characters = world.with_instance(listed);
             // The world's views compact in parallel, each its own list.
-            lists.compact_world(draw_list, &world, &characters, &shadows.caster_tests(inset_frame.stands));
+            let casters = shadows.caster_tests(inset_frame.stands);
+            lists.compact_world(draw_list, &world, &characters, &casters, shared);
             for (index, draw) in inset_frame.draws.iter().enumerate() {
                 let Some(draw) = draw else { continue };
                 let inset = ViewTests { stand: draw.stand, ..world };
@@ -3756,26 +3790,44 @@ impl Renderer {
         // don't): an unlisted instance (a skinned prop, an anime-shaded pedestal) stays out of
         // what the rim, the bangs' shadow, eyes through hair and the responsive mask read. Its
         // layout leaves group 0, which binds its targets, out.
-        graph
-            .add_pass(CHARACTER_PREPASS)
-            .weight(pass_weight::CHARACTERS)
-            .write(targets.character_depth)
-            .write(targets.character_ids)
-            .record(move |ctx| {
-                let colors = [Some(targets.character_ids)];
-                let mut pass =
-                    begin_prepass(ctx, CHARACTER_PREPASS, targets.character_depth, &colors, labels);
-                pass.set_bind_group(1, view_bind_group, &[0]);
-                pass.set_bind_group(2, &scene_bind_groups[0], &[]);
-                pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
-                // Every part but hair, then hair, which writes the nearest surface's ID alone, so
-                // the other ID keeps the nearest surface that isn't hair: the eye depth mask (M1
-                // C6). Each the opaque surfaces through the plain pipeline, then the alpha-tested
-                // ones (fading characters' among them, which the draw list moves there) through
-                // the masked one (M1 C7), cut out as the main pass cuts them, then the two-sided
-                // ones through theirs, which cull nothing (M1 C8).
-                draw_character_prepass(&mut pass, pipelines, &mesh_draws);
-            });
+        //
+        // Where the scene prepass draws them (M6 F4, `shared`), the same draws are that pass's first
+        // section instead, and the character prepass is a triangle that unpacks their depth and IDs
+        // from the colour that section left.
+        if !shared {
+            graph
+                .add_pass(CHARACTER_PREPASS)
+                .weight(pass_weight::CHARACTERS)
+                .write(targets.character_depth)
+                .write(targets.character_ids)
+                .record(move |ctx| {
+                    let colors = [Some(targets.character_ids)];
+                    let mut pass =
+                        begin_prepass(ctx, CHARACTER_PREPASS, targets.character_depth, &colors, labels);
+                    pass.set_bind_group(1, view_bind_group, &[0]);
+                    pass.set_bind_group(2, &scene_bind_groups[0], &[]);
+                    pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                    // Every part but hair, then hair, which writes the nearest surface's ID alone, so
+                    // the other ID keeps the nearest surface that isn't hair: the eye depth mask (M1
+                    // C6). Each the opaque surfaces through the plain pipeline, then the alpha-tested
+                    // ones (fading characters' among them, which the draw list moves there) through
+                    // the masked one (M1 C7), cut out as the main pass cuts them, then the two-sided
+                    // ones through theirs, which cull nothing (M1 C8).
+                    draw_character_prepass(
+                        &mut pass,
+                        pipelines,
+                        &mesh_draws,
+                        MeshPipelines::character_prepasses,
+                    );
+                });
+        }
+        // The scene prepass's character target on a renderer that draws the characters in it (M6 F4):
+        // the characters' IDs and depth packed in one colour, which the pass's pipelines write nothing
+        // to on a frame that doesn't draw them there (whose scene prepass runs only for a reader of an
+        // app's, if at all).
+        let shared_values = pipelines.shares_characters().then(|| {
+            graph.create_texture("character values", prepass_target(crate::character_prepass::SHARED_FORMAT))
+        });
         let mut scene_prepass = graph
             .add_pass(SCENE_PREPASS)
             .weight(pass_weight::SCENE)
@@ -3785,14 +3837,26 @@ impl Renderer {
         if let Some(velocity) = targets.velocity {
             scene_prepass = scene_prepass.write(velocity);
         }
+        if let Some(values) = shared_values {
+            scene_prepass = scene_prepass.write(values);
+        }
         scene_prepass.record(move |ctx| {
-            let colors = [Some(targets.normals), targets.velocity, Some(targets.outlines)];
-            let mut pass = begin_prepass(ctx, SCENE_PREPASS, targets.depth, &colors, labels);
+            let colors = [Some(targets.normals), targets.velocity, Some(targets.outlines), shared_values];
+            let colors = if shared_values.is_some() { &colors[..] } else { &colors[..3] };
+            let mut pass = begin_prepass(ctx, SCENE_PREPASS, targets.depth, colors, labels);
             bind(&mut pass);
+            // The listed characters first, on the character prepass's layout and in its order, so
+            // the depth they're tested against is theirs alone, as in a pass of their own (M6 F4).
+            if shared {
+                pass.set_bind_group(2, &scene_bind_groups[0], &[]);
+                draw_character_prepass(&mut pass, pipelines, &mesh_draws, MeshPipelines::shared_prepasses);
+            }
             scene_draws.count_left_out();
             // The anime character family's frame and scene groups, which the prepasses bind for
-            // every family's draws but foliage's (they read no material).
-            let characters = groups.frame.get(FrameGroup::Characters);
+            // every family's draws but foliage's (they read no material): the characters' but for
+            // the character prepass's targets, where this pass writes them.
+            let frame = if shared_values.is_some() { FrameGroup::Prepass } else { FrameGroup::Characters };
+            let characters = groups.frame.get(frame);
             pass.set_bind_group(0, characters, &[]);
             pass.set_bind_group(2, &scene_bind_groups[0], &[]);
             // Opaque and alpha-tested surfaces of every family but foliage, through one
@@ -3878,6 +3942,36 @@ impl Renderer {
                 }
             }
         });
+        // The character prepass where the scene prepass drew the characters (M6 F4): their depth and
+        // IDs, from the colour its character section wrote, for the rim, the bangs' shadow, eyes
+        // through hair, GTAO and temporal AA's responsive mask, as their own pass would have left them.
+        if let Some(values) = shared_values.filter(|_| shared) {
+            graph
+                .add_pass(CHARACTER_PREPASS)
+                .read(values)
+                .write(targets.character_depth)
+                .write(targets.character_ids)
+                .record(move |ctx| {
+                    let group = character_values_group.get_at(
+                        device,
+                        labels.then_some("character values"),
+                        &layouts.character_depth,
+                        &[ctx.view(values)],
+                        &[crate::pipelines::CHARACTER_VALUES_BINDING],
+                    );
+                    let colors = [Some(targets.character_ids)];
+                    let mut pass =
+                        begin_prepass(ctx, CHARACTER_PREPASS, targets.character_depth, &colors, labels);
+                    pass.set_pipeline(pipelines.character_depth().expect("built where the characters share"));
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..3, 0..1);
+                    counts.get(Counted::CharacterUnpack).add(&PassCounts::fullscreen());
+                });
+        } else {
+            // As post's caches do: a frame that doesn't share lets the pool's `character values` go,
+            // so the group doesn't keep it.
+            *character_values_group = Default::default();
+        }
         // The ambient pass (M1 W5), a side effect before the main pass, which reads what it
         // writes: with a probe grid, the sky's projection and the reflection cube's prefilter,
         // which read this frame's face, the grid's relight and the characters' ambient; with GTAO,
@@ -4052,7 +4146,7 @@ impl Renderer {
                     pass.set_bind_group(1, view_bind_group, &[view_offset]);
                     pass.set_bind_group(2, &scene_bind_groups[0], &[]);
                     pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
-                    draw_character_prepass(&mut pass, pipelines, &draws);
+                    draw_character_prepass(&mut pass, pipelines, &draws, MeshPipelines::character_prepasses);
                 });
             let mut inset_main = graph
                 .add_pass(INSET_MAIN_PASS)
@@ -5040,14 +5134,20 @@ fn check_foliage(
 
 /// Draws the character prepass's surfaces of `draws`, whose list holds the listed characters' alone:
 /// every part but hair, then hair, each the opaque, alpha-tested and two-sided surfaces through their
-/// pipelines ([`Renderer::record`] says why). Groups 1 and 2 and the index buffer must be bound.
-fn draw_character_prepass(pass: &mut wgpu::RenderPass<'_>, pipelines: &Pipelines, draws: &MeshDraws<'_>) {
+/// pipelines ([`Renderer::record`] says why), `prepasses`' of each format: the character prepass's own,
+/// or the scene prepass's character section's (M6 F4). Groups 1 and 2 and the index buffer must be bound.
+fn draw_character_prepass(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipelines: &Pipelines,
+    draws: &MeshDraws<'_>,
+    prepasses: for<'p> fn(&'p MeshPipelines) -> [PrepassDraws<'p>; MeshPipelines::CHARACTER_PREPASSES],
+) {
     draws.count_left_out();
     let set = DrawSet::Surfaces;
     for prepass in 0..MeshPipelines::CHARACTER_PREPASSES {
         for format in PositionFormat::ALL {
             let Some(mesh) = pipelines.mesh(format) else { continue };
-            let (pipeline, kind, variants) = mesh.character_prepasses()[prepass];
+            let (pipeline, kind, variants) = prepasses(mesh)[prepass];
             if variants.iter().any(|&variant| draws.has_static(format, variant)) {
                 draws.set_pipeline(pass, pipeline.expect("built with the variants' surfaces"));
                 for &variant in variants {
@@ -5056,7 +5156,7 @@ fn draw_character_prepass(pass: &mut wgpu::RenderPass<'_>, pipelines: &Pipelines
             }
         }
         if let Some(mesh) = pipelines.mesh(PositionFormat::Float32) {
-            let (pipeline, kind, variants) = mesh.character_prepasses()[prepass];
+            let (pipeline, kind, variants) = prepasses(mesh)[prepass];
             if variants.iter().any(|&variant| draws.has_deformed(variant)) {
                 draws.set_pipeline(pass, pipeline.expect("built with the variants' surfaces"));
                 for &variant in variants {
@@ -5075,7 +5175,7 @@ fn begin_prepass<'p>(
     colors: &[Option<TextureId>],
     labels: bool,
 ) -> wgpu::RenderPass<'p> {
-    let color_attachments: [Option<wgpu::RenderPassColorAttachment<'_>>; 3] = std::array::from_fn(|index| {
+    let color_attachments: [Option<wgpu::RenderPassColorAttachment<'_>>; 4] = std::array::from_fn(|index| {
         colors.get(index).copied().flatten().map(|color| wgpu::RenderPassColorAttachment {
             view: ctx.view(color),
             depth_slice: None,

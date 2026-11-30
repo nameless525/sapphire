@@ -893,6 +893,12 @@ mod tests {
                 "fs_scene_prepass_masked",
                 "vs_shadow_caster_masked",
                 "fs_shadow_caster_masked",
+                "vs_character_scene_prepass",
+                "fs_character_scene_prepass",
+                "vs_character_scene_prepass_masked",
+                "fs_character_scene_prepass_masked",
+                "vs_character_depth",
+                "fs_character_depth",
             ],
         ),
         (Program::Skinning, &["cs_skinning"]),
@@ -970,7 +976,7 @@ mod tests {
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
-    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 16] = [
+    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 18] = [
         (Program::AnimeCharacter, "vs_anime_character", MeshPass::Main),
         (Program::AnimeCharacter, "vs_through_hair", MeshPass::Main),
         (Program::Environment, "vs_environment", MeshPass::Main),
@@ -982,6 +988,8 @@ mod tests {
         (Program::Prepass, "vs_character_prepass_masked", MeshPass::MaskedCharacterPrepass),
         (Program::Prepass, "vs_scene_prepass", MeshPass::ScenePrepass),
         (Program::Prepass, "vs_scene_prepass_masked", MeshPass::MaskedScenePrepass),
+        (Program::Prepass, "vs_character_scene_prepass", MeshPass::ScenePrepass),
+        (Program::Prepass, "vs_character_scene_prepass_masked", MeshPass::MaskedScenePrepass),
         (Program::Prepass, "vs_shadow_caster_masked", MeshPass::MaskedShadow),
         (Program::Shadows, "vs_shadow_caster", MeshPass::Shadow),
         (Program::Foliage, "vs_foliage", MeshPass::Foliage),

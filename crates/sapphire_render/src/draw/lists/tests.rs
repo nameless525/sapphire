@@ -554,7 +554,7 @@ fn default_runs_and_calls_dont_follow_the_slot_order() {
             spots: [false; 4],
             plan: |_| caster(0b1111, None),
         };
-        lists.compact_world_as(&list, &world, &world, &casters, false);
+        lists.compact_world_as(&list, &world, &world, &casters, false, false);
         let walks = [Walk::Main, Walk::ScenePrepass, Walk::Cascade(0), Walk::Cascade(3)];
         let calls = walks.map(|walk| {
             let view = lists.list(walk).expect("listed");
@@ -773,7 +773,7 @@ fn the_world_compacts_alike_in_parallel_and_in_turn() {
     ];
     let lists = [false, true].map(|parallel| {
         let mut lists = ViewLists::default();
-        lists.compact_world_as(&list, &world, &characters, &tests, parallel);
+        lists.compact_world_as(&list, &world, &characters, &tests, false, parallel);
         lists
     });
     for walk in walks {
@@ -798,11 +798,11 @@ fn cull_cost_at_a_districts_scale() {
     let tests = CasterTests { stands: &[], cascades: [true; 4], maps: 8, spots: [false; 4], plan };
     let mut lists = ViewLists::default();
     for parallel in [false, true, false, true] {
-        lists.compact_world_as(&list, &world, &characters, &tests, parallel);
+        lists.compact_world_as(&list, &world, &characters, &tests, false, parallel);
         let start = std::time::Instant::now();
         let rounds = 200;
         for _ in 0..rounds {
-            lists.compact_world_as(&list, &world, &characters, &tests, parallel);
+            lists.compact_world_as(&list, &world, &characters, &tests, false, parallel);
         }
         let micros = start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds);
         eprintln!("{} draws, parallel {parallel}: {micros:.1} us a frame", list.draws.len());

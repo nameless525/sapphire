@@ -313,6 +313,166 @@ fn fs_scene_prepass_masked(
     return MaskedScenePrepassTargets(targets.normal, targets.velocity, outline);
 }
 
+// The character prepass inside the scene prepass (M6 F4; `*_character_scene_prepass*`): on a renderer
+// whose scene prepass runs, the listed characters' depth-writing surfaces draw once, first in that
+// pass and in the character prepass's order (hair last), into the scene prepass's targets and the
+// character prepass's IDs and depth, packed in one colour target, since the depth attachment is the
+// scene's and a pass binds four colour targets at the device floor: R and G the IDs, as the
+// character prepass writes them (hair's pipelines write R alone), B and A the depth's bits. Drawn
+// before anything else, a fragment passes the depth test only where it is the nearest character
+// so far, so the last one written is the nearest, the value the character prepass's own depth
+// holds; `fs_character_depth` then unpacks it into that pass's targets. The vertex stages are
+// the scene prepass's, with the ID the character prepass's, and the fragments' targets the scene
+// prepass's, so each target holds what the two passes wrote apart.
+
+struct CharacterScenePrepassVaryings {
+    @builtin(position) @invariant clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) current: vec4<f32>,
+    @location(2) previous: vec4<f32>,
+    @location(3) @interpolate(flat) id: u32,
+}
+
+// The scene prepass's targets (`ScenePrepassTargets`, `MaskedScenePrepassTargets`), then the
+// character prepass's IDs and depth, packed (`character_values`).
+struct CharacterScenePrepassTargets {
+    @location(0) normal: vec2<f32>,
+    @location(1) velocity: vec2<f32>,
+    @location(2) outline: f32,
+    @location(3) character: vec4<u32>,
+}
+
+// The ID in R and G and the depth's bits in B and A, low half first, which `fs_character_depth`
+// puts back together bit for bit.
+fn character_values(id: u32, depth: f32) -> vec4<u32> {
+    let bits = bitcast<u32>(depth);
+    return vec4<u32>(id, id, bits & 0xffffu, bits >> 16u);
+}
+
+@vertex
+fn vs_character_scene_prepass(
+    @location(0) position: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+    @location(10) previous_position: vec4<f32>,
+    draw: DrawRecord,
+) -> CharacterScenePrepassVaryings {
+    let instance = instances[draw.instance];
+    let world_position = instance.world_from_object * vec4<f32>(object_position(position, draw), 1.0);
+    var out: CharacterScenePrepassVaryings;
+    out.clip_position = view.clip_from_world * world_position;
+    if SCENE_PREPASS_VELOCITY {
+        let previous_world =
+            instance.previous_world_from_object * vec4<f32>(object_position(previous_position, draw), 1.0);
+        out.current = view.unjittered_clip_from_world * world_position;
+        out.previous = view.previous_clip_from_world * previous_world;
+    }
+    out.world_normal = instance.normal_from_object * oct_decode(normal);
+    out.id = character_id(instance.character, materials[draw.material].modes.z);
+    return out;
+}
+
+@fragment
+fn fs_character_scene_prepass(
+    in: CharacterScenePrepassVaryings,
+    @builtin(front_facing) front: bool,
+) -> CharacterScenePrepassTargets {
+    let normal = facing_normal(in.world_normal, front);
+    let targets = scene_prepass_targets(ScenePrepassVaryings(in.clip_position, normal, in.current, in.previous));
+    return CharacterScenePrepassTargets(
+        targets.normal,
+        targets.velocity,
+        targets.outline,
+        character_values(in.id, in.clip_position.z),
+    );
+}
+
+struct MaskedCharacterScenePrepassVaryings {
+    @builtin(position) @invariant clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) current: vec4<f32>,
+    @location(2) previous: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) material: u32,
+    @location(5) @interpolate(flat) fade: f32,
+    @location(6) @interpolate(flat) character: u32,
+    @location(7) @interpolate(flat) dissolve: f32,
+    @location(8) @interpolate(flat) vertex_region: u32,
+    @location(9) @interpolate(flat) id: u32,
+}
+
+@vertex
+fn vs_character_scene_prepass_masked(
+    @location(0) position: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) color: vec4<f32>,
+    @location(10) previous_position: vec4<f32>,
+    draw: DrawRecord,
+) -> MaskedCharacterScenePrepassVaryings {
+    let instance = instances[draw.instance];
+    let world_position = instance.world_from_object * vec4<f32>(object_position(position, draw), 1.0);
+    var out: MaskedCharacterScenePrepassVaryings;
+    out.clip_position = view.clip_from_world * world_position;
+    if SCENE_PREPASS_VELOCITY {
+        let previous_world =
+            instance.previous_world_from_object * vec4<f32>(object_position(previous_position, draw), 1.0);
+        out.current = view.unjittered_clip_from_world * world_position;
+        out.previous = view.previous_clip_from_world * previous_world;
+    }
+    out.world_normal = instance.normal_from_object * oct_decode(normal);
+    out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
+    out.material = draw.material;
+    out.fade = instance.fade;
+    out.character = instance.character;
+    out.dissolve = instance.dissolve;
+    out.vertex_region = vertex_material_id(color);
+    out.id = character_id(instance.character, materials[draw.material].modes.z);
+    return out;
+}
+
+// The targets where the main pass keeps the pixel, cut as `fs_scene_prepass_masked` cuts it: a
+// listed character's entry is its instance's, so the character prepass's cut is the same.
+@fragment
+fn fs_character_scene_prepass_masked(
+    in: MaskedCharacterScenePrepassVaryings,
+    @builtin(front_facing) front: bool,
+) -> CharacterScenePrepassTargets {
+    let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
+    let normal = facing_normal(in.world_normal, front);
+    let targets = scene_prepass_targets(ScenePrepassVaryings(in.clip_position, normal, in.current, in.previous));
+    let cut = MaskedCut(in.material, uv, in.character, in.fade, in.dissolve, in.vertex_region);
+    let fade = masked_fade(cut);
+    let outline = select(0.0, OUTLINE_MASK_FADING, fade > 0.0);
+    if !masked_keeps(cut, in.clip_position.xy, fade) {
+        discard;
+    }
+    let character = character_values(in.id, in.clip_position.z);
+    return CharacterScenePrepassTargets(targets.normal, targets.velocity, outline, character);
+}
+
+// The character prepass's targets from the colour the character section wrote (M6 F4): a triangle
+// over the target, each pixel's IDs written as its IDs and its bits as its depth, no test, so the
+// character prepass's readers find what its own pass would have left. The values are the shared
+// pass's transient target, bound in group 0 past frame.wgsl's bindings, on a layout of its own.
+@group(0) @binding(24) var character_values_written: texture_2d<u32>;
+
+struct CharacterPrepassTargets {
+    @builtin(frag_depth) depth: f32,
+    @location(0) ids: vec2<u32>,
+}
+
+@vertex
+fn vs_character_depth(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_character_depth(@builtin(position) position: vec4<f32>) -> CharacterPrepassTargets {
+    let values = textureLoad(character_values_written, vec2<u32>(position.xy), 0);
+    return CharacterPrepassTargets(bitcast<f32>(values.z | (values.w << 16u)), values.xy);
+}
+
 // An alpha-tested anime character surface as a shadow caster (M5 L12; `shadows::draw_casters`):
 // its position as `vs_shadow_caster` (shadows.wgsl) gives it, and what the cut needs.
 struct MaskedCasterVaryings {

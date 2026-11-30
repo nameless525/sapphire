@@ -598,43 +598,62 @@ impl ViewList {
         list: &DrawList,
         tests: &ViewTests<'_, I>,
     ) {
+        self.compact_leaving(kind, groups, list, tests, None);
+    }
+
+    /// [`Self::compact`], leaving out, uncounted, the anime character surfaces that write depth of the
+    /// instance slots `drawn` takes: a scene prepass's whose character section drew them (M6 F4).
+    fn compact_leaving<I: Fn(u32) -> bool>(
+        &mut self,
+        kind: ViewKind,
+        groups: &[u16],
+        list: &DrawList,
+        tests: &ViewTests<'_, I>,
+        drawn: Option<&dyn Fn(u32) -> bool>,
+    ) {
         self.clear();
         for &index in groups {
             let index = usize::from(index);
             let (source, variant, set) = group_of(index);
             let start = self.end();
+            let drawn = drawn.filter(|_| {
+                set == DrawSet::Surfaces && SurfaceVariant::CHARACTER_DEPTH_WRITING.contains(&variant)
+            });
             match source {
                 Source::Static(format) => {
                     let commands = &list.commands[format_index(format)][variant.index()];
                     let sorted = (set == DrawSet::Surfaces)
                         .then(|| list.orders.sorted(kind, format, variant))
                         .flatten();
-                    self.compact_group(commands, sorted, set, tests);
+                    self.compact_group(commands, sorted, set, tests, drawn);
                     if sorted.is_some() {
                         // Sorted at level 0: in the key's order at the frame's levels (M5 D4).
                         let ranks = list.orders.ranks(format, variant);
                         sort_by_level(&mut self.draws[start as usize..], commands, ranks, kind);
                     }
                 }
-                Source::Deformed => self.compact_group(&list.deformed[variant.index()], None, set, tests),
+                Source::Deformed => {
+                    self.compact_group(&list.deformed[variant.index()], None, set, tests, drawn);
+                }
             }
             self.ranges[index] = [start, self.end()];
         }
     }
 
     /// Lists the draws of `set` of `draws` that pass `tests`, in `sorted`'s order if the group
-    /// sorts and in theirs if not.
+    /// sorts and in theirs if not, but those of the slots `drawn` takes.
     fn compact_group<D: Listed, I: Fn(u32) -> bool>(
         &mut self,
         draws: &[D],
         sorted: Option<&[u32]>,
         set: DrawSet,
         tests: &ViewTests<'_, I>,
+        drawn: Option<&dyn Fn(u32) -> bool>,
     ) {
         let Self { draws: listed, left_out, .. } = self;
         let mut take = |index: u32| {
             let draw = &draws[index as usize];
-            if !tests.stands_here(draw.slot()) {
+            if !tests.stands_here(draw.slot()) || drawn.is_some_and(|drawn| drawn(draw.slot())) {
                 return;
             }
             match tests.pick(set, draw) {
@@ -878,18 +897,22 @@ impl ViewLists {
     /// prepass's by `world`, the character prepass's by `characters`, and every shadow view's by
     /// `casters`, each its own list, in parallel on the job system when the draw list is long
     /// enough to pay for it ([`PARALLEL_DRAWS`]). The lists are the same whichever runs first.
+    /// With `shared` (M6 F4), the scene prepass draws the character prepass's list first, in a
+    /// section of its own, so its own list leaves those surfaces out.
     pub(crate) fn compact_world<I, J, P>(
         &mut self,
         list: &DrawList,
         world: &ViewTests<'_, I>,
         characters: &ViewTests<'_, J>,
         casters: &CasterTests<'_, P>,
+        shared: bool,
     ) where
         I: Fn(u32) -> bool + Sync,
         J: Fn(u32) -> bool + Sync,
         P: Fn(u32) -> SlotCaster + Sync,
     {
-        self.compact_world_as(list, world, characters, casters, list.draws.len() >= PARALLEL_DRAWS);
+        let parallel = list.draws.len() >= PARALLEL_DRAWS;
+        self.compact_world_as(list, world, characters, casters, shared, parallel);
     }
 
     /// [`Self::compact_world`], in parallel or not as `parallel` says: the lists are the same
@@ -900,6 +923,7 @@ impl ViewLists {
         world: &ViewTests<'_, I>,
         characters: &ViewTests<'_, J>,
         casters: &CasterTests<'_, P>,
+        shared: bool,
         parallel: bool,
     ) where
         I: Fn(u32) -> bool + Sync,
@@ -924,10 +948,16 @@ impl ViewLists {
         let scene_groups = &groups[kind_index(ViewKind::ScenePrepass)];
         let character_groups = &groups[kind_index(ViewKind::CharacterPrepass)];
         let caster_groups = &groups[kind_index(ViewKind::Casters)];
+        let instance = &characters.instance;
+        let drawn = shared.then_some(instance as &(dyn Fn(u32) -> bool + Sync));
+        let scene_list = |scene: &mut ViewList| {
+            let drawn = drawn.map(|drawn| drawn as &dyn Fn(u32) -> bool);
+            scene.compact_leaving(ViewKind::ScenePrepass, scene_groups, list, world, drawn);
+        };
         if parallel {
             sapphire_jobs::scope(|scope| {
                 scope.spawn(|| main.compact(ViewKind::Main, main_groups, list, world));
-                scope.spawn(|| scene.compact(ViewKind::ScenePrepass, scene_groups, list, world));
+                scope.spawn(|| scene_list(scene));
                 scope
                     .spawn(|| listed.compact(ViewKind::CharacterPrepass, character_groups, list, characters));
                 scope.spawn(|| {
@@ -936,7 +966,7 @@ impl ViewLists {
             });
         } else {
             main.compact(ViewKind::Main, main_groups, list, world);
-            scene.compact(ViewKind::ScenePrepass, scene_groups, list, world);
+            scene_list(scene);
             listed.compact(ViewKind::CharacterPrepass, character_groups, list, characters);
             compact_casters(caster_groups, cascades, maps, maps_left_out, spot_lists, list, casters);
         }

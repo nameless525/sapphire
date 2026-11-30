@@ -267,6 +267,21 @@
 //!   both by the camera's, never by temporal AA's jitter; a hull moves with its surface's
 //!   vertices, so its depth is the main pass's hull's, and its velocity is its line's, the
 //!   silhouette's motion (M1 P1). TAA (R7), GTAO and screen-space edges read it.
+//! - **One character geometry pass (M6 F4):** on a frame whose scene prepass runs for the renderer's
+//!   own readers (temporal AA or GTAO: the desktop tiers and Mobile-High), the listed characters draw
+//!   once, first in the scene prepass and in the character prepass's order, into its targets and one
+//!   more, an `Rgba16Uint` colour holding the character prepass's IDs and the bits of the characters'
+//!   depth (one target, since a pass binds four at the device floor): drawn before anything else,
+//!   the depth they're tested against is theirs alone. The character prepass is then a triangle that
+//!   unpacks that colour into its IDs and depth, so every reader finds the bytes the two passes wrote
+//!   apart, but where a listed character's surface ties exactly in depth: there the character section's order
+//!   decides the scene prepass's targets (against another instance the character, drawn first;
+//!   among the listed characters' own surfaces, that section's order), where apart that pass's own
+//!   order decided (a stated gate, spec §5.12). The rest of the scene prepass writes nothing to that colour and
+//!   binds a group 0 of its own, the characters' without the targets the triangle writes. Mobile-Low,
+//!   a frame whose scene prepass nothing of the renderer's reads, and the insets draw the two passes
+//!   as before, and so does a dev measurement (`--character-prepass separate`,
+//!   `RenderSettings::measure_separate_prepasses`).
 //!
 //! Temporal AA reads both (its depth, velocity and responsive mask). Without it the scene prepass
 //! has no velocity target and its vertex stages leave the last frame's positions and wind alone
@@ -350,6 +365,7 @@
 //! | 0 frame | 14: cube texture | fragment | the reflection cube's roughness mips (the sky cube without a grid) | the ambient pass's prefilter |
 //! | 0 frame | 15: texture | fragment | GTAO's visibility and depth at half resolution (one open texel without GTAO) | the ambient pass's GTAO |
 //! | 0 frame | 16: sampler | vertex, fragment | linear clamped: the atlas and the reflection cube | — |
+//! | 0 unpack | 24: `u32` texture | fragment | the scene prepass's `character values` (M6 F4), the only binding of the layout the character section's unpacking triangle binds (`Layouts::character_depth`); 24 is reserved for it, so group 0's own numbering never takes it | the scene prepass's character section |
 //! | 1 view | uniform, dynamic offset | vertex, fragment, compute | matrices (this frame's and the last drawn one's view-projection), camera, viewport | `record` |
 //! | 2 scene | 0: storage | vertex | instance transforms (current and last drawn) and character entries, by slot | `prepare`, changed instances only, and once more when they come to rest |
 //! | 2 scene | 1: storage | vertex, fragment | the drawn family's material blocks, by slot: a scene group per family meshes draw with, each its own layout | the uploads pass, changed slots only |
@@ -362,6 +378,9 @@
 //! prepasses) leaves out the probe atlas, the brick table and GTAO (12, 13, 15); the world's (the
 //! environment, foliage, fog cards, the sky, the effects and the debug views' passes over the
 //! frame) leaves out the characters' entries and the character prepass's depth and IDs (3, 8, 9).
+//! A renderer whose scene prepass draws the characters first (M6 F4) makes a third,
+//! `FrameGroup::Prepass`, which that pass binds: the characters' without the character prepass's
+//! depth and IDs (8, 9), which the triangle after it writes.
 //! The frame makes a bind group of each, and the main pass binds a draw's family's as it binds
 //! its scene group. At the device's floor of 16 sampled textures and 4 storage buffers a stage,
 //! the anime character family's fragment stage has 1 texture free and no storage buffer, the

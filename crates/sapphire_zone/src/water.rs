@@ -598,11 +598,22 @@ impl<F: Fn(f32, f32, f32, f32) -> Option<f32>> Floor for F {
     }
 }
 
-/// A zone's water, asked where the water is (see the [module docs](self)). Borrows the cooked zone and a
+/// What [`WaterVolumes`] asks of a body: a cooked one as the zone holds it, archived, or as a simulation keeps it
+/// once the zone's bytes are gone ([`CookedWaterVolume`], M6 A19), each answering by the same arithmetic.
+pub trait WaterVolume {
+    /// The rest surface over `(x, z)` and the current there, if its shape covers that column.
+    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])>;
+    fn kind(&self) -> WaterKind;
+    fn surface(&self) -> WaterSurface;
+    /// Whether a character swims in it.
+    fn swims(&self) -> bool;
+}
+
+/// A zone's water, asked where the water is (see the [module docs](self)). Borrows the cooked zone's bodies and a
 /// [`Floor`]; building one and asking it allocate nothing.
 #[derive(Clone, Copy)]
-pub struct WaterVolumes<'a, F> {
-    bodies: &'a [ArchivedCookedWaterVolume],
+pub struct WaterVolumes<'a, F, V = ArchivedCookedWaterVolume> {
+    bodies: &'a [V],
     floor: F,
 }
 
@@ -610,6 +621,13 @@ impl<'a, F: Floor> WaterVolumes<'a, F> {
     /// Over a cooked zone's simulation half, which [`Zone::read`](crate::Zone::read) checked.
     pub fn new(simulation: &'a crate::ArchivedZoneSimulation, floor: F) -> Self {
         Self { bodies: simulation.water.as_slice(), floor }
+    }
+}
+
+impl<'a, F: Floor, V: WaterVolume> WaterVolumes<'a, F, V> {
+    /// Over a zone's bodies in its order, which is by ID: a cooked zone's, or what a simulation kept of them.
+    pub fn over(bodies: &'a [V], floor: F) -> Self {
+        Self { bodies, floor }
     }
 
     /// Whether the zone has any water.
@@ -620,7 +638,7 @@ impl<'a, F: Floor> WaterVolumes<'a, F> {
 
     /// The body a sample names.
     #[must_use]
-    pub fn body(&self, body: u16) -> Option<&'a ArchivedCookedWaterVolume> {
+    pub fn body(&self, body: u16) -> Option<&'a V> {
         self.bodies.get(usize::from(body))
     }
 
@@ -672,7 +690,7 @@ impl<'a, F: Floor> WaterVolumes<'a, F> {
                 body: index as u16,
                 kind: body.kind(),
                 surface: body.surface(),
-                swim: body.swim,
+                swim: body.swims(),
                 depth: floor.map(|floor| surface_y - floor),
             });
         }
@@ -713,6 +731,31 @@ impl ArchivedRiverPoint {
 }
 
 impl ArchivedCookedWaterVolume {
+    /// The body as a simulation keeps it once the zone's bytes are gone (M6 A19): the same values, which
+    /// [`WaterVolume`] answers by the same arithmetic.
+    #[must_use]
+    pub fn to_native(&self) -> CookedWaterVolume {
+        let native = |values: &rkyv::Archived<[f32; 2]>| values.each_ref().map(|value| value.to_native());
+        let shape = match &self.shape {
+            ArchivedWaterShape::Lake { outline, height } => {
+                WaterShape::Lake { outline: outline.iter().map(native).collect(), height: height.to_native() }
+            }
+            ArchivedWaterShape::River { points } => {
+                WaterShape::River { points: points.iter().map(ArchivedRiverPoint::to_native).collect() }
+            }
+            ArchivedWaterShape::Ocean { height } => WaterShape::Ocean { height: height.to_native() },
+        };
+        CookedWaterVolume {
+            id: self.id.to_native(),
+            name: self.name.as_str().to_owned(),
+            shape,
+            surface: self.surface(),
+            swim: self.swim,
+            bounds_min: native(&self.bounds_min),
+            bounds_max: native(&self.bounds_max),
+        }
+    }
+
     #[must_use]
     pub fn kind(&self) -> WaterKind {
         self.shape.kind()
@@ -747,6 +790,53 @@ impl ArchivedCookedWaterVolume {
             }
             ArchivedWaterShape::Ocean { height } => Some((height.to_native(), [0.0; 2])),
         }
+    }
+}
+
+impl WaterVolume for ArchivedCookedWaterVolume {
+    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+        Self::column(self, x, z)
+    }
+
+    fn kind(&self) -> WaterKind {
+        Self::kind(self)
+    }
+
+    fn surface(&self) -> WaterSurface {
+        Self::surface(self)
+    }
+
+    fn swims(&self) -> bool {
+        self.swim
+    }
+}
+
+impl WaterVolume for CookedWaterVolume {
+    /// As the archived body's: its cooked bounds first, then its shape.
+    fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+        let ([min_x, min_z], [max_x, max_z]) = (self.bounds_min, self.bounds_max);
+        if !(min_x <= x && x <= max_x && min_z <= z && z <= max_z) {
+            return None;
+        }
+        match &self.shape {
+            WaterShape::Lake { outline, height } => {
+                inside(outline.len(), |index| outline[index], x, z).then_some((*height, [0.0; 2]))
+            }
+            WaterShape::River { points } => river_column(points.len(), |index| points[index], x, z),
+            WaterShape::Ocean { height } => Some((*height, [0.0; 2])),
+        }
+    }
+
+    fn kind(&self) -> WaterKind {
+        self.shape.kind()
+    }
+
+    fn surface(&self) -> WaterSurface {
+        self.surface
+    }
+
+    fn swims(&self) -> bool {
+        self.swim
     }
 }
 

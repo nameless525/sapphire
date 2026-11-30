@@ -162,7 +162,7 @@ pub use terrain::{
 pub use water::{
     ArchivedCookedWaterSurface, ArchivedCookedWaterVolume, ArchivedWaterMesh, CookedRiver,
     CookedWaterSurface, CookedWaterVolume, Floor, RiverPoint, WATER_MESH_EXTENSION, WaterBody, WaterKind,
-    WaterMesh, WaterSample, WaterShape, WaterSite, WaterSiteKind, WaterSurface, WaterVolumes,
+    WaterMesh, WaterSample, WaterShape, WaterSite, WaterSiteKind, WaterSurface, WaterVolume, WaterVolumes,
 };
 pub use weather::{
     ArchivedCookedWeatherPlan, ArchivedCookedWeatherRegion, CookedWeatherPlan, CookedWeatherRegion,

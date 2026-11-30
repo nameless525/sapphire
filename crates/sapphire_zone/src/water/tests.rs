@@ -157,6 +157,31 @@ fn the_query_answers_where_the_water_is() {
     assert!(pond.swim);
 }
 
+/// The bodies as a simulation keeps them (M6 A19) answer every point the cooked ones do, bit for bit: a grid over
+/// each kind, its shores and the river's bend, at heights over and under the surfaces and the floor.
+#[test]
+fn the_kept_bodies_answer_as_the_cooked_ones() {
+    let bytes = cooked(WATER);
+    let zone = Zone::read(&bytes).expect("reads");
+    let cooked = WaterVolumes::new(&zone.simulation, floor);
+    let kept: Vec<CookedWaterVolume> = zone.simulation.water.iter().map(|body| body.to_native()).collect();
+    let native = WaterVolumes::over(&kept, floor);
+    let names: Vec<&str> = zone.simulation.water.iter().map(|body| body.name.as_str()).collect();
+    assert_eq!(kept.iter().map(|body| body.name.as_str()).collect::<Vec<_>>(), names, "in the zone's order");
+    let mut answered = 0;
+    for x in -45..=50 {
+        for z in -25..=30 {
+            for y in [-6.0, -3.0, -1.5, 0.0, 0.5, 1.0, 1.5, 2.5, 3.5] {
+                let (x, z) = (x as f32 + 0.25, z as f32 + 0.5);
+                let (a, b) = (cooked.at(x, y, z), native.at(x, y, z));
+                assert_eq!(a, b, "at ({x}, {y}, {z})");
+                answered += u32::from(a.is_some());
+            }
+        }
+    }
+    assert!(answered > 5_000, "much of the grid is in some water: {answered}");
+}
+
 /// With no floor at all, every column is as deep as its water goes, and the sea's covers the zone.
 #[test]
 fn with_no_floor_the_water_is_bottomless() {

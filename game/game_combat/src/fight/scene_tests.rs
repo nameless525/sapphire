@@ -1953,3 +1953,140 @@ fn the_players_effect_scale_reaches_the_screen_effects() {
     assert_eq!((adjusted.effects.inversion.amount, adjusted.effects.swing), (1.0, 0.08));
     assert_eq!(adjusted.effects.radial_blur.strength, 0.0);
 }
+
+/// M6 A23, through the fight: a timeline's face lane on the hero's track reaches the player's face by the show's
+/// own route (the timeline's player, `cue_of_fighter`, the face). A smile curve shows over the pose, a face clip
+/// (a clip block of the fighter's graph keying one morph) plays its weight over the body's row, and a face clip
+/// that names the graph's body clip is refused, played as none and counted in `AnimStats::face_clips_refused`.
+#[test]
+fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
+    use sapphire_assets::rig::{
+        CharacterRig, Expression, ExpressionOverride, ExpressionPreset, MorphTargetWeight,
+    };
+    use sapphire_core::Name;
+    const FRAME: f32 = 1.0 / 60.0;
+    const FACE_CLIP: AssetId = AssetId::from_bytes([7; 16]);
+
+    // A wince keying morph target 0 alone, 0 to 1 over a second, beside the body's `turn` in one graph.
+    let wince = {
+        let weight = WeightRange::enclosing([0.0, 1.0]);
+        Clip {
+            name: "wince".into(),
+            skeleton: Some(AssetId::from_bytes([9; 16])),
+            joint_count: 5,
+            morph_target_count: 2,
+            rate: DEFAULT_RATE,
+            ticks: 60,
+            weights: vec![WeightTrack { target: 0, count: 2, first: 0, range: weight }],
+            weight_ticks: vec![0, 60],
+            weight_keys: vec![weight.encode(0.0), weight.encode(1.0)],
+            ..Clip::default()
+        }
+    };
+    let mut graph = sapphire_anim::AnimGraph::from_document(
+        r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
+            clips: [
+                (name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b"),
+                (name: "wince", source: "4b0b5e8e-8f0c-4d36-9b8f-3f7a3a1c2d10"),
+            ],
+            locomotion: (
+                start: "ground",
+                states: [(name: "ground", plays: Clip(clip: "turn", looping: true))],
+            ),
+            combat: (decay: 5, exit: 5, moves: [
+                (move: "strike", clip: "turn"),
+                (move: "dodge_back", clip: "turn"),
+            ]),
+        ))"#,
+    )
+    .expect("a good document");
+    graph.resolve(|clip| if clip.name == "wince" { FACE_CLIP } else { GRAPH_CLIP });
+    let program = graph.compile_for(sapphire_anim::Target::COOKED).expect("it compiles");
+    let (body, face) = (clip().to_cooked().expect("cooked"), wince.to_cooked().expect("cooked"));
+    let table = ClipTable::new(
+        0,
+        [
+            (GRAPH_CLIP, Some(Clip::read(&body).expect("a clip"))),
+            (FACE_CLIP, Some(Clip::read(&face).expect("a clip"))),
+        ]
+        .into_iter(),
+    );
+
+    // A face whose `happy` is morph target 1 and overrides nothing, so target 0 is the wince's alone.
+    let rig = CharacterRig {
+        morph_target_count: 2,
+        expressions: vec![Expression {
+            name: "happy".to_owned(),
+            preset: Some(ExpressionPreset::Happy),
+            binary: false,
+            override_blink: ExpressionOverride::None,
+            override_look_at: ExpressionOverride::None,
+            override_mouth: ExpressionOverride::None,
+            morph_targets: vec![MorphTargetWeight { target: 1, weight: 1.0 }],
+            material_colors: Vec::new(),
+            texture_transforms: Vec::new(),
+        }],
+        ..CharacterRig::default()
+    };
+    let rig = rig.to_cooked().expect("cooked");
+    let face = sapphire_anim::FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None);
+    let player = driver_of(&table, &program).with_face(face).with_right_hand(1);
+    let (mut scene, mut sim, cast) =
+        fighting_on(player, driver_of(&table, &program), crate::arena::FIGHT_SCENARIO);
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    scene.animate_fighters(&table, &table, 1.0);
+
+    let text = r#"(type: "sapphire::timeline::TimelineDocument", version: 4, data: (
+        length: 3.0,
+        clock: Real,
+        characters: [(
+            role: "hero",
+            curves: [(expression: "happy", keys: [(at: 0.0, value: 0.5), (at: 3.0, value: 0.5)])],
+            face_clips: [(clip: "wince", from: 0.0, to: 1.0), (clip: "turn", from: 1.0, to: 2.0)],
+        )],
+    ))"#;
+    let document = sapphire_timeline::TimelineDocument::from_ron(text).expect("reads");
+    scene.show.play_timeline(Arc::new(document.cook().expect("cooks")), Origin::default());
+
+    let (id, character) = (instance_id(scene.character()), scene.character());
+    let (mut winced, mut refused_frames) = (0, 0);
+    for frame in 1..=110 {
+        scene.drive_arena_camera(FRAME, Vec2::ZERO, 0.0);
+        scene.animate_fighters(&table, &table, 1.0);
+        let cue = scene.show.timeline_player().and_then(|player| player.character(Name::new("hero")));
+        let clip = cue.expect("the hero's track").face_clip.expect("a span the whole while");
+        let refused = scene.anim_stats().face_clips_refused;
+        let pose =
+            scene.world().get::<GraphDriver>(character).expect("playing").player.pose().weights().to_vec();
+        let weights = drawn(&mut scene, 1.0, id).weights;
+        scene.end_frame();
+        if clip.clip == Name::new("wince") {
+            winced += 1;
+            assert_eq!(refused, 0, "frame {frame}: the wince is the graph's and keys morphs alone");
+            let weights = weights.unwrap_or_else(|| panic!("frame {frame}: the wince moves the face"));
+            assert!(
+                (weights[0] - clip.seconds).abs() < 1e-3,
+                "frame {frame}: the wince's {}: {weights:?}",
+                clip.seconds
+            );
+            let smiled = (pose[1] + 0.5).min(1.0);
+            assert!(
+                (weights[1] - smiled).abs() < 1e-5,
+                "frame {frame}: the row's and the smile's: {weights:?}"
+            );
+        } else {
+            assert_eq!(clip.clip, Name::new("turn"));
+            assert_eq!(refused, 1, "frame {frame}: the body's clip is refused, a frame each");
+            if refused_frames == 0 {
+                let weights = weights.unwrap_or_else(|| panic!("frame {frame}: the wince lets go"));
+                assert_eq!(
+                    weights[0], pose[0],
+                    "frame {frame}: the pose's own, the refused clip playing none"
+                );
+            }
+            refused_frames += 1;
+        }
+    }
+    assert!(winced > 50 && refused_frames > 40, "{winced} frames winced and {refused_frames} refused");
+}

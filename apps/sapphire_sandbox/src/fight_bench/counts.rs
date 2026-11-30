@@ -106,6 +106,9 @@ pub(crate) struct Counted {
     /// isn't calm, each one sample of the wind field, and the chains it moved, all told.
     pub wind_rigs: u32,
     pub wind_chains: u32,
+    /// Face clips a timeline played that their characters refused (M6 A23, `AnimStats::face_clips_refused`):
+    /// one that moves joints, fits another mesh or isn't a clip of the character's graph, a frame each.
+    pub face_clips_refused: u32,
     /// A zone's ambient characters (M5 C10, `AmbientStats`): those standing, and of them those a view or
     /// its shadow shows.
     pub ambient_spawned: u32,
@@ -234,6 +237,7 @@ impl Counted {
             clearance_whole: anim.clearance_whole,
             wind_rigs: anim.wind_rigs,
             wind_chains: anim.wind_chains,
+            face_clips_refused: anim.face_clips_refused,
             ambient_spawned: ambient.spawned,
             ambient_in_view: ambient.in_view,
             ambient_middle_band: ambient.middle_band,
@@ -455,7 +459,7 @@ const GROUPS: [&str; 16] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12).
-pub(crate) const COUNT_ROWS: [CountRow; 128] = [
+pub(crate) const COUNT_ROWS: [CountRow; 129] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -604,6 +608,9 @@ pub(crate) const COUNT_ROWS: [CountRow; 128] = [
     // a rig.
     row(ANIMATION, "spring rigs in wind", |c| u64::from(c.wind_rigs)),
     row(ANIMATION, "spring chains in wind", |c| u64::from(c.wind_chains)),
+    // A timeline's face clips its characters refused (M6 A23): what the cook can't check, since it can't see the
+    // role's graph, shown where an author reads the counts.
+    row(ANIMATION, "face clips refused", |c| u64::from(c.face_clips_refused)),
     row(CROWD, "ambient characters spawned", |c| u64::from(c.ambient_spawned)),
     row(CROWD, "ambient characters in view", |c| u64::from(c.ambient_in_view)),
     // Of those in view, by animation band, and those holding springs, which none may (M5 C11).

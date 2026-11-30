@@ -1601,6 +1601,17 @@
                        "--capture-frames", "32", "--face-said", "87e3bd86-d202-4d31-ba26-4c7f18da2a8c@300"],
                 ci_seconds: (lavapipe: 30.2, warp: 78.8),
             ),
+            // A smile keyed as a face curve under a voiced line (M6 A23): `lookdev-face-said-en` with `happy` at
+            // full as a timeline's curve drives it. A curve leaves the line's visemes alone, so the line's `ee`
+            // widens the smile's own open mouth a little, where `happy` keyed as a face (`face-happy`) blends the
+            // line's mouth away by its VRM override.
+            (
+                name: "lookdev-face-curve-said",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--face-said", "868d5969-ea82-4ac9-836e-8a63a5daef19@300", "--face-curve", "happy"],
+                ci_seconds: (lavapipe: 30.2, warp: 68.8),
+            ),
             // The eyes alive (M6 A22), on `lookdev-face`'s close-up with the heroine's graph standing her idle, every
             // frame drawn: at 8 ticks her gaze holds a little to one side, and at 60, a saccade later, it holds
             // somewhere else, her eye bones turned through her look-at's range maps (10° of eye at 90° of gaze). The

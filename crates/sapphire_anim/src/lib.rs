@@ -10,7 +10,7 @@ pub mod ragdoll;
 mod springs;
 
 pub use character::{AnimStats, evaluate_all, reuse_list};
-pub use face::{FaceLayer, FaceOrder, Mouth};
+pub use face::{FaceClipError, FaceLayer, FaceOrder, Mouth};
 pub use motion::{CharacterMotion, CharacterMotionError};
 pub use ragdoll::{
     DeathFall, Ragdoll, RagdollError, RagdollGround, RagdollProfile, RagdollQuality, RagdollReactions,

@@ -43,6 +43,9 @@ pub fn reuse_list<T, U>(mut list: Vec<T>) -> Vec<U> {
 pub struct AnimStats {
     /// Characters with a clip to play.
     pub characters: u32,
+    /// Face clips a timeline played that their characters refused (M6 A23): one that moves joints, was cooked
+    /// for another mesh or isn't a clip of the character's graph. Counted a frame each; the face plays none.
+    pub face_clips_refused: u32,
     /// Characters whose pose was evaluated: those with a clip whose position moved.
     pub evaluated: u32,
     /// Characters whose pose a level held this frame (M5 C1): off screen, or between the updates of a

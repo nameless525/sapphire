@@ -40,9 +40,9 @@ pub use fixed_presentation::FixedBodyRenderer;
 use std::time::Duration;
 
 use sapphire_anim::{
-    ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceLayer, GraphInput, GraphPlayer, GroundTurn,
-    HitTaken, LocomotionInput, MAX_HITS, RagdollQuality, RagdollWork, ReactionInput, SpringBones,
-    SpringFrame, SpringPace, SpringWork, graph_foot_contact,
+    ArchivedClip, AuthoredHeadLook, ClipSource, CombatInput, FaceClipError, FaceLayer, GraphInput,
+    GraphPlayer, GroundTurn, HitTaken, LocomotionInput, MAX_HITS, RagdollQuality, RagdollWork, ReactionInput,
+    SpringBones, SpringFrame, SpringPace, SpringWork, graph_foot_contact,
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
@@ -556,6 +556,23 @@ impl GraphDriver {
     #[must_use]
     pub fn face(&self) -> Option<&FaceLayer> {
         self.face.as_ref()
+    }
+
+    /// Its face plays the clip block of its graph `clip` names, `seconds` into it, or none (M6 A23): a timeline's
+    /// face clip, over whatever the body plays. Refused, the face plays none, and the reason is the caller's to
+    /// count. A driver with no face has nothing to refuse it with. Allocates nothing.
+    pub fn set_face_clip(
+        &mut self,
+        clip: Option<(Name, f32)>,
+        clips: &(impl ClipSource + ?Sized),
+    ) -> Result<(), FaceClipError> {
+        let Some(face) = self.face.as_mut() else { return Ok(()) };
+        let Some((name, seconds)) = clip else { return face.set_clip(None) };
+        let cooked = self.player.graph().clip_named(name).and_then(|id| clips.clip(id));
+        match cooked {
+            Some(cooked) => face.set_clip(Some((cooked, seconds))),
+            None => face.set_clip(None).and(Err(FaceClipError::Missing)),
+        }
     }
 
     /// Whether its face changed what it draws since this was last asked.

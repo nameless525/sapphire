@@ -309,6 +309,7 @@ impl GraphBinding {
         });
         let mut binding = Self {
             clips: program.clips.iter().map(|clip| clip.id).collect(),
+            clip_names: program.clips.iter().map(|clip| Name::new(&clip.name)).collect(),
             masks,
             machines,
             states,

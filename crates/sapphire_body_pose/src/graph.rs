@@ -581,6 +581,8 @@ struct BoundBlink {
 #[derive(Clone, Debug)]
 pub struct GraphBinding {
     clips: Vec<AssetId>,
+    /// Their names in the graph, in the same order: what a timeline's face clip names one by (M6 A23).
+    clip_names: Vec<Name>,
     masks: Vec<JointMask>,
     machines: Vec<BoundMachine>,
     /// Every machine's states, each machine's together.
@@ -624,6 +626,13 @@ pub struct GraphBinding {
 }
 
 impl GraphBinding {
+    /// The clip the graph's clip block `name` binds, if it has one (M6 A23): what a timeline's face clip plays,
+    /// loaded and checked against the skeleton with the rest of the graph's.
+    #[must_use]
+    pub fn clip_named(&self, name: Name) -> Option<AssetId> {
+        self.clip_names.iter().position(|&found| found == name).map(|index| self.clips[index])
+    }
+
     fn move_entry(&self, name: Name) -> Option<u16> {
         self.moves.binary_search_by_key(&name, |entry| entry.name).ok().map(|index| index as u16)
     }

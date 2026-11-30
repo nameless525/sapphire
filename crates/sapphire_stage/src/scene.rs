@@ -4607,6 +4607,186 @@ mod tests {
             );
         }
 
+        /// A face of two presets on the test mesh's two targets: `aa` on the first, and `happy` on the second,
+        /// which blends the mouth away by its weight, as the character's VRM's smile does.
+        fn smiling_face() -> Option<sapphire_anim::FaceLayer> {
+            use sapphire_assets::rig::{CharacterRig, Expression, ExpressionOverride, ExpressionPreset};
+            let preset = |preset: ExpressionPreset, target: u32, mouth: ExpressionOverride| Expression {
+                name: preset.name().to_owned(),
+                preset: Some(preset),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: mouth,
+                morph_targets: vec![sapphire_assets::rig::MorphTargetWeight { target, weight: 1.0 }],
+                material_colors: Vec::new(),
+                texture_transforms: Vec::new(),
+            };
+            let expressions = vec![
+                preset(ExpressionPreset::Aa, 0, ExpressionOverride::None),
+                preset(ExpressionPreset::Happy, 1, ExpressionOverride::Blend),
+            ];
+            let rig = CharacterRig { morph_target_count: 2, expressions, ..CharacterRig::default() };
+            let rig = rig.to_cooked().expect("cooked");
+            sapphire_anim::FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None)
+        }
+
+        /// M6 A23's rule, on the stage: a smile keyed as a curve under a voiced line leaves the mouth to the line's
+        /// visemes and shows the smile, where the same smile as a face key shuts the mouth by its VRM override.
+        #[test]
+        fn a_smile_curve_under_a_line_keeps_the_mouth_moving() {
+            use sapphire_anim::{FaceOrder, Mouth};
+            use sapphire_core::Name;
+
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let drawn_with = |show: &dyn Fn(&mut sapphire_anim::FaceLayer)| {
+                let mut scene = stage();
+                scene.play_graph(
+                    driver(&table).with_face(smiling_face()),
+                    GraphShow::new(GraphScript::Hitstop),
+                );
+                let id = extract::instance_id(scene.character);
+                for _ in 0..8 {
+                    scene.step();
+                    graph_frame(&mut scene, &table, 1.0, id);
+                }
+                let character = scene.character;
+                {
+                    let mut driver =
+                        scene.ecs.world_mut().get_mut::<GraphDriver>(character).expect("it plays");
+                    let face = driver.face_mut().expect("a face");
+                    // The line says `aa`, fully.
+                    face.set_mouth(Mouth::open(1.0));
+                    show(face);
+                }
+                graph_frame(&mut scene, &table, 1.0, id).weights.expect("the face moved")
+            };
+            let curve = drawn_with(&|face| face.set_curves([(Name::new("happy"), 1.0)]));
+            assert_eq!(curve, [1.0, 1.0], "the line's `aa` and the curve's smile");
+            let keyed = drawn_with(&|face| {
+                face.show(FaceOrder {
+                    key: 1,
+                    expression: Name::new("happy"),
+                    weight: 1.0,
+                    blend: 0.0,
+                    since: 0.0,
+                });
+            });
+            assert_eq!(
+                keyed,
+                [0.0, 1.0],
+                "a face key's smile shuts the mouth, as it did before the face lane"
+            );
+        }
+
+        /// M6 A23: a face clip, a clip block of the character's graph keying morph weights alone, plays its morph
+        /// over the pose while the body plays its row: the pose's own weight on the target it doesn't key, and the
+        /// body's joints, are the row's. A body clip, or a name the graph lacks, is refused and plays nothing.
+        #[test]
+        fn a_face_clip_plays_its_morphs_while_the_body_plays_its_row() {
+            use sapphire_core::Name;
+            const FACE_CLIP: AssetId = AssetId::from_bytes([7; 16]);
+            let wince = {
+                let weight = WeightRange::enclosing([0.0, 1.0]);
+                Clip {
+                    name: "wince".into(),
+                    skeleton: Some(AssetId::from_bytes([9; 16])),
+                    joint_count: 5,
+                    morph_target_count: 2,
+                    rate: DEFAULT_RATE,
+                    ticks: 60,
+                    weights: vec![WeightTrack { target: 0, count: 2, first: 0, range: weight }],
+                    weight_ticks: vec![0, 60],
+                    weight_keys: vec![weight.encode(0.0), weight.encode(1.0)],
+                    ..Clip::default()
+                }
+            };
+            let mut graph = sapphire_anim::AnimGraph::from_document(
+                r#"(type: "sapphire::assets::AnimGraph", version: 1, data: (
+                    clips: [
+                        (name: "turn", source: "15af86bb-67b3-4208-bc54-1618aabf450b"),
+                        (name: "wince", source: "4b0b5e8e-8f0c-4d36-9b8f-3f7a3a1c2d10"),
+                    ],
+                    locomotion: (
+                        start: "ground",
+                        states: [(name: "ground", plays: Clip(clip: "turn", looping: true))],
+                    ),
+                    combat: (decay: 5, exit: 5, moves: [
+                        (move: "strike", clip: "turn"),
+                        (move: "dodge_back", clip: "turn"),
+                    ]),
+                ))"#,
+            )
+            .expect("a good document");
+            graph.resolve(|clip| if clip.name == "wince" { FACE_CLIP } else { GRAPH_CLIP });
+            let program = graph.compile_for(sapphire_anim::Target::COOKED).expect("it compiles");
+            let (body, face) = (clip().to_cooked().expect("cooked"), wince.to_cooked().expect("cooked"));
+            let table = ClipTable::new(
+                0,
+                [
+                    (GRAPH_CLIP, Some(Clip::read(&body).expect("a clip"))),
+                    (FACE_CLIP, Some(Clip::read(&face).expect("a clip"))),
+                ]
+                .into_iter(),
+            );
+            let bytes = skeleton().to_cooked().expect("cooked");
+            let skeleton = Skeleton::read(&bytes).expect("a valid skeleton");
+            let binds: Vec<SkinBind> = (0..5)
+                .map(|joint| SkinBind { joint, inverse_bind_matrix: Mat4::IDENTITY.to_cols_array_2d() })
+                .collect();
+            let binding = sapphire_anim::GraphBinding::from_program(&program, skeleton, None, 2, &table)
+                .expect("it binds");
+            assert_eq!(binding.clip_named(Name::new("wince")), Some(FACE_CLIP));
+            let pose = CharacterPose::new(skeleton, &binds, &[], vec![0.25, 0.0]);
+            let player = sapphire_anim::GraphPlayer::new(Arc::new(binding), pose, 1);
+            let driver =
+                GraphDriver::new(player, FigureJoints::of_joints(&skeleton_pose_rest(), 2, 0.0, [3, 4]))
+                    .with_face(smiling_face());
+
+            let mut scene = stage();
+            scene.play_graph(driver, GraphShow::new(GraphScript::Cancel));
+            let (id, character) = (extract::instance_id(scene.character), scene.character);
+            let face_clip = |scene: &mut Scene, clip: Option<(&str, f32)>| {
+                let mut driver = scene.ecs.world_mut().get_mut::<GraphDriver>(character).expect("it plays");
+                driver.set_face_clip(clip.map(|(name, at)| (Name::new(name), at)), &table)
+            };
+            let mut palettes = Vec::new();
+            for frame in 1..=30_u16 {
+                scene.step();
+                let at = f32::from(frame) / 60.0;
+                face_clip(&mut scene, Some(("wince", at))).expect("it plays");
+                let drawn = graph_frame(&mut scene, &table, 1.0, id);
+                let weights = drawn.weights.expect("the face moves every frame");
+                let pose = {
+                    let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
+                    driver.player.pose().weights().to_vec()
+                };
+                assert!(
+                    (weights[0] - at).abs() < 1e-3,
+                    "frame {frame}: the clip's {at}, not the pose's: {weights:?}"
+                );
+                assert_eq!(weights[1], pose[1], "frame {frame}: the row's own morph");
+                palettes.extend(drawn.palette);
+            }
+            assert!(
+                palettes.len() >= 2 && palettes.windows(2).any(|pair| pair[0] != pair[1]),
+                "the body plays"
+            );
+            assert_eq!(
+                face_clip(&mut scene, Some(("turn", 0.1))),
+                Err(sapphire_anim::FaceClipError::MovesJoints)
+            );
+            assert_eq!(
+                face_clip(&mut scene, Some(("grin", 0.1))),
+                Err(sapphire_anim::FaceClipError::Missing)
+            );
+            face_clip(&mut scene, None).expect("none is nothing to refuse");
+            let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
+            assert!(driver.face().expect("a face").is_idle(), "a refused clip, then none, plays nothing");
+        }
+
         /// A stopped clock sends the renderer nothing: no skin, no move, and nothing evaluated.
         #[test]
         fn a_stopped_clock_costs_a_graph_nothing() {

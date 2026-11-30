@@ -270,6 +270,9 @@
 //!   scenes `face-*` show it. `--face-said <sound>@<ms>` (M6 A24), in place of `--face-mouth`, gives the mouth
 //!   a voice sound's cooked curve says that far into it, a line's take by its asset ID, read from the voice
 //!   packs with no device: the golden scenes `lookdev-face-said-*` show one line in each language.
+//!   `--face-curve <preset>[:<weight>]` (M6 A23) shows a preset as a timeline's face curve drives it, which
+//!   leaves the mouth to the line where `--face`'s VRM override turns it down: `lookdev-face-curve-said` smiles
+//!   through the English line.
 //! - `--blade on|off` (with `--look-dev` or `--arena`): the player's sword in the character's right
 //!   hand (M2 O3, `blade.rs`), placed by the hand's joint each frame at the `blade` socket its hit
 //!   volumes bake from. On for `--look-dev body` and `--fight`, off otherwise, so no older scene draws

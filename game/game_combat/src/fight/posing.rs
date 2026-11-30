@@ -271,6 +271,14 @@ impl FightShow {
                 // The voiced line's role's mouth (M5 C6); every other's shut.
                 let speaking = mouth.filter(|&(role, _)| names(arena, role, index));
                 face.set_mouth(speaking.map_or(Mouth::CLOSED, |(_, mouth)| mouth));
+                // Its track's face curves at the playhead, over all that (M6 A23).
+                let curves = cue.iter().flat_map(|cue| cue.curves).flatten();
+                face.set_curves(curves.map(|curve| (curve.expression, curve.weight)));
+            }
+            // And its face clip, a clip block of its graph, over whatever the body plays (M6 A23).
+            let face_clip = cue.and_then(|cue| cue.face_clip).map(|clip| (clip.clip, clip.seconds));
+            if driver.set_face_clip(face_clip, clips).is_err() {
+                stats.face_clips_refused += 1;
             }
             let level = match pace {
                 AnimPace::Update(level) => level,

@@ -520,7 +520,8 @@ pub(crate) struct Options {
     /// `--face <preset>[:<weight>]` and `--face-mouth <openness>`: the held character's face, through its
     /// face layer (M5 C5): a VRM expression preset at a weight, 1 if it doesn't say, and a mouth open by 0 to 1
     /// as a voice's would be; or `--face-said <sound>@<ms>` for the mouth a voice sound's cooked curve says
-    /// that far in (M6 A24). Needs `--look-dev` and nothing playing the character.
+    /// that far in (M6 A24); and `--face-curve <preset>[:<weight>]`, a preset as a timeline's face curve drives
+    /// it, which leaves the mouth to the line (M6 A23). Needs `--look-dev` and nothing playing the character.
     pub face: Option<lookdev::HeldFace>,
     /// `--blade on|off`: the player's sword in the character's right hand (M2 O3). On for
     /// `--look-dev body` and `--fight`, off anywhere else unless it says, so no older scene draws one.
@@ -1605,8 +1606,8 @@ impl Options {
                 }
                 "--clip" => options.clip = Some(lookdev::ClipName::parse(&value("--clip")?)),
                 "--clip-in-place" => options.clip_in_place = true,
-                "--face" => {
-                    let raw = value("--face")?;
+                flag @ ("--face" | "--face-curve") => {
+                    let raw = value(flag)?;
                     let (name, weight) = match raw.split_once(':') {
                         Some((name, weight)) => (name, Some(weight)),
                         None => (raw.as_str(), None),
@@ -1614,14 +1615,18 @@ impl Options {
                     let preset = ExpressionPreset::from_name(name).ok_or_else(|| {
                         let names: Vec<&str> =
                             ExpressionPreset::ALL.iter().map(|preset| preset.name()).collect();
-                        format!("--face expects one of {}, got {name:?}", names.join(", "))
+                        format!("{flag} expects one of {}, got {name:?}", names.join(", "))
                     })?;
                     let weight = match weight {
-                        Some(weight) => unit("--face", weight)?,
+                        Some(weight) => unit(flag, weight)?,
                         None => 1.0,
                     };
                     let face = options.face.get_or_insert_default();
-                    face.expression = Some((preset, weight));
+                    if flag == "--face" {
+                        face.expression = Some((preset, weight));
+                    } else {
+                        face.curve = Some((preset, weight));
+                    }
                 }
                 "--face-mouth" => {
                     let mouth = unit("--face-mouth", &value("--face-mouth")?)?;
@@ -2443,7 +2448,7 @@ impl Options {
         if options.face.is_some()
             && (options.look_dev.is_none() || options.clip.is_some() || options.graph.is_some())
         {
-            return Err("--face, --face-mouth and --face-said are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
+            return Err("--face, --face-curve, --face-mouth and --face-said are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
         }
         if face_mouth_flag && options.face.is_some_and(|face| face.said.is_some()) {
             return Err("--face-mouth and --face-said each say the mouth: give one".to_owned());
@@ -3717,6 +3722,19 @@ mod tests {
         let both = ["--look-dev", "face", "--face-mouth", "1", "--face-said", &format!("{line}@350")];
         assert!(face(&both).unwrap_err().contains("give one"));
         assert!(face(&["--face-said", &format!("{line}@350")]).unwrap_err().contains("--look-dev"));
+        // A preset as a face curve drives it (M6 A23), beside a key's.
+        let curve = ["--look-dev", "face", "--face", "sad:0.5", "--face-curve", "happy:0.75"];
+        let curve = face(&curve).unwrap().unwrap();
+        assert_eq!(
+            (curve.expression, curve.curve),
+            (Some((ExpressionPreset::Sad, 0.5)), Some((ExpressionPreset::Happy, 0.75)))
+        );
+        assert!(
+            face(&["--look-dev", "face", "--face-curve", "grin"])
+                .unwrap_err()
+                .contains("--face-curve expects")
+        );
+        assert!(face(&["--face-curve", "happy"]).unwrap_err().contains("--look-dev"));
         assert!(face(&["--look-dev", "face", "--face", "grin"]).unwrap_err().contains("happy"));
         assert!(face(&["--look-dev", "face", "--face", "happy:2"]).unwrap_err().contains("0 to 1"));
         assert!(face(&["--face", "happy"]).unwrap_err().contains("--look-dev"));

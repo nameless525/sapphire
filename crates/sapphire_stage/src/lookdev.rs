@@ -599,12 +599,15 @@ fn face_layer_of(look: &PlayableLook, mesh: &Mesh, rig: &ArchivedCharacterRig) -
     FaceLayer::new(rig, mesh.morph_targets.len(), look.expression)
 }
 
-/// A face the held character shows, settled (`--face`, `--face-mouth`, `--face-said`; M5 C5, M6 A24): what the
-/// close-up goldens look at.
+/// A face the held character shows, settled (`--face`, `--face-curve`, `--face-mouth`, `--face-said`; M5 C5,
+/// M6 A23, A24): what the close-up goldens look at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeldFace {
     /// A preset and its weight, or `None` for the resting face.
     pub expression: Option<(ExpressionPreset, f32)>,
+    /// A preset and its weight as a timeline's face curve drives it (`--face-curve`, M6 A23): in place of the
+    /// expression's weight for that preset, and leaving the mouth to the line, as a curve under a voiced line does.
+    pub curve: Option<(ExpressionPreset, f32)>,
     /// Its mouth, from outside the face, as a voice's would be: open by `--face-mouth`'s 0 to 1
     /// ([`Mouth::open`]), or what `said`'s line says ([`HeldFace::hear`]).
     pub mouth: Mouth,
@@ -673,6 +676,7 @@ impl HeldFace {
             let expression = sapphire_core::Name::new(preset.name());
             face.show(FaceOrder { key: 1, expression, weight, blend: 0.0, since: 0.0 });
         }
+        face.set_curves(self.curve.map(|(preset, weight)| (sapphire_core::Name::new(preset.name()), weight)));
         face.set_mouth(self.mouth);
         face.apply(weights);
     }
@@ -1477,6 +1481,74 @@ mod tests {
         assert!(said_at(&curve, past - 17).is_ok());
         assert!(said_at(&curve, past).unwrap_err().contains("--face-said asks for"));
         assert!(said_at(&curve, 60_000).is_err());
+    }
+
+    /// `lookdev-face-curve-said` (M6 A23) is `lookdev-face-said-en` with the smile as a face curve at full: its
+    /// row's arguments are the English one's and `--face-curve happy`, and on a stand-in rig whose `happy` blends
+    /// the mouth away, as the heroine's VRM's does, the curve's smile keeps the line's mouth to the bit where the
+    /// same smile as `--face` shuts it.
+    #[test]
+    fn the_smile_curve_keeps_the_lines_mouth() {
+        use sapphire_assets::rig::{CharacterRig, Expression, ExpressionOverride, MorphTargetWeight};
+
+        let scenes = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/scenes.ron"),
+        )
+        .unwrap();
+        let args = |name: &str| {
+            let name = format!("name: \"{name}\",");
+            let row = &scenes[scenes.find(&name).unwrap_or_else(|| panic!("no row {name}"))..];
+            let args = &row[row.find("args: [").unwrap()..];
+            args[..args.find(']').unwrap()].to_owned()
+        };
+        let said = args("lookdev-face-said-en");
+        assert_eq!(args("lookdev-face-curve-said"), format!("{said}, \"--face-curve\", \"happy\""));
+
+        let presets = [ExpressionPreset::Aa, ExpressionPreset::Ee, ExpressionPreset::Happy];
+        let expressions = presets
+            .iter()
+            .enumerate()
+            .map(|(target, preset)| Expression {
+                name: preset.name().to_owned(),
+                preset: Some(*preset),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: if *preset == ExpressionPreset::Happy {
+                    ExpressionOverride::Blend
+                } else {
+                    ExpressionOverride::None
+                },
+                morph_targets: vec![MorphTargetWeight { target: target as u32, weight: 1.0 }],
+                material_colors: Vec::new(),
+                texture_transforms: Vec::new(),
+            })
+            .collect();
+        let rig = CharacterRig { morph_target_count: 3, expressions, ..CharacterRig::default() };
+        let rig = rig.to_cooked().unwrap();
+        let rig = CharacterRig::read(&rig).unwrap();
+        let weights = |held: HeldFace| {
+            let mut weights = vec![0.0; 3];
+            held.show(FaceLayer::new(rig, 3, None).unwrap(), &mut weights);
+            weights
+        };
+        let mouth = said_mouth("en", 300);
+        let line = weights(HeldFace { mouth, ..HeldFace::default() });
+        let smile = Some((ExpressionPreset::Happy, 1.0));
+        let curve = weights(HeldFace { curve: smile, mouth, ..HeldFace::default() });
+        let keyed = weights(HeldFace { expression: smile, mouth, ..HeldFace::default() });
+        assert!(line[0] + line[1] > 0.05, "the line's mouth is open there: {line:?}");
+        assert_eq!(
+            (curve[0].to_bits(), curve[1].to_bits()),
+            (line[0].to_bits(), line[1].to_bits()),
+            "{curve:?}"
+        );
+        assert_eq!(curve[2], 1.0, "the smile");
+        assert_eq!(
+            (keyed[0], keyed[1], keyed[2]),
+            (0.0, 0.0, 1.0),
+            "a keyed smile shuts the mouth: {keyed:?}"
+        );
     }
 
     /// The golden pair holds one face but for its mouth: their rows' arguments differ only in the line, no

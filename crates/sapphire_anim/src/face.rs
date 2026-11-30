@@ -28,9 +28,23 @@
 //!   turns it down as it does them. A voice line's comes from its sound's cooked curve at the voice's
 //!   playhead (M5 C6, [`Mouth::said`]), which its owner reads and sets each frame: a playhead that doesn't
 //!   move sets the same bits, so a held line moves nothing.
+//! - **A timeline's face lane** (M6 A23): curves, each a preset's weight now ([`FaceLayer::set_curves`]), and a
+//!   clip of morph weights alone at a moment ([`FaceLayer::set_clip`]), which its owner samples and sets each
+//!   frame, over the face the pose and the order make, by one rule. A curve's preset shows at the curve's
+//!   weight in place of the order's, and a clip's morph target at the clip's weight in place of the pose's.
+//!   The mouth's visemes win while a line speaks: a curve or clip on the mouth gives way to the line as much as
+//!   it speaks, as an order's mouth does, and a curve's mouth override (a smile's, which VRM lets shut the
+//!   mouth) never turns the line's visemes down, so a smile keeps the mouth moving by the line while its other
+//!   morphs stay; it turns down the rest of the mouth as VRM says.
+//!   The blink and the eyes stay the graph's unless the lane names them: a curve of a blink or look preset, or
+//!   a clip keying one of their morph targets, takes the blink's morphs from the pose while it shows, and turns
+//!   the graph's look down by the lane's look weight, its morphs and ([`FaceLayer::look_kept`]) its eye bones
+//!   alike. A clip's targets are turned
+//!   down by their family's overrides, as the pose's are. An order's overrides are as they were.
 //!
 //! Binding allocates; nothing else does.
 
+use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::mouth::MouthSample;
 use sapphire_assets::rig::{ArchivedCharacterRig, ExpressionOverride, ExpressionPreset};
 use sapphire_core::Name;
@@ -130,6 +144,20 @@ pub struct FaceOrder {
     pub since: f32,
 }
 
+/// A face clip a [`FaceLayer`] won't play (M6 A23), which its owner counts and lets go of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FaceClipError {
+    /// It moves joints, which a face clip leaves to the body's row.
+    #[error("a face clip keys morph weights alone, and this one moves joints")]
+    MovesJoints,
+    /// Its weights were cooked for another mesh.
+    #[error("a face clip of {clip} morph targets doesn't fit a mesh of {mesh}")]
+    Mesh { clip: u32, mesh: usize },
+    /// The character's graph has no clip block of its name, or its clip isn't loaded.
+    #[error("the character's graph has no clip of the face clip's name loaded")]
+    Missing,
+}
+
 /// One preset as the character's rig binds it.
 #[derive(Clone, Debug)]
 struct Bound {
@@ -169,6 +197,14 @@ pub struct FaceLayer {
     /// The order it shows: `None` once handed back.
     order: Option<u64>,
     mouth: Mouth,
+    /// The weight each preset's face curve gives it now, by [`ExpressionPreset`]: `None` for no curve (M6 A23).
+    curves: [Option<f32>; PRESETS],
+    /// The face clip's morph weights now, by target, each once: empty for none (M6 A23). Holds the mesh's
+    /// targets from binding on, so setting it allocates nothing; `clip_next` is where a new frame's samples go.
+    clip: Vec<(u16, f32)>,
+    clip_next: Vec<(u16, f32)>,
+    /// The mesh's morph targets: what a face clip must have been cooked for.
+    morph_targets: usize,
     /// Whether what it would write has changed since [`Self::take_moved`] last said.
     moved: bool,
 }
@@ -237,6 +273,10 @@ impl FaceLayer {
             now: 0.0,
             order: None,
             mouth: Mouth::CLOSED,
+            curves: [None; PRESETS],
+            clip: Vec::with_capacity(morph_targets),
+            clip_next: Vec::with_capacity(morph_targets),
+            morph_targets,
             moved: false,
         })
     }
@@ -281,16 +321,80 @@ impl FaceLayer {
         }
     }
 
+    /// The weights a timeline's face curves give their presets now (M6 A23), by each preset's VRM name's hash:
+    /// the curves that drive nothing at the moment left out. A name that's no preset drives nothing, a weight is
+    /// held within 0 to 1, and a preset named twice takes the later. Allocates nothing.
+    pub fn set_curves(&mut self, curves: impl IntoIterator<Item = (Name, f32)>) {
+        let mut driven = [None; PRESETS];
+        for (name, weight) in curves {
+            if let Some(preset) = preset_named(name) {
+                driven[preset as usize] = Some(if weight > 0.0 { weight.min(1.0) } else { 0.0 });
+            }
+        }
+        if driven.map(|weight| weight.map(f32::to_bits)) != self.curves.map(|weight| weight.map(f32::to_bits))
+        {
+            self.curves = driven;
+            self.moved = true;
+        }
+    }
+
+    /// The face clip a timeline plays now (M6 A23), `seconds` into it, held at its last frame past its end, or
+    /// `None` for none. A clip that moves joints or was cooked for another mesh is refused, and the layer plays
+    /// none. Allocates nothing.
+    pub fn set_clip(&mut self, clip: Option<(&ArchivedClip, f32)>) -> Result<(), FaceClipError> {
+        self.clip_next.clear();
+        let refused = clip.and_then(|(clip, _)| Self::refusal(clip, self.morph_targets));
+        if let (Some((clip, seconds)), None) = (clip, refused) {
+            let rate = f32::from(clip.rate.to_native());
+            let ticks = f32::from(clip.ticks.to_native());
+            let position = if seconds > 0.0 { (seconds * rate).min(ticks) } else { 0.0 };
+            for track in clip.weights.iter() {
+                let weight = clip.weight(track, position);
+                self.clip_next
+                    .push((track.target.to_native(), if weight > 0.0 { weight.min(1.0) } else { 0.0 }));
+            }
+        }
+        let same = self.clip.len() == self.clip_next.len()
+            && self
+                .clip
+                .iter()
+                .zip(&self.clip_next)
+                .all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits());
+        if !same {
+            std::mem::swap(&mut self.clip, &mut self.clip_next);
+            self.moved = true;
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Why `clip` can't play as a face clip on a mesh of `morph_targets`, if it can't.
+    fn refusal(clip: &ArchivedClip, morph_targets: usize) -> Option<FaceClipError> {
+        let joints = !clip.rotations.is_empty()
+            || !clip.translations.is_empty()
+            || !clip.scales.is_empty()
+            || clip.root.is_some();
+        if joints {
+            return Some(FaceClipError::MovesJoints);
+        }
+        let count = clip.morph_target_count.to_native();
+        (count as usize != morph_targets).then_some(FaceClipError::Mesh { clip: count, mesh: morph_targets })
+    }
+
     /// Whether what it writes has changed since this was last asked, which it then forgets: what decides
     /// whether a frame with no new pose writes the morphs again.
     pub fn take_moved(&mut self) -> bool {
         std::mem::take(&mut self.moved)
     }
 
-    /// Whether it leaves the pose's weights as they are: at rest, with no blend running and no mouth.
+    /// Whether it leaves the pose's weights as they are: at rest, with no blend running, no mouth and no face
+    /// lane.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.order.is_none() && self.settled() && self.mouth.speaking() == 0.0
+        self.order.is_none()
+            && self.settled()
+            && self.mouth.speaking() == 0.0
+            && self.curves.iter().all(Option::is_none)
+            && self.clip.is_empty()
     }
 
     /// Each preset's weight now, by [`ExpressionPreset`]: the blend's, before overrides and the mouth.
@@ -313,7 +417,8 @@ impl FaceLayer {
             return;
         }
         let mut shown = self.shown();
-        let overridden = self.overridden(&shown);
+        let (overridden, curves_mouth) = self.overridden(&shown);
+        let (blinks, looks) = (self.lane_blinks(), self.lane_look());
         // The resting expression out, since what's shown replaces it.
         for (&rest, bound) in self.rest.iter().zip(&self.presets) {
             if rest > 0.0 {
@@ -322,19 +427,53 @@ impl FaceLayer {
                 }
             }
         }
+        let mut kept_by = [1.0_f32; FAMILIES];
         for (family, overridden) in overridden.into_iter().enumerate() {
             let kept = 1.0 - overridden.min(1.0);
+            kept_by[family] = kept;
+            // The graph's blink goes while the face lane names it; its look gives way by as much as the lane looks,
+            // as the eye bones do ([`Self::look_kept`]), so a look curve at 0 leaves the graph's saccades whole.
+            let pose_kept = match family {
+                BLINK if blinks => 0.0,
+                LOOK => kept * (1.0 - looks),
+                _ => kept,
+            };
+            if pose_kept < 1.0 {
+                for &target in &self.family_targets[family] {
+                    weights[usize::from(target)] *= pose_kept;
+                }
+            }
             if kept >= 1.0 {
                 continue;
-            }
-            for &target in &self.family_targets[family] {
-                weights[usize::from(target)] *= kept;
             }
             for (&preset, weight) in ExpressionPreset::ALL.iter().zip(&mut shown) {
                 if family_of(preset) == Some(family) {
                     *weight *= kept;
                 }
             }
+            // A face curve's mouth override (a smile's) turns down everything of the mouth but the line's own
+            // visemes, which only the order's overrides turn down, as before the face lane (M6 A23).
+            let speaking = self.mouth.speaking();
+            if family == MOUTH && curves_mouth > 0.0 && speaking > 0.0 {
+                let kept_by_order = 1.0 - (overridden - curves_mouth).min(1.0);
+                let unmixed = self.shown_unmixed();
+                for (preset, &said) in VISEME_PRESETS.iter().zip(&self.mouth.visemes) {
+                    let own = unmixed[*preset as usize] * (1.0 - speaking) * kept;
+                    shown[*preset as usize] = (own + said * kept_by_order).min(1.0);
+                }
+            }
+        }
+        // The face clip's morphs in place of the pose's, turned down by their family's overrides as the pose's
+        // are, and the mouth's only as much as no line speaks.
+        let silent = 1.0 - self.mouth.speaking();
+        for &(target, weight) in &self.clip {
+            let mut weight = weight;
+            for (family, &kept) in kept_by.iter().enumerate() {
+                if self.family_targets[family].binary_search(&target).is_ok() {
+                    weight *= if family == MOUTH { kept * silent } else { kept };
+                }
+            }
+            weights[usize::from(target)] = weight;
         }
         for (&weight, bound) in shown.iter().zip(&self.presets) {
             if weight > 0.0 {
@@ -349,25 +488,50 @@ impl FaceLayer {
         }
     }
 
-    /// How much of the look what it shows leaves, 0 to 1: 1 with no look override showing, 0 under a `block`,
-    /// less by a `blend`'s weight. [`Self::apply`] turns the look expressions' morphs down by it; a look-at
-    /// that turns eye bones takes it from here (M6 A22, `GraphPlayer::set_eyes_share`). Allocates nothing.
+    /// How much of the graph's look what it shows leaves, 0 to 1: 1 with no look override showing, 0 under a
+    /// `block`, less by a `blend`'s weight, and less again by the face lane's look weight, the most a look curve
+    /// or a clip on a look target draws (M6 A23). [`Self::apply`] turns the pose's look morphs down by it, and a
+    /// look-at that turns eye bones takes it from here (M6 A22, `GraphPlayer::set_eyes_share`), so both kinds of
+    /// rig keep the same share of the graph's eyes. Allocates nothing.
     #[must_use]
     pub fn look_kept(&self) -> f32 {
         if self.is_idle() {
             return 1.0;
         }
-        1.0 - self.overridden(&self.shown())[LOOK].min(1.0)
+        (1.0 - self.overridden(&self.shown()).0[LOOK].min(1.0)) * (1.0 - self.lane_look())
     }
 
-    /// Each preset's weight as it shows: the blend's, binary ones snapped, and the mouth over the visemes.
+    /// How much the face lane looks (M6 A23): the most a curve of a look preset draws (its weight after a binary
+    /// preset's snap), or a clip on a look morph target, now, 0 to 1. The graph's look gives way to it as much.
+    fn lane_look(&self) -> f32 {
+        let drawn = self.shown_unmixed();
+        let curves = ExpressionPreset::ALL
+            .iter()
+            .zip(&self.curves)
+            .filter(|&(&preset, curve)| curve.is_some() && family_of(preset) == Some(LOOK))
+            .map(|(&preset, _)| drawn[preset as usize]);
+        let clip = self
+            .clip
+            .iter()
+            .filter(|(target, _)| self.family_targets[LOOK].binary_search(target).is_ok())
+            .map(|&(_, weight)| weight);
+        curves.chain(clip).fold(0.0_f32, f32::max).min(1.0)
+    }
+
+    /// Whether the face lane names the blink (M6 A23): a curve of a blink preset, or a clip keying a blink morph
+    /// target, at any weight. The graph's blink is then the lane's.
+    fn lane_blinks(&self) -> bool {
+        let curves = ExpressionPreset::ALL
+            .iter()
+            .zip(&self.curves)
+            .any(|(&preset, curve)| curve.is_some() && family_of(preset) == Some(BLINK));
+        curves || self.clip.iter().any(|(target, _)| self.family_targets[BLINK].binary_search(target).is_ok())
+    }
+
+    /// Each preset's weight as it shows: the blend's, the face curves' in place of theirs, binary ones snapped,
+    /// and the mouth over the visemes.
     fn shown(&self) -> [f32; PRESETS] {
-        let mut shown = self.weights();
-        for (weight, bound) in shown.iter_mut().zip(&self.presets) {
-            if bound.binary {
-                *weight = if *weight >= 0.5 { 1.0 } else { 0.0 };
-            }
-        }
+        let mut shown = self.shown_unmixed();
         let speaking = self.mouth.speaking();
         if speaking > 0.0 {
             for (preset, &said) in VISEME_PRESETS.iter().zip(&self.mouth.visemes) {
@@ -378,23 +542,45 @@ impl FaceLayer {
         shown
     }
 
+    /// Each preset's weight as it shows before the mouth: the blend's, the face curves' in place of theirs, and
+    /// binary ones snapped.
+    fn shown_unmixed(&self) -> [f32; PRESETS] {
+        let mut shown = self.weights();
+        for (weight, curve) in shown.iter_mut().zip(&self.curves) {
+            if let Some(curve) = curve {
+                *weight = *curve;
+            }
+        }
+        for (weight, bound) in shown.iter_mut().zip(&self.presets) {
+            if bound.binary {
+                *weight = if *weight >= 0.5 { 1.0 } else { 0.0 };
+            }
+        }
+        shown
+    }
+
     /// How much each family is overridden by what `shown` shows, by [`BLINK`], [`LOOK`] and [`MOUTH`]: 1 or
-    /// more is all of it.
-    fn overridden(&self, shown: &[f32; PRESETS]) -> [f32; FAMILIES] {
+    /// more is all of it. And how much of the mouth's is the face curves' (M6 A23), which spares a line's visemes.
+    fn overridden(&self, shown: &[f32; PRESETS]) -> ([f32; FAMILIES], f32) {
+        let mut curves_mouth = 0.0;
         let mut overridden = [0.0_f32; FAMILIES];
-        for (&weight, bound) in shown.iter().zip(&self.presets) {
+        for ((&weight, bound), curve) in shown.iter().zip(&self.presets).zip(&self.curves) {
             if weight <= 0.0 {
                 continue;
             }
             for (family, rule) in bound.overrides.iter().enumerate() {
-                overridden[family] += match rule {
+                let by = match rule {
                     ExpressionOverride::None => 0.0,
                     ExpressionOverride::Block => 1.0,
                     ExpressionOverride::Blend => weight,
                 };
+                overridden[family] += by;
+                if family == MOUTH && curve.is_some() {
+                    curves_mouth += by;
+                }
             }
         }
-        overridden
+        (overridden, curves_mouth)
     }
 
     fn blend_to(&mut self, to: [f32; PRESETS], blend: f32, since: f64) {
@@ -692,6 +878,190 @@ mod tests {
         for frame in [3.0, 4.0, 100.0, -1.0, f32::NAN] {
             assert_eq!(bits(said(&mut layer, frame)), bits(posed()), "at frame {frame}");
         }
+    }
+
+    fn curves(layer: &mut FaceLayer, curves: &[(&str, f32)]) {
+        layer.set_curves(curves.iter().map(|&(name, weight)| (Name::new(name), weight)));
+    }
+
+    /// M6 A23: a curve shows its preset at its weight in place of what the order gives it, leaving the rest of the
+    /// order as it was; curves set again at the same weights move nothing, and with none the layer is idle again.
+    #[test]
+    fn a_curve_shows_its_preset_in_place_of_the_orders() {
+        let mut layer = layer();
+        layer.show(order(1, "angry", 1.0, 0.0));
+        curves(&mut layer, &[("happy", 0.3), ("angry", 0.5)]);
+        let weights = applied(&layer);
+        assert!((weights[usize::from(JOY)] - 0.3).abs() < 1e-6);
+        assert!((weights[usize::from(ANGRY)] - 0.5).abs() < 1e-6, "in place of the order's 1");
+        assert!(layer.take_moved());
+        curves(&mut layer, &[("happy", 0.3), ("angry", 0.5), ("grin", 1.0)]);
+        assert!(!layer.take_moved(), "the same weights, and a name that's no preset drives nothing");
+        let mut resting = self::layer();
+        curves(&mut resting, &[("happy", 0.4)]);
+        assert!(!resting.is_idle());
+        curves(&mut resting, &[]);
+        resting.advance(1.0);
+        assert!(resting.is_idle());
+        assert_eq!(bits(applied(&resting)), bits(posed()));
+    }
+
+    /// M6 A23's rule for the mouth: a smile as a curve keeps the mouth moving by the line, where the same smile as
+    /// an order shuts it by its weight (the VRM's mouth override), and a curve on a viseme gives way to the line
+    /// as much as it speaks, as an order's does. Silent, the curve's override is the VRM's again.
+    #[test]
+    fn a_smile_curve_keeps_the_mouth_moving_by_the_line() {
+        let mut layer = layer();
+        curves(&mut layer, &[("happy", 1.0)]);
+        layer.set_mouth(Mouth::open(1.0));
+        let weights = applied(&layer);
+        assert_eq!((weights[usize::from(JOY)], weights[usize::from(MOUTH_A)]), (1.0, 1.0));
+        assert_eq!(weights[usize::from(EYE_CLOSE)], 0.0, "the smile's other override, the blink's, stays");
+        let mut ordered = self::layer();
+        ordered.show(order(1, "happy", 1.0, 0.0));
+        ordered.set_mouth(Mouth::open(1.0));
+        assert_eq!(applied(&ordered)[usize::from(MOUTH_A)], 0.0, "an order's smile shuts it, as before");
+        // A quiet line is the line's all the same.
+        layer.set_mouth(Mouth::open(0.05));
+        let quiet = applied(&layer)[usize::from(MOUTH_A)];
+        assert!((quiet - 0.05).abs() < 1e-6, "the line's `aa`, not shut by the smile: {quiet}");
+        // A curve on `oh` under a line saying `aa` at 0.5: the curve's half gives way.
+        let mut said = self::layer();
+        curves(&mut said, &[("oh", 0.6)]);
+        said.set_mouth(Mouth::open(0.5));
+        let weights = applied(&said);
+        assert!(
+            (weights[usize::from(MOUTH_O)] - 0.3).abs() < 1e-6
+                && (weights[usize::from(MOUTH_A)] - 0.5).abs() < 1e-6
+        );
+    }
+
+    /// M6 A23: the graph's blink and eyes stay the pose's under a curve that doesn't name them, and are the lane's
+    /// under one that does.
+    #[test]
+    fn the_blink_and_eyes_stay_the_graphs_unless_the_lane_names_them() {
+        let mut layer = layer();
+        curves(&mut layer, &[("angry", 1.0)]);
+        assert_eq!(applied(&layer)[usize::from(EYE_CLOSE)], 0.5, "the graph's half-shut blink");
+        curves(&mut layer, &[("angry", 1.0), ("blink", 0.2)]);
+        assert!((applied(&layer)[usize::from(EYE_CLOSE)] - 0.2).abs() < 1e-6, "the curve's, not 0.5 + 0.2");
+        curves(&mut layer, &[("angry", 1.0), ("blink", 0.0)]);
+        assert_eq!(applied(&layer)[usize::from(EYE_CLOSE)], 0.0, "a curve at 0 still holds the eyes open");
+        assert_eq!(layer.look_kept(), 1.0);
+        curves(&mut layer, &[("lookLeft", 0.0)]);
+        assert_eq!(layer.look_kept(), 1.0, "a look curve at 0 leaves the eye bones the graph's");
+        curves(&mut layer, &[("lookLeft", 0.75)]);
+        assert!((layer.look_kept() - 0.25).abs() < 1e-6, "and takes them as much as it looks");
+    }
+
+    /// M6 A23: the graph's look gives way to the face lane by the lane's look weight, its morphs on an expression
+    /// look-at rig and its eye bones on a bone one alike: a look curve at 0 leaves both whole, one at 0.75 a
+    /// quarter of both, and a binary look preset's curve looks by what it draws, snapped.
+    #[test]
+    fn the_graphs_look_gives_way_by_the_lanes_look_weight() {
+        let look = |binary: bool| {
+            let mut left = expression(ExpressionPreset::LookLeft, 0, [ExpressionOverride::None; 3]);
+            left.binary = binary;
+            let rig =
+                CharacterRig { morph_target_count: 2, expressions: vec![left], ..CharacterRig::default() };
+            rig.to_cooked().expect("it archives")
+        };
+        let (smooth, binary) = (look(false), look(true));
+        let looked = |bytes: &[u8], weight: f32| {
+            let mut layer =
+                FaceLayer::new(CharacterRig::read(bytes).expect("it reads"), 2, None).expect("a face");
+            curves(&mut layer, &[("lookLeft", weight)]);
+            // The graph's saccade, on the look target.
+            let mut weights = [0.4, 0.0];
+            layer.apply(&mut weights);
+            (weights[0], layer.look_kept())
+        };
+        assert_eq!(looked(&smooth, 0.0), (0.4, 1.0), "at 0, the graph's look morph and its bones whole");
+        let (morph, bones) = looked(&smooth, 0.75);
+        assert!(
+            (morph - (0.4 * 0.25 + 0.75)).abs() < 1e-6 && (bones - 0.25).abs() < 1e-6,
+            "{morph}, {bones}"
+        );
+        assert_eq!(
+            looked(&binary, 0.3),
+            (0.4, 1.0),
+            "a binary preset at 0.3 draws nothing, and takes nothing"
+        );
+    }
+
+    /// A clip of morph weights alone, as the clip importer cooks one: `keys` at ticks 0 and 30 of 60 a second for
+    /// each target, on a mesh of `targets`.
+    fn face_clip(targets: u32, keys: &[(u16, [f32; 2])]) -> sapphire_serialize::cooked::AlignedVec {
+        use sapphire_assets::clip::{Clip, WeightRange, WeightTrack};
+        let mut clip = Clip { morph_target_count: targets, rate: 60, ticks: 30, ..Clip::default() };
+        for (index, &(target, values)) in keys.iter().enumerate() {
+            let range = WeightRange::enclosing(values);
+            clip.weights.push(WeightTrack { target, count: 2, first: 2 * index as u32, range });
+            clip.weight_ticks.extend([0, 30]);
+            clip.weight_keys.extend(values.map(|value| range.encode(value)));
+        }
+        clip.to_cooked().expect("it archives")
+    }
+
+    fn read(bytes: &[u8]) -> &ArchivedClip {
+        sapphire_assets::clip::Clip::read(bytes).expect("it reads")
+    }
+
+    /// M6 A23: a face clip's morphs show in place of the pose's, held at its end; on a blink target it takes the
+    /// blink from the graph; on the mouth it gives way to a line; one that moves joints or doesn't fit is refused.
+    #[test]
+    fn a_face_clip_plays_its_morphs_over_the_pose() {
+        let mut layer = layer();
+        let wince = face_clip(TARGETS as u32, &[(ANGRY, [0.0, 0.8]), (8, [0.0, 1.0])]);
+        layer.set_clip(Some((read(&wince), 0.25))).expect("a face clip");
+        let weights = applied(&layer);
+        assert!((weights[usize::from(ANGRY)] - 0.4).abs() < 1e-3, "half-way: {}", weights[3]);
+        assert!((weights[8] - 0.5).abs() < 1e-3, "in place of the pose's 0.25: {}", weights[8]);
+        assert_eq!(weights[usize::from(EYE_CLOSE)], 0.5, "the blink's the graph's");
+        assert!(layer.take_moved());
+        layer.set_clip(Some((read(&wince), 0.25))).unwrap();
+        assert!(!layer.take_moved(), "the same moment moves nothing");
+        layer.set_clip(Some((read(&wince), 9.0))).unwrap();
+        assert!((applied(&layer)[usize::from(ANGRY)] - 0.8).abs() < 1e-3, "held at its end");
+
+        let shut = face_clip(TARGETS as u32, &[(EYE_CLOSE, [1.0, 1.0]), (MOUTH_A, [1.0, 1.0])]);
+        layer.set_clip(Some((read(&shut), 0.0))).unwrap();
+        layer.set_mouth(Mouth { visemes: [0.0, 0.0, 0.0, 0.0, 0.5] });
+        let weights = applied(&layer);
+        assert!((weights[usize::from(EYE_CLOSE)] - 1.0).abs() < 1e-3, "the clip's blink");
+        assert!((weights[usize::from(MOUTH_A)] - 0.5).abs() < 1e-3, "its `aa` gives way by half to the line");
+        assert!((weights[usize::from(MOUTH_O)] - 0.5).abs() < 1e-3, "which says `oh`");
+        // Under a smile, which blends the blink away, the clip's blink goes down as a curve's would.
+        let mut smiling = self::layer();
+        curves(&mut smiling, &[("happy", 1.0)]);
+        smiling.set_clip(Some((read(&shut), 0.0))).unwrap();
+        assert_eq!(applied(&smiling)[usize::from(EYE_CLOSE)], 0.0, "the smile's blink override, on the clip");
+        smiling.set_clip(None).unwrap();
+        curves(&mut smiling, &[("happy", 1.0), ("blink", 1.0)]);
+        assert_eq!(applied(&smiling)[usize::from(EYE_CLOSE)], 0.0, "as on a curve");
+
+        layer.set_clip(None).unwrap();
+        layer.set_mouth(Mouth::CLOSED);
+        assert!(layer.is_idle());
+        let other = face_clip(4, &[(1, [0.0, 1.0])]);
+        assert_eq!(
+            layer.set_clip(Some((read(&other), 0.1))),
+            Err(FaceClipError::Mesh { clip: 4, mesh: TARGETS })
+        );
+        assert!(layer.is_idle(), "a refused clip plays nothing");
+        use sapphire_assets::clip::{Clip, PackedRotation, RotationTrack};
+        let body = Clip {
+            skeleton: Some(sapphire_assets::AssetId::from_bytes([1; 16])),
+            joint_count: 1,
+            morph_target_count: TARGETS as u32,
+            rate: 60,
+            rotations: vec![RotationTrack { joint: 0, count: 1, first: 0 }],
+            rotation_ticks: vec![0],
+            rotation_keys: vec![PackedRotation::encode([0.0, 0.0, 0.0, 1.0])],
+            ..Clip::default()
+        };
+        let body = body.to_cooked().unwrap();
+        assert_eq!(layer.set_clip(Some((read(&body), 0.0))), Err(FaceClipError::MovesJoints));
     }
 
     #[test]

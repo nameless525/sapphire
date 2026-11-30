@@ -1158,6 +1158,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         characters: a.characters + b.characters,
         evaluated: a.evaluated + b.evaluated,
         held: a.held + b.held,
+        face_clips_refused: a.face_clips_refused + b.face_clips_refused,
         thinned: a.thinned + b.thinned,
         off_screen: a.off_screen + b.off_screen,
         jobs: a.jobs + b.jobs,

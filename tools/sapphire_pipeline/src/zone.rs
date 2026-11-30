@@ -135,7 +135,7 @@
 //! takes, written apart from what's drawn. A placement or an instance names the colliders that stand for
 //! it, and the `.szone`'s cook holds the two together ([`claims`]), so its key holds the colliders' too
 //! whenever something names one. Its `surfaces` name colliders too (M6 A6), each of which the cook finds in the set
-//! ([`claims::surfaces`]).
+//! ([`claims::surfaces`]), and none of its grapple anchors may be inside one (M6 A18, [`claims::anchors`]).
 //!
 //! # Foliage
 //!
@@ -1198,6 +1198,12 @@ impl ZonePlan {
             .filter(|body| body.shape.kind() != sapphire_zone::WaterKind::Ocean)
             .map(|body| (body.name.clone(), self.water_id(sapphire_core::Name::new(&body.name).as_u64())))
             .collect()
+    }
+
+    /// Whether it has grapple anchors (M6 A18), which the `.szone`'s cook holds out of its colliders, if it names
+    /// any ([`claims::anchors`]).
+    pub fn has_anchors(&self) -> bool {
+        !self.document.anchors.is_empty()
     }
 
     /// Whether a placement or an instance names colliders that stand for it, which the `.szone`'s cook then

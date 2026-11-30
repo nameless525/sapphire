@@ -373,6 +373,8 @@ impl FightShow {
                 ik.set_look_target(cue.and_then(|cue| cue.look).or_else(|| arena.look_target(index, at)));
                 // Hands and feet on the face it climbs (M6 A16b).
                 ik.set_climb_face(arena.climb_face(index));
+                // Hands on a mantle's ledge or a grapple's anchor, wherever the move's warp took it (M6 A18).
+                ik.set_hands_on(arena.hands_aim(index));
                 // Read plants in the move's own root space so extra gameplay travel
                 // cannot turn a stationary shoe into a skating shoe.
                 ik.set_foot_contact(if input.locomotion.grounded && !input.defeated {

@@ -683,7 +683,18 @@ pub struct TraversalMoves {
     /// What carries a running fighter over an obstacle no taller than its profile's `vault_max_height` with
     /// ground beyond, by its index in the set.
     pub vault: Option<u32>,
+    /// What a press of jump in the air with a zone's grapple anchor in reach starts (M6 A18), by its index in the
+    /// set: its warp pulls it to hang under the anchor and its table swings it on past.
+    pub grapple: Option<u32>,
+    /// How far under the anchor the grapple's pull hangs the feet, in metres: where its table was keyed to hang by
+    /// the raised hands. [`GRAPPLE_HANG`] for a document that doesn't say.
+    pub grapple_hang: f32,
 }
+
+/// The grapple's hang a document without `grapple_hang` takes, in metres (M6 A18): the heroine's grapple table's.
+pub const GRAPPLE_HANG: f32 = 1.9;
+/// The hangs a grapple may name, in metres: from under a hand's length to past a tall fighter's reach.
+pub const GRAPPLE_HANGS: std::ops::RangeInclusive<f32> = 0.5..=5.0;
 
 /// One mantle of [`TraversalMoves`].
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -704,8 +715,8 @@ impl TraversalMoves {
     /// What a document's compile and a cooked set's check both ask of these, against the set's moves: one move
     /// at least, each a flight with a warp window, and mantles by heights that climb.
     pub(crate) fn check(&self, moves: &[Move]) -> Result<(), String> {
-        if self.mantles.is_empty() && self.vault.is_none() {
-            return Err("there's no mantle and no vault".to_owned());
+        if self.mantles.is_empty() && self.vault.is_none() && self.grapple.is_none() {
+            return Err("there's no mantle, no vault and no grapple".to_owned());
         }
         if !self.mantles.iter().all(|mantle| mantle.up_to.is_finite() && mantle.up_to > 0.0) {
             return Err("a mantle's `up_to` isn't a positive height".to_owned());
@@ -713,7 +724,15 @@ impl TraversalMoves {
         if !self.mantles.windows(2).all(|pair| pair[0].up_to < pair[1].up_to) {
             return Err("the mantles' `up_to` heights don't climb".to_owned());
         }
-        let named = self.mantles.iter().map(|mantle| mantle.at).chain(self.vault);
+        if !GRAPPLE_HANGS.contains(&self.grapple_hang) {
+            return Err(format!(
+                "`grapple_hang` is {} m, outside {} to {} m",
+                self.grapple_hang,
+                GRAPPLE_HANGS.start(),
+                GRAPPLE_HANGS.end()
+            ));
+        }
+        let named = self.mantles.iter().map(|mantle| mantle.at).chain(self.vault).chain(self.grapple);
         for at in named {
             let Some(mv) = moves.get(at as usize) else {
                 return Err(format!("move {at} isn't in the set"));
@@ -1104,8 +1123,8 @@ impl Versioned for MoveSet {
     /// 4: M2 G6's brain. 5: M2 T2's movement. 6: M3 Q3b's cinematics. 7: M3 Q3c's energy and costs. 8: M3
     /// P3's `apart` and `watch` on a brain. 9: M3 B3 moved the brain to an enemy's document. 10: M6 A14's
     /// traversal numbers in a fighter's movement. 11: M6 A15's move drive, a warp's `max_rise` and the set's
-    /// traversal moves.
-    const VERSION: u32 = 11;
+    /// traversal moves. 12: M6 A18's grapple among them.
+    const VERSION: u32 = 12;
 }
 
 /// A move set that can't be built, read or written.
@@ -1961,30 +1980,35 @@ mod tests {
 
             // Traversal (M6 A15).
             ("a traversal move that isn't in the set", |s| {
-                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at: 99, up_to: 1.0 }], vault: None });
+                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at: 99, up_to: 1.0 }], vault: None, grapple: None, grapple_hang: GRAPPLE_HANG });
             }, "traversal"),
             ("a traversal move on the ground", |s| {
-                s.traversal = Some(TraversalMoves { mantles: Vec::new(), vault: Some(0) });
+                s.traversal = Some(TraversalMoves { mantles: Vec::new(), vault: Some(0), grapple: None, grapple_hang: GRAPPLE_HANG });
             }, "doesn't fly"),
-            ("traversal with no moves", |s| s.traversal = Some(TraversalMoves { mantles: Vec::new(), vault: None }), "traversal"),
+            ("traversal with no moves", |s| s.traversal = Some(TraversalMoves { mantles: Vec::new(), vault: None, grapple: None, grapple_hang: GRAPPLE_HANG }), "traversal"),
             ("a flying traversal move with no warp", |s| {
                 let (at, _) = s.find(Name::new("light_1")).expect("in the test content");
                 light(s).drive = MoveDrive::Flight;
                 light(s).warps.clear();
-                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at, up_to: 1.0 }], vault: None });
+                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at, up_to: 1.0 }], vault: None, grapple: None, grapple_hang: GRAPPLE_HANG });
             }, "warp"),
             ("mantles out of order", |s| {
                 let (at, _) = s.find(Name::new("light_1")).expect("in the test content");
                 light(s).drive = MoveDrive::Flight;
                 let mantles = vec![Mantle { at, up_to: 2.0 }, Mantle { at, up_to: 1.0 }];
-                s.traversal = Some(TraversalMoves { mantles, vault: None });
+                s.traversal = Some(TraversalMoves { mantles, vault: None, grapple: None, grapple_hang: GRAPPLE_HANG });
             }, "climb"),
+            ("a grapple hanging past any reach (M6 A18)", |s| {
+                let (at, _) = s.find(Name::new("light_1")).expect("in the test content");
+                light(s).drive = MoveDrive::Flight;
+                s.traversal = Some(TraversalMoves { mantles: Vec::new(), vault: None, grapple: Some(at), grapple_hang: 9.0 });
+            }, "grapple_hang"),
             ("a climber that can't top out (M6 A16a)", |s| {
                 let (at, _) = s.find(Name::new("light_1")).expect("in the test content");
                 light(s).drive = MoveDrive::Flight;
                 let warp = WarpWindow { span: Span { from: 1, to: 2 }, max_distance: 1.0, max_turn: 0.0, keep: 0.0, max_rise: 0.0 };
                 light(s).warps.push(warp);
-                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at, up_to: 1.0 }], vault: None });
+                s.traversal = Some(TraversalMoves { mantles: vec![Mantle { at, up_to: 1.0 }], vault: None, grapple: None, grapple_hang: GRAPPLE_HANG });
                 let fighter = s.fighter.as_mut().expect("the test content fights");
                 fighter.movement = Some(ControllerProfile::default());
             }, "tops out"),

@@ -1280,6 +1280,36 @@ fn a_zones_surfaces_name_its_colliders_or_the_cook_refuses() {
     assert!(text.contains("`surfaces.colliders[0].collider`") && text.contains("`block`"), "`{text}`");
 }
 
+/// A grapple anchor (M6 A18) inside one of the zone's colliders is refused by its field, naming the collider; on
+/// its face it cooks; and a collider moved onto it later cooks the zone again, and refuses.
+#[test]
+fn a_grapple_anchor_inside_a_collider_is_refused() {
+    let tree = tree("zone-anchors");
+    let colliders = tree.write("zone.colliders.ron", block_colliders(5.0).as_bytes());
+    tree.sidecar(&colliders, COLLIDERS, ImportSettings::Colliders(Default::default()));
+    let anchored = |at: &str| {
+        format!(
+            r##"colliders: Some("{COLLIDERS}"), {} anchors: [(name: "post", position: {at}, reach: 6.0)],"##,
+            placements()
+        )
+    };
+    // The block is a 2 m cube about (5, 0, 5): its top face is at 1 m.
+    let zone = write_zone(&tree, &anchored("(5.0, 1.0, 5.0)"));
+    tree.cook();
+
+    tree.write_at(&zone, zone_text(&anchored("(5.0, 0.5, 5.0)")).as_bytes());
+    let text = chain(&tree.try_cook(false).expect_err("an anchor in the block"));
+    for said in ["`anchors[0].position`", "anchor `post`", "collider `block`"] {
+        assert!(text.contains(said), "`{text}` must say {said}");
+    }
+
+    tree.write_at(&zone, zone_text(&anchored("(8.0, 0.5, 5.0)")).as_bytes());
+    tree.cook();
+    tree.write_at(&colliders, block_colliders(8.0).as_bytes());
+    let text = chain(&tree.try_cook(false).expect_err("a collider moved onto the anchor"));
+    assert!(text.contains("anchor `post`") && text.contains("collider `block`"), "`{text}`");
+}
+
 /// The editor's move of a placement (M6 T2) takes the colliders it names with it, as one step of the zone and
 /// its colliders' documents, so what it saves cooks where moving the zone alone is refused; undone, both files
 /// are their bytes again, and cook again.

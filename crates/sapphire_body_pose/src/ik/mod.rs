@@ -119,6 +119,8 @@ pub struct CharacterIk {
     arms: Option<[ArmBones; 2]>,
     /// Hands and feet on a face it climbs (M6 A16b): presentation's alone, never in a fixed body's bytes.
     face: face::FaceHold,
+    /// Hands on what a traversal move holds (M6 A18): presentation's alone, as the face's.
+    hands_on: face::HandsOn,
 }
 
 impl CharacterIk {
@@ -152,6 +154,7 @@ impl CharacterIk {
             arms: rig.arms,
             reads: rig.reads,
             face: face::FaceHold::default(),
+            hands_on: face::HandsOn::default(),
         }
     }
 
@@ -219,6 +222,7 @@ impl CharacterIk {
         self.feet.as_ref().is_none_or(FootPlacement::is_settled)
             && self.look.as_ref().is_none_or(LookAt::is_settled)
             && self.face.is_settled()
+            && self.hands_on.is_settled()
     }
 
     /// Forgets the ground and the gaze, for a cut or a teleport.
@@ -230,6 +234,7 @@ impl CharacterIk {
             look.reset();
         }
         self.face.reset();
+        self.hands_on.reset();
     }
 
     /// Brings up to date the joints it reads, from a pose just sampled. Allocates nothing.
@@ -292,6 +297,25 @@ impl CharacterIk {
         solving.refresh(&self.reads);
         let legs = self.feet.as_ref().map(FootPlacement::legs);
         self.face.solve(&mut solving, self.arms.as_ref(), legs, world_from_model, face, dt, cast);
+    }
+
+    /// Puts the wrists on what a traversal move holds (M6 A18), `points` the left's and the right's in the world,
+    /// easing them on, or eases them off with none, `dt` seconds of the owner's clock on: a mantle's ledge's edge or
+    /// a grapple's anchor, wherever the move's warp took the root. After [`Self::solve_on_face`], before
+    /// [`CharacterPose::finish`]. Presentation's alone. Allocates nothing.
+    pub fn solve_hands_on(
+        &mut self,
+        pose: &mut CharacterPose,
+        world_from_model: &Affine3A,
+        points: Option<[Vec3; 2]>,
+        dt: f32,
+    ) {
+        if points.is_none() && self.hands_on.is_idle() {
+            return;
+        }
+        let mut solving = pose.solving();
+        solving.refresh(&self.reads);
+        self.hands_on.solve(&mut solving, self.arms.as_ref(), world_from_model, points, dt);
     }
 
     /// Solves everything, feet first since the hips carry the rest, then the look, then the hands,

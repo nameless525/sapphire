@@ -3,7 +3,9 @@
 //! with ground beyond, a vault over it. No room, too steep an approach, too tall or too low a ledge, and the press
 //! jumps. The same ledge reached at half and twice the clock's speed ends in the same place.
 
+use sapphire_body_pose::GroundHit;
 use sapphire_core::Name;
+use sapphire_gameplay::body;
 use sapphire_gameplay::traversal::{self, LedgeKind, ProbeCast, Refused};
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, SimConfig, Simulation, Stick, TickActions,
@@ -381,5 +383,75 @@ fn a_run_vaults_a_low_wall_and_a_walk_mantles_it() {
         } else {
             assert_eq!((stats.vaults_started, stats.mantles_started), (0, 1), "{stats:?}");
         }
+    }
+}
+
+/// At any approach within 45° of square, a mantle's hands hold its ledge's edge (M6 A18): the points presentation
+/// reaches for are along the face, either side of where the probe met it, a little onto the top and over it, for
+/// as long as the clip holds them. The face's own normal places them, not the heading she pressed along.
+#[test]
+fn a_mantles_hands_hold_the_edge_at_an_oblique_approach() {
+    let (across, onto, over) = body::MANTLE_WRISTS;
+    for height in [0.75, 1.5, 2.0] {
+        for degrees in [0.0, 30.0, -45.0, 45.0] {
+            let (mut sim, actor) = before(height, degrees);
+            sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+            let mut held = 0;
+            for _ in 0..60 {
+                let view = sim.actor(actor).unwrap();
+                if let Some(aim) = body::hands_aim(&view) {
+                    let [left, right] = aim.points(|from, direction, reach| {
+                        let hit =
+                            sim.physics().cast_ray(from, direction, reach, &traversal::ledge_filter())?;
+                        (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+                    });
+                    let what = format!("{height} m at {degrees}°, tick {held}: {left} and {right}");
+                    for (wrist, x) in [(left, across), (right, -across)] {
+                        assert!((wrist.z - (FACE_Z + onto)).abs() < 0.01, "onto the top: {what}");
+                        assert!((wrist.y - (height + over)).abs() < 0.01, "over it: {what}");
+                        assert!((wrist.x - x).abs() < 0.01, "along the face from the probe's point: {what}");
+                    }
+                    held += 1;
+                }
+                sim.step(&TickActions::NEUTRAL);
+            }
+            assert!(held >= 10, "{height} m at {degrees}°: held for {held} steps");
+        }
+    }
+}
+
+/// A ledge whose side ends near where the probe met its face, approached at 45° from that side: the face's ray,
+/// cast along her heading, passes the corner and meets the side, which lies nearer the probe's goal than the face
+/// does, so it isn't taken and her hands go square ahead of her heading instead of along the side, turned a
+/// quarter (M6 A18).
+#[test]
+fn a_mantles_hands_never_take_a_side_met_past_its_corner() {
+    let height = 1.5;
+    for degrees in [45.0_f32, -45.0] {
+        let heading = det::direction_from_yaw(degrees.to_radians());
+        // The face from x 0.25 m past the probe's point on the side her ray comes from, 3 m on the other.
+        let (min_x, max_x) = if heading.x > 0.0 { (-0.25, 3.0) } else { (-3.0, 0.25) };
+        let ledge = block(1, Vec3::new(min_x, 0.0, FACE_Z), Vec3::new(max_x, height, FACE_Z + 2.0));
+        let yaw = degrees.to_radians();
+        let back = heading * (STANDS_OFF / det::cos(yaw));
+        let (mut sim, actor) = heroine(vec![floor(), ledge], Vec3::new(0.0, 0.0, FACE_Z) - back, yaw);
+        sim.step(&act(actor, Buttons::JUMP, Stick::CENTER));
+        assert_eq!(sim.stats().mantles_started, 1, "at {degrees}°");
+        let mut held = 0;
+        for _ in 0..60 {
+            let view = sim.actor(actor).unwrap();
+            if let Some(aim) = body::hands_aim(&view) {
+                let [left, right] = aim.points(|from, direction, reach| {
+                    let hit = sim.physics().cast_ray(from, direction, reach, &traversal::ledge_filter())?;
+                    (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+                });
+                // Along the side, the two would be at one x.
+                let apart = (left.x - right.x).abs();
+                assert!(apart > 0.2, "at {degrees}°, tick {held}: not along the side, {left} and {right}");
+                held += 1;
+            }
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert!(held >= 10, "at {degrees}°: held for {held} steps");
     }
 }

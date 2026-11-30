@@ -1437,12 +1437,16 @@
                 dev: true,
                 ci_seconds: (lavapipe: 73.3, warp: 130.5),
             ),
-            // Halfway through a mantle onto the course's 2 m ledge, its clip in place on A15's table (M6 A16b).
+            // Halfway through a mantle onto the course's 2 m ledge, its clip in place on A15's table (M6 A16b), its
+            // hands on the ledge's edge by the move's reach (M6 A18). Its 32 frames step a tick each, 197 to 228, so
+            // the reach, which eases on over its own clock, has eased on: frames repeating one tick would pass it
+            // no time, and it would never show.
             (
                 name: "traverse-mantle",
                 ticks: 228,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-mantle.sreplay",
-                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
+                       "--capture-step", "1"],
                 dev: true,
                 ci_seconds: (lavapipe: 16.4, warp: 57.8),
             ),

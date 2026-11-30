@@ -1,11 +1,11 @@
 //! The traversal course's simulation half (M6 A14): a flat yard of boxes for the traversal rows to prove on,
-//! built here in code as [`super::nature`]'s is. A15's mantle and vault, A16's climbing, A17's glide and A19's
-//! swim each have a station, and a scenario on the zone (`content/scenarios/course.scenario.ron`) stands the
+//! built here in code as [`super::nature`]'s is. A15's mantle and vault, A16's climbing, A17's glide, A18's
+//! grapple and A19's swim each have a station, and a scenario on the zone (`content/scenarios/course.scenario.ron`) stands the
 //! player at its start; [`built`] is what that scenario's simulation stands on.
 //!
 //! Nothing here enters a traversal mode: the course is only the data the modes are proved on. The
-//! simulation's traversal enters them: `course-walk` walks the course, and `course-mantle`, `course-climb`
-//! and `course-glide` prove A15's, A16a's and A17's stations on it.
+//! simulation's traversal enters them: `course-walk` walks the course, and `course-mantle`, `course-climb`,
+//! `course-glide` and `course-grapple` prove A15's, A16a's, A17's and A18's stations on it.
 //!
 //! # Where things are
 //!
@@ -21,6 +21,9 @@
 //!   tall and as climbable, stands out south of the face: its east side meets the wall's face in an inside
 //!   corner, and its south and west sides turn outside corners. East of the wall, **the plain wall**
 //!   ([`PLAIN`]), as tall and only `World`: a face climbing must refuse, since only tagged scenery climbs.
+//! - **The grapple beam** ([`GRAPPLE_BEAM`], M6 A18): east of the vault, a beam on two posts, `World` scenery
+//!   across the course, with the zone's one grapple anchor ([`anchors`]) just under its middle, reached from a
+//!   jump south of it.
 //! - **The glide drop**: the platform's north edge, [`TOWER_HEIGHT`] over **the pool** ([`POOL`]), a basin
 //!   [`POOL_FLOOR`] down whose water lies at [`WATER_HEIGHT`], deep enough for the default `swim_depth` of
 //!   any capsule a document may hold. North of the pool, the ground goes on to the course's end.
@@ -28,14 +31,15 @@
 //! # What a body meets
 //!
 //! Every block is a box collider ([`colliders`]): the ground around the pool's hole, the pool's floor, the
-//! ledges, the vault, the two walls. The water is the zone's own ([`water`], W2's volumes), which nothing
+//! ledges, the vault, the two walls, the grapple beam and its posts. The grapple's anchor is the zone's own
+//! ([`anchors`], A18's), which nothing collides with. The water is the zone's own ([`water`], W2's volumes), which nothing
 //! collides with. There is no fight and no navmesh: nobody here walks by a brain.
 
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_serialize::AssetId;
 use sapphire_zone::grid::Grid;
 use sapphire_zone::water::{WaterBody, WaterShape, WaterSurface};
-use sapphire_zone::{BuiltZone, Checkpoint, Spawner, Volume, ZoneDocument, ZoneSimulation};
+use sapphire_zone::{BuiltZone, Checkpoint, GrappleAnchor, Spawner, Volume, ZoneDocument, ZoneSimulation};
 
 /// The name a scenario's `built` gives this zone.
 pub const ZONE_NAME: &str = "course";
@@ -66,6 +70,11 @@ pub const CLIMB: ([f32; 2], [f32; 2]) = ([-6.0, 4.0], [0.0, 8.0]);
 pub const WING: ([f32; 2], f32) = ([-8.0, -6.0], 3.0);
 /// The plain wall's block, as [`CLIMB`]: the same height, beside it to the east.
 pub const PLAIN: ([f32; 2], [f32; 2]) = ([8.0, 14.0], [0.0, 8.0]);
+/// The grapple beam (M6 A18): its span along X, its middle along Z, and its underside's height, in metres. It is
+/// 0.4 m deep and thick, on two posts 0.4 m square at its ends.
+pub const GRAPPLE_BEAM: ([f32; 2], f32, f32) = ([15.6, 20.4], 20.0, 6.0);
+/// The grapple anchor's place, just under the beam's middle, and its reach, in metres.
+pub const GRAPPLE_ANCHOR: ([f32; 3], f32) = ([18.0, 5.9, 20.0], 8.0);
 /// How tall both walls stand, in metres: the climb's height and the glide's drop.
 pub const TOWER_HEIGHT: f32 = 8.0;
 /// The pool's span along X and along Z, in metres: the basin cut in the ground north of the walls.
@@ -157,6 +166,12 @@ pub fn colliders() -> ColliderDocument {
         [x1, TOWER_HEIGHT, face + out],
         &[Group::Climbable],
     ));
+    // The grapple beam on its posts, each 0.4 m square.
+    let ([x0, x1], z, under) = GRAPPLE_BEAM;
+    let half = 0.2;
+    colliders.push(block("grapple_post_west", [x0, 0.0, z - half], [x0 + 2.0 * half, under, z + half], &[]));
+    colliders.push(block("grapple_post_east", [x1 - 2.0 * half, 0.0, z - half], [x1, under, z + half], &[]));
+    colliders.push(block("grapple_beam", [x0, under, z - half], [x1, under + 2.0 * half, z + half], &[]));
     ColliderDocument { colliders }
 }
 
@@ -176,6 +191,13 @@ pub fn water() -> Vec<WaterBody> {
         probe: None,
         shore_margin: 0.5,
     }]
+}
+
+/// The course's grapple anchor (M6 A18): one, under the grapple beam, grappled from any side.
+#[must_use]
+pub fn anchors() -> Vec<GrappleAnchor> {
+    let (position, reach) = GRAPPLE_ANCHOR;
+    vec![GrappleAnchor { name: "beam".to_owned(), position, reach, facing: None }]
 }
 
 /// The player's start, at the course's south end facing north.
@@ -241,6 +263,7 @@ pub fn document() -> ZoneDocument {
         terrain: None,
         wind_volumes: Vec::new(),
         surfaces: None,
+        anchors: anchors(),
     }
 }
 
@@ -267,19 +290,21 @@ pub fn built(enemies: &[&str]) -> Result<BuiltZone, String> {
     Ok(BuiltZone { document: document(), encounters: Vec::new(), colliders, navmesh: None })
 }
 
-/// The blocks the newest station added (M6 A16a, the climbing wing): a station after it puts its own here
-/// instead. `sapphire_replay`'s `course_paths` plays every older `course-*` replay on the course with these
+/// The blocks the newest station added (M6 A18, the grapple beam and its posts; before it A16a's climbing wing),
+/// whose anchors [`built_before_newest`] drops with them: a station after it puts its own here instead. `sapphire_replay`'s `course_paths` plays every older `course-*` replay on the course with these
 /// and without them ([`BEFORE_NEWEST`]), each tick alike, since a new block moves their checksums from tick 0
 /// (the statics' digest is in the tables' hash) and the re-stamp alone can't show their paths stood still.
-pub const NEWEST: &[&str] = &["climbing_wing"];
+pub const NEWEST: &[&str] = &["grapple_post_west", "grapple_post_east", "grapple_beam"];
 
-/// The course as it stood before [`NEWEST`]'s blocks, a [`sapphire_zone::BuildZone`] as [`built`] is.
+/// The course as it stood before [`NEWEST`]'s blocks and its anchors, a [`sapphire_zone::BuildZone`] as [`built`]
+/// is.
 ///
 /// # Errors
 ///
 /// As [`built`]'s.
 pub fn built_before_newest(enemies: &[&str]) -> Result<BuiltZone, String> {
     let mut built = built(enemies)?;
+    built.document.anchors.clear();
     let mut colliders = colliders();
     colliders.colliders.retain(|collider| !NEWEST.contains(&collider.name.as_str()));
     built.colliders = colliders.cook().and_then(|set| set.to_cooked()).map_err(|error| error.to_string())?;
@@ -327,7 +352,7 @@ mod tests {
         let line =
             format!("sapphire_synthetic_zone course digest {first:#018x} on {}\n", std::env::consts::ARCH);
         std::io::stderr().write_all(line.as_bytes()).expect("stderr takes it");
-        assert_eq!(first, 0x8673_6bbc_ab3f_e4aa, "the course's digest moved; {line}");
+        assert_eq!(first, 0xd76c_6b4f_b3fa_f7e8, "the course's digest moved; {line}");
     }
 
     /// Only the climbing wall's block and its wing are climbable, and every block is scenery.

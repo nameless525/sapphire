@@ -1087,6 +1087,9 @@ impl Simulation {
         stats.climb_top_outs = traversal.climb_top_outs;
         stats.glide_casts = traversal.glide_casts;
         stats.glides_started = traversal.glides_started;
+        stats.grapple_casts = traversal.grapple_casts;
+        stats.grapples_started = traversal.grapples_started;
+        stats.grapples_refused = traversal.grapples_refused;
         stats.climb_casts = traversal.climb_casts + world.resource::<CharacterWorld>().climb_casts;
         let cues = world.resource::<CueQueue>();
         stats.cues_published = cues.published();
@@ -1580,6 +1583,9 @@ pub(crate) fn view(world: &World, id: ActorId, entity: Entity) -> ActorView {
     let output = actor.get::<MoveOutput>().expect("every pooled entity has an output");
     let fighter = *actor.get::<Fighter>().expect("every pooled entity has a fighter");
     let brain = *actor.get::<Brain>().expect("every pooled entity has a brain");
+    let controller = *actor.get::<CharacterController>().expect("every pooled entity has a controller");
+    let characters = world.get_resource::<CharacterWorld>();
+    let spawned = controller.profile().and_then(|profile| characters?.profile(profile));
     ActorView {
         id,
         position: transform.position,
@@ -1587,8 +1593,8 @@ pub(crate) fn view(world: &World, id: ActorId, entity: Entity) -> ActorView {
         clock_now: clock.0.now(),
         clock_delta: clock.0.last_delta(),
         hitstop_ticks: clock.0.hitstop_ticks(),
-        moves: MoveRead::of(runner, output, world.resource::<MoveLibrary>()),
-        controller: *actor.get::<CharacterController>().expect("every pooled entity has a controller"),
+        moves: MoveRead::of(runner, output, world.resource::<MoveLibrary>(), spawned),
+        controller,
         fighter,
         brain,
         soft_lock: *actor.get::<SoftLock>().expect("every pooled entity has a soft lock"),

@@ -201,7 +201,8 @@
                 source: "9f178fb9-f64d-4d78-9854-2fb5fed80dd9",
             ),
             // Traversal (M6 A16b, `tools/motion/traversal.py`): the climb's hang and cycles, the glide, and the
-            // mantles' and the vault's looks, which play in place while A15's tables drive the root.
+            // mantles', the vault's and the grapple's (M6 A18) looks, which play in place while the moves' tables
+            // drive the root.
             (
                 name: "climb_hang",
                 source: "aa627355-56d4-4b89-a236-cf5fdf7c664d",
@@ -237,6 +238,10 @@
             (
                 name: "vault",
                 source: "2d0522dd-72a9-4cf2-83d2-dbaf5d94f6f3",
+            ),
+            (
+                name: "grapple",
+                source: "ce38765e-5650-4de3-b232-4a58af585871",
             ),
             // Cutscene poses (`content/zones/`, M3 Q3), which a timeline's character track plays.
             (
@@ -653,8 +658,8 @@
                             move: "ultimate",
                             clip: "ultimate",
                         ),
-                        // Traversal's moves (M6 A15, A16b): each plays its clip in place while the move's own table
-                        // drives the root, so the table, keyed by hand, stays the one the simulation reads.
+                        // Traversal's moves (M6 A15, A16b, A18): each plays its clip in place while the move's own
+                        // table drives the root, so the table, keyed by hand, stays the one the simulation reads.
                         (
                             move: "mantle_low",
                             clip: "mantle_low",
@@ -668,6 +673,11 @@
                         (
                             move: "vault",
                             clip: "vault",
+                            decay: Some(3),
+                        ),
+                        (
+                            move: "grapple",
+                            clip: "grapple",
                             decay: Some(3),
                         ),
                         // A party's assist. A swap cuts to it, so there's nothing to blend from.

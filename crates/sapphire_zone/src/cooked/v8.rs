@@ -94,6 +94,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             exits,
             water: Vec::new(),
             terrain: None,
+            anchors: Vec::new(),
         },
         presentation: ZonePresentation {
             cell_size,

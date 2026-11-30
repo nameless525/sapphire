@@ -41,6 +41,8 @@
 //!   [`wind_volumes::MAX_WIND_VOLUMES`], in [`ZonePresentation`] alone.
 //! - **Surfaces** ([`surfaces`], M6 A6): kinds of ground, each collider's by its name and the terrain's, with a
 //!   print each may leave, which a footstep's cue switches on and V7's footprints read, in [`ZonePresentation`] alone.
+//! - **Grapple anchors** ([`anchors`], M6 A18): points a fighter in the air grapples to, each with a reach and
+//!   an optional cone it's grappled from, in [`ZoneSimulation`], the digest taking them only where a zone has some.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -81,6 +83,7 @@
 //! `[simulation]` in `xtask/layers.toml` holds this crate to the simulation's `clippy.toml`.
 
 pub mod ambient;
+pub mod anchors;
 pub mod atmosphere;
 pub mod built;
 pub mod cooked;
@@ -104,6 +107,7 @@ pub use ambient::{
     AMBIENT_EXTENSION, AMBIENT_PART, Ambient, ArchivedAmbient, ArchivedCookedCastMember, ArchivedCookedPost,
     ArchivedCookedWalk, CastMember, CookedCastMember, CookedPost, CookedWalk, Post, Walk, ZoneAmbient,
 };
+pub use anchors::{AnchorFacing, ArchivedCookedAnchor, CookedAnchor, GrappleAnchor};
 pub use atmosphere::{
     ArchivedCookedAtmosphere, ArchivedCookedAtmosphereVolume, AtmosphereVolume, CookedAtmosphere,
     CookedAtmosphereVolume,

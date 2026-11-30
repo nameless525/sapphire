@@ -1,4 +1,5 @@
-"""Write the heroine's traversal clips (M6 A16b): the climb's hang and cycles, the glide, the mantles and the vault.
+"""Write the heroine's traversal clips (M6 A16b): the climb's hang and cycles, the glide, the mantles, the vault and
+the grapple (M6 A18).
 
 usage: traversal.py [--write] [<clip> ...]
 
@@ -10,7 +11,8 @@ controller's `climb_speed` (1.5 m/s), so a hand that holds slides down (or along
 body climbs while it holds, and the graph's blend plays it at the speed the climber goes. The mantles and the vault
 are posed in the move's start space against the root the move's own table keys (`player.moves.ron`, A15's numbers,
 read here, never written), then carried into the model's space, so the hands meet the ledge the table was keyed
-for while the table drives the root.
+for while the table drives the root. The grapple is posed the same way against its table, keyed for an anchor
+`GRAPPLE_ANCHOR` ahead and over the feet: the pull reaches for it and the swing hangs from it, the hands on it.
 
 The face a climber holds is `WALL` ahead of the root in the model's space: the capsule's radius and the hold's gap
 of two skins. Held hands are keyed `WRIST_OFF` off it with the palm flat on it, shoes `TOE_OFF`, and reaching ones
@@ -43,6 +45,7 @@ SOURCES = {
     'mantle_low': '2946e382-e8ae-498b-b0a5-ba7f4c256d5e',
     'mantle_high': '340f12a1-6eef-41a2-b9d3-598718c474b5',
     'vault': '2d0522dd-72a9-4cf2-83d2-dbaf5d94f6f3',
+    'grapple': 'ce38765e-5650-4de3-b232-4a58af585871',
 }
 SIDECAR = """(
     type: "sapphire::assets::AssetMeta",
@@ -373,7 +376,63 @@ def vault():
     return m
 
 
-BUILDERS = (climb_hang, climb_up, climb_down, climb_left, climb_right, glide, mantle_low, mantle_high, vault)
+# ---------------------------------------------------------------- the grapple
+# The anchor `grapple`'s table is keyed for, in its start space: 4 m ahead and 3.9 m over the feet, so its pull
+# hangs the feet `GRAPPLE_HANG` under it (the set's `grapple_hang`, in `frames.py`), and how far under the anchor
+# her hips hang, the wrists a hand's width under it.
+GRAPPLE_ANCHOR = (0.0, 3.9, 4.0)
+GRAPPLE_HANG = 1.9
+GRAPPLE_HIPS = 0.87
+GRAPPLE_WRIST = 0.1
+
+
+def on_the_line(theta, out, along):
+    """A point `along` down the line from the anchor swung `theta` degrees past straight down, `out` across."""
+    a = math.radians(theta)
+    x, y, z = GRAPPLE_ANCHOR
+    return (x + out, y - along * math.cos(a), z + along * math.sin(a))
+
+
+def grapple():
+    keys = move_root('grapple')
+    m = clip('grapple', 40, 'To a grapple anchor and on past it: a reach for the anchor, the pull up to hang under '
+             'it by both hands, and a swing on past it to its top, where she lets go.')
+    anchor = GRAPPLE_ANCHOR
+    # The pull: thrown at the anchor, both arms reaching along the line to it, laid toward it and the shoes trailing.
+    for tick, lean, say in ((0, 18, 'Thrown at the anchor, both arms reaching for it.'),
+                            (6, 34, 'Reeled in toward it, laid along the line.'),
+                            (12, 24, 'Coming in under it, the shoes swinging through.')):
+        at = table_root(keys, tick)
+        hips = add(at, (0.0, GRAPPLE_HIPS, 0.0))
+        wrists = []
+        for side in (1.0, -1.0):
+            shoulder = add(hips, (0.17 * side, 0.42, 0.0))
+            line = sub(anchor, shoulder)
+            wrists.append(add(shoulder, tuple(0.48 * v / length(line) for v in line)))
+        trail = 0.12 + 0.002 * lean
+        staged(m, keys, tick, say, hips, dict(Hips=(lean, 0, 0), Spine=(6, 0, 0), Chest=(4, 0, 0)), wrists,
+               ((0.11, at[1] + 0.14, at[2] - trail, 35), (-0.11, at[1] + 0.2, at[2] - trail - 0.06, 40)),
+               look=(0, 30), fingers={**GRIP} if tick == 0 else None)
+    # The hang and the swing: the body along the line from the anchor, the wrists on it, swung on past by the table.
+    for tick, theta, say in ((18, 0, 'Hanging under the anchor by both hands.'),
+                             (24, 20, 'The swing carries her on past it.'),
+                             (30, 35, 'On up the arc, the knees drawn a little.'),
+                             (36, 45, 'Nearing the top of the swing.'),
+                             (40, 50, 'At the top of the swing she lets go.')):
+        hips = on_the_line(theta, 0.0, GRAPPLE_HIPS)
+        wrists = [add(on_the_line(theta, 0.05 * side, GRAPPLE_WRIST), (0.0, 0.0, 0.0)) for side in (1.0, -1.0)]
+        a = math.radians(theta)
+        feet = []
+        for side, reach in ((1.0, 0.07), (-1.0, 0.11)):
+            toe = on_the_line(theta, 0.1 * side, GRAPPLE_HANG - 0.05 - reach)
+            toe = (toe[0], toe[1] + 0.06 * math.sin(a), toe[2] + 0.06 * math.cos(a))
+            feet.append((toe[0], toe[1], toe[2], 30 - theta))
+        staged(m, keys, tick, say, hips, dict(Hips=(-theta, 0, 0), Spine=(-4, 0, 0), Chest=(-2, 0, 0)), wrists,
+               tuple(feet), look=(0, 10 + theta * 0.4), ease='Linear')
+    return m
+
+
+BUILDERS = (climb_hang, climb_up, climb_down, climb_left, climb_right, glide, mantle_low, mantle_high, vault, grapple)
 
 
 def write(move, folder=OUT):

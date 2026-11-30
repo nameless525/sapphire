@@ -3676,7 +3676,8 @@ fn zone_colliders(
 /// what names a collider is held to it.
 fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
-    let reads_colliders = plan.has_claims() || plan.has_rivers() || plan.has_surface_rows();
+    let reads_colliders =
+        plan.has_claims() || plan.has_rivers() || plan.has_surface_rows() || plan.has_anchors();
     let colliders = (reads_colliders && plan.document().colliders.is_some())
         .then(|| zone_colliders(path, assets))
         .transpose()?;
@@ -3688,6 +3689,10 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         let colliders =
             colliders.as_deref().expect("a document whose surfaces name a collider names `colliders`");
         zone::claims::surfaces(plan, colliders).map_err(zone_error(path))?;
+    }
+    // No grapple anchor inside a collider (M6 A18), when the zone names its colliders.
+    if let Some(colliders) = colliders.as_deref().filter(|_| plan.has_anchors()) {
+        zone::claims::anchors(plan, colliders).map_err(zone_error(path))?;
     }
     let rivers = plan.cook_rivers(colliders.as_deref()).map_err(zone_error(path))?;
     let bounds_of = |id: AssetId| -> Result<sapphire_zone::Bounds, CookError> {
@@ -5033,8 +5038,10 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
         dependencies.push(Dependency::File { path: "#foliage plan".to_owned(), hash });
     }
     // What names a collider is held to it as the `.szone` cooks, a river's rapids read them (M6 H3a) and the
-    // surfaces' rows must name them (M6 A6), so a collider moved or renamed cooks it again.
-    if plan.has_claims() || plan.has_surface_rows() || (plan.has_rivers() && document.colliders.is_some()) {
+    // surfaces' rows must name them (M6 A6) and its grapple anchors stay out of them (M6 A18), so a collider moved
+    // or renamed cooks it again.
+    let reads_colliders = (plan.has_rivers() || plan.has_anchors()) && document.colliders.is_some();
+    if plan.has_claims() || plan.has_surface_rows() || reads_colliders {
         let id = document.colliders.expect("a document that names a collider names `colliders`");
         dependencies.push(cooked_key(id, "colliders".to_owned(), "a collider document")?);
     }

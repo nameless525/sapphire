@@ -192,6 +192,8 @@
             // A mantle or a vault starting (M6 A15): its landing's `step` says the rest until A16b gives them a look.
             (cue: "mantle"),
             (cue: "vault"),
+            // A grapple starting (M6 A18): its `swing` past the anchor says the rest.
+            (cue: "grapple"),
             (cue: "stagger"),
             (cue: "stagger_heavy"),
             (cue: "knockdown"),

@@ -11,7 +11,7 @@ use sapphire_gameplay::replay::{Player, Replay, Scenario};
 use sapphire_synthetic_zone::course;
 
 /// The `course-*` replays recorded before the newest station.
-const OLDER: &[&str] = &["course-walk", "course-mantle"];
+const OLDER: &[&str] = &["course-walk", "course-mantle", "course-climb", "course-glide"];
 
 /// Every tick's actors, their places and controller states, by their exact bits.
 fn trace(name: &str, scenarios: &[Scenario]) -> String {

@@ -24,6 +24,16 @@
 //!   runs on the owner's clock, so a frozen climber moves nothing.
 //! - Each pull is a two-bone solve, its end keeping the clip's turn, the elbow's hint back and the knee's
 //!   forward, as held hands and planted feet solve. Allocates nothing.
+//!
+//! # Hands on what a move holds (M6 A18)
+//!
+//! [`HandsOn`] puts the wrists on world points a traversal move holds while it runs, a mantle's ledge's edge or
+//! a grapple's anchor, which the caller works out from the running move's aim: the mantles' and the grapple's
+//! clips are keyed for one ledge's height and one anchor's place, and the move's warp brings the root to any
+//! other, so without it the hands miss what she climbs or swings from. Each wrist is pulled from where the clip
+//! put it all the way to its point, by the same two-bone solve, easing on over [`ONTO`] and off over [`FADE`]
+//! once the move lets go, toward the last point it had. A point out of the arm's reach (a grapple's anchor at the
+//! pull's start) straightens the arm toward it, as a reach does.
 
 use sapphire_math::{Affine3A, Quat, Vec3};
 
@@ -31,6 +41,9 @@ use crate::ik::feet::{GroundHit, LegBones};
 use crate::ik::hands::ArmBones;
 use crate::ik::solve::{SolvePose, TwoBone, TwoBoneGoal, two_bone};
 use crate::pose_math::PoseMath;
+
+/// How long the hands take to come onto what a traversal move holds, in seconds (M6 A18).
+const ONTO: f32 = 0.08;
 
 /// The limbs a face holds, in the order probes and hits go: left hand, right hand, left foot, right foot.
 const LIMBS: usize = 4;
@@ -195,6 +208,68 @@ impl FaceHold {
                 continue;
             }
             reach(pose, &limb, self.pulls[index] * weight, math);
+        }
+    }
+}
+
+/// Where the hands are on what a traversal move holds (M6 A18). See the [module docs](self).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HandsOn {
+    /// How much of each wrist's pull shows, 0 to 1: the left's, then the right's.
+    weights: [f32; 2],
+    /// Each wrist's last point, in the world.
+    points: [Vec3; 2],
+}
+
+impl HandsOn {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn is_settled(&self) -> bool {
+        self.weights.iter().all(|&weight| weight == 0.0 || weight == 1.0)
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.weights.iter().all(|&weight| weight == 0.0)
+    }
+
+    /// Each wrist's weight, the left's then the right's.
+    #[cfg(test)]
+    pub(crate) fn weights(&self) -> [f32; 2] {
+        self.weights
+    }
+
+    /// Pulls `arms`' wrists onto `points`, the left's and the right's in the world, or eases them off with none,
+    /// `dt` seconds on. Allocates nothing.
+    pub(crate) fn solve(
+        &mut self,
+        pose: &mut SolvePose<'_>,
+        arms: Option<&[ArmBones; 2]>,
+        world_from_model: &Affine3A,
+        points: Option<[Vec3; 2]>,
+        dt: f32,
+    ) {
+        if points.is_none() && self.is_idle() {
+            return;
+        }
+        let math = pose.math();
+        let model_from_world = world_from_model.inverse();
+        for index in 0..2 {
+            let Some(limb) = limb(arms, None, index) else { continue };
+            self.weights[index] = match points {
+                Some(points) => {
+                    self.points[index] = points[index];
+                    (self.weights[index] + dt / ONTO).min(1.0)
+                }
+                None => eased_off(self.weights[index], dt / FADE),
+            };
+            let weight = self.weights[index];
+            if weight <= 0.0 {
+                continue;
+            }
+            let goal = model_from_world.transform_point3(self.points[index]);
+            reach(pose, &limb, (goal - pose.position(limb.tip)) * weight, math);
         }
     }
 }

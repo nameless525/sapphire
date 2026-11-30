@@ -79,6 +79,13 @@ pub struct TraversalDocument {
     /// The move that carries a running fighter over an obstacle no taller than its `vault_max_height`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+    /// The move a press of jump in the air starts toward a zone's grapple anchor in reach (M6 A18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grapple: Option<String>,
+    /// How far under the anchor the grapple's pull hangs the feet, in metres, as its table was keyed: 0.5 to 5.
+    /// [`GRAPPLE_HANG`](crate::GRAPPLE_HANG) if it doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grapple_hang: Option<f32>,
 }
 
 /// One mantle. See [`Mantle`].
@@ -1457,11 +1464,20 @@ impl MoveSetDocument {
                 .iter()
                 .filter_map(|mantle| Some(Mantle { at: index(&mantle.target)?, up_to: mantle.up_to }))
                 .collect();
-            let vault = traversal.vault.as_deref().map(index);
-            if mantles.len() < traversal.mantles.len() || vault.is_some_and(|at| at.is_none()) {
+            let vault = traversal.vault.as_deref().map(&mut index);
+            let grapple = traversal.grapple.as_deref().map(&mut index);
+            if mantles.len() < traversal.mantles.len()
+                || vault.is_some_and(|at| at.is_none())
+                || grapple.is_some_and(|at| at.is_none())
+            {
                 return None;
             }
-            let built = TraversalMoves { mantles, vault: vault.flatten() };
+            let built = TraversalMoves {
+                mantles,
+                vault: vault.flatten(),
+                grapple: grapple.flatten(),
+                grapple_hang: traversal.grapple_hang.unwrap_or(crate::GRAPPLE_HANG),
+            };
             // Only a set whose every move compiled can be asked about its moves.
             if moves.len() == self.moves.len()
                 && let Err(why) = built.check(&moves)
@@ -1902,8 +1918,8 @@ mod tests {
         assert!(matches!(
             MoveSet::from_cooked(&stale),
             Err(MoveSetError::Cooked(sapphire_serialize::cooked::CookedError::Stale {
-                found: 12,
-                current: 11
+                found: 13,
+                current: 12
             }))
         ));
         let cut = &cooked[..cooked.len() - 8];
@@ -2059,15 +2075,18 @@ mod tests {
                 "a mantle that isn't a move",
                 |d| {
                     let mantle = MantleDocument { target: "ghost".to_owned(), up_to: 1.0 };
-                    d.traversal = Some(TraversalDocument { mantles: vec![mantle], vault: None });
+                    d.traversal =
+                        Some(TraversalDocument { mantles: vec![mantle], ..TraversalDocument::default() });
                 },
                 &["traversal", "ghost", "isn't a move"],
             ),
             (
                 "a vault on the ground",
                 |d| {
-                    d.traversal =
-                        Some(TraversalDocument { mantles: Vec::new(), vault: Some("light_1".to_owned()) })
+                    d.traversal = Some(TraversalDocument {
+                        vault: Some("light_1".to_owned()),
+                        ..TraversalDocument::default()
+                    })
                 },
                 &["traversal", "light_1", "doesn't fly"],
             ),

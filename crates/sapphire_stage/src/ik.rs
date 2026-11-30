@@ -239,8 +239,10 @@ pub struct IkDriver {
     resting: bool,
     /// The face it climbs, which its hands and feet hold (M6 A16b; round a corner, M6 A18): `None` off a face.
     face: Option<HeldFace>,
-    /// The rays its last solve cast for its hands and feet on a face, through the tallied path.
+    /// The rays its last solve cast for its hands and feet on a face and a mantle's ledge, through the tallied path.
     limb_rays: u32,
+    /// What a running traversal move holds, for its wrists (M6 A18): `None` otherwise.
+    hands_on: Option<HandsAim>,
 }
 
 impl std::fmt::Debug for IkDriver {
@@ -284,6 +286,7 @@ impl IkDriver {
             resting: false,
             face: None,
             limb_rays: 0,
+            hands_on: None,
         }
     }
 
@@ -307,7 +310,16 @@ impl IkDriver {
         self.face = face;
     }
 
-    /// The rays its last solve cast for its hands and feet on a face: 4 while climbing, 0 otherwise.
+    /// Puts its wrists on what a traversal move holds (M6 A18): a mantle's ledge's edge or a grapple's anchor,
+    /// wherever the move's warp took it, at [`HandsAim::points`]. `None` lets them go. They come and go over their
+    /// own eases, on its clock; a mantle's casts one ray a solve for its face, through
+    /// [`PhysicsWorld::cast_ray_tallied`], so the simulation's per-step tally never sees it.
+    pub fn set_hands_on(&mut self, aim: Option<HandsAim>) {
+        self.hands_on = aim;
+    }
+
+    /// The rays its last solve cast for its hands and feet: 4 while climbing, 1 while a mantle holds its ledge (its
+    /// face's ray, M6 A18), 0 otherwise.
     pub fn limb_rays(&self) -> u32 {
         self.limb_rays
     }
@@ -423,7 +435,15 @@ impl IkDriver {
                 ground.cast_ray_tallied(probe.from, probe.direction, probe.reach, &SCENERY, &mut tally)?;
             (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
         });
+        // Hands on what a traversal move holds (M6 A18), after the face, which no such move climbs.
+        let hands_on = self.hands_on.filter(|_| !self.resting).map(|aim| {
+            aim.points(|from, direction, reach| {
+                let hit = ground.cast_ray_tallied(from, direction, reach, &SCENERY, &mut tally)?;
+                (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+            })
+        });
         self.limb_rays = tally.rays;
+        self.ik.solve_hands_on(pose, &world_from_model, hands_on, dt);
         self.solved = Some((self.controls, transform));
         // A later solve in the same presented time, for a grip, must not take this time again.
         self.dt = 0.0;
@@ -472,7 +492,7 @@ const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask());
 
 /// What a foot's probe finds: the world's scenery, from a little above it to a little below. Something
 /// the probe starts inside isn't ground under a foot, so a foot in a wall lets go of the ground.
-use sapphire_gameplay::body::ground_under;
+use sapphire_gameplay::body::{HandsAim, ground_under};
 
 #[cfg(test)]
 mod tests {

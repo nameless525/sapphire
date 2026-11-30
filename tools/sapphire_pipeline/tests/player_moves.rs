@@ -29,13 +29,13 @@ use sapphire_pipeline::{meta, moves};
 /// What a hit forces, with no clip of their own: the character's graph draws them.
 const REACTIONS: [&str; 5] = ["flinch", "stagger", "knockdown", "dazed", "defeat"];
 
-/// The moves a document's `traversal` names (M6 A15): keyed by hand, a root table and no clip. Their looks are
+/// The moves a document's `traversal` names (M6 A15; the grapple, M6 A18): keyed by hand, a root table and no clip. Their looks are
 /// the graph's (M6 A16b): each one's row plays a clip of its name in place while the table drives the root, so
 /// neither the clip-of-its-name rule nor the clip route holds the move itself.
 fn traversal_moves(document: &MoveSetDocument) -> Vec<String> {
     document.traversal.as_ref().map_or_else(Vec::new, |traversal| {
         let mantles = traversal.mantles.iter().map(|mantle| mantle.target.clone());
-        mantles.chain(traversal.vault.clone()).collect()
+        mantles.chain(traversal.vault.clone()).chain(traversal.grapple.clone()).collect()
     })
 }
 

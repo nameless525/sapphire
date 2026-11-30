@@ -13,6 +13,7 @@ use sapphire_body_pose::{
     AuthoredFootMotion, BodyRoot, BodyStep, CombatInput, FootContact, FootSettings, GraphInput,
     GraphStepStamp, GroundHit, HeldFace, LookInput,
 };
+use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Vec3, det};
 use sapphire_physics::{Group, PhysicsWorld, QueryFilter};
@@ -20,6 +21,7 @@ use sapphire_time::SUBTICKS_PER_TICK;
 
 use crate::actors::ActorTable;
 use crate::simulation::view;
+use crate::traversal::TraversalKind;
 use crate::{ActorId, ActorView, CharacterWorld, GroundMode, MoveLibrary, StateHasher, Stick, TraversalMode};
 
 /// Converts controller state once into the common pose observation.
@@ -47,6 +49,122 @@ pub fn held_face(view: &ActorView) -> Option<HeldFace> {
     let state = &view.controller.state;
     let hold = state.climb.filter(|_| state.traversal == TraversalMode::Climbing)?;
     Some(HeldFace { normal: hold.normal, turn: hold.turn.map(|turn| [turn.from, turn.onto]) })
+}
+
+/// Where a wrist is keyed across from a mantle's middle, and how far onto its top and over it, in metres: the
+/// heroine's mantles' planted hands (`tools/motion/traversal.py`).
+pub const MANTLE_WRISTS: (f32, f32, f32) = (0.22, 0.04, 0.03);
+/// The tick of each mantle's clip whose key last plants her hands on the ledge, by the move's name: the reach holds
+/// them from the move's first tick until it, and lets them go as it comes (`tools/motion/traversal.py`: the low
+/// mantle's at 14 of 24, the high one's at 22 of 34). By that key the body has risen past an arm's reach of the
+/// edge (`move_hands.rs` measures the arms 2.5 to 8 cm short there, and on no earlier tick), so the clip's own lift
+/// takes over from it. Presentation data, so no replay moves with it.
+pub const MANTLE_HOLDS: [(Name, u32); 2] = [(Name::new("mantle_low"), 14), (Name::new("mantle_high"), 22)];
+/// The share of a mantle's ticks the reach holds its hands for when [`MANTLE_HOLDS`] doesn't name it, from its
+/// first: the heroine's clips plant them by a sixth of the way in and lift them from about three fifths.
+pub const MANTLE_HOLD_SHARE: f32 = 0.58;
+/// Where a wrist is keyed across from a grapple's line, and how far down it from the anchor, in metres: the
+/// heroine's grapple's grip (`tools/motion/traversal.py`'s `on_the_line`, swung with the body).
+pub const GRAPPLE_WRISTS: (f32, f32) = (0.05, 0.1);
+/// How far behind a mantle's edge its face's ray starts, in metres, past the root's goal's distance from it: in
+/// front of the face for any approach the probe takes (within 45 degrees of square).
+const FACE_RAY_BACK: f32 = 0.6;
+/// How far under a mantle's top its face's ray runs, in metres: on the face, under the edge's rounding.
+const FACE_RAY_UNDER: f32 = 0.05;
+/// How far a face the ray meets may lie from the one the probe met, in metres, along its normal: the probe's goal is
+/// `past` beyond the edge it met, so a face nearer or further (a block's side met past its corner, a post in front)
+/// isn't the ledge's.
+const FACE_PLANE_SLACK: f32 = 0.03;
+
+/// What an actor's hands hold while one of its traversal moves runs (M6 A18), from the last step: see
+/// [`hands_aim`] and [`HandsAim::points`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HandsAim {
+    /// A mantle's ledge: its warp's goal, `past` beyond the edge along the face's normal and
+    /// [`crate::traversal::CLEARANCE`] over the top, and the heading the move started along, roughly into the
+    /// face.
+    Mantle { toward: Vec3, past: f32, heading: Vec3 },
+    /// A grapple's anchor, where the feet are now, and the fighter's left.
+    Grapple { anchor: Vec3, feet: Vec3, left: Vec3 },
+}
+
+/// What an actor's hands hold while one of its traversal moves runs (M6 A18): a mantle's ledge for the ticks of the
+/// move its clip plants them ([`MANTLE_HOLDS`]), and a grapple's anchor the whole move. `None` for any other move,
+/// a vault (whose top its aim can't say) and no move. Presentation's reach eases the hands onto its
+/// [`HandsAim::points`], after the clip has put them where its table was keyed for, so at any ledge's height or
+/// any anchor's distance they meet what the move aimed at.
+#[must_use]
+pub fn hands_aim(view: &ActorView) -> Option<HandsAim> {
+    let current = view.moves.current?;
+    let aim = current.aim?;
+    let hold = aim.hold?;
+    match aim.kind {
+        TraversalKind::Mantle => {
+            let elapsed = current.elapsed.as_subticks();
+            let holding = match MANTLE_HOLDS.iter().find(|(name, _)| *name == current.name) {
+                Some(&(_, last)) => elapsed < u64::from(last) * u64::from(SUBTICKS_PER_TICK),
+                None => {
+                    (elapsed as f32)
+                        < MANTLE_HOLD_SHARE * (u64::from(current.ticks) * u64::from(SUBTICKS_PER_TICK)) as f32
+                }
+            };
+            let heading = det::direction_from_yaw(current.frame_yaw);
+            holding.then_some(HandsAim::Mantle { toward: aim.toward, past: aim.past, heading })
+        }
+        TraversalKind::Grapple => Some(HandsAim::Grapple {
+            anchor: hold,
+            feet: view.position,
+            left: det::rotate_y(Vec3::X, view.yaw),
+        }),
+        TraversalKind::Vault => None,
+    }
+}
+
+impl HandsAim {
+    /// Where the wrists go, the left's and the right's, in the world.
+    ///
+    /// - **A mantle's:** on the ledge's edge, either side of where the probe met the face, along the face and a
+    ///   little onto the top. The face is found by one ray, `cast` (from, direction, reach, as
+    ///   [`PhysicsWorld::cast_ray`] against scenery), along the move's heading from in front of it to just under
+    ///   the top, and taken only if its plane lies `past` from the goal (within `FACE_PLANE_SLACK`), as the
+    ///   probe's face does: the edge is then the goal projected onto that plane, along the face's own normal,
+    ///   whatever the approach's angle or the warp's turn. With no face met, or another (a block's side met past
+    ///   its corner, a post in front), square ahead of the heading, `past` back from the goal.
+    /// - **A grapple's:** a hand's width either side of the line from the anchor to the feet, down it from the
+    ///   anchor as the clip keys the grip ([`GRAPPLE_WRISTS`]), so the hands follow the line as it swings. Casts
+    ///   nothing.
+    #[must_use]
+    pub fn points(&self, cast: impl FnOnce(Vec3, Vec3, f32) -> Option<GroundHit>) -> [Vec3; 2] {
+        match *self {
+            Self::Mantle { toward, past, heading } => {
+                let top = toward.y - crate::traversal::CLEARANCE;
+                let from =
+                    Vec3::new(toward.x, top - FACE_RAY_UNDER, toward.z) - heading * (past + FACE_RAY_BACK);
+                let goal = Vec3::new(toward.x, top, toward.z);
+                let (outward, depth) = cast(from, heading, past + FACE_RAY_BACK + past)
+                    .and_then(|hit| {
+                        let outward = Vec3::new(hit.normal.x, 0.0, hit.normal.z).try_normalize()?;
+                        // How far into the top the goal is from the plane the ray met.
+                        let depth = (goal - hit.point).dot(-outward);
+                        (outward.dot(heading) < 0.0 && (depth - past).abs() < FACE_PLANE_SLACK)
+                            .then_some((outward, depth))
+                    })
+                    .unwrap_or((-heading, past));
+                let edge = goal + outward * depth;
+                let (across, onto, over) = MANTLE_WRISTS;
+                // The face's own left, facing into it.
+                let left = Vec3::new(-outward.z, 0.0, outward.x);
+                let at = edge - outward * onto + Vec3::Y * over;
+                [at + left * across, at - left * across]
+            }
+            Self::Grapple { anchor, feet, left } => {
+                let (across, down) = GRAPPLE_WRISTS;
+                let line = (feet - anchor).try_normalize().unwrap_or(Vec3::NEG_Y);
+                let at = anchor + line * down;
+                [at + left * across, at - left * across]
+            }
+        }
+    }
 }
 
 /// Casts the same scenery-only ground probe as the legacy presentation IK.

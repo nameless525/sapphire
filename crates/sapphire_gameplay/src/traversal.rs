@@ -1,7 +1,8 @@
 //! Traversal moves (M6 A15): a ledge in front of a fighter, found by a few casts on the tick it presses jump,
 //! starts a mantle onto it or a vault over it, in place of the jump. Climbing's presses (M6 A16a): a climbable
 //! face in front of it grabbed, let go of, and topped out over by a mantle. And gliding's (M6 A17): a glide opened
-//! in the air high enough, and dropped.
+//! in the air high enough, and dropped. And grappling's (M6 A18): a zone's anchor in reach grappled, swung from
+//! and let go of.
 //!
 //! # What finds a ledge
 //!
@@ -91,19 +92,52 @@
 //! gliding tick none of its own: [`crate::SimStats::glide_casts`] counts the opening rays. The
 //! controller ends a glide on landing, when a move takes the stick and when stamina runs out.
 //!
+//! # Grappling (M6 A18)
+//!
+//! A zone's grapple anchors ([`sapphire_zone::anchors`], [`crate::SimZone::anchors`]) are points a fighter in the
+//! air grapples to. `climb_and_glide` reads the press, for a fighter whose set names a grapple
+//! ([`sapphire_moves::TraversalMoves::grapple`]), after a grab and before a glide:
+//!
+//! - **The press:** jump in the air, rising or falling, with the coyote time spent (in it, the press jumps), not
+//!   climbing, whether gliding or not, once the press has grabbed no face. On the ground a press jumps, and
+//!   weighs no anchor. Why the jump press and not a button of its own: it's the one every other traversal reads,
+//!   so the bindings and the HUD stay, and a tick with no press costs nothing.
+//! - **Which anchor:** each of the zone's is weighed by distance and angles alone, before any cast: from the
+//!   hands ([`grapple_hands`], the capsule's top, as a grab's) no further than its reach, over them, in front
+//!   (within [`GRAPPLE_BEARING_COS`] of the facing, square or less, which the move's warp turns to), and, for an
+//!   anchor with a cone, within it. Those that pass are tried nearest first, the first by ID on a tie
+//!   ([`nearest_anchors`]), at most [`GRAPPLE_RAYS`] of them: one ray from the hands toward each
+//!   ([`grapple_ray`]) against static scenery ([`ledge_filter`]), stopping [`ANCHOR_CLEAR`] short of it, so the
+//!   beam it hangs from doesn't hide it. The first in sight is the one, so a nearer anchor behind a pillar
+//!   doesn't hide a farther one in the open. With none in sight the press is refused and goes on to a glide's,
+//!   as if there were no anchors.
+//! - **What it starts:** the set's grapple, forced toward the anchor's hang ([`MoveRunner::force_toward`]),
+//!   the set's `grapple_hang` ([`sapphire_moves::TraversalMoves::grapple_hang`], where its table hangs by the
+//!   hands) under it: a move, not a mode, so no [`TraversalMode`] is added and the checksum's layout
+//!   stays. It flies ([`sapphire_moves::MoveDrive::Flight`]) and its one warp window turns her to the anchor and
+//!   bends the pull's length and height to it ([`sapphire_moves::WarpWindow::max_rise`]); the swing after it is
+//!   the table's own arc on past the hang, bent by nothing, and the move's end lets go at the swing's top, where
+//!   she falls with no speed, as from any flown move. A move taking the stick ends a glide, so a glide's press
+//!   grapples rather than drops. A party won't swap her out while it runs (the move holds an aim of its own), and
+//!   a hit's reaction or a defeat ends it, as any move. It costs no stamina, and spent stamina doesn't refuse it.
+//!
+//! So a press weighs at most [`sapphire_zone::anchors::MAX_ANCHORS`] anchors by arithmetic and costs at most
+//! [`GRAPPLE_RAYS`] rays, or none if none passes: [`crate::SimStats::grapple_casts`] counts them. A zone with no anchors costs nothing.
+//!
 //! # Drawing the probes (M6 A20)
 //!
 //! What a press would find is presentation's to show, through the same functions the systems call, on the
 //! simulation's own world between steps: [`probe_traced`] reports each cast [`probe`] makes as a [`ProbeCast`];
 //! [`grab_ray`] and [`glide_ray`] are the rays a grab and a glide's opening cast, and a hold's is [`hands`] into
-//! [`into_face`] of its normal for [`hand_reach`], each met through [`climbable_face`] or [`ledge_filter`]. A caller
+//! [`into_face`] of its normal for [`hand_reach`], each met through [`climbable_face`] or [`ledge_filter`]; a
+//! grapple's are [`nearest_anchors`] and their [`grapple_ray`]s (M6 A18). A caller
 //! casts them inside [`PhysicsWorld::uncounted_for_presentation`], so the next step's stats don't count them;
 //! nothing they find reaches the simulation.
 //!
 //! The view that draws them, `game_combat::traversal_views` (a `dev` build's), also repeats what these systems
 //! ask before they cast: who presses (`find_ledges`' and `climb_and_glide`'s gates), which mantle a height
 //! takes (`mantle_for` past [`HEIGHT_SLACK`]), and the press's precedence (a ledge before a grab, a grab before a
-//! glide). A change to any of them here changes it there.
+//! grapple, a grapple before a glide). A change to any of them here changes it there.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -121,6 +155,7 @@ use crate::controller::{
     let_go, open_glide, wants_up,
 };
 pub use crate::controller::{climbable_face, hand_reach, hands, into_face};
+use crate::encounter::SimZone;
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner};
 use crate::party::Party;
@@ -141,6 +176,191 @@ pub const ON_TOP: f32 = 0.05;
 /// How deep an obstacle a vault crosses, in metres from its face: the far ray looks down [`ON_TOP`] past that,
 /// where the capsule's near side lands, so an obstacle up to 0.85 m deep is vaulted and a deeper one mantled.
 pub const VAULT_DEPTH: f32 = 0.8;
+
+/// How far under an anchor a grapple's pull hangs the feet by default, in metres (M6 A18): a set says its own
+/// ([`sapphire_moves::TraversalMoves::grapple_hang`]); this is the heroine's.
+pub use sapphire_moves::GRAPPLE_HANG;
+/// The most anchors a press casts a ray to, nearest first (M6 A18): past a few hidden ones, a press gives up.
+pub const GRAPPLE_RAYS: usize = 3;
+/// The widest bearing off the facing an anchor is grappled at, by its cosine: in front, square or less, which the
+/// grapple's warp turns to.
+pub const GRAPPLE_BEARING_COS: f32 = 0.0;
+/// How far short of an anchor a grapple's ray stops, in metres, so the scenery it hangs from doesn't hide it.
+pub const ANCHOR_CLEAR: f32 = 0.1;
+
+/// A zone's grapple anchor as a simulation holds it (M6 A18): the cooked one's numbers, its cone turned into a
+/// heading on the simulation's own maths. Never state: the zone's digest holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    /// The name's hash.
+    pub id: u64,
+    pub position: Vec3,
+    /// How far from it a grappler's hands may be, in metres.
+    pub reach: f32,
+    /// If it's grappled from one side only: the horizontal unit heading from it toward that side, and the cosine
+    /// of how far off it a grappler may be.
+    pub facing: Option<(Vec3, f32)>,
+}
+
+impl Anchor {
+    pub(crate) fn of(cooked: &sapphire_zone::ArchivedCookedAnchor) -> Self {
+        let facing = cooked
+            .facing()
+            .map(|[yaw, within]| (det::direction_from_yaw(yaw.to_radians()), det::cos(within.to_radians())));
+        Self {
+            id: cooked.id.to_native(),
+            position: Vec3::from_array(cooked.position()),
+            reach: cooked.reach.to_native(),
+            facing,
+        }
+    }
+
+    /// How far it is from hands at `hands` facing `forward`, if they may grapple it, weighed before any cast: in
+    /// its reach, over them, in front and in its cone.
+    #[must_use]
+    pub fn weigh(&self, hands: Vec3, forward: Vec3) -> Option<f32> {
+        let to = self.position - hands;
+        let distance = to.length();
+        if distance > self.reach || to.y <= 0.0 {
+            return None;
+        }
+        let across = flat(to);
+        let length = across.length();
+        if length > ANCHOR_CLEAR {
+            let bearing = across / length;
+            if bearing.dot(flat(forward)) < GRAPPLE_BEARING_COS {
+                return None;
+            }
+            if let Some((heading, within)) = self.facing
+                && (-bearing).dot(heading) < within
+            {
+                return None;
+            }
+        }
+        Some(distance)
+    }
+
+    /// Where a grapple's pull hangs the feet: `hang` under it, its set's
+    /// [`grapple_hang`](sapphire_moves::TraversalMoves::grapple_hang).
+    #[must_use]
+    pub fn hang(&self, hang: f32) -> Vec3 {
+        self.position - Vec3::Y * hang
+    }
+}
+
+/// Where a grapple is weighed from, for a fighter whose feet are at `feet` (M6 A18): its hands, the capsule's top,
+/// as a grab's.
+#[must_use]
+pub fn grapple_hands(profile: &ResolvedProfile, feet: Vec3) -> Vec3 {
+    hands(profile, feet + profile.feet_to_center())
+}
+
+/// Of `anchors`, those hands at `hands` facing `forward` may grapple, before any cast (M6 A18): each that
+/// [`Anchor::weigh`] passes, nearest first, and on a tie in the slice's order, which is by ID. A press casts to
+/// the first [`GRAPPLE_RAYS`] of them. Allocates nothing: each next is a scan for the nearest past the last.
+#[must_use]
+pub fn nearest_anchors(anchors: &[Anchor], hands: Vec3, forward: Vec3) -> NearestAnchors<'_> {
+    NearestAnchors { anchors, hands, forward, last: None }
+}
+
+/// [`nearest_anchors`]' order.
+#[derive(Clone, Debug)]
+pub struct NearestAnchors<'a> {
+    anchors: &'a [Anchor],
+    hands: Vec3,
+    forward: Vec3,
+    /// The last one given, by distance and index.
+    last: Option<(f32, usize)>,
+}
+
+impl<'a> Iterator for NearestAnchors<'a> {
+    type Item = &'a Anchor;
+
+    fn next(&mut self) -> Option<&'a Anchor> {
+        let mut best: Option<(f32, usize)> = None;
+        for (index, anchor) in self.anchors.iter().enumerate() {
+            let Some(distance) = anchor.weigh(self.hands, self.forward) else { continue };
+            let key = (distance, index);
+            let after = self.last.is_none_or(|last| key.0 > last.0 || (key.0 == last.0 && key.1 > last.1));
+            let before = best.is_none_or(|best| key.0 < best.0 || (key.0 == best.0 && key.1 < best.1));
+            if after && before {
+                best = Some(key);
+            }
+        }
+        self.last = best;
+        best.map(|(_, index)| &self.anchors[index])
+    }
+}
+
+/// A grapple's one ray (M6 A18), from `hands` toward `anchor`, stopping [`ANCHOR_CLEAR`] short: an anchor it meets
+/// nothing on through [`ledge_filter`] is in sight.
+#[must_use]
+pub fn grapple_ray(hands: Vec3, anchor: &Anchor) -> (Vec3, Vec3, f32) {
+    let to = anchor.position - hands;
+    let distance = to.length();
+    (hands, to / distance.max(f32::EPSILON), (distance - ANCHOR_CLEAR).max(0.0))
+}
+
+/// Which of a set's traversal moves one is (M6 A18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraversalKind {
+    Mantle,
+    Vault,
+    Grapple,
+}
+
+/// What a running traversal move aims at, as presentation reads it (M6 A18): where its warp brings the root, and
+/// what its hands hold, from the move's own aim and the set's numbers. Never state: read from the running move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraversalAim {
+    pub kind: TraversalKind,
+    /// Where the move's warp brings the root.
+    pub toward: Vec3,
+    /// What the hands hold. A mantle's: `toward` is [`Self::past`] beyond the ledge's edge along the face's
+    /// normal and [`CLEARANCE`] over its top, as the probe stood it, so the edge is found along the face (see
+    /// `body::HandsAim::points`). A grapple's: its anchor, the set's `grapple_hang` over `toward`. A vault's top isn't
+    /// known from where it lands, so it has none.
+    pub hold: Option<Vec3>,
+    /// How far past the ledge's edge a mantle's `toward` stands, in metres, along the face's normal: 0 otherwise.
+    pub past: f32,
+}
+
+impl TraversalAim {
+    /// The aim of move `name` of `set`, aimed at `toward` in a root space turned `yaw`, if it's one of `traversal`'s.
+    /// `profile` is the fighter's movement, as the probes read it: the set's, or the one it spawned with.
+    pub(crate) fn of(
+        traversal: &sapphire_moves::TraversalMoves,
+        set: &MoveSet,
+        name: sapphire_core::Name,
+        toward: Vec3,
+        yaw: f32,
+        profile: Option<&ResolvedProfile>,
+    ) -> Option<Self> {
+        let named = |at: u32| set.move_at(at).is_some_and(|mv| mv.name() == name);
+        let kind = if traversal.mantles.iter().any(|mantle| named(mantle.at)) {
+            TraversalKind::Mantle
+        } else if traversal.vault.is_some_and(named) {
+            TraversalKind::Vault
+        } else if traversal.grapple.is_some_and(named) {
+            TraversalKind::Grapple
+        } else {
+            return None;
+        };
+        let (hold, past) = match kind {
+            // The probe stands the root this far past the edge it found, `CLEARANCE` over the top. Square ahead
+            // of the move's frame is where the edge is if the approach was square: `body::HandsAim::points` finds
+            // it along the face's own normal.
+            TraversalKind::Mantle => {
+                let p = profile?.authored();
+                let past = p.radius + 2.0 * p.skin + ON_TOP;
+                (Some(toward - det::direction_from_yaw(yaw) * past - Vec3::Y * CLEARANCE), past)
+            }
+            TraversalKind::Vault => (None, 0.0),
+            TraversalKind::Grapple => (Some(toward + Vec3::Y * traversal.grapple_hang), 0.0),
+        };
+        Some(Self { kind, toward, hold, past })
+    }
+}
 
 /// What a probe found in front of a fighter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,6 +404,9 @@ pub(crate) struct TraversalStats {
     pub(crate) climb_top_outs: u64,
     pub(crate) glide_casts: u64,
     pub(crate) glides_started: u64,
+    pub(crate) grapple_casts: u64,
+    pub(crate) grapples_started: u64,
+    pub(crate) grapples_refused: u64,
 }
 
 /// What a ledge's rays and a glide's opening ray meet: static scenery is a ledge; characters and blockers aren't.
@@ -433,13 +656,14 @@ pub(crate) fn find_ledges(
 
 /// [`crate::CombatSet::Intents`], after [`find_ledges`]: a press of jump grabs a climbable face in front of a
 /// fighter or lets go of the one it holds, and a climber at a face's top tops out; a press in the air that grabs
-/// nothing opens a glide or drops it. See the [module docs](self).
+/// nothing grapples an anchor in reach (M6 A18), or else opens a glide or drops it. See the [module docs](self).
 #[allow(clippy::type_complexity, reason = "a system's query reads as what it touches")]
 pub(crate) fn climb_and_glide(
     table: Res<'_, ActorTable>,
     party: Res<'_, Party>,
     library: Res<'_, MoveLibrary>,
     characters: Res<'_, CharacterWorld>,
+    zone: Option<Res<'_, SimZone>>,
     mut stats: ResMut<'_, TraversalStats>,
     mut actors: Query<
         '_,
@@ -473,9 +697,19 @@ pub(crate) fn climb_and_glide(
         let pressed = controls.pressed().contains(Buttons::JUMP);
         let Some(hold) = controller.state.climb else {
             let free = matches!(controller.state.traversal, TraversalMode::None | TraversalMode::Gliding);
+            let anchors = zone.as_deref().map_or(&[][..], SimZone::anchors);
             if pressed
                 && free
                 && !grab_ahead(&characters, &library, &runner, &mut controller, transform, &mut stats)
+                && !grapple_press(
+                    &characters,
+                    &library,
+                    anchors,
+                    &mut runner,
+                    &controller,
+                    transform,
+                    &mut stats,
+                )
             {
                 glide_press(&characters, &library, &runner, &mut controller, transform, &mut stats);
             }
@@ -570,6 +804,46 @@ fn grab_ahead(
 /// Whether a fighter's stamina is spent, so it can neither grab a face nor open a glide.
 fn spent(profile: &ResolvedProfile, controller: &CharacterController) -> bool {
     profile.stamina().is_some_and(|stamina| controller.state.stamina_spent >= stamina)
+}
+
+/// A press in the air that grabbed nothing (M6 A18): the best anchor in reach, if one is in sight, starts the set's
+/// grapple toward it. Counts its ray and what it refused, and says whether it started.
+fn grapple_press(
+    characters: &CharacterWorld,
+    library: &MoveLibrary,
+    anchors: &[Anchor],
+    runner: &mut MoveRunner,
+    controller: &CharacterController,
+    transform: &ActorTransform,
+    stats: &mut TraversalStats,
+) -> bool {
+    let state = &controller.state;
+    if anchors.is_empty() || state.mode != GroundMode::Airborne || state.coyote > SimDuration::ZERO {
+        return false;
+    }
+    let Some(set) = runner.set() else { return false };
+    let Some(current) = library.current(set) else { return false };
+    let grapple = current.traversal().and_then(|traversal| traversal.grapple);
+    let Some(name) = grapple.and_then(|at| current.move_at(at)).map(Move::name) else { return false };
+    let Some(spawned) = controller.profile().and_then(|profile| characters.profile(profile)) else {
+        return false;
+    };
+    let profile = library.movement(set).unwrap_or(spawned);
+    let hang = current.traversal().map_or(GRAPPLE_HANG, |traversal| traversal.grapple_hang);
+    let hands = grapple_hands(profile, transform.position);
+    let forward = det::direction_from_yaw(transform.yaw);
+    for anchor in nearest_anchors(anchors, hands, forward).take(GRAPPLE_RAYS) {
+        stats.grapple_casts += 1;
+        let (from, toward, length) = grapple_ray(hands, anchor);
+        if characters.physics().cast_ray(from, toward, length, &ledge_filter()).is_none() {
+            // The move holds the hang as its own aim, so nothing after it warps toward the anchor.
+            runner.force_toward(name, anchor.hang(hang));
+            stats.grapples_started += 1;
+            return true;
+        }
+    }
+    stats.grapples_refused += 1;
+    false
 }
 
 /// A press that grabbed nothing: in a glide it drops it, and in the air high enough, for a set that names

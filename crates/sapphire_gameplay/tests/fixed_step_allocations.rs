@@ -17,7 +17,7 @@ use sapphire_gameplay::zone::zone_statics;
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, ActorTransform, Buttons, CharacterController, CharacterWorld,
     CombatSet, ControllerProfile, Faction, HitQuery, HurtboxId, INTENT_RING_LEN, MAX_HIT_RECORDS, OwnerStep,
-    SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget, remove_hurtboxes,
+    SimConfig, Simulation, TickActions, TraversalMode, VolumeSweep, WarpTarget, ZoneCast, remove_hurtboxes,
 };
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{BakedPath, MoveSet, MoveSetDocument, PathSample};
@@ -617,6 +617,84 @@ fn gliding_and_its_probes_in_the_step_do_not_allocate_from_the_first_tick() {
     }
     let glider = sim.actor(heroines[0]).expect("alive").position;
     assert!(glider.x > -10.0 - 0.3 - 0.05 && glider.x < -9.5, "came down along the wall: {glider}");
+}
+
+/// Two heroines grappling (M6 A18), from the first step, in a zone of three anchors over a floor with a wall. One
+/// falls, presses jump and grapples the first anchor, swings, lets go and lands; jumps, and pressing again in the
+/// air grapples the second, ahead of where she landed, and lands again. The other presses with the third, behind
+/// the wall, nearest: its ray meets the wall, the next ray reaches the first, and she grapples that and lands. The
+/// anchors weighed in distance order, the rays, the forced moves, their flight and the landings allocate nothing.
+#[test]
+fn grappling_and_its_rays_in_the_step_do_not_allocate_from_the_first_tick() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let block = |id: u32, min: Vec3, max: Vec3| StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Convex(Shape::Box { half_extents: (max - min) * 0.5 }),
+        pose: Pose::at((min + max) * 0.5),
+        memberships: Group::World.mask(),
+    };
+    let statics = vec![
+        block(0, Vec3::new(-100.0, -1.0, -100.0), Vec3::new(100.0, 0.0, 100.0)),
+        block(1, Vec3::new(4.0, 3.0, 1.8), Vec3::new(8.0, 9.0, 2.2)),
+    ];
+    let mut sim = Simulation::new(SimConfig::default());
+    sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds")).expect("room");
+    let zone = ZoneDocument::from_ron(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), anchors: [
+            (name: "first", position: (0.0, 6.0, 4.0), reach: 8.0),
+            (name: "second", position: (0.0, 6.5, 10.0), reach: 8.0),
+            (name: "walled", position: (6.0, 6.0, 4.0), reach: 8.0),
+        ]))"#,
+    )
+    .expect("a good zone");
+    let zone = zone.cook(ZoneGeometry::default()).expect("cooks").to_cooked().expect("archives");
+    let cast = ZoneCast { moves: &[], controller: None };
+    sim.set_zone(Zone::read(&zone).expect("reads"), cast, |_| None).expect("starts");
+    let set = sapphire_gameplay::replay::player_moves().expect("the heroine's moves");
+    let profile = set.movement().copied().unwrap_or_default();
+    let controller = Some(sim.add_controller_profile(&profile).expect("a good one"));
+    let moves = Some(sim.add_move_set(set));
+    let heroines = [0.0, 6.0].map(|x| {
+        let position = Vec3::new(x, 3.0, 0.0);
+        sim.spawn(ActorSpawn { position, moves, controller, ..ActorSpawn::default() }).expect("room")
+    });
+    let presses = [[3, 150, 160], [3, 3, 3]];
+    let ticks: Vec<TickActions> = (0..600)
+        .map(|tick| {
+            let mut actions = TickActions::NEUTRAL;
+            for (heroine, at) in heroines.iter().zip(presses) {
+                let buttons = if at.contains(&tick) { Buttons::JUMP } else { Buttons::NONE };
+                let stick = sapphire_gameplay::Stick::CENTER;
+                actions.set(*heroine, ActorActions { buttons, stick }).expect("room");
+            }
+            actions
+        })
+        .collect();
+
+    let ((), counts) = alloc::count_in_scope(|| {
+        for actions in &ticks {
+            sim.step(actions);
+            let _ = sim.checksum();
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "600 steps allocated {} times", counts.allocations);
+    assert_eq!(sim.stats().allocations, 0, "and the stat agrees");
+    let stats = sim.stats();
+    let grapples = (stats.grapples_started, stats.grapples_refused, stats.grapple_casts);
+    assert_eq!(grapples, (3, 0, 4), "three grapples, one past a walled anchor: {stats:?}");
+    for heroine in heroines {
+        let view = sim.actor(heroine).expect("alive");
+        assert!(
+            view.moves.current.is_none() && view.position.y.abs() < 1e-3,
+            "both landed: {}",
+            view.position
+        );
+    }
+    let first = sim.actor(heroines[0]).expect("alive").position;
+    assert!(first.z > 10.0, "past the second anchor: {first}");
 }
 
 /// `count` different characters on the mesh arena.

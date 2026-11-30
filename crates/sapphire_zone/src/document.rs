@@ -107,6 +107,7 @@ use sapphire_serialize::{AssetId, CookedError, DocumentError};
 use serde::{Deserialize, Serialize};
 
 use crate::ambient::{Ambient, ZoneAmbient};
+use crate::anchors::{self, GrappleAnchor};
 use crate::atmosphere::{self, AtmosphereVolume};
 use crate::cooked::{
     CookedCheckpoint, CookedExit, CookedInstance, CookedLight, CookedLightShape, CookedPatrol, CookedSpawner,
@@ -233,6 +234,10 @@ pub struct ZoneDocument {
     /// a footstep's cue switches on and V7's prints read, as presentation alone: the [`surfaces`] module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surfaces: Option<ZoneSurfaces>,
+    /// Its grapple anchors (M6 A18): points a fighter in the air grapples to and swings from, in the simulation's
+    /// half: the [`anchors`] module. At most [`anchors::MAX_ANCHORS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<GrappleAnchor>,
 }
 
 impl Versioned for ZoneDocument {
@@ -786,6 +791,7 @@ impl ZoneDocument {
         if let Some(table) = &self.surfaces {
             surfaces::check(table, self.colliders.is_some(), self.terrain.is_some())?;
         }
+        anchors::check(&self.anchors)?;
         if self.foliage.is_some() && self.colliders.is_none() {
             let problem = "plants stand on the zone's colliders, and it names no `colliders`";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1037,6 +1043,7 @@ impl ZoneDocument {
             exits,
             water,
             terrain: None,
+            anchors: anchors::cook(&self.anchors),
         })
     }
 

@@ -71,6 +71,7 @@ impl From<SimulationV15> for ZoneSimulation {
             exits,
             water,
             terrain: None,
+            anchors: Vec::new(),
         }
     }
 }

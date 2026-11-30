@@ -61,6 +61,48 @@ pub fn surfaces(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> 
     Ok(())
 }
 
+/// Finds no grapple anchor of the zone's (M6 A18) inside one of its cooked colliders, or fails on the first that
+/// is, by the anchor's field and the collider's name: an anchor inside a wall is one no line reaches, which the
+/// simulation would refuse on every press, unseen. A point on a collider's face is outside it, so an anchor on a
+/// beam's underside cooks. A mesh collider has no inside, so nothing is held to one.
+pub fn anchors(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
+    let document = plan.document();
+    let set = ColliderSet::from_cooked(colliders)
+        .map_err(|error| ZoneCookError::invalid("colliders", format!("it doesn't read: {error}")))?;
+    for (index, anchor) in document.anchors.iter().enumerate() {
+        let position = Vec3::from(anchor.position);
+        for collider in &set.colliders {
+            let volume = Volume {
+                center: Vec3::from(collider.position),
+                rotation: Quat::from_array(collider.rotation),
+                half: Vec3::ZERO,
+            };
+            let local = volume.local(position);
+            let inside = match collider.shape {
+                CookedShape::Box { half_extents } => {
+                    let half = Vec3::from(half_extents);
+                    local.x.abs() < half.x && local.y.abs() < half.y && local.z.abs() < half.z
+                }
+                CookedShape::Capsule { half_height, radius } => {
+                    let along = local.y.clamp(-half_height, half_height);
+                    (local - Vec3::Y * along).length_squared() < radius * radius
+                }
+                CookedShape::Sphere { radius } => local.length_squared() < radius * radius,
+                CookedShape::Mesh { .. } => false,
+            };
+            if inside {
+                let problem = format!(
+                    "anchor `{}` at ({:.2}, {:.2}, {:.2}) is inside collider `{}`, where no grapple's line reaches it: \
+                     move it onto the collider's face or past it",
+                    anchor.name, position.x, position.y, position.z, collider.name
+                );
+                return Err(ZoneCookError::invalid(format!("anchors[{index}].position"), problem));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Holds every collider a placement or an instance names to what those draw, from the zone's cooked
 /// collider set (see the [module docs](self)). Fails on the first collider that disagrees, or that the set
 /// doesn't have, by the field that names it.

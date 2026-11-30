@@ -1,14 +1,15 @@
 //! Version 17 of the cooked zone (M6 Y1b), frozen, read for one release after version 18 (cooker rule 2): the
-//! same halves with no surfaces. Its simulation's half is today's, and every other part kept its layout, so it
-//! shares them.
+//! same halves with no surfaces. Its simulation's half is [`SimulationV18`], and every other part kept its
+//! layout, so it shares them.
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v18::SimulationV18;
 use super::{
     CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
-    ZonePresentation, ZoneSimulation,
+    ZonePresentation,
 };
 use crate::atmosphere::CookedAtmosphere;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
@@ -26,7 +27,7 @@ pub(super) const VERSION: u32 = 17;
 #[type_path = "sapphire::zone"]
 #[type_name = "Zone"]
 pub(super) struct ZoneV17 {
-    pub simulation: ZoneSimulation,
+    pub simulation: SimulationV18,
     pub presentation: PresentationV17,
 }
 
@@ -89,7 +90,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
         wind_volumes,
     } = old.presentation;
     Ok(Zone {
-        simulation: old.simulation,
+        simulation: old.simulation.into(),
         presentation: ZonePresentation {
             cell_size,
             backdrop,
@@ -122,7 +123,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();
     let old = ZoneV17 {
-        simulation,
+        simulation: simulation.into(),
         presentation: PresentationV17 {
             cell_size: presentation.cell_size,
             backdrop: presentation.backdrop,

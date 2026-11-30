@@ -271,11 +271,11 @@ pub use playable::{
 };
 pub use set::{
     Allow, ArchivedMoveSet, ArmourWindow, Attack, Button, CancelMode, CancelWindow, CounterWindow, Cue,
-    DodgeVolume, EnergyDef, FighterDef, FighterHurtbox, HIT_LANDED, Hitbox, HurtboxChange, HurtboxState,
-    IntentDef, Knockback, MAX_BUFFER_TICKS, MAX_ENERGY, MAX_HITSTOP_TICKS, MAX_HURTBOXES, MAX_INTENTS,
-    MAX_MOVE_REACH, MAX_MOVE_TICKS, MAX_SLOW_MOTION_STEPS, MIN_SHAPE_EXTENT, MOVE_SET_EXTENSION, Mantle,
-    Move, MoveDrive, MoveSet, MoveSetError, PerfectDodgeWindow, Phase, Reactions, Shape, Span, Stretch,
-    TraversalMoves, WarpWindow, Weight, WorldSlowMotion,
+    DodgeVolume, EnergyDef, FighterDef, FighterHurtbox, GRAPPLE_HANG, GRAPPLE_HANGS, HIT_LANDED, Hitbox,
+    HurtboxChange, HurtboxState, IntentDef, Knockback, MAX_BUFFER_TICKS, MAX_ENERGY, MAX_HITSTOP_TICKS,
+    MAX_HURTBOXES, MAX_INTENTS, MAX_MOVE_REACH, MAX_MOVE_TICKS, MAX_SLOW_MOTION_STEPS, MIN_SHAPE_EXTENT,
+    MOVE_SET_EXTENSION, Mantle, Move, MoveDrive, MoveSet, MoveSetError, PerfectDodgeWindow, Phase, Reactions,
+    Shape, Span, Stretch, TraversalMoves, WarpWindow, Weight, WorldSlowMotion,
 };
 
 use bevy_reflect::TypePath;

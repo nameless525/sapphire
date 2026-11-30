@@ -1287,6 +1287,12 @@ impl ArenaActors {
         sapphire_gameplay::body::held_face(self.seen.get(fighter)?.as_ref()?)
     }
 
+    /// What `fighter`'s running traversal move holds, from the last step (M6 A18): a mantle's ledge or a grapple's
+    /// anchor, or `None`. The stage's IK finds where on it the wrists go.
+    pub(crate) fn hands_aim(&self, fighter: usize) -> Option<sapphire_gameplay::body::HandsAim> {
+        sapphire_gameplay::body::hands_aim(self.seen.get(fighter)?.as_ref()?)
+    }
+
     /// What `fighter` looks at: the head of whoever it's fighting, while they're up to look at. The player's
     /// is the foe it has, and a warrior's is who its brain's after, or the player with no brain.
     pub(crate) fn look_target(&self, fighter: usize, alpha: f32) -> Option<Vec3> {

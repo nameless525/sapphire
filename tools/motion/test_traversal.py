@@ -32,6 +32,12 @@ class TraversalClips(unittest.TestCase):
         for name in ('mantle_low', 'mantle_high', 'vault'):
             self.assertEqual(len(traversal.move_root(name)), 4, name)
 
+    def test_the_sets_grapple_hang_is_the_one_the_grapple_clip_is_keyed_for(self):
+        # The set's `grapple_hang` (`frames.py`'s TRAVERSAL, in the moves document) pulls her feet as far under the
+        # anchor as the clip keys her hands on it.
+        hang = float(re.search(r'grapple_hang: ([\d.]+),', MOVES.read_text()).group(1))
+        self.assertAlmostEqual(hang, traversal.GRAPPLE_HANG, places=6)
+
     def test_the_face_ik_knows_the_face_the_clips_are_keyed_against(self):
         # `ik/face.rs` pulls each limb by the face's depth against `WALL`.
         face = Path(REPO, 'crates/sapphire_body_pose/src/ik/face.rs').read_text()
@@ -125,7 +131,7 @@ class TraversalClips(unittest.TestCase):
             self.assertGreater(on, len(move.keys), move.name)
 
     def test_a_moves_clip_lasts_as_long_as_its_move(self):
-        for build in (traversal.mantle_low, traversal.mantle_high, traversal.vault):
+        for build in (traversal.mantle_low, traversal.mantle_high, traversal.vault, traversal.grapple):
             move = build()
             self.assertEqual(move.ticks, move_ticks(move.name), move.name)
             self.assertEqual(move.keys[-1]['tick'], move.ticks, move.name)

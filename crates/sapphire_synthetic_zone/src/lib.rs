@@ -267,6 +267,7 @@ impl SyntheticZone {
                 exits,
                 water: Vec::new(),
                 terrain: None,
+                anchors: Vec::new(),
             },
             presentation: ZonePresentation {
                 cell_size: self.cell_size,

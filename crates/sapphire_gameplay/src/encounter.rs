@@ -51,6 +51,7 @@ use crate::party::Party;
 use crate::resolve::Fighter;
 use crate::simulation::SimRng;
 use crate::targeting::SoftLock;
+use crate::traversal::Anchor;
 use crate::zone::zone_statics;
 
 /// What a zone's spawners and encounters stand on, from whoever gives a simulation the zone.
@@ -423,6 +424,8 @@ pub struct SimZone {
     triggers: Box<[SimTrigger]>,
     encounters: Box<[SimEncounter]>,
     checkpoints: Checkpoints,
+    /// Its grapple anchors (M6 A18), by ID: what a press in the air weighs ([`crate::traversal`]).
+    anchors: Box<[Anchor]>,
     stats: ZoneStats,
 }
 
@@ -468,6 +471,7 @@ impl SimZone {
             triggers,
             encounters: encounters.into_boxed_slice(),
             checkpoints: Checkpoints::new(simulation),
+            anchors: simulation.anchors.iter().map(Anchor::of).collect(),
             stats: ZoneStats::default(),
         })
     }
@@ -500,6 +504,12 @@ impl SimZone {
     pub fn fires(&self, event: Name) -> u32 {
         let event = event.as_u64();
         self.triggers.iter().filter(|trigger| trigger.event == event).map(|trigger| trigger.fires).sum()
+    }
+
+    /// Its grapple anchors (M6 A18), in the zone's order, which is by ID.
+    #[must_use]
+    pub fn anchors(&self) -> &[Anchor] {
+        &self.anchors
     }
 
     /// Its encounters, in the zone's order, which is by ID.

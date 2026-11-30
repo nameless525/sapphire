@@ -1712,3 +1712,29 @@ fn mid_turn_a_hit_on_either_of_the_turns_faces_holds_along_its_own_normal() {
         );
     }
 }
+
+/// Hands on what a traversal move holds (M6 A18): each wrist eases onto its point over a few ticks and is on it
+/// once its weight is whole; with no points it eases off, toward the last ones, and then nothing is solved.
+#[test]
+fn hands_on_a_moves_hold_ease_onto_their_points_and_off() {
+    let (mut pose, mut ik) = character();
+    pose.finish();
+    let wrists = [LEFT_HAND, RIGHT_HAND].map(|hand| Vec3::from(pose.model()[hand].translation));
+    let points = wrists.map(|wrist| wrist + Vec3::new(0.0, 0.05, -0.06));
+    ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(points), TICK);
+    let first = ik.hands_on.weights();
+    assert!(first.iter().all(|&weight| weight > 0.0 && weight < 1.0), "easing on: {first:?}");
+    for _ in 0..8 {
+        ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(points), TICK);
+    }
+    assert_eq!(ik.hands_on.weights(), [1.0; 2]);
+    pose.finish();
+    for (hand, point) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(points) {
+        let at = Vec3::from(pose.model()[hand].translation);
+        assert!((at - point).length() < 2e-3, "joint {hand} at {at}, not on {point}");
+    }
+    for _ in 0..10 {
+        ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, None, TICK);
+    }
+    assert!(ik.hands_on.is_idle(), "let go: {:?}", ik.hands_on.weights());
+}

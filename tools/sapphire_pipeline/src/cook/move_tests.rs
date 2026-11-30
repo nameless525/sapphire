@@ -415,7 +415,7 @@ fn a_set_with_a_clip_cooks_to_one_set_of_bytes() {
     assert_eq!(blake3::hash(&bytes).to_hex().as_str(), COOKED_SET);
 }
 
-const COOKED_SET: &str = "3775bbd9cb3e9aff4d3723d9592537df5843806e2e6340d3c85f6a7cbcc74acc";
+const COOKED_SET: &str = "f2186ba445ded35cd2377c64a43e8290484a31eabb9fcc86ab050941a690d461";
 
 /// A hit path through a joint a rig constraint drives, in a real cook: the sample character's twist
 /// helper follows its hand, which a table couldn't.
@@ -580,7 +580,7 @@ fn an_fbx_bakes_a_table() {
     tree.try_cook(false).expect("a key-pose document on an FBX's rig bakes");
 }
 
-const COOKED_FBX_SET: &str = "d9db68a5bece10898c1f3031dc8f24f4b0b52d015b8757180e22e7b744050129";
+const COOKED_FBX_SET: &str = "62fca2b707a43f42f488ed5dc83e6adbf1ff311e4b4e0ea8e33f94b6d15f022b";
 
 /// A table's root stands for a hand-keyed one in the document, over the clip's bones.
 #[test]

@@ -1,0 +1,27 @@
+// The traversal course's grapple beam grappled (M6 A18): from the start at z 40 the player runs east past the vault's
+// line to the beam's, then north toward it at a run and jumps, which on the ground only jumps; a press in the jump
+// grapples the beam's anchor, whose pull hangs her under it and whose swing carries her on north past it, to let go
+// at the swing's top. She falls to the ground north of the beam and stands. Legs fitted by running them: the
+// replay's checksums say where it went.
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "the traversal course's grapple beam: a run east and north to it, a jump, a press in the air that grapples its anchor, the swing on past it and a landing north of it (M6 A18)",
+        ticks: 455,
+        tracks: [
+            (
+                stick: Legs([
+                    // East, past the vault's line to the beam's.
+                    (stick: (127, 0), ticks: 180),
+                    // North toward the beam at a run, and a jump, which on the ground only jumps.
+                    (stick: (0, -127), ticks: 140, jump: 125),
+                    // A press in the jump: the grapple, its pull and its swing, and the fall from its top.
+                    (stick: (0, -127), ticks: 15, jump: 0),
+                    // Standing.
+                    (stick: (0, 0), ticks: 120),
+                ]),
+            ),
+        ],
+    ),
+)

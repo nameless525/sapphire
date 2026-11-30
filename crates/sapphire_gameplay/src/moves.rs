@@ -63,6 +63,7 @@ use crate::intents::{Intent, IntentRing};
 use crate::movement::{ActorTransform, RootDelta};
 use crate::party::Party;
 use crate::resolve::Fighter;
+use crate::traversal::TraversalAim;
 
 /// Most hit volumes one actor publishes in a step. Past this they're counted
 /// ([`crate::SimStats::volumes_dropped`]).
@@ -668,6 +669,9 @@ pub struct CurrentMove {
     pub frame_yaw: f32,
     /// Whether a perfect dodge has fired in this playing.
     pub dodged: bool,
+    /// What it aims at, if it's one of its set's traversal moves with an aim of its own (M6 A18): what presentation
+    /// eases the hands onto.
+    pub aim: Option<TraversalAim>,
 }
 
 impl CurrentMove {
@@ -700,7 +704,13 @@ pub struct MoveRead {
 }
 
 impl MoveRead {
-    pub(crate) fn of(runner: &MoveRunner, output: &MoveOutput, library: &MoveLibrary) -> Self {
+    /// `spawned` is the movement the fighter spawned with, which a set with no `movement` of its own moves by.
+    pub(crate) fn of(
+        runner: &MoveRunner,
+        output: &MoveOutput,
+        library: &MoveLibrary,
+        spawned: Option<&ResolvedProfile>,
+    ) -> Self {
         let current = runner.running.and_then(|running| {
             let mv = library.get(running.at)?;
             let elapsed = runner.cursor.since(running.started_at);
@@ -715,6 +725,18 @@ impl MoveRead {
                 reading: running.reading,
                 frame_yaw: running.frame_yaw,
                 dodged: running.dodged,
+                aim: running.toward.and_then(|toward| {
+                    let profile = library.movement(running.at.set).or(spawned);
+                    let traversal = library.current(running.at.set)?.traversal()?;
+                    TraversalAim::of(
+                        traversal,
+                        library.current(running.at.set)?,
+                        mv.name(),
+                        toward,
+                        running.frame_yaw,
+                        profile,
+                    )
+                }),
             })
         });
         Self {

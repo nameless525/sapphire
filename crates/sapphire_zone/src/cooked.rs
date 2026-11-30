@@ -21,6 +21,7 @@ use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::anchors::CookedAnchor;
 use crate::atmosphere::CookedAtmosphere;
 use crate::document::{
     MAX_ENTRIES, MIN_EXTENT, ZoneError, check_color, check_finite, check_name, check_points, check_position,
@@ -49,6 +50,7 @@ mod v14;
 mod v15;
 mod v16;
 mod v17;
+mod v18;
 mod v8;
 mod v9;
 
@@ -73,15 +75,17 @@ impl Versioned for Zone {
     /// presentation's (M6 V1). 14: each water surface's drawn mesh, in the presentation's (M6 W3a). 15: each
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
-    /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). Versions 8 to 17 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 18;
+    /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
+    /// Versions 8 to 18 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 19;
 }
 
 impl Versioned for ZoneSimulation {
     /// [`Zone::VERSION`] as of the last change to this half, which the digest names: a change to the
     /// presentation's alone bumps that and not this, so no replay's digest moves with it. 5: M3 P3. Water
     /// (M6 W2) left it there: the digest writes a water section only for a zone with water, so every zone
-    /// without keeps its digest. So did terrain (M6 W12a), whose section is written only for a zone with terrain.
+    /// without keeps its digest. So did terrain (M6 W12a), whose section is written only for a zone with terrain,
+    /// and grapple anchors (M6 A18), whose section is written only for a zone with anchors.
     const VERSION: u32 = 5;
 }
 
@@ -111,6 +115,8 @@ pub struct ZoneSimulation {
     pub water: Vec<CookedWaterVolume>,
     /// Its terrain's heights and holes (M6 W12a), whole on every cook: the [`terrain`](crate::terrain) module.
     pub terrain: Option<CookedTerrainField>,
+    /// Its grapple anchors (M6 A18), by ascending ID: the [`anchors`](crate::anchors) module.
+    pub anchors: Vec<CookedAnchor>,
 }
 
 /// A way out of a zone ([`Exit`](crate::Exit)). Only the IDs and the pack's name say where it goes: nothing of
@@ -391,9 +397,10 @@ impl Zone {
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
-    /// one with no wind volumes, version 17 as one with no surfaces, each with the digest it had (cooker rule 2, for
-    /// one release); none of them has surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water surface's
-    /// mesh, and none before 13 atmosphere volumes. Any other version is
+    /// one with no wind volumes, version 17 as one with no surfaces and version 18 as one with no anchors, each with
+    /// the digest it had (cooker rule 2, for one release); none of them has anchors, none before 18 surfaces, none
+    /// before 17 wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water
+    /// surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -411,6 +418,7 @@ impl Zone {
             v15::VERSION => v15::read(bytes)?,
             v16::VERSION => v16::read(bytes)?,
             v17::VERSION => v17::read(bytes)?,
+            v18::VERSION => v18::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -755,6 +763,23 @@ impl ArchivedZone {
             digest.bytes(b"terrain");
             digest.terrain(terrain);
         }
+        // And for grapple anchors (M6 A18): only a zone with some writes them.
+        if !simulation.anchors.is_empty() {
+            digest.bytes(b"anchors");
+            digest.u32(simulation.anchors.len() as u32);
+            for anchor in simulation.anchors.iter() {
+                digest.u64(anchor.id.to_native());
+                digest.floats(&anchor.position());
+                digest.floats(&[anchor.reach.to_native()]);
+                match anchor.facing() {
+                    Some(facing) => {
+                        digest.u32(1);
+                        digest.floats(&facing);
+                    }
+                    None => digest.u32(0),
+                }
+            }
+        }
         Ok(digest.finish())
     }
 
@@ -823,6 +848,7 @@ impl ArchivedZone {
             check_name(exit.pack.as_str()).map_err(invalid)?;
         }
         validate_water(simulation)?;
+        crate::anchors::validate(simulation)?;
         self.validate_terrain()
     }
 
@@ -2895,5 +2921,97 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&grounded.to_cooked().expect("write")), "the digest it had");
+    }
+    /// [`zone`] with two grapple anchors (M6 A18), one with a facing.
+    fn anchor_zone() -> Zone {
+        let mut zone = zone();
+        let anchor = |name: &str, position: [f32; 3], facing: Option<[f32; 2]>| CookedAnchor {
+            id: Name::new(name).as_u64(),
+            name: name.to_owned(),
+            position,
+            reach: 12.0,
+            facing,
+        };
+        let mut anchors =
+            vec![anchor("beam", [2.0, 6.0, -3.0], None), anchor("gap", [-4.0, 5.0, 1.0], Some([0.0, 60.0]))];
+        anchors.sort_unstable_by_key(|anchor| anchor.id);
+        zone.simulation.anchors = anchors;
+        zone
+    }
+
+    /// [`digest_pins`] for a zone with grapple anchors (M6 A18), which only such a zone's digest writes: they move
+    /// it from the same zone's without, each of their numbers does, and it's pinned the same way (`sapphire_zone
+    /// anchors digest` in a job's log). It moves when the anchors section's text or order changes.
+    #[test]
+    fn anchors_move_the_digest_and_are_pinned() {
+        use std::io::Write as _;
+
+        let colliders = colliders();
+        let digest_of = |zone: &Zone| {
+            let bytes = zone.to_cooked().expect("write");
+            Zone::read(&bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        let digest = digest_of(&anchor_zone());
+        assert_ne!(digest, digest_of(&zone()), "anchors are in the digest");
+        let spoils: [fn(&mut CookedAnchor); 3] = [
+            |anchor| anchor.position[1] += 0.5,
+            |anchor| anchor.reach = 11.0,
+            |anchor| anchor.facing = Some([90.0, 60.0]),
+        ];
+        for spoil in spoils {
+            let mut moved = anchor_zone();
+            spoil(&mut moved.simulation.anchors[0]);
+            assert_ne!(digest_of(&moved), digest, "each number is in the digest");
+        }
+        let line = format!("sapphire_zone anchors digest {digest:#018x} on {}\n", std::env::consts::ARCH);
+        std::io::stderr().write_all(line.as_bytes()).expect("stderr takes it");
+        assert_eq!(digest, 0x522d_78e2_3ab0_308b, "the anchors digest moved; {line}");
+    }
+
+    /// A cooked zone's anchors are held as a cook writes them: by ascending ID, each its name's hash, its reach
+    /// and its facing within their limits.
+    #[test]
+    fn a_cooked_zones_bad_anchors_are_refused() {
+        type Tamper = fn(&mut Vec<CookedAnchor>);
+        let cases: [(&str, Tamper); 4] = [
+            ("out of order", |anchors| anchors.swap(0, 1)),
+            ("hash", |anchors| anchors[0].id ^= 1),
+            ("m isn't from", |anchors| anchors[0].reach = 40.0),
+            ("0°", |anchors| anchors[0].facing = Some([0.0, 0.0])),
+        ];
+        for (expected, tamper) in cases {
+            let mut tampered = anchor_zone();
+            tamper(&mut tampered.simulation.anchors);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(expected).to_string();
+            assert!(message.contains("anchor") && message.contains(expected), "{expected}: {message}");
+        }
+    }
+
+    /// Version 18 bytes, as M6 A6 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no anchors whose bytes are those it had at this version, its surfaces and terrain
+    /// kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_18_zone_upgrades_to_one_without_anchors() {
+        let current = surface_zone();
+        let old = v18::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 18") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 18 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let kept = terrain_zone();
+        let upgraded = Zone::upgrade(&v18::write(&kept)).expect("reads").expect("rewritten");
+        assert_eq!(upgraded.as_slice(), kept.to_cooked().expect("write").as_slice(), "terrain comes through");
+        let dropped = Zone::upgrade(&v18::write(&anchor_zone())).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").simulation.anchors.is_empty(), "no anchors");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(
+            digest(&dropped),
+            digest(&zone().to_cooked().expect("write")),
+            "the digest it had, with none"
+        );
     }
 }

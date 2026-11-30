@@ -28,9 +28,10 @@
 // name, or refuses to start. It costs a full energy meter (M3 Q3c), which the hits the character lands and
 // takes fill: a built-in fight starts with it full.
 //
-// The last three are traversal (M6 A15): two mantles and a vault, keyed by hand with no clip, which a press of
-// jump in front of a ledge starts in place of the jump (`traversal`, at the end). They fly: their tables own
-// the height. That tool writes them as it does the rest.
+// The last four are traversal (M6 A15): two mantles and a vault, keyed by hand with no clip, which a press of
+// jump in front of a ledge starts in place of the jump (`traversal`, at the end), and the grapple (M6 A18), which
+// a press of jump in the air starts toward a zone's anchor in reach. They fly: their tables own the height. That
+// tool writes them as it does the rest.
 //
 // `movement` is how the character moves. That tool never replaces it: it's tuned here, forced or not.
 (
@@ -574,12 +575,40 @@
                 warps: [(from: 0, to: 30, max_distance: 1.0, max_turn: 0.6)],
                 cues: [(name: "vault", at: 0), (name: "step", at: 29)],
             ),
+            (
+                // 667 ms: to a grapple anchor and on past it (M6 A18). The pull, keyed for an anchor 4 m ahead and
+                // 3.9 m over the feet, reels the root in to hang under it by its hands; its warp window brings that
+                // to the anchor the press found, turning to it and bending the length and the rise, up to 20 m
+                // each, a zone's farthest reach. The swing is the table's alone: a 50-degree arc on past the hang,
+                // 1.9 m from the hands, easing to its top, where the move lets go and gravity has it.
+                name: "grapple",
+                startup: 6,
+                active: 28,
+                recovery: 6,
+                drive: Flight,
+                motion: (
+                    root: [
+                        (at: 6, offset: (0.0, 0.5, 0.8)),
+                        (at: 18, offset: (0.0, 2.0, 4.0)),
+                        (at: 24, offset: (0.0, 2.115, 4.65)),
+                        (at: 30, offset: (0.0, 2.344, 5.09)),
+                        (at: 36, offset: (0.0, 2.557, 5.344)),
+                        (at: 40, offset: (0.0, 2.679, 5.455)),
+                    ],
+                ),
+                warps: [(from: 0, to: 18, max_distance: 20.0, max_turn: 1.6, max_rise: 20.0)],
+                cues: [(name: "grapple", at: 0), (name: "swing", at: 18)],
+            ),
         ],
         // What a press of jump in front of a ledge starts (M6 A15), in place of the jump: a mantle by the
-        // ledge's height, or at a run the vault over an obstacle with ground beyond.
+        // ledge's height, or at a run the vault over an obstacle with ground beyond; and what a press in the air
+        // starts toward a zone's grapple anchor in reach (M6 A18).
         traversal: (
             mantles: [(move: "mantle_low", up_to: 1.25), (move: "mantle_high", up_to: 2.0)],
             vault: "vault",
+            grapple: "grapple",
+            // The grapple's table hangs her feet this far under the anchor, by her raised hands.
+            grapple_hang: 1.9,
         ),
     ),
 )

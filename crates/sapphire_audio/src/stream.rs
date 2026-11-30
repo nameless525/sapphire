@@ -114,6 +114,9 @@ pub enum UsedBy {
     Line,
     /// A score, its stems.
     Score,
+    /// A zone's ambience (M6 U7): a looped cue an emitter or a bed plays, round and round from its sound's start,
+    /// the longest sounds a zone has. A one-shot a scatterer draws is an effect's.
+    Ambience,
 }
 
 impl UsedBy {
@@ -127,7 +130,8 @@ impl UsedBy {
 
 /// Each sound's [`SoundUse`] as the game holds it (M6 U8b), from what uses it: the stage's one way to decide, and
 /// what the tests that hold the shipped sounds as the game does call. An effect wins wherever a sound is both an
-/// effect's and a line's or a score's, so it's held whole; a score's stem loops whole (`lead_in` 0); a line's
+/// effect's and a line's, a score's or a zone's ambience's, so it's held whole; a score's stem and an ambience's loop
+/// loop whole (`lead_in` 0); a line's
 /// sound is a line's.
 #[derive(Clone, Debug, Default)]
 pub struct SoundUses {
@@ -139,20 +143,20 @@ pub struct SoundUses {
 impl SoundUses {
     /// The uses of every sound `users` name, each user with its sounds.
     pub fn of<S: IntoIterator<Item = AssetId>>(users: impl IntoIterator<Item = (UsedBy, S)>) -> Self {
-        let mut by: HashMap<AssetId, [bool; 3]> = HashMap::new();
+        let mut by: HashMap<AssetId, [bool; 4]> = HashMap::new();
         for (user, sounds) in users {
             for sound in sounds {
                 by.entry(sound).or_default()[user as usize] = true;
             }
         }
         let mut uses = Self::default();
-        for (sound, [effect, line, score]) in by {
+        for (sound, [effect, line, score, ambience]) in by {
             let used = if effect {
-                if line || score {
+                if line || score || ambience {
                     uses.shared.insert(sound);
                 }
                 SoundUse::Effect
-            } else if score {
+            } else if score || ambience {
                 SoundUse::Loop { lead_in: 0 }
             } else {
                 SoundUse::Line
@@ -828,6 +832,18 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../content/third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
         Arc::new(Sound::from_vorbis(std::fs::read(path).unwrap()).unwrap())
+    }
+
+    /// A zone's looped ambience (M6 U7) is held as a loop, as a stem is, so a long bed streams; a sound an effect
+    /// shares with it is held whole.
+    #[test]
+    fn a_zones_ambience_loops_and_an_effect_still_wins() {
+        let [bed, chirp, both] = [1_u8, 2, 3].map(|n| AssetId::from_bytes([n; 16]));
+        let uses = SoundUses::of([(UsedBy::Ambience, vec![bed, both]), (UsedBy::Effect, vec![chirp, both])]);
+        assert_eq!(uses.of_sound(bed), SoundUse::Loop { lead_in: 0 });
+        assert_eq!(uses.of_sound(chirp), SoundUse::Effect);
+        assert_eq!(uses.of_sound(both), SoundUse::Effect);
+        assert!(uses.shared(both) && !uses.shared(bed));
     }
 
     /// M6 U8b: stems and lines stream, effects never; a sound or a loop's region under a second, and a loop whose

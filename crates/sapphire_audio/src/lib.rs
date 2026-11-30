@@ -125,8 +125,9 @@ pub use backend::{
     VIRTUAL_FADE, VoiceParams, VoiceSlot, VoiceStart,
 };
 pub use events::{
-    CueParameters, EmitterParameters, FrameParameters, MAX_CUE_PARAMETERS, MAX_EMITTER_PARAMETERS,
-    MAX_FRAME_PARAMETERS, ParameterValue, Parameters, SURFACE,
+    CueParameters, EmitterParameters, FrameParameters, GUST, HOUR, INDOORS, MAX_CUE_PARAMETERS,
+    MAX_EMITTER_PARAMETERS, MAX_FRAME_PARAMETERS, PRECIPITATION, ParameterValue, Parameters, SURFACE,
+    THUNDER, WETNESS, WIND, WIND_SPEED,
 };
 pub use kira_backend::KiraBackend;
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
@@ -140,9 +141,9 @@ pub use stream::{
     SoundUse, SoundUses, StreamStats, UsedBy, WholeBecause,
 };
 pub use system::{
-    AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine, LineRequest,
-    Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS,
-    SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps, Volumes,
+    AmbienceStats, AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine,
+    LineRequest, Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT,
+    SHORTEST_VIRTUAL_SECONDS, SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps, Volumes,
 };
 pub use voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 

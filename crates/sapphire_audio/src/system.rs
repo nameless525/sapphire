@@ -28,7 +28,7 @@ use crate::events::{
 use crate::master::DynamicRange;
 use crate::mix::MixState;
 use crate::music::{Music, MusicRequest, MusicStep, ScoreAdded};
-use crate::rng::CueRandom;
+use crate::rng::{CueRandom, CueRng};
 use crate::rooms::{Rooms, Space};
 use crate::stream::StreamStats;
 use crate::voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
@@ -125,13 +125,22 @@ pub struct Emitter {
     /// Its own parameters (M6 U4b), which its voices' curves, blends and starting switches read first, before the
     /// frame's and their start's: a car's engine speed, a fire's size.
     pub parameters: EmitterParameters,
+    /// How much of its voices is heard (M6 U7), 0 silent to 1 whole, on top of everything else: a zone's bed faded
+    /// at its edge. A value that isn't a number is whole, and one outside 0 to 1 is held to it. The voices' own
+    /// tween smooths a frame's step.
+    pub share: f32,
 }
 
 impl Emitter {
     /// An emitter at `position`, open to the listener, with no parameters of its own.
     #[must_use]
     pub const fn new(id: EmitterId, position: Vec3, hitstop: bool) -> Self {
-        Self { id, position, hitstop, occlusion: 0.0, parameters: EmitterParameters::NONE }
+        Self { id, position, hitstop, occlusion: 0.0, parameters: EmitterParameters::NONE, share: 1.0 }
+    }
+
+    /// Its [`Self::share`] in decibels, from [`SILENCE_DB`] up to 0.
+    fn share_db(&self) -> f32 {
+        if self.share.is_nan() { 0.0 } else { decibels_of(self.share.min(1.0)) }
     }
 }
 
@@ -275,6 +284,10 @@ pub struct AudioFrame<'a> {
     pub emitters: &'a [Emitter],
     /// The cues to start this frame.
     pub cues: &'a [CueRequest],
+    /// A zone's ambience's cues to start this frame, after the cues (M6 U7): their picks come from the stream
+    /// [`AudioSystem::update_apart`] is given for them, so whatever the ambience asks, refused or not, moves no
+    /// fight cue's picks.
+    pub ambience: &'a [CueRequest],
     /// The voice lines to start this frame, after the cues.
     pub lines: &'a [LineRequest],
     /// The line a conversation says, after the lines: none, and what one was saying is cut.
@@ -302,6 +315,7 @@ impl AudioFrame<'_> {
             snapshots: &[],
             emitters: &[],
             cues: &[],
+            ambience: &[],
             lines: &[],
             speech: None,
             music: None,
@@ -396,6 +410,9 @@ pub struct AudioStats {
     /// Voices that follow live parameters now (M6 U4b), real or virtual: those of a cue with curves, and those
     /// under a blend. Only they read parameters as they play; every other voice costs what it did before.
     pub voices_following: u32,
+    /// What a zone's ambience asked of the mixer (M6 U7). The system plays it as any other sound and leaves this
+    /// empty: whoever chooses it (`sapphire_stage::audio`) fills it in what it reports, as occlusion's.
+    pub ambience: AmbienceStats,
 }
 
 /// What measuring the emitters' [`Emitter::occlusion`] did (M6 U6, rule R9), against the measurer's own budget a
@@ -415,6 +432,25 @@ pub struct OcclusionStats {
     pub closed_by_room: u64,
     /// Shapes those rays tested past the broadphase, all told: the closest thing to their cost.
     pub narrow_tests: u64,
+}
+
+/// What a zone's ambience asked of the mixer (M6 U7, rule R9): its looped beds and emitters handed over in the
+/// last frame, and its scatterers' one-shots, all told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AmbienceStats {
+    /// Beds handed to the mixer in the last frame: in their window of hours and within their edge.
+    pub beds: u32,
+    /// Emitters handed to the mixer in the last frame: in their window of hours and within their cue's reach.
+    pub emitters: u32,
+    /// Of those beds and emitters, the ones whose cue streams, each holding a ring while it's real.
+    pub streamed: u32,
+    /// Beds and emitters in their window and reach that the frame's caps left out, in the last frame.
+    pub left_out: u32,
+    /// One-shots the scatterers asked for, all told.
+    pub scattered: u64,
+    /// One-shots a scatterer's clock passed that weren't asked for, all told: out of its hours, out of the
+    /// listener's reach, or past a frame's few after the clock leapt.
+    pub scatter_skipped: u64,
 }
 
 /// A voice's position, as it was asked for.
@@ -1141,6 +1177,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats
     }
 
+    /// Counts a start dropped while the output doesn't play, a cue's or the ambience's, and says so once.
+    fn drop_no_output(&mut self, state: DeviceState) {
+        self.stats.dropped_no_output += 1;
+        if !self.warned_no_output {
+            self.warned_no_output = true;
+            tracing::warn!(target: LOG_TARGET, %state, "dropping cues while the output doesn't play");
+        }
+    }
+
     /// Starts a new window for [`AudioStats::update_peak`].
     pub fn take_peak(&mut self) -> Duration {
         std::mem::take(&mut self.stats.update_peak)
@@ -1149,8 +1194,30 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// One frame: takes the emitters, moves the mix's snapshots and ducks, starts the frame's cues and lines,
     /// follows the music's phase, and brings every voice and bus up to date. Picks come from `random`, in request
     /// order: the cues, then the lines, then the conversation's line, then a transition's stinger (M6 U9), each start
-    /// one number for the sounds, one for the volume and one for the pitch, whatever the cue's tree and ranges.
+    /// one number for the sounds, one for the volume and one for the pitch, whatever the cue's tree and ranges. A
+    /// frame's [`AudioFrame::ambience`] picks from `random` here too, after the cues: [`Self::update_apart`] gives it
+    /// a stream of its own.
     pub fn update(&mut self, frame: &AudioFrame<'_>, random: &mut impl CueRandom) {
+        self.update_with::<_, CueRng>(frame, random, None);
+    }
+
+    /// [`Self::update`], the frame's [`AudioFrame::ambience`] picked from `ambience` (M6 U7), a stream of its
+    /// own: the fight's picks from `random` are the same whatever the ambience asks.
+    pub fn update_apart(
+        &mut self,
+        frame: &AudioFrame<'_>,
+        random: &mut impl CueRandom,
+        ambience: &mut impl CueRandom,
+    ) {
+        self.update_with(frame, random, Some(ambience));
+    }
+
+    fn update_with<R: CueRandom, A: CueRandom>(
+        &mut self,
+        frame: &AudioFrame<'_>,
+        random: &mut R,
+        mut ambience: Option<&mut A>,
+    ) {
         profiling::scope!("AudioSystem::update");
         let timer = Stopwatch::start();
         self.stats.device = self.backend.status();
@@ -1180,12 +1247,18 @@ impl<B: AudioBackend> AudioSystem<B> {
                     self.list_start(index, request.cue, id);
                 }
             } else {
-                self.stats.dropped_no_output += 1;
-                if !self.warned_no_output {
-                    self.warned_no_output = true;
-                    tracing::warn!(target: LOG_TARGET, %state, "dropping cues while the output doesn't play");
-                }
+                self.drop_no_output(state);
             }
+        }
+        for request in frame.ambience {
+            if !state.plays() {
+                self.drop_no_output(state);
+                continue;
+            }
+            match ambience.as_deref_mut() {
+                Some(ambience) => self.start_cue(request, &frame.listener, ambience, None),
+                None => self.start_cue(request, &frame.listener, random, None),
+            };
         }
         self.heard.clear();
         for request in frame.lines {
@@ -1347,6 +1420,15 @@ impl<B: AudioBackend> AudioSystem<B> {
     #[must_use]
     pub fn occludes(&self) -> bool {
         self.occlusion.is_some()
+    }
+
+    /// How far from the listener `cue` can be heard (M6 U7): its attenuation's `far`, past which it's silent,
+    /// infinite for a cue heard everywhere (flat, with no attenuation), and none for one nobody added, which plays
+    /// nothing. What a zone's ambience hands the mixer an emitter within.
+    #[must_use]
+    pub fn cue_reach(&self, cue: AssetId) -> Option<f32> {
+        let cue = &self.cues.get(&cue)?.0;
+        Some(cue.attenuation.map_or(f32::INFINITY, |attenuation| attenuation.far))
     }
 
     /// Whether a voice on `emitter` plays (M6 U6), real or virtual, as of the last update: what measures occlusion
@@ -2131,6 +2213,12 @@ impl<B: AudioBackend> AudioSystem<B> {
             let inside = if attenuation.near > 0.0 { (distance / attenuation.near).min(1.0) } else { 1.0 };
             pan = side * inside;
         }
+        // An emitter's share (M6 U7), a bed's fade at its edge.
+        if let Place::On(id) = voice.place
+            && let Some(tracked) = self.emitters.iter().find(|tracked| tracked.emitter.id == id)
+        {
+            gain_db += tracked.emitter.share_db();
+        }
         if let HitstopResponse::Duck(db) = voice.hitstop
             && self.in_hitstop(voice)
         {
@@ -2211,7 +2299,6 @@ mod tests {
 
     use super::*;
     use crate::mock::{MockBackend, MockCall};
-    use crate::rng::CueRng;
 
     const FRAME: f32 = 1.0 / 60.0;
     const SOUND_A: AssetId = AssetId::from_text("4f6b2c1e-8a3d-4e5f-9b7c-0d1e2f3a4b5c");
@@ -2410,6 +2497,19 @@ mod tests {
         assert_eq!(system.volume_db, 0.0);
         let calls = system.backend_mut().take_calls();
         assert_eq!(calls, [MockCall::SetOutputVolume(SILENCE_DB), MockCall::SetOutputVolume(0.0)]);
+    }
+
+    /// An emitter's share (M6 U7, a bed's at its edge) is its gain in decibels, from 0 at a whole share down to
+    /// silence at none; a share that isn't a number takes nothing away, and one past 1 adds nothing.
+    #[test]
+    fn an_emitters_share_is_its_gain_down() {
+        let at = |share: f32| Emitter { share, ..Emitter::new(EmitterId(1), Vec3::ZERO, false) }.share_db();
+        assert_eq!(at(1.0), 0.0);
+        assert!((at(0.5) + 6.0206).abs() < 1e-3, "{}", at(0.5));
+        assert_eq!(at(0.0), SILENCE_DB);
+        assert_eq!(at(-1.0), SILENCE_DB);
+        assert_eq!(at(f32::NAN), 0.0);
+        assert_eq!(at(4.0), 0.0);
     }
 
     #[test]

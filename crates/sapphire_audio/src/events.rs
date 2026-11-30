@@ -41,6 +41,28 @@ pub const MAX_FRAME_PARAMETERS: usize = 16;
 /// Nothing passes it yet, so a footstep plays its switch's default (spec §5.15, "As built (M6 U4a)").
 pub const SURFACE: Name = Name::new("surface");
 
+/// The hour of the day, 0 up to 24, a zone's ambience sets on every frame (M6 U7): what a bed's curves read to
+/// thin its birds at dusk.
+pub const HOUR: Name = Name::new("hour");
+/// How wet the ground is, 0 dry to 1 soaked (M6 U7, Y2's `wetness` as the frame shows it): drips and puddle
+/// splashes.
+pub const WETNESS: Name = Name::new("wetness");
+/// How hard it rains or snows, 0 to 1 (M6 U7, the weather's states' `precipitation`).
+pub const PRECIPITATION: Name = Name::new("precipitation");
+/// How windy the weather's states say it is, 0 to 1 (M6 U7, their `wind`): the weather's own, apart from the air.
+pub const WIND: Name = Name::new("wind");
+/// How fast the air moves at the listener (M6 U7, Y3's `wind_speed`): 0 calm, 1 the breeze foliage is authored
+/// at, a gale a few.
+pub const WIND_SPEED: Name = Name::new("wind_speed");
+/// A gust's rise at the listener (M6 U7), Y3's `gust` weighted by the air's speed up to the breeze's (1): so a gust
+/// in calm air is 0, whatever the swell's share says.
+pub const GUST: Name = Name::new("gust");
+/// How much thunder the weather's states hold, 0 to 1 (M6 U7, their `thunder`).
+pub const THUNDER: Name = Name::new("thunder");
+/// How far the listener is inside a room that isn't outdoors, 0 out to 1 in (M6 U7, U5's rooms), moving over the
+/// room's fade.
+pub const INDOORS: Name = Name::new("indoors");
+
 /// A parameter's value: a number for a blend or a curve, a case's name for a switch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParameterValue {

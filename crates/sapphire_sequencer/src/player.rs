@@ -9,8 +9,8 @@ use sapphire_core::Name;
 use sapphire_look::PostParams;
 use sapphire_time::{Stopwatch, TICK_HZ};
 use sapphire_timeline::{
-    CameraKey, CameraTrack, CookedCharacter, CookedCue, Ease, EyeRule, LookKey, PlaceKey, PostParameter,
-    ScalarKey, Timeline, TimelineClock,
+    CameraKey, CameraTrack, CookedCharacter, CookedCue, Ease, EyeRule, LookKey, MAX_FACE_CURVES, PlaceKey,
+    PostParameter, ScalarKey, Timeline, TimelineClock,
 };
 
 /// Where a timeline's own space sits in the world: a cutscene's is the zone's own, and a cinematic's sits on
@@ -110,6 +110,31 @@ pub struct CharacterCue {
     /// Where it looks, in the world: `None` before its first look key or from one that hands the look back
     /// (M5 C5).
     pub look: Option<Vec3>,
+    /// The presets its face curves drive at the playhead (M6 A23), in the track's order: a curve drives from
+    /// its first key's time to its last's, and is `None` outside them.
+    pub curves: [Option<CurveCue>; MAX_FACE_CURVES],
+    /// The face clip playing at the playhead (M6 A23), if one is.
+    pub face_clip: Option<FaceClipCue>,
+}
+
+/// A preset a face curve drives at the playhead (M6 A23): what a face layer (`sapphire_anim::FaceLayer`) shows
+/// of it, over the rest of the face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveCue {
+    /// The expression preset, by its VRM name's hash.
+    pub expression: Name,
+    /// 0 to 1, by the keys around the playhead and the later one's ease.
+    pub weight: f32,
+}
+
+/// A face clip at the playhead (M6 A23): a clip of morph weights alone, over whatever the body plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceClipCue {
+    /// The clip block of the character's graph, by its name's hash.
+    pub clip: Name,
+    /// Seconds since its span started, so two touching spans of one clip are two plays, the second from its
+    /// start: past the clip's end, a face layer holds its last frame.
+    pub seconds: f32,
 }
 
 /// A face key at the playhead: what a face layer (`sapphire_anim::FaceLayer`) is asked to show.
@@ -376,17 +401,32 @@ impl TimelinePlayer {
             }
         });
         let look = sample_look(&character.looks, at).map(|local| self.origin.point(local));
-        match playing {
-            Some((index, play)) => CharacterCue {
-                row: Some(Name::from_u64(play.row)),
-                serial: index as u32 + 1,
-                position_ticks: f64::from(at - play.from) * f64::from(TICK_HZ),
-                placed,
-                face,
-                look,
-            },
-            None => CharacterCue { row: None, serial: 0, position_ticks: 0.0, placed, face, look },
+        let mut curves = [None; MAX_FACE_CURVES];
+        for (cue, curve) in curves.iter_mut().zip(&character.curves) {
+            let (Some(first), Some(last)) = (curve.keys.first(), curve.keys.last()) else { continue };
+            if (first.at..=last.at).contains(&at) {
+                let weight = sample_scalar(&curve.keys, at);
+                *cue = Some(CurveCue { expression: Name::from_u64(curve.expression), weight });
+            }
         }
+        let clips = &character.face_clips;
+        let face_clip = clips
+            .partition_point(|span| span.from <= at)
+            .checked_sub(1)
+            .filter(|&index| at < clips[index].to)
+            .map(|index| FaceClipCue {
+                clip: Name::from_u64(clips[index].clip),
+                seconds: at - clips[index].from,
+            });
+        let (row, serial, position_ticks) = match playing {
+            Some((index, play)) => (
+                Some(Name::from_u64(play.row)),
+                index as u32 + 1,
+                f64::from(at - play.from) * f64::from(TICK_HZ),
+            ),
+            None => (None, 0, 0.0),
+        };
+        CharacterCue { row, serial, position_ticks, placed, face, look, curves, face_clip }
     }
 
     /// The cues the last advance reached. Each frame's are gone at the next, and a skip fires none.
@@ -736,6 +776,40 @@ mod tests {
         assert_eq!((villain.row, villain.placed), (Some(Name::new("stand")), None));
         assert_eq!(at(1.0).character(Name::new("nobody")), None);
         assert_eq!(at(1.0).roles().collect::<Vec<_>>(), [hero, Name::new("villain")]);
+    }
+
+    /// M6 A23: a face curve drives its preset from its first key to its last, eased between, and nothing outside
+    /// them; a face clip plays over its span, counted from its start; the body's row plays on.
+    #[test]
+    fn a_characters_face_curves_and_clip_follow_their_keys() {
+        const FACE_LANE: &str = include_str!("../../sapphire_timeline/test_content/face_lane.timeline.ron");
+        let hero = Name::new("hero");
+        let cue = |seconds| {
+            let mut player = TimelinePlayer::new(timeline(FACE_LANE), Origin::default());
+            player.advance(seconds, None);
+            player.character(hero).unwrap()
+        };
+        let happy = |seconds| cue(seconds).curves[0].map(|curve| (curve.expression, curve.weight));
+        assert_eq!(happy(0.25), None, "before its first key a curve drives nothing");
+        assert_eq!(happy(0.5), Some((Name::new("happy"), 0.0)));
+        let (_, rising) = happy(0.75).unwrap();
+        assert!((rising - 0.4).abs() < 1e-6, "smooth: half-way at half-time: {rising}");
+        assert_eq!(happy(2.0), Some((Name::new("happy"), 0.8)));
+        assert_eq!(happy(3.5), Some((Name::new("happy"), 0.0)), "its last key");
+        assert_eq!(happy(3.75), None, "and past it, nothing");
+        let blink = cue(2.25).curves[1].unwrap();
+        assert_eq!((blink.expression, blink.weight), (Name::new("blinkLeft"), 1.0));
+        assert!(cue(1.0).curves[1].is_none() && cue(1.0).curves[2..].iter().all(Option::is_none));
+
+        assert_eq!(cue(1.0).face_clip, None);
+        let wince = cue(2.0).face_clip.unwrap();
+        assert_eq!(wince.clip, Name::new("wince"));
+        assert!((wince.seconds - 0.5).abs() < 1e-6);
+        let again = cue(2.5).face_clip.unwrap();
+        assert_eq!(again.seconds, 0.0, "a touching span is a new play from its start");
+        assert_eq!(cue(3.0).face_clip, None, "a span ends at its end");
+        assert_eq!(cue(2.0).row, Some(Name::new("wave")), "over the body's row");
+        assert_eq!(cue(2.0).face.unwrap().expression, Name::new("relaxed"), "and the step holds' face");
     }
 
     /// M5 C5: a face key holds from its time on, with how long ago it was passed; a look moves between keys

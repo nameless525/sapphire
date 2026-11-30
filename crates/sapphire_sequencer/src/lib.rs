@@ -50,6 +50,6 @@ mod player;
 
 pub use focus::{FOCUS_FOLLOW_HALF_LIFE, FocusAim, FocusFollow, ShotFocus};
 pub use player::{
-    CameraTerms, CharacterCue, FaceCue, FiredCue, Origin, Placed, Playing, SequencerStats, Shot, StepClock,
-    Subtitle, TimelinePlayer, looking, shake_roll,
+    CameraTerms, CharacterCue, CurveCue, FaceClipCue, FaceCue, FiredCue, Origin, Placed, Playing,
+    SequencerStats, Shot, StepClock, Subtitle, TimelinePlayer, looking, shake_roll,
 };

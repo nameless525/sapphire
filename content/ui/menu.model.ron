@@ -7,6 +7,7 @@
     version: 1,
     data: (
         fields: [
+            (path: "audio_delay", kind: Number),
             (path: "auto_target", kind: Text),
             (path: "battery_saver", kind: Text),
             (path: "camera_motion", kind: Number),

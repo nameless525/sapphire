@@ -269,6 +269,8 @@ pub struct MenuModel {
     pub mono: String,
     /// The key of the dynamic range's name (M6 U10).
     pub dynamic_range: String,
+    /// The audio delay, in milliseconds (M6 U15).
+    pub audio_delay: i32,
     pub rumble: String,
     /// Whether subtitles show.
     pub subtitles: String,
@@ -354,6 +356,7 @@ impl MenuModel {
         self.voice = i32::from(settings.voice);
         self.mono = switch(settings.mono);
         self.dynamic_range = format!("sound-range-{}", settings.dynamic_range.name());
+        self.audio_delay = i32::from(settings.audio_delay);
         self.rumble = switch(settings.rumble);
         self.subtitles = switch(settings.subtitles.shown);
         self.subtitle_size = format!("subtitles-size-{}", settings.subtitles.size.name());

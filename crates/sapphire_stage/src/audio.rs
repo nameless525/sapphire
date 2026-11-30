@@ -35,10 +35,12 @@
 //!
 //! A conversation's line with a voice (M5 C6) comes as [`CueSounds::speech`]: the mixer starts it, holds it
 //! through a pause and cuts it at the next line, and [`DeviceAudio::said`] reads the sound's cooked mouth
-//! curve at the voice's playhead, which the mixer's caller counts in real seconds. With no device there's no
-//! voice, and so no mouth: a face never moves to a line nobody can hear played. Both say what they heard in a frame
-//! as one [`Heard`]: that mouth, and the fight's lines the update started with how long each plays (M6 U14),
-//! which a caption lasts.
+//! curve at the voice's playhead, which the mixer's caller counts in real seconds, as it's heard (M6 U15): where
+//! the playhead was the output's latency ago, the master's look-ahead, the device's own as its callbacks say and the
+//! player's audio delay ([`DeviceAudio::set_output_delay`]), all in the `audio stats` line. With no device there's
+//! no voice, and so no mouth: a face never moves to a line nobody can hear played. A caption isn't delayed: it's up
+//! from the line's asking for longer than any latency. Both say what they heard in a frame as one [`Heard`]: that
+//! mouth, and the fight's lines the update started with how long each plays (M6 U14), which a caption lasts.
 //!
 //! On Android the game takes no audio focus (M6 U15): it mixes with the player's own music, as iOS's ambient
 //! session does, and a call, from its ring to its end, suspends it as iOS's interruption does
@@ -79,7 +81,7 @@ use sapphire_audio::{
     EmitterId, FrameParameters, HeardLine, Holding, KiraBackend, LineRequest, Listener, MusicRequest,
     OfflineOutput, PAUSE_SNAPSHOT, Room, Rooms, SoundUse, SoundUses, SpeechRequest, UsedBy, VoiceCaps,
 };
-pub use sapphire_audio::{DynamicRange, Volumes};
+pub use sapphire_audio::{DynamicRange, MAX_OUTPUT_DELAY, Volumes};
 use sapphire_core::Name;
 use sapphire_core::target::FormFactor;
 use sapphire_loc::LocaleSettings;
@@ -196,7 +198,8 @@ pub struct ShowSounds {
     pub ambience: Vec<AssetId>,
 }
 
-/// What a conversation's line says this frame (M5 C6): its sound's mouth curve at the voice's playhead.
+/// What a conversation's line says this frame (M5 C6): its sound's mouth curve at the voice's playhead as it's heard,
+/// the output's latency behind the mixer (M6 U15).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Said {
     /// The [`SpeechRequest::serial`] that asked for the line.
@@ -218,8 +221,8 @@ impl Heard<'_> {
     pub const NOTHING: Heard<'static> = Heard { said: None, lines: &[] };
 }
 
-/// What `system`'s conversation line says now, if it's saying one, by the mouth curves the system holds.
-/// Allocates nothing.
+/// What `system`'s conversation line says now, if it's saying one, by the mouth curves the system holds: shut until
+/// its first frame is heard, and heard on past its voice's end for the latency. Allocates nothing.
 fn said<B: AudioBackend>(system: &AudioSystem<B>) -> Option<Said> {
     let speaking = system.speaking()?;
     let curve = system.mouth(speaking.sound)?;
@@ -565,6 +568,12 @@ impl DeviceAudio {
         self.system.mix_latency()
     }
 
+    /// The player's audio delay (M6 U15): what the device's own latency leaves out, as a Bluetooth output's often
+    /// is, up to [`MAX_OUTPUT_DELAY`]. Zero is the device's word alone.
+    pub fn set_output_delay(&mut self, delay: Duration) {
+        self.system.set_output_delay(delay);
+    }
+
     /// Chooses the language voice lines are spoken in, a BCP 47 tag, apart from the text's: whether the
     /// fight's lines are in it. The next line is routed by it; one playing plays on in its own.
     pub fn set_voice_language(&mut self, locale: &str) -> bool {
@@ -638,9 +647,11 @@ impl DeviceAudio {
         }
     }
 
-    /// The stats line, which is all a phone with no one listening can say about its sound.
+    /// The stats line, which is all a phone with no one listening can say about its sound: with the output's latency
+    /// by its parts (M6 U15).
     fn report(&mut self) {
         let stats = self.system.stats();
+        let latency = self.system.output_latency();
         let occlusion = self.occlusion.stats();
         let ambience = self.ambience.stats();
         let peak = self.system.take_peak();
@@ -691,7 +702,12 @@ impl DeviceAudio {
             update_peak_us = peak.as_micros() as u64,
             mix_load = format_args!("{:.4}", device.mix_load()),
             mix_max_us = device.mix_nanos_max / 1_000,
-            mix_latency_us = self.system.mix_latency().as_micros() as u64,
+            mix_latency_us = latency.mix.as_micros() as u64,
+            device_latency_us = latency.device.as_micros() as u64,
+            device_latency_raw_us = device.latency.as_micros() as u64,
+            device_latency_reported = device.latency_reported,
+            audio_delay_ms = latency.delay.as_millis() as u64,
+            output_latency_us = latency.total().as_micros() as u64,
             profile = ?self.system.output_profile(),
             "audio stats"
         );
@@ -1739,6 +1755,12 @@ impl OfflineAudio {
         self.system.set_dynamic_range(range);
     }
 
+    /// As [`DeviceAudio::set_output_delay`]: with no device, the delay and the master's look-ahead are the whole of
+    /// the latency.
+    pub fn set_output_delay(&mut self, delay: Duration) {
+        self.system.set_output_delay(delay);
+    }
+
     /// Mixes `dt` seconds of sound, and says how long that took: the mixing alone, in blocks of at most 2,048
     /// frames, before each of which the audio-IO worker fills every stream's ring (M6 U8b). A
     /// render runs faster than real time, so the worker is given the time a device's pace would give it, which isn't
@@ -1945,7 +1967,8 @@ mod tests {
     /// M5 C6, through the real mixer with no device: a conversation's voiced line, the committed `guide_greet`
     /// with its cooked curve, sounds from the frame that asks for it, its mouth is read at the voice's own
     /// playhead as it's heard, the master's look-ahead behind it (M6 U15), and the curve's loudest moment is the
-    /// mix's within a frame. A pause holds both.
+    /// mix's within a frame. A pause holds both. With the player's audio delay (M6 U15) the mouth waits for it too,
+    /// frame by frame against the curve, shut until the line's first frame is heard and on past its voice's end.
     #[test]
     fn a_conversations_voice_plays_where_its_line_says_and_its_mouth_keeps_time() {
         use sapphire_assets::cue::{Bus, CueNode, HitstopResponse};
@@ -1989,7 +2012,7 @@ mod tests {
         // Each frame: what the mouth read after the update, and the mix's power over the frame after it, for a
         // line asked for from `ASKED` on and held over `held`.
         let streamed = Arc::new(Sound { mouth: None, ..sound.clone() });
-        let play_as = |held: std::ops::Range<usize>, stream: bool| {
+        let play_as = |held: std::ops::Range<usize>, stream: bool, delay: Duration| {
             let sound =
                 if stream { Held::Streamed(Arc::clone(&streamed)) } else { Held::Whole(decoded.clone()) };
             let loaded = Loaded {
@@ -2005,8 +2028,9 @@ mod tests {
                 ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
+            audio.set_output_delay(delay);
             let mut heard = Vec::new();
-            for frame in 0..ASKED + length + held.len() + 10 {
+            for frame in 0..ASKED + length + held.len() + 30 {
                 let speech = (frame >= ASKED).then(|| SpeechRequest {
                     line: LineKey::of("guide_greet"),
                     serial: 1,
@@ -2022,13 +2046,19 @@ mod tests {
                 heard.push((said, power / samples as f64));
             }
             assert_eq!(audio.stats().streams.underruns, 0);
-            (heard, audio.stats().latency.total().as_secs_f32())
+            let latency = audio.stats().latency;
+            assert_eq!(
+                (latency.device, latency.delay),
+                (Duration::ZERO, delay),
+                "no device: the mix and the delay"
+            );
+            (heard, latency.total().as_secs_f32())
         };
-        let play = |held| play_as(held, false);
+        let play = |held| play_as(held, false, Duration::ZERO);
         let (heard, latency) = play(0..0);
         assert!(latency > 0.0 && latency < DT, "the master's look-ahead alone: {latency}");
         // M6 U8b: streamed, as the game holds a line, it's the same mouth and the same mix, frame for frame.
-        assert!(play_as(0..0, true).0 == heard, "a streamed line plays as the decoded one");
+        assert!(play_as(0..0, true, Duration::ZERO).0 == heard, "a streamed line plays as the decoded one");
         // The line starts with a little silence, so the mix is first heard that far after the asking.
         let lead =
             decoded.samples.iter().position(|&sample| sample != 0.0).unwrap() / decoded.channels as usize;
@@ -2038,21 +2068,25 @@ mod tests {
             (ASKED + lead).abs_diff(first) <= 1,
             "the voice sounds from frame {first}, asked at {ASKED} with {lead} frames of silence first"
         );
-        assert!(heard[..ASKED].iter().all(|(said, _)| said.is_none()));
-        for (frame, (said, _)) in heard.iter().enumerate().skip(ASKED).take(length - 2) {
-            let said = said.unwrap_or_else(|| panic!("frame {frame} says nothing"));
-            assert_eq!(said.serial, 1);
-            // The playhead is a sum of frames' seconds, so it may be an ulp from a product of them; heard the
-            // master's look-ahead late.
-            let expected = curve.at((frame - ASKED) as f32 * DT - latency);
-            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
-            assert!(near(said.mouth.open, expected.open), "frame {frame}: {said:?} against {expected:?}");
-            assert!(
-                said.mouth.visemes.iter().zip(expected.visemes).all(|(&a, b)| near(a, b)),
-                "frame {frame}"
-            );
-        }
-        assert!(heard.last().unwrap().0.is_none(), "played out, the mouth's shut");
+        // Frame by frame, the mouth is the curve the latency behind the playhead, and played out, it's shut.
+        let keeps_time = |heard: &[(Option<Said>, f64)], latency: f32| {
+            assert!(heard[..ASKED].iter().all(|(said, _)| said.is_none()));
+            let lag = (latency / DT) as usize;
+            for (frame, (said, _)) in heard.iter().enumerate().skip(ASKED).take(length - 2 + lag) {
+                let said = said.unwrap_or_else(|| panic!("frame {frame} says nothing"));
+                assert_eq!(said.serial, 1);
+                // The playhead is a sum of frames' seconds, so it may be an ulp from a product of them.
+                let expected = curve.at((frame - ASKED) as f32 * DT - latency);
+                let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+                assert!(near(said.mouth.open, expected.open), "frame {frame}: {said:?} against {expected:?}");
+                assert!(
+                    said.mouth.visemes.iter().zip(expected.visemes).all(|(&a, b)| near(a, b)),
+                    "frame {frame}"
+                );
+            }
+            assert!(heard.last().unwrap().0.is_none(), "played out, the mouth's shut");
+        };
+        keeps_time(&heard, latency);
         let loudest = |of: &dyn Fn(usize) -> f64| {
             (ASKED..heard.len()).max_by(|&a, &b| of(a).total_cmp(&of(b))).unwrap()
         };
@@ -2063,12 +2097,31 @@ mod tests {
             "the mouth peaks at frame {mouth_peak}, the mix at {mix_peak}"
         );
 
+        // M6 U15: with a Bluetooth output's audio delay, the mouth waits for it, so it peaks that much after the mix
+        // leaves (no device here: what's heard is the mix, the delay later), shut until the line's first frame is
+        // heard and moving for the delay past its voice's end.
+        const DELAY: Duration = Duration::from_millis(120);
+        let (delayed, delayed_latency) = play_as(0..0, false, DELAY);
+        assert!((delayed_latency - latency - DELAY.as_secs_f32()).abs() < 1e-6, "{delayed_latency}");
+        keeps_time(&delayed, delayed_latency);
+        let lag = (DELAY.as_secs_f32() / DT).round() as usize;
+        let shut = |said: &Option<Said>| said.is_some_and(|said| said.mouth == MouthSample::CLOSED);
+        assert!(delayed[ASKED..ASKED + lag].iter().all(|(said, _)| shut(said)), "shut until it's heard");
+        let delayed_peak = loudest(&|frame| delayed[frame].0.map_or(0.0, |said| f64::from(said.mouth.open)));
+        assert!(
+            delayed_peak.abs_diff(mix_peak + lag) <= 1,
+            "the mouth peaks at frame {delayed_peak}, the mix at {mix_peak}, {lag} frames before"
+        );
+        let last =
+            |heard: &[(Option<Said>, f64)]| heard.iter().rposition(|(said, _)| said.is_some()).unwrap();
+        assert!(last(&delayed).abs_diff(last(&heard) + lag) <= 1, "and moves the delay past the voice's end");
+
         // Again, held by a pause partway: the mouth stays where the voice stopped, the mix falls silent, and
         // both go on from there. The voice plays on through its freeze's fade, and so does the mouth (M6 U2,
         // fixed after its review), so it stops `STOP_FADE` past where the pause found it.
         const HELD: std::ops::Range<usize> = ASKED + 30..ASKED + 50;
         let (paused, _) = play(HELD);
-        assert!(play_as(HELD, true).0 == paused, "and held by a pause too");
+        assert!(play_as(HELD, true, Duration::ZERO).0 == paused, "and held by a pause too");
         assert_eq!(paused[HELD.start].0.unwrap().mouth, heard[HELD.start].0.unwrap().mouth);
         let faded = sapphire_audio::STOP_FADE.as_secs_f32();
         let near = |said: MouthSample, at: f32| {
@@ -2090,6 +2143,30 @@ mod tests {
         let after = HELD.end + 1;
         let resumed = paused[after].0.unwrap().mouth;
         assert!(near(resumed, (after - HELD.len() - ASKED) as f32 * DT + faded - latency), "{resumed:?}");
+
+        // M6 U15, after its reviews: held at a real delay, the mouth holds as late as the sound is heard: until the
+        // pause is heard, the delay after it begins, every frame is the unpaused line's at that delay (which keeps
+        // to the curve the delay behind); then held where the pause caught the line for the hold's length, the delay
+        // late, and on the curve the delay behind again once the resumed voice is heard.
+        let (paused_late, late_latency) = play_as(HELD, false, DELAY);
+        let late = (late_latency / DT) as usize;
+        for (frame, ((said, _), (unpaused, _))) in
+            paused_late.iter().zip(&delayed).enumerate().take(HELD.start + late + 1)
+        {
+            assert_eq!(said, unpaused, "frame {frame}: nothing moves before the pause is heard");
+        }
+        for (frame, (said, _)) in
+            paused_late.iter().enumerate().take(HELD.end + late).skip(HELD.start + late + 3)
+        {
+            assert_eq!(said.unwrap().mouth, at_pause, "frame {frame}: held the delay late");
+        }
+        assert_ne!(paused_late[HELD.start + 2].0.unwrap().mouth, at_pause, "not held before it's heard");
+        let after_late = HELD.end + late + 2;
+        let resumed_late = paused_late[after_late].0.unwrap().mouth;
+        assert!(
+            near(resumed_late, (after_late - HELD.len() - ASKED) as f32 * DT + faded - late_latency),
+            "resumed, the delay late: {resumed_late:?}"
+        );
     }
 
     /// M6 U9: the fight's frame parameters reach the mixer with its music ask, so a score's stems follow its

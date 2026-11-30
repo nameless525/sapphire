@@ -39,7 +39,7 @@ const LARGE: f32 = 3.0;
 /// Each is a look call, reported in M4 A8's hand-back: the title's tagline, every row's amber value on its
 /// focused gradient, and the HUD's texts, drawn over the world with no plate (1:1 at worst, their shadows not
 /// counting), its banner and the subtitle band at its default. A row added since in the rows' own look joins them
-/// (M6 U10's range, M6 U13a's voice language): the amber is the rows' look call, not a row's.
+/// (M6 U10's range, M6 U13a's voice language, M6 U15's audio delay): the amber is the rows' look call, not a row's.
 const KNOWN_SHORT: &[(&str, &str, f32)] = &[
     ("title", "tagline", 3.20),
     ("settings", "language-value", 3.78),
@@ -67,6 +67,7 @@ const KNOWN_SHORT: &[(&str, &str, f32)] = &[
     ("sound", "voice-value", 3.80),
     ("sound", "mono-value", 3.83),
     ("sound", "range-value", 3.75),
+    ("sound", "delay-value", 3.82),
     ("sound", "rumble-value", 3.84),
     ("subtitles", "shown-value", 3.84),
     ("subtitles", "size-value", 3.78),

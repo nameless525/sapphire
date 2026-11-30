@@ -47,6 +47,11 @@ pub const SIZES: [(&str, f32); 3] = [("small", 0.85), ("normal", 1.0), ("large",
 const VOLUME_STEP: u8 = 10;
 /// How far a press of shake or camera motion moves it, in percent. It comes round past 100.
 const MOTION_STEP: u8 = 25;
+/// How far a press of the audio delay moves it, in milliseconds (M6 U15). It comes round past
+/// [`MAX_AUDIO_DELAY_MS`].
+const AUDIO_DELAY_STEP: u16 = 10;
+/// The most audio delay a player can set, in milliseconds (M6 U15): `sapphire_audio`'s `MAX_OUTPUT_DELAY`.
+pub const MAX_AUDIO_DELAY_MS: u16 = 300;
 
 /// Says what's chosen by name, which its row's key ends in, and steps to the next of its kind.
 macro_rules! choices {
@@ -266,6 +271,17 @@ fn next_of<T: Copy + PartialEq>(all: &[T], current: T) -> T {
     all[at % all.len()]
 }
 
+/// An audio delay as a file has it, held to [`MAX_AUDIO_DELAY_MS`] (M6 U15, after its review).
+fn clamped_delay<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    u16::deserialize(deserializer).map(|delay_ms| delay_ms.min(MAX_AUDIO_DELAY_MS))
+}
+
+/// An audio delay stepped on, coming round past [`MAX_AUDIO_DELAY_MS`] to 0; a hand-edited value between steps lands
+/// on the next.
+fn step_delay(delay_ms: u16) -> u16 {
+    if delay_ms >= MAX_AUDIO_DELAY_MS { 0 } else { (delay_ms / AUDIO_DELAY_STEP + 1) * AUDIO_DELAY_STEP }
+}
+
 /// A percent stepped by `step`, coming round past 100 to 0.
 fn step_percent(percent: u8, step: u8) -> u8 {
     if percent >= 100 { 0 } else { percent.saturating_add(step).min(100) }
@@ -343,7 +359,7 @@ impl Holds {
 }
 
 /// What the player has chosen, which the app keeps between runs. Version 4 (M4 A4, and A6's timing assist, U10's
-/// dynamic range and U13a's voice language); version 3 (M4 T3) had all but the remapped bindings, the assist, the
+/// dynamic range, U13a's voice language and U15's audio delay); version 3 (M4 T3) had all but the remapped bindings, the assist, the
 /// range and the voices' language, version 2 (M4 A1) all but the graphics page's too, and version 1 (M3 U7) the
 /// language, the size, one volume and the rumble. Each upgrades with everything it lacks at its default.
 #[derive(Clone, Debug, PartialEq, TypePath, Serialize, Deserialize)]
@@ -376,6 +392,12 @@ pub struct PlayerSettings {
     pub mono: bool,
     /// How much of the mix's loudness range plays (M6 U10).
     pub dynamic_range: DynamicRange,
+    /// How much later than the device says the sound is heard, in milliseconds (M6 U15), up to
+    /// [`MAX_AUDIO_DELAY_MS`], in steps of 10: for a Bluetooth output whose own figure is wrong, which a face's mouth
+    /// waits for. One delay, whatever the output. 0, as a file from before it says, is the device's word alone; a
+    /// file's value past the most reads as the most, so the row shows what the mixer uses.
+    #[serde(deserialize_with = "clamped_delay")]
+    pub audio_delay: u16,
     /// Whether a pad shakes.
     pub rumble: bool,
     pub subtitles: Subtitles,
@@ -420,6 +442,7 @@ impl Versioned for PlayerSettings {
             voice: old.voice,
             mono: old.mono,
             dynamic_range: DynamicRange::default(),
+            audio_delay: 0,
             rumble: old.rumble,
             subtitles: old.subtitles,
             auto_target: old.auto_target,
@@ -609,6 +632,7 @@ impl Default for PlayerSettings {
             voice: 100,
             mono: false,
             dynamic_range: DynamicRange::default(),
+            audio_delay: 0,
             rumble: true,
             subtitles: Subtitles::default(),
             auto_target: AutoTarget::default(),
@@ -641,6 +665,8 @@ pub enum Setting {
     Voice,
     Mono,
     DynamicRange,
+    /// How much later than the device says the sound is heard (M6 U15).
+    AudioDelay,
     Rumble,
     Subtitles,
     SubtitleSize,
@@ -746,6 +772,7 @@ impl PlayerSettings {
             Setting::Voice => self.voice = step_percent(self.voice, VOLUME_STEP),
             Setting::Mono => self.mono = !self.mono,
             Setting::DynamicRange => self.dynamic_range = self.dynamic_range.next(),
+            Setting::AudioDelay => self.audio_delay = step_delay(self.audio_delay),
             Setting::Rumble => self.rumble = !self.rumble,
             Setting::Subtitles => self.subtitles.shown = !self.subtitles.shown,
             Setting::SubtitleSize => self.subtitles.size = self.subtitles.size.next(),
@@ -835,6 +862,7 @@ mod tests {
             Setting::Voice,
             Setting::Mono,
             Setting::DynamicRange,
+            Setting::AudioDelay,
             Setting::Rumble,
             Setting::Subtitles,
             Setting::SubtitleSize,
@@ -855,7 +883,8 @@ mod tests {
         for setting in every {
             let mut settings = start.clone();
             let mut seen = Vec::new();
-            for _ in 0..12 {
+            // The audio delay has the most values: 31.
+            for _ in 0..32 {
                 settings.step(setting);
                 if settings == start {
                     break;
@@ -881,6 +910,7 @@ mod tests {
                 again.voice != start.voice,
                 again.mono != start.mono,
                 again.dynamic_range != start.dynamic_range,
+                again.audio_delay != start.audio_delay,
                 again.rumble != start.rumble,
                 again.subtitles != start.subtitles,
                 again.auto_target != start.auto_target,
@@ -913,6 +943,23 @@ mod tests {
         assert_eq!(settings.locale().voice, "ja", "chosen, the voices stay as the text moves");
         let unvoiced = PlayerSettings { voice_language: "fr".to_owned(), ..PlayerSettings::default() };
         assert_eq!(unvoiced.known_voice_language(), BASE_VOICE_LANGUAGE);
+    }
+
+    /// M6 U15: 0 to 300 ms in steps of 10, round past the top; a hand-edited value lands on the next step.
+    #[test]
+    fn the_audio_delay_steps_by_ten_to_300_and_comes_round() {
+        let mut settings = PlayerSettings::default();
+        assert_eq!(settings.audio_delay, 0, "the device's word alone, as before");
+        let mut seen = Vec::new();
+        for _ in 0..31 {
+            settings.step(Setting::AudioDelay);
+            seen.push(settings.audio_delay);
+        }
+        assert_eq!(seen[..3], [10, 20, 30]);
+        assert_eq!(seen[29..], [300, 0]);
+        assert_eq!(step_delay(125), 130);
+        assert_eq!(step_delay(999), 0, "past the top comes round");
+        assert_eq!(MAX_AUDIO_DELAY_MS, sapphire_stage::audio::MAX_OUTPUT_DELAY.as_millis() as u16);
     }
 
     #[test]

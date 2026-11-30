@@ -289,3 +289,31 @@ fn a_version_4_file_from_before_the_timing_assist_reads_it_as_off() {
         "and keeps the rest"
     );
 }
+
+/// M6 U15: the audio delay joined version 4 with no bump: a version 4 file from before it reads 0, the device's word
+/// alone, as every run before it heard; one that has it keeps it through a write.
+#[test]
+fn a_version_4_file_from_before_the_audio_delay_reads_none() {
+    let read: PlayerSettings = from_ron(VERSION_4).expect("version 4 reads");
+    assert_eq!(read.audio_delay, 0);
+    let with = VERSION_4.replace(
+        "        dynamic_range: Night,\n",
+        "        dynamic_range: Night,\n        audio_delay: 120,\n",
+    );
+    let read: PlayerSettings = from_ron(&with).expect("it reads");
+    assert_eq!(read.audio_delay, 120);
+    let rewritten = to_ron(&read).expect("it writes");
+    assert_eq!(from_ron::<PlayerSettings>(&rewritten).expect("it reads"), read, "and keeps it");
+}
+
+/// M6 U15, after its review: a hand-edited audio delay past the most reads as the most, so the row shows what the
+/// mixer uses.
+#[test]
+fn an_audio_delay_past_the_most_reads_as_the_most() {
+    let past = VERSION_4.replace(
+        "        dynamic_range: Night,\n",
+        "        dynamic_range: Night,\n        audio_delay: 999,\n",
+    );
+    let read: PlayerSettings = from_ron(&past).expect("it reads");
+    assert_eq!(read.audio_delay, 300);
+}

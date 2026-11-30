@@ -754,6 +754,19 @@ fn audio(ui: &mut Ui, stats: &sapphire_audio::AudioStats) {
                 stats.cues_played
             ),
         );
+        let latency = &stats.latency;
+        row(
+            ui,
+            "  Latency",
+            format!(
+                "{} heard: mix {}, device {}{}, delay {}",
+                format_ms(latency.total()),
+                format_ms(latency.mix),
+                format_ms(latency.device),
+                if device.latency_reported { "" } else { " (its block)" },
+                format_ms(latency.delay)
+            ),
+        );
         let dropped = stats.dropped_no_output + stats.dropped_voice_limit + stats.dropped_unknown;
         row(ui, "  Dropped", format!("{dropped} cues"));
         row(

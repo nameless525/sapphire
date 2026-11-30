@@ -94,6 +94,8 @@
                     (node: "voice", does: Step(Voice)),
                     (node: "mono", does: Step(Mono)),
                     (node: "range", does: Step(DynamicRange)),
+                    // M6 U15: what a Bluetooth output's own figure leaves out, which a face's mouth waits for.
+                    (node: "delay", does: Step(AudioDelay)),
                     (node: "rumble", does: Step(Rumble)),
                     (node: "back", does: Nothing),
                 ],

@@ -102,6 +102,8 @@ sound-range = ダイナミックレンジ
 sound-range-wide = ワイド
 sound-range-standard = 標準
 sound-range-night = ナイト
+sound-delay = 音声の遅延
+sound-delay-value = { $ms } ms
 sound-rumble = 振動
 sound-back = 戻る
 

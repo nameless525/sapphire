@@ -495,6 +495,7 @@ impl GameApp {
             audio.set_volumes(volumes_of(chosen));
             audio.set_mono(chosen.mono);
             audio.set_dynamic_range(chosen.dynamic_range.heard());
+            audio.set_output_delay(audio_delay_of(chosen));
             let voice = chosen.locale().voice;
             speak_in(audio, &voice);
             // A language the mixer has no lines in is added, its pack fetched first if the install lacks it.
@@ -958,8 +959,14 @@ fn heard_as(mut audio: DeviceAudio, chosen: &PlayerSettings) -> DeviceAudio {
     audio.set_volumes(volumes_of(chosen));
     audio.set_mono(chosen.mono);
     audio.set_dynamic_range(chosen.dynamic_range.heard());
+    audio.set_output_delay(audio_delay_of(chosen));
     speak_in(&mut audio, &chosen.locale().voice);
     audio
+}
+
+/// The player's audio delay (M6 U15), which a face's mouth waits for on top of the device's latency.
+fn audio_delay_of(chosen: &PlayerSettings) -> Duration {
+    Duration::from_millis(u64::from(chosen.audio_delay))
 }
 
 /// Speaks the fight's lines in `language`, the player's, from the next line on: a line it lacks is the base

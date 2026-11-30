@@ -122,6 +122,8 @@ sound-range = Dynamic range
 sound-range-wide = Wide
 sound-range-standard = Standard
 sound-range-night = Night
+sound-delay = Audio delay
+sound-delay-value = { $ms } ms
 sound-rumble = Vibration
 sound-back = Back
 

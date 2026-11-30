@@ -1060,10 +1060,12 @@ impl Combat {
         }
     }
 
-    /// Draws the combat views that are on: once a frame, before its debug draws are collected, and
-    /// after `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
+    /// Draws the combat views that are on, and in `dev` builds the traversal view (M6 A20): once a frame, before its
+    /// debug draws are collected, and after `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
     pub fn draw_views(&self) {
         crate::combat_views::draw_current(self.simulation());
+        #[cfg(feature = "dev")]
+        crate::traversal_views::draw_current(self.simulation());
     }
 
     /// What's running, for the overlay's recorder.

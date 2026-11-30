@@ -504,7 +504,7 @@ pub(crate) fn statics(world: &PhysicsWorld, near: Vec3, canvas: &mut impl Canvas
     }
 }
 
-fn body_shape(shape: BodyShape, pose: Pose, style: Style, canvas: &mut impl Canvas) {
+pub(crate) fn body_shape(shape: BodyShape, pose: Pose, style: Style, canvas: &mut impl Canvas) {
     let draw = match shape {
         BodyShape::Box { half_extents } => {
             Draw::OrientedBox { center: pose.position, half_extents, rotation: pose.rotation }

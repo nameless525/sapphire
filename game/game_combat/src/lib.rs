@@ -28,6 +28,8 @@ pub mod playable;
 mod timeline;
 mod trails;
 #[cfg(feature = "dev")]
+pub mod traversal_views;
+#[cfg(feature = "dev")]
 pub mod tuning;
 
 /// Log target for a fight.

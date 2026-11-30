@@ -11,7 +11,7 @@
 // she stands, her face about 1.43 m up (the look-dev face shot's height).
 (
     type: "sapphire::timeline::TimelineDocument",
-    version: 3,
+    version: 4,
     data: (
         length: 8.0,
         clock: Real,

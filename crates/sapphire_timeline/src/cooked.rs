@@ -18,9 +18,9 @@ use sapphire_serialize::cooked::AlignedVec;
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::document::{
-    CameraTrack, LookKey, MAX_LENGTH, MAX_PER_MILLE, PlaceKey, PostTrack, SubtitleKey, TimelineClock,
-    TimelineError, check_camera, check_count, check_face, check_looks, check_places, check_position,
-    check_post, check_subtitles, check_times, tick_of,
+    CameraTrack, LookKey, MAX_LENGTH, MAX_PER_MILLE, PlaceKey, PostTrack, ScalarKey, SubtitleKey,
+    TimelineClock, TimelineError, check_camera, check_count, check_face, check_face_lane, check_looks,
+    check_places, check_position, check_post, check_subtitles, check_times, tick_of,
 };
 
 /// Conventional file extension for cooked timelines.
@@ -41,8 +41,8 @@ pub struct Timeline {
 
 impl Versioned for Timeline {
     /// 1: M3 Q1. 2: M5 C5's faces and looks, in the presentation half. 3: M5 L8's focus, on the camera's
-    /// keys.
-    const VERSION: u32 = 3;
+    /// keys. 4: M6 A23's face lane, a character's curves and face clips.
+    const VERSION: u32 = 4;
 }
 
 /// All the simulation reads of a timeline. Everything here is in a replay's digest.
@@ -98,6 +98,28 @@ pub struct CookedCharacter {
     pub places: Vec<PlaceKey>,
     pub faces: Vec<CookedFace>,
     pub looks: Vec<LookKey>,
+    /// M6 A23: presets' weights over time, each preset once.
+    pub curves: Vec<CookedCurve>,
+    /// M6 A23: clips of morph weights alone, by strictly later, non-overlapping spans.
+    pub face_clips: Vec<CookedFaceClip>,
+}
+
+/// A preset's weight over time (M6 A23), by its preset's name's hash.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedCurve {
+    pub expression: u64,
+    /// At least one, by strictly later times, each a weight of 0 to 1.
+    pub keys: Vec<ScalarKey>,
+}
+
+/// A clip of morph weights alone over a span (M6 A23), by its name's hash in the character's graph.
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedFaceClip {
+    pub clip: u64,
+    pub from: f32,
+    pub to: f32,
 }
 
 /// An expression a face shows from a time on, by its preset's name's hash.
@@ -200,6 +222,12 @@ impl Timeline {
                 check_face(&format!("{faces}[{at}]"), key.weight, key.blend)?;
             }
             check_looks(&format!("characters[{index}].looks"), &character.looks, length)?;
+            check_face_lane(
+                &format!("characters[{index}]"),
+                character.curves.iter().map(|curve| (&curve.keys[..], curve.expression)),
+                character.face_clips.iter().map(|span| (span.from, span.to)),
+                length,
+            )?;
         }
         check_count("cues", presentation.cues.len())?;
         check_times("cues", presentation.cues.iter().map(|cue| cue.at), length, true)?;
@@ -274,6 +302,7 @@ mod tests {
 
     const CINEMATIC: &str = include_str!("../test_content/cinematic.timeline.ron");
     const CUTSCENE: &str = include_str!("../test_content/cutscene.timeline.ron");
+    const FACE_LANE: &str = include_str!("../test_content/face_lane.timeline.ron");
 
     fn cook(text: &str) -> Timeline {
         TimelineDocument::from_ron(text).expect("the document reads").cook().expect("it cooks")
@@ -319,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_cook_is_repeatable_and_reads_back() {
-        for text in [CINEMATIC, CUTSCENE] {
+        for text in [CINEMATIC, CUTSCENE, FACE_LANE] {
             let (one, two) = (cook(text).to_cooked().unwrap(), cook(text).to_cooked().unwrap());
             assert_eq!(*one, *two);
             assert_eq!(Timeline::read(&one).expect("what a cook writes reads"), cook(text));
@@ -407,27 +436,29 @@ mod tests {
         assert_eq!(plain.cook().unwrap().simulation.digest(), digest);
     }
 
-    /// M5 C5 and L8: a version 1 document loads as a version 3 one with no faces, looks or focus, and a
-    /// version 2 one with no focus, which is how every committed timeline still loads; a version past this
-    /// build's, or before the first, doesn't.
+    /// M5 C5, L8 and M6 A23: a version 1 document loads as a version 4 one with no faces, looks, focus or face
+    /// lane, a version 2 one with no focus or face lane, and a version 3 one with no face lane; a version past
+    /// this build's, or before the first, doesn't.
     #[test]
     fn a_version_1_document_loads_and_others_are_refused() {
         assert!(CINEMATIC.contains("version: 1,"), "the cinematic is the version 1 document the tests keep");
         let old = TimelineDocument::from_ron(CINEMATIC).expect("version 1 loads");
         assert!(old.characters.iter().all(|track| track.faces.is_empty() && track.looks.is_empty()));
-        for version in ["version: 2,", "version: 3,"] {
-            let current = with(CINEMATIC, "version: 1,", version).expect("and is a version 2 and 3 document");
+        for version in ["version: 2,", "version: 3,", "version: 4,"] {
+            let current =
+                with(CINEMATIC, "version: 1,", version).expect("and is a version 2, 3 and 4 document");
             assert_eq!(current, old, "{version}");
         }
-        for version in ["version: 0,", "version: 4,"] {
+        for version in ["version: 0,", "version: 5,"] {
             let error = with(CINEMATIC, "version: 1,", version).unwrap_err();
             assert!(matches!(error, TimelineError::Document(_)), "{version}: {error}");
         }
-        // Writing it out says version 3, and leaves out the empty tracks and focus an older reader wouldn't
-        // know.
+        // Writing it out says version 4, and leaves out the empty tracks, focus and face lane an older reader
+        // wouldn't know.
         let text = sapphire_serialize::to_ron(&old).unwrap();
-        let unknown = ["faces", "looks", "focus"].iter().any(|field| text.contains(field));
-        assert!(text.contains("version: 3") && !unknown, "{text}");
+        let unknown =
+            ["faces", "looks", "focus", "curves", "face_clips"].iter().any(|field| text.contains(field));
+        assert!(text.contains("version: 4") && !unknown, "{text}");
         assert_eq!(TimelineDocument::from_ron(&text).unwrap(), old);
     }
 
@@ -575,6 +606,97 @@ mod tests {
             ("characters[0].faces[1].at", |c| c.faces[1].at = 0.0),
             ("characters[0].looks[0].look_at", |c| c.looks[0].look_at = Some([0.0, f32::NAN, 0.0])),
             ("characters[0].looks[2].at", |c| c.looks[2].at = 60.0),
+        ];
+        for &(field, tamper) in cases {
+            let mut tampered = good.clone();
+            tamper(&mut tampered.presentation.characters[0]);
+            let bytes = tampered.to_cooked().unwrap();
+            assert_eq!(field_of(Timeline::read(&bytes).unwrap_err()), field);
+        }
+    }
+
+    /// M6 A23: a face lane cooks into the presentation half alone, reading back, its names hashed. (That a version 3
+    /// document reads as before is `tests/digests.rs`' pinned digests and `a_version_1_document_loads_and_others_are_refused`.)
+    #[test]
+    fn a_face_lane_cooks_into_presentation_alone() {
+        let timeline = cook(FACE_LANE);
+        let hero = &timeline.presentation.characters[0];
+        assert_eq!(hero.curves.len(), 2);
+        assert_eq!(hero.curves[0].expression, sapphire_core::Name::new("happy").as_u64());
+        assert_eq!(hero.curves[0].keys[1].ease, crate::Ease::Smooth);
+        assert_eq!(hero.face_clips[0].clip, sapphire_core::Name::new("wince").as_u64());
+        assert_eq!((hero.face_clips[1].from, hero.face_clips[1].to), (2.5, 3.0), "spans may touch");
+        let mut plain = TimelineDocument::from_ron(FACE_LANE).unwrap();
+        plain.characters[0].curves.clear();
+        plain.characters[0].face_clips.clear();
+        assert_eq!(
+            plain.cook().unwrap().simulation,
+            timeline.simulation,
+            "the face lane is presentation alone"
+        );
+        assert_ne!(plain.cook().unwrap().presentation, timeline.presentation);
+    }
+
+    /// M6 A23: what a face lane can't say, refused by its field, in a document and in bytes a pack might hold.
+    #[test]
+    fn a_face_lane_refuses_by_field() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("value: 0.8, ease: Smooth", "value: 1.5, ease: Smooth", "characters[0].curves[0].keys[1].value"),
+            (
+                "value: 0.8, ease: Smooth",
+                "value: -0.1, ease: Smooth",
+                "characters[0].curves[0].keys[1].value",
+            ),
+            ("(at: 3.0, value: 0.8)", "(at: 0.75, value: 0.8)", "characters[0].curves[0].keys[2].at"),
+            ("(at: 3.5, value: 0.0)", "(at: 9.0, value: 0.0)", "characters[0].curves[0].keys[3].at"),
+            ("expression: \"blinkLeft\"", "expression: \"happy\"", "characters[0].curves[1].expression"),
+            ("expression: \"blinkLeft\"", "expression: \"\"", "characters[0].curves[1].expression"),
+            (
+                "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]",
+                "keys: []",
+                "characters[0].curves[1].keys",
+            ),
+            // One key would drive its preset for one instant, which a playhead on a real clock never lands on.
+            (
+                "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]",
+                "keys: [(at: 2.25, value: 1.0)]",
+                "characters[0].curves[1].keys",
+            ),
+            (
+                "(clip: \"wince\", from: 1.5, to: 2.5)",
+                "(clip: \"wince\", from: 1.5, to: 1.5)",
+                "characters[0].face_clips[0].to",
+            ),
+            (
+                "(clip: \"wince\", from: 2.5, to: 3.0)",
+                "(clip: \"wince\", from: 2.0, to: 3.0)",
+                "characters[0].face_clips[1].from",
+            ),
+            (
+                "(clip: \"wince\", from: 2.5, to: 3.0)",
+                "(clip: \"wince\", from: 2.5, to: 5.0)",
+                "characters[0].face_clips[1].to",
+            ),
+            ("(clip: \"wince\", from: 1.5", "(clip: \"\", from: 1.5", "characters[0].face_clips[0].clip"),
+        ];
+        for &(from, to, field) in cases {
+            let error = with(FACE_LANE, from, to).expect_err(to);
+            assert_eq!(field_of(error), field, "{from} → {to}");
+        }
+        let unknown =
+            with(FACE_LANE, "(clip: \"wince\", from: 1.5", "(clip: \"wince\", loops: true, from: 1.5");
+        assert!(matches!(unknown.unwrap_err(), TimelineError::Document(_)));
+
+        let good = cook(FACE_LANE);
+        type Case = (&'static str, fn(&mut CookedCharacter));
+        let cases: &[Case] = &[
+            ("characters[0].curves[0].keys[1].value", |c| c.curves[0].keys[1].value = f32::NAN),
+            ("characters[0].curves[0].keys[2].at", |c| c.curves[0].keys[2].at = 0.0),
+            ("characters[0].curves[1].keys", |c| c.curves[1].keys.clear()),
+            ("characters[0].curves[1].keys", |c| c.curves[1].keys.truncate(1)),
+            ("characters[0].curves[1].expression", |c| c.curves[1].expression = c.curves[0].expression),
+            ("characters[0].face_clips[0].to", |c| c.face_clips[0].to = f32::NAN),
+            ("characters[0].face_clips[1].from", |c| c.face_clips[1].from = 1.0),
         ];
         for &(field, tamper) in cases {
             let mut tampered = good.clone();

@@ -3,7 +3,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::timeline::TimelineDocument",
-//!     version: 3,
+//!     version: 4,
 //!     data: (
 //!         // Where the simulation is let go, in seconds. A blend out runs on past it.
 //!         length: 6.0,
@@ -35,6 +35,10 @@
 //!             faces: [(at: 1.0, expression: "happy", weight: 0.8, blend: 0.3)],
 //!             // Where it looks, in the timeline's space: `None` hands the look back.
 //!             looks: [(at: 0.5, look_at: Some((0.0, 1.5, 2.0))), (at: 4.0, look_at: None)],
+//!             // A preset's weight over time, eased from key to key (the face lane, below).
+//!             curves: [(expression: "happy", keys: [(at: 1.0, value: 0.0), (at: 1.5, value: 0.7, ease: Smooth), (at: 4.0, value: 0.0)])],
+//!             // A clip of morph weights alone, from its start at `from` and held to `to`, over the body's row.
+//!             face_clips: [(clip: "wince", from: 2.0, to: 3.0)],
 //!         )],
 //!         // A row of the cue table: its effects, sounds, shake and screen effect, all at once.
 //!         cues: [(at: 1.0, cue: "bell", place: Some((0.0, 2.0, 0.0)))],
@@ -57,6 +61,7 @@
 //! - **1** (M3 Q1): everything but a character's faces and looks.
 //! - **2** (M5 C5): a character's `faces` and `looks`. Its `role` may name any character a game can find.
 //! - **3** (M5 L8): a camera key's `focus` (see "Focus" below).
+//! - **4** (M6 A23): a character's `curves` and `face_clips` (see "The face lane" below).
 //!
 //! Every addition so far is to the presentation half, as a field that defaults to nothing, so an older
 //! document is a newer one with nothing in it, and [`TimelineDocument`]'s upgrade decodes it as it is.
@@ -79,6 +84,29 @@
 //! same way. Tiers without depth of field (Mobile-Low, and Mobile-High's main view) ignore it. It is
 //! presentation alone, so no digest moves.
 //!
+//! # The face lane
+//!
+//! A character's face takes three kinds of key (M6 A23). [`FaceKey`]s are step holds, as since M5: an
+//! expression from a time on, blended to. [`FaceCurve`]s are a preset's weight over time, key to key by each
+//! key's ease, for a smile that grows under a line and fades. [`FaceClipSpan`]s play a clip of morph weights
+//! alone (a wince, a breath) over whatever the body plays. Curves and clips layer over the face the pose and
+//! the step holds make, by one rule (`sapphire_anim::FaceLayer`):
+//!
+//! - **A curve's preset** shows at the curve's weight in place of what the step holds give it, and a clip's
+//!   morph target at the clip's weight in place of the pose's.
+//! - **The mouth's visemes win while a line speaks:** a curve or clip on the mouth gives way to the line as
+//!   much as it speaks, as a step hold's mouth does, and a curve's mouth override (a smile's, which VRM lets
+//!   shut the mouth) never turns the line's visemes down, so a smile keeps the mouth moving by the line's
+//!   phonemes while its other morphs stay.
+//! - **The blink and the eyes stay the graph's** unless a key names them: a curve of a blink or a look
+//!   preset, or a clip keying their morph targets, takes that family from the graph while it shows.
+//!
+//! A curve has two keys at least, and drives its preset from its first to its last. A clip's span has no
+//! blend: the clip takes its targets at the span's start and lets them go at its end, so a clip whose first or
+//! last frame isn't the pose's jumps there, as a curve that doesn't end on 0 does.
+//!
+//! The lane is presentation alone, so no digest moves, and a document before version 4 reads with none.
+//!
 //! Everything is plain and reflected, so the editor can edit a document by a
 //! reflection path (`camera.keys[1].eye[1]`) and splice the text. Every position is in the timeline's own
 //! space, which whoever plays it places: a cutscene at the zone's origin, a cinematic on who cast it.
@@ -93,12 +121,14 @@ use sapphire_time::TICK_HZ;
 use serde::{Deserialize, Serialize};
 
 use crate::cooked::{
-    Beat, BeatKind, CookedCharacter, CookedCue, CookedFace, CookedPlay, MAX_BEATS, Timeline,
-    TimelinePresentation, TimelineSimulation,
+    Beat, BeatKind, CookedCharacter, CookedCue, CookedCurve, CookedFace, CookedFaceClip, CookedPlay,
+    MAX_BEATS, Timeline, TimelinePresentation, TimelineSimulation,
 };
 
 /// The most entries any list of a timeline may hold.
 pub const MAX_ENTRIES: usize = 1 << 16;
+/// The most curves a character's face lane holds (M6 A23): one each of VRM 1.0's 18 expression presets.
+pub const MAX_FACE_CURVES: usize = 18;
 /// The longest name or key, in bytes.
 pub const MAX_NAME: usize = 256;
 /// The longest timeline, in seconds: an hour is past any cutscene, and keeps a tick well inside a `u32`.
@@ -237,14 +267,15 @@ pub struct TimelineDocument {
 }
 
 impl Versioned for TimelineDocument {
-    /// 1: M3 Q1. 2: M5 C5's faces and looks. 3: M5 L8's focus. See the [module docs](self).
-    const VERSION: u32 = 3;
+    /// 1: M3 Q1. 2: M5 C5's faces and looks. 3: M5 L8's focus. 4: M6 A23's face lane. See the
+    /// [module docs](self).
+    const VERSION: u32 = 4;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            // A version 1 document is a version 3 one with no faces, looks or focus, and a version 2 one
-            // with no focus.
-            1 | 2 => data.decode().map_err(VersionError::Decode),
+            // A version 1 document is a version 4 one with no faces, looks, focus or face lane, a version 2
+            // one with no focus or face lane, and a version 3 one with no face lane.
+            1..=3 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -387,6 +418,40 @@ pub struct CharacterTrack {
     /// it looks where it would have.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<LookKey>,
+    /// Presets' weights over time (M6 A23; the module docs' "The face lane"), each preset at most once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub curves: Vec<FaceCurve>,
+    /// Clips of morph weights alone, played over whatever body row plays (M6 A23), by strictly later,
+    /// non-overlapping times.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_clips: Vec<FaceClipSpan>,
+}
+
+/// A preset's weight over time (M6 A23): keys of 0 to 1, each arrived at by its ease, where a [`FaceKey`] holds
+/// until the next. It drives its preset from its first key's time to its last's, and outside them leaves it to
+/// the rest of the face, so a curve that doesn't end on 0 lets go with a jump. Over the face its pose and its
+/// [`FaceKey`]s make, by the rule in the module docs' "The face lane".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::timeline"]
+#[serde(deny_unknown_fields)]
+pub struct FaceCurve {
+    /// A VRM 1.0 expression preset, by its name, as a [`FaceKey`]'s `expression`. The cook refuses any other.
+    pub expression: String,
+    /// At least one, by strictly later times, each `value` a weight of 0 to 1.
+    pub keys: Vec<ScalarKey>,
+}
+
+/// A clip of morph weights alone over a span (M6 A23), played from its start at `from` and held at its end
+/// until `to`, while the body plays whatever its row or graph does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::timeline"]
+#[serde(deny_unknown_fields)]
+pub struct FaceClipSpan {
+    /// A clip block of the character's animation graph, by its name, which is what binds and loads it, as a
+    /// play's `row` names a row of it. The stage refuses one that keys a joint or doesn't fit the mesh.
+    pub clip: String,
+    pub from: f32,
+    pub to: f32,
 }
 
 /// How long a face takes to change when its key doesn't say, in seconds.
@@ -805,6 +870,56 @@ pub(crate) fn check_face(field: &str, weight: f32, blend: f32) -> Result<(), Tim
     check_time(|| format!("{field}.blend"), blend, MAX_BLEND)
 }
 
+/// A character's face lane (M6 A23): each curve's preset named once, its keys in order and weights of 0 to 1,
+/// and its clips' spans in order, not overlapping.
+pub(crate) fn check_face_lane<'a>(
+    field: &str,
+    curves: impl ExactSizeIterator<Item = (&'a [ScalarKey], u64)>,
+    clips: impl ExactSizeIterator<Item = (f32, f32)>,
+    length: f32,
+) -> Result<(), TimelineError> {
+    let list = format!("{field}.curves");
+    if curves.len() > MAX_FACE_CURVES {
+        let problem = format!("{} curves, past one each of the {MAX_FACE_CURVES} presets", curves.len());
+        return Err(TimelineError::invalid(list, problem));
+    }
+    let mut named = BTreeSet::new();
+    for (index, (keys, expression)) in curves.enumerate() {
+        if !named.insert(expression) {
+            let problem = "its preset has a curve already";
+            return Err(TimelineError::invalid(format!("{list}[{index}].expression"), problem));
+        }
+        let keys_field = format!("{list}[{index}].keys");
+        check_count(&keys_field, keys.len())?;
+        if keys.len() < 2 {
+            return Err(TimelineError::invalid(
+                keys_field,
+                "a curve has two keys at least, its start and its end",
+            ));
+        }
+        check_times(&keys_field, keys.iter().map(|key| key.at), length, false)?;
+        for (at, key) in keys.iter().enumerate() {
+            check_time(|| format!("{keys_field}[{at}].value"), key.value, 1.0)?;
+        }
+    }
+    let list = format!("{field}.face_clips");
+    check_count(&list, clips.len())?;
+    let mut last = None;
+    for (at, (from, to)) in clips.enumerate() {
+        check_time(|| format!("{list}[{at}].from"), from, length)?;
+        check_time(|| format!("{list}[{at}].to"), to, length)?;
+        if to <= from {
+            return Err(TimelineError::invalid(format!("{list}[{at}].to"), "it ends after it starts"));
+        }
+        if last.is_some_and(|last| from < last) {
+            let problem = "it starts before the one before it ends";
+            return Err(TimelineError::invalid(format!("{list}[{at}].from"), problem));
+        }
+        last = Some(to);
+    }
+    Ok(())
+}
+
 pub(crate) fn check_looks(field: &str, looks: &[LookKey], length: f32) -> Result<(), TimelineError> {
     check_count(field, looks.len())?;
     check_times(field, looks.iter().map(|key| key.at), length, false)?;
@@ -958,6 +1073,18 @@ impl TimelineDocument {
                 check_face(&format!("{faces}[{at}]"), key.weight, key.blend)?;
             }
             check_looks(&format!("characters[{index}].looks"), &track.looks, self.length)?;
+            for (at, curve) in track.curves.iter().enumerate() {
+                check_name(|| format!("characters[{index}].curves[{at}].expression"), &curve.expression)?;
+            }
+            for (at, span) in track.face_clips.iter().enumerate() {
+                check_name(|| format!("characters[{index}].face_clips[{at}].clip"), &span.clip)?;
+            }
+            check_face_lane(
+                &format!("characters[{index}]"),
+                track.curves.iter().map(|curve| (&curve.keys[..], Name::new(&curve.expression).as_u64())),
+                track.face_clips.iter().map(|span| (span.from, span.to)),
+                self.length,
+            )?;
         }
         Ok(())
     }
@@ -1073,6 +1200,23 @@ impl TimelineDocument {
                             })
                             .collect(),
                         looks: track.looks.clone(),
+                        curves: track
+                            .curves
+                            .iter()
+                            .map(|curve| CookedCurve {
+                                expression: Name::new(&curve.expression).as_u64(),
+                                keys: curve.keys.clone(),
+                            })
+                            .collect(),
+                        face_clips: track
+                            .face_clips
+                            .iter()
+                            .map(|span| CookedFaceClip {
+                                clip: Name::new(&span.clip).as_u64(),
+                                from: span.from,
+                                to: span.to,
+                            })
+                            .collect(),
                     })
                     .collect(),
                 cues: self

@@ -3,7 +3,7 @@
 // `--arena --timeline 455708fd-5c63-4cf4-98b6-1c0921bf8213`. Q3 brings the real cutscene.
 (
     type: "sapphire::timeline::TimelineDocument",
-    version: 1,
+    version: 4,
     data: (
         length: 4.0,
         clock: Real,

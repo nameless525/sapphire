@@ -32,6 +32,15 @@ const PINNED: &[(&str, &str, u64)] = &[
     ("cutscene", include_str!("../test_content/cutscene.timeline.ron"), 14_018_787_872_005_434_949),
 ];
 
+/// M6 A23: every shipped timeline says version 4. That they read as they did is the pinned digests' below, since
+/// version 4 added only the face lane, which none of them keys.
+#[test]
+fn every_shipped_timeline_says_version_4() {
+    for &(name, text, _) in &PINNED[..4] {
+        assert!(text.contains("\n    version: 4,\n"), "{name} is shipped at version 4");
+    }
+}
+
 #[test]
 fn every_committed_timelines_digest_is_pinned() {
     let found: Vec<(&str, u64)> = PINNED

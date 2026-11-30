@@ -19,8 +19,9 @@ use crate::cache::Stage;
 pub const IMPORTER: Stage = Stage { name: "timeline document", version: 1 };
 
 /// The `.stimeline` writer. Bump the version whenever it changes output for the same document. 2: M5 C5's
-/// faces and looks (`Timeline` version 2). 3: M5 L8's focus on the camera's keys (`Timeline` version 3).
-pub const COOKER: Stage = Stage { name: "stimeline", version: 3 };
+/// faces and looks (`Timeline` version 2). 3: M5 L8's focus on the camera's keys (`Timeline` version 3). 4: M6
+/// A23's face lane (`Timeline` version 4).
+pub const COOKER: Stage = Stage { name: "stimeline", version: 4 };
 
 /// What a timeline source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".timeline.ron";
@@ -56,15 +57,18 @@ pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 
-/// Cooks a document's bytes. A face key's expression must be a preset ([`ExpressionPreset`]), which the
-/// timeline's own checks can't say: that crate is beneath the one that knows them.
+/// Cooks a document's bytes. A face key's or a face curve's expression must be a preset ([`ExpressionPreset`]),
+/// which the timeline's own checks can't say: that crate is beneath the one that knows them. A face clip's is a
+/// clip of the role's graph, which only whoever casts the role knows, as a play's row is.
 pub fn cook(bytes: &[u8]) -> Result<Vec<u8>, TimelineCookError> {
     let document = TimelineDocument::from_ron(std::str::from_utf8(bytes)?)?;
     for (index, track) in document.characters.iter().enumerate() {
-        for (at, key) in track.faces.iter().enumerate() {
-            if ExpressionPreset::from_name(&key.expression).is_none() {
-                let field = format!("characters[{index}].faces[{at}].expression");
-                return Err(TimelineCookError::Expression { field, name: key.expression.clone() });
+        let faces = track.faces.iter().enumerate().map(|(at, key)| (("faces", at), &key.expression));
+        let curves = track.curves.iter().enumerate().map(|(at, curve)| (("curves", at), &curve.expression));
+        for ((list, at), expression) in faces.chain(curves) {
+            if ExpressionPreset::from_name(expression).is_none() {
+                let field = format!("characters[{index}].{list}[{at}].expression");
+                return Err(TimelineCookError::Expression { field, name: expression.clone() });
             }
         }
     }
@@ -120,6 +124,8 @@ mod tests {
 
     const CUTSCENE: &[u8] =
         include_bytes!("../../../crates/sapphire_timeline/test_content/cutscene.timeline.ron");
+    const FACE_LANE: &[u8] =
+        include_bytes!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
 
     #[test]
     fn a_source_is_known_by_its_whole_suffix() {
@@ -161,5 +167,16 @@ mod tests {
         let message =
             cook(text.replacen("\"surprised\"", "\"Surprised\"", 1).as_bytes()).unwrap_err().to_string();
         assert!(message.contains("`characters[0].faces[1].expression`"), "{message}");
+    }
+
+    /// M6 A23: a face curve's preset is refused by its field as a face key's is.
+    #[test]
+    fn a_curve_that_is_no_preset_is_refused_with_its_field() {
+        let text = std::str::from_utf8(FACE_LANE).unwrap();
+        assert!(cook(text.as_bytes()).is_ok());
+        let message = cook(text.replacen("\"blinkLeft\"", "\"wink\"", 1).as_bytes()).unwrap_err().to_string();
+        assert!(message.contains("`characters[0].curves[1].expression`"), "{message}");
+        let message = cook(text.replacen("\"relaxed\"", "\"calm\"", 1).as_bytes()).unwrap_err().to_string();
+        assert!(message.contains("`characters[0].faces[0].expression`"), "{message}");
     }
 }

@@ -12,7 +12,7 @@
 // are keys of `content/loc/*/cutscenes.ftl`, in English and Japanese.
 (
     type: "sapphire::timeline::TimelineDocument",
-    version: 1,
+    version: 4,
     data: (
         length: 9.0,
         clock: Real,

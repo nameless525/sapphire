@@ -1,0 +1,26 @@
+// A synthetic cutscene of the face lane (M6 A23), for the tests of curves and face clips: the hero smiles under
+// a line, as a curve that grows and fades, and winces by a face clip over the row it plays. Version 4.
+(
+    type: "sapphire::timeline::TimelineDocument",
+    version: 4,
+    data: (
+        length: 4.0,
+        clock: Real,
+        characters: [
+            (
+                role: "hero",
+                plays: [(row: "wave", from: 0.5, to: 3.5)],
+                faces: [(at: 0.0, expression: "relaxed", weight: 0.5)],
+                curves: [
+                    (
+                        expression: "happy",
+                        keys: [(at: 0.5, value: 0.0), (at: 1.0, value: 0.8, ease: Smooth), (at: 3.0, value: 0.8), (at: 3.5, value: 0.0)],
+                    ),
+                    (expression: "blinkLeft", keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]),
+                ],
+                face_clips: [(clip: "wince", from: 1.5, to: 2.5), (clip: "wince", from: 2.5, to: 3.0)],
+            ),
+        ],
+        subtitles: [(from: 0.5, to: 3.5, key: "intro-first-line", speaker: Some("hero-name"))],
+    ),
+)

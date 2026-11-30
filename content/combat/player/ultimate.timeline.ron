@@ -26,7 +26,7 @@
 // C-7): drawing back further left lost the cloth's but made the post's two in a second.
 (
     type: "sapphire::timeline::TimelineDocument",
-    version: 1,
+    version: 4,
     data: (
         length: 2.4,
         clock: Steps,

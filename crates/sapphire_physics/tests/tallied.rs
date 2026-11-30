@@ -66,3 +66,64 @@ fn a_thousand_tallied_rays_leave_the_worlds_stats_unchanged() {
     assert_eq!(tally.rays, 1_000);
     assert!(tally.narrow_tests > 0);
 }
+
+/// Queries run through `uncounted_for_presentation` (M6 A20) find what they would otherwise and leave the
+/// stats as they were, what was counted before them included.
+#[test]
+fn uncounted_queries_leave_the_worlds_stats_as_they_were() {
+    let world = world();
+    world.take_stats();
+    for (origin, direction, reach) in rays(10) {
+        world.cast_ray(origin, direction, reach, &FILTERS[0]);
+    }
+    let before = world.take_stats();
+    for (origin, direction, reach) in rays(10) {
+        world.cast_ray(origin, direction, reach, &FILTERS[0]);
+    }
+    let hits = world.uncounted_for_presentation(|world| {
+        rays(1_000)
+            .into_iter()
+            .map(|(origin, direction, reach)| world.cast_ray(origin, direction, reach, &FILTERS[0]))
+            .collect::<Vec<_>>()
+    });
+    let counted: Vec<_> = rays(1_000)
+        .into_iter()
+        .map(|(origin, direction, reach)| world.cast_ray(origin, direction, reach, &FILTERS[0]))
+        .collect();
+    assert_eq!(hits, counted, "the same hits, counted or not");
+    world.take_stats();
+    for (origin, direction, reach) in rays(10) {
+        world.cast_ray(origin, direction, reach, &FILTERS[0]);
+    }
+    world.uncounted_for_presentation(|world| {
+        for (origin, direction, reach) in rays(1_000) {
+            world.cast_ray(origin, direction, reach, &FILTERS[0]);
+        }
+    });
+    assert_eq!(world.take_stats(), before, "only the ten counted rays");
+}
+
+/// Queries that unwind out of `uncounted_for_presentation` leave the stats as they were too: its guard puts
+/// them back on the way out, as a `dev` build's or a test's caught panic would leave them.
+#[test]
+fn uncounted_queries_that_panic_leave_the_worlds_stats_as_they_were() {
+    let world = world();
+    world.take_stats();
+    for (origin, direction, reach) in rays(10) {
+        world.cast_ray(origin, direction, reach, &FILTERS[0]);
+    }
+    let before = world.take_stats();
+    for (origin, direction, reach) in rays(10) {
+        world.cast_ray(origin, direction, reach, &FILTERS[0]);
+    }
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.uncounted_for_presentation(|world| {
+            for (origin, direction, reach) in rays(1_000) {
+                world.cast_ray(origin, direction, reach, &FILTERS[0]);
+            }
+            panic!("a query panics after its casts");
+        })
+    }));
+    assert!(unwound.is_err(), "it panicked");
+    assert_eq!(world.take_stats(), before, "only the ten counted rays");
+}

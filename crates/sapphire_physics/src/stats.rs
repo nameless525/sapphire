@@ -62,6 +62,48 @@ impl Counters {
         counter.fetch_add(amount, Relaxed);
     }
 
+    /// Every counter, named by destructuring so a new one can't be left out.
+    fn all(&self) -> [&AtomicU32; 11] {
+        let Self {
+            moves,
+            move_sweeps,
+            move_hits,
+            overlaps_resolved,
+            overlaps_unresolved,
+            ray_casts,
+            shape_casts,
+            overlap_queries,
+            penetration_queries,
+            narrow_tests,
+            results_dropped,
+        } = self;
+        [
+            moves,
+            move_sweeps,
+            move_hits,
+            overlaps_resolved,
+            overlaps_unresolved,
+            ray_casts,
+            shape_casts,
+            overlap_queries,
+            penetration_queries,
+            narrow_tests,
+            results_dropped,
+        ]
+    }
+
+    /// Every count as it stands, for [`Self::restore`].
+    pub(crate) fn snapshot(&self) -> [u32; 11] {
+        self.all().map(|counter| counter.load(Relaxed))
+    }
+
+    /// Puts back what [`Self::snapshot`] saw.
+    pub(crate) fn restore(&self, saved: [u32; 11]) {
+        for (counter, value) in self.all().into_iter().zip(saved) {
+            counter.store(value, Relaxed);
+        }
+    }
+
     pub(crate) fn take(&self, statics: u32, bodies: u32) -> PhysicsStats {
         let take = |counter: &AtomicU32| counter.swap(0, Relaxed);
         PhysicsStats {

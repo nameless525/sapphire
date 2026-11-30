@@ -359,6 +359,27 @@ impl PhysicsWorld {
         self.counters.take(self.statics.len() as u32, self.bodies.len() as u32)
     }
 
+    /// Runs `queries` on this world and leaves what [`Self::take_stats`] reports as it was before them: for
+    /// presentation that asks the simulation's own probes what they'd find between fixed steps (M6 A20's traversal
+    /// views), which casts through [`Self::cast_ray`] and the shape casts rather than a [`crate::RayTally`]. The
+    /// counts are put back, not subtracted, so a query made meanwhile by anyone else holding the world goes uncounted
+    /// too: call it where nothing else is querying, as between a simulation's steps, which take the world mutably.
+    /// They're put back if `queries` unwinds, too.
+    ///
+    /// Presentation's alone: the simulation never calls it. The benches and tests hold a fixed step's casts to
+    /// their budgets by [`PhysicsStats`], so a step that ran its own casts in here would hide them from both.
+    pub fn uncounted_for_presentation<R>(&self, queries: impl FnOnce(&Self) -> R) -> R {
+        /// Puts the counts back when dropped, on return or unwind.
+        struct Restore<'a>(&'a Counters, [u32; 11]);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.restore(self.1);
+            }
+        }
+        let _restore = Restore(&self.counters, self.counters.snapshot());
+        queries(self)
+    }
+
     /// Trades its static colliders for `other`'s, bodies staying where they are: a change of zone between
     /// two steps, which asks whatever's overlapping anything new to sort that out by moving. Allocates nothing.
     pub fn swap_statics(&mut self, other: &mut Self) {

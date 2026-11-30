@@ -892,6 +892,48 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.voice.add(lines)
     }
 
+    /// Takes one language's voice lines out of the mixer (M6 U13b: its pack is to be deleted), with every voice they
+    /// play, stopped at once as [`Self::stop_voices`] stops them (the conversation's line too, if it's one of theirs),
+    /// their cues, and each sound and mouth curve no cue left uses. A streamed sound's cooked file goes from the
+    /// backend here, and from a stream playing it when its ring is let go. The language stays chosen, so the next
+    /// line asked for in it is the base language's, counted in `lines_in_base`. Whether it had lines. Load-time work,
+    /// on the caller's thread: the audio thread only finishes the stopped voices.
+    pub fn remove_voice_lines(&mut self, locale: &str) -> bool {
+        let Some(mut cues) = self.voice.remove(locale) else { return false };
+        // A cue another language's line names stays.
+        cues.retain(|&cue| !self.voice.speaks_by(cue));
+        for index in 0..self.voices.len() {
+            if cues.contains(&self.voices[index].cue) {
+                self.end_voice(index, STOP_FADE);
+            }
+        }
+        self.voices.retain(|voice| !cues.contains(&voice.cue));
+        if let Some(speech) = &mut self.speech
+            && speech.voice.is_some_and(|(id, _)| self.voices.iter().all(|voice| voice.id != id))
+        {
+            speech.voice = None;
+        }
+        let mut sounds: Vec<AssetId> = Vec::new();
+        for cue in &cues {
+            if let Some((cue, _)) = self.cues.remove(cue) {
+                sounds.extend(cue.sounds());
+            }
+        }
+        sounds.sort_unstable();
+        sounds.dedup();
+        let kept: HashSet<AssetId> = self.cues.values().flat_map(|(cue, _)| cue.sounds()).collect();
+        for sound in sounds.into_iter().filter(|sound| !kept.contains(sound)) {
+            self.backend.remove_sound(sound);
+            self.lengths.remove(&sound);
+            self.streamed.remove(&sound);
+            self.mouths.remove(&sound);
+        }
+        self.stats.decoded_bytes = self.backend.decoded_bytes();
+        self.stats.streams = self.backend.streams();
+        tracing::info!(target: LOG_TARGET, locale, cues = cues.len(), "a voice language's lines left the mixer");
+        true
+    }
+
     /// Chooses the voice language, apart from the text's; whether any lines are in it. The next line asked for
     /// is routed by it, and a line already playing plays on to its end in the language it started in.
     pub fn set_voice_language(&mut self, locale: &str) -> bool {
@@ -3023,6 +3065,33 @@ mod tests {
         say(&mut system, won, &mut rng);
         assert_eq!(started_sounds(&system.backend_mut().take_calls()), [WON]);
         assert_eq!(line_counts(&system), (2, 1, 0));
+    }
+
+    /// M6 U13b: a language's lines taken out while one of them plays stop it at once, take its cue and sound out of
+    /// the mixer (and nothing English uses), and the next line asked for in the language still chosen is the
+    /// base's, counted, with no restart.
+    #[test]
+    fn a_removed_language_stops_its_voices_and_its_lines_fall_back_to_the_base() {
+        let mut system = bilingual();
+        let mut rng = CueRng::new(1);
+        assert!(system.set_voice_language("ja"));
+        say(&mut system, greet(1, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_B]);
+        assert_eq!(system.speaking().map(|speaking| speaking.sound), Some(SOUND_B));
+
+        assert!(system.remove_voice_lines("ja"));
+        let calls = system.backend_mut().take_calls();
+        assert_eq!(stopped(&calls), [(VoiceSlot(0), STOP_FADE)], "{calls:?}");
+        assert!(calls.contains(&MockCall::RemoveSound(SOUND_B)), "{calls:?}");
+        assert!(!calls.iter().any(|call| matches!(call, MockCall::RemoveSound(sound) if *sound != SOUND_B)));
+        assert_eq!(system.speaking(), None, "the conversation's Japanese line is cut");
+        assert!(!system.voice_route().has("ja") && system.voice_route().has("en"));
+        assert!(!system.remove_voice_lines("ja"), "nothing left to take out");
+
+        // The language stays chosen; a new showing of the line speaks English's take, counted as the base's.
+        say(&mut system, greet(2, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_A]);
+        assert_eq!(line_counts(&system), (1, 1, 0));
     }
 
     /// Three seconds of sound: long enough to wait virtual.

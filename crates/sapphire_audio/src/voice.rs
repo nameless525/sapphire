@@ -127,6 +127,29 @@ impl VoiceRoute {
         self.chosen.is_some()
     }
 
+    /// Takes one language's lines out (M6 U13b: its pack deleted), keeping which language is chosen and which is the
+    /// base, so a line asked for in it from then on falls back as a line it lacks does: the cues its lines named,
+    /// or `None` if no table speaks it. Load-time work.
+    pub fn remove(&mut self, locale: &str) -> Option<Vec<AssetId>> {
+        let index = self.languages.iter().position(|language| language.locale == locale)?;
+        let removed = self.languages.remove(index);
+        self.choose();
+        let mut cues: Vec<AssetId> = removed.lines.into_values().collect();
+        cues.sort_unstable();
+        cues.dedup();
+        Some(cues)
+    }
+
+    /// Whether any language's line is spoken by `cue`.
+    pub fn speaks_by(&self, cue: AssetId) -> bool {
+        self.languages.iter().any(|language| language.lines.values().any(|&line| line == cue))
+    }
+
+    /// Whether a table speaks `locale`.
+    pub fn has(&self, locale: &str) -> bool {
+        self.languages.iter().any(|language| language.locale == locale)
+    }
+
     /// The language lines are spoken in, if a table speaks the one chosen.
     pub fn language(&self) -> Option<&str> {
         self.chosen.map(|index| self.languages[index].locale.as_str())

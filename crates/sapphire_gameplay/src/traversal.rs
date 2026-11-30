@@ -90,6 +90,20 @@
 //! none of its own (a set that climbs first looks for a face, A16a's one ray, counted in `climb_casts`), and a
 //! gliding tick none of its own: [`crate::SimStats::glide_casts`] counts the opening rays. The
 //! controller ends a glide on landing, when a move takes the stick and when stamina runs out.
+//!
+//! # Drawing the probes (M6 A20)
+//!
+//! What a press would find is presentation's to show, through the same functions the systems call, on the
+//! simulation's own world between steps: [`probe_traced`] reports each cast [`probe`] makes as a [`ProbeCast`];
+//! [`grab_ray`] and [`glide_ray`] are the rays a grab and a glide's opening cast, and a hold's is [`hands`] into
+//! [`into_face`] of its normal for [`hand_reach`], each met through [`climbable_face`] or [`ledge_filter`]. A caller
+//! casts them inside [`PhysicsWorld::uncounted_for_presentation`], so the next step's stats don't count them;
+//! nothing they find reaches the simulation.
+//!
+//! The view that draws them, `game_combat::traversal_views` (a `dev` build's), also repeats what these systems
+//! ask before they cast: who presses (`find_ledges`' and `climb_and_glide`'s gates), which mantle a height
+//! takes (`mantle_for` past [`HEIGHT_SLACK`]), and the press's precedence (a ledge before a grab, a grab before a
+//! glide). A change to any of them here changes it there.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -103,9 +117,10 @@ use crate::TraversalMode;
 use crate::actions::{Buttons, Controls};
 use crate::actors::ActorTable;
 use crate::controller::{
-    CharacterController, CharacterWorld, GroundMode, Lip, ResolvedProfile, actor_body, climbable_face,
-    drop_glide, grab, hands, into_face, let_go, open_glide, wants_up,
+    CharacterController, CharacterWorld, GroundMode, Lip, ResolvedProfile, actor_body, drop_glide, grab,
+    let_go, open_glide, wants_up,
 };
+pub use crate::controller::{climbable_face, hand_reach, hands, into_face};
 use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner};
 use crate::party::Party;
@@ -171,13 +186,39 @@ pub(crate) struct TraversalStats {
     pub(crate) glides_started: u64,
 }
 
-/// Static scenery is a ledge; characters and blockers aren't.
-fn ledge_filter() -> QueryFilter {
+/// What a ledge's rays and a glide's opening ray meet: static scenery is a ledge; characters and blockers aren't.
+#[must_use]
+pub fn ledge_filter() -> QueryFilter {
     QueryFilter::new(Group::World.mask())
 }
 
 const fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
+}
+
+/// A press's grab ray (M6 A20) for a fighter whose feet are at `feet`, facing `yaw`: from its hands along its
+/// facing, as far as they reach. What `climb_and_glide` casts through [`climbable_face`], and a view draws.
+#[must_use]
+pub fn grab_ray(profile: &ResolvedProfile, feet: Vec3, yaw: f32) -> (Vec3, Vec3, f32) {
+    let center = feet + profile.feet_to_center();
+    (hands(profile, center), det::direction_from_yaw(yaw), hand_reach(profile))
+}
+
+/// A glide's opening ray (M6 A20) for a fighter whose feet are at `feet`: straight down for the profile's
+/// `glide_min_height`. A press opens a glide only when it meets nothing through [`ledge_filter`].
+#[must_use]
+pub fn glide_ray(profile: &ResolvedProfile, feet: Vec3) -> (Vec3, Vec3, f32) {
+    (feet, Vec3::NEG_Y, profile.authored().glide_min_height)
+}
+
+/// One cast a ledge's [`probe`] made, as [`probe_traced`] reports it (M6 A20): what a view draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProbeCast {
+    /// A ray from `from` along `direction` (a unit long) for `reach`, and where it met a ledge's scenery, if it did.
+    Ray { from: Vec3, direction: Vec3, reach: f32, hit: Option<Vec3> },
+    /// The fighter's own capsule, lifted by `lift` from where it stands and swept along `direction` (a unit long,
+    /// or zero when `reach` is) for `reach`, and whether it had the room.
+    Capsule { lift: Vec3, direction: Vec3, reach: f32, clear: bool },
 }
 
 /// Looks for a ledge in front of a fighter whose feet are at `feet`, facing `yaw` and moving at `velocity`:
@@ -194,6 +235,24 @@ pub fn probe(
     vault_apex: Option<f32>,
     casts: &mut u32,
 ) -> Result<Ledge, Refused> {
+    probe_traced(world, body, feet, yaw, velocity, profile, vault_apex, casts, &mut |_| {})
+}
+
+/// [`probe`], telling `trace` of each cast as it makes it, in order: for a view of the probes (M6 A20), which runs it
+/// on the simulation's world between steps inside [`PhysicsWorld::uncounted_for_presentation`]. What it finds is
+/// what [`probe`] would.
+#[allow(clippy::too_many_arguments, reason = "a probe reads the fighter's whole standing")]
+pub fn probe_traced(
+    world: &PhysicsWorld,
+    body: BodyId,
+    feet: Vec3,
+    yaw: f32,
+    velocity: Vec3,
+    profile: &ResolvedProfile,
+    vault_apex: Option<f32>,
+    casts: &mut u32,
+    trace: &mut impl FnMut(ProbeCast),
+) -> Result<Ledge, Refused> {
     let p = profile.authored();
     let forward = det::direction_from_yaw(yaw);
     let lowest = p.mantle_min_height.max(p.step_height);
@@ -201,7 +260,10 @@ pub fn probe(
 
     *casts += 1;
     let knee = feet + Vec3::Y * (lowest * 0.5);
-    let face = world.cast_ray(knee, forward, p.radius + REACH, &ledge_filter()).ok_or(Refused::NoFace)?;
+    let reach = p.radius + REACH;
+    let face = world.cast_ray(knee, forward, reach, &ledge_filter());
+    trace(ProbeCast::Ray { from: knee, direction: forward, reach, hit: face.map(|face| face.point) });
+    let face = face.ok_or(Refused::NoFace)?;
     let into = flat(-face.normal).try_normalize().ok_or(Refused::NoFace)?;
     if profile.walkable(face.normal) {
         return Err(Refused::NoFace);
@@ -217,7 +279,9 @@ pub fn probe(
     let above = highest + HEIGHT_SLACK + CLEARANCE;
     *casts += 1;
     let from = Vec3::new(stand.x, feet.y + above, stand.z);
-    let top = world.cast_ray(from, Vec3::NEG_Y, above - lowest * 0.5, &ledge_filter());
+    let reach = above - lowest * 0.5;
+    let top = world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
+    trace(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: top.map(|top| top.point) });
     // A ray starting inside something has met a ledge taller than any mantle.
     let top = top.filter(|top| top.distance > 0.0 && profile.walkable(top.normal)).ok_or(Refused::Height)?;
     let height = above - top.distance;
@@ -237,7 +301,9 @@ pub fn probe(
     let vault_apex = vault_apex.filter(|_| running && height <= p.vault_max_height + HEIGHT_SLACK);
     let rise = vault_apex.map_or(lift, |apex| lift.max(apex));
     *casts += 1;
-    if !matches!(world.cast_body(body, Vec3::ZERO, Vec3::Y, rise), Ok(None)) {
+    let clear = matches!(world.cast_body(body, Vec3::ZERO, Vec3::Y, rise), Ok(None));
+    trace(ProbeCast::Capsule { lift: Vec3::ZERO, direction: Vec3::Y, reach: rise, clear });
+    if !clear {
         return Err(Refused::NoRoom);
     }
 
@@ -248,12 +314,14 @@ pub fn probe(
         let near = beyond - into * (p.radius + 2.0 * p.skin);
         let from = Vec3::new(near.x, feet.y + lift, near.z);
         *casts += 1;
-        let far = world.cast_ray(from, Vec3::NEG_Y, lift + p.step_height, &ledge_filter());
+        let reach = lift + p.step_height;
+        let far = world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
+        trace(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: far.map(|far| far.point) });
         let landing = far
             .filter(|far| far.distance > 0.0 && profile.walkable(far.normal))
             .map(|far| from.y - far.distance);
         if let Some(landing) = landing.filter(|&landing| landing <= feet.y + height - lowest + HEIGHT_SLACK) {
-            go_over(world, body, feet, beyond, rise, casts)?;
+            go_over(world, body, feet, beyond, rise, casts, trace)?;
             return Ok(Ledge {
                 kind: LedgeKind::Vault,
                 height,
@@ -261,7 +329,7 @@ pub fn probe(
             });
         }
     }
-    go_over(world, body, feet, stand, lift, casts)?;
+    go_over(world, body, feet, stand, lift, casts, trace)?;
     let target = Vec3::new(stand.x, feet.y + lift, stand.z);
     Ok(Ledge { kind: LedgeKind::Mantle, height, target })
 }
@@ -274,17 +342,21 @@ fn go_over(
     to: Vec3,
     lift: f32,
     casts: &mut u32,
+    trace: &mut impl FnMut(ProbeCast),
 ) -> Result<(), Refused> {
     let across = to - flat(feet);
     *casts += 1;
-    match world.cast_body(body, Vec3::Y * lift, across, across.length()) {
-        Ok(None) => Ok(()),
-        _ => Err(Refused::NoRoom),
-    }
+    let reach = across.length();
+    let clear = matches!(world.cast_body(body, Vec3::Y * lift, across, reach), Ok(None));
+    let direction = across.try_normalize().unwrap_or(Vec3::ZERO);
+    trace(ProbeCast::Capsule { lift: Vec3::Y * lift, direction, reach, clear });
+    if clear { Ok(()) } else { Err(Refused::NoRoom) }
 }
 
-/// How high a vault's table lifts the root over where it starts: the room it needs over the fighter.
-fn vault_apex(vault: &Move) -> f32 {
+/// How high a vault's table lifts the root over where it starts: the room it needs over the fighter, and what
+/// [`probe`]'s `vault_apex` asks.
+#[must_use]
+pub fn vault_apex(vault: &Move) -> f32 {
     vault.tables.root_samples().iter().fold(0.0, |apex, sample| det::max(apex, sample.translation[1]))
 }
 
@@ -482,12 +554,9 @@ fn grab_ahead(
     if spent(profile, controller) {
         return false;
     }
-    let forward = det::direction_from_yaw(transform.yaw);
-    let center = transform.position + profile.feet_to_center();
-    let reach = profile.authored().radius + profile.authored().climb_reach;
+    let (from, forward, reach) = grab_ray(profile, transform.position, transform.yaw);
     stats.climb_casts += 1;
-    let Some(face) = climbable_face(characters.physics(), profile, hands(profile, center), forward, reach)
-    else {
+    let Some(face) = climbable_face(characters.physics(), profile, from, forward, reach) else {
         return false;
     };
     if forward.dot(into_face(face.normal)) < APPROACH_COS {
@@ -531,8 +600,8 @@ fn glide_press(
         return;
     }
     stats.glide_casts += 1;
-    let height = profile.authored().glide_min_height;
-    if characters.physics().cast_ray(transform.position, Vec3::NEG_Y, height, &ledge_filter()).is_some() {
+    let (from, down, height) = glide_ray(profile, transform.position);
+    if characters.physics().cast_ray(from, down, height, &ledge_filter()).is_some() {
         return;
     }
     open_glide(&mut controller.state, profile);

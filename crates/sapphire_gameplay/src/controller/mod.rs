@@ -115,7 +115,8 @@ use sapphire_math::{Vec2, Vec3};
 use sapphire_physics::{BodyId, PhysicsWorld};
 use sapphire_time::{SimDuration, Stopwatch};
 
-pub(crate) use climb::{face as climbable_face, grab, hands, into_face, let_go, wants_up};
+pub use climb::{face as climbable_face, hand_reach, hands, into_face};
+pub(crate) use climb::{grab, let_go, wants_up};
 pub use glide::TURN_RATE as GLIDE_TURN_RATE;
 pub(crate) use glide::{drop as drop_glide, open as open_glide};
 pub use profile::ResolvedProfile;

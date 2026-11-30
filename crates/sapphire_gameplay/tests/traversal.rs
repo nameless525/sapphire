@@ -4,7 +4,7 @@
 //! jumps. The same ledge reached at half and twice the clock's speed ends in the same place.
 
 use sapphire_core::Name;
-use sapphire_gameplay::traversal::{self, LedgeKind, Refused};
+use sapphire_gameplay::traversal::{self, LedgeKind, ProbeCast, Refused};
 use sapphire_gameplay::{
     ActorActions, ActorId, ActorSpawn, Buttons, GroundMode, SimConfig, Simulation, Stick, TickActions,
     WarpTarget, actor_body, replay,
@@ -133,13 +133,26 @@ const VAULT_APEX: f32 = 1.3;
 const RUNNING: f32 = 6.0;
 
 /// Asks the probe about `statics` with the heroine before them at `degrees`, moving at `speed` along her facing,
-/// on `profile`: what it found and how many casts it made.
+/// on `profile`: what it found and how many casts it made. The traced probe (M6 A20), run where the world's stats
+/// don't count it, finds the same, and tells of each cast.
 fn probe_before(
     statics: Vec<StaticCollider>,
     degrees: f32,
     speed: f32,
     profile: &ControllerProfile,
 ) -> (Result<traversal::Ledge, Refused>, u32) {
+    let (found, casts, traced) = traced_probe_before(statics, degrees, speed, profile);
+    assert_eq!(traced.len() as u32, casts, "one traced cast a counted one: {traced:?}");
+    (found, casts)
+}
+
+/// [`probe_before`], with the casts the traced probe told of.
+fn traced_probe_before(
+    statics: Vec<StaticCollider>,
+    degrees: f32,
+    speed: f32,
+    profile: &ControllerProfile,
+) -> (Result<traversal::Ledge, Refused>, u32, Vec<ProbeCast>) {
     let resolved = sapphire_gameplay::ResolvedProfile::new(profile).unwrap();
     let yaw = f32::to_radians(degrees);
     let back = det::direction_from_yaw(yaw) * (STANDS_OFF / det::cos(yaw));
@@ -156,7 +169,46 @@ fn probe_before(
         Some(VAULT_APEX),
         &mut casts,
     );
-    (found, casts)
+    let counted = sim.physics().take_stats();
+    let (mut traced, mut traced_casts) = (Vec::new(), 0);
+    let again = sim.physics().uncounted_for_presentation(|world| {
+        traversal::probe_traced(
+            world,
+            actor_body(actor),
+            view.position,
+            view.yaw,
+            det::direction_from_yaw(yaw) * speed,
+            &resolved,
+            Some(VAULT_APEX),
+            &mut traced_casts,
+            &mut |cast| traced.push(cast),
+        )
+    });
+    assert_eq!((again, traced_casts), (found, casts), "the traced probe finds what the probe does");
+    assert!(counted.ray_casts + counted.shape_casts > 0, "the probe's casts are counted");
+    let uncounted = sim.physics().take_stats();
+    assert_eq!(uncounted.ray_casts + uncounted.shape_casts, 0, "and the traced one's aren't");
+    (found, casts, traced)
+}
+
+/// The traced probe tells of each cast as it made it: before a 1 m ledge, the face ray meeting the face, the top ray
+/// meeting the top 1 m up, and the capsule's two casts, up and over, both with room; under a ceiling, the rise
+/// without.
+#[test]
+fn a_traced_probe_tells_of_each_cast() {
+    let profile = ControllerProfile::default();
+    let (found, _, traced) = traced_probe_before(vec![floor(), ledge(1.0)], 0.0, 0.0, &profile);
+    assert_eq!(found.map(|ledge| ledge.kind), Ok(LedgeKind::Mantle));
+    let [face, top, rise, over] = traced[..] else { panic!("four casts: {traced:?}") };
+    assert!(matches!(face, ProbeCast::Ray { hit: Some(at), .. } if (at.z - FACE_Z).abs() < 1e-3), "{face:?}");
+    let down = matches!(top, ProbeCast::Ray { hit: Some(at), direction, .. }
+        if (at.y - 1.0).abs() < 1e-3 && direction == Vec3::NEG_Y);
+    assert!(down, "{top:?}");
+    assert!(matches!(rise, ProbeCast::Capsule { direction: Vec3::Y, clear: true, .. }), "{rise:?}");
+    assert!(matches!(over, ProbeCast::Capsule { lift, clear: true, .. } if lift.y > 1.0), "{over:?}");
+
+    let (_, _, traced) = traced_probe_before(vec![floor(), ledge(1.0), ceiling(2.4)], 0.0, 0.0, &profile);
+    assert!(matches!(traced[..], [_, _, ProbeCast::Capsule { clear: false, .. }]), "{traced:?}");
 }
 
 /// A slab over everything, its underside `height` up: a ceiling over the character as much as the top.

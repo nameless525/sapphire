@@ -136,14 +136,24 @@ fn climb_filter() -> QueryFilter {
     QueryFilter::new(Group::Climbable.mask())
 }
 
-/// Where a capsule centred at `center` holds a face: its top.
-pub(crate) fn hands(profile: &ResolvedProfile, center: Vec3) -> Vec3 {
+/// Where a capsule centred at `center` holds a face: its top. A grab's and a hold's rays start here.
+#[must_use]
+pub fn hands(profile: &ResolvedProfile, center: Vec3) -> Vec3 {
     center + Vec3::Y * (profile.half_height() + profile.authored().radius)
 }
 
-/// A climbable face along a ray from `from`, if it meets one a climber can hold: static, steep enough not to
-/// stand on, and not a ceiling.
-pub(crate) fn face(
+/// How far a grab's and a hold's rays reach from the hands: the capsule's radius and the profile's `climb_reach`.
+#[must_use]
+pub fn hand_reach(profile: &ResolvedProfile) -> f32 {
+    profile.authored().radius + profile.authored().climb_reach
+}
+
+/// A climbable face along a ray from `from`, if it meets one a climber can hold: scenery tagged
+/// [`Group::Climbable`] alone, static, steep enough not to stand on, and not a ceiling. Whether it's within a
+/// grab's approach (`APPROACH_COS` of the facing) or a hold's turn of the held normal is the caller's to ask. The
+/// world's stats count its cast, so presentation casts it inside [`PhysicsWorld::uncounted_for_presentation`].
+#[must_use]
+pub fn face(
     world: &PhysicsWorld,
     profile: &ResolvedProfile,
     from: Vec3,
@@ -183,8 +193,10 @@ pub(crate) fn let_go(state: &mut ControllerState) {
     state.coyote = SimDuration::ZERO;
 }
 
-/// The unit direction into a face, level, from its normal.
-pub(crate) fn into_face(normal: Vec3) -> Vec3 {
+/// The unit direction into a face, level, from its normal; -Z for a normal with no level part, which
+/// [`face`] never returns.
+#[must_use]
+pub fn into_face(normal: Vec3) -> Vec3 {
     horizontal(-normal).unwrap_or(Vec3::NEG_Z)
 }
 
@@ -271,7 +283,7 @@ impl Climb<'_> {
 
     fn face(&mut self, from: Vec3, direction: Vec3) -> Option<RayHit> {
         *self.casts += 1;
-        let reach = self.profile.authored().radius + self.profile.authored().climb_reach;
+        let reach = hand_reach(self.profile);
         face(self.world, self.profile, from, direction, reach)
     }
 

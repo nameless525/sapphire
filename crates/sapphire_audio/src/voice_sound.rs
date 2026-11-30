@@ -3,9 +3,12 @@
 //! Every sound the mixer plays, a cue's or a score's stem, is one of these on its bus's track. Its
 //! samples stay in the channels they were authored in, as 16-bit integers when they fit
 //! ([`SoundStorage`]), so a mono second costs 96 KB where kira's own static sound held it as two `f32`s a
-//! frame, 384 KB. On the way out a voice resamples for its pitch and the mixer's rate, by linear
-//! interpolation; filters through a one-pole low-pass of its own, out of the signal while open; and pans
-//! by equal power, as kira does. It can start part way in, wait for a clock's tick, and loop a region. What it
+//! frame, 384 KB. On the way out a voice resamples for its pitch and the mixer's rate through four frames, on
+//! kira's own Catmull-Rom curve ([`kira::interpolate_frame`]), so it sounds the same whatever fraction of a frame its
+//! playhead sits at (M6 U12b; a straight line between two, as before, dulls the top by how far between them it reads,
+//! so a sound bent off its frames, by a slow motion's pitch say, stayed duller from then on: 1.3 dB on drums at 24
+//! kHz); filters through a one-pole low-pass of its own, out of the signal while open; and pans by equal power, as
+//! kira does. It can start part way in, wait for a clock's tick, and loop a region. What it
 //! plays goes to the room's reverb too, by its own level (M6 U5, [`RoomTap`]).
 //!
 //! A voice's frames come from its [`Source`]: a sound held whole, or a stream (M6 U8a, `stream`), whose ring the
@@ -162,8 +165,11 @@ impl<T: Sample> Frames for Stereo<'_, T> {
 trait Reader {
     /// The sound's length in frames.
     fn len(&self) -> usize;
-    /// The frame at `index`, and `next`, the one that plays after it.
-    fn pair(&self, index: usize, next: usize) -> (Frame, Frame);
+    /// The frame at `index`, `next`, the one that plays after it, and `after`, the one after that.
+    fn ahead(&self, index: usize, next: usize, after: usize) -> [Frame; 3];
+    /// The frame that played before frame `to`, frame `before` of the sound, the playhead having moved `distance`
+    /// frames on to it (three or more: nearer, the playhead has it already).
+    fn before(&self, before: usize, distance: usize) -> Frame;
     /// The playhead moved on from frame `index` to frame `to`, round its loop's end if `wrapped`.
     fn moved(&mut self, index: usize, to: usize, wrapped: bool);
 }
@@ -177,8 +183,12 @@ impl<F: Frames> Reader for Held<F> {
     }
 
     #[inline(always)]
-    fn pair(&self, index: usize, next: usize) -> (Frame, Frame) {
-        (self.0.at(index), self.0.at(next))
+    fn ahead(&self, index: usize, next: usize, after: usize) -> [Frame; 3] {
+        [self.0.at(index), self.0.at(next), self.0.at(after)]
+    }
+
+    fn before(&self, before: usize, _distance: usize) -> Frame {
+        self.0.at(before)
     }
 
     #[inline(always)]
@@ -186,7 +196,7 @@ impl<F: Frames> Reader for Held<F> {
 }
 
 /// A stream's ring, read in the order its frames play (M6 U8a): the playhead's frame is `offset` frames into what
-/// the ring holds, and the one after it the next. Round a loop, it takes the nearest way, since each time round is
+/// the ring holds, and the two after it the next. Round a loop, it takes the nearest way, since each time round is
 /// the same frames.
 struct Streaming<'a> {
     readable: Readable<'a>,
@@ -201,8 +211,12 @@ impl Reader for Streaming<'_> {
     }
 
     #[inline(always)]
-    fn pair(&self, _index: usize, _next: usize) -> (Frame, Frame) {
-        (self.readable.at(self.offset), self.readable.at(self.offset + 1))
+    fn ahead(&self, _index: usize, _next: usize, _after: usize) -> [Frame; 3] {
+        [self.readable.at(self.offset), self.readable.at(self.offset + 1), self.readable.at(self.offset + 2)]
+    }
+
+    fn before(&self, _before: usize, distance: usize) -> Frame {
+        self.readable.at(self.offset + distance - 1)
     }
 
     #[inline(always)]
@@ -389,6 +403,9 @@ struct Playhead {
     filtered: Frame,
     /// 0 silent to 1 heard, for freezes and stops.
     fade: f32,
+    /// The frame that played before the playhead's, round a loop's seam too; none yet at its start, where the
+    /// first stands in for it, a stream having nothing before where it opens.
+    behind: Option<Frame>,
 }
 
 impl Playhead {
@@ -418,6 +435,8 @@ impl Playhead {
         let length = frames.len() as f64;
         let mut filtered = self.filtered;
         let mut fade = self.fade;
+        let mut behind = self.behind;
+        let looped = self.looped;
         let mut ended = false;
         for (n, frame) in out.iter_mut().enumerate() {
             amplitude += amplitude_step;
@@ -433,12 +452,14 @@ impl Playhead {
 
             let index = self.position as usize;
             let fraction = (self.position - index as f64) as f32;
-            let next = match self.looped {
-                Some(region) if index + 1 == region.end => region.start,
-                _ => index + 1,
+            let on = |frame: usize| match looped {
+                Some(region) if frame + 1 == region.end => region.start,
+                _ => frame + 1,
             };
-            let (now, then) = frames.pair(index, next);
-            let sample = now + (then - now) * fraction;
+            let next = on(index);
+            let [now, then, beyond] = frames.ahead(index, next, on(next));
+            // `now` itself at a whole frame, so a voice on its frames plays them as they are.
+            let sample = kira::interpolate_frame(behind.unwrap_or(now), now, then, beyond, fraction);
             if FILTER {
                 filtered += (sample - filtered) * coefficient;
             } else {
@@ -464,10 +485,29 @@ impl Playhead {
                 }
                 None => {}
             }
-            frames.moved(index, self.position as usize, wrapped);
+            let to = self.position as usize;
+            if to != index {
+                let distance = match self.looped {
+                    Some(region) if wrapped => (region.end - index) + (to - region.start),
+                    _ => to - index,
+                };
+                behind = Some(match distance {
+                    1 => now,
+                    2 => then,
+                    _ => {
+                        let before = match self.looped {
+                            Some(region) if wrapped && to == region.start => region.end - 1,
+                            _ => to - 1,
+                        };
+                        frames.before(before, distance)
+                    }
+                });
+            }
+            frames.moved(index, to, wrapped);
         }
         self.filtered = filtered;
         self.fade = fade;
+        self.behind = behind;
         ended
     }
 }
@@ -542,6 +582,7 @@ impl SoundData for Voice {
                 looped,
                 filtered: Frame::ZERO,
                 fade: if settings.frozen || !settings.fade_in.is_zero() { 0.0 } else { 1.0 },
+                behind: None,
             },
             gain_db: fixed(params.gain_db),
             pan: fixed(params.pan),
@@ -589,9 +630,13 @@ impl VoiceSound {
 
     /// Whether a streamed voice sits a buffer of `frames` out, moving at most `step` of its sound's frames a frame,
     /// and how. First it drops what it owes from an underrun before, as far as its ring holds it. It sits out if its
-    /// ring still owes, or holds too little of what the buffer needs (the frames it moves over, the one after the
-    /// last, and a margin for the step's rounding) and isn't all there is to come: counted as an underrun unless the
-    /// voice is still waiting for its first frames. A voice held whole never does.
+    /// ring still owes, or holds too little of what the buffer needs and isn't all there is to come: counted as an
+    /// underrun unless the voice is still waiting for its first frames. A voice held whole never does.
+    ///
+    /// What a buffer needs: the playhead starts less than a frame past the ring's first, so its last frame reads
+    /// from less than `1 + (frames - 1) × step` frames on, at most `ceil(frames × step)`; and the reader reads the two
+    /// after that one too (M6 U12b: four frames, the one before kept by the playhead). So the farthest read is
+    /// `ceil(frames × step) + 2`, inside `+ 3` with a step to spare, where the sum's rounding is under a millionth.
     fn sits_out(&mut self, frames: usize, step: f64) -> Option<SitOut> {
         let Source::Streamed { stream, .. } = &self.source else { return None };
         if stream.broken() {
@@ -601,10 +646,15 @@ impl VoiceSound {
         let complete = stream.complete();
         if self.owed > 0 {
             let dropped = self.owed.min(stream.readable().len());
+            // The frame before the playhead's is the last it passed, not the silence it kept time over.
+            if dropped > 0 {
+                self.playhead.behind = Some(stream.readable().at(dropped - 1));
+            }
             stream.skip(dropped);
             // At the stream's end there's no more to owe.
             self.owed = if complete { 0 } else { self.owed - dropped };
         }
+        // The frames it moves over and the two after the last it reads from: see above.
         let need = ((frames as f64 * step).ceil() as usize + 3).min(stream.capacity());
         if self.owed > 0 || (!complete && stream.readable().len() < need) {
             if !self.first_fill {
@@ -811,6 +861,101 @@ mod tests {
             sound.process(buffer, 1.0 / f64::from(RATE), info);
         }
         out
+    }
+
+    /// A ramp with every gain at 1, the low-pass open and nothing sent: a frame of the playhead's reading is the
+    /// interpolated frame itself.
+    fn steady(step: f64) -> Ramp {
+        Ramp { amplitude: 1.0, left: 1.0, right: 1.0, step, coefficient: 1.0, send: 0.0 }
+    }
+
+    /// M6 U12b: the four frames the playhead reads are the right ones at every step, buffer after buffer. A
+    /// parabola, which the Catmull-Rom curve draws exactly, is read at its value wherever the playhead sits, at steps
+    /// under a frame, between one and two, of exactly two and of three and more (where the frame before comes from
+    /// the reader, `Reader::before`), a quarter frame off the frames so every fraction is read through all four. Only
+    /// the first frame read is left out: there the first stands in for the one before it.
+    #[test]
+    fn each_step_reads_the_four_frames_round_the_playhead() {
+        let parabola = |at: f64| (0.5 - (at / 1_000.0 - 1.0).powi(2) * 0.4) as f32;
+        let samples: Vec<f32> = (0..2_000).map(|n| parabola(f64::from(n))).collect();
+        for step in [0.7, 1.3, 2.0, 3.5] {
+            let mut playhead =
+                Playhead { position: 0.25, looped: None, filtered: Frame::ZERO, fade: 1.0, behind: None };
+            let mut out = vec![Frame::ZERO; 1_536.min((1_990.0 / step) as usize)];
+            for buffer in out.chunks_mut(BUFFER) {
+                playhead.render::<_, false>(
+                    &mut Held(Mono(&samples[..])),
+                    buffer,
+                    steady(step),
+                    steady(step),
+                    1.0,
+                    0.0,
+                );
+            }
+            for (n, frame) in out.iter().enumerate().filter(|(n, _)| 0.25 + *n as f64 * step >= 1.0) {
+                let wanted = parabola(0.25 + n as f64 * step);
+                assert!((frame.left - wanted).abs() < 1e-6, "step {step}, frame {n}: {frame:?} for {wanted}");
+            }
+        }
+    }
+
+    /// M6 U12b: round a loop's seam the frames read are those that play, in their order: from a lead-in into the
+    /// region, the last of the lead-in before its first frame, and once round, its last frame before its first, at
+    /// each step as above. The sound is a sine, so a frame taken from the wrong side of the seam shows.
+    #[test]
+    fn a_loop_reads_its_frames_in_the_order_they_play() {
+        let samples: Vec<f32> = (0..400).map(|n| (n as f32 * 0.37).sin() * 0.5).collect();
+        let region = LoopRegion { start: 100, end: 300 };
+        let at = |frame: usize| Frame::from_mono(samples[frame]);
+        let on = |frame: usize| if frame + 1 == region.end { region.start } else { frame + 1 };
+        for step in [0.7, 1.3, 2.0, 3.5] {
+            let start = 90.25;
+            let mut playhead = Playhead {
+                position: start,
+                looped: Some(region),
+                filtered: Frame::ZERO,
+                fade: 1.0,
+                behind: None,
+            };
+            let mut out = vec![Frame::ZERO; 1_024];
+            for buffer in out.chunks_mut(BUFFER) {
+                playhead.render::<_, false>(
+                    &mut Held(Mono(&samples[..])),
+                    buffer,
+                    steady(step),
+                    steady(step),
+                    1.0,
+                    0.0,
+                );
+            }
+            // Where the playhead is at each frame, and whether it has been round the loop.
+            let (mut position, mut round) = (start, false);
+            for (n, frame) in out.iter().enumerate() {
+                let index = position as usize;
+                if index > start as usize || round {
+                    let before = if round && index == region.start { region.end - 1 } else { index - 1 };
+                    let fraction = (position - index as f64) as f32;
+                    let wanted = kira::interpolate_frame(
+                        at(before),
+                        at(index),
+                        at(on(index)),
+                        at(on(on(index))),
+                        fraction,
+                    );
+                    assert!(
+                        (frame.left - wanted.left).abs() < 1e-6,
+                        "step {step}, frame {n} at {position}: {frame:?} for {wanted:?}"
+                    );
+                }
+                position += step;
+                if position >= region.end as f64 {
+                    position = region.start as f64
+                        + (position - region.start as f64) % (region.end - region.start) as f64;
+                    round = true;
+                }
+            }
+            assert!(round, "step {step} went round");
+        }
     }
 
     fn sine(hz: f32, seconds: f32) -> Vec<f32> {
@@ -1074,13 +1219,15 @@ mod tests {
 
     /// M6 U8a: a streamed voice plays a whole one's samples round a loop region that starts part way into its
     /// sound, the worker decoding the file from its start again at each seam, from a start before the region,
-    /// inside it and past its end (which goes round into it), at a pitch that steps over frames.
+    /// inside it and past its end (which goes round into it), at a pitch that steps over frames, and at one that
+    /// steps three and more (M6 U12b), where the frame before the playhead's comes from the ring itself.
     #[test]
     fn a_stream_loops_a_region_part_way_in_as_a_whole_voice_does() {
         let sound = cooked("third_party/kenney_impact_sounds/Audio/impactBell_heavy_001.ogg");
         let frames = sound.frames as usize;
         let region = LoopRegion { start: frames / 3, end: frames * 2 / 3 };
-        let cases = [(0, 1.0), (frames / 2, 1.3), (frames / 3 + 7, 0.7), (region.end + 5, 1.0)];
+        let cases =
+            [(0, 1.0), (frames / 2, 1.3), (frames / 3 + 7, 0.7), (region.end + 5, 1.0), (frames / 2, 3.5)];
         assert_eq!(region.enter(region.end + 5), region.start + 5);
         streams_as_whole(&sound, region, &cases, frames * 3 / 2_048);
     }

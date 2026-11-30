@@ -81,6 +81,30 @@ fn run(
     out
 }
 
+/// The emitter [`run_at`] keeps in front of the listener.
+const IN_FRONT: [Emitter; 1] = [Emitter::new(EmitterId(1), Vec3::new(0.0, 0.0, -1.0), false)];
+
+/// `frames` game frames with the world's clock at `scale` and an emitter [`IN_FRONT`], each its sixtieth of a second
+/// of the mix: the samples, both channels.
+fn run_at(
+    system: &mut AudioSystem<KiraBackend<OfflineOutput>>,
+    rng: &mut CueRng,
+    scale: f32,
+    frames: usize,
+) -> Vec<f32> {
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        out.extend(system.backend_mut().output_mut().render(GAME_FRAME));
+        let frame = AudioFrame {
+            emitters: &IN_FRONT,
+            world_time_scale: scale,
+            ..AudioFrame::new(FRAME_SECONDS, Listener::default())
+        };
+        system.update(&frame, rng);
+    }
+    out
+}
+
 fn level(system: &AudioSystem<KiraBackend<OfflineOutput>>, bus: Bus) -> BusLevel {
     system.bus_level(bus.index()).expect("kira's buses are metered")
 }
@@ -154,6 +178,60 @@ fn a_snapshot_moves_the_rendered_output_as_its_meter_reads() {
     let heard = held - open;
     assert!((heard + 6.0).abs() < 0.2, "{heard} dB rendered");
     assert!((moved - heard).abs() < 0.1, "{moved} dB metered against {heard} dB rendered");
+}
+
+/// The level of `samples`' steps (each sample less the one before it on its channel), in decibels: how bright they
+/// play, the top of the band counting most.
+fn steps_db(samples: &[f32]) -> f32 {
+    let steps: Vec<f32> = samples.windows(3).map(|three| three[2] - three[0]).collect();
+    rms_db(&steps)
+}
+
+/// The shipped `slow_motion`, its world clock slowed to 0.2 and back, leaves the effects as they were (M6 U12b): a
+/// bright loop at 24 kHz, half the mixer's rate, plays as bright again once it's out, within 0.15 dB over one whole
+/// time round. Bent at 0.75, the voice's playhead leaves its frames for a fraction between them, where reading by a
+/// straight line from one frame to the next dulled this loop's top by 1.02 dB from then on; read through
+/// four, a fraction plays as its frames do.
+#[test]
+fn slow_motion_toggled_leaves_the_effects_as_they_were() {
+    const BRIGHT: AssetId = AssetId::from_text("5a6b2c1e-8a3d-4e5f-9b7c-0d1e2f3a4b5e");
+    const HALF: u32 = RATE / 2;
+    // A second of noise at 24 kHz, a fixed generator's, a little softened toward the top as drums are.
+    let mut seed = 0x2545_f491_u32;
+    let mut soft = 0.0_f32;
+    let samples = (0..HALF)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let white = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            soft += (white - soft) * 0.5;
+            0.25 * soft
+        })
+        .collect();
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    system.set_mix(&shipped()).unwrap();
+    system.add_sound(BRIGHT, &DecodedSound { sample_rate: HALF, channels: 1, samples });
+    system.add_cue(SFX_CUE, Cue { looped: true, ..cue_on(Bus::Sfx, BRIGHT) });
+    let mut rng = CueRng::new(1);
+    // A loop plays only on an emitter: one with nothing to attenuate it, in front.
+    let play = [CueRequest::new(SFX_CUE, CueTarget::On(EmitterId(1)))];
+    let frame = AudioFrame {
+        emitters: &IN_FRONT,
+        cues: &play,
+        ..AudioFrame::new(FRAME_SECONDS, Listener::default())
+    };
+    system.update(&frame, &mut rng);
+    assert_eq!(system.stats().voices, 1);
+    // A second each: one whole time round the loop, wherever it starts.
+    let before = steps_db(&run_at(&mut system, &mut rng, 1.0, 60));
+    run_at(&mut system, &mut rng, 0.2, 30);
+    let slowed = steps_db(&run_at(&mut system, &mut rng, 0.2, 60));
+    assert!(slowed < before - 6.0, "{before} dB, then {slowed} dB slowed");
+    // Two seconds out: eight of its release's time constants, its weight gone.
+    run_at(&mut system, &mut rng, 1.0, 120);
+    let back = steps_db(&run_at(&mut system, &mut rng, 1.0, 60));
+    assert!((back - before).abs() < 0.15, "{before} dB, then {back} dB back");
 }
 
 /// A mixer with no meters (the mock) reads none.

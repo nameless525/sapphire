@@ -60,6 +60,7 @@ use sapphire_world::tod::weather::WeatherDocument;
 use sapphire_world::tod::{KeyedWeather, TimeOfDay, TodTimeline, TodVolume, TodVolumeId};
 use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
+use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
     ArchivedCookedLight, ArchivedZonePresentation, CookedAtmosphere, CookedLightShape, CookedVolume,
     CookedWeatherPlan, WindKind, Zone, ZoneFog,
@@ -421,6 +422,8 @@ pub struct ZoneLook {
     volumes: Vec<TodVolume>,
     /// Its wind volumes (M6 Y1b), in the zone's space, by ascending ID.
     wind_volumes: Vec<WindVolume>,
+    /// Its ambience (M6 U7), in the zone's space.
+    sounds: Arc<CookedZoneSounds>,
 }
 
 impl ZoneLook {
@@ -454,7 +457,8 @@ impl ZoneLook {
         });
         let fog = presentation.fog.as_ref().map(|fog| fog.to_native());
         let (rooms, wind_volumes) = (rooms_of(presentation), wind_volumes_of(presentation));
-        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes }
+        let sounds = Arc::new(presentation.sounds.to_native());
+        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds }
     }
 }
 
@@ -575,6 +579,7 @@ impl ZoneLook {
             weather_plan: None,
             volumes: Vec::new(),
             wind_volumes: Vec::new(),
+            sounds: Arc::default(),
         }
     }
 }
@@ -645,6 +650,8 @@ pub(super) struct ZoneAir {
     pub(super) sky: Option<MaterialHandle>,
     /// Its rooms (M6 U5), which [`Scene::sound`] hands the mixer while a zone is on stage.
     pub(super) rooms: Arc<[Room]>,
+    /// Its ambience (M6 U7), which [`Scene::sound`] hands the audio while a zone is on stage.
+    pub(super) sounds: Arc<CookedZoneSounds>,
     /// Its atmosphere volumes in time of day (M6 V1), which the next zone's look takes out.
     volumes: Vec<TodVolumeId>,
 }
@@ -1064,7 +1071,8 @@ impl Scene {
     /// Volumes the stage placed itself stay.
     /// Its probe grid and sky are the content's.
     pub fn take_zone_look(&mut self, look: ZoneLook) -> Result<(), String> {
-        let ZoneLook { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes } = look;
+        let ZoneLook { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds } =
+            look;
         self.zone_air.plan_given_back = weather_plan.is_none();
         let (zone_day, zone_rigs) = (day.is_some(), rigs.is_some());
         let world = self.ecs.world();
@@ -1090,6 +1098,7 @@ impl Scene {
         self.zone_air.weather = weather;
         self.zone_air.fog = fog;
         self.zone_air.rooms = rooms;
+        self.zone_air.sounds = sounds;
         self.weather_system.set_plan(document, plan);
         self.wind_volumes.set_zone(&wind_volumes);
         let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();

@@ -37,7 +37,7 @@ use game_combat::fight::{Arena, FightShow};
 use game_combat::party_looks::PartyLooks;
 use game_ui::hud::{FightHud, ShownFight};
 use game_ui::menus::MenuDocument;
-use sapphire_stage::audio::{DeviceAudio, Heard};
+use sapphire_stage::audio::{DeviceAudio, Heard, ShowSounds};
 use sapphire_stage::content::Content;
 use sapphire_stage::environment::FOG_CARDS;
 use sapphire_stage::foliage::FoliageMeshes;
@@ -465,10 +465,25 @@ impl App for SandboxApp {
             (Some(cue), _) => {
                 DeviceAudio::new(cue, platform, &mut content, &mut renderer.renderer, &device.gpu)?
             }
-            (None, Some(show)) => {
-                let sounds = show.sounds_to_load();
-                DeviceAudio::for_show(&sounds, platform, &mut content, &mut renderer.renderer, &device.gpu)?
-            }
+            // The zone's ambience is `follow_zone`'s to load, on the first frame (M6 U7): a cue of it that doesn't
+            // load costs only itself.
+            (None, Some(show)) => DeviceAudio::for_show(
+                &show.sounds_to_load(),
+                platform,
+                &mut content,
+                &mut renderer.renderer,
+                &device.gpu,
+            )?,
+            // A zone on stage plays its sounds with no fight's cues (the review of M6 U7), and audio opens for one
+            // without sounds too, for those of a zone a trip brings: nothing is loaded at the open, and
+            // `follow_zone` loads the zone's on the first frame.
+            (None, None) if scene.zone_on_stage().is_some() => DeviceAudio::for_show(
+                &ShowSounds::default(),
+                platform,
+                &mut content,
+                &mut renderer.renderer,
+                &device.gpu,
+            )?,
             (None, None) => None,
         };
         if let Some(hud) = options.hud {
@@ -680,6 +695,12 @@ impl App for SandboxApp {
         let view_dt = drive_view(&mut self.scene, &mut self.show, &self.input, dt);
         let presentation = stopwatch.lap();
         if let Some(audio) = &mut self.audio {
+            // A zone arrived with cues the mixer hasn't: they load off the frame and fade in once they land.
+            if let Err(error) =
+                audio.follow_zone(&self.scene, &mut self.content, &mut self.renderer, &self.gpu)
+            {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load");
+            }
             audio.update(
                 dt,
                 platform,

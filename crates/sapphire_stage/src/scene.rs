@@ -701,6 +701,9 @@ pub struct Scene {
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
+    /// The hour, the ground's wetness and the world's clock of the last frame written, for the zone's ambience (M6
+    /// U7).
+    ambience_air: (f32, f32, f64),
     /// Post without its compositing layers (`--plain-post`).
     plain_post: bool,
     /// Merges every thread's debug draws into each frame's packet (M2 T1).
@@ -885,6 +888,7 @@ impl Scene {
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
             weather_audio: WeatherAudio::default(),
+            ambience_air: (0.0, 0.0, 0.0),
             plain_post: false,
             debug_draw: Collector::new(),
             #[cfg(feature = "samples")]
@@ -3061,6 +3065,7 @@ impl Scene {
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
+        let ambience_air = &mut self.ambience_air;
         if let Some(aspect) = drawable_aspect(target_size) {
             self.view_aspect = aspect;
         }
@@ -3110,6 +3115,8 @@ impl Scene {
             if let Some(weather) = weather {
                 packet.weather = weather;
             }
+            // What the zone's ambience hears of the day (M6 U7): the hour, the ground's wetness as drawn, the clock.
+            *ambience_air = (time_of_day.clock().hours(alpha), packet.weather.wetness, packet.time_seconds);
             if let Some(cover) = cloud_cover {
                 packet.sky_layers.clouds.coverage = cover;
                 packet.sky_layers.clouds.cirrus = cover;
@@ -3303,7 +3310,8 @@ impl Scene {
     }
 
     /// What the audio system hears of the scene this frame (M2 E1): the camera, the world's clock,
-    /// where the character stands and whether hitstop holds it, and the weather's audio (M6 Y3).
+    /// where the character stands and whether hitstop holds it, the weather's audio (M6 Y3), and the zone's
+    /// ambience with the hour, wetness and clock it plays by (M6 U7).
     pub fn sound(&self) -> SceneSound {
         let world = self.ecs.world();
         let place = world.get::<RenderTransform>(self.character);
@@ -3318,7 +3326,19 @@ impl Scene {
             rooms: self.zone.as_ref().map(|_| Arc::clone(&self.zone_air.rooms)),
             rooms_origin: self.zone.as_ref().map_or(Vec3::ZERO, |zone| -zone.stand),
             weather: self.weather_audio,
+            ambience: (self.zone.as_ref())
+                .filter(|_| !self.zone_air.sounds.is_empty())
+                .map(|_| Arc::clone(&self.zone_air.sounds)),
+            hour: self.ambience_air.0,
+            wetness: self.ambience_air.1,
+            seconds: self.ambience_air.2,
         }
+    }
+
+    /// The cues the zone on stage's ambience names (M6 U7), sorted, without repeats: what an app's
+    /// [`ShowSounds::ambience`](crate::audio::ShowSounds::ambience) loads for it. Empty with no zone.
+    pub fn ambience_cues(&self) -> Vec<sapphire_assets::AssetId> {
+        self.zone.as_ref().map_or_else(Vec::new, |_| self.zone_air.sounds.cues())
     }
 
     /// The world clock, for lifecycle pauses and time controls.

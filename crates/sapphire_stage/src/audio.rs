@@ -51,6 +51,13 @@
 //! frame's fixed steps, each audible emitter's occlusion is measured, by the zone's rooms or by a budgeted ray
 //! through the fight's collision world ([`CueSounds::scenery`]) that the simulation's per-step tally never
 //! counts, and the mixer closes its voices toward it. The counts are [`AudioStats::occlusion`]'s.
+//!
+//! A zone on stage plays its ambience (M6 U7, [`ambience`]): its emitters, beds and scatterers chosen each frame by
+//! the hour, the weather and where the listener stands, and the frame's parameters set from the hour, the ground's
+//! wetness, the weather's audio and the listener's room, which its cues' curves read. An app loads the zone's cues
+//! with the rest ([`ShowSounds::ambience`]); a sound whose cue it didn't load takes no place and plays nothing. The
+//! frame's parameters are set on every frame, whether the zone has sounds or not. The counts are
+//! [`AudioStats::ambience`]'s.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
@@ -80,12 +87,17 @@ use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
 use sapphire_world::weather::WeatherAudio;
+use sapphire_zone::CookedZoneSounds;
 
 use crate::LOG_TARGET;
 use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency};
+use crate::scene::Scene;
 
+pub mod ambience;
 pub mod occlusion;
 
+pub use ambience::{AMBIENCE_FADE, AMBIENCE_STREAMS, MAX_HEARD};
+use ambience::{Ambience, Hearing, MixerKnows};
 pub use occlusion::occlusion_rays;
 use occlusion::{Measure, Occlusion, heard_or_asked};
 
@@ -175,6 +187,9 @@ pub struct ShowSounds {
     pub voices: Vec<AssetId>,
     /// The mix everything plays through (M6 U2): none, and the plain one, five categories and nothing else.
     pub mix: Option<AssetId>,
+    /// The cues of the zone's ambience it plays in (M6 U7, [`Scene::ambience_cues`](crate::scene::Scene::ambience_cues)):
+    /// a looped one's sounds stream by U8b's rule, as a loop, and a scatterer's one-shot's are an effect's.
+    pub ambience: Vec<AssetId>,
 }
 
 /// What a conversation's line says this frame (M5 C6): its sound's mouth curve at the voice's playhead.
@@ -216,6 +231,10 @@ const REPORT_EVERY: f32 = 2.0;
 /// The picks' seed: every run plays the same sequence, which is all a test bed wants.
 const CUE_SEED: u64 = 0x5EED;
 
+/// The zone's ambience's picks' seed (M6 U7): a stream of its own, so whatever it asks, refused or not, moves none of
+/// the fight's picks.
+const AMBIENCE_SEED: u64 = 0xA7B1_E5CE;
+
 /// `--cue <name> [--cue-repeat <seconds>]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CueOption {
@@ -250,13 +269,21 @@ pub struct SceneSound {
     /// Where the zone's origin lies in the world.
     pub(crate) rooms_origin: Vec3,
     /// The weather's audio parameters this frame (M6 Y3): its states' precipitation, wind and thunder, and the
-    /// air's speed and gust at the listener, from the frame's wind field. The zone's ambience (U7) maps them to
-    /// its cues' parameters; nothing plays by them yet.
+    /// air's speed and gust at the listener, from the frame's wind field. The zone's ambience (M6 U7) sets them
+    /// on the frame's parameters, which its cues' curves read.
     pub(crate) weather: WeatherAudio,
+    /// The ambience of the zone on stage (M6 U7), in its space, if one is: what [`ambience`] plays.
+    pub(crate) ambience: Option<Arc<CookedZoneSounds>>,
+    /// The hour of the last frame written, 0 up to 24.
+    pub(crate) hour: f32,
+    /// How wet the ground was in the last frame written (M6 Y2), as it showed it.
+    pub(crate) wetness: f32,
+    /// The world's clock in the last frame written, in seconds: what the ambience's scatterers fall by.
+    pub(crate) seconds: f64,
 }
 
 impl SceneSound {
-    /// The weather's audio parameters this frame (M6 Y3), for the zone's ambience (U7) to map to its cues.
+    /// The weather's audio parameters this frame (M6 Y3), which the zone's ambience (M6 U7) sets on the frame.
     #[must_use]
     pub fn weather(&self) -> WeatherAudio {
         self.weather
@@ -317,13 +344,22 @@ struct Repeating {
 pub struct DeviceAudio {
     system: AudioSystem<KiraBackend<CpalOutput>>,
     random: CueRng,
+    /// The zone's ambience's picks (M6 U7), apart from the fight's.
+    ambience_random: CueRng,
     /// The score a fight's phase plays.
     score: Option<AssetId>,
     /// `--cue`'s.
     repeating: Option<Repeating>,
-    /// This frame's, the character's and a fight's.
+    /// This frame's, the character's, a fight's and the zone's ambience's.
     emitters: Vec<Emitter>,
+    /// This frame's starts, the fight's and the zone's ambience's.
+    requests: Vec<CueRequest>,
     occlusion: Occlusion,
+    ambience: Ambience,
+    /// The ambience's cues whose sounds stream (M6 U7), sorted.
+    ambience_streams: Vec<AssetId>,
+    /// The zone on stage's cues on their way, when it brought some the mixer hadn't.
+    zone_cues: ZoneCues,
     /// Seconds until the next stats line.
     report_in: f32,
 }
@@ -388,6 +424,7 @@ impl DeviceAudio {
     /// mixer made and the sounds handed to it, which a [`DeviceOpening`] does on the warm-up pool.
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
+        let ambience_streams = loaded.ambience_streams.clone();
         let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
@@ -397,10 +434,15 @@ impl DeviceAudio {
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
+            ambience_random: CueRng::new(AMBIENCE_SEED),
             score,
             repeating: None,
             emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
+            requests: Vec::with_capacity(REQUESTS),
             occlusion: Occlusion::new(),
+            ambience: Ambience::new(),
+            ambience_streams,
+            zone_cues: ZoneCues::new(),
             report_in: REPORT_EVERY,
         })
     }
@@ -410,6 +452,29 @@ impl DeviceAudio {
     #[must_use]
     pub fn said(&self) -> Option<Said> {
         said(&self.system)
+    }
+
+    /// Follows the zone on stage (M6 U7, after its review): on the frame a zone arrives (a trip, a reload, or the
+    /// first after the device opened) whose ambience names cues the mixer hasn't, reads them and starts their
+    /// decode on the warm-up pool; on the frame that takes them, adds them. Until then those cues play nothing and
+    /// take no place. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
+    /// wait. Every zone's cues stay loaded once visited, as a voice language's lines do: nothing evicts them. Call
+    /// once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for nothing.
+    pub fn follow_zone(
+        &mut self,
+        scene: &Scene,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let sounds = scene.sound().ambience;
+        follow_zone(
+            &mut self.system,
+            &mut self.ambience_streams,
+            &mut self.zone_cues,
+            sounds.as_ref(),
+            |missing| begin_zone_cues(&missing, content, renderer, gpu),
+        )
     }
 
     /// What the last [`Self::update`] heard (M6 U14): [`Self::said`], and the lines it started. Allocates nothing.
@@ -438,25 +503,30 @@ impl DeviceAudio {
         }
         let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
         let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
-        self.emitters.clear();
-        self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
-        self.emitters.extend_from_slice(fight.emitters);
-        occlude(&mut self.occlusion, &self.system, &scene, &fight, cues, &mut self.emitters);
+        let mut heard = Gathered {
+            emitters: &mut self.emitters,
+            requests: &mut self.requests,
+            occlusion: &mut self.occlusion,
+            ambience: &mut self.ambience,
+            ambience_streams: &self.ambience_streams,
+        };
+        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
         let frame = AudioFrame {
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
             emitters: &self.emitters,
-            cues,
+            cues: &self.requests[..starts],
+            ambience: &self.requests[starts..],
             lines: fight.lines,
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
-            parameters: fight.parameters,
+            parameters,
             ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
         self.system.set_reverb_slots(reverb_slots(scene.tier));
-        self.system.update(&frame, &mut self.random);
+        self.system.update_apart(&frame, &mut self.random, &mut self.ambience_random);
         self.report_in -= dt;
         if self.report_in <= 0.0 {
             self.report_in = REPORT_EVERY;
@@ -553,16 +623,22 @@ impl DeviceAudio {
         self.system.set_background(background);
     }
 
-    /// The counters, for the overlay: the mixer's, and what measuring occlusion did (M6 U6).
+    /// The counters, for the overlay: the mixer's, what measuring occlusion did (M6 U6) and what the zone's ambience
+    /// asked for (M6 U7).
     #[cfg(feature = "dev")]
     pub fn stats(&self) -> AudioStats {
-        AudioStats { occlusion: self.occlusion.stats(), ..self.system.stats() }
+        AudioStats {
+            occlusion: self.occlusion.stats(),
+            ambience: self.ambience.stats(),
+            ..self.system.stats()
+        }
     }
 
     /// The stats line, which is all a phone with no one listening can say about its sound.
     fn report(&mut self) {
         let stats = self.system.stats();
         let occlusion = self.occlusion.stats();
+        let ambience = self.ambience.stats();
         let peak = self.system.take_peak();
         let device = stats.device;
         tracing::info!(
@@ -601,6 +677,12 @@ impl DeviceAudio {
             occlusion_skipped = occlusion.rays_skipped,
             occlusion_by_room = occlusion.closed_by_room,
             occlusion_tests = occlusion.narrow_tests,
+            ambience_beds = ambience.beds,
+            ambience_emitters = ambience.emitters,
+            ambience_streamed = ambience.streamed,
+            ambience_left_out = ambience.left_out,
+            scattered = ambience.scattered,
+            scatter_skipped = ambience.scatter_skipped,
             update_us = stats.update.as_micros() as u64,
             update_peak_us = peak.as_micros() as u64,
             mix_load = format_args!("{:.4}", device.mix_load()),
@@ -609,6 +691,84 @@ impl DeviceAudio {
             profile = ?self.system.output_profile(),
             "audio stats"
         );
+    }
+}
+
+/// Room for a frame's starts without growing: far more than a fight asks for, and the ambience's most.
+const REQUESTS: usize = 64 + MAX_HEARD + 4 * sapphire_zone::sounds::MAX_SCATTERERS;
+
+/// What a frame hands the mixer besides the fight's own: the emitters and starts it gathers into, the occlusion
+/// it measures and the zone's ambience it chooses (M6 U7), one path for the device and an offline mix.
+struct Gathered<'a> {
+    emitters: &'a mut Vec<Emitter>,
+    requests: &'a mut Vec<CueRequest>,
+    occlusion: &'a mut Occlusion,
+    ambience: &'a mut Ambience,
+    ambience_streams: &'a [AssetId],
+}
+
+impl Gathered<'_> {
+    /// Gathers the frame's emitters (the character's, the fight's, the ambience's points, then its beds) and starts
+    /// (`cues`, then the ambience's), measures the emitters' occlusion, beds left out, and gives the frame's
+    /// parameters, the fight's with the ambience's over them, and how many of the starts are `cues`, the rest being
+    /// the ambience's. Allocates nothing past the fight's own growth.
+    fn gather<B: AudioBackend>(
+        &mut self,
+        system: &AudioSystem<B>,
+        dt: f32,
+        scene: &SceneSound,
+        fight: &CueSounds<'_>,
+        cues: &[CueRequest],
+    ) -> (FrameParameters, usize) {
+        self.emitters.clear();
+        self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
+        self.emitters.extend_from_slice(fight.emitters);
+        self.requests.clear();
+        self.requests.extend_from_slice(cues);
+        let starts = self.requests.len();
+        // Every voice stopped: the ambience hands its sounds over again.
+        if fight.started_over {
+            self.ambience.forget_heard();
+        }
+        let hearing = Hearing {
+            sounds: scene.ambience.as_ref(),
+            origin: scene.rooms_origin,
+            listener: scene.listener.position,
+            hour: scene.hour,
+            wetness: scene.wetness,
+            weather: scene.weather,
+            rooms: scene.rooms(),
+            seconds: scene.seconds,
+            dt,
+        };
+        let knows = Knows { system, streams: self.ambience_streams };
+        let asked = self.ambience.frame(&hearing, fight.parameters, &knows);
+        self.emitters.extend_from_slice(asked.points);
+        self.requests.extend_from_slice(asked.requests);
+        occlude(self.occlusion, system, scene, fight, self.requests, self.emitters);
+        // A bed is heard all round the listener: nothing stands between.
+        self.emitters.extend_from_slice(asked.beds);
+        (asked.parameters, starts)
+    }
+}
+
+/// What the ambience asks of the mixer, answered by `system` and the ambience's streamed cues.
+struct Knows<'a, B: AudioBackend> {
+    system: &'a AudioSystem<B>,
+    streams: &'a [AssetId],
+}
+
+impl<B: AudioBackend> MixerKnows for Knows<'_, B> {
+    fn reach(&self, cue: AssetId) -> Option<f32> {
+        self.system.cue_reach(cue)
+    }
+
+    fn streams(&self, cue: AssetId) -> bool {
+        self.streams.binary_search(&cue).is_ok()
+    }
+
+    fn voiced(&self, emitter: EmitterId) -> bool {
+        self.system.has_voice(emitter)
     }
 }
 
@@ -794,6 +954,7 @@ fn read(
         voices.iter().flat_map(|lines| lines.lines.iter().map(|line| line.cue)).collect();
     let mut cues = sounds.cues.clone();
     cues.extend(lines.iter().copied());
+    cues.extend(sounds.ambience.iter().copied());
     cues.sort_unstable();
     cues.dedup();
     let mut cues = cues
@@ -819,14 +980,12 @@ fn read(
             cues.push((id, cue, sounds));
         }
     }
-    // A cue the show's table names is an effect's, a line's too, and an effect wins wherever its sound is
-    // also a line's or a stem's: held whole. A stinger is an effect's.
-    let effect = |id: &AssetId| sounds.cues.contains(id) || stingers.contains(id);
-    let users = cues
-        .iter()
-        .map(|(id, cue, _)| (UsedBy::of_cue(effect(id)), cue.sounds()))
-        .chain(score.iter().map(|(_, score, _)| (UsedBy::Score, score.sounds().collect::<Vec<_>>())));
-    let uses = SoundUses::of(users);
+    let uses = sound_uses(
+        sounds,
+        &stingers,
+        cues.iter().map(|(id, cue, _)| (*id, cue)),
+        score.as_ref().map(|(_, score, _)| score),
+    );
     let mut streamed = Vec::new();
     let mut tag = |sounds: Vec<(AssetId, Sound)>| -> Vec<(AssetId, Sound, SoundUse)> {
         sounds
@@ -849,6 +1008,14 @@ fn read(
     };
     let cues: Vec<ReadCue> = cues.into_iter().map(|(id, cue, sounds)| (id, cue, tag(sounds))).collect();
     let score = score.map(|(id, score, stems)| (id, score, tag(stems)));
+    // The ambience's cues a sound of which streams, each a ring while it's real: the ambience hands over few.
+    let mut ambience_streams: Vec<AssetId> = (cues.iter())
+        .filter(|(id, _, held)| {
+            sounds.ambience.contains(id) && held.iter().any(|(sound, _, _)| streamed.contains(sound))
+        })
+        .map(|(id, _, _)| *id)
+        .collect();
+    ambience_streams.sort_unstable();
     // The mixer streams from its own copies: the asset server lets its go, and first the voice lines, the line cues
     // and the score that hold them as dependencies, all copied out by now (a later read loads them again).
     let parents = voice_ids
@@ -866,7 +1033,33 @@ fn read(
         );
     }
     let mix = sounds.mix.map(|id| content.load_mix(id, renderer, gpu)).transpose()?;
-    Ok(Read { cues, score, voices, mix, kept, took: stopwatch.elapsed() })
+    Ok(Read { cues, score, voices, mix, kept, ambience_streams, took: stopwatch.elapsed() })
+}
+
+/// How each sound of `cues` and `score` is used, over all of them together, `sounds` and `stingers` saying what
+/// each cue is. A cue the show's table names is an effect's, a line's too, and an effect wins wherever its sound is
+/// also a line's, a stem's or a loop's: held whole. A stinger is an effect's, and so is a zone's scatterer's
+/// one-shot; a zone's looped ambience is a loop's (M6 U7). Cues read apart lose this, so a zone's are read together.
+fn sound_uses<'a>(
+    sounds: &ShowSounds,
+    stingers: &[AssetId],
+    cues: impl Iterator<Item = (AssetId, &'a Cue)>,
+    score: Option<&Score>,
+) -> SoundUses {
+    let effect = |id: &AssetId| sounds.cues.contains(id) || stingers.contains(id);
+    let used_by = |id: &AssetId, cue: &Cue| {
+        if effect(id) || !sounds.ambience.contains(id) {
+            UsedBy::of_cue(effect(id))
+        } else if cue.looped {
+            UsedBy::Ambience
+        } else {
+            UsedBy::Effect
+        }
+    };
+    let users = cues
+        .map(|(id, cue)| (used_by(&id, cue), cue.sounds()))
+        .chain(score.map(|score| (UsedBy::Score, score.sounds().collect::<Vec<_>>())));
+    SoundUses::of(users)
 }
 
 /// What [`read`] read: the cues, the score, the voice lines and the mix, each sound still to decode or stream.
@@ -878,6 +1071,8 @@ struct Read {
     /// The streamed sounds whose cooked copies the asset server still holds after the read (M6 U8b): none, the
     /// mixer's copy being the one resident.
     kept: usize,
+    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
+    ambience_streams: Vec<AssetId>,
     /// How long reading them took.
     took: Duration,
 }
@@ -928,7 +1123,15 @@ impl Read {
                 Ok::<_, String>((id, score, hold(stems)?))
             })
             .transpose()?;
-        let loaded = Loaded { cues, score, voices: self.voices, mix: self.mix, mouths, kept: self.kept };
+        let loaded = Loaded {
+            cues,
+            score,
+            voices: self.voices,
+            mix: self.mix,
+            mouths,
+            kept: self.kept,
+            ambience_streams: self.ambience_streams,
+        };
         let (mut decoded, mut frames, mut streamed, mut streamed_frames) = (0, 0, 0, 0);
         for held in loaded.sounds() {
             match held {
@@ -1138,6 +1341,174 @@ fn remove_voice_language<B: AudioBackend>(
     Ok(had)
 }
 
+/// A zone's ambience cues on their way to a mixer that hadn't them (M6 U7, after its review): which zone's sounds
+/// were last seen, the decode in flight, the frames left before a load that failed is tried again, and the wait
+/// after the next failure.
+struct ZoneCues {
+    zone: Option<Arc<CookedZoneSounds>>,
+    decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
+    wait: u32,
+    backoff: u32,
+}
+
+impl ZoneCues {
+    const fn new() -> Self {
+        Self { zone: None, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
+    }
+
+    /// A load that failed, or left some of the zone's cues out: wait, and wait twice as long after the next.
+    fn failed(&mut self) {
+        self.wait = self.backoff;
+        self.backoff = (self.backoff * 2).min(ZONE_CUES_MOST_WAIT);
+    }
+}
+
+/// The frames a zone's ambience waits, after its first load that failed or left some of its cues out, before the
+/// cues still missing are asked for again: about five seconds at 60 frames a second. Each failure after doubles it.
+const ZONE_CUES_RETRY: u32 = 300;
+
+/// The longest wait between a zone's tries, about 30 seconds at 60 frames a second: a cue that never loads costs a
+/// read and a log line that often while its zone is on stage, in case its pack is mounted later.
+const ZONE_CUES_MOST_WAIT: u32 = 1_800;
+
+/// Reads `missing`'s cues on this frame, as [`SoundsLoad::begin`] reads a show's (a few milliseconds, the frame a
+/// zone arrives; the time is logged), and decodes them on the warm-up pool. They're read together, so a sound two of
+/// them share is read once and held by one rule ([`sound_uses`]); if that read fails, each is read and decoded
+/// alone, so one that can't be keeps none of the others from playing: each failure is logged, and the load is an
+/// error only if none could be read, or none decoded.
+fn begin_zone_cues(
+    missing: &ShowSounds,
+    content: &mut Content,
+    renderer: &mut Renderer,
+    gpu: &GpuContext,
+) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError> {
+    let reads = match read(missing, content, None, None, renderer, gpu) {
+        Ok(read) => vec![read],
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't read together: reading each cue alone");
+            let mut reads = Vec::with_capacity(missing.ambience.len());
+            for &cue in &missing.ambience {
+                let one = ShowSounds { ambience: vec![cue], ..ShowSounds::default() };
+                match read(&one, content, None, None, renderer, gpu) {
+                    Ok(read) => reads.push(read),
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, %cue, %error, "a zone's ambience cue didn't read")
+                    }
+                }
+            }
+            reads
+        }
+    };
+    let took: Duration = reads.iter().map(|read| read.took).sum();
+    tracing::info!(
+        target: LOG_TARGET,
+        cues = missing.ambience.len(),
+        read = reads.len(),
+        ?took,
+        "a zone's ambience read on the frame"
+    );
+    if reads.is_empty() {
+        return Err(AppInitError::msg("none of a zone's ambience cues could be read"));
+    }
+    let (sender, decoding) = mpsc::channel();
+    sapphire_jobs::spawn_warm_up(move || {
+        let _ = sender.send(decode_each(reads));
+    });
+    Ok(decoding)
+}
+
+/// Each of `reads` decoded, and what decoded joined in one: the failures logged, and an error only if none decoded.
+fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
+    let mut joined: Option<Loaded> = None;
+    let mut failed = None;
+    for read in reads {
+        match read.decode() {
+            Ok(loaded) => {
+                joined = Some(match joined.take() {
+                    Some(joined) => joined.join(loaded),
+                    None => loaded,
+                });
+            }
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience cue didn't decode");
+                failed = Some(error);
+            }
+        }
+    }
+    joined.ok_or_else(|| failed.unwrap_or_else(|| "a zone's ambience had no cues to decode".to_owned()))
+}
+
+/// [`DeviceAudio::follow_zone`] for `system`, whose ambience's streamed cues are `streams`: the decode in flight
+/// polled and, once done, added; then, if the zone on stage is another than the one last seen, `begin` asked for
+/// the cues its sounds name that `system` hasn't. A zone that arrives while a decode is in flight is seen once it's
+/// added. A load that failed, or left some of the zone's cues out, is logged and tried again for the cues still
+/// missing after [`ZONE_CUES_RETRY`] frames, twice that after the next failure and so on up to
+/// [`ZONE_CUES_MOST_WAIT`], or at once if another zone arrives, whose first wait is [`ZONE_CUES_RETRY`] again.
+/// Allocates only on the frame a zone arrives or its cues land.
+fn follow_zone<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    streams: &mut Vec<AssetId>,
+    follow: &mut ZoneCues,
+    sounds: Option<&Arc<CookedZoneSounds>>,
+    begin: impl FnOnce(ShowSounds) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError>,
+) -> Result<(), AppInitError> {
+    if let Some(decoding) = &follow.decoding {
+        let loaded = match decoding.try_recv() {
+            Ok(loaded) => loaded,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => Err("decoding a zone's ambience panicked".to_owned()),
+        };
+        follow.decoding = None;
+        match loaded {
+            Ok(mut loaded) => {
+                streams.extend(loaded.ambience_streams.iter().copied());
+                streams.sort_unstable();
+                streams.dedup();
+                let cues = loaded.cues.len();
+                add_sounds(system, &mut loaded)?;
+                tracing::info!(target: LOG_TARGET, cues, "a zone's ambience joined the mixer");
+            }
+            Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
+        }
+        let left_out = (follow.zone.as_ref())
+            .is_some_and(|zone| zone.cues().into_iter().any(|cue| system.cue_reach(cue).is_none()));
+        if left_out {
+            follow.failed();
+            tracing::warn!(target: LOG_TARGET, frames = follow.wait, "a zone's ambience is missing cues: asked again after a wait");
+        }
+    }
+    // The wait over, what the zone still misses is asked for again.
+    let mut again = false;
+    if follow.wait > 0 {
+        follow.wait -= 1;
+        again = follow.wait == 0;
+    }
+    let same = match (sounds, &follow.zone) {
+        (Some(sounds), Some(seen)) => Arc::ptr_eq(sounds, seen),
+        (None, None) => true,
+        _ => false,
+    };
+    if same && !again {
+        return Ok(());
+    }
+    if !same {
+        (follow.zone, follow.wait, follow.backoff) = (sounds.cloned(), 0, ZONE_CUES_RETRY);
+    }
+    let Some(sounds) = sounds else { return Ok(()) };
+    let missing: Vec<AssetId> =
+        sounds.cues().into_iter().filter(|&cue| system.cue_reach(cue).is_none()).collect();
+    if !missing.is_empty() {
+        match begin(ShowSounds { ambience: missing, ..ShowSounds::default() }) {
+            Ok(decoding) => follow.decoding = Some(decoding),
+            Err(error) => {
+                follow.failed();
+                tracing::warn!(target: LOG_TARGET, %error, frames = follow.wait, "a zone's ambience didn't read: asked again after a wait");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What [`load`] loaded.
 struct Loaded {
     cues: Vec<LoadedCue>,
@@ -1148,9 +1519,23 @@ struct Loaded {
     mouths: HashMap<AssetId, MouthCurve>,
     /// The streamed sounds the asset server still holds a copy of ([`Read`]'s).
     kept: usize,
+    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
+    ambience_streams: Vec<AssetId>,
 }
 
 impl Loaded {
+    /// `other`'s cues, mouths and streamed ambience cues joined to these: a zone's ambience, read and decoded a
+    /// cue at a time ([`decode_each`]), which brings no score, voice lines or mix.
+    fn join(mut self, other: Self) -> Self {
+        self.cues.extend(other.cues);
+        self.mouths.extend(other.mouths);
+        self.kept += other.kept;
+        self.ambience_streams.extend(other.ambience_streams);
+        self.ambience_streams.sort_unstable();
+        self.ambience_streams.dedup();
+        self
+    }
+
     /// Every sound, the cues' and then the stems'.
     fn sounds(&self) -> impl Iterator<Item = &Held> {
         let cues = self.cues.iter().flat_map(|(_, _, sounds)| sounds);
@@ -1189,9 +1574,14 @@ const OFFLINE_BLOCK: usize = sapphire_audio::RING_SAMPLES / 2 / 4;
 pub struct OfflineAudio {
     system: AudioSystem<KiraBackend<OfflineOutput>>,
     random: CueRng,
+    ambience_random: CueRng,
     score: Option<AssetId>,
     emitters: Vec<Emitter>,
+    requests: Vec<CueRequest>,
     occlusion: Occlusion,
+    ambience: Ambience,
+    ambience_streams: Vec<AssetId>,
+    zone_cues: ZoneCues,
     /// A frame's samples, interleaved, which nothing reads.
     block: Vec<f32>,
 }
@@ -1208,6 +1598,7 @@ impl OfflineAudio {
     }
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
+        let ambience_streams = loaded.ambience_streams.clone();
         let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
@@ -1215,9 +1606,14 @@ impl OfflineAudio {
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
+            ambience_random: CueRng::new(AMBIENCE_SEED),
             score,
             emitters: Vec::with_capacity(occlusion::MAX_MEASURED),
+            requests: Vec::with_capacity(REQUESTS),
             occlusion: Occlusion::new(),
+            ambience: Ambience::new(),
+            ambience_streams,
+            zone_cues: ZoneCues::new(),
             block: vec![0.0; OFFLINE_RATE as usize],
         })
     }
@@ -1239,25 +1635,48 @@ impl OfflineAudio {
         if fight.started_over {
             self.system.stop_voices();
         }
-        self.emitters.clear();
-        self.emitters.push(Emitter::new(CHARACTER, scene.character, scene.hitstop));
-        self.emitters.extend_from_slice(fight.emitters);
-        occlude(&mut self.occlusion, &self.system, &scene, &fight, fight.requests, &mut self.emitters);
+        let mut heard = Gathered {
+            emitters: &mut self.emitters,
+            requests: &mut self.requests,
+            occlusion: &mut self.occlusion,
+            ambience: &mut self.ambience,
+            ambience_streams: &self.ambience_streams,
+        };
+        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, fight.requests);
         let frame = AudioFrame {
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
             emitters: &self.emitters,
-            cues: fight.requests,
+            cues: &self.requests[..starts],
+            ambience: &self.requests[starts..],
             lines: fight.lines,
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
-            parameters: fight.parameters,
+            parameters,
             ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
         self.system.set_reverb_slots(reverb_slots(scene.tier));
-        self.system.update(&frame, &mut self.random);
+        self.system.update_apart(&frame, &mut self.random, &mut self.ambience_random);
+    }
+
+    /// As [`DeviceAudio::follow_zone`].
+    pub fn follow_zone(
+        &mut self,
+        scene: &Scene,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let sounds = scene.sound().ambience;
+        follow_zone(
+            &mut self.system,
+            &mut self.ambience_streams,
+            &mut self.zone_cues,
+            sounds.as_ref(),
+            |missing| begin_zone_cues(&missing, content, renderer, gpu),
+        )
     }
 
     /// As [`DeviceAudio::set_voice_language`].
@@ -1334,9 +1753,13 @@ impl OfflineAudio {
         took
     }
 
-    /// What the mixer counted, with the occlusion measured beside it, as the device's.
+    /// What the mixer counted, with the occlusion measured and the ambience asked for beside it, as the device's.
     pub fn stats(&self) -> AudioStats {
-        AudioStats { occlusion: self.occlusion.stats(), ..self.system.stats() }
+        AudioStats {
+            occlusion: self.occlusion.stats(),
+            ambience: self.ambience.stats(),
+            ..self.system.stats()
+        }
     }
 }
 
@@ -1347,6 +1770,9 @@ pub fn stayed_shut(opens: u64) -> Result<(), String> {
     }
     Err(format!("this run opened an audio device {opens} time(s), which offscreen runs must never do"))
 }
+
+#[cfg(test)]
+mod ambience_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1489,6 +1915,7 @@ mod tests {
             mix: None,
             mouths: HashMap::new(),
             kept: 0,
+            ambience_streams: Vec::new(),
         };
         add_loaded(&mut system, fight).unwrap();
         assert_eq!(system.voice_route().language(), Some("en"), "the default until the player's is read");
@@ -1549,6 +1976,10 @@ mod tests {
             rooms: None,
             rooms_origin: Vec3::ZERO,
             weather: WeatherAudio::default(),
+            ambience: None,
+            hour: 0.0,
+            wetness: 0.0,
+            seconds: 0.0,
         };
         // Each frame: what the mouth read after the update, and the mix's power over the frame after it, for a
         // line asked for from `ASKED` on and held over `held`.
@@ -1566,6 +1997,7 @@ mod tests {
                 mix: None,
                 mouths: HashMap::from([(sound_id, curve.clone())]),
                 kept: 0,
+                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
             let mut heard = Vec::new();
@@ -1697,6 +2129,10 @@ mod tests {
             rooms: None,
             rooms_origin: Vec3::ZERO,
             weather: WeatherAudio::default(),
+            ambience: None,
+            hour: 0.0,
+            wetness: 0.0,
+            seconds: 0.0,
         };
         let power_at = |intensity: f32| {
             let loaded = Loaded {
@@ -1706,6 +2142,7 @@ mod tests {
                 mix: None,
                 mouths: HashMap::new(),
                 kept: 0,
+                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, Some(score_id)).unwrap();
             let parameters =

@@ -47,7 +47,7 @@ use crate::app::create_renderer;
 use crate::fight_bench::{frame_length, steps_a_frame};
 use crate::offscreen::{FORMAT, Stage, set_motion_tier};
 use crate::options::Options;
-use sapphire_stage::audio::{Heard, OfflineAudio};
+use sapphire_stage::audio::{Heard, OfflineAudio, ShowSounds};
 
 /// How often the frame stats line is logged, as the windowed app's.
 const REPORT_INTERVAL: Duration = Duration::from_secs(2);
@@ -149,7 +149,15 @@ impl Serving {
     /// Draws `stage`'s scene, made as `options` say, at `width` by `height`, `--frames` frames or
     /// until the process quits.
     pub fn new(mut stage: Stage, options: Options, width: u32, height: u32) -> Result<Self, AppInitError> {
+        // The zone's ambience plays beside the fight's cues (M6 U7), and without them, for a zone with sounds: its
+        // cues are `follow_zone`'s to load, on the first frame, so one that doesn't load costs only itself.
+        let ambience = !stage.scene.ambience_cues().is_empty();
         let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {
+            Some(sounds) => Some(sounds),
+            None if ambience => Some(ShowSounds::default()),
+            None => None,
+        };
+        let audio = match audio {
             Some(sounds) => {
                 Some(OfflineAudio::for_show(&sounds, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
             }
@@ -267,6 +275,11 @@ impl Serving {
         }
         let dt = steps as f32 / TICK_HZ as f32;
         if let Some(audio) = &mut self.audio {
+            if let Err(error) =
+                audio.follow_zone(&stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)
+            {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load");
+            }
             audio.update(dt, stage.scene.sound(), stage.show.fight.cue_sounds(false));
             audio.mix(dt);
         }

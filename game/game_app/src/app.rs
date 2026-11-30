@@ -329,6 +329,12 @@ impl App for GameApp {
         }
         if let Some(audio) = &mut self.audio {
             self.voice.follow(self.patches.as_mut(), audio, stage);
+            // The zone on stage's ambience, loaded as it arrives: audio opens before the first zone does.
+            if let Err(error) =
+                audio.follow_zone(&stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)
+            {
+                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load");
+            }
             audio.update(dt, platform, stage.scene.sound(), stage.show.cue_sounds());
         }
         // The voice's mouth, read where the mixer has the voice (M5 C6), and the lines it started, which the
@@ -447,6 +453,8 @@ impl GameApp {
         if !self.heard {
             self.heard = true;
             self.sounds = match (show.shown.fight.show.cue_show(), self.audio_prepared) {
+                // The zone on stage's ambience is `follow_zone`'s to load once the device is open (M6 U7), so a cue of
+                // it that doesn't load costs only itself.
                 (Some(cues), Some(prepared)) => {
                     Some(DeviceOpening::begin(&cues.sounds_to_load(), prepared, content, renderer, gpu)?)
                 }

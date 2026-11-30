@@ -6,7 +6,8 @@
 //!   that, with no ray, since a room's walls are what its volume stands for. Rays go only where rooms can't say:
 //!   to emitters in the listener's own room, or outdoors with it.
 //! - **A ray** runs from the listener toward a point a metre over the emitter (an actor's emitter stands
-//!   at its feet, `sapphire_cues::actor_emitter`) and stops half a metre before it, so the ground under it and
+//!   at its feet, `sapphire_cues::actor_emitter`), or to a zone's ambience emitter's own point, which stands where
+//!   it sounds from (M6 U7, [`super::ambience::sounds_from`]), and stops half a metre before it, so the ground under it and
 //!   whatever it stands against don't count. It meets the collision world's static [`Group::World`] colliders
 //!   only, never a character or a hurtbox, and is cast through [`PhysicsWorld::cast_ray_tallied`], so the
 //!   simulation's per-step tally ([`PhysicsWorld::take_stats`]) never sees it. A hit closes the emitter wholly;
@@ -36,6 +37,8 @@ use sapphire_audio::{
 use sapphire_math::Vec3;
 use sapphire_physics::{Group, GroupMask, PhysicsWorld, QueryFilter, RayTally};
 use sapphire_render::quality::TierId;
+
+use super::ambience::sounds_from;
 
 /// The rays a frame may cast on the desktops (M6 U6). The occlusion row allows 0.05 ms a frame there, and the kill
 /// line is 5 µs a ray, so ten at the line: eight leaves a fifth of the row spare.
@@ -171,8 +174,16 @@ impl Occlusion {
                 else {
                     break;
                 };
-                next.occlusion =
-                    if blocked(world, at.listener, next.position, &mut tally) { 1.0 } else { 0.0 };
+                next.occlusion = if blocked(
+                    world,
+                    at.listener,
+                    next.position + Vec3::Y * sounds_from(next.id),
+                    &mut tally,
+                ) {
+                    1.0
+                } else {
+                    0.0
+                };
                 next.needs_ray = false;
                 next.fresh = false;
                 next.waited = 0;
@@ -234,9 +245,9 @@ impl Occlusion {
     }
 }
 
-/// Whether scenery stands between `listener` and an emitter at `position`, by one tallied ray.
-fn blocked(world: &PhysicsWorld, listener: Vec3, position: Vec3, tally: &mut RayTally) -> bool {
-    let along = position + Vec3::Y * SOUNDS_FROM - listener;
+/// Whether scenery stands between `listener` and an emitter sounding from `sounds_at`, by one tallied ray.
+fn blocked(world: &PhysicsWorld, listener: Vec3, sounds_at: Vec3, tally: &mut RayTally) -> bool {
+    let along = sounds_at - listener;
     let reach = along.length() - SHORT_OF;
     if reach.is_nan() || reach <= 0.0 {
         // At the emitter, or nowhere, nothing can stand between.
@@ -315,6 +326,10 @@ mod tests {
             rooms: None,
             rooms_origin: Vec3::ZERO,
             weather: sapphire_world::weather::WeatherAudio::default(),
+            ambience: None,
+            hour: 0.0,
+            wetness: 0.0,
+            seconds: 0.0,
         }
     }
 
@@ -655,6 +670,7 @@ mod tests {
                 mix: Some(shipped()),
                 mouths: std::collections::HashMap::new(),
                 kept: 0,
+                ambience_streams: Vec::new(),
             };
             let mut offline = OfflineAudio::with_loaded(loaded, None).unwrap();
             let fight = CueSounds { requests: &hit, emitters: &emitters, scenery, ..CueSounds::NONE };

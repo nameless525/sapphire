@@ -399,6 +399,7 @@ impl CueShow {
             score: self.table.music(),
             voices: self.table.voices().to_vec(),
             mix: self.table.mix(),
+            ambience: Vec::new(),
         }
     }
 

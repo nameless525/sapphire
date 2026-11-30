@@ -226,7 +226,8 @@ impl Shared {
 /// the thread after the read in progress. If its last owner is dropped in an IO callback,
 /// shutdown finishes after that callback returns; the worker never joins itself.
 pub struct IoThread {
-    content: ContentFs,
+    /// What [`Self::open`] opens from: swapped by [`Self::follow`].
+    content: Mutex<Arc<ContentFs>>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
@@ -238,7 +239,7 @@ impl std::fmt::Debug for IoThread {
             (state.queue.len(), state.files.iter().filter(|file| file.is_some()).count())
         };
         f.debug_struct("IoThread")
-            .field("content", &self.content)
+            .field("content", &*self.content.lock().unwrap_or_else(PoisonError::into_inner))
             .field("queued", &queued)
             .field("files", &files)
             .finish()
@@ -253,13 +254,21 @@ impl IoThread {
             let shared = shared.clone();
             move || serve(&shared)
         })?;
-        Ok(Self { content, shared, thread: Some(thread) })
+        Ok(Self { content: Mutex::new(Arc::new(content)), shared, thread: Some(thread) })
+    }
+
+    /// Opens files from `content` from then on (M6 U13b): the same content with other files placed over it, a voice
+    /// language's packs once they're downloaded. A file opened before reads on from what it was opened from.
+    pub fn follow(&self, content: ContentFs) {
+        *self.content.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(content);
     }
 
     /// Opens content file `path` for reads, on the calling thread, and returns it with its
     /// length.
     pub fn open(&self, path: &str) -> Result<(IoFile, u64), ContentError> {
-        let reader = self.content.open_reader(path)?;
+        // Held only to take the content, so opens on two threads don't wait on each other's file.
+        let content = Arc::clone(&self.content.lock().unwrap_or_else(PoisonError::into_inner));
+        let reader = content.open_reader(path)?;
         let len = reader.len();
         let mut state = self.shared.lock();
         let number = u32::try_from(state.files.len()).expect("fewer than 2^32 files opened");

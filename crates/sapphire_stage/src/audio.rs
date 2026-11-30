@@ -82,7 +82,7 @@ use sapphire_time::Stopwatch;
 use sapphire_world::weather::WeatherAudio;
 
 use crate::LOG_TARGET;
-use crate::content::{BASE_VOICE_LANGUAGE, Content};
+use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency};
 
 pub mod occlusion;
 
@@ -491,6 +491,47 @@ impl DeviceAudio {
         self.system.voice_route().base_language()
     }
 
+    /// Starts adding `locale`'s voice lines of `sounds`, the show's, once the install holds its pack (M6 U13b:
+    /// downloaded while the game ran), reading nothing on the frame: its pack mounts and its lines load through
+    /// the asset server's asynchronous path, then decode on the warm-up pool ([`Self::finish_voice_language`]
+    /// moves them on and hands them over). None if the mixer has them already.
+    pub fn begin_voice_language(
+        &self,
+        locale: &str,
+        sounds: &ShowSounds,
+        content: &mut Content,
+    ) -> Option<VoiceLoad> {
+        begin_voice_language(&self.system, locale, sounds, content)
+    }
+
+    /// Moves `load` on, without waiting, after the frame's [`Content::update`]: `None` while its loads are in
+    /// flight or its decode runs, then once whether its lines joined the mixer.
+    pub fn finish_voice_language(
+        &mut self,
+        load: &mut VoiceLoad,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Option<Result<bool, AppInitError>> {
+        finish_voice_language(&mut self.system, load, content, renderer, gpu)
+    }
+
+    /// Takes `locale`'s voice lines out, their voices stopped, and unmounts its pack, before the install deletes it
+    /// (M6 U13b): whether it had lines. The next line asked for in it is the base's.
+    pub fn remove_voice_language(
+        &mut self,
+        locale: &str,
+        content: &mut Content,
+    ) -> Result<bool, AppInitError> {
+        remove_voice_language(&mut self.system, locale, content)
+    }
+
+    /// The voice lines routed, and which fell back (M6 U13a).
+    #[must_use]
+    pub fn voice_route(&self) -> &sapphire_audio::VoiceRoute {
+        self.system.voice_route()
+    }
+
     /// The app went to the background, or came back, where it asks the OS for audio again first.
     pub fn set_background(&mut self, background: bool, platform: &mut Platform) {
         if !background {
@@ -603,7 +644,7 @@ impl SoundsLoad {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
-        let read = read(sounds, content, renderer, gpu)?;
+        let read = read(sounds, content, None, None, renderer, gpu)?;
         let (sender, decoding) = mpsc::channel();
         sapphire_jobs::spawn_warm_up(move || {
             let _ = sender.send(read.decode());
@@ -642,7 +683,7 @@ impl DeviceOpening {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
-        let read = read(sounds, content, renderer, gpu)?;
+        let read = read(sounds, content, None, None, renderer, gpu)?;
         let score = sounds.score;
         let (sender, opening) = mpsc::channel();
         sapphire_jobs::spawn_warm_up(move || {
@@ -706,23 +747,34 @@ fn load(
     renderer: &mut Renderer,
     gpu: &GpuContext,
 ) -> Result<Loaded, AppInitError> {
-    read(sounds, content, renderer, gpu)?.decode().map_err(AppInitError::msg)
+    read(sounds, content, None, None, renderer, gpu)?.decode().map_err(AppInitError::msg)
 }
 
-/// [`load`]'s first half: `sounds` read, and a copy of each of theirs to decode or stream.
+/// [`load`]'s first half: `sounds` read, and a copy of each of theirs to decode or stream. With `only`, the voice
+/// lines of that language alone (M6 U13b: one added once its pack is downloaded). A language whose pack isn't
+/// mounted has no lines (M6 U13b): the install doesn't hold it, and the base's speak for it. `held`, a residency
+/// that made them resident, keeps them so until they're copied out, and goes before the asset server lets go of
+/// its copies.
 fn read(
     sounds: &ShowSounds,
     content: &mut Content,
+    only: Option<&str>,
+    held: Option<VoiceResidency>,
     renderer: &mut Renderer,
     gpu: &GpuContext,
 ) -> Result<Read, AppInitError> {
     let stopwatch = Stopwatch::start();
     let mut read = HashSet::new();
-    let voices = sounds
-        .voices
-        .iter()
-        .map(|&id| content.load_voice_lines(id, renderer, gpu))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut voices = Vec::new();
+    let mut voice_ids = Vec::new();
+    for &id in &sounds.voices {
+        if let Some(lines) = content.load_voice_lines(id, renderer, gpu)? {
+            voice_ids.push(id);
+            if only.is_none_or(|locale| lines.locale == locale) {
+                voices.push(lines);
+            }
+        }
+    }
     let lines: HashSet<AssetId> =
         voices.iter().flat_map(|lines| lines.lines.iter().map(|line| line.cue)).collect();
     let mut cues = sounds.cues.clone();
@@ -775,12 +827,12 @@ fn read(
     let score = score.map(|(id, score, stems)| (id, score, tag(stems)));
     // The mixer streams from its own copies: the asset server lets its go, and first the voice lines, the line cues
     // and the score that hold them as dependencies, all copied out by now (a later read loads them again).
-    let parents = sounds
-        .voices
-        .iter()
-        .copied()
+    let parents = voice_ids
+        .into_iter()
         .chain(cues.iter().map(|(id, _, _)| *id).filter(|id| !sounds.cues.contains(id)))
         .chain(sounds.score);
+    // Copied out: what held them may go, so the server lets go of the streamed sounds' copies.
+    drop(held);
     let kept = streamed.len() - content.let_go_audio(parents, &streamed);
     if kept > 0 {
         tracing::warn!(
@@ -881,34 +933,14 @@ impl Read {
 }
 
 /// Gives `system` what [`load`] loaded, the mix first.
-fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: Loaded) -> Result<(), AppInitError> {
+fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, mut loaded: Loaded) -> Result<(), AppInitError> {
     if let Some(mix) = &loaded.mix {
         system.set_mix(mix).map_err(|error| AppInitError::msg(format!("the mix: {error}")))?;
     }
-    let add = |system: &mut AudioSystem<B>, sounds: Vec<(AssetId, Held)>| {
-        for (id, held) in sounds {
-            match held {
-                Held::Whole(sound) => system.add_sound(id, &sound),
-                Held::Streamed(sound) => system.add_streamed_sound(id, sound),
-            }
-        }
-    };
-    for (id, cue, sounds) in loaded.cues {
-        system.add_cue(id, cue);
-        add(system, sounds);
-    }
-    if let Some((id, score, stems)) = loaded.score {
-        add(system, stems);
-        system.add_score(id, score);
-    }
-    for lines in &loaded.voices {
-        system.add_voice_lines(lines).map_err(|error| AppInitError::msg(format!("voice lines: {error}")))?;
-    }
-    for (id, mouth) in loaded.mouths {
-        system.add_mouth(id, mouth);
-    }
+    let voiced = !loaded.voices.is_empty();
+    add_sounds(system, &mut loaded)?;
     // A line the chosen language lacks is the base install's to speak (M6 U13a).
-    if !system.set_voice_base_language(BASE_VOICE_LANGUAGE) && !loaded.voices.is_empty() {
+    if !system.set_voice_base_language(BASE_VOICE_LANGUAGE) && voiced {
         tracing::warn!(
             target: LOG_TARGET,
             base = BASE_VOICE_LANGUAGE,
@@ -917,6 +949,169 @@ fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: Loaded) -> R
     }
     system.set_voice_language(&LocaleSettings::default().voice);
     Ok(())
+}
+
+/// [`add_loaded`]'s cues, score, voice lines and mouths, without the mix or the languages: what adding one voice
+/// language's lines to a mixer adds too (M6 U13b).
+fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded) -> Result<(), AppInitError> {
+    let add = |system: &mut AudioSystem<B>, sounds: Vec<(AssetId, Held)>| {
+        for (id, held) in sounds {
+            match held {
+                Held::Whole(sound) => system.add_sound(id, &sound),
+                Held::Streamed(sound) => system.add_streamed_sound(id, sound),
+            }
+        }
+    };
+    for (id, cue, sounds) in std::mem::take(&mut loaded.cues) {
+        system.add_cue(id, cue);
+        add(system, sounds);
+    }
+    if let Some((id, score, stems)) = loaded.score.take() {
+        add(system, stems);
+        system.add_score(id, score);
+    }
+    for lines in &loaded.voices {
+        system.add_voice_lines(lines).map_err(|error| AppInitError::msg(format!("voice lines: {error}")))?;
+    }
+    for (id, mouth) in std::mem::take(&mut loaded.mouths) {
+        system.add_mouth(id, mouth);
+    }
+    Ok(())
+}
+
+/// Reads the voice lines of `locale` for `system` (M6 U13b), once `held` has made them resident and while it keeps
+/// them so: its table, its line cues and their sounds copied out as they are, with no update of the asset server and
+/// no wait. None if the mixer has them already.
+fn read_voice_language<B: AudioBackend>(
+    system: &AudioSystem<B>,
+    locale: &str,
+    sounds: &ShowSounds,
+    content: &mut Content,
+    held: VoiceResidency,
+    renderer: &mut Renderer,
+    gpu: &GpuContext,
+) -> Result<Option<Read>, AppInitError> {
+    if system.voice_route().has(locale) {
+        return Ok(None);
+    }
+    content.set_voice_language(locale);
+    let voices = ShowSounds { voices: sounds.voices.clone(), ..ShowSounds::default() };
+    read(&voices, content, Some(locale), Some(held), renderer, gpu).map(Some)
+}
+
+/// Hands `locale`'s decoded lines to `system`: whether any joined. A language whose lines a load added first, or
+/// that has none, adds nothing.
+fn join_voice_language<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    locale: &str,
+    mut loaded: Loaded,
+) -> Result<bool, AppInitError> {
+    if loaded.voices.is_empty() || system.voice_route().has(locale) {
+        return Ok(false);
+    }
+    add_sounds(system, &mut loaded)?;
+    tracing::info!(target: LOG_TARGET, locale, "a voice language's lines joined the mixer");
+    Ok(true)
+}
+
+/// Starts `locale`'s lines of `sounds` on their way to `system` (M6 U13b): their pack mounted and their loads asked
+/// for at a background priority, nothing read. None if the mixer has them already.
+fn begin_voice_language<B: AudioBackend>(
+    system: &AudioSystem<B>,
+    locale: &str,
+    sounds: &ShowSounds,
+    content: &mut Content,
+) -> Option<VoiceLoad> {
+    if system.voice_route().has(locale) {
+        return None;
+    }
+    let residing = Some(content.request_voice_language(locale, &sounds.voices));
+    let voices = ShowSounds { voices: sounds.voices.clone(), ..ShowSounds::default() };
+    Some(VoiceLoad { locale: locale.to_owned(), voices, residing, decoding: None })
+}
+
+/// Moves `load` on for `system`, without waiting: its residency polled, then, on the frame all of it is resident,
+/// its lines copied out and their decode started on the warm-up pool, and on the frame that takes them, their
+/// sounds added. `None` while it isn't done, then once whether they joined.
+fn finish_voice_language<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    load: &mut VoiceLoad,
+    content: &mut Content,
+    renderer: &mut Renderer,
+    gpu: &GpuContext,
+) -> Option<Result<bool, AppInitError>> {
+    if let Some(residing) = &mut load.residing {
+        if let Err(error) = content.poll_voice_language(residing)? {
+            return Some(Err(error));
+        }
+        // The residency keeps them resident through the read, which takes the chosen pack's tables alone.
+        let held = load.residing.take()?;
+        load.voices.voices = held.tables().to_vec();
+        let read = match read_voice_language(system, &load.locale, &load.voices, content, held, renderer, gpu)
+        {
+            Ok(Some(read)) => read,
+            Ok(None) => return Some(Ok(false)),
+            Err(error) => return Some(Err(error)),
+        };
+        let (sender, decoding) = mpsc::channel();
+        sapphire_jobs::spawn_warm_up(move || {
+            let _ = sender.send(read.decode());
+        });
+        load.decoding = Some(decoding);
+        return None;
+    }
+    let decoding = load.decoding.as_ref()?;
+    let loaded = match decoding.try_recv() {
+        Ok(loaded) => loaded.map_err(AppInitError::msg),
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Err(AppInitError::msg("decoding a voice language's lines panicked"))
+        }
+    };
+    load.decoding = None;
+    Some(loaded.and_then(|loaded| join_voice_language(system, &load.locale, loaded)))
+}
+
+/// A voice language's lines on their way to the mixer (M6 U13b, [`DeviceAudio::begin_voice_language`]): made
+/// resident through the asset server's asynchronous path, copied out on the frame that finds them so, and decoded
+/// on the warm-up pool, as a [`SoundsLoad`]'s are. Dropping it drops what's on its way.
+pub struct VoiceLoad {
+    locale: String,
+    /// The show's voice tables.
+    voices: ShowSounds,
+    /// Its loads in flight, until all are resident.
+    residing: Option<VoiceResidency>,
+    /// Its decode on the warm-up pool, after.
+    decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
+}
+
+impl std::fmt::Debug for VoiceLoad {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceLoad").field("locale", &self.locale).finish_non_exhaustive()
+    }
+}
+
+impl VoiceLoad {
+    /// The language it loads.
+    #[must_use]
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+}
+
+/// Takes `locale`'s voice lines out of `system` and unmounts its pack (M6 U13b), before its files are deleted:
+/// whether it had lines. The base language's stay.
+fn remove_voice_language<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    locale: &str,
+    content: &mut Content,
+) -> Result<bool, AppInitError> {
+    if locale == BASE_VOICE_LANGUAGE {
+        return Err(AppInitError::msg(format!("the base voice language {locale} stays")));
+    }
+    let had = system.remove_voice_lines(locale);
+    content.unmount_voice_language(locale)?;
+    Ok(had)
 }
 
 /// What [`load`] loaded.
@@ -1043,6 +1238,42 @@ impl OfflineAudio {
     /// As [`DeviceAudio::set_voice_language`].
     pub fn set_voice_language(&mut self, locale: &str) -> bool {
         self.system.set_voice_language(locale)
+    }
+
+    /// As [`DeviceAudio::begin_voice_language`], through the same code.
+    pub fn begin_voice_language(
+        &self,
+        locale: &str,
+        sounds: &ShowSounds,
+        content: &mut Content,
+    ) -> Option<VoiceLoad> {
+        begin_voice_language(&self.system, locale, sounds, content)
+    }
+
+    /// As [`DeviceAudio::finish_voice_language`], through the same code.
+    pub fn finish_voice_language(
+        &mut self,
+        load: &mut VoiceLoad,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Option<Result<bool, AppInitError>> {
+        finish_voice_language(&mut self.system, load, content, renderer, gpu)
+    }
+
+    /// As [`DeviceAudio::remove_voice_language`].
+    pub fn remove_voice_language(
+        &mut self,
+        locale: &str,
+        content: &mut Content,
+    ) -> Result<bool, AppInitError> {
+        remove_voice_language(&mut self.system, locale, content)
+    }
+
+    /// As [`DeviceAudio::voice_route`].
+    #[must_use]
+    pub fn voice_route(&self) -> &sapphire_audio::VoiceRoute {
+        self.system.voice_route()
     }
 
     /// As [`DeviceAudio::set_volumes`].

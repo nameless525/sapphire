@@ -119,8 +119,8 @@ use sapphire_assets::variant::Variant;
 use sapphire_assets::voice::{self, VoiceLines};
 use sapphire_assets::{
     Asset, AssetBudgets, AssetId, AssetKind, AssetServer, AssetSlot, AssetStats, CpuResident, Handle,
-    LoadError, LoadPriority, MountError, NamedAsset, PackFile, PackSource, ReadDone, Unloaded, Upload,
-    UploadError,
+    LoadError, LoadPriority, LoadState, MountError, MountState, NamedAsset, PackFile, PackSource, ReadDone,
+    Unloaded, Upload, UploadError,
 };
 use sapphire_dialogue::Dialogue;
 #[cfg(feature = "dev")]
@@ -175,11 +175,12 @@ pub const LOCALES: [AssetId; 2] = [
     AssetId::from_text("ef0a6207-aa10-4499-8e64-2e089c4f8b3c"),
 ];
 
-/// The languages the content voices (M6 U11), in the order the settings' Voice language row steps them: each
-/// one's lines, cues and sounds are its own pack, `vo_<locale>` ([`voice::pack_name`]), which
-/// [`Content::load_voice_lines`] mounts. The install holds every one today; U13b makes all but
-/// [`BASE_VOICE_LANGUAGE`] optional downloads, mounted only when chosen.
-pub const VOICE_LANGUAGES: [&str; 2] = ["en", "ja"];
+/// The languages the content voices (M6 U11), in the order the settings' Voice language row steps them, the base
+/// first: each one's lines, cues and sounds are its own pack, `vo_<locale>` ([`voice::pack_name`]). Every one but
+/// [`BASE_VOICE_LANGUAGE`] is an optional group of the release (M6 U13b, [`voice::optional_group`]), which an
+/// install may not hold: [`Content::load_voice_lines`] mounts only the base's pack and the chosen language's
+/// ([`Content::set_voice_language`]), if the install holds it.
+pub const VOICE_LANGUAGES: [&str; 2] = [voice::BASE_LOCALE, "ja"];
 
 /// The voice language the base install always holds (M6 U13a, m6-plan §3's "Voice languages"), which speaks a
 /// line the chosen voice language lacks: English, the language every line is written and recorded in first.
@@ -227,7 +228,7 @@ struct OffFrameWarm {
 }
 
 /// The platform's IO thread, serving the asset server's pack reads.
-struct PlatformPacks(IoThread);
+struct PlatformPacks(Arc<IoThread>);
 
 impl PackSource for PlatformPacks {
     fn open(&self, name: &str) -> io::Result<(PackFile, u64)> {
@@ -1171,6 +1172,12 @@ pub struct Content {
     sky_id: AssetId,
     /// The sky material, once asked for.
     sky: Option<Handle<Material>>,
+    /// The voice language chosen beside the base (M6 U13b), whose pack a read of voice lines mounts if the install
+    /// holds it: empty, and the base's alone.
+    voice_language: String,
+    /// The IO thread the server's packs are read on, to follow content a download placed files over
+    /// ([`Self::follow_content`]): none over a server of a test's.
+    io: Option<Arc<IoThread>>,
     server: AssetServer,
     /// What the server reads through in `dev` builds: packs pushed over live link, over the
     /// platform's.
@@ -1499,7 +1506,8 @@ impl Content {
         };
         let io = IoThread::start(content.clone()).map_err(|error| missing(&error))?;
         let budgets = AssetBudgets::for_form_factor(host.system_info().device_class);
-        let packs = PlatformPacks(io);
+        let io = Arc::new(io);
+        let packs = PlatformPacks(io.clone());
         #[cfg(feature = "dev")]
         let live_packs = Arc::new(LivePacks::new(packs));
         #[cfg(feature = "dev")]
@@ -1528,6 +1536,7 @@ impl Content {
             live_packs,
         );
         content.character_asked = character_asked;
+        content.io = Some(io);
         Ok(content)
     }
 
@@ -1543,6 +1552,8 @@ impl Content {
             gpu: GpuAssets::new(character_id, false),
             character_motion: sapphire_anim::CharacterMotion::shipped().clone(),
             body_tuning: *sapphire_anim::BodyTuning::shipped(),
+            voice_language: String::new(),
+            io: None,
             character_id,
             character_asked: character_id,
             character,
@@ -3057,8 +3068,7 @@ impl Content {
         let assets = &mut self.gpu;
         let handle =
             self.server.load_with::<Cue>(id, LoadPriority::Critical).map_err(|error| failed(&error))?;
-        self.server
-            .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
+        finish_unless_ready(&mut self.server, &handle, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| failed(&error))?;
         let cue = self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?.to_owned_cue();
         let sounds = self.read_sounds(&cue.sounds(), read, renderer, gpu).map_err(|error| failed(&error))?;
@@ -3107,40 +3117,245 @@ impl Content {
         Ok((score, sounds))
     }
 
-    /// Loads one language's voice lines `id` (M3 A1), mounting the audio pack and every voice pack of
-    /// [`VOICE_LANGUAGES`] first (M6 U11). Their cues are loaded as any cue is.
+    /// Chooses the voice language whose pack a read of voice lines mounts beside the base's (M6 U13b): the player's,
+    /// set before the show's sounds are read, once the install holds it, as whoever holds the install says, and the
+    /// base's until then. The next read mounts it, and a pack that won't mount is an error; one mounted for another
+    /// language before stays until [`Self::unmount_voice_language`].
+    pub fn set_voice_language(&mut self, locale: &str) {
+        locale.clone_into(&mut self.voice_language);
+    }
+
+    /// Opens packs from `content` from then on (M6 U13b): the same release with a voice language's packs, downloaded
+    /// while the game ran, placed over it. A pack mounted before reads on from where it was mounted.
+    pub fn follow_content(&self, content: &sapphire_platform::ContentFs) {
+        if let Some(io) = &self.io {
+            io.follow(content.clone());
+        }
+    }
+
+    /// The voice languages whose packs are mounted, in [`VOICE_LANGUAGES`]' order.
+    #[must_use]
+    pub fn mounted_voice_languages(&self) -> Vec<&'static str> {
+        VOICE_LANGUAGES
+            .into_iter()
+            .filter(|language| self.server.is_mounted(&voice::pack_name(language)))
+            .collect()
+    }
+
+    /// Unmounts `locale`'s voice pack (M6 U13b), before its files are deleted: a mounted pack is an open file, which
+    /// Windows won't delete. A mount still on its way is cancelled, so it never ends on a file the delete took, and
+    /// one that failed is forgotten, so the next asks again. Whether it was mounted. The base's can't be: every line
+    /// falls back to it.
+    pub fn unmount_voice_language(&mut self, locale: &str) -> Result<bool, AppInitError> {
+        if locale == BASE_VOICE_LANGUAGE {
+            return Err(AppInitError::msg(format!("the base voice language {locale} stays mounted")));
+        }
+        let pack = voice::pack_name(locale);
+        let state = self.server.mount_state(&pack);
+        let mounted = matches!(state, MountState::Mounted);
+        if !lets_go(&state) {
+            return Ok(false);
+        }
+        self.server
+            .unmount(&pack)
+            .map_err(|error| AppInitError::msg(format!("the pack `{pack}`: {error}")))?;
+        tracing::info!(target: LOG_TARGET, locale, pack, mounted, "a voice language's pack let go");
+        Ok(mounted)
+    }
+
+    /// Mounts the base voice language's pack, and the chosen one's (M6 U13b): no other. Whoever chose it said the
+    /// install holds it ([`Self::set_voice_language`]), so a pack that won't mount is an error.
+    fn mount_voices(&mut self) -> Result<(), String> {
+        let base = voice::pack_name(BASE_VOICE_LANGUAGE);
+        if !self.server.is_mounted(&base) {
+            self.server.mount_now(&base).map_err(|error| format!("the pack `{base}`: {error}"))?;
+        }
+        let chosen = &self.voice_language;
+        if chosen.is_empty() || chosen == BASE_VOICE_LANGUAGE {
+            return Ok(());
+        }
+        let pack = voice::pack_name(chosen);
+        if self.server.is_mounted(&pack) {
+            return Ok(());
+        }
+        self.server.mount_now(&pack).map_err(|error| format!("the pack `{pack}`: {error}"))
+    }
+
+    /// Loads one language's voice lines `id` (M3 A1), mounting the audio pack and the voice packs
+    /// [`Self::mount_voices`] does first (M6 U11, U13b): `None` if they're in no mounted pack, a language the
+    /// install doesn't hold or nobody chose. Their cues are loaded as any cue is.
     pub(crate) fn load_voice_lines(
         &mut self,
         id: AssetId,
         renderer: &mut Renderer,
         gpu: &GpuContext,
-    ) -> Result<VoiceLines, AppInitError> {
+    ) -> Result<Option<VoiceLines>, AppInitError> {
         let failed =
             |error: &dyn std::fmt::Display| AppInitError::msg(format!("the voice lines {id}: {error}"));
         self.mount_audio().map_err(|error| failed(&error))?;
-        for language in VOICE_LANGUAGES {
-            let pack = voice::pack_name(language);
-            if !self.server.is_mounted(&pack) {
-                self.server
-                    .mount_now(&pack)
-                    .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
+        self.mount_voices().map_err(|error| failed(&error))?;
+        let assets = &mut self.gpu;
+        let handle = match self.server.load_with::<VoiceLines>(id, LoadPriority::Critical) {
+            Ok(handle) => handle,
+            Err(LoadError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(failed(&error)),
+        };
+        finish_unless_ready(&mut self.server, &handle, |upload| assets.upload(upload, renderer, gpu))
+            .map_err(|error| failed(&error))?;
+        Ok(Some(self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?.to_owned_lines()))
+    }
+
+    /// Starts making a voice language's lines resident through the asset server's asynchronous path (M6 U13b): its
+    /// pack mounted, then `voices`' tables, the chosen language's line cues and their sounds loaded, at
+    /// [`LoadPriority::Prefetch`], behind whatever the frame needs: of `voices`, the chosen pack's tables alone.
+    /// Each [`Self::update`] moves them, and [`Self::poll_voice_language`] says once all are resident; while the
+    /// residency lives they stay so, and the read after takes them as they are, with no update or wait.
+    pub fn request_voice_language(&mut self, locale: &str, voices: &[AssetId]) -> VoiceResidency {
+        self.set_voice_language(locale);
+        VoiceResidency {
+            locale: locale.to_owned(),
+            voices: voices.to_vec(),
+            step: Residing::Mounting,
+            asked: Vec::new(),
+            tables: Vec::new(),
+            cues: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    /// Moves `residency` on, without waiting: `None` while its packs mount or its loads are in flight, then once
+    /// whether all of it is resident. A pack that won't mount, or a load that fails, is an error. Its handles keep
+    /// its assets resident until it's dropped.
+    pub fn poll_voice_language(
+        &mut self,
+        residency: &mut VoiceResidency,
+    ) -> Option<Result<(), AppInitError>> {
+        let locale = residency.locale.clone();
+        let failed = |error: &dyn std::fmt::Display| {
+            AppInitError::msg(format!("the voice language {locale}: {error}"))
+        };
+        loop {
+            match residency.step {
+                Residing::Mounting => {
+                    let packs = [
+                        AUDIO_PACK.to_owned(),
+                        voice::pack_name(BASE_VOICE_LANGUAGE),
+                        voice::pack_name(&locale),
+                    ];
+                    let mut mounting = false;
+                    for pack in &packs {
+                        let (step, why) = {
+                            let state = self.server.mount_state(pack);
+                            let why = match &state {
+                                MountState::Failed(error) => error.to_string(),
+                                _ => String::new(),
+                            };
+                            (mount_step(&state, residency.asked.contains(pack)), why)
+                        };
+                        match step {
+                            MountStep::Mounted => {}
+                            MountStep::Wait => mounting = true,
+                            MountStep::Fail => {
+                                return Some(Err(failed(&format!("the pack `{pack}`: {why}"))));
+                            }
+                            MountStep::Mount => {
+                                if let Err(error) = self.server.mount(pack) {
+                                    return Some(Err(failed(&format!("the pack `{pack}`: {error}"))));
+                                }
+                                residency.asked.push(pack.clone());
+                                mounting = true;
+                            }
+                        }
+                    }
+                    if mounting {
+                        return None;
+                    }
+                    // The chosen pack's tables alone: a table brings its cues and their sounds, and another
+                    // language's would read its whole pack again.
+                    let chosen =
+                        self.server.assets_of_kind(&voice::pack_name(&locale), AssetKind::VoiceLines);
+                    residency.voices.retain(|id| chosen.contains(id));
+                    for &id in &residency.voices {
+                        match self.server.load_with::<VoiceLines>(id, LoadPriority::Prefetch) {
+                            Ok(handle) => residency.tables.push(handle),
+                            // In no mounted pack: a language the install doesn't hold.
+                            Err(LoadError::NotFound(_)) => {}
+                            Err(error) => return Some(Err(failed(&error))),
+                        }
+                    }
+                    residency.step = Residing::Tables;
+                }
+                Residing::Tables => {
+                    if let Err(waiting) = all_ready(&self.server, &residency.tables) {
+                        return waiting.map(|error| Err(failed(&error)));
+                    }
+                    let mut cues = Vec::new();
+                    for table in &residency.tables {
+                        let Some(lines) = self.server.get(table) else { continue };
+                        let lines = lines.to_owned_lines();
+                        if lines.locale == locale {
+                            cues.extend(lines.lines.iter().map(|line| line.cue));
+                        }
+                    }
+                    cues.sort_unstable();
+                    cues.dedup();
+                    for id in cues {
+                        match self.server.load_with::<Cue>(id, LoadPriority::Prefetch) {
+                            Ok(handle) => residency.cues.push(handle),
+                            Err(error) => return Some(Err(failed(&error))),
+                        }
+                    }
+                    residency.step = Residing::Cues;
+                }
+                Residing::Cues => {
+                    if let Err(waiting) = all_ready(&self.server, &residency.cues) {
+                        return waiting.map(|error| Err(failed(&error)));
+                    }
+                    let mut sounds = Vec::new();
+                    for cue in &residency.cues {
+                        if let Some(cue) = self.server.get(cue) {
+                            sounds.extend(cue.to_owned_cue().sounds());
+                        }
+                    }
+                    sounds.sort_unstable();
+                    sounds.dedup();
+                    for id in sounds {
+                        match self.server.load_with::<Sound>(id, LoadPriority::Prefetch) {
+                            Ok(handle) => residency.sounds.push(handle),
+                            Err(error) => return Some(Err(failed(&error))),
+                        }
+                    }
+                    residency.step = Residing::Sounds;
+                }
+                Residing::Sounds => {
+                    if let Err(waiting) = all_ready(&self.server, &residency.sounds) {
+                        return waiting.map(|error| Err(failed(&error)));
+                    }
+                    residency.step = Residing::Resident;
+                }
+                Residing::Resident => return Some(Ok(())),
             }
         }
-        let assets = &mut self.gpu;
-        let handle = self
-            .server
-            .load_with::<VoiceLines>(id, LoadPriority::Critical)
-            .map_err(|error| failed(&error))?;
-        self.server
-            .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
-            .map_err(|error| failed(&error))?;
-        Ok(self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?.to_owned_lines())
+    }
+
+    /// Whether asset `id` is resident in the asset server: loaded and ready.
+    #[must_use]
+    pub fn is_resident(&self, id: AssetId) -> bool {
+        self.server.is_resident(id)
+    }
+
+    /// Sets the asset server's budget for `kind` to `bytes` resident (a test's or a bench's, M6 U13b), until a tier
+    /// sets them all again.
+    pub fn set_resident_budget(&mut self, kind: AssetKind, bytes: u64) {
+        self.server.set_budgets(self.server.budgets().with_resident(kind, bytes));
     }
 
     /// The cooked mouth curve of the voice sound `id` (M6 A24, the look-dev's `--face-said`), from the audio
-    /// pack and the voice packs of [`VOICE_LANGUAGES`], which it mounts as [`Content::load_voice_lines`] does: a
-    /// line's mouth read with no device, as a capture can. The sound doesn't stay loaded. A sound with no curve is
-    /// an error: it was asked for to show one.
+    /// pack and the voice packs: a line's mouth read with no device, as a capture can. A tool asks for one sound by
+    /// its ID, in whichever language it is, and a tool runs on a cook, which holds every language: so this mounts
+    /// every voice pack the content opens, where the game's read mounts the base's and the chosen one's alone (M6
+    /// U13b). Only the look-dev's capture asks, never the game. The sound doesn't stay loaded. A sound with no curve
+    /// is an error: it was asked for to show one.
     pub(crate) fn load_mouth_curve(
         &mut self,
         id: AssetId,
@@ -3151,10 +3366,11 @@ impl Content {
         self.mount_audio().map_err(|error| failed(&error))?;
         for language in VOICE_LANGUAGES {
             let pack = voice::pack_name(language);
-            if !self.server.is_mounted(&pack) {
-                self.server
-                    .mount_now(&pack)
-                    .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
+            match self.server.mount_now(&pack) {
+                Ok(()) | Err(MountError::AlreadyMounted(_)) => {}
+                // One a package left out: the sound is in another.
+                Err(MountError::Io { .. }) => {}
+                Err(error) => return Err(failed(&format!("the pack `{pack}`: {error}"))),
             }
         }
         let mut read = HashSet::new();
@@ -3218,8 +3434,7 @@ impl Content {
                 .server
                 .load_with::<Sound>(sound, LoadPriority::Critical)
                 .map_err(|error| error.to_string())?;
-            self.server
-                .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
+            finish_unless_ready(&mut self.server, &handle, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| error.to_string())?;
             let cooked = self.server.get(&handle).ok_or("a sound isn't loaded")?;
             out.push((sound, cooked.to_sound()));
@@ -3924,6 +4139,127 @@ pub struct MemoryTrim {
 pub fn newest_text<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Option<String> {
     let modified = |path: &&PathBuf| std::fs::metadata(path).and_then(|file| file.modified()).ok();
     std::fs::read_to_string(files.max_by_key(modified)?).ok()
+}
+
+/// A voice language's lines on their way to residency ([`Content::request_voice_language`], M6 U13b), the handles
+/// holding what's loaded so far.
+pub struct VoiceResidency {
+    locale: String,
+    voices: Vec<AssetId>,
+    step: Residing,
+    /// The packs it asked to mount: a failure of one of them is its own, and one found failed before is asked again.
+    asked: Vec<String>,
+    tables: Vec<Handle<VoiceLines>>,
+    cues: Vec<Handle<Cue>>,
+    sounds: Vec<Handle<Sound>>,
+}
+
+impl VoiceResidency {
+    /// The language it loads.
+    #[must_use]
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    /// The voice tables it loads: once it's past its mount, the chosen pack's alone.
+    #[must_use]
+    pub fn tables(&self) -> &[AssetId] {
+        &self.voices
+    }
+}
+
+/// What a residency does about one of its packs, by its mount state, and whether it asked for that mount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MountStep {
+    Mounted,
+    Wait,
+    /// Ask for it: never asked, or a failure left before this residency, which a new mount clears and retries.
+    Mount,
+    /// Its own mount failed.
+    Fail,
+}
+
+fn mount_step(state: &MountState<'_>, asked: bool) -> MountStep {
+    match state {
+        MountState::Mounted => MountStep::Mounted,
+        MountState::Mounting => MountStep::Wait,
+        MountState::Failed(_) if asked => MountStep::Fail,
+        MountState::Failed(_) | MountState::Unmounted => MountStep::Mount,
+    }
+}
+
+/// Whether a pack in `state` is the server's to let go of: mounted, on its way or failed, so an unmount cancels a
+/// pending mount and forgets a failed one.
+fn lets_go(state: &MountState<'_>) -> bool {
+    !matches!(state, MountState::Unmounted)
+}
+
+#[cfg(test)]
+mod voice_mount_tests {
+    use std::io;
+
+    use super::*;
+
+    /// A residency asks for a pack never asked for, waits on one mounting, and asks again for one that failed
+    /// before it, which a new mount clears: only its own failure fails it (M6 U13b).
+    #[test]
+    fn a_residency_retries_a_mount_another_failed() {
+        let error = MountError::Io { name: "vo_ja".to_owned(), source: io::Error::other("gone") };
+        let failed = MountState::Failed(&error);
+        assert_eq!(mount_step(&MountState::Unmounted, false), MountStep::Mount);
+        assert_eq!(mount_step(&MountState::Mounting, true), MountStep::Wait);
+        assert_eq!(mount_step(&MountState::Mounted, true), MountStep::Mounted);
+        assert_eq!(mount_step(&failed, false), MountStep::Mount, "a failure before it is asked again");
+        assert_eq!(mount_step(&failed, true), MountStep::Fail, "its own fails it");
+    }
+
+    /// A delete's unmount lets go of a mount on its way and one that failed, not only one mounted (M6 U13b).
+    #[test]
+    fn a_delete_cancels_a_mount_on_its_way() {
+        let error = MountError::Io { name: "vo_ja".to_owned(), source: io::Error::other("gone") };
+        assert!(lets_go(&MountState::Mounting), "a pending mount is cancelled");
+        assert!(lets_go(&MountState::Failed(&error)), "a failed one is forgotten");
+        assert!(lets_go(&MountState::Mounted));
+        assert!(!lets_go(&MountState::Unmounted));
+    }
+}
+
+/// [`AssetServer::finish`] for a handle not ready yet. One ready already (a voice residency's, M6 U13b) is taken as
+/// it is: no update runs, so nothing is collected or evicted between a residency and its read, nothing is waited
+/// on, and no upload budget is spent.
+fn finish_unless_ready<T: Asset>(
+    server: &mut AssetServer,
+    handle: &Handle<T>,
+    upload: impl FnMut(Upload<'_>) -> Result<(), UploadError>,
+) -> Result<(), LoadError> {
+    if server.state(handle) == LoadState::Ready {
+        return Ok(());
+    }
+    server.finish(handle, upload)
+}
+
+/// Where a [`VoiceResidency`] is: each step's loads asked for once the step before is resident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Residing {
+    Mounting,
+    Tables,
+    Cues,
+    Sounds,
+    Resident,
+}
+
+/// `Ok` once every one of `handles` is ready; else `Err(None)` while one loads, or `Err(Some(error))` once one
+/// failed.
+fn all_ready<T: Asset>(server: &AssetServer, handles: &[Handle<T>]) -> Result<(), Option<LoadError>> {
+    let mut loading = false;
+    for handle in handles {
+        match server.state(handle) {
+            LoadState::Ready => {}
+            LoadState::Loading => loading = true,
+            LoadState::Failed(error) => return Err(Some(error)),
+        }
+    }
+    if loading { Err(None) } else { Ok(()) }
 }
 
 #[cfg(test)]

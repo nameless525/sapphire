@@ -22,6 +22,18 @@
 //! ([`Installation::room`]), so a release the disk can't hold installed is never fetched; an install that finds
 //! the room gone since keeps what's staged, and the next launch's check stops at the same question.
 //!
+//! # Optional groups
+//!
+//! A release's optional groups (M6 U13b), each voice language's pack but the base's, are the player's to fetch and
+//! delete: [`Patches::groups`] says each one's size and whether the install holds it, [`Patches::fetch_group`] fetches
+//! one as a [`GroupFetch`] a frame moves on (the room asked for first; a host with a newer release refused,
+//! [`GroupState::NewerFirst`], until the next launch installs it), and [`Patches::start_delete`] removes one's files
+//! once the stage has unmounted its packs. A fetch ends with the content the group's packs are placed over, which the
+//! stage follows ([`Patches::adopt`] takes the install it ended on). The fetch's start, its install and a delete run on
+//! threads of their own ([`Patches::start_delete`]), so a frame only polls. Either is durable: a kill leaves the group
+//! held or not. A fetch stages apart from the boot's (`patch/group-staging/`), cleared when the patches open and before
+//! each fetch, so a fetch killed, refused or left behind leaves nothing past its process, and the next starts over.
+//!
 //! # Where patches live
 //!
 //! Under the player's directory (`sapphire_platform::user_dir`), in `patch/`: `patch/installed/` is the
@@ -37,9 +49,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use sapphire_assets::manifest::PublicKey;
+pub use sapphire_patch::Group;
 use sapphire_patch::{
-    Download, DownloadError, HttpTransport, InstallError, InstallOutcome, Installation, Outcome, Phase,
-    Request, Retries, Roots, Timeouts,
+    Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
+    Outcome, Phase, Request, Retries, Roots, Timeouts,
 };
 use sapphire_platform::{ContentFs, Host};
 use sapphire_time::Stopwatch;
@@ -49,6 +62,8 @@ use crate::LOG_TARGET;
 /// Where patches live under the directory a [`PatchSetup`] names.
 const INSTALLED: &str = "installed";
 const STAGING: &str = "staging";
+/// An optional group's download's (M6 U13b), apart from the boot's, so neither clears the other's.
+const GROUP_STAGING: &str = "group-staging";
 /// An empty file that says the staging holds a release whole, made once a download ends staged and removed once
 /// its install ends: a launch finding it installs before anything mounts. A staging without it is a download
 /// still under way, which the boot's check resumes, so a launch never assembles from half of one.
@@ -128,6 +143,7 @@ impl Patches {
                 }
             }
         }
+        clear_group_staging(&patches.setup.dir);
         patches.installation = Some(installation);
         patches.follow_current();
         patches
@@ -218,6 +234,110 @@ impl Patches {
                 tracing::warn!(target: LOG_TARGET, %error, "earlier releases' files stay until the next launch")
             }
         }
+    }
+
+    /// The release's optional groups (M6 U13b), a voice language's pack each, with their sizes and whether the
+    /// install holds them: none if the content isn't a release.
+    #[must_use]
+    pub fn groups(&self) -> Vec<Group> {
+        self.installation.as_ref().map(Installation::groups).unwrap_or_default()
+    }
+
+    /// Starts fetching the optional group `name` from the build's host (M6 U13b), as a [`GroupFetch`] a frame
+    /// moves on: `None` if there's no host or the content isn't a release. Nothing is read here: the clear of a
+    /// group's staging, the install's open and its tables, and the download's start run on the fetch's thread
+    /// ([`GroupState::Checking`] meanwhile). The download asks the disk for room first, as the boot's does. A
+    /// host with a newer release is refused ([`GroupState::NewerFirst`]), and so is an install another process
+    /// moved to another release: the boot's check installs it, and a process keeps the release it opened.
+    #[must_use]
+    pub fn fetch_group(&self, name: &str) -> Option<GroupFetch> {
+        let url = self.setup.host.as_deref()?;
+        let version = self.installation.as_ref()?.version();
+        let start = GroupStart {
+            group: name.to_owned(),
+            shipped: self.shipped.clone(),
+            dir: self.setup.dir.clone(),
+            root_keys: self.setup.root_keys.clone(),
+            url: url.to_owned(),
+            app_build: self.setup.app_build,
+            version,
+        };
+        let (sender, started) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("group-fetch".to_owned()).spawn(move || {
+            // Nobody's waiting if the game ended first.
+            let _ = sender.send(start.run());
+        });
+        match spawned {
+            Ok(_) => {
+                tracing::info!(target: LOG_TARGET, host = url, group = name, version, "fetching an optional group");
+                Some(GroupFetch {
+                    group: name.to_owned(),
+                    state: Fetching::Starting(started),
+                    shipped: self.shipped.clone(),
+                    installation: None,
+                    staging: self.setup.dir.join(GROUP_STAGING),
+                    received: 0,
+                })
+            }
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, group = name, "the optional group isn't fetched");
+                None
+            }
+        }
+    }
+
+    /// Takes the install a finished [`GroupFetch`] ended on (M6 U13b), read on its threads, so nothing of the
+    /// disk is read here but the stats that place its files: the content follows. One on another release than
+    /// this process runs on is left for the next launch's. Whether it took it: only then is the fetch's content the
+    /// one to follow.
+    #[must_use]
+    pub fn adopt(&mut self, fetch: GroupFetch) -> bool {
+        let Some(installation) = fetch.installation else { return false };
+        if self.version() != Some(installation.version()) {
+            tracing::warn!(target: LOG_TARGET, fetched = installation.version(), running = ?self.version(), "the fetch ended on another release: it's the next launch's");
+            return false;
+        }
+        self.installation = Some(installation);
+        self.follow_current();
+        true
+    }
+
+    /// Starts deleting the optional group `name`'s files (M6 U13b), on a thread of its own, once nothing reads
+    /// them: the stage unmounts its packs first, as an open file is one Windows won't delete. A frame moves it on
+    /// ([`Self::finish_delete`]). `None` if the content isn't a release.
+    #[must_use]
+    pub fn start_delete(&self, name: &str) -> Option<GroupDelete> {
+        let version = self.installation.as_ref()?.version();
+        let (shipped, root, keys) =
+            (self.shipped.clone(), self.setup.dir.join(INSTALLED), self.setup.root_keys.clone());
+        let group = name.to_owned();
+        let (sender, deleting) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("group-delete".to_owned()).spawn(move || {
+            let _ = sender.send(delete_on_thread(shipped, &root, &keys, &group, version));
+        });
+        match spawned {
+            Ok(_) => Some(GroupDelete { group: name.to_owned(), deleting }),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, group = name, "the optional group stays");
+                None
+            }
+        }
+    }
+
+    /// Moves `delete` on without waiting: `None` while it runs, then once how many files went, the install it
+    /// ended on taken and the content following, or why the group stays.
+    pub fn finish_delete(&mut self, delete: &mut GroupDelete) -> Option<Result<usize, String>> {
+        let deleted = match delete.deleting.try_recv() {
+            Ok(deleted) => deleted,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the delete's thread panicked".to_owned()),
+        };
+        Some(deleted.map(|(installation, removed)| {
+            tracing::info!(target: LOG_TARGET, group = %delete.group, removed, "an optional group deleted");
+            self.installation = Some(installation);
+            self.follow_current();
+            removed
+        }))
     }
 
     fn staging(&self) -> PathBuf {
@@ -421,6 +541,275 @@ impl Update {
     }
 }
 
+/// An optional group's fetch (M6 U13b, [`Patches::fetch_group`]): its start, a download, then its install,
+/// beside the current release, each on a thread, so a frame only polls. A host with a newer release is refused,
+/// with nothing but its manifest fetched. Nothing here stops the game: what goes wrong is logged and said. Once
+/// done, [`Patches::adopt`] takes the install it ended on.
+pub struct GroupFetch {
+    group: String,
+    state: Fetching,
+    shipped: ContentFs,
+    /// The install it reads and writes: the start's thread's, taken by the installer's while it runs.
+    installation: Option<Installation<ContentFs>>,
+    staging: PathBuf,
+    /// Bytes received from the host.
+    received: u64,
+}
+
+impl fmt::Debug for GroupFetch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GroupFetch")
+            .field("group", &self.group)
+            .field("received", &self.received)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An optional group's delete on a thread of its own ([`Patches::start_delete`]).
+pub struct GroupDelete {
+    group: String,
+    deleting: mpsc::Receiver<Result<(Installation<ContentFs>, usize), String>>,
+}
+
+impl fmt::Debug for GroupDelete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GroupDelete").field("group", &self.group).finish_non_exhaustive()
+    }
+}
+
+/// A delete's work on its thread ([`Patches::start_delete`]): the install opened afresh from `root`, refused if it
+/// isn't on release `version`, the process's, and the group `group`'s files removed.
+fn delete_on_thread(
+    shipped: ContentFs,
+    root: &Path,
+    keys: &[PublicKey],
+    group: &str,
+    version: u64,
+) -> Result<(Installation<ContentFs>, usize), String> {
+    let mut installation = Installation::open(shipped, root, keys).map_err(|error| error.to_string())?;
+    if installation.version() != version {
+        return Err(format!(
+            "release {} is current, not {version}: the delete waits on the next launch",
+            installation.version()
+        ));
+    }
+    let removed = match installation.delete_group(group).map_err(|error| error.to_string())? {
+        GroupOutcome::Deleted { removed, .. } => removed,
+        GroupOutcome::Installed { .. } => 0,
+    };
+    Ok((installation, removed))
+}
+
+/// What a fetch's start needs, sent to its thread.
+struct GroupStart {
+    group: String,
+    shipped: ContentFs,
+    dir: PathBuf,
+    root_keys: Vec<PublicKey>,
+    url: String,
+    app_build: u32,
+    /// The release the process runs on.
+    version: u64,
+}
+
+/// What a fetch's start gives back.
+enum Started {
+    /// Boxed: an install and a download are far larger than the other answers.
+    Ready(Box<(Installation<ContentFs>, Download)>),
+    /// The install is on release `installed`, not the one the process runs on.
+    Moved {
+        installed: u64,
+    },
+    Failed(String),
+}
+
+impl GroupStart {
+    /// The staging cleared, the install opened and its tables read, and the download started: on the fetch's
+    /// thread.
+    fn run(self) -> Started {
+        let started = || -> Result<Started, String> {
+            make_patch_dir(&self.dir)?;
+            clear_group_staging(&self.dir);
+            let root = self.dir.join(INSTALLED);
+            let installation = Installation::open(self.shipped, &root, &self.root_keys)
+                .map_err(|error| error.to_string())?;
+            if installation.version() != self.version {
+                return Ok(Started::Moved { installed: installation.version() });
+            }
+            let transport = HttpTransport::new(&self.url, Roots::Platform, Timeouts::default())
+                .map_err(|error| error.to_string())?;
+            let request = Request {
+                installed: installation.installed().map_err(|error| error.to_string())?,
+                staging: self.dir.join(GROUP_STAGING),
+                now: sapphire_time::calendar_seconds(),
+                app_build: self.app_build,
+                checking: Retries::default(),
+                retries: Retries::default(),
+                room: Some(installation.room()),
+                group: Some(self.group),
+            };
+            let download = Download::start(request, transport).map_err(|error| error.to_string())?;
+            Ok(Started::Ready(Box::new((installation, download))))
+        };
+        started().unwrap_or_else(Started::Failed)
+    }
+}
+
+/// What an installer's thread gives back: the install, and the content with the group's packs placed over it.
+type Installed = (Installation<ContentFs>, Result<ContentFs, String>);
+
+enum Fetching {
+    Starting(mpsc::Receiver<Started>),
+    Downloading(Download, u64),
+    Installing(mpsc::Receiver<Installed>),
+    Done,
+}
+
+/// Where a [`GroupFetch`] is, as a frame asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupState {
+    /// Starting, or asking the host for its release.
+    Checking,
+    /// Fetching the group's packs: how much is staged, 0 to 1.
+    Downloading(f32),
+    /// Assembling them beside the release.
+    Installing,
+    /// Over, once: the content with the group's packs placed over it, or why it isn't held.
+    Done(Result<ContentFs, String>),
+    /// Over, once: the host has a newer release, or the install is on another, which the next launch starts on,
+    /// and the group of it after.
+    NewerFirst,
+}
+
+impl GroupFetch {
+    /// The group it fetches.
+    #[must_use]
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    /// Bytes received from the host so far.
+    #[must_use]
+    pub const fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// Moves it on as far as it goes without waiting, and says where it is. `Done` once.
+    pub fn poll(&mut self) -> GroupState {
+        match &self.state {
+            Fetching::Starting(started) => match started.try_recv() {
+                Ok(Started::Ready(ready)) => {
+                    let (installation, download) = *ready;
+                    self.installation = Some(installation);
+                    self.state = Fetching::Downloading(download, 0);
+                    GroupState::Checking
+                }
+                Ok(Started::Moved { installed }) => {
+                    tracing::info!(target: LOG_TARGET, installed, group = %self.group, "the install is on another release: the optional group waits on the next launch");
+                    self.state = Fetching::Done;
+                    GroupState::NewerFirst
+                }
+                Ok(Started::Failed(error)) => self.failed(error),
+                Err(mpsc::TryRecvError::Empty) => GroupState::Checking,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.failed("the fetch's thread panicked".to_owned())
+                }
+            },
+            Fetching::Downloading(download, before) => {
+                let progress = download.progress();
+                match progress.phase {
+                    Phase::Checking => return GroupState::Checking,
+                    Phase::Reading | Phase::Fetching => {
+                        self.received = before + progress.received;
+                        let fraction = if progress.total == 0 {
+                            0.0
+                        } else {
+                            progress.done as f32 / progress.total as f32
+                        };
+                        return GroupState::Downloading(fraction);
+                    }
+                    Phase::Stopped => {}
+                }
+                let Fetching::Downloading(download, before) =
+                    std::mem::replace(&mut self.state, Fetching::Done)
+                else {
+                    unreachable!("matched above");
+                };
+                self.downloaded(download.join(), before)
+            }
+            Fetching::Installing(installed) => match installed.try_recv() {
+                Ok((installation, placed)) => {
+                    self.installation = Some(installation);
+                    self.state = Fetching::Done;
+                    match placed {
+                        Ok(content) => {
+                            tracing::info!(target: LOG_TARGET, group = %self.group, received = self.received, "an optional group is installed");
+                            GroupState::Done(Ok(content))
+                        }
+                        Err(error) => self.failed(error),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => GroupState::Installing,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.state = Fetching::Done;
+                    self.failed("the installer's thread panicked".to_owned())
+                }
+            },
+            Fetching::Done => GroupState::Done(Err("over".to_owned())),
+        }
+    }
+
+    /// A download's end: what it staged goes to the installer's thread, which places the content too.
+    fn downloaded(&mut self, outcome: Result<Outcome, DownloadError>, before: u64) -> GroupState {
+        let staged = match outcome {
+            Ok(Outcome::Staged(staged)) if staged.group.as_deref() == Some(self.group.as_str()) => staged,
+            Ok(Outcome::Staged(_)) => {
+                return self.failed("the host staged a release, not the group".to_owned());
+            }
+            Ok(Outcome::UpToDate { version }) => {
+                return self.failed(format!("the host's release {version} has no group to fetch"));
+            }
+            Err(error @ DownloadError::NewerFirst { .. }) => {
+                tracing::info!(target: LOG_TARGET, %error, group = %self.group, "the optional group waits on the update");
+                self.state = Fetching::Done;
+                return GroupState::NewerFirst;
+            }
+            Err(error) => return self.failed(error.to_string()),
+        };
+        self.received = before + staged.received;
+        let mut installation = self.installation.take().expect("started once");
+        let (staging, group, shipped) = (self.staging.clone(), self.group.clone(), self.shipped.clone());
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("installer".to_owned()).spawn(move || {
+            let placed = installation
+                .install_group(&staging, &group)
+                .map_err(|error| error.to_string())
+                .and_then(|_| content_of(&shipped, &installation));
+            // Nobody's waiting if the game ended first.
+            let _ = sender.send((installation, placed));
+        });
+        match spawned {
+            Ok(_) => {
+                self.state = Fetching::Installing(receiver);
+                GroupState::Installing
+            }
+            Err(error) => self.failed(error.to_string()),
+        }
+    }
+
+    fn failed(&mut self, error: String) -> GroupState {
+        self.state = Fetching::Done;
+        tracing::warn!(target: LOG_TARGET, %error, group = %self.group, "the optional group isn't fetched");
+        GroupState::Done(Err(error))
+    }
+}
+
+/// The optional group that holds `locale`'s voice lines (M6 U13b): its pack's name.
+#[must_use]
+pub fn voice_group(locale: &str) -> String {
+    sapphire_assets::voice::pack_name(locale)
+}
+
 /// `shipped` with `installation`'s current release placed over it.
 fn content_of(shipped: &ContentFs, installation: &Installation<ContentFs>) -> Result<ContentFs, String> {
     shipped.with_files_over(installation.files_over()).map_err(|error| error.to_string())
@@ -442,6 +831,17 @@ fn unmark(staged: &Path) {
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(target: LOG_TARGET, %error, "the next launch tries the staged release's install again");
+    }
+}
+
+/// Removes what a group's fetch left staged under the patch directory `dir` (M6 U13b): one killed, refused or
+/// left when the player chose another language. A fetch starts over, so nothing of a group outlives its process.
+fn clear_group_staging(dir: &Path) {
+    let staging = dir.join(GROUP_STAGING);
+    match std::fs::remove_dir_all(&staging) {
+        Ok(()) => tracing::info!(target: LOG_TARGET, "cleared a group's staging"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a group's staging stays"),
     }
 }
 
@@ -480,6 +880,82 @@ mod tests {
         }
     }
 
+    /// The patches of an app that shipped an empty cook (an unsigned release 0), its host `url`.
+    fn patches(dir: &TestDir, url: String) -> Patches {
+        let content = dir.0.join("content");
+        std::fs::create_dir_all(&content).expect("makes the content");
+        let shipped = Manifest {
+            version: 0,
+            expires: u64::MAX,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            successor_keys: Vec::new(),
+            packs: Vec::new(),
+            files: Vec::new(),
+        };
+        std::fs::write(content.join(manifest::FILE_NAME), shipped.encode(&[]).expect("encodes"))
+            .expect("writes the shipped manifest");
+        let setup =
+            PatchSetup { dir: dir.0.join("patch"), host: Some(url), root_keys: Vec::new(), app_build: 1 };
+        Patches::open(&Host::with_content_at(&content), setup)
+    }
+
+    /// A fetch that finds the install on another release than the process's: its start says so, and the row says
+    /// the update comes first (M6 U13b).
+    #[test]
+    fn a_fetch_of_an_install_on_another_release_says_the_update_comes_first() {
+        let dir = TestDir::new("moved");
+        let patches = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        let start = GroupStart {
+            group: "vo_ja".to_owned(),
+            shipped: patches.shipped.clone(),
+            dir: patches.setup.dir.clone(),
+            root_keys: Vec::new(),
+            url: "http://127.0.0.1:9/".to_owned(),
+            app_build: 1,
+            version: 1,
+        };
+        let started = start.run();
+        assert!(matches!(started, Started::Moved { installed: 0 }), "the install is on release 0");
+        let (sender, starting) = mpsc::channel();
+        sender.send(started).expect("sends");
+        let mut fetch = GroupFetch {
+            group: "vo_ja".to_owned(),
+            state: Fetching::Starting(starting),
+            shipped: patches.shipped.clone(),
+            installation: None,
+            staging: patches.setup.dir.join(GROUP_STAGING),
+            received: 0,
+        };
+        assert_eq!(fetch.poll(), GroupState::NewerFirst);
+    }
+
+    /// A fetch's install is taken only by a process on its release, and a delete runs only on the process's
+    /// release (M6 U13b): either is the next launch's otherwise.
+    #[test]
+    fn a_fetch_or_a_delete_of_another_release_is_refused() {
+        let dir = TestDir::new("refused");
+        let mut patches = patches(&dir, "http://127.0.0.1:9/".to_owned());
+        let root = patches.setup.dir.join(INSTALLED);
+        let fetched = |patches: &Patches| GroupFetch {
+            group: "vo_ja".to_owned(),
+            state: Fetching::Done,
+            shipped: patches.shipped.clone(),
+            installation: Some(Installation::open(patches.shipped.clone(), &root, &[]).expect("opens")),
+            staging: patches.setup.dir.join(GROUP_STAGING),
+            received: 0,
+        };
+        assert!(patches.adopt(fetched(&patches)), "a fetch of the process's release is taken");
+        let running = patches.installation.take();
+        assert!(!patches.adopt(fetched(&patches)), "a process on no release takes none");
+        patches.installation = running;
+        let refused = delete_on_thread(patches.shipped.clone(), &root, &[], "vo_ja", 1).err();
+        assert!(
+            refused.as_deref().is_some_and(|error| error.starts_with("release 0 is current, not 1")),
+            "{refused:?}"
+        );
+    }
+
     /// The boot's check of a host at `url`, over an app that shipped an empty cook (an unsigned release 0).
     fn check(dir: &TestDir, url: String) -> Update {
         let content = dir.0.join("content");
@@ -513,6 +989,17 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// What a group's fetch left staged is gone once the patcher opens (M6 U13b).
+    #[test]
+    fn opening_the_patches_clears_a_groups_staging() {
+        let dir = TestDir::new("group-staging");
+        let left = dir.0.join("patch").join(GROUP_STAGING).join("blocks");
+        std::fs::create_dir_all(&left).expect("makes the staging");
+        std::fs::write(left.join("half"), [7; 64]).expect("leaves a block");
+        drop(check(&dir, "http://127.0.0.1:9/".to_owned()));
+        assert!(!dir.0.join("patch").join(GROUP_STAGING).exists());
     }
 
     /// No host at the address: the check tries once and the game goes on at once, not after the download's

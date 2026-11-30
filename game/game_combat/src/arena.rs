@@ -813,14 +813,19 @@ fn fighter_values(view: &ActorView, points: bool) -> FighterValues {
     }
 }
 
-/// The camera's rig for the field fighter's traversal mode (M6 A16b), which takes the view from the framing
-/// rigs while the mode lasts: one rig a mode, so the glide's and the swim's join here (A20).
+/// The camera's rig for the field fighter's traversal mode (M6 A16b, A20), which takes the view from the framing
+/// rigs while the mode lasts: one rig a mode, so a new mode's (A18's grapple) joins here.
 fn traversal_rig(mode: TraversalMode) -> Option<Rig> {
     match mode {
         TraversalMode::Climbing => Some(Rig::Climb),
-        TraversalMode::None | TraversalMode::Gliding | TraversalMode::Swimming => None,
+        TraversalMode::Gliding => Some(Rig::Glide),
+        TraversalMode::Swimming => Some(Rig::Swim),
+        TraversalMode::None => None,
     }
 }
+
+/// The rigs [`traversal_rig`] turns on.
+const TRAVERSAL_RIGS: [Rig; 3] = [Rig::Climb, Rig::Glide, Rig::Swim];
 
 /// `sapphire_camera`'s director as the arena runs it (M2 G5), and what the frame's clock and input
 /// have given it since its last frame.
@@ -1661,7 +1666,9 @@ impl ArenaActors {
         if let (Some(camera), Some(aspect)) = (&mut self.camera, aspect) {
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
             let traversing = traversal_rig(mode);
-            camera.director.set_rig(Rig::Climb, traversing == Some(Rig::Climb));
+            for rig in TRAVERSAL_RIGS {
+                camera.director.set_rig(rig, traversing == Some(rig));
+            }
             camera.director.set_rig(Rig::Combat, traversing.is_none());
             camera.director.set_rig(Rig::LockOn, traversing.is_none() && self.locked_on);
             let profile = profile();
@@ -1705,6 +1712,16 @@ mod tests {
 
     use super::*;
     use crate::combat_views::{CombatViews, NoVisiblePose};
+
+    /// Each traversal mode turns on a rig of its own (M6 A20), every one of which the arena turns off when its mode
+    /// ends, and no mode turns on a framing rig.
+    #[test]
+    fn each_traversal_mode_has_a_rig_of_its_own() {
+        let modes = [TraversalMode::Climbing, TraversalMode::Gliding, TraversalMode::Swimming];
+        let rigs: Vec<Rig> = modes.into_iter().filter_map(traversal_rig).collect();
+        assert_eq!(rigs, TRAVERSAL_RIGS, "one rig a mode, in the list the arena sets");
+        assert_eq!(traversal_rig(TraversalMode::None), None);
+    }
 
     #[test]
     fn an_authored_root_follows_the_pose_across_a_fast_clock_step() {

@@ -583,6 +583,64 @@ fn a_zone_s_bad_atmosphere_volume_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
 }
 
+/// A zone's sounds (M6 U7) with a field out of range, or one it doesn't know, are refused by their field as the cook
+/// refuses them, and a zone with good ones passes.
+#[test]
+fn a_zone_s_bad_sounds_are_refused_by_their_field() {
+    let tree = Tree::new("zone_sounds");
+    let cue = "5c0e0000-0000-4000-8000-0000000000a1";
+    let text = |sounds: &str| {
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0), sounds: Some(({sounds}))))"#
+        )
+    };
+    let bed = |more: &str| {
+        format!(
+            r#"beds: [(name: "air", position: (0.0, 2.0, 0.0), shape: Sphere(radius: 8.0), cue: "{cue}", {more})]"#
+        )
+    };
+    let importer = || ImportSettings::Zone(zone::ZoneSettings::default());
+    for (name, sounds) in [
+        ("good", bed("edge: 2.0")),
+        ("edge", bed("edge: -1.0")),
+        ("hours", bed("edge: 2.0, hours: Some((from: 3.0, to: 25.0))")),
+        (
+            "every",
+            format!(
+                r#"scatterers: [(name: "birds", position: (0.0, 3.0, 0.0), shape: Sphere(radius: 6.0), every: 0.0, cue: "{cue}")]"#
+            ),
+        ),
+        (
+            "shape",
+            format!(
+                r#"beds: [(name: "air", position: (0.0, 2.0, 0.0), shape: Sphere(radius: -8.0), edge: 2.0, cue: "{cue}")]"#
+            ),
+        ),
+        ("unknown", bed("edge: 2.0, loudness: 3.0")),
+    ] {
+        tree.source(&format!("zones/{name}.zone.ron"), text(&sounds).as_bytes(), importer(), None);
+    }
+
+    let report = tree.check();
+    let zones: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::ZoneDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    let expected = [
+        ("zones/edge.zone.ron", "sounds.beds[0].edge"),
+        ("zones/every.zone.ron", "sounds.scatterers[0].every"),
+        ("zones/hours.zone.ron", "sounds.beds[0].hours"),
+        ("zones/shape.zone.ron", "sounds.beds[0].shape"),
+        ("zones/unknown.zone.ron", "loudness"),
+    ];
+    assert_eq!(zones.len(), expected.len(), "{report}");
+    for (&(source, message), (want, field)) in zones.iter().zip(expected) {
+        assert_eq!(source, want);
+        assert!(message.contains(field), "{source}: {message}");
+    }
+    assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
+}
+
 /// A zone's wind volume (M6 Y1b) that's a box or an ellipsoid, under the field's least radius, with a falloff
 /// outside 0 to 1, a vortex that blows nothing, one sharing another's ID, or a ninth, is refused by its field as the
 /// cook refuses it, and a zone placing one of each kind passes.

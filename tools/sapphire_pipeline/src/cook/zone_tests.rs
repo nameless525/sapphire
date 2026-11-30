@@ -1310,6 +1310,70 @@ fn a_grapple_anchor_inside_a_collider_is_refused() {
     assert!(text.contains("anchor `post`") && text.contains("collider `block`"), "`{text}`");
 }
 
+/// A zone's sounds (M6 U7) cook into its presentation, and each names a cue that loops as it must: an emitter's and a
+/// bed's do and a scatterer's doesn't. Anything else, or what isn't a cue, the cook refuses by its field; a cue
+/// that stops looping cooks the zone again, and refuses.
+#[test]
+fn a_zones_sounds_name_cues_that_loop_as_they_must() {
+    const HUM: AssetId = AssetId::from_bytes([0x61; 16]);
+    const CHIRP: AssetId = AssetId::from_bytes([0x62; 16]);
+    const CLICK: AssetId = AssetId::from_bytes([0x63; 16]);
+    let tree = tree("zone-sounds");
+    // Only a cooked cue is one the zone's cook can name, and a cue cooks only beside the sound it plays.
+    let ogg = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../content/third_party/kenney_interface_sounds/Audio/click_001.ogg");
+    let click = tree.write("audio/click.ogg", &fs::read(ogg).unwrap());
+    tree.sidecar(&click, CLICK, ImportSettings::Sound(Default::default()));
+    let cue = |looped: bool| {
+        format!(
+            r#"(type: "sapphire::assets::Cue", version: 4, data: (play: Sound("{CLICK}"), bus: Ambience, looped: {looped}))"#
+        )
+    };
+    let hum = tree.write("audio/hum.cue.ron", cue(true).as_bytes());
+    tree.sidecar(&hum, HUM, ImportSettings::Cue(Default::default()));
+    let chirp = tree.write("audio/chirp.cue.ron", cue(false).as_bytes());
+    tree.sidecar(&chirp, CHIRP, ImportSettings::Cue(Default::default()));
+    let sounds = |emitter: AssetId, bed: AssetId, scatterer: AssetId| {
+        format!(
+            r##"{} sounds: Some((
+                emitters: [(name: "hum", position: (1.0, 0.5, 1.0), cue: "{emitter}")],
+                beds: [(name: "air", position: (0.0, 2.0, 0.0), shape: Sphere(radius: 8.0), edge: 2.0, cue: "{bed}", hours: Some((from: 20.0, to: 4.0)))],
+                scatterers: [(name: "birds", position: (0.0, 3.0, 0.0), shape: Sphere(radius: 6.0), every: 4.0, cue: "{scatterer}")],
+            )),"##,
+            placements()
+        )
+    };
+    let zone = write_zone(&tree, &sounds(HUM, HUM, CHIRP));
+    let report = tree.cook();
+    let bytes = read_zone(&report);
+    let read = Zone::read(&bytes).unwrap();
+    let cooked = read.presentation.sounds.to_native();
+    assert_eq!(
+        cooked.cues(),
+        [HUM, CHIRP].into_iter().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+    );
+    assert_eq!((cooked.emitters.len(), cooked.beds.len(), cooked.scatterers.len()), (1, 1, 1));
+    assert_eq!(cooked.beds[0].hours.map(|hours| (hours.from, hours.to)), Some((20.0, 4.0)));
+
+    for (emitter, bed, scatterer, field) in [
+        (CHIRP, HUM, CHIRP, "`sounds.emitters[0].cue`"),
+        (HUM, CHIRP, CHIRP, "`sounds.beds[0].cue`"),
+        (HUM, HUM, HUM, "`sounds.scatterers[0].cue`"),
+        (WOOD, HUM, CHIRP, "`sounds.emitters[0].cue`"),
+    ] {
+        tree.write_at(&zone, zone_text(&sounds(emitter, bed, scatterer)).as_bytes());
+        let text = chain(&tree.try_cook(false).expect_err(field));
+        assert!(text.contains("town.zone.ron") && text.contains(field), "`{text}` must name {field}");
+    }
+
+    // The chirp's cue starts looping: the zone cooks again for it, and refuses.
+    tree.write_at(&zone, zone_text(&sounds(HUM, HUM, CHIRP)).as_bytes());
+    tree.cook();
+    tree.write_at(&chirp, cue(true).as_bytes());
+    let text = chain(&tree.try_cook(false).expect_err("a looped scatterer's cue"));
+    assert!(text.contains("`sounds.scatterers[0].cue`"), "`{text}`");
+}
+
 /// The editor's move of a placement (M6 T2) takes the colliders it names with it, as one step of the zone and
 /// its colliders' documents, so what it saves cooks where moving the zone alone is refused; undone, both files
 /// are their bytes again, and cook again.

@@ -4947,7 +4947,28 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
         })?;
         check_encounter_in(path, document, &field, id, assets)?;
     }
-    let mut dependencies = Vec::new();
+    // Its sounds' cues (M6 U7): a bed's and an emitter's loop, a scatterer's doesn't. Whether each loops is held,
+    // and nothing else of it, so a cue that stops or starts looping cooks the zone again and one tuned otherwise
+    // doesn't; one that won't read is its own cook's to refuse.
+    let mut cue_sources = Vec::new();
+    for (field, id, looped) in document.sounds.iter().flat_map(sapphire_zone::ZoneSounds::named_cues) {
+        let what = if looped { "a looped cue" } else { "a cue that doesn't loop" };
+        reference(field.clone(), what, id, Planned::is_cue)?;
+        let source = &assets.get(id).expect("just checked").asset.path;
+        let bytes =
+            fs::read(source).map_err(|error| CookError::Read { path: source.clone(), source: error })?;
+        let loops = audio::read_cue(&bytes).ok().map(|cue| cue.looped);
+        if loops.is_some_and(|loops| loops != looped) {
+            return Err(CookError::ZoneReference { path: path.to_owned(), field, what, id });
+        }
+        let held = [match loops {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => 2,
+        }];
+        cue_sources.push(Dependency::File { path: format!("#cue-loops {id}"), hash: blake3::hash(&held) });
+    }
+    let mut dependencies = cue_sources;
     let cooked_key = |id: AssetId, field: String, what| {
         let cooked = assets.cooked(id);
         let cooked = cooked.ok_or(CookError::ZoneReference { path: path.to_owned(), field, what, id })?;

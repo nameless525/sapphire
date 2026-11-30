@@ -814,7 +814,8 @@ impl<'a> GraphEvaluation<'a> {
     }
 
     /// This frame, with the character's ragdoll stepped at `quality` (M6 A11): a drop asked for, holding its
-    /// slot, starts from the graph's pose, and while it holds the pose the graph and its IK wait.
+    /// slot, starts from the graph's pose, and while it holds the pose the graph and its IK wait. A powered
+    /// reaction (M6 A12) starts the same way, but the graph and its IK go on, every frame, as its target.
     #[must_use]
     pub fn with_ragdoll(self, ragdoll: Option<&'a mut RagdollDriver>, quality: RagdollQuality) -> Self {
         Self { ragdoll, ragdoll_quality: quality, ..self }
@@ -834,20 +835,22 @@ impl<'a> GraphEvaluation<'a> {
 
     /// Evaluates the graph, or steps the ragdoll that holds the pose instead, runs the springs and hands over
     /// what changed. A drop lost hands the pose back to the graph on the same frame, posed afresh as after a
-    /// cut, where its defeat has got to. Allocates nothing.
+    /// cut, where its defeat has got to. A powered reaction steps after the graph, toward its pose (M6 A12).
+    /// Allocates nothing.
     pub fn run(&mut self, clips: &ClipTable<'_>) {
         let driver = &mut *self.driver;
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             ragdoll.keep_before(driver.player.pose());
         }
-        let held = self.ragdoll.as_deref().is_some_and(RagdollDriver::is_active);
+        let held =
+            self.ragdoll.as_deref().is_some_and(|ragdoll| ragdoll.is_active() && !ragdoll.is_powered());
         self.evaluated = !held && driver.pose_frame(&self.input, clips, self.place);
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             let started = Stopwatch::start();
             // Where it's drawn: a treadmill's travel is the springs', not the ground's.
             let (pose, ticks) = (driver.player.pose_mut(), self.input.ticks);
-            let (wrote, work) =
-                ragdoll.frame_posed(pose, self.evaluated, ticks, &self.place, self.ragdoll_quality);
+            let posed = (self.evaluated, self.input.combat);
+            let (wrote, work) = ragdoll.frame_posed(pose, posed, ticks, &self.place, self.ragdoll_quality);
             if wrote {
                 driver.player.finish();
             }

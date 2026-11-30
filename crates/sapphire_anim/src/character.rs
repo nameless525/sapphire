@@ -98,6 +98,16 @@ pub struct AnimStats {
     /// Falls that came to rest this frame and gave their ragdolls back (M6 A11): each fighter lies as it
     /// fell, its pose held, and the slot is free for the next defeat.
     pub ragdolls_rested: u32,
+    /// Powered heavy-hit reactions (M6 A12): those held this frame (started, holding their slot, within
+    /// [`Self::ragdolls`]; one asked for and waiting for its clock to move is not yet held), started,
+    /// refused past the tier's cap (within [`Self::ragdolls_refused`]), handed back late (their count ran
+    /// out before every body was back on its pose), and handed back forced (their move ended or another
+    /// started first, or a defeat's fall took their slot or their body).
+    pub ragdolls_powered: u32,
+    pub ragdolls_powered_started: u32,
+    pub ragdolls_powered_refused: u32,
+    pub ragdolls_powered_late: u32,
+    pub ragdolls_powered_forced: u32,
     /// The bodies of the ragdolls that stepped; their sub-steps, contacts found and joint solves (a joint's
     /// anchors and its limits one each), all ragdolls and sub-steps together; and the most contacts one
     /// ragdoll found in one sub-step.

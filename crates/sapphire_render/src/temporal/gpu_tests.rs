@@ -17,7 +17,8 @@ use super::tuning;
 use crate::graph::{FrameGraph, GraphExecutor};
 use crate::{
     CameraData, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, FramePacketRing,
-    InstanceId, MaterialDrive, MeshHandle, MeshInstance, Msaa, RenderSettings, Renderer, ViewData,
+    InstanceId, MaterialDrive, MeshHandle, MeshInstance, Msaa, RenderSettings, Renderer, VfxLight, VfxShape,
+    VfxSprite, ViewData,
 };
 
 const SIZE: (u32, u32) = (320, 180);
@@ -128,11 +129,16 @@ struct Frames {
     target: wgpu::Texture,
     /// The instances each frame lists as characters: what the character prepass draws.
     characters: Vec<InstanceId>,
+    /// The effects each frame draws (M6 F6's idle groups).
+    sprites: Vec<VfxSprite>,
 }
 
 impl Frames {
     fn new(gpu: &GpuContext) -> Self {
-        let settings = RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() };
+        Self::with(gpu, RenderSettings { msaa: Msaa::Off, temporal: true, ..RenderSettings::default() })
+    }
+
+    fn with(gpu: &GpuContext, settings: RenderSettings) -> Self {
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 },
@@ -149,6 +155,7 @@ impl Frames {
             packets: FramePacketRing::new(),
             target,
             characters: Vec::new(),
+            sprites: Vec::new(),
         }
     }
 
@@ -165,6 +172,7 @@ impl Frames {
             opacity: 1.0,
             drive: MaterialDrive::NONE,
         }));
+        packet.vfx.sprites.extend_from_slice(&self.sprites);
         let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         self.renderer.prepare(gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
@@ -327,4 +335,82 @@ fn a_cut_restarts_every_pixel() {
     assert!(mean > 16.0, "{mean}");
     frames.frame(&gpu, ViewData { cut: true, ..view }, &[]);
     assert!(frames.weights(&gpu).iter().all(|&weight| weight <= 1.0), "a cut drops every history");
+}
+
+/// The inline arm's two resolves take frames in turn, and the one a frame doesn't run lets its
+/// cached groups go (M6 F6), so neither holds a texture the pool has given up: a display frame
+/// after the last effect, a scene set after a scale step. Steady frames rebuild nothing, and the
+/// measurement arm, which runs both of its pipelines every frame, keeps both.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_resolve_lets_go_of_its_groups_on_the_frames_it_does_not_run() {
+    let gpu = gpu();
+    let spark = VfxSprite {
+        position: Vec3::new(0.0, 0.0, 0.5),
+        axis: Vec3::ZERO,
+        rotation: 0.0,
+        half_width: 0.2,
+        half_length: 0.2,
+        color: Vec3::ONE,
+        alpha: 1.0,
+        additive: 1.0,
+        soft: 0.05,
+        shape: VfxShape::SoftDot,
+        light: VfxLight::Emissive,
+    };
+    let view = ViewData::new(camera());
+    let holding = |frames: &Frames, pipeline: usize| {
+        let groups = &frames.renderer.temporal().expect("temporal AA").passes.groups[pipeline];
+        [!groups[0].is_empty(), !groups[1].is_empty()]
+    };
+    let last = |frames: &Frames, slot: usize| {
+        let groups = &frames.renderer.temporal().expect("temporal AA").passes.groups[1];
+        groups[slot].last_group().cloned().expect("a display group")
+    };
+    let slot = |frames: &Frames| frames.renderer.temporal().expect("temporal AA").textures.write_slot();
+
+    let mut frames = Frames::new(&gpu);
+    let ball = upload(&mut frames.renderer, &sphere(false));
+    frames.frame(&gpu, view, &[placed(0, ball, 0.0)]);
+    frames.frame(&gpu, view, &[]);
+    assert_eq!(
+        holding(&frames, 0),
+        [true, true],
+        "two frames with no effects hold the plain resolve's groups"
+    );
+    assert_eq!(holding(&frames, 1), [false, false], "and none of the display's");
+
+    frames.sprites = vec![spark];
+    frames.frame(&gpu, view, &[]);
+    frames.frame(&gpu, view, &[]);
+    assert_eq!(holding(&frames, 1), [true, true], "two display frames hold a group in each slot");
+    assert_eq!(holding(&frames, 0), [false, false], "the plain resolve's groups are let go");
+    // Frame 1's reset was an inline frame, whose group the first display frame let go, so the
+    // display's groups start steady; four more frames run before the check all the same.
+    for _ in 0..4 {
+        frames.frame(&gpu, view, &[]);
+    }
+    let held = [last(&frames, 0), last(&frames, 1)];
+    frames.frame(&gpu, view, &[]);
+    frames.frame(&gpu, view, &[]);
+    assert_eq!([last(&frames, 0), last(&frames, 1)], held, "steady display frames build no group");
+
+    frames.sprites.clear();
+    frames.frame(&gpu, view, &[]);
+    assert_eq!(holding(&frames, 1), [false, false], "a frame with no effects lets the display's groups go");
+    assert!(holding(&frames, 0)[slot(&frames)], "and holds the plain resolve's at its slot");
+
+    let separate = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: true,
+        resolve_outputs: super::ResolveOutputs::Separate,
+        ..RenderSettings::default()
+    };
+    let mut arm = Frames::with(&gpu, separate);
+    let ball = upload(&mut arm.renderer, &sphere(false));
+    arm.sprites = vec![spark];
+    arm.frame(&gpu, view, &[placed(0, ball, 0.0)]);
+    arm.frame(&gpu, view, &[]);
+    assert_eq!(holding(&arm, 0), [true, true], "the arm's mask keeps its groups");
+    assert_eq!(holding(&arm, 1), [true, true], "and its masked resolve keeps its own");
 }

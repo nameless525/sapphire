@@ -90,9 +90,10 @@
 //! `reactiveMaskTexture`), the jitter in pixels, the exposure and a reset flag, plus the output
 //! size (`TemporalInputs`), and nothing else (M1 P1): one of them replaces the `taa` pass behind
 //! the same inputs. Such an upscaler takes the mask as a texture, which the resolve no longer
-//! writes (M6 F6): it gets one from the measurement arm's mask pass, `fs_responsive_mask`, whose
-//! value is the resolve's own (`reactivity` in `temporal.wgsl`, which both call), recorded
-//! ahead of it as `ResolveFrame::Masked` records it. Outline hulls are in all of them (M1 C4):
+//! writes (M6 F6): it draws the measurement arm's mask pass, `fs_responsive_mask`, whose value is
+//! the resolve's own (`reactivity` in `temporal.wgsl`, which both call), ahead of itself. It needs
+//! a pipeline set of its own for that, the mask's pipeline and its upscaler: `ResolveFrame::Masked`
+//! panics on any but the arm's resolves, which build the mask with the masked resolve. Outline hulls are in all of them (M1 C4):
 //! their depth, their line's velocity (the silhouette's, which serves any upscaler: a hull point's
 //! would smear a turning body's line in each of them) and a reactivity of 1, so an upscaler takes
 //! a moving line from the current frame as the resolve does. Only `line_motion`'s search among
@@ -219,12 +220,15 @@ mod tuning {
 const CHARACTER_REACTIVITY: f32 = 1.0 - tuning::RESPONSIVE_HISTORY;
 const OUTLINE_REACTIVITY: f32 = 1.0 - tuning::OUTLINE_HISTORY;
 
-/// Characters' reactivity as an `R8Unorm` mask stores it, which the resolve works with: 128/255
-/// for 0.5, the nearest code (a tie, which rounding to the nearest even code and away from zero
-/// both take up). The resolve read it from such a mask before it worked the mask out inline (M6
-/// F6), so this keeps its frame to the byte, and the arm's mask pass stores 128 from it as it did
-/// from 0.5. Lines' 1 and the world's 0 are codes already.
-const STORED_CHARACTER_REACTIVITY: f32 = 128.0 / 255.0;
+/// `reactivity` as an `R8Unorm` mask stores it, which the resolve works with: 128/255 for
+/// characters' 0.5, the nearest code (a tie, which rounding to the nearest even code and away from
+/// zero both take up), and lines' 1 as it is. The resolve read its reactivities from such a mask
+/// before it worked them out inline (M6 F6): uploading the stored values keeps the two arms the same
+/// frame, since the arm's mask pass stores each one's own code. That holds for today's codes (0,
+/// 128, 255), which a GPU decodes exactly; a retune to another code would need its decode checked.
+fn stored_reactivity(reactivity: f32) -> f32 {
+    (reactivity * 255.0).round() / 255.0
+}
 
 /// Jitter phases at native resolution; upsampling multiplies them by the area ratio.
 const BASE_PHASES: f32 = 8.0;
@@ -663,6 +667,8 @@ impl Temporal {
         let jitter = jitter(self.frames, phases);
         let fade_turn = fade_turn(self.frames);
         self.frames += 1;
+        let (character, outline) =
+            (stored_reactivity(CHARACTER_REACTIVITY), stored_reactivity(OUTLINE_REACTIVITY));
 
         self.passes.uniforms = TemporalUniforms {
             input_size: size_and_reciprocal(input),
@@ -675,14 +681,9 @@ impl Temporal {
                 tuning::HISTORY_STILL,
                 tuning::HISTORY_MOVING,
             ],
-            response: [
-                tuning::MOVING_SPEED,
-                STORED_CHARACTER_REACTIVITY,
-                tuning::CLIP_GAMMA,
-                tuning::RESPONSIVE_CLIP_GAMMA,
-            ],
+            response: [tuning::MOVING_SPEED, character, tuning::CLIP_GAMMA, tuning::RESPONSIVE_CLIP_GAMMA],
             outlines: [
-                OUTLINE_REACTIVITY,
+                outline,
                 0.5 * (CHARACTER_REACTIVITY + OUTLINE_REACTIVITY),
                 if previous_clip_from_clip == Mat4::IDENTITY { 0.0 } else { 1.0 },
                 0.0,
@@ -907,6 +908,15 @@ impl TemporalPasses {
     ) {
         let Self { ref device, ref pipelines, ref group_layouts, ref shared, ref mut groups, .. } = *self;
         let [first, second] = groups;
+        // The inline arm's two resolves take frames in turn: the one this frame doesn't run lets its
+        // cached groups go, so they hold no texture the pool has given up (a display frame after the
+        // last effect, a scene set left behind by a scale step), as post's focus groups do. The arm
+        // runs both of its pipelines every frame.
+        match frame {
+            ResolveFrame::Inline => *second = Default::default(),
+            ResolveFrame::Display(_) => *first = Default::default(),
+            ResolveFrame::Masked(_) => {}
+        }
         let (first, second) = (&mut first[slot], &mut second[slot]);
         let [first_layout, second_layout] = group_layouts;
         let TemporalInputs { color, depth, velocity, characters, outlines } = inputs;

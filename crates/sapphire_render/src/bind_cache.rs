@@ -57,6 +57,12 @@ impl<const N: usize> CachedBindGroup<N> {
         self.entries.iter().all(|entry| entry.bind_group.is_none())
     }
 
+    /// The group the last `get` returned, if any.
+    #[cfg(test)]
+    pub(crate) fn last_group(&self) -> Option<&wgpu::BindGroup> {
+        self.entries[self.last].bind_group.as_ref()
+    }
+
     /// A bind group of `views` at bindings 0, 1, …, reused while they stay the same. `views`
     /// holds at least one and at most `N` views, in the order `layout` binds them; each set
     /// keeps its own layout, so a cache serves one pass position.

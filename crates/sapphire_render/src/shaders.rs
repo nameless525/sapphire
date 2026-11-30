@@ -73,7 +73,8 @@ pub enum ShaderFile {
     /// Light shafts from a low sun (M5 L13): the sky's mask, the march and bloom's top level with the shafts, last in
     /// post's program.
     PostShafts,
-    /// Temporal AA: the responsive mask and the resolve, which binds its own groups.
+    /// Temporal AA: the resolve (with the measurement arm's responsive mask pass), which binds its own
+    /// groups.
     Temporal,
     /// The shadow passes: casters and the face pass (the receivers are `frame.wgsl`'s).
     Shadows,
@@ -910,7 +911,16 @@ mod tests {
                 "fs_composite_distorted",
             ],
         ),
-        (Program::Temporal, &["vs_fullscreen", "fs_responsive_mask", "cs_temporal_resolve"]),
+        (
+            Program::Temporal,
+            &[
+                "vs_fullscreen",
+                "fs_responsive_mask",
+                "cs_temporal_resolve",
+                "cs_temporal_resolve_display",
+                "cs_temporal_resolve_masked",
+            ],
+        ),
         (Program::Shadows, &["vs_shadow_caster", "cs_face_shadow"]),
         (
             Program::Foliage,

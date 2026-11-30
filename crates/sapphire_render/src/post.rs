@@ -69,8 +69,8 @@
 //!   resolve's history keeps its weight in alpha, so the prefilter reads the mask from the
 //!   frame's own scene color, before the resolve, at the same coordinates (it is jittered, which
 //!   the half-size bloom doesn't show). Temporal AA's responsive mask is not used, though it has
-//!   held the frame's characters too since M1 C5: it exists only with TAA, and can't carry the
-//!   fractional values C7's breathing emission will write into alpha.
+//!   held the frame's characters too since M1 C5: it exists only inside TAA's resolve (M6 F6),
+//!   and can't carry the fractional values C7's breathing emission will write into alpha.
 //! - **Gradient layers** ([`GradientLayer`], anime compositing's "para"): up to four linear or
 //!   radial ramps, each in a blend mode (normal, multiply, screen, overlay, soft light, add),
 //!   composited in order over the graded frame's sRGB-encoded values, as compositing tools blend.
@@ -1539,6 +1539,13 @@ impl PostProcess {
         self.variant.characters || self.stats.effects.character_mask
     }
 
+    /// Whether the prepared frame draws depth of field's passes, given the scene prepass's depth (temporal AA
+    /// keeps it): then [`Self::record`]'s `effects` take the focus composite's output, which nothing else reads
+    /// (M6 F6).
+    pub(crate) fn focuses(&self) -> bool {
+        self.focus
+    }
+
     /// Grading LUTs baked since creation.
     pub(crate) fn bakes(&self) -> u32 {
         self.bakes
@@ -1641,7 +1648,8 @@ impl PostProcess {
                     sample_count: 1,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 };
-                // The effects after the resolve copy what they draw over, as they copy the resolve itself.
+                // The effects after the resolve draw over the composite's output, loading it (M6 F6); the measurement
+                // arm's separate outputs copy it first, as before F6.
                 let full = TransientDesc {
                     width,
                     height,

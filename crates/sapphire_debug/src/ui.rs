@@ -338,8 +338,8 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
                 if let Some(main) = timings.get(MAIN_PASS) {
                     budget_row(ui, "  Forward (main pass)", main.exclusive, tier.forward_opaque());
                 }
-                // Temporal AA's two passes (the renderer's `responsive mask` and `taa`), what
-                // each added to the frame.
+                // Temporal AA's passes (the renderer's `taa`, and the measurement arm's
+                // `responsive mask`, M6 F6), what each added to the frame.
                 if frame.render.temporal.enabled {
                     let taa = temporal::PASSES
                         .iter()

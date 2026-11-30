@@ -82,10 +82,11 @@
 //!   size culling leaves out the far and the small ([`RenderSettings::view_culling`],
 //!   [`RenderSettings::culling`], [`ViewCullingStats`]); skinning poses only what some view draws
 //!   ([`Renderer::drawn_by`]).
-//! - Temporal AA and upsampling ([`temporal`], M1 R7): the projection's sub-pixel jitter, the
-//!   responsive mask, and a resolve that accumulates frames in a history at the target's size,
-//!   upsampling a smaller scene, before bloom and grading. The desktop tiers resolve with it;
-//!   phones keep 4× MSAA in tile memory ([`RenderSettings::temporal`]).
+//! - Temporal AA and upsampling ([`temporal`], M1 R7): the projection's sub-pixel jitter, and a
+//!   resolve that works out the responsive mask as it reads the scene (M6 F6) and accumulates
+//!   frames in a history at the target's size, upsampling a smaller scene, before bloom and
+//!   grading. The desktop tiers resolve with it; phones keep 4× MSAA in tile memory
+//!   ([`RenderSettings::temporal`]).
 //! - Shader sources (`shaders`, M1 A8): the WGSL files compiled in ([`ShaderFile`]), the
 //!   programs built from them, and rebuilding pipelines from edited text, checked with naga first
 //!   so an error names its file and line, and kept out if anything fails. The renderer never reads
@@ -1039,7 +1040,7 @@ pub use shaders::{ShaderError, ShaderFile, ShaderSources};
 pub use shadows::{CascadeCache, HOLD_SHARE, LightLatch, ShadowFilter, ShadowSettings, ShadowStats};
 pub use skinning::SkinningStats;
 pub use sky::{SkySettings, SkyStats};
-pub use temporal::{HistoryReset, TemporalStats};
+pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats};
 pub use ui::{UI_PASS, UiStats};
 pub use vfx::VfxRenderStats;
 pub use vfx::distortion::{DistortionResolution, PASS as DISTORTION_PASS};

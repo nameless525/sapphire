@@ -844,7 +844,8 @@ fn gpu_times(
             }
             timed += 1;
             span += timings.span();
-            // Temporal AA's cost is its two passes, against spec §3.3's 0.8 ms; the prepasses it
+            // Temporal AA's cost is its passes (the resolve, and the measurement arm's mask pass, M6 F6),
+            // against spec §3.3's 0.8 ms; the prepasses it
             // runs are its inputs, timed apart; post's composite runs at the output's size either way,
             // and with its bloom chain is §3.3's "Bloom + tonemap + LUT".
             // The ambient pass (M1 W5): the grid's work and GTAO. A debug view's replay and its pass

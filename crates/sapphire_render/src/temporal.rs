@@ -18,16 +18,17 @@
 //!    scene prepass's depth and velocity, and the character prepass's depth, are the resolve's
 //!    inputs, so the frame graph runs the scene prepass under TAA (it culls it otherwise; the
 //!    character prepass runs on every tier since M1 C5).
-//! 3. **The responsive mask** (`responsive mask` pass, `R8Unorm` at the scene's size): each
-//!    pixel's reactivity, the share of the moving history cap it gives up. Characters' (0.5)
-//!    where a character (an instance the frame lists as one, since M1 C5; a skinned or morphed
-//!    instance before) is the nearest surface, from the character prepass's depth against the
-//!    scene prepass's; lines' (1) where an outline hull is, from the scene prepass's outline
-//!    mask (M1 C4, P1); 0 elsewhere, and on a fading character's surfaces and lines, which the
-//!    masked prepasses mark in the outline mask (M1 C7), so the history keeps every turn of the
-//!    proximity fade's dither. That dither turns by [`fade_turn`], its own 16-frame cycle, so
-//!    every pixel takes each of its sixteen thresholds once a cycle and the resolve averages
-//!    them into the fade.
+//! 3. **The responsive mask:** each pixel's reactivity, the share of the moving history cap it
+//!    gives up. Characters' (0.5, as an `R8Unorm` mask stores it: 128/255) where a character (an
+//!    instance the frame lists as one, since M1 C5; a skinned or morphed instance before) is the
+//!    nearest surface, from the character prepass's depth against the scene prepass's; lines'
+//!    (1) where an outline hull is, from the scene prepass's outline mask (M1 C4, P1); 0
+//!    elsewhere, and on a fading character's surfaces and lines, which the masked prepasses mark
+//!    in the outline mask (M1 C7), so the history keeps every turn of the proximity fade's
+//!    dither. That dither turns by [`fade_turn`], its own 16-frame cycle, so every pixel takes
+//!    each of its sixteen thresholds once a cycle and the resolve averages them into the fade.
+//!    Since M6 F6 the resolve works it out as it gathers its tile, from the same texels the mask
+//!    pass read (`reactivity` in `temporal.wgsl`), so the frame has no mask pass and no mask.
 //! 4. **The resolve** (`taa` pass), a compute pass at the output's size, on HDR scene color
 //!    before bloom and the tone curve, in a tonemap-weighted space (see `shaders/temporal.wgsl`,
 //!    whose header also says how it is kept fast):
@@ -51,6 +52,20 @@
 //!      half the cap, and a moving line none, so it is drawn from the current frame.
 //! 5. **Post** then blooms, grades and tone maps the resolved frame at the output's size.
 //!
+//! **The display frame (M6 F6).** Effects draw after the resolve, and the history must never
+//! hold them ([`vfx`](crate::vfx)). On a frame whose effects draw there without depth of field,
+//! the resolve writes its value twice, to the history and to a display frame at the output's size
+//! (`cs_temporal_resolve_display`, the second of its two pipelines), which the effects then draw
+//! over, loading it, and post reads. With depth of field on they draw over its composite's output,
+//! a frame nothing else reads; on a frame with no effects there the resolve writes the history
+//! alone. Neither path copies a frame: before F6 the effects drew over a whole copy of what post
+//! would have read.
+//!
+//! **The measurement arm** ([`ResolveOutputs::Separate`], a dev sandbox's `--resolve-outputs
+//! separate`, never a tier's) builds the frame as it was before F6, to price the change: the mask
+//! pass (`responsive mask`, `R8Unorm` at the scene's size) and the resolve that reads it, and the
+//! effects over a copy. Both arms build two pipelines and draw the same frame to the byte.
+//!
 //! The history is a pair of `Rgba16Float` textures at the output's size, the scene prepass's
 //! depth a pair at the scene's size, both persistent and imported into each frame's graph: one
 //! of each pair is written while the other holds last frame's. The main pass's depth is a
@@ -64,21 +79,24 @@
 //! history of the last frame that ran, at its place in the jitter (`Temporal::frame_lost`).
 //!
 //! `temporal.wgsl` is a program of its own ([`ShaderFile::Temporal`](crate::ShaderFile)): an
-//! edited one rebuilds the mask's and the resolve's pipelines on the layouts they had
+//! edited one rebuilds the arm's two pipelines on the layouts they had
 //! ([`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources), M1 A8).
 //!
 //! # Inputs an external upscaler takes instead
 //!
 //! The resolve reads what DLSS, MetalFX temporal and FSR 2/3 take, at the scene's size: HDR
-//! color, depth, velocity in texture coordinates (zero where none is: reproject from depth), the
-//! responsive mask (FSR's reactive mask, DLSS's bias-current-color mask, MetalFX's
+//! color, depth, velocity in texture coordinates (zero where none is: reproject from depth), what
+//! the responsive mask is made from (FSR's reactive mask, DLSS's bias-current-color mask, MetalFX's
 //! `reactiveMaskTexture`), the jitter in pixels, the exposure and a reset flag, plus the output
 //! size (`TemporalInputs`), and nothing else (M1 P1): one of them replaces the `taa` pass behind
-//! the same inputs. Outline hulls are in all of them (M1 C4): their depth, their line's velocity
-//! (the silhouette's, which serves any upscaler: a hull point's would smear a turning body's
-//! line in each of them) and a reactivity of 1, so an upscaler takes a moving line from the
-//! current frame as the resolve does. Only `line_motion`'s search among reprojections is the
-//! resolve's own; an upscaler does without it.
+//! the same inputs. Such an upscaler takes the mask as a texture, which the resolve no longer
+//! writes (M6 F6): it gets one from the measurement arm's mask pass, `fs_responsive_mask`, whose
+//! value is the resolve's own (`reactivity` in `temporal.wgsl`, which both call), recorded
+//! ahead of it as `ResolveFrame::Masked` records it. Outline hulls are in all of them (M1 C4):
+//! their depth, their line's velocity (the silhouette's, which serves any upscaler: a hull point's
+//! would smear a turning body's line in each of them) and a reactivity of 1, so an upscaler takes
+//! a moving line from the current frame as the resolve does. Only `line_motion`'s search among
+//! reprojections is the resolve's own; an upscaler does without it.
 //!
 //! # Later milestones
 //!
@@ -120,8 +138,9 @@ use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 
-/// The frame graph passes temporal AA adds, the responsive mask's and the resolve's: what the
-/// overlay and the bench sum for its GPU time against spec §3.3's budget (0.8 ms on desktop).
+/// The frame graph passes temporal AA adds, the responsive mask's (the measurement arm's alone,
+/// M6 F6) and the resolve's: what the overlay and the bench sum for its GPU time against spec
+/// §3.3's budget (0.8 ms on desktop).
 pub const PASSES: [&str; 2] = [MASK_PASS, RESOLVE_PASS];
 const MASK_PASS: &str = "responsive mask";
 const RESOLVE_PASS: &str = "taa";
@@ -129,6 +148,20 @@ const RESOLVE_PASS: &str = "taa";
 /// The responsive mask's format: one byte, each pixel's reactivity (FSR's reactive masks are
 /// fractional too): 0, characters' or lines' (see the module docs).
 pub(crate) const RESPONSIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// How the resolve's frame is laid out (M6 F6), a measurement switch in B6's style: only a dev
+/// sandbox's `--resolve-outputs` sets it, never a tier. Both draw the same frame to the byte and
+/// build two pipelines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResolveOutputs {
+    /// The shipping frame: the resolve works out the responsive mask inline and writes a display
+    /// frame beside the history where effects draw over it, so nothing copies a frame.
+    #[default]
+    Inline,
+    /// The frame before M6 F6: the responsive mask a pass of its own, and the effects after the
+    /// resolve over a whole copy of the frame.
+    Separate,
+}
 
 /// The history's format: the scene color's, so post reads it as it read scene color.
 const HISTORY_FORMAT: wgpu::TextureFormat = SCENE_COLOR_FORMAT;
@@ -185,6 +218,13 @@ mod tuning {
 /// gives up.
 const CHARACTER_REACTIVITY: f32 = 1.0 - tuning::RESPONSIVE_HISTORY;
 const OUTLINE_REACTIVITY: f32 = 1.0 - tuning::OUTLINE_HISTORY;
+
+/// Characters' reactivity as an `R8Unorm` mask stores it, which the resolve works with: 128/255
+/// for 0.5, the nearest code (a tie, which rounding to the nearest even code and away from zero
+/// both take up). The resolve read it from such a mask before it worked the mask out inline (M6
+/// F6), so this keeps its frame to the byte, and the arm's mask pass stores 128 from it as it did
+/// from 0.5. Lines' 1 and the world's 0 are codes already.
+const STORED_CHARACTER_REACTIVITY: f32 = 128.0 / 255.0;
 
 /// Jitter phases at native resolution; upsampling multiplies them by the area ratio.
 const BASE_PHASES: f32 = 8.0;
@@ -275,18 +315,24 @@ pub(crate) struct TemporalInputs {
     pub depth: TextureId,
     /// The scene prepass's velocity, in texture coordinates; 0 where no geometry is.
     pub velocity: TextureId,
-    /// The responsive mask: each pixel's reactivity, characters' where a character is the
-    /// nearest surface and lines' where an outline hull is.
-    pub responsive: TextureId,
+    /// What the responsive mask is made from, each pixel's reactivity (characters' where a
+    /// character is the nearest surface and lines' where an outline hull is): the character
+    /// prepass's depth, characters alone,
+    pub characters: TextureId,
+    /// and the scene prepass's outline mask, 1 where an outline hull is the nearest surface.
+    pub outlines: TextureId,
 }
 
-/// What the responsive mask is made from, at the scene's size.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TemporalMasks {
-    /// The character prepass's depth: characters alone.
-    pub characters: TextureId,
-    /// The scene prepass's outline mask: 1 where an outline hull is the nearest surface.
-    pub outlines: TextureId,
+/// What one frame's resolve writes beside the history (M6 F6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResolveFrame {
+    /// Nothing: the reactivity worked out inline, no effects drawing over the resolve itself.
+    Inline,
+    /// The display frame ([`display_desc`]), the history's twin that effects draw over.
+    Display(TextureId),
+    /// The measurement arm ([`ResolveOutputs::Separate`]): the mask pass writes this mask
+    /// ([`responsive_desc`]) first, and the resolve reads it.
+    Masked(TextureId),
 }
 
 /// The persistent textures one frame's graph imports (see [`TemporalTextures::import`]).
@@ -399,93 +445,114 @@ impl TemporalTextures {
     }
 }
 
+/// The most textures a pass of temporal AA binds in group 1: the resolve writing the display frame.
+const MAX_BINDINGS: usize = 9;
+
 /// The resolve's pipelines, layouts and constants.
 #[derive(Debug)]
 pub(crate) struct TemporalPasses {
     device: wgpu::Device,
     builds: PipelineBuilds,
-    /// The mask's and the resolve's, which rebuilt pipelines keep.
+    outputs: ResolveOutputs,
+    /// The arm's two pipelines' layouts, in [`TemporalPipelines`]' order, which rebuilt pipelines
+    /// keep.
     pipeline_layouts: [wgpu::PipelineLayout; 2],
     pipelines: TemporalPipelines,
-    mask_layout: wgpu::BindGroupLayout,
-    resolve_layout: wgpu::BindGroupLayout,
+    /// Their group 1's.
+    group_layouts: [wgpu::BindGroupLayout; 2],
     uniform_buffer: wgpu::Buffer,
     /// Group 0: the constants and the sampler.
     shared: wgpu::BindGroup,
-    /// Group 1 of each pass, one per write slot: the persistent textures alternate.
-    mask_groups: [CachedBindGroup<3>; 2],
-    resolve_groups: [CachedBindGroup<7>; 2],
+    /// Group 1 of each pipeline, one per write slot: the persistent textures alternate.
+    groups: [[CachedBindGroup<MAX_BINDINGS>; 2]; 2],
     /// What the last `begin` computed for the uploads.
     uniforms: TemporalUniforms,
 }
 
-/// The responsive mask's and the resolve's pipelines, from the `temporal` program.
+/// The arm's two pipelines, from the `temporal` program.
 #[derive(Debug)]
-pub(crate) struct TemporalPipelines {
-    mask: wgpu::RenderPipeline,
-    resolve: wgpu::ComputePipeline,
+pub(crate) enum TemporalPipelines {
+    /// [`ResolveOutputs::Inline`]: the resolve, and the resolve that writes the display frame too.
+    Inline { resolve: wgpu::ComputePipeline, display: wgpu::ComputePipeline },
+    /// [`ResolveOutputs::Separate`]: the responsive mask's pass, and the resolve that reads it.
+    Separate { mask: wgpu::RenderPipeline, resolve: wgpu::ComputePipeline },
 }
 
 impl TemporalPipelines {
-    /// How many there are, for [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count.
+    /// How many there are, for [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count:
+    /// two in either arm.
     pub(crate) const COUNT: u32 = 2;
 
-    /// Both, from `module` on `layouts` (the mask's, then the resolve's).
+    /// The arm's two, from `module` on `layouts` (in the variants' order).
     fn new(
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
         layouts: &[wgpu::PipelineLayout; 2],
         builds: &PipelineBuilds,
+        outputs: ResolveOutputs,
     ) -> Self {
-        let mask = builds.render(
-            device,
-            PipelineFamily::Temporal,
-            &wgpu::RenderPipelineDescriptor {
-                label: Some(MASK_PASS),
-                layout: Some(&layouts[0]),
-                vertex: wgpu::VertexState {
+        let resolve = |label, layout, entry_point| {
+            builds.compute(
+                device,
+                PipelineFamily::Temporal,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
                     module,
-                    entry_point: Some("vs_fullscreen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
+                    entry_point: Some(entry_point),
+                    // Every thread writes its share of the tile before any reads it, so zeroing it
+                    // first is wasted work: one thread per workgroup clears it while the rest wait.
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        zero_initialize_workgroup_memory: false,
+                        ..Default::default()
+                    },
+                    cache: builds.cache(),
                 },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some("fs_responsive_mask"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: RESPONSIVE_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: builds.cache(),
+            )
+        };
+        match outputs {
+            ResolveOutputs::Inline => Self::Inline {
+                resolve: resolve(RESOLVE_PASS, &layouts[0], "cs_temporal_resolve"),
+                display: resolve(DISPLAY_PIPELINE, &layouts[1], "cs_temporal_resolve_display"),
             },
-        );
-        let resolve = builds.compute(
-            device,
-            PipelineFamily::Temporal,
-            &wgpu::ComputePipelineDescriptor {
-                label: Some(RESOLVE_PASS),
-                layout: Some(&layouts[1]),
-                module,
-                entry_point: Some("cs_temporal_resolve"),
-                // Every thread writes its share of the tile before any reads it, so zeroing it first
-                // is wasted work: one thread per workgroup clears it while the rest wait.
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    zero_initialize_workgroup_memory: false,
-                    ..Default::default()
-                },
-                cache: builds.cache(),
+            ResolveOutputs::Separate => Self::Separate {
+                mask: builds.render(
+                    device,
+                    PipelineFamily::Temporal,
+                    &wgpu::RenderPipelineDescriptor {
+                        label: Some(MASK_PASS),
+                        layout: Some(&layouts[0]),
+                        vertex: wgpu::VertexState {
+                            module,
+                            entry_point: Some("vs_fullscreen"),
+                            compilation_options: Default::default(),
+                            buffers: &[],
+                        },
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module,
+                            entry_point: Some("fs_responsive_mask"),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: RESPONSIVE_FORMAT,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: builds.cache(),
+                    },
+                ),
+                resolve: resolve(RESOLVE_PASS, &layouts[1], "cs_temporal_resolve_masked"),
             },
-        );
-        Self { mask, resolve }
+        }
     }
 }
+
+/// The display resolve's pipeline label (its pass is the resolve's, `taa`).
+const DISPLAY_PIPELINE: &str = "taa display";
 
 /// Temporal AA's persistent state (see the module docs).
 #[derive(Debug)]
@@ -533,11 +600,16 @@ pub fn fade_turn(frame: u64) -> f32 {
 }
 
 impl Temporal {
-    /// Temporal AA with its pipelines built from `sources`.
-    pub(crate) fn new(device: &wgpu::Device, builds: &PipelineBuilds, sources: &ShaderSources) -> Self {
+    /// Temporal AA with `outputs`' pipelines built from `sources`.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        builds: &PipelineBuilds,
+        sources: &ShaderSources,
+        outputs: ResolveOutputs,
+    ) -> Self {
         Self {
             textures: TemporalTextures::default(),
-            passes: TemporalPasses::new(device, builds, sources),
+            passes: TemporalPasses::new(device, builds, sources, outputs),
             frames: 0,
             stats: TemporalStats { enabled: true, ..TemporalStats::default() },
             before: Before::default(),
@@ -605,7 +677,7 @@ impl Temporal {
             ],
             response: [
                 tuning::MOVING_SPEED,
-                CHARACTER_REACTIVITY,
+                STORED_CHARACTER_REACTIVITY,
                 tuning::CLIP_GAMMA,
                 tuning::RESPONSIVE_CLIP_GAMMA,
             ],
@@ -668,7 +740,12 @@ fn history_reset(previous: bool, resized: bool, cut: bool) -> Option<HistoryRese
 }
 
 impl TemporalPasses {
-    fn new(device: &wgpu::Device, builds: &PipelineBuilds, sources: &ShaderSources) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        builds: &PipelineBuilds,
+        sources: &ShaderSources,
+        outputs: ResolveOutputs,
+    ) -> Self {
         use wgpu::ShaderStages as S;
         let entry =
             |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
@@ -679,6 +756,14 @@ impl TemporalPasses {
                 multisampled: false,
             };
             entry(binding, visibility, ty)
+        };
+        let written = |binding| {
+            let ty = wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: HISTORY_FORMAT,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            };
+            entry(binding, S::COMPUTE, ty)
         };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
@@ -699,45 +784,50 @@ impl TemporalPasses {
             "temporal",
             &[entry(0, both, uniforms), entry(1, both, linear), entry(2, S::COMPUTE, nearest)],
         );
-        let mask_layout = layout(
-            MASK_PASS,
-            &[
-                texture(0, S::FRAGMENT, depth),
-                texture(1, S::FRAGMENT, depth),
-                texture(2, S::FRAGMENT, loaded),
-            ],
-        );
-        let resolve_layout = layout(
-            RESOLVE_PASS,
-            &[
+        // The resolve's bindings 0 to 6, whose 3 is the character prepass's depth inline and the mask
+        // in the measurement arm; inline, 7 is the outline mask and the display resolve's 8 its output.
+        let resolve = |reactivity: wgpu::TextureSampleType| {
+            [
                 texture(0, S::COMPUTE, loaded),
                 texture(1, S::COMPUTE, depth),
                 texture(2, S::COMPUTE, loaded),
-                texture(3, S::COMPUTE, loaded),
+                texture(3, S::COMPUTE, reactivity),
                 texture(4, S::COMPUTE, filtered),
                 texture(5, S::COMPUTE, depth),
-                entry(
-                    6,
-                    S::COMPUTE,
-                    wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: HISTORY_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                ),
-            ],
-        );
-        let pipeline_layout = |name: &str, layout: &wgpu::BindGroupLayout| {
+                written(6),
+                texture(7, S::COMPUTE, loaded),
+                written(8),
+            ]
+        };
+        let (names, group_layouts) = match outputs {
+            ResolveOutputs::Inline => {
+                let entries = resolve(depth);
+                (
+                    [RESOLVE_PASS, DISPLAY_PIPELINE],
+                    [layout(RESOLVE_PASS, &entries[..8]), layout(DISPLAY_PIPELINE, &entries)],
+                )
+            }
+            ResolveOutputs::Separate => {
+                let mask = [
+                    texture(0, S::FRAGMENT, depth),
+                    texture(1, S::FRAGMENT, depth),
+                    texture(2, S::FRAGMENT, loaded),
+                ];
+                (
+                    [MASK_PASS, RESOLVE_PASS],
+                    [layout(MASK_PASS, &mask), layout(RESOLVE_PASS, &resolve(loaded)[..7])],
+                )
+            }
+        };
+        let pipeline_layouts = std::array::from_fn(|index| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(name),
-                bind_group_layouts: &[Some(&shared_layout), Some(layout)],
+                label: Some(names[index]),
+                bind_group_layouts: &[Some(&shared_layout), Some(&group_layouts[index])],
                 immediate_size: 0,
             })
-        };
-        let pipeline_layouts =
-            [pipeline_layout(MASK_PASS, &mask_layout), pipeline_layout(RESOLVE_PASS, &resolve_layout)];
+        });
         let module = shaders::module(device, Program::Temporal, sources);
-        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds);
+        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds, outputs);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("temporal uniforms"),
             size: size_of::<TemporalUniforms>() as u64,
@@ -767,14 +857,13 @@ impl TemporalPasses {
         Self {
             device: device.clone(),
             builds: builds.clone(),
+            outputs,
             pipeline_layouts,
             pipelines,
-            mask_layout,
-            resolve_layout,
+            group_layouts,
             uniform_buffer,
             shared,
-            mask_groups: Default::default(),
-            resolve_groups: Default::default(),
+            groups: Default::default(),
             uniforms: TemporalUniforms::default(),
         }
     }
@@ -782,11 +871,11 @@ impl TemporalPasses {
     /// The pipelines, to build again from new sources on the layouts they had (off the frame
     /// thread: `shader_builds`), for the renderer to keep if every rebuilt pipeline is valid.
     fn rebuild(&self) -> Step<TemporalPipelines> {
-        let (device, layouts, builds) =
-            (self.device.clone(), self.pipeline_layouts.clone(), self.builds.clone());
+        let (device, layouts, builds, outputs) =
+            (self.device.clone(), self.pipeline_layouts.clone(), self.builds.clone(), self.outputs);
         Box::new(move |sources, _| {
             let module = shaders::module(&device, Program::Temporal, sources);
-            TemporalPipelines::new(&device, &module, &layouts, &builds)
+            TemporalPipelines::new(&device, &module, &layouts, &builds, outputs)
         })
     }
 
@@ -795,72 +884,96 @@ impl TemporalPasses {
         (self.uniforms, &self.uniform_buffer)
     }
 
-    /// Adds the frame's two passes: the responsive mask (`inputs.responsive`, from the
-    /// character prepass's depth against the scene prepass's, and the outline mask: `masks`),
-    /// then the resolve, a compute pass,
-    /// from `inputs` and last frame's history and depth into `targets.output`. `slot` is the
-    /// frame's write slot ([`TemporalTextures::write_slot`]), which picks the bind groups for
-    /// its textures. The mask's draw counts in `counter`.
+    /// Adds the frame's resolve, a compute pass, from `inputs` and last frame's history and depth
+    /// into `targets.output`, and whatever `frame` asks of it beside the history: the display frame
+    /// too, or (the measurement arm) the responsive mask's pass first, whose draw counts in
+    /// `counter`. `slot` is the frame's write slot ([`TemporalTextures::write_slot`]), which picks
+    /// the bind groups for its textures.
+    ///
+    /// # Panics
+    ///
+    /// If `frame` isn't one this renderer's arm draws: a mask without the measurement arm, or no
+    /// mask, or a display frame, with it.
     #[expect(clippy::too_many_arguments, reason = "the passes' inputs, targets and counts")]
     pub(crate) fn record<'f>(
         &'f mut self,
         graph: &mut FrameGraph<'f>,
-        masks: TemporalMasks,
         inputs: TemporalInputs,
         targets: TemporalTargets,
+        frame: ResolveFrame,
         slot: usize,
         labels: bool,
         counter: &'f Counter,
     ) {
-        let Self {
-            ref device,
-            pipelines: TemporalPipelines { mask: ref mask_pipeline, resolve: ref resolve_pipeline },
-            ref mask_layout,
-            ref resolve_layout,
-            ref shared,
-            ref mut mask_groups,
-            ref mut resolve_groups,
-            ..
-        } = *self;
-
-        let mask_group = &mut mask_groups[slot];
-        let (depth, mask) = (inputs.depth, inputs.responsive);
-        let TemporalMasks { characters, outlines } = masks;
-        let pass = graph.add_pass(MASK_PASS).read(characters).read(depth).read(outlines);
-        pass.write(mask).record(move |ctx| {
-            let label = labels.then_some(MASK_PASS);
-            let views = [ctx.view(characters), ctx.view(depth), ctx.view(outlines)];
-            let group = mask_group.get(device, label, mask_layout, &views);
-            draw_fullscreen(ctx, label, mask, mask_pipeline, shared, group);
-            counter.add(&PassCounts::fullscreen());
-        });
-
-        let resolve_group = &mut resolve_groups[slot];
-        let reads = [
-            inputs.color,
-            inputs.depth,
-            inputs.velocity,
-            inputs.responsive,
-            targets.history,
-            targets.previous_depth,
-        ];
-        let (width, height) = graph.size(targets.output);
-        let mut builder = graph.add_pass(RESOLVE_PASS);
-        for texture in reads {
-            builder = builder.read(texture);
+        let Self { ref device, ref pipelines, ref group_layouts, ref shared, ref mut groups, .. } = *self;
+        let [first, second] = groups;
+        let (first, second) = (&mut first[slot], &mut second[slot]);
+        let [first_layout, second_layout] = group_layouts;
+        let TemporalInputs { color, depth, velocity, characters, outlines } = inputs;
+        let TemporalTargets { history, previous_depth, output, .. } = targets;
+        match (pipelines, frame) {
+            (TemporalPipelines::Inline { resolve: pipeline, .. }, ResolveFrame::Inline) => {
+                let textures =
+                    [color, depth, velocity, characters, history, previous_depth, output, outlines];
+                let pass = Resolve { device, pipeline, layout: first_layout, shared, group: first, labels };
+                pass.add(graph, textures, &[6]);
+            }
+            (TemporalPipelines::Inline { display: pipeline, .. }, ResolveFrame::Display(display)) => {
+                let textures =
+                    [color, depth, velocity, characters, history, previous_depth, output, outlines, display];
+                let pass = Resolve { device, pipeline, layout: second_layout, shared, group: second, labels };
+                pass.add(graph, textures, &[6, 8]);
+            }
+            (
+                TemporalPipelines::Separate { mask: mask_pipeline, resolve: pipeline },
+                ResolveFrame::Masked(mask),
+            ) => {
+                let pass = graph.add_pass(MASK_PASS).read(characters).read(depth).read(outlines);
+                pass.write(mask).record(move |ctx| {
+                    let label = labels.then_some(MASK_PASS);
+                    let views = [ctx.view(characters), ctx.view(depth), ctx.view(outlines)];
+                    let group = first.get(device, label, first_layout, &views);
+                    draw_fullscreen(ctx, label, mask, mask_pipeline, shared, group);
+                    counter.add(&PassCounts::fullscreen());
+                });
+                let textures = [color, depth, velocity, mask, history, previous_depth, output];
+                let pass = Resolve { device, pipeline, layout: second_layout, shared, group: second, labels };
+                pass.add(graph, textures, &[6]);
+            }
+            (_, frame) => panic!("the renderer asked {frame:?} of a resolve built for {:?}", self.outputs),
         }
-        builder.write(targets.output).record(move |ctx| {
+    }
+}
+
+/// The resolve's compute pass, on one of its pipelines.
+struct Resolve<'f> {
+    device: &'f wgpu::Device,
+    pipeline: &'f wgpu::ComputePipeline,
+    layout: &'f wgpu::BindGroupLayout,
+    shared: &'f wgpu::BindGroup,
+    group: &'f mut CachedBindGroup<MAX_BINDINGS>,
+    labels: bool,
+}
+
+impl<'f> Resolve<'f> {
+    /// Adds the pass, binding `textures` to group 1 in order: it writes those at `written` (the
+    /// first of them the history, whose size it dispatches over) and reads the rest.
+    fn add<const N: usize>(self, graph: &mut FrameGraph<'f>, textures: [TextureId; N], written: &[usize]) {
+        let (width, height) = graph.size(textures[written[0]]);
+        let mut builder = graph.add_pass(RESOLVE_PASS);
+        for (index, &texture) in textures.iter().enumerate() {
+            builder = if written.contains(&index) { builder.write(texture) } else { builder.read(texture) };
+        }
+        let Self { device, pipeline, layout, shared, group, labels } = self;
+        builder.record(move |ctx| {
             let label = labels.then_some(RESOLVE_PASS);
-            let [color, depth, velocity, responsive, history, previous_depth] =
-                reads.map(|texture| ctx.view(texture));
-            let views =
-                [color, depth, velocity, responsive, history, previous_depth, ctx.view(targets.output)];
-            let group = resolve_group.get(device, label, resolve_layout, &views);
+            let views = textures.map(|texture| ctx.view(texture));
+            let group = group.get(device, label, layout, &views);
             let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label,
                 timestamp_writes: ctx.compute_timestamp_writes(),
             });
-            pass.set_pipeline(resolve_pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, shared, &[]);
             pass.set_bind_group(1, group, &[]);
             pass.dispatch_workgroups(width.div_ceil(RESOLVE_GROUP), height.div_ceil(RESOLVE_GROUP), 1);
@@ -875,7 +988,7 @@ impl TemporalTextures {
     }
 }
 
-/// The responsive mask's transient at the scene's `size`.
+/// The measurement arm's responsive mask, a transient at the scene's `size`.
 pub(crate) fn responsive_desc((width, height): (u32, u32)) -> TransientDesc {
     TransientDesc {
         width,
@@ -886,6 +999,20 @@ pub(crate) fn responsive_desc((width, height): (u32, u32)) -> TransientDesc {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
+    }
+}
+
+/// The display frame (M6 F6), a transient at the output's `size`: the history's twin, which the
+/// resolve writes, effects draw over and post reads.
+pub(crate) fn display_desc((width, height): (u32, u32)) -> TransientDesc {
+    TransientDesc {
+        width,
+        height,
+        format: HISTORY_FORMAT,
+        sample_count: 1,
+        usage: wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING,
     }
 }
 

@@ -1,6 +1,6 @@
 // Temporal anti-aliasing and upsampling (M1 R7, outlines M1 P1; spec §5.12 "Anti-aliasing and
-// upscaling"): the responsive mask and the resolve. Like post.wgsl this file stands alone; none
-// of frame.wgsl's groups are bound.
+// upscaling"): the resolve, which works out the responsive mask inline (M6 F6). Like post.wgsl
+// this file stands alone; none of frame.wgsl's groups are bound.
 //
 // Bind groups:
 //   0  temporal  constants (`TemporalUniforms`, written each frame), a linear clamp sampler and a
@@ -8,11 +8,23 @@
 //   1  pass      the textures one pass reads and writes:
 //
 //      pass        bindings
-//      mask        0 character depth, 1 scene depth, 2 the outline mask (all the scene's size,
-//                  from the prepasses)
-//      resolve     0 scene color, 1 scene depth, 2 velocity, 3 responsive mask (all the scene's
+//      resolve     0 scene color, 1 scene depth, 2 velocity, 3 character depth (all the scene's
 //                  size), 4 history (the output's size), 5 last frame's scene depth (last
-//                  frame's scene size), 6 the resolved frame (written, the output's size)
+//                  frame's scene size), 6 the resolved frame (written, the output's size), 7 the
+//                  outline mask (the scene's size); `cs_temporal_resolve_display` also 8, the
+//                  display frame (written, the output's size)
+//      mask        0 character depth, 1 scene depth, 2 the outline mask (all the scene's size,
+//                  from the prepasses): the measurement arm's separate pass (M6 F6)
+//      masked      the resolve's 0 to 6, with 3 the mask pass's output: the arm's resolve
+//
+// The resolve works out each pixel's reactivity from the character prepass's depth, the scene
+// prepass's and the outline mask as it gathers its tile (`reactivity`, M6 F6), so the frame has no
+// mask pass and no mask texture. The display frame is the history's twin, written on frames whose
+// effects draw over the resolve without depth of field: the history must never hold them (the
+// `vfx` module), and the twin lets them draw over the frame with no whole-frame copy. A dev
+// build's `--resolve-outputs separate` keeps the mask pass and the resolve that reads it (the
+// masked entry point), and the effects' copy, as before M6 F6, to price the change; the two draw
+// the same bytes.
 //
 // The resolve runs at the output's size and reads the scene at its own (temporal upsampling when
 // the scene is smaller), on HDR scene color before bloom and the tone curve: WuWa found that
@@ -44,13 +56,12 @@ struct TemporalUniforms {
     // in frames, for pixels that hold still; w: for pixels moving at `response.x` or faster.
     history: vec4<f32>,
     // x: the speed, in output pixels per frame, where the moving cap applies; y: characters'
-    // reactivity, which the responsive mask writes on them (see `fs_responsive_mask`); z: the
+    // reactivity, the value an `R8Unorm` mask stores (see `reactivity`); z: the
     // clip box's half-width in standard deviations; w: the same on responsive pixels moving at
     // `response.x` or faster.
     response: vec4<f32>,
-    // x: lines' reactivity, which the responsive mask writes on outline hulls; y: the mask's
-    // value above which a pixel is a line's (between characters' and lines' reactivities);
-    // z: 1 when the camera moved since the last frame.
+    // x: lines' reactivity, on outline hulls; y: the reactivity above which a pixel is a line's
+    // (between characters' and lines'); z: 1 when the camera moved since the last frame.
     outlines: vec4<f32>,
 }
 
@@ -59,20 +70,26 @@ struct TemporalUniforms {
 // For point reads and gathers: clamping at the edges is what the 3 × 3 neighborhoods want.
 @group(0) @binding(2) var nearest_clamp: sampler;
 
-// The mask pass's textures.
-@group(1) @binding(0) var character_depth: texture_depth_2d;
-@group(1) @binding(1) var mask_scene_depth: texture_depth_2d;
-@group(1) @binding(2) var outline_mask: texture_2d<f32>;
-
-// The resolve's textures (the same group, another layout).
+// The resolve's textures.
 @group(1) @binding(0) var scene_color: texture_2d<f32>;
 @group(1) @binding(1) var scene_depth: texture_depth_2d;
 @group(1) @binding(2) var velocity_texture: texture_2d<f32>;
-@group(1) @binding(3) var responsive_mask: texture_2d<f32>;
+// The character prepass's depth and the scene prepass's outline mask, which `reactivity` reads.
+@group(1) @binding(3) var resolve_character_depth: texture_depth_2d;
+@group(1) @binding(7) var resolve_outline_mask: texture_2d<f32>;
 @group(1) @binding(4) var history: texture_2d<f32>;
 // Last frame's scene prepass depth, outline hulls included (M1 C4), kept for disocclusion.
 @group(1) @binding(5) var previous_depth: texture_depth_2d;
 @group(1) @binding(6) var resolved: texture_storage_2d<rgba16float, write>;
+// The display frame, the history's twin that effects draw over (`cs_temporal_resolve_display`).
+@group(1) @binding(8) var display: texture_storage_2d<rgba16float, write>;
+
+// The measurement arm's mask pass (the same group, another layout).
+@group(1) @binding(0) var character_depth: texture_depth_2d;
+@group(1) @binding(1) var mask_scene_depth: texture_depth_2d;
+@group(1) @binding(2) var outline_mask: texture_2d<f32>;
+// The arm's resolve reads the mask in place of the character depth.
+@group(1) @binding(3) var responsive_mask: texture_2d<f32>;
 
 struct FullscreenVaryings {
     @builtin(position) position: vec4<f32>,
@@ -93,11 +110,14 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> FullscreenVaryings {
 const OUTLINE_MASK_LINES: f32 = 0.875;
 const OUTLINE_MASK_FADES: f32 = 0.125;
 
-// The responsive mask (R8Unorm, the scene's size): each pixel's reactivity, the share of the
-// moving history cap it gives up (FSR's reactive mask is fractional too). 0 on the world,
-// characters' reactivity where a character is the nearest surface, lines' where an outline hull
-// is (M1 P1): more than characters', so the resolve tells lines apart by it. The character
-// prepass writes the same depth as the scene prepass where a character is nearest, bit for bit,
+// Each pixel's reactivity, the share of the moving history cap it gives up (FSR's reactive mask
+// is fractional too), four pixels at a time, from the character prepass's depth, the scene
+// prepass's and the outline mask at the same texels: the resolve's as it gathers its tile, and the
+// measurement arm's mask pass's, which stores it in an `R8Unorm` mask, a reactive mask's format as
+// an external upscaler takes one (characters' value is the one such a mask stores, M6 F6). 0 on
+// the world, characters' reactivity where a character is the nearest surface, lines' where an
+// outline hull is (M1 P1): more than characters', so the resolve tells lines apart by it. The
+// character prepass writes the same depth as the scene prepass where a character is nearest, bit for bit,
 // and less where something stands in front; it is cleared to 0 where no character is. The scene
 // prepass's outline mask is 1 where a hull is nearest (M1 C4): lines, whatever they outline,
 // are drawn from the current frame in motion, as Blue Protocol protects its outlines from blur.
@@ -108,16 +128,23 @@ const OUTLINE_MASK_FADES: f32 = 0.125;
 // dither shows what lies behind, and the resolve blends them into the fade rather than showing
 // this frame's screen door. The pattern's order puts both in every 3 × 3 neighborhood from a
 // fade of 3/16 to 13/16 (`FADE_ORDER` in frame.wgsl), so the clip keeps the blend.
+fn reactivity(character: vec4<f32>, scene: vec4<f32>, outline: vec4<f32>) -> vec4<f32> {
+    let nearest = character > vec4<f32>(0.0) & character >= scene;
+    var reactive = select(vec4<f32>(0.0), vec4<f32>(taa.response.y), nearest);
+    reactive = select(reactive, vec4<f32>(taa.outlines.x), outline > vec4<f32>(OUTLINE_MASK_LINES));
+    let fading = outline > vec4<f32>(OUTLINE_MASK_FADES) & outline <= vec4<f32>(OUTLINE_MASK_LINES);
+    return select(reactive, vec4<f32>(0.0), fading);
+}
+
+// The measurement arm's responsive mask (R8Unorm, the scene's size): `reactivity` a pixel at a
+// time, which the masked resolve reads back.
 @fragment
 fn fs_responsive_mask(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.position.xy);
-    let character = textureLoad(character_depth, pixel, 0);
-    let scene = textureLoad(mask_scene_depth, pixel, 0);
-    let outline = textureLoad(outline_mask, pixel, 0).r;
-    var reactivity = select(0.0, taa.response.y, character > 0.0 && character >= scene);
-    reactivity = select(reactivity, taa.outlines.x, outline > OUTLINE_MASK_LINES);
-    reactivity = select(reactivity, 0.0, outline > OUTLINE_MASK_FADES && outline <= OUTLINE_MASK_LINES);
-    return vec4<f32>(reactivity, 0.0, 0.0, 0.0);
+    let character = vec4<f32>(textureLoad(character_depth, pixel, 0));
+    let scene = vec4<f32>(textureLoad(mask_scene_depth, pixel, 0));
+    let outline = vec4<f32>(textureLoad(outline_mask, pixel, 0).r);
+    return vec4<f32>(reactivity(character, scene, outline).x, 0.0, 0.0, 0.0);
 }
 
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -284,7 +311,7 @@ const TILE_PIXELS: u32 = 144u;
 // The tile, from the scene pixel at `tile_origin` (clamped to the scene: rows and columns past its
 // edges repeat the edge's). xyz: color in the resolve's space (compressed, YCoCg); w: depth.
 var<workgroup> tile_color: array<vec4<f32>, TILE_PIXELS>;
-// The responsive mask.
+// Each pixel's reactivity.
 var<workgroup> tile_responsive: array<f32, TILE_PIXELS>;
 
 // The output pixel's center among the scene's pixels, without the jitter.
@@ -303,15 +330,32 @@ fn tile_color_at(uv: vec2<f32>, depth: f32) -> vec4<f32> {
     return vec4<f32>(to_ycocg(compress(color)), depth);
 }
 
-// Gathers the tile's 2 × 2 block whose top-left pixel is `block` (in the tile).
+// The shared corner of the tile's 2 × 2 block whose top-left pixel is `block` (in the tile), in
+// the scene's texture coordinates; its pixels' centers lie half a pixel either way.
+fn block_corner(tile_origin: vec2<i32>, block: vec2<u32>) -> vec2<f32> {
+    return vec2<f32>(tile_origin + vec2<i32>(block) + 1) * taa.input_size.zw;
+}
+
+// Gathers the tile's 2 × 2 block whose top-left pixel is `block` (in the tile), working out its
+// pixels' reactivity from the same texels.
 fn gather_block(tile_origin: vec2<i32>, block: vec2<u32>) {
-    // The block's shared corner, in the scene's texture coordinates; its pixels' centers lie
-    // half a pixel either way.
-    let texel = taa.input_size.zw;
-    let corner = vec2<f32>(tile_origin + vec2<i32>(block) + 1) * texel;
+    let corner = block_corner(tile_origin, block);
     let depth = textureGather(scene_depth, nearest_clamp, corner);
-    let responsive = textureGather(0, responsive_mask, nearest_clamp, corner);
-    let half_texel = 0.5 * texel;
+    let characters = textureGather(resolve_character_depth, nearest_clamp, corner);
+    let outlines = textureGather(0, resolve_outline_mask, nearest_clamp, corner);
+    store_block(block, corner, depth, reactivity(characters, depth, outlines));
+}
+
+// `gather_block` with the reactivity the measurement arm's mask pass stored.
+fn gather_block_masked(tile_origin: vec2<i32>, block: vec2<u32>) {
+    let corner = block_corner(tile_origin, block);
+    let depth = textureGather(scene_depth, nearest_clamp, corner);
+    store_block(block, corner, depth, textureGather(0, responsive_mask, nearest_clamp, corner));
+}
+
+// Keeps a gathered block in the tile: its colors, `depth` and `responsive`.
+fn store_block(block: vec2<u32>, corner: vec2<f32>, depth: vec4<f32>, responsive: vec4<f32>) {
+    let half_texel = 0.5 * taa.input_size.zw;
     // A gather's components are its pixels (0, 1), (1, 1), (1, 0) and (0, 0), as x, y, z, w.
     let i = block.y * TILE + block.x;
     tile_color[i] = tile_color_at(corner - half_texel, depth.w);
@@ -351,27 +395,89 @@ fn add_tap(neighborhood: ptr<function, Neighborhood>, index: u32, weight: f32) {
     (*neighborhood).responsive = max((*neighborhood).responsive, tile_responsive[index]);
 }
 
+// The tile starts one scene pixel before the nearest of the workgroup `group`'s first output
+// pixel.
+fn tile_origin_of(group: vec2<u32>) -> vec2<i32> {
+    return nearest_pixel(scene_position(group * GROUP)) - 1;
+}
+
+// The 2 × 2 blocks the tile gathers, a side: it ends one scene pixel after the nearest of the
+// workgroup's last output pixel, so upsampled it takes fewer than TILE a side, and fewer blocks.
+fn tile_blocks(group: vec2<u32>, tile_origin: vec2<i32>) -> vec2<u32> {
+    let tile_end = nearest_pixel(scene_position(group * GROUP + GROUP - 1u)) + 1;
+    return min(vec2<u32>(tile_end - tile_origin) / 2u + 1u, vec2<u32>(TILE / 2u));
+}
+
+// The top-left pixel of the block invocation `index` gathers, of `blocks` a side.
+fn block_of(index: u32, blocks: vec2<u32>) -> vec2<u32> {
+    return vec2<u32>(index % blocks.x, index / blocks.x) * 2u;
+}
+
+// The resolve, writing the history.
 @compute @workgroup_size(GROUP, GROUP)
 fn cs_temporal_resolve(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) index: u32,
 ) {
-    // The tile starts one scene pixel before the nearest of the workgroup's first output pixel
-    // and ends one after its last's; upsampled, it takes fewer than TILE a side, and fewer
-    // blocks are gathered.
-    let tile_origin = nearest_pixel(scene_position(group.xy * GROUP)) - 1;
-    let tile_end = nearest_pixel(scene_position(group.xy * GROUP + GROUP - 1u)) + 1;
-    let blocks = min(vec2<u32>(tile_end - tile_origin) / 2u + 1u, vec2<u32>(TILE / 2u));
+    let tile_origin = tile_origin_of(group.xy);
+    let blocks = tile_blocks(group.xy, tile_origin);
     if index < blocks.x * blocks.y {
-        gather_block(tile_origin, vec2<u32>(index % blocks.x, index / blocks.x) * 2u);
+        gather_block(tile_origin, block_of(index, blocks));
     }
     workgroupBarrier();
     let output = group.xy * GROUP + local.xy;
     if any(vec2<f32>(output) >= taa.output_size.xy) {
         return;
     }
+    textureStore(resolved, output, resolve_pixel(output, tile_origin));
+}
 
+// The resolve writing the display frame too, the history's twin that effects draw over.
+@compute @workgroup_size(GROUP, GROUP)
+fn cs_temporal_resolve_display(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let tile_origin = tile_origin_of(group.xy);
+    let blocks = tile_blocks(group.xy, tile_origin);
+    if index < blocks.x * blocks.y {
+        gather_block(tile_origin, block_of(index, blocks));
+    }
+    workgroupBarrier();
+    let output = group.xy * GROUP + local.xy;
+    if any(vec2<f32>(output) >= taa.output_size.xy) {
+        return;
+    }
+    let value = resolve_pixel(output, tile_origin);
+    textureStore(resolved, output, value);
+    textureStore(display, output, value);
+}
+
+// The measurement arm's resolve, reading the reactivity its mask pass stored.
+@compute @workgroup_size(GROUP, GROUP)
+fn cs_temporal_resolve_masked(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let tile_origin = tile_origin_of(group.xy);
+    let blocks = tile_blocks(group.xy, tile_origin);
+    if index < blocks.x * blocks.y {
+        gather_block_masked(tile_origin, block_of(index, blocks));
+    }
+    workgroupBarrier();
+    let output = group.xy * GROUP + local.xy;
+    if any(vec2<f32>(output) >= taa.output_size.xy) {
+        return;
+    }
+    textureStore(resolved, output, resolve_pixel(output, tile_origin));
+}
+
+// Output pixel `output`'s resolved value, from its workgroup's tile, gathered from the scene pixel
+// at `tile_origin`: HDR scene color, and in alpha the history's weight.
+fn resolve_pixel(output: vec2<u32>, tile_origin: vec2<i32>) -> vec4<f32> {
     let uv = (vec2<f32>(output) + 0.5) * taa.output_size.zw;
     let position = scene_position(output);
     let nearest = nearest_pixel(position);
@@ -465,5 +571,5 @@ fn cs_temporal_resolve(
     let history_color = select(current, max(from_ycocg(clipped), vec3<f32>(0.0)), kept);
     let history_weight = select(0.0, min(sampled.a, cap), kept);
     let blended = (history_color * history_weight + current * confidence) / (history_weight + confidence);
-    textureStore(resolved, output, vec4<f32>(expand(blended), history_weight + confidence));
+    return vec4<f32>(expand(blended), history_weight + confidence);
 }

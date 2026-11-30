@@ -83,7 +83,7 @@ use crate::shadows::plan::CasterCull;
 use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowStats, ShadowTexels, Shadows};
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
-use crate::temporal::{self, Temporal, TemporalInputs, TemporalMasks, TemporalStats};
+use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiPicture, UiStats};
 use crate::vfx::distortion::{self, DistortionResolution};
@@ -292,6 +292,13 @@ pub struct RenderSettings {
     /// leaves them out. Off by default and on every tier; the frame is the same to the byte either way.
     #[doc(hidden)]
     pub measure_unfolded_overlays: bool,
+    /// How temporal AA's resolve lays out its frame (M6 F6, the `temporal` module): a measurement switch in B6's
+    /// style, set only by a dev sandbox's `--resolve-outputs`. [`ResolveOutputs::Inline`], every tier's, works the
+    /// responsive mask out inside the resolve and draws the effects after it with no whole-frame copy;
+    /// [`ResolveOutputs::Separate`] keeps the frame before F6, the mask's pass and the copy, to price them. The
+    /// frame is the same to the byte either way, and each builds two pipelines.
+    #[doc(hidden)]
+    pub resolve_outputs: ResolveOutputs,
 }
 
 impl RenderSettings {
@@ -354,6 +361,7 @@ impl Default for RenderSettings {
             character_switches: CharacterSwitches::SHIPPING,
             measure_pixels: false,
             measure_unfolded_overlays: false,
+            resolve_outputs: ResolveOutputs::Inline,
         }
     }
 }
@@ -736,12 +744,13 @@ pub struct PrepassTargets {
     /// C4). Temporal AA's responsive mask takes it in, so lines in motion are drawn from the
     /// current frame (M1 P1).
     pub outlines: TextureId,
-    /// With temporal AA, the responsive mask (`R8Unorm`): each pixel's reactivity, the share of
-    /// the moving history cap it gives up: characters' where a character is the nearest
-    /// surface, from the two prepasses' depths, and lines' (all of it) where an outline hull
-    /// is, from [`Self::outlines`]; 0 elsewhere. The resolve keeps less history there and
-    /// clips it tighter, and reprojects lines by the silhouette (M1 P1); an external upscaler
-    /// takes it as its reactive mask.
+    /// With temporal AA and [`ResolveOutputs::Separate`], the measurement arm's alone (M6 F6), the
+    /// responsive mask (`R8Unorm`): each pixel's reactivity, the share of the moving history cap
+    /// it gives up: characters' where a character is the nearest surface, from the two prepasses'
+    /// depths, and lines' (all of it) where an outline hull is, from [`Self::outlines`]; 0
+    /// elsewhere. The resolve keeps less history there and clips it tighter, and reprojects lines
+    /// by the silhouette (M1 P1); an external upscaler would take it as its reactive mask. The
+    /// shipping resolve works the same values out inline, from the same textures, and keeps none.
     pub responsive: Option<TextureId>,
     /// The main pass's depth, stored for the tests that compare it with the prepasses'.
     #[cfg(test)]
@@ -1065,9 +1074,14 @@ impl Renderer {
                             || {
                                 sapphire_jobs::join(
                                     || {
-                                        settings
-                                            .temporal
-                                            .then(|| Box::new(Temporal::new(device_ref, builds, shaders_ref)))
+                                        settings.temporal.then(|| {
+                                            Box::new(Temporal::new(
+                                                device_ref,
+                                                builds,
+                                                shaders_ref,
+                                                settings.resolve_outputs,
+                                            ))
+                                        })
                                     },
                                     || -> Result<_, RenderError> {
                                         let mut materials = Materials::new(device_ref, gpu.queue());
@@ -3346,6 +3360,7 @@ impl Renderer {
         let draw_runs = self.settings.draw_runs;
         let wants_prepass_depth = self.settings.main_depth_from_prepass();
         let fold_overlays = !self.settings.measure_unfolded_overlays;
+        let separate_outputs = self.settings.resolve_outputs == ResolveOutputs::Separate;
 
         // Cleared on load and resolved or discarded on store, so tile-based GPUs (Apple, Mali,
         // Adreno) can keep them entirely in tile memory.
@@ -3451,8 +3466,7 @@ impl Renderer {
                 .writes_velocity()
                 .then(|| graph.create_texture("velocity", prepass_target(VELOCITY_FORMAT))),
             outlines: graph.create_texture("outline mask", prepass_target(OUTLINES_FORMAT)),
-            responsive: temporal
-                .is_some()
+            responsive: (temporal.is_some() && separate_outputs)
                 .then(|| graph.create_texture("responsive mask", temporal::responsive_desc(size))),
             // Set below, once the frame knows where the main pass's depth comes from.
             #[cfg(test)]
@@ -4081,39 +4095,56 @@ impl Renderer {
             *resolve = Some(InsetResolve { post, scene: inset_color, picture, soft_backdrop });
         }
 
-        // Temporal AA resolves the HDR scene into the target's size before bloom and grading.
-        let resolved = match (temporal, temporal_targets, targets.responsive) {
-            (Some((textures, passes)), Some(temporal_targets), Some(responsive)) => {
+        // Temporal AA resolves the HDR scene into the target's size before bloom and grading. Where effects draw
+        // over the resolve itself (they do, without depth of field), it writes the display frame beside the
+        // history for them (M6 F6), which post reads in the history's place.
+        let resolved = match (temporal, temporal_targets) {
+            (Some((textures, passes)), Some(temporal_targets)) => {
                 let inputs = TemporalInputs {
                     color: scene_color,
                     depth: targets.depth,
                     velocity: targets.velocity.expect("written under temporal AA"),
-                    responsive,
+                    characters: targets.character_depth,
+                    outlines: targets.outlines,
                 };
-                let masks = TemporalMasks { characters: targets.character_depth, outlines: targets.outlines };
+                let frame = match targets.responsive {
+                    Some(mask) => ResolveFrame::Masked(mask),
+                    None if vfx_after.is_some() && !post.focuses() => {
+                        let size = graph.size(temporal_targets.output);
+                        ResolveFrame::Display(graph.create_texture("display", temporal::display_desc(size)))
+                    }
+                    None => ResolveFrame::Inline,
+                };
                 let slot = textures.write_slot();
                 let counter = counts.get(Counted::Temporal);
-                passes.record(graph, masks, inputs, temporal_targets, slot, labels, counter);
-                temporal_targets.output
+                passes.record(graph, inputs, temporal_targets, frame, slot, labels, counter);
+                match frame {
+                    ResolveFrame::Display(display) => display,
+                    _ => temporal_targets.output,
+                }
             }
             _ => scene_color,
         };
-        // Under temporal AA effects draw over a copy of the resolved frame, so the history never
-        // holds them (see the `vfx` module), and post reads the copy. Post hands them its input after depth
-        // of field's passes (M5 L8), so an effect is drawn over the blurred frame and is never blurred
-        // itself: a slash across a sharp subject's edge isn't half sharp and half soft.
+        // Under temporal AA effects draw after the resolve, so the history never holds them (see the `vfx`
+        // module): over the display frame, or over depth of field's composite, a frame nothing else reads, either
+        // loaded, so no frame is copied (M6 F6); with the measurement arm's separate outputs, over a copy of what
+        // post would have read, as before F6. Post hands them its input after depth of field's passes (M5 L8),
+        // so an effect is drawn over the blurred frame and is never blurred itself: a slash across a sharp
+        // subject's edge isn't half sharp and half soft.
         let effects = move |graph: &mut FrameGraph<'f>, input: TextureId| match vfx_after {
             Some(after) => {
-                let composed = graph.create_texture("vfx color", vfx::composed_desc(graph.size(input)));
-                let pass = AfterResolveTargets { resolved: input, composed, depth: targets.depth };
-                graph.add_pass(vfx::PASS).read(input).read(targets.depth).write(composed).record(
-                    move |ctx| {
-                        let frame = frame_bind_groups.get(FrameGroup::World);
-                        let drawn = after.record(ctx, pass, frame, view_bind_group, labels);
-                        counts.get(Counted::Temporal).add(&drawn);
-                    },
-                );
-                composed
+                let (frame, copy_of) = if separate_outputs {
+                    (graph.create_texture("vfx color", vfx::composed_desc(graph.size(input))), Some(input))
+                } else {
+                    (input, None)
+                };
+                let pass = AfterResolveTargets { frame, copy_of, depth: targets.depth };
+                graph.add_pass(vfx::PASS).read(input).read(targets.depth).write(frame).record(move |ctx| {
+                    let frame = frame_bind_groups.get(FrameGroup::World);
+                    let drawn = after.record(ctx, pass, frame, view_bind_group, labels);
+                    counts.get(Counted::Temporal).add(&drawn);
+                });
+                frame
             }
             None => input,
         };

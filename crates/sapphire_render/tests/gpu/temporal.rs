@@ -19,9 +19,10 @@ use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::temporal::{jitter, jitter_phases};
 use sapphire_render::{
     BloomParams, CameraData, Celestial, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
-    ColorGrade, DirectionalLight, FramePacketRing, HistoryReset, InstanceId, MaterialDrive, MeshHandle,
-    MeshInstance, Msaa, PostParams, PrepassTargets, RenderSettings, Renderer, ShaderError, ShaderFile,
-    ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, ToneCurve, ViewData, Vignette, scaled_size,
+    ColorGrade, DirectionalLight, Focus, FramePacketRing, HistoryReset, InstanceId, MaterialDrive,
+    MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderSettings, Renderer, ResolveOutputs,
+    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, ToneCurve,
+    VfxLight, VfxShape, VfxSprite, ViewData, Vignette, scaled_size,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -217,6 +218,9 @@ struct Frames {
     /// The instances each frame lists as characters.
     characters: Vec<InstanceId>,
     character_opacity: f32,
+    /// The effects each frame draws, and depth of field's focus, which post draws with (M6 F6's test).
+    sprites: Vec<VfxSprite>,
+    focus: Option<Focus>,
 }
 
 impl Frames {
@@ -236,6 +240,8 @@ impl Frames {
             layers: None,
             characters: Vec::new(),
             character_opacity: 1.0,
+            sprites: Vec::new(),
+            focus: None,
         }
     }
 
@@ -292,6 +298,10 @@ impl Frames {
             packet.sky_layers = layers;
         }
         packet.post = passthrough();
+        if let Some(focus) = self.focus {
+            packet.post.focus = focus;
+        }
+        packet.vfx.sprites.extend_from_slice(&self.sprites);
         packet.instances.changed.extend_from_slice(changed);
         let lighting = CharacterLighting::unstyled(packet.sun);
         packet.characters.extend(self.characters.iter().map(|&id| CharacterInstance {
@@ -914,15 +924,22 @@ fn moving_lines_leave_no_trail() {
     }
 }
 
+/// The measurement arm's separate outputs (M6 F6), which keep the responsive mask as a texture.
+fn separate_outputs() -> RenderSettings {
+    RenderSettings { resolve_outputs: ResolveOutputs::Separate, ..taa_settings() }
+}
+
 /// The responsive mask holds each pixel's reactivity (M1 P1): characters' (half the moving cap,
 /// 128) where a character is the nearest surface, lines' (all of it, 255) where an outline hull
-/// is, and nothing elsewhere: behind a wall, on other geometry and on the sky.
+/// is, and nothing elsewhere: behind a wall, on other geometry and on the sky. Read from the
+/// measurement arm's mask pass, whose values the shipping resolve works out inline (M6 F6: the
+/// two draw the same frames, `the_resolve_outputs_draw_the_same_frames_inline_and_separate`).
 #[test]
 #[ignore = "needs a GPU"]
 fn the_responsive_mask_marks_visible_characters_and_lines() {
     let gpu = gpu();
     let size = (240, 135);
-    let mut frames = Frames::taa(&gpu, size);
+    let mut frames = Frames::new(&gpu, separate_outputs(), size);
     let material = flat([0.8; 3], 0.0);
     let character = upload(&mut frames.renderer, &character_sphere(&material));
     frames.characters.push(InstanceId(0));
@@ -962,6 +979,111 @@ fn the_responsive_mask_marks_visible_characters_and_lines() {
     assert!(characters > 1000 && lines > 100, "{characters} character and {lines} line pixels");
 }
 
+/// M6 F6: the shipping resolve, which works the responsive mask out inline and writes a display
+/// frame for the effects after it, draws every frame to the byte as the frame before F6 does (the
+/// measurement arm: the mask's pass, and the effects over a copy), on Desktop-High's and
+/// Desktop-Low's settings, with depth of field off and on: a moving character with its lines, a
+/// still sphere with its, a wall half hiding them, and effects over all of it on every frame but
+/// the first, so the resolve's path changes under a running history. Only the arm runs the mask's
+/// pass and draws into a copy; the shipping frame writes the display frame on effect frames
+/// without depth of field, and neither otherwise.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_resolve_outputs_draw_the_same_frames_inline_and_separate() {
+    let gpu = gpu();
+    let size = (160, 90);
+    let table = TierTable::shipped();
+    let sprite = |at: Vec3, color: Vec3| VfxSprite {
+        position: at,
+        axis: Vec3::ZERO,
+        rotation: 0.0,
+        half_width: 0.25,
+        half_length: 0.25,
+        color,
+        alpha: 1.0,
+        additive: 1.0,
+        soft: 0.05,
+        shape: VfxShape::SoftDot,
+        light: VfxLight::Emissive,
+    };
+    let mut compared = 0;
+    for id in [TierId::DesktopHigh, TierId::DesktopLow] {
+        for focus in [false, true] {
+            let draw = |outputs: ResolveOutputs| {
+                let settings = RenderSettings { resolve_outputs: outputs, ..table.get(id).render_settings() };
+                let mut frames = Frames::new(&gpu, settings, size);
+                let character =
+                    upload(&mut frames.renderer, &character_sphere(&two_tone([0.8, 0.5, 0.4], 30.0)));
+                let ball = upload(&mut frames.renderer, &sphere(&flat([0.4, 0.6, 0.8], 30.0)));
+                let wall = upload(
+                    &mut frames.renderer,
+                    &rectangles(&[[[-0.1, -1.0], [0.05, 1.0]]], &flat([0.3; 3], 0.0)),
+                );
+                frames.characters.push(InstanceId(0));
+                frames.focus =
+                    focus.then_some(Focus { distance: 2.0, sharp: 0.2, near: 0.5, far: 1.0, blur: 0.02 });
+                let view = ViewData::new(camera(size, Vec3::ZERO, 2.0));
+                let mut pixels = Vec::new();
+                let mut names = Vec::new();
+                for frame in 0..10u8 {
+                    let x = -0.6 + 0.07 * f32::from(frame);
+                    let changed = [
+                        instance(0, character, translate(x, 0.05 * f32::from(frame % 3), 0.35)),
+                        instance(1, ball, translate(0.5, 0.2, 0.3)),
+                        instance(2, wall, Mat4::from_translation(Vec3::new(0.0, 0.0, 0.6))),
+                    ];
+                    frames.sprites = if frame == 0 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            sprite(Vec3::new(x, 0.1, 0.8), Vec3::new(0.9, 0.5, 0.2)),
+                            sprite(
+                                Vec3::new(0.4, -0.3 + 0.03 * f32::from(frame), 0.0),
+                                Vec3::new(0.2, 0.4, 0.9),
+                            ),
+                        ]
+                    };
+                    pixels.push(frames.frame(&gpu, view, &changed, &[]));
+                    let report = frames.report();
+                    let ran = |name: &str| report.running().any(|pass| pass.name == name);
+                    let made = |name: &str| {
+                        report.textures.iter().any(|texture| texture.name == name && texture.slot.is_some())
+                    };
+                    names.push([
+                        ran("responsive mask"),
+                        made("responsive mask"),
+                        made("vfx color"),
+                        made("display"),
+                        ran("vfx"),
+                    ]);
+                }
+                assert_eq!(frames.renderer.stats().post.focus, focus, "{id}: depth of field drew");
+                (pixels, names)
+            };
+            let (inline, inline_passes) = draw(ResolveOutputs::Inline);
+            let (separate, separate_passes) = draw(ResolveOutputs::Separate);
+            for (frame, (a, b)) in inline.iter().zip(&separate).enumerate() {
+                let differ = a.iter().zip(b).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "{id}, focus {focus}, frame {frame}: {differ} pixels differ");
+                let effects = frame > 0;
+                // Mask pass, mask texture, copy, display frame, effects pass.
+                assert_eq!(
+                    separate_passes[frame],
+                    [true, true, effects, false, effects],
+                    "{id} {focus} {frame}"
+                );
+                assert_eq!(
+                    inline_passes[frame],
+                    [false, false, false, effects && !focus, effects],
+                    "{id} {focus} {frame}"
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert_eq!(compared, 40);
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn a_nearer_two_sided_surface_replaces_a_fading_surfaces_mask() {
@@ -969,7 +1091,7 @@ fn a_nearer_two_sided_surface_replaces_a_fading_surfaces_mask() {
 
     let gpu = gpu();
     let size = (160, 90);
-    let mut frames = Frames::taa(&gpu, size);
+    let mut frames = Frames::new(&gpu, separate_outputs(), size);
     frames.character_opacity = 0.5;
     let rear = upload(&mut frames.renderer, &character_sphere(&flat([0.8; 3], 0.0)));
     frames.characters.push(InstanceId(0));

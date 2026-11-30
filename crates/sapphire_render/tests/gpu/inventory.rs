@@ -23,7 +23,7 @@ use sapphire_pipeline::samples;
 use sapphire_render::quality::TierTable;
 use sapphire_render::{
     CharacterCleanups, CharacterSwitches, HullShadow, MaterialRead, PipelineInventory, PipelineStats,
-    RenderSettings, Renderer,
+    RenderSettings, Renderer, ResolveOutputs,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -311,7 +311,9 @@ fn skinning_left_out_of_the_inventory_is_named() {
 /// M6 B6: the character pixel's measurement switches change override constants alone. On every tier's settings a
 /// renderer with every switch on builds exactly the shipping renderer's pipelines from a cook's keys, and its
 /// uploads find nothing more to build; the counters (`measure_pixels`) add their two compute pipelines and no
-/// mesh pipeline.
+/// mesh pipeline. M6 F6's separate resolve outputs build temporal AA's two pipelines of the frame before F6 in
+/// place of the shipping two (the mask's and the resolve that reads it, for the resolve and the one that writes the
+/// display frame too), so the count stays, and nothing else.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_measurement_switches_build_every_tiers_inventory_and_nothing_more() {
@@ -346,12 +348,15 @@ fn the_measurement_switches_build_every_tiers_inventory_and_nothing_more() {
         };
         let shipping = tier.render_settings();
         assert!(shipping.character_switches.is_shipping() && !shipping.measure_pixels, "{name}");
+        assert_eq!(shipping.resolve_outputs, ResolveOutputs::Inline, "{name}");
         let (all, warmed, character) = built(shipping);
         assert!(warmed > 0 && character > 0, "{name}");
         let switched = built(RenderSettings { character_switches: every, ..shipping });
         assert_eq!(switched, (all, warmed, character), "{name}: every switch on");
         let counting = built(RenderSettings { measure_pixels: true, ..shipping });
         assert_eq!(counting, (all + 2, warmed, character), "{name}: the counters' two");
+        let separate = built(RenderSettings { resolve_outputs: ResolveOutputs::Separate, ..shipping });
+        assert_eq!(separate, (all, warmed, character), "{name}: the resolve's separate outputs");
         tiers += 1;
     }
     assert_eq!(tiers, 4);

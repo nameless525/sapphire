@@ -22,14 +22,18 @@
 //!   softly into a surface: quads cut where they meet one, as fog cards do there, and the shapes'
 //!   soft edges and dust's low opacity carry it.
 //! - **Under temporal AA** (the desktop tiers) they draw **after the resolve**, in a pass of their
-//!   own (the frame graph's [`PASS`]) over a copy of the resolved frame, before bloom and the tone
-//!   curve. The history must never hold them: the resolve's clip keeps a moving spark's first frame
-//!   at a thirty-third of its light over a still world, whose zero velocity also takes away the
-//!   responsive mask's say (it scales the moving cap), and a trail's new stretches sit still once
-//!   drawn, so no true velocity helps. Reactivity would cost the world behind them its history, and
-//!   each trail edge's crispness to the jitter. Drawn after the resolve they ghost not at all, cost
-//!   the world nothing and stay crisp at the output's size, upsampled or not. They read the scene
-//!   prepass's depth by hand there, four texels at a time, which is also what makes them soft.
+//!   own (the frame graph's [`PASS`]), before bloom and the tone curve, over the frame post reads
+//!   next, loading it: the resolve's display frame, the history's twin it writes on such a frame,
+//!   or with depth of field on, the focus composite's output (M6 F6, the `temporal` module). No
+//!   frame is copied; before F6 they drew over a whole copy of the resolved frame, which a dev
+//!   build's `--resolve-outputs separate` still does, to price it. The history must never hold
+//!   them: the resolve's clip keeps a moving spark's first frame at a thirty-third of its light
+//!   over a still world, whose zero velocity also takes away the responsive mask's say (it scales
+//!   the moving cap), and a trail's new stretches sit still once drawn, so no true velocity helps.
+//!   Reactivity would cost the world behind them its history, and each trail edge's crispness to
+//!   the jitter. Drawn after the resolve they ghost not at all, cost the world nothing and stay
+//!   crisp at the output's size, upsampled or not. They read the scene prepass's depth by hand
+//!   there, four texels at a time, which is also what makes them soft.
 //!
 //! # Scene color's alpha
 //!
@@ -1538,17 +1542,19 @@ pub(crate) struct VfxAfterResolve<'a> {
 /// The pass's textures.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AfterResolveTargets {
-    /// Temporal AA's resolve, read.
-    pub resolved: TextureId,
-    /// Where it's copied and the effects draw, which post reads instead.
-    pub composed: TextureId,
+    /// Where the effects draw, loading what it holds, which post reads next: temporal AA's display
+    /// frame, or depth of field's composite, neither of which any pass reads after (M6 F6).
+    pub frame: TextureId,
+    /// With the measurement arm's separate outputs (`ResolveOutputs::Separate`), what `frame` is a
+    /// copy of, as the pass drew before M6 F6: the resolve, or depth of field's composite.
+    pub copy_of: Option<TextureId>,
     /// The scene prepass's depth.
     pub depth: TextureId,
 }
 
 impl VfxAfterResolve<'_> {
-    /// Copies the resolved frame and draws over it. `frame` and `view` are groups 0 and 1. What it
-    /// drew, a quad of two triangles an instance.
+    /// Draws over `targets.frame`, a copy first with the measurement arm. `frame` and `view` are
+    /// groups 0 and 1. What it drew, a quad of two triangles an instance.
     pub(crate) fn record(
         mut self,
         ctx: &mut PassContext<'_>,
@@ -1557,12 +1563,10 @@ impl VfxAfterResolve<'_> {
         view: &wgpu::BindGroup,
         labels: bool,
     ) -> PassCounts {
-        let (resolved, composed) = (ctx.texture(targets.resolved), ctx.texture(targets.composed));
-        ctx.encoder.copy_texture_to_texture(
-            resolved.as_image_copy(),
-            composed.as_image_copy(),
-            resolved.size(),
-        );
+        if let Some(copy_of) = targets.copy_of {
+            let (from, to) = (ctx.texture(copy_of), ctx.texture(targets.frame));
+            ctx.encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        }
         let label = labels.then_some("vfx");
         let depth = ctx.view(targets.depth);
         let sprites = self.sprites.as_mut().map(|sprites| {
@@ -1573,7 +1577,7 @@ impl VfxAfterResolve<'_> {
         let meshes =
             self.meshes.as_mut().map(|meshes| (meshes.color, meshes.bind(self.device, label, depth)));
         let timestamp_writes = ctx.timestamp_writes();
-        let attachment = ctx.view(targets.composed);
+        let attachment = ctx.view(targets.frame);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: labels.then_some(PASS),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1591,7 +1595,8 @@ impl VfxAfterResolve<'_> {
     }
 }
 
-/// The texture the pass draws in: the resolved frame's size and format.
+/// The copy the pass draws in with the measurement arm's separate outputs: the resolved frame's
+/// size and format.
 pub(crate) fn composed_desc(size: (u32, u32)) -> TransientDesc {
     TransientDesc {
         width: size.0,

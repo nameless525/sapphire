@@ -129,8 +129,8 @@ use crate::{
     AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
     DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, InsetSettings,
     LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE,
-    MainDepth, Msaa, PostEffectSettings, PostVariants, ReflectionSettings, RenderSettings, ShadowSettings,
-    SkySettings, Upscaler, WindSettings, scaled_size,
+    MainDepth, Msaa, PostEffectSettings, PostVariants, ReflectionSettings, RenderSettings, ResolveOutputs,
+    ShadowSettings, SkySettings, Upscaler, WindSettings, scaled_size,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -527,6 +527,7 @@ impl QualityTier {
             character_switches: CharacterSwitches::SHIPPING,
             measure_pixels: false,
             measure_unfolded_overlays: false,
+            resolve_outputs: ResolveOutputs::Inline,
         }
     }
 

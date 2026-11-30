@@ -191,6 +191,7 @@ impl Content {
                     name: name.clone(),
                     size: bytes.len() as u64,
                     header_hash: header(bytes).hash(),
+                    group: None,
                 })
                 .collect(),
             files: self

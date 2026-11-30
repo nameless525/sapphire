@@ -46,6 +46,18 @@ pub fn pack_name(locale: &str) -> String {
     format!("{PACK_PREFIX}{}", locale.to_ascii_lowercase())
 }
 
+/// The voice language every install holds (m6-plan §3's "Voice languages"): English, the language every line is
+/// written and recorded in first, which speaks a line the chosen language lacks (M6 U13a).
+pub const BASE_LOCALE: &str = "en";
+
+/// The optional group a release puts the pack or part `name` in (M6 U13b, [`crate::manifest`]'s "Optional
+/// groups"): each voice pack but [`BASE_LOCALE`]'s is a group of its own, named by the pack (`vo_ja`, its parts
+/// with it), fetched and deleted whole; every other pack is required.
+pub fn optional_group(name: &str) -> Option<&str> {
+    let (pack, _) = crate::pack::pack_of_part(name);
+    (pack.starts_with(PACK_PREFIX) && pack != pack_name(BASE_LOCALE)).then_some(pack)
+}
+
 /// One language's voice lines. See the [module docs](self).
 #[derive(
     Reflect,
@@ -214,6 +226,12 @@ mod tests {
     fn a_languages_pack_is_named_by_its_tag_in_lowercase() {
         assert_eq!(pack_name("ja"), "vo_ja");
         assert_eq!(pack_name("zh-Hant"), "vo_zh-hant");
+        // M6 U13b: every voice language but the base's is an optional group, its parts with it.
+        assert_eq!(optional_group("vo_ja"), Some("vo_ja"));
+        assert_eq!(optional_group("vo_ja.2"), Some("vo_ja"));
+        assert_eq!(optional_group("vo_en"), None);
+        assert_eq!(optional_group("vo_en.1"), None);
+        assert_eq!(optional_group("audio"), None);
     }
 
     #[test]

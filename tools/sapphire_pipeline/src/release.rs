@@ -571,7 +571,9 @@ fn pack_entry(path: &Path, name: &str) -> Result<ReleasedPack, ReleaseError> {
         let source = PackError::Truncated { expected: header.file_len(), found: size };
         return Err(ReleaseError::Pack { path: path.to_owned(), source });
     }
-    Ok(ReleasedPack { name: name.to_owned(), size, header_hash: header.hash() })
+    // Each voice language but the base's is an optional download (M6 U13b, m6-plan §3's "Voice languages").
+    let group = sapphire_assets::voice::optional_group(name).map(str::to_owned);
+    Ok(ReleasedPack { name: name.to_owned(), size, header_hash: header.hash(), group })
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, ReleaseError> {

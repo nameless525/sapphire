@@ -1229,6 +1229,7 @@ fn a_release_holds_what_mounts() {
         name: name.to_owned(),
         size: bytes.len() as u64,
         header_hash: PackHeader::read(bytes).unwrap().hash(),
+        group: None,
     };
     let shared = write_pack(character()).unwrap();
     let zone_pack =

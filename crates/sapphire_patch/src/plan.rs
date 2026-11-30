@@ -213,7 +213,12 @@ mod tests {
 
     fn released(name: &str, bytes: &[u8]) -> ReleasedPack {
         let header = PackHeader::read(bytes).expect("a pack");
-        ReleasedPack { name: name.to_owned(), size: bytes.len() as u64, header_hash: header.hash() }
+        ReleasedPack {
+            name: name.to_owned(),
+            size: bytes.len() as u64,
+            header_hash: header.hash(),
+            group: None,
+        }
     }
 
     fn file(path: &str, text: &str, patchable: bool) -> ReleasedFile {

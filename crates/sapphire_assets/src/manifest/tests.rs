@@ -24,7 +24,7 @@ fn pack_bytes(seed: u8) -> Vec<u8> {
 
 fn released(name: &str, bytes: &[u8]) -> ReleasedPack {
     let header = PackHeader::read(bytes).expect("a pack");
-    ReleasedPack { name: name.to_owned(), size: bytes.len() as u64, header_hash: header.hash() }
+    ReleasedPack { name: name.to_owned(), size: bytes.len() as u64, header_hash: header.hash(), group: None }
 }
 
 fn file(path: &str, text: &str, patchable: bool) -> ReleasedFile {
@@ -36,9 +36,18 @@ fn file(path: &str, text: &str, patchable: bool) -> ReleasedFile {
     }
 }
 
-/// A release shaped like the game's: its packs' names, real pack headers, and the documents beside them.
+/// A release shaped like the game's: its packs' names, real pack headers, and the documents beside them, its
+/// Japanese voice an optional group (M6 U13b).
 fn release(version: u64) -> Manifest {
-    let names = ["audio", "fonts", "loc", "shared", "ui", "zone_lantern_ward", "zone_town"];
+    let mut release = required(version);
+    release.packs.iter_mut().find(|pack| pack.name == "vo_ja").expect("a voice pack").group =
+        Some("vo_ja".to_owned());
+    release
+}
+
+/// [`release`] with every pack required, as a format 1 manifest has them.
+fn required(version: u64) -> Manifest {
+    let names = ["audio", "fonts", "loc", "shared", "ui", "vo_en", "vo_ja", "zone_lantern_ward", "zone_town"];
     Manifest {
         version,
         expires: 2_000_000_000,
@@ -94,9 +103,96 @@ fn manifests_round_trip_and_encode_one_way() {
 fn a_manifest_costs_what_its_docs_say() {
     let manifest = release(1);
     let bytes = signed(&manifest, &[&key(1)]);
-    let names: usize = manifest.packs.iter().map(|pack| 41 + pack.name.len()).sum();
+    let names: usize = manifest.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum();
     let paths: usize = manifest.files.iter().map(|file| 42 + file.path.len()).sum();
     assert_eq!(bytes.len(), 165 + manifest.cook.len() + names + paths);
+}
+
+/// `manifest`'s body as format 1 wrote it (M4 P1): no group on a pack's entry.
+fn format_1_body(manifest: &Manifest) -> Vec<u8> {
+    assert!(manifest.packs.iter().all(|pack| pack.group.is_none()), "format 1 has no groups");
+    let mut out = MAGIC.to_vec();
+    out.extend_from_slice(&FIRST_FORMAT.to_le_bytes());
+    out.extend_from_slice(&manifest.version.to_le_bytes());
+    out.extend_from_slice(&manifest.expires.to_le_bytes());
+    out.extend_from_slice(&manifest.min_app_build.to_le_bytes());
+    out.extend([manifest.successor_keys.len() as u8, manifest.cook.len() as u8]);
+    out.extend_from_slice(&(manifest.packs.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(manifest.files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&[0; 2]);
+    manifest.successor_keys.iter().for_each(|key| out.extend_from_slice(key));
+    out.extend_from_slice(manifest.cook.as_bytes());
+    for pack in &manifest.packs {
+        out.push(pack.name.len() as u8);
+        out.extend_from_slice(pack.name.as_bytes());
+        out.extend_from_slice(&pack.size.to_le_bytes());
+        out.extend_from_slice(&pack.header_hash);
+    }
+    for file in &manifest.files {
+        out.extend([u8::from(file.patchable), file.path.len() as u8]);
+        out.extend_from_slice(file.path.as_bytes());
+        out.extend_from_slice(&file.size.to_le_bytes());
+        out.extend_from_slice(&file.hash);
+    }
+    out
+}
+
+/// M6 U13b's migration: a format 1 manifest, as every install before it holds and every release before it was
+/// signed, reads as a release whose packs are all required, and its signature still verifies over its own bytes.
+#[test]
+fn a_format_1_manifest_reads_as_every_pack_required() {
+    let manifest = required(4);
+    let body = format_1_body(&manifest);
+    let signature = key(1).sign(&body).to_bytes();
+    let bytes = [body.clone(), vec![1], public(1).to_vec(), signature.to_vec()].concat();
+    let read = Manifest::verify(&bytes, &[public(1)]).expect("a signed format 1 manifest verifies");
+    assert_eq!(read, manifest);
+    assert!(read.groups().is_empty() && read.packs.iter().all(|pack| !pack.is_optional()));
+    assert_eq!(Manifest::read(&[body, vec![0]].concat()).expect("reads unsigned"), manifest);
+    // What this build writes is format 2, and the same release with a group reads back with it.
+    let written = release(4).encode(&[]).unwrap();
+    assert_eq!(written[4..8], FORMAT_VERSION.to_le_bytes());
+    assert_eq!(Manifest::read(&written).unwrap(), release(4));
+    let mut future = written;
+    future[4..8].copy_from_slice(&(FORMAT_VERSION + 1).to_le_bytes());
+    assert_eq!(Manifest::read(&future), Err(ManifestError::UnsupportedFormat(FORMAT_VERSION + 1)));
+}
+
+/// A group is listed with its packs' bytes, and its name and its parts are held to their rules.
+#[test]
+fn an_optional_group_names_its_packs_and_its_size() {
+    let mut manifest = release(1);
+    for part in ["vo_ja.1", "vo_ja.2"] {
+        let mut pack = released(part, &pack_bytes(11));
+        pack.group = Some("vo_ja".to_owned());
+        manifest.packs.push(pack);
+    }
+    manifest.packs.sort_by(|a, b| a.name.cmp(&b.name));
+    let read = Manifest::read(&manifest.encode(&[]).unwrap()).unwrap();
+    let size: u64 =
+        read.packs.iter().filter(|pack| pack.name.starts_with("vo_ja")).map(|pack| pack.size).sum();
+    assert_eq!(read.groups(), [ReleasedGroup { name: "vo_ja".to_owned(), size, packs: 3 }]);
+    assert_eq!(read.group("vo_ja").map(|group| group.size), Some(size));
+    assert!(read.group("vo_en").is_none(), "the base language is required");
+    assert_eq!(
+        read.group_packs("vo_ja").map(|pack| pack.name.as_str()).collect::<Vec<_>>(),
+        ["vo_ja", "vo_ja.1", "vo_ja.2"]
+    );
+
+    let invalid = |change: &dyn Fn(&mut Manifest)| {
+        let mut changed = manifest.clone();
+        change(&mut changed);
+        assert!(matches!(changed.body(), Err(ManifestError::Invalid { part: "pack", .. })), "{changed:?}");
+    };
+    for name in ["", "vo_ja.1", "Vo_ja", "vo ja", &"x".repeat(MAX_NAME_LEN + 1)] {
+        invalid(&|manifest| manifest.packs[0].group = Some(name.to_owned()));
+    }
+    invalid(&|manifest| {
+        manifest.packs.iter_mut().find(|pack| pack.name == "vo_ja.2").unwrap().group = None;
+    });
+    invalid(&|manifest| {
+        manifest.packs.iter_mut().find(|pack| pack.name == "vo_ja.1").unwrap().group = Some("vo".to_owned());
+    });
 }
 
 #[test]

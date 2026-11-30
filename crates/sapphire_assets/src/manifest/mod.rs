@@ -41,12 +41,21 @@
 //! | 34 | 2 | reserved, 0 |
 //! | 36 | 32 × keys | successor keys: ed25519 public keys, distinct |
 //! | … | name | the cook's name: `desktop` or `mobile` |
-//! | … | 41 + name, each | packs, in name order: name length (u8), name, size (u64), header hash (32) |
+//! | … | 42 + name + group, each | packs, in name order: name length (u8), name, group length (u8, 0 for none), group, size (u64), header hash (32) |
 //! | … | 42 + path, each | files, in path order: flags (u8), path length (u8), path, size (u64), blake3 (32) |
 //!
 //! Then the signatures, which cover the body's bytes: their count (u8, at most [`MAX_SIGNATURES`]), then for
 //! each the signer's public key (32) and the signature (64). An unsigned manifest is its body and a zero.
 //! Nothing follows. A file's only flag is bit 0, [`ReleasedFile::patchable`]; the others are 0.
+//!
+//! **Optional groups** (format 2, M6 U13b): a pack may belong to an optional group, [`ReleasedPack::group`], which
+//! an install holds or not, a voice language's pack (`vo_ja`) the first. A release is whole when its required packs
+//! and files are; a group is fetched, held and deleted whole, every pack in it. The group is named on each pack's
+//! own entry, rather than in a table of groups naming their packs, so there's nothing to keep in step: a K2 part
+//! names its pack's group like any pack, and the rule a reader checks is that every part of one pack names the same
+//! one. A group's name follows a pack's rules without a part's number. Format 1 (M4 P1) has no group field (each
+//! pack entry is `41 + name` bytes), and reads as a release whose packs are all required; this build writes format
+//! 2 only.
 //!
 //! A pack's name is 1 to [`MAX_NAME_LEN`] bytes of `a-z`, `0-9`, `_` and `-`, and a part's (M6 K2,
 //! [`crate::pack::part_name`]) its pack's, `.` and the part's number, from 1, with no leading zero. A file's path is 1 to
@@ -60,8 +69,9 @@
 //! flipped byte anywhere is refused, by the signature if not before it. A manifest is at most [`MAX_LEN`] bytes,
 //! a pack at most [`MAX_PACK_SIZE`] and a file at most [`MAX_FILE_SIZE`], so what reads one can cap every read
 //! by what it says. A manifest of `n` packs and `m` files with one key and one signature is
-//! `165 + cook + Σ(41 + name) + Σ(42 + path)` bytes: 1,047 for the game's desktop cook at M4 P1, with
-//! twelve packs and five files.
+//! `165 + cook + Σ(42 + name + group) + Σ(42 + path)` bytes in format 2: 1,157 for the game's desktop cook at M6
+//! U13b, with thirteen packs and five files. Format 1 had no group, a pack's entry `41 + name`: 1,047 for the
+//! desktop cook at M4 P1, with twelve packs and five files.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -72,8 +82,11 @@ use crate::pack::{HEADER_LEN, PACK_EXTENSION};
 
 /// The manifest's file, at the root of an app's content beside the packs.
 pub const FILE_NAME: &str = "release.smanifest";
-/// The layout this build reads and writes. Readers refuse others.
-pub const FORMAT_VERSION: u32 = 1;
+/// The layout this build writes: format 2 (M6 U13b), with each pack's optional group. It reads format 1 too, as
+/// every pack required ([`FIRST_FORMAT`]), and refuses others.
+pub const FORMAT_VERSION: u32 = 2;
+/// The first layout (M4 P1), with no optional groups, which this build still reads.
+pub const FIRST_FORMAT: u32 = 1;
 /// The most bytes a manifest may be, which also caps a download of one.
 pub const MAX_LEN: usize = 1 << 20;
 /// The most packs one release may have.
@@ -134,6 +147,26 @@ pub struct ReleasedPack {
     pub size: u64,
     /// Its header hash: [`crate::pack::PackHeader::hash`].
     pub header_hash: [u8; 32],
+    /// The optional group it belongs to (format 2, M6 U13b), which an install holds or not, whole: none, and the
+    /// pack is required. Every part of one pack names the same group.
+    pub group: Option<String>,
+}
+
+impl ReleasedPack {
+    /// Whether it belongs to an optional group.
+    pub fn is_optional(&self) -> bool {
+        self.group.is_some()
+    }
+}
+
+/// An optional group of a release (M6 U13b), as [`Manifest::groups`] lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleasedGroup {
+    pub name: String,
+    /// Its packs' bytes in all: what fetching it whole moves at most, and what it holds on the disk.
+    pub size: u64,
+    /// How many packs it has, parts included.
+    pub packs: usize,
 }
 
 /// A file outside the packs, as a release names it.
@@ -163,7 +196,9 @@ pub struct ManifestSignature {
 pub enum ManifestError {
     #[error("not a release manifest (no `SMAN` magic)")]
     NotAManifest,
-    #[error("manifest format {0} is not supported (this build reads format {FORMAT_VERSION})")]
+    #[error(
+        "manifest format {0} is not supported (this build reads formats {FIRST_FORMAT} to {FORMAT_VERSION})"
+    )]
     UnsupportedFormat(u32),
     #[error("the manifest is {0} bytes, past the {MAX_LEN} a manifest may be")]
     TooLong(usize),
@@ -288,6 +323,30 @@ impl Manifest {
         self.files.binary_search_by(|file| file.path.as_str().cmp(path)).ok().map(|index| &self.files[index])
     }
 
+    /// The release's optional groups (M6 U13b), in name order, each with its size and its packs' count.
+    pub fn groups(&self) -> Vec<ReleasedGroup> {
+        let mut groups: Vec<ReleasedGroup> = Vec::new();
+        for pack in &self.packs {
+            let Some(name) = &pack.group else { continue };
+            match groups.iter_mut().find(|group| group.name == *name) {
+                Some(group) => (group.size, group.packs) = (group.size + pack.size, group.packs + 1),
+                None => groups.push(ReleasedGroup { name: name.clone(), size: pack.size, packs: 1 }),
+            }
+        }
+        groups.sort_by(|a, b| a.name.cmp(&b.name));
+        groups
+    }
+
+    /// The optional group called `name`, if the release has it.
+    pub fn group(&self, name: &str) -> Option<ReleasedGroup> {
+        self.groups().into_iter().find(|group| group.name == name)
+    }
+
+    /// The packs of the optional group called `name`, in name order: none if the release has no such group.
+    pub fn group_packs<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a ReleasedPack> {
+        self.packs.iter().filter(move |pack| pack.group.as_deref() == Some(name))
+    }
+
     /// The bytes a signature covers. Fails if the manifest breaks a rule a reader checks.
     pub fn body(&self) -> Result<Vec<u8>, ManifestError> {
         self.check()?;
@@ -295,7 +354,7 @@ impl Manifest {
             FIXED_LEN
                 + 32 * self.successor_keys.len()
                 + self.cook.len()
-                + self.packs.iter().map(|pack| 41 + pack.name.len()).sum::<usize>()
+                + self.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum::<usize>()
                 + self.files.iter().map(|file| 42 + file.path.len()).sum::<usize>(),
         );
         out.extend_from_slice(&MAGIC);
@@ -316,6 +375,9 @@ impl Manifest {
         for pack in &self.packs {
             out.push(pack.name.len() as u8);
             out.extend_from_slice(pack.name.as_bytes());
+            let group = pack.group.as_deref().unwrap_or_default();
+            out.push(group.len() as u8);
+            out.extend_from_slice(group.as_bytes());
             out.extend_from_slice(&pack.size.to_le_bytes());
             out.extend_from_slice(&pack.header_hash);
         }
@@ -382,6 +444,20 @@ impl Manifest {
             if pack.size < HEADER_LEN as u64 || pack.size > MAX_PACK_SIZE {
                 return Err(fail("a pack is shorter than its header or larger than 16 GiB"));
             }
+            if let Some(group) = &pack.group
+                && (name_problem(group).is_some() || crate::pack::pack_of_part(group).0 != group)
+            {
+                return Err(fail("a group's name is a pack's, without a part's number"));
+            }
+            // In name order, a pack's parts follow it (`vo_ja`, `vo_ja.1`, `vo_ja.2`): each names its pack's group.
+            let whole = crate::pack::pack_of_part(&pack.name).0;
+            let earlier = self.packs[..index]
+                .iter()
+                .rev()
+                .find(|earlier| crate::pack::pack_of_part(&earlier.name).0 == whole);
+            if earlier.is_some_and(|earlier| earlier.group != pack.group) {
+                return Err(fail("the parts of one pack name different groups"));
+            }
         }
         if self.files.len() > MAX_FILES {
             return Err(invalid("file", MAX_FILES, "a release has at most 4096 files outside its packs"));
@@ -404,6 +480,11 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// The bytes of `pack`'s group's name in its entry.
+fn group_len(pack: &ReleasedPack) -> usize {
+    pack.group.as_ref().map_or(0, String::len)
 }
 
 /// What a pack's name breaks, if anything.
@@ -468,7 +549,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed, ManifestError> {
         return Err(ManifestError::NotAManifest);
     }
     let format = reader.u32()?;
-    if format != FORMAT_VERSION {
+    if !(FIRST_FORMAT..=FORMAT_VERSION).contains(&format) {
         return Err(ManifestError::UnsupportedFormat(format));
     }
     let version = reader.u64()?;
@@ -492,7 +573,15 @@ fn parse(bytes: &[u8]) -> Result<Parsed, ManifestError> {
     for index in 0..pack_count {
         let len = usize::from(reader.u8()?);
         let name = reader.text(len, "pack", index)?;
-        packs.push(ReleasedPack { name, size: reader.u64()?, header_hash: reader.array()? });
+        // Format 1 has no group: every pack is required.
+        let group = match format {
+            FIRST_FORMAT => None,
+            _ => match usize::from(reader.u8()?) {
+                0 => None,
+                len => Some(reader.text(len, "pack", index)?),
+            },
+        };
+        packs.push(ReleasedPack { name, size: reader.u64()?, header_hash: reader.array()?, group });
     }
     let mut files = Vec::with_capacity(file_count);
     for index in 0..file_count {

@@ -364,9 +364,8 @@ impl Flags<'_> {
                     AppInitError::msg("a fight in a zone needs it open: not with --stream off")
                 })?;
                 let zone = ZoneShow { stem, at, walk: None, settings, pose, figure };
-                scene.stand_in_zone(zone, content, renderer, gpu)?;
-                scene.finish_ambient(content, renderer, gpu);
-                fight.spawn_zone_arena(scene, game_combat::fight::ZoneArena { shot, ground, enemy, held });
+                let arena = game_combat::fight::ZoneArena { shot, ground, enemy, held };
+                fight.stand_in_zone(scene, zone, arena, content, renderer, gpu)?;
             } else {
                 let town = content.town(renderer, gpu)?;
                 let fog_cards = (!options.fog_off).then(|| content.fog_cards(renderer, gpu)).transpose()?;

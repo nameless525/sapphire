@@ -964,6 +964,28 @@ impl FightShow {
         self.spawn_fighters(scene, enemy, held, shot, ground);
     }
 
+    /// Stands a fight in a zone in one go (M6 T16b): the scene in the zone at the spawner `zone` names
+    /// ([`Scene::stand_in_zone`]: its day, light rigs and probe grid, and the cells around it loaded and placed by
+    /// the next frame), its crowd standing there too ([`Scene::finish_ambient`]), and `arena`'s fighters in it
+    /// ([`Self::spawn_zone_arena`]). So its first frame draws what a later one does, whenever a read finishes. The
+    /// one route a fight in a zone stands by at once: the sandbox's `--arena` on a zone's scenario, and
+    /// [`Fight::stand_prepared`], which the game's captures and tests and the editor's viewport stand by. A boot
+    /// stands the same zone over frames ([`Fight::stand_part`]).
+    pub fn stand_in_zone(
+        &mut self,
+        scene: &mut Scene,
+        zone: ZoneShow<'_>,
+        arena: ZoneArena,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        scene.stand_in_zone(zone, content, renderer, gpu)?;
+        scene.finish_ambient(content, renderer, gpu);
+        self.spawn_zone_arena(scene, arena);
+        Ok(())
+    }
+
     fn spawn_fighters(
         &mut self,
         scene: &mut Scene,
@@ -1758,6 +1780,15 @@ impl FightShow {
         self.arena.as_deref_mut()
     }
 
+    /// Where the head is, this frame, of the fighter a timeline's `role` names (M6 T16b): what a camera key's focus on
+    /// that role aims at, for the editor's marks. `None` with no arena or nobody in that role.
+    #[must_use]
+    pub fn role_head(&self, role: &str) -> Option<Vec3> {
+        let arena = self.arena.as_deref()?;
+        let fighter = timeline::fighter_of_role(sapphire_core::Name::new(role), arena)?;
+        Some(arena.head(fighter, 1.0))
+    }
+
     /// How long the last frame's camera took (rule R9): nothing without the arena.
     pub fn camera_time(&self) -> Duration {
         self.camera_time
@@ -2462,6 +2493,14 @@ impl SceneShow for FightShow {
     }
 }
 
+/// Where a restart's trip takes a fight stood in the zone `stem` back to: its spawner `at`, in the zone on stage.
+fn zone_home(scene: &Scene, stem: &str, at: &str) -> Option<trip::Home> {
+    scene.zone_on_stage().map(|zone| {
+        let (pack, arrive) = (sapphire_zone::pack_name(stem), sapphire_core::Name::new(at).as_u64());
+        trip::Home::Zone(ZoneTarget { zone, pack, arrive })
+    })
+}
+
 /// `desc`, as [`Fight::stand`] asks of a stage: the town's sky, the playable kind a player stands as when
 /// its scenario names none ([`playable::KIND`]), whose mesh the content loads first, the copy of that mesh its
 /// held pose comes from, and the packs' pipelines built before anything's uploaded.
@@ -2914,6 +2953,14 @@ impl Fight {
                 let (stem, at) = stand.plan.place.zone.expect("a zone's part stands in a zone");
                 let settings = stream_settings(tier);
                 let zone = ZoneShow { stem, at, walk: None, settings, pose, figure };
+                // In one go, by the one route a fight in a zone stands by at once (M6 T16b); a boot's over frames.
+                if !stand.off_frame {
+                    let show = &mut self.show;
+                    show.stand_in_zone(scene, zone, arena, content, renderer, gpu)?;
+                    show.trips.home = zone_home(scene, stem, at);
+                    stand.part = StandPart::Placed;
+                    return Ok(None);
+                }
                 let standing = scene.begin_stand_in_zone(zone, content)?;
                 stand.part = StandPart::ZoneLit(standing, arena);
                 Ok(None)
@@ -2928,11 +2975,7 @@ impl Fight {
                 scene.finish_stand_in_zone(standing, content, renderer, gpu)?;
                 let show = &mut self.show;
                 show.spawn_zone_arena(scene, arena);
-                show.trips.home = scene.zone_on_stage().map(|zone| {
-                    let (pack, arrive) =
-                        (sapphire_zone::pack_name(stem), sapphire_core::Name::new(at).as_u64());
-                    trip::Home::Zone(ZoneTarget { zone, pack, arrive })
-                });
+                show.trips.home = zone_home(scene, stem, at);
                 stand.part = StandPart::Placed;
                 Ok(None)
             }

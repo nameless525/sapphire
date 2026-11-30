@@ -56,10 +56,14 @@ impl Editor {
         }
         if let Some(refusal) = self.cook_refusal() {
             let open = self.refused.and_then(|id| self.documents.path(id)).map(Path::to_owned);
-            let document = open
-                .or_else(|| refusal.source.clone())
-                .unwrap_or_else(|| self.content.clone().unwrap_or_default());
-            found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
+            // A row for each refusal the cook names: a zone's navigation names every point it refuses (M6 T11).
+            for refused in refusal.all() {
+                // The first's source is the document the editor found open, and so is any other of that source.
+                let open = open.clone().filter(|_| refused.source == refusal.source);
+                let document =
+                    open.or(refused.source).unwrap_or_else(|| self.content.clone().unwrap_or_default());
+                found.push(Problem::cook(&document, refused.field.as_deref(), &refused.message));
+            }
         }
         self.problems = problem::deduplicated(found);
         self.graph_problems_changed();

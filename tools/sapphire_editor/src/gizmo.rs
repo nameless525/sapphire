@@ -237,6 +237,18 @@ impl Gizmo {
             .map(|(_, handle)| handle)
     }
 
+    /// How many calls of debug draw [`Self::draw`] makes (M6 T11: what's left of the thread's room is the
+    /// overlays').
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        let calls = |(handle, spot): &(Handle, Spot)| match spot {
+            Spot::Bar(..) => 2,
+            Spot::Ball(_) if matches!(handle, Handle::Cone | Handle::InnerCone) => 2,
+            Spot::Arrow(_) | Spot::Ring(_) | Spot::Ball(_) => 1,
+        };
+        self.handles.iter().map(calls).sum()
+    }
+
     /// Draws it, for the frame: over everything, since what it moves may hide it.
     pub fn draw(&self) {
         for &(handle, spot) in &self.handles {

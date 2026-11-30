@@ -49,6 +49,9 @@ sapphire_look.workspace = true
 sapphire_livelink.workspace = true
 sapphire_math.workspace = true
 sapphire_moves.workspace = true
+# A zone's navmesh, drawn as the editor's last cook made it (M6 T11).
+sapphire_nav.workspace = true
+sapphire_navmesh.workspace = true
 sapphire_physics.workspace = true
 # A cook's refusal is a versioned document.
 sapphire_reflect.workspace = true

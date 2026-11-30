@@ -47,6 +47,7 @@ pub mod judge;
 pub mod link;
 pub mod look;
 pub mod markers;
+pub mod overlay;
 pub mod pick;
 pub mod play;
 pub mod preview;

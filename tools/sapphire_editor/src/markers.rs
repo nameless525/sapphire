@@ -18,8 +18,8 @@
 //!
 //! **A kind is added in one place:** a variant of [`ObjectKind`] (its name, color and list) and its arm in
 //! [`ZoneObjects::of`], which says where its handles are and what it draws. The kinds whose packages haven't
-//! landed (fog volumes, effect placements, ambience emitters) each become one of those. A zone's
-//! navigation bounds and seeds are T11's to draw, with what the cook makes of them.
+//! landed (fog volumes, effect placements, ambience emitters) each become one of those. What the cook makes
+//! of a zone's navigation, its colliders and its refusals are drawn beside these, in [`crate::overlay`] (M6 T11).
 
 use std::f32::consts::TAU;
 

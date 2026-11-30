@@ -178,7 +178,7 @@ impl AudioList {
     /// any open cue whose document's revision moved, read from its text. Otherwise it reads nothing. It says
     /// whether it read, not whether what it read changed: it's `true` at every new look.
     pub fn refresh(&mut self, documents: &DocumentSet) -> bool {
-        let scans = documents.stats().scans;
+        let scans = documents.scans();
         let new_look = self.look != Some(scans);
         let mut open = BTreeMap::new();
         for id in documents.ids() {

@@ -35,7 +35,7 @@ pub const COOKS_FAILED: &str = "editor.cooks_failed";
 
 /// Why a cook stopped, as the pipeline's `cook --refusal` writes it: `sapphire_pipeline::refusal::Refusal`, read here
 /// by its name and version, since the editor can't link the pipeline.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypePath)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::pipeline"]
 #[serde(deny_unknown_fields)]
 pub struct CookRefusal {
@@ -45,14 +45,37 @@ pub struct CookRefusal {
     pub field: Option<String>,
     /// What went wrong, then what caused it, a line each.
     pub message: String,
+    /// Where in its zone what it refused stands, when that's a place: a spawner, checkpoint, seed or patrol point
+    /// the navmesh doesn't hold (M6 T11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[f32; 3]>,
+    /// The cook's other refusals, after this one, each said as this one is (M6 T11): a zone's navigation names
+    /// every point it refuses in one cook.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further: Vec<Refused>,
+}
+
+/// One of a cook's refusals: [`CookRefusal`]'s first, or one of its [`further`](CookRefusal::further) ones, as the
+/// pipeline's `Further` says it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refused {
+    pub source: Option<PathBuf>,
+    pub field: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[f32; 3]>,
 }
 
 impl Versioned for CookRefusal {
-    /// 1: M6 T5.
-    const VERSION: u32 = 1;
+    /// 1: M6 T5. 2: M6 T11, `place` and `further`, which a version 1 record has none of.
+    const VERSION: u32 = 2;
 
-    fn upgrade<D: Decoder>(version: u32, _data: D) -> Result<Self, VersionError<D::Error>> {
-        Err(VersionError::TooOld { found: version, oldest: Self::VERSION })
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
     }
 }
 
@@ -60,7 +83,18 @@ impl CookRefusal {
     /// A refusal of no source in particular: a cook that couldn't start, or stopped with nothing written.
     #[must_use]
     pub fn general(message: impl Into<String>) -> Self {
-        Self { source: None, field: None, message: message.into() }
+        Self { source: None, field: None, message: message.into(), place: None, further: Vec::new() }
+    }
+
+    /// Every refusal it holds, its first first.
+    pub fn all(&self) -> impl Iterator<Item = Refused> + '_ {
+        let first = Refused {
+            source: self.source.clone(),
+            field: self.field.clone(),
+            message: self.message.clone(),
+            place: self.place,
+        };
+        std::iter::once(first).chain(self.further.iter().cloned())
     }
 
     /// Its first line, for a status line.
@@ -639,6 +673,8 @@ mod tests {
             source: Some("content/broken.material.ron".into()),
             field: Some("base_color_map".to_owned()),
             message: "failed to cook material\ntexture slot `base_color` references nothing".to_owned(),
+            place: None,
+            further: Vec::new(),
         };
         script.borrow_mut().end = Some(Err(refusal.clone()));
         assert_eq!(cooker.poll(0.4), Some(Err(refusal.clone())));
@@ -710,6 +746,8 @@ mod tests {
             source: Some("content/fixed.material.ron".into()),
             field: Some("base_color_map".to_owned()),
             message: "the last cook's".to_owned(),
+            place: None,
+            further: Vec::new(),
         };
         fs::write(plan.refusal(), sapphire_serialize::to_ron(&stale).unwrap()).unwrap();
         let mut cooker = Cooker::new(Box::new(Pipeline::new(plan.clone())));
@@ -813,6 +851,48 @@ mod tests {
         let refusal: CookRefusal = sapphire_serialize::from_ron(text).expect("reads");
         assert_eq!(refusal.field.as_deref(), Some("base_color_map"));
         assert_eq!(refusal.headline(), "failed to cook material content/broken.material.ron");
+    }
+
+    /// A version 2 refusal, in the shape `sapphire_pipeline::refusal` writes one for a zone's navigation (M6 T11):
+    /// the first's place, and two more beside it.
+    #[test]
+    fn a_second_version_refusal_reads_every_refusal_and_its_place() {
+        let text = r#"(
+    type: "sapphire::pipeline::CookRefusal",
+    version: 2,
+    data: (
+        source: Some("content/zones/a.zone.ron"),
+        field: Some("spawners[1]"),
+        message: "failed to cook zone content/zones/a.zone.ron\n`navigation`: its bake failed\n`spawners[1]` at [20.0, 0.0, 4.0] isn't on the navmesh",
+        place: Some((20.0, 0.0, 4.0)),
+        further: [
+            (
+                source: Some("content/zones/a.zone.ron"),
+                field: Some("checkpoints[0]"),
+                message: "failed to cook zone content/zones/a.zone.ron\n`checkpoints[0] (gate)` at [20.0, 0.0, 6.0] isn't on the navmesh",
+                place: Some((20.0, 0.0, 6.0)),
+            ),
+            (
+                source: Some("content/zones/a.zone.ron"),
+                field: Some("splines[0].points[1]"),
+                message: "failed to cook zone content/zones/a.zone.ron\n`splines[0].points[1]`: [22.0, 0.0, 5.0] isn't on the navmesh",
+                place: Some((22.0, 0.0, 5.0)),
+            ),
+        ],
+    ),
+)"#;
+        let refusal: CookRefusal = sapphire_serialize::from_ron(text).expect("reads");
+        assert_eq!(refusal.place, Some([20.0, 0.0, 4.0]));
+        let all: Vec<(Option<String>, Option<[f32; 3]>)> =
+            refusal.all().map(|refused| (refused.field, refused.place)).collect();
+        assert_eq!(
+            all,
+            [
+                (Some("spawners[1]".to_owned()), Some([20.0, 0.0, 4.0])),
+                (Some("checkpoints[0]".to_owned()), Some([20.0, 0.0, 6.0])),
+                (Some("splines[0].points[1]".to_owned()), Some([22.0, 0.0, 5.0])),
+            ]
+        );
     }
 
     #[test]

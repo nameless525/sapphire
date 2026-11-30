@@ -358,6 +358,9 @@ impl Editor {
             Command::Duplicate => self.duplicate(&[]),
             Command::DuplicateAs(ids) => self.duplicate(ids),
             Command::DeleteObjects => self.delete_objects(),
+            Command::ShowNavigation(on) => self.show_navigation(*on),
+            Command::ShowColliders(on) => self.show_colliders(*on),
+            Command::ShowRefusals(on) => self.show_refusals(*on),
             Command::PlaceAt { prefab, from, toward } => self.place_at(*prefab, *from, *toward, None),
             Command::PlaceAtAs { prefab, from, toward, id } => {
                 self.place_at(*prefab, *from, *toward, Some(id))

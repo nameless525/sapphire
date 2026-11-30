@@ -607,6 +607,13 @@ impl DocumentSet {
         self.sidecars.source_of(id)
     }
 
+    /// How many looks at what's under the roots the set has made: [`DocumentStats::scans`], with nothing else
+    /// counted.
+    #[must_use]
+    pub const fn scans(&self) -> u64 {
+        self.scans
+    }
+
     /// The last look at what's under the roots: [`Self::rescan`] makes a new one.
     #[must_use]
     pub const fn sidecars(&self) -> &Sidecars {

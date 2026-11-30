@@ -4528,6 +4528,8 @@ dependencies = [
  "sapphire_look",
  "sapphire_math",
  "sapphire_moves",
+ "sapphire_nav",
+ "sapphire_navmesh",
  "sapphire_physics",
  "sapphire_platform",
  "sapphire_reflect",

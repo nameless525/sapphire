@@ -27,6 +27,12 @@
 //! ([`Command::SnapToGround`], [`crate::ground`]), and duplicates ([`Command::Duplicate`]) or deletes
 //! ([`Command::DeleteObjects`]) it with its colliders, each one step. Everything else about an object is the
 //! Properties pane's.
+//!
+//! Three toggles on the bar draw more over the zone (M6 T11, [`crate::overlay`]), each off until it's turned on, and
+//! reading nothing while it's off: its navmesh as the editor's last cook made it ([`Command::ShowNavigation`]),
+//! read from the cook once a cook and said stale while the last cook is refused; its colliders as their document
+//! reads now ([`Command::ShowColliders`]), made once a revision of it; and a mark at each spawner, checkpoint and
+//! patrol point the last cook refused ([`Command::ShowRefusals`]), listed under the bar with what the cook said.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,6 +50,7 @@ use crate::gizmo::{Gizmo, Ray, ViewCamera};
 use crate::ground::Ground;
 use crate::handles::{Axes, Drag, GizmoMode, Grip, Handle, Number, Steps};
 use crate::markers::{ObjectKind, ZoneObjects};
+use crate::overlay::{ColliderShapes, NavOutline, RefusalMark, Shown, ZoneOverlay};
 use crate::pick::{Pick, PickIndex, Visits};
 use crate::viewport::{ZoneMarks, ZoneShown};
 use sapphire_document::zone::Held;
@@ -129,6 +136,54 @@ pub(super) struct ZonePanel {
     /// Where a box being drawn started, and where the pointer is now, in the pane.
     boxing: Option<(egui::Pos2, egui::Pos2)>,
     cache: Option<ZoneCache>,
+    /// Which of the overlays are on (M6 T11).
+    pub(super) shown: Shown,
+    /// The current zone's navmesh, as the cook of a generation had it, while it's on.
+    navigation: Option<NavigationRead>,
+    /// The current zone's colliders, as a revision of their document has them, while they're on.
+    colliders: Option<CollidersRead>,
+    /// The marks of what the last cook refused of the current zone, after so many cooks had ended, while they're on.
+    refused: Option<RefusedRead>,
+    /// No marks, handed to the viewport while there are none, so a frame makes no new list.
+    no_marks: Arc<Vec<RefusalMark>>,
+    /// How many refusals' labels the viewport pane painted over its image in its last pass.
+    labels_painted: usize,
+}
+
+/// How many of the last cook's refusals the zone pane lists under its bar.
+const REFUSAL_ROWS: usize = 3;
+
+/// A zone's navmesh, read from a cook: `None` if the cook has the zone with no navigation, or why it can't be read.
+#[derive(Debug)]
+struct NavigationRead {
+    zone: AssetId,
+    generation: u64,
+    outline: Result<Option<Arc<NavOutline>>, String>,
+}
+
+/// A zone's colliders, as the zone names them and a revision of their document has them: `None` if the zone names
+/// none, or why they can't be opened or don't cook. A read that found none or failed to open them is looked for
+/// again only when the zone names others, or once a look at the content tree (the set's own, every few seconds)
+/// finds what it names, so no frame or edit of the zone looks of its own; one that found them is cooked again only
+/// once a revision of theirs.
+#[derive(Debug)]
+struct CollidersRead {
+    zone: AssetId,
+    /// The colliders the zone named, by their ID.
+    named: Option<AssetId>,
+    /// How many looks at the content tree the set had made when this was read.
+    scans: u64,
+    /// The colliders' document and the revision of it read, where one was opened.
+    document: Option<(AssetId, u64)>,
+    shapes: Result<Option<Arc<ColliderShapes>>, String>,
+}
+
+/// What a cook refused of a zone, where it stands.
+#[derive(Debug)]
+struct RefusedRead {
+    zone: AssetId,
+    cooks: u64,
+    marks: Arc<Vec<RefusalMark>>,
 }
 
 /// A handle taken hold of.
@@ -347,7 +402,23 @@ pub(super) fn zone_shown<'a>(
     let marks = (panel.cache.as_ref())
         .filter(|cache| cache.document == id)
         .map(|cache| ZoneMarks { objects: Arc::clone(&cache.objects), selected: cache.selected(selection) });
-    Some(ZoneShown { id, stem, document: file.last_good()?, gizmo, marks })
+    Some(ZoneShown { id, stem, document: file.last_good()?, gizmo, marks, overlay: panel.overlay(id) })
+}
+
+impl ZonePanel {
+    /// What's on over zone `zone`, as last read: what the viewport draws.
+    fn overlay(&self, zone: AssetId) -> ZoneOverlay {
+        let navigation = (self.navigation.as_ref())
+            .filter(|read| read.zone == zone)
+            .and_then(|read| read.outline.as_ref().ok()?.clone());
+        let colliders = (self.colliders.as_ref())
+            .filter(|read| read.zone == zone)
+            .and_then(|read| read.shapes.as_ref().ok()?.clone());
+        let refused = (self.refused.as_ref())
+            .filter(|read| read.zone == zone)
+            .map_or_else(|| Arc::clone(&self.no_marks), |read| Arc::clone(&read.marks));
+        ZoneOverlay { navigation, colliders, refused }
+    }
 }
 
 /// A ray a command carries, or `None` if it isn't numbers.
@@ -371,10 +442,234 @@ impl Editor {
         self.documents.get::<ZoneDocument>(id).map(|_| id)
     }
 
-    /// Makes the current zone's objects and their index again if its document has changed since.
+    /// Makes the current zone's objects and their index again if its document has changed since, and what's on over
+    /// it if what it's read from has (M6 T11).
     pub(super) fn follow_zone(&mut self) {
         let zone = self.current_zone();
         self.zone.follow(&self.documents, zone);
+        self.follow_overlay(zone);
+    }
+
+    /// Reads again what's on over `zone` where what it's read from has changed: the navmesh once a cook (the cook's
+    /// generation), the colliders once a revision of their document, the refusals once a cook ends. What's off is
+    /// let go.
+    fn follow_overlay(&mut self, zone: Option<AssetId>) {
+        let Shown { navigation, colliders, refusals } = self.zone.shown;
+        let zone_on = |on: bool| zone.filter(|_| on);
+        match zone_on(navigation) {
+            Some(zone) => {
+                // A cook not looked at yet is read now rather than at the next poll, so the toggle draws at once.
+                if self.cook.cook.is_none() && self.cook.tried.is_none() && self.content.is_some() {
+                    self.load_cook();
+                }
+                let generation = self.cook.generation;
+                let fresh = |read: &NavigationRead| read.zone == zone && read.generation == generation;
+                if !self.zone.navigation.as_ref().is_some_and(fresh) {
+                    let outline = match &self.cook.cook {
+                        Some(cook) => NavOutline::read(cook, zone).map(|outline| outline.map(Arc::new)),
+                        None => Err(self.cook.why_none.clone().unwrap_or_else(|| {
+                            "no cook to read: `cargo xtask content --cook editor` makes one".to_owned()
+                        })),
+                    };
+                    self.zone.navigation = Some(NavigationRead { zone, generation, outline });
+                }
+            }
+            None => self.zone.navigation = None,
+        }
+        self.follow_colliders(zone_on(colliders));
+        self.follow_refusals(zone_on(refusals));
+    }
+
+    /// The colliders `zone` names, their document opened if it isn't: looked for again only when the zone names
+    /// others, or once the set's look at the content tree finds what it names, and made again once a revision of
+    /// theirs.
+    fn follow_colliders(&mut self, zone: Option<AssetId>) {
+        let Some(zone) = zone.filter(|zone| self.documents.get::<ZoneDocument>(*zone).is_some()) else {
+            self.zone.colliders = None;
+            return;
+        };
+        let named = (self.documents.get::<ZoneDocument>(zone))
+            .and_then(Document::value)
+            .and_then(|value| value.colliders);
+        let scans = self.documents.scans();
+        let open_at = |documents: &DocumentSet, document: AssetId| {
+            documents.get::<ColliderDocument>(document).map(Document::revision)
+        };
+        // What the zone names is what was read: a zone edit (a spawner dragged) reads nothing again.
+        if let Some(read) =
+            (self.zone.colliders.as_mut()).filter(|read| read.zone == zone && read.named == named)
+        {
+            let unchanged = match read.document {
+                // Found, and their document at the revision read: their shapes stay.
+                Some((document, revision)) => open_at(&self.documents, document) == Some(revision),
+                // None named, or not found or not opened: looked for again only once a look at the content tree
+                // (the set's own, every few seconds) has found what the zone names, so no frame looks of its own.
+                None => {
+                    read.scans == scans
+                        || named.is_none_or(|id| self.documents.sidecars().source_of(id).is_none())
+                }
+            };
+            if unchanged {
+                read.scans = scans;
+                return;
+            }
+        }
+        // Their document edited since: cooked again from it. Otherwise looked for, and opened.
+        let edited = (self.zone.colliders.as_ref())
+            .filter(|read| read.zone == zone && read.named == named)
+            .and_then(|read| read.document)
+            .map(|(document, _)| document)
+            .filter(|document| open_at(&self.documents, *document).is_some());
+        let found = match edited {
+            Some(document) => Ok(Some(document)),
+            None => sapphire_document::zone::colliders_of(&mut self.documents, zone)
+                .map_err(|error| error.to_string()),
+        };
+        let scans = self.documents.scans();
+        let failed = |shapes| CollidersRead { zone, named, scans, document: None, shapes };
+        let document = match found {
+            Ok(Some(document)) => document,
+            Ok(None) => return self.zone.colliders = Some(failed(Ok(None))),
+            Err(why) => return self.zone.colliders = Some(failed(Err(why))),
+        };
+        let Some(opened) = self.documents.get::<ColliderDocument>(document) else {
+            self.zone.colliders = Some(failed(Err("the colliders' document didn't open".to_owned())));
+            return;
+        };
+        let revision = opened.revision();
+        let shapes = match opened.value() {
+            Some(value) => ColliderShapes::of(value).map(|shapes| Some(Arc::new(shapes))),
+            None => Err("the colliders' document doesn't read".to_owned()),
+        };
+        let document = Some((document, revision));
+        self.zone.colliders = Some(CollidersRead { zone, named, scans, document, shapes });
+    }
+
+    /// The marks of what the last cook refused of `zone`, made again once a cook ends.
+    fn follow_refusals(&mut self, zone: Option<AssetId>) {
+        let Some(zone) = zone else {
+            self.zone.refused = None;
+            return;
+        };
+        let cooks = self.cook_stats().map_or(0, |stats| stats.cooks);
+        if self.zone.refused.as_ref().is_some_and(|read| read.zone == zone && read.cooks == cooks) {
+            return;
+        }
+        let path = self.documents.path(zone).and_then(|path| path.canonicalize().ok());
+        let marks = match (self.cook_refusal(), path) {
+            (Some(refusal), Some(path)) => {
+                RefusalMark::of(refusal, |source| source.canonicalize().is_ok_and(|source| source == path))
+            }
+            _ => Vec::new(),
+        };
+        self.zone.refused = Some(RefusedRead { zone, cooks, marks: Arc::new(marks) });
+    }
+
+    /// What's on over the current zone, as the viewport is handed it (M6 T11), read again where it's changed.
+    pub fn zone_overlay(&mut self) -> Option<ZoneOverlay> {
+        self.follow_zone();
+        self.current_zone().map(|zone| self.zone.overlay(zone))
+    }
+
+    /// Which overlays are on.
+    #[must_use]
+    pub fn overlays_shown(&self) -> Shown {
+        self.zone.shown
+    }
+
+    /// Why the current zone's navmesh can't be drawn, while it's on and can't.
+    #[must_use]
+    pub fn navigation_trouble(&self) -> Option<&str> {
+        self.zone.navigation.as_ref()?.outline.as_ref().err().map(String::as_str)
+    }
+
+    /// Why the current zone's colliders can't be drawn, while they're on and can't.
+    #[must_use]
+    pub fn colliders_trouble(&self) -> Option<&str> {
+        self.zone.colliders.as_ref()?.shapes.as_ref().err().map(String::as_str)
+    }
+
+    /// How many refusals' labels the viewport pane painted over its image in its last pass (M6 T11).
+    #[must_use]
+    pub const fn refusal_labels_painted(&self) -> usize {
+        self.zone.labels_painted
+    }
+
+    /// What [`Command::ShowNavigation`] does.
+    pub(super) fn show_navigation(&mut self, on: bool) {
+        self.zone.shown.navigation = on;
+        self.follow_zone();
+    }
+
+    /// What [`Command::ShowColliders`] does: their document opens, if it isn't, so it's drawn as it's edited.
+    pub(super) fn show_colliders(&mut self, on: bool) {
+        self.zone.shown.colliders = on;
+        self.follow_zone();
+    }
+
+    /// What [`Command::ShowRefusals`] does.
+    pub(super) fn show_refusals(&mut self, on: bool) {
+        self.zone.shown.refusals = on;
+        self.follow_zone();
+    }
+
+    /// Under the bar, what each toggle that's on has to say: how many polygons the navmesh has, and whether the
+    /// cook it's from is the last; why one can't be drawn; each refusal with its message.
+    fn overlay_bar(&self, ui: &mut Ui) {
+        let weak = |ui: &mut Ui, text: String| {
+            ui.label(RichText::new(text).weak());
+        };
+        let drawn = self.viewport.overlay_drawn();
+        if let Some(read) = self.zone.navigation.as_ref() {
+            match &read.outline {
+                Ok(Some(outline)) => {
+                    let mut text = format!("Navigation: {} polygons", outline.polygon_count());
+                    if let Some(dropped) =
+                        drawn.map(|drawn| drawn.polygons_dropped).filter(|dropped| *dropped > 0)
+                    {
+                        text.push_str(&format!(", {dropped} not drawn: past debug draw's room"));
+                    }
+                    if self.cook_refusal().is_some() {
+                        text.push_str(" (stale: the last cook was refused)");
+                    }
+                    weak(ui, text);
+                }
+                Ok(None) => weak(ui, "Navigation: the zone has none".to_owned()),
+                Err(why) => weak(ui, format!("Navigation: {why}")),
+            }
+        }
+        if let Some(read) = self.zone.colliders.as_ref() {
+            match &read.shapes {
+                Ok(None) => weak(ui, "Colliders: the zone names none".to_owned()),
+                Ok(Some(shapes)) => {
+                    let mut text = format!("Colliders: {}", shapes.count());
+                    if let Some(dropped) =
+                        drawn.map(|drawn| drawn.colliders_dropped).filter(|dropped| *dropped > 0)
+                    {
+                        text.push_str(&format!(", {dropped} not drawn: past debug draw's room"));
+                    }
+                    weak(ui, text);
+                }
+                Err(why) => weak(ui, format!("Colliders: {why}")),
+            }
+        }
+        if let Some(read) = self.zone.refused.as_ref() {
+            weak(ui, format!("Refused: {}", read.marks.len()));
+            // A few, so the zone's list stays in view: the problems pane has every one.
+            for mark in read.marks.iter().take(REFUSAL_ROWS) {
+                let field = mark.field.as_deref().unwrap_or("(no field)");
+                let at = mark.place;
+                let headline = mark.message.lines().last().unwrap_or_default();
+                ui.colored_label(
+                    egui::Color32::from_rgb(255, 120, 110),
+                    format!("{field}  ({:.2}, {:.2}, {:.2})  {headline}", at.x, at.y, at.z),
+                )
+                .on_hover_text(&mark.message);
+            }
+            if let Some(more) = read.marks.len().checked_sub(REFUSAL_ROWS).filter(|more| *more > 0) {
+                weak(ui, format!("and {more} more: see Problems"));
+            }
+        }
     }
 
     /// The current zone's objects, as the viewport marks them and a pick finds them, made again only when its
@@ -410,9 +705,22 @@ impl Editor {
             let stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
             ui.painter().rect_stroke(drawn, 0.0, stroke, egui::StrokeKind::Middle);
         }
-        if self.viewport.take_asked_to_play() {
+        let play = self.viewport.take_asked_to_play();
+        if play {
             self.asked.push(Command::PlayInViewport(None));
         }
+        // Each refusal's label over the image, where its post's top shows (M6 T11): the renderer draws only debug
+        // draw's lines. Only over an image of the zone with its marks, and not on the pass a run is asked for, whose
+        // frame is the run's first: a run played from the zone draws neither.
+        let marked = !play
+            && self.viewport.asked_for().is_none()
+            && self.viewport.overlay_drawn().is_some_and(|drawn| drawn.refusals > 0);
+        self.zone.labels_painted = match (zone, self.viewport.camera(), self.viewport.frame_rect()) {
+            (Some(zone), Some(camera), Some(rect)) if marked => {
+                crate::overlay::paint_labels(ui.painter(), camera, rect, &self.zone.overlay(zone).refused)
+            }
+            _ => 0,
+        };
     }
 
     /// Selects the placement of the current zone called `id` alone, or nothing: refused if it has none.
@@ -566,6 +874,7 @@ impl Editor {
         };
         self.follow_zone();
         self.zone_bar(ui);
+        self.overlay_bar(ui);
         let Some(document) = self.documents.get::<ZoneDocument>(id).and_then(Document::value) else {
             ui.label("The zone doesn't read, so nothing here moves until it does.");
             return;
@@ -928,6 +1237,22 @@ impl Editor {
             if ui.button("Delete").clicked() {
                 asked.push(Command::DeleteObjects);
             }
+            // What's drawn over the zone (M6 T11), each said under the bar while it's on: a menu, so the bar keeps
+            // its one line.
+            let shown = self.zone.shown;
+            ui.menu_button("Draw", |ui| {
+                let (mut navigation, mut colliders, mut refusals) =
+                    (shown.navigation, shown.colliders, shown.refusals);
+                if ui.checkbox(&mut navigation, "Navigation").changed() {
+                    asked.push(Command::ShowNavigation(navigation));
+                }
+                if ui.checkbox(&mut colliders, "Colliders").changed() {
+                    asked.push(Command::ShowColliders(colliders));
+                }
+                if ui.checkbox(&mut refusals, "Refusals").changed() {
+                    asked.push(Command::ShowRefusals(refusals));
+                }
+            });
         });
         for command in asked {
             self.act(command);

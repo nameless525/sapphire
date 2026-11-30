@@ -209,6 +209,12 @@ pub enum Command {
     DuplicateAs(Vec<String>),
     /// Takes out each entry of the current zone selected, and the colliders only they name, as one step.
     DeleteObjects,
+    /// Draws the current zone's navmesh, as the editor's last cook made it, over the viewport (M6 T11), or not.
+    ShowNavigation(bool),
+    /// Draws the current zone's colliders, as their document reads now, over the viewport (M6 T11), or not.
+    ShowColliders(bool),
+    /// Marks where each spawner, checkpoint and patrol point the last cook refused stands (M6 T11), or not.
+    ShowRefusals(bool),
     /// Puts a new placement of the prefab `prefab`, an assembly by its sidecar's ID, in the current zone where a ray
     /// from `from` toward `toward` first meets the zone's colliders (on a top there; off a side, at its foot), or
     /// its origin's level (y = 0) if it meets none, with its x and z on the gizmo's grid, as one step, and selects
@@ -430,6 +436,9 @@ impl Command {
             Self::Duplicate => "Duplicate",
             Self::DuplicateAs(_) => "DuplicateAs",
             Self::DeleteObjects => "DeleteObjects",
+            Self::ShowNavigation(_) => "ShowNavigation",
+            Self::ShowColliders(_) => "ShowColliders",
+            Self::ShowRefusals(_) => "ShowRefusals",
             Self::PlaceAt { .. } => "PlaceAt",
             Self::PlaceAtAs { .. } => "PlaceAtAs",
             Self::WhereUsed(_) => "WhereUsed",
@@ -588,6 +597,9 @@ const COMMANDS: &[Registered] = registry! {
     "Duplicate", "Duplicate", None, "Copies what's selected in the zone, with its colliders";
     "DuplicateAs", r#"DuplicateAs(["3fa91c07"])"#, None, "Copies what's selected in the zone, with the IDs given";
     "DeleteObjects", "DeleteObjects", None, "Takes out what's selected in the zone, with the colliders only it names";
+    "ShowNavigation", "ShowNavigation(true)", None, "Draws the zone's navmesh as the last cook made it";
+    "ShowColliders", "ShowColliders(true)", None, "Draws the zone's colliders as their document reads now";
+    "ShowRefusals", "ShowRefusals(true)", None, "Marks each point of the zone the last cook refused";
     "PlaceAt",
         r#"PlaceAt(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (0.0, 10.0, 0.0), toward: (0.0, -1.0, 0.0))"#,
         None, "Places a prefab in the zone where a ray meets the ground, as a drag from the browser does";

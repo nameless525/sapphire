@@ -12,9 +12,10 @@
 //!
 //! A zone (M3 E5) stands another stage, with no fight: each placement drawn on its own as its shape's mesh from an
 //! editor's cook ([`sapphire_stage::scene::Scene::lay_out_zone`]), where the document has it now, the gizmo on
-//! the one selected and every object's marks ([`ZoneMarks`], M6 T9a), drawn by the stage's debug draws. An edit
-//! moves an instance: nothing is cooked, loaded or built. The character stands at the zone's origin, for a measure
-//! of size.
+//! the one selected and every object's marks ([`ZoneMarks`], M6 T9a), drawn by the stage's debug draws, and what
+//! the zone pane's toggles have on over them ([`ZoneOverlay`], M6 T11: the navmesh, the colliders and the cook's
+//! refusals, [`crate::overlay`]). An edit moves an instance: nothing is cooked, loaded or built. The character
+//! stands at the zone's origin, for a measure of size.
 //!
 //! A screen (M3 E5) stands a stage with no fight, and draws over it as the game does, through `game_ui`'s
 //! [`ScreenStack`], loaded from the cook and then shown as its document reads now, with the stand-in values the
@@ -94,6 +95,7 @@ use sapphire_zone::ZoneDocument;
 use crate::gizmo::{Gizmo, ViewCamera};
 use crate::look::{LookShot, LookShown, LookView};
 use crate::markers::ZoneObjects;
+use crate::overlay::{OverlayDrawn, ZoneOverlay};
 use crate::play::{PlayRequest, Snapshot};
 use crate::screen::{ScreenShown, StandIn, model_of};
 
@@ -304,6 +306,10 @@ pub struct ViewShow {
     pub gizmo: Option<Gizmo>,
     /// A zone's objects' marks.
     pub marks: Option<ZoneMarks>,
+    /// What's drawn over a zone beside its marks (M6 T11).
+    pub overlay: ZoneOverlay,
+    /// What the last frame drew of it.
+    pub drawn: OverlayDrawn,
     /// A screen over it all.
     pub screen: Option<ScreenStack>,
 }
@@ -371,21 +377,37 @@ impl SceneShow for ViewShow {
     }
 
     fn draw_debug(&mut self) {
-        draw_zone(self.marks.as_ref(), self.gizmo.as_ref());
+        self.drawn = draw_zone(self.marks.as_ref(), self.gizmo.as_ref(), &self.overlay);
         self.fight.draw_debug();
     }
 }
 
-/// The gizmo, then a zone's marks, those selected first (M6 T9a): in that order because debug draw keeps so many
-/// calls a thread a frame and drops the rest, counted, so a zone with more marks than that loses the last of those
-/// not selected, never the gizmo or what it moves.
-pub fn draw_zone(marks: Option<&ZoneMarks>, gizmo: Option<&Gizmo>) {
+/// The gizmo, then what the last cook refused, then a zone's marks, those selected first (M6 T9a), then its
+/// colliders and its navmesh (M6 T11): in that order because debug draw keeps
+/// [`THREAD_BUFFER`](sapphire_core::debug_draw::THREAD_BUFFER) calls a thread a frame and drops the rest, so a zone
+/// with more marks than that loses the last of those not selected, never the gizmo or what it moves; and the
+/// colliders and navmesh draw only in the room the rest leave, whole colliders and polygons, counting what didn't
+/// fit. The thread's ring is empty when this starts: the stage's extract took the last frame's.
+pub fn draw_zone(marks: Option<&ZoneMarks>, gizmo: Option<&Gizmo>, overlay: &ZoneOverlay) -> OverlayDrawn {
+    let mut drawn = OverlayDrawn::default();
+    if !sapphire_core::debug_draw::enabled() {
+        return drawn;
+    }
+    let mut used = 0;
     if let Some(gizmo) = gizmo {
         gizmo.draw();
+        used += gizmo.calls();
     }
+    used += overlay.draw_refusals(&mut drawn);
     if let Some(marks) = marks {
         marks.objects.draw(&marks.selected);
+        // The room left matters only to what's after the marks.
+        if overlay.navigation.is_some() || overlay.colliders.is_some() {
+            used += marks.objects.shapes();
+        }
     }
+    overlay.draw_rest(used, &mut drawn);
+    drawn
 }
 
 /// A stage on `gpu` with `host`'s content, and the game's fight stood on it, with everything it can draw built and
@@ -505,6 +527,8 @@ pub struct ZoneShown<'a> {
     pub gizmo: Option<Gizmo>,
     /// Its objects' marks (M6 T9a).
     pub marks: Option<ZoneMarks>,
+    /// What the zone pane's toggles have on over them (M6 T11).
+    pub overlay: ZoneOverlay,
 }
 
 /// A zone's objects as the viewport marks them, through the stage's debug draws (M6 T9a): made once a revision of
@@ -616,6 +640,8 @@ pub struct ViewportPane {
     graph_source: GraphSource,
     /// What the renderer drew of the effect the look-dev stage shows, on its last frame drawn (M6 T14).
     effect_counts: Option<VfxRenderStats>,
+    /// What the last frame of a zone drew of its overlay (M6 T11).
+    overlay_drawn: Option<OverlayDrawn>,
 }
 
 /// Where the viewport's live graph state came from in its last pass, or why there's none (M6 T17b).
@@ -776,7 +802,15 @@ impl ViewportPane {
         self.note.as_deref()
     }
 
-    /// Where a frame of `size` pixels shows whole in the pane, if it's a screen's: centred, as large as fits.
+    /// What the last frame of a zone drew of what's on over it, and what didn't fit (M6 T11): none before a zone's
+    /// frame.
+    #[must_use]
+    pub const fn overlay_drawn(&self) -> Option<OverlayDrawn> {
+        self.overlay_drawn
+    }
+
+    /// Where the last frame's image shows in the pane, once the pane has been laid out: all of it, or a screen's
+    /// fixed size centred and as large as fits.
     #[must_use]
     pub fn frame_rect(&self) -> Option<egui::Rect> {
         let rect = self.rect?;
@@ -1058,6 +1092,8 @@ impl StageView {
         self.look(pane, size);
         self.advance_run(now);
         self.draw_at(gpu, painter, pane, size);
+        pane.overlay_drawn =
+            (stood == Stood::Zone).then(|| self.stage.as_ref().map(|stage| stage.show.drawn)).flatten();
     }
 
     /// Stands a stage of its own for `request`, with what was up gone first: nothing of it goes on into the run.
@@ -1274,6 +1310,10 @@ impl StageView {
         }
         if stage.show.marks != zone.marks {
             stage.show.marks = zone.marks.clone();
+            self.settling = SETTLING_FRAMES;
+        }
+        if stage.show.overlay != zone.overlay {
+            stage.show.overlay = zone.overlay.clone();
             self.settling = SETTLING_FRAMES;
         }
         let laid = zone.laid_out();
@@ -1798,10 +1838,11 @@ mod tests {
         let handles =
             Axis::ALL.into_iter().map(|axis| (Handle::Move(axis), Spot::Arrow(axis.direction()))).collect();
         let gizmo = Gizmo { origin: Vec3::ZERO, length: 1.0, hot: None, handles };
+        let _turn = crate::overlay::debug_draw_turn();
         dd::set_enabled(true);
         let (mut collector, mut list) = (Collector::new(), DebugDrawList::default());
         collector.collect(0.0, &mut list);
-        draw_zone(Some(&marks), Some(&gizmo));
+        draw_zone(Some(&marks), Some(&gizmo), &ZoneOverlay::default());
         collector.collect(0.0, &mut list);
         assert!(list.stats.dropped >= 1000, "past the limit: {:?}", list.stats);
         let on_top = |color: Color| {

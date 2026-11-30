@@ -40,6 +40,10 @@
 //! as one [`Heard`]: that mouth, and the fight's lines the update started with how long each plays (M6 U14),
 //! which a caption lasts.
 //!
+//! On Android the game takes no audio focus (M6 U15): it mixes with the player's own music, as iOS's ambient
+//! session does, and a call, from its ring to its end, suspends it as iOS's interruption does
+//! (`Platform::audio_interrupted`).
+//!
 //! Everything plays through the game's mix (M6 U2, [`ShowSounds::mix`]; `--cue` the shipped one): its slow
 //! motion follows the world's clock, its ducking rules follow the voice lines' mouth curves, and a paused game
 //! asks for its `pause` snapshot ([`CueSounds::paused`]).

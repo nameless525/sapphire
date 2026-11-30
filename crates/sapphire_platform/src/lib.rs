@@ -29,7 +29,8 @@
 //!   with cancellation and completion callbacks (spec §4.3). The asset server reads packs
 //!   through it; decoding happens on the job system's workers, not here.
 //! - **The OS's side of sound** (M2 E1): iOS's audio session and interruptions and Android's context
-//!   under SDL's entry ([`Platform::prepare_audio`], [`Platform::audio_interrupted`]).
+//!   under SDL's entry ([`Platform::prepare_audio`], [`Platform::audio_interrupted`]), and Android's
+//!   call watch (M6 U15, `call_watch`): a call, from its ring to its end, as the audio mode says.
 //! - **A gamepad's rumble** (M2 E3, [`Platform::rumble_gamepad`]), since it holds the open pads.
 //! - **Device facts** ([`SystemInfo`]) and a native log sink ([`sdl_log`]) for mobile.
 //! - **Frame pacing** (M1 F7, F8): when [`App::iterate`] runs, at the rate the app sets with
@@ -151,6 +152,8 @@ const LOG_TARGET: &str = "sapphire::platform";
 mod android_loop;
 mod app;
 mod audio_session;
+#[cfg(any(target_os = "android", test))]
+mod call_watch;
 mod content;
 mod cores;
 mod dirs;

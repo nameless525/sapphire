@@ -260,8 +260,9 @@ impl Platform {
         crate::audio_session::prepare().map_err(PlatformError::AudioSession)
     }
 
-    /// Whether the OS has taken audio away (iOS: a call, Siri, an alarm). The mixer should stop
-    /// until this is false. Always false elsewhere.
+    /// Whether the OS has taken audio away (iOS: a call, Siri, an alarm; Android since M6 U15: a
+    /// call, from its ring to its end, as the audio mode says). The mixer should stop until this is
+    /// false. Always false elsewhere.
     pub fn audio_interrupted(&self) -> bool {
         crate::audio_session::interrupted()
     }

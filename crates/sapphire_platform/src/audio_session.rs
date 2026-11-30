@@ -9,7 +9,16 @@
 //!   the sound isn't left silent until the next trip.
 //! - **Android:** cpal's AAudio host reads the app's `JavaVM` and activity through `ndk-context`
 //!   when it opens a stream, and panics if nobody set them. `cargo-apk`'s glue would; SDL's entry
-//!   doesn't, so this does, from SDL's own JNI handles.
+//!   doesn't, so this does, from SDL's own JNI handles. The game takes no audio focus, so it mixes
+//!   with the player's own audio as iOS's ambient session does (M6 U15); a call suspends it as
+//!   iOS's interruption does, heard from the audio mode (`call_watch`): the activity's
+//!   `watchAudioMode` registers the system's mode listener from API 31, which calls
+//!   `audioModeChanged`, a native method registered here, on the main thread, which alone writes
+//!   the mode; on API 29 and 30, or with no listener, its `audioMode` is read on SDL's thread about
+//!   twice a second as the app polls, and SDL's thread alone writes it. Neither makes a JNI call on
+//!   every frame. Each return to the foreground reads the mode once, listener or not (the
+//!   activity's `reportAudioMode` with it, `audioMode` without): a change sent while the app was
+//!   away, or frozen, may never have come.
 //! - **Desktop:** nothing.
 //!
 //! Only apps that play sound come here, so an app that plays none has no session and takes no
@@ -222,15 +231,191 @@ mod imp {
 
 #[cfg(target_os = "android")]
 mod imp {
-    use jni_sys::{JNI_OK, JNIEnv, JavaVM, jobject};
+    use std::ffi::{CStr, c_void};
+
+    use jni_sys::{JNI_OK, JNIEnv, JNINativeMethod, JavaVM, jclass, jint, jmethodID, jobject};
     use sdl3_sys::system::{SDL_GetAndroidActivity, SDL_GetAndroidJNIEnv};
+    use sdl3_sys::timer::SDL_GetTicksNS;
 
     use super::UntilDone;
+    use crate::call_watch::CallWatch;
+
+    /// `tracing` target for what the OS says of the app's audio.
+    const LOG_TARGET: &str = "sapphire::platform";
 
     static CONTEXT: UntilDone = UntilDone::new();
+    /// The call watch, started once with the context (M6 U15).
+    static WATCH_STARTED: UntilDone = UntilDone::new();
+    static CALLS: CallWatch = CallWatch::new();
 
     pub(super) fn prepare() -> Result<(), String> {
-        CONTEXT.run(set_context)
+        CONTEXT.run(set_context)?;
+        if let Err(error) = WATCH_STARTED.run(watch_calls) {
+            tracing::warn!(target: LOG_TARGET, %error, "can't hear the audio mode; reading it instead");
+        }
+        Ok(())
+    }
+
+    /// Registers [`audio_mode_changed`] and asks the activity to watch the audio mode: the system's listener from
+    /// API 31, with the mode now reported after it on the main thread; else the mode is polled.
+    fn watch_calls() -> Result<(), String> {
+        let method = JNINativeMethod {
+            name: c"audioModeChanged".as_ptr().cast_mut(),
+            signature: c"(I)V".as_ptr().cast_mut(),
+            fnPtr: audio_mode_changed as *mut c_void,
+        };
+        // SAFETY: on SDL's thread; the name and signature are static, and the function has the signature the Java
+        // declaration names, `static native void audioModeChanged(int)`. The references are released here.
+        unsafe {
+            let (env, activity) = env_and_activity()?;
+            let table = *env;
+            let class = ((*table).v1_1.GetObjectClass)(env, activity);
+            let registered = ((*table).v1_1.RegisterNatives)(env, class, &raw const method, 1);
+            let threw = caught(env);
+            ((*table).v1_1.DeleteLocalRef)(env, class);
+            ((*table).v1_1.DeleteLocalRef)(env, activity);
+            if registered != JNI_OK || threw {
+                return Err("the activity has no audioModeChanged to register".to_owned());
+            }
+        }
+        // SAFETY: on SDL's thread; `watchAudioMode()Z` returns a boolean and takes no arguments.
+        let listened = unsafe {
+            on_activity(c"watchAudioMode", c"()Z", |env, activity, method| {
+                ((*(*env)).v1_1.CallBooleanMethodA)(env, activity, method, std::ptr::null())
+            })
+        }?;
+        if listened {
+            CALLS.listening();
+        }
+        tracing::info!(target: LOG_TARGET, listened, "watching the audio mode for calls");
+        Ok(())
+    }
+
+    /// Each audio mode the activity reports on its main thread (M6 U15, API 31 and later, while the listener is
+    /// added): the system's listener's changes, and the mode as it is when the watch starts and on each return to the
+    /// foreground, which the activity's `reportAudioMode` posts there. With the listener only this writes the mode,
+    /// so the writes keep the main thread's order; without it, only [`read_mode`] does, on SDL's thread.
+    extern "system" fn audio_mode_changed(_env: *mut JNIEnv, _class: jclass, mode: jint) {
+        if CALLS.heard(mode) {
+            tracing::info!(target: LOG_TARGET, mode, in_call = CALLS.in_call(), "audio mode changed");
+        }
+    }
+
+    /// Polls the mode where nothing listens (API 29 and 30), when it's due: whether anything listens is asked
+    /// before any clock is read.
+    fn poll_mode() {
+        if CALLS.listened() {
+            return;
+        }
+        // SAFETY: SDL_GetTicksNS has no preconditions.
+        if CALLS.read_due(unsafe { SDL_GetTicksNS() }) {
+            read_mode();
+        }
+    }
+
+    /// Reads the mode now where nothing listens, one JNI call on SDL's thread, the one writer there: as the app
+    /// polls, and on each return to the foreground.
+    fn read_mode() {
+        // SAFETY: on SDL's thread; `audioMode()I` returns `getMode()` and takes no arguments.
+        let read = unsafe {
+            on_activity(c"audioMode", c"()I", |env, activity, method| {
+                ((*(*env)).v1_1.CallIntMethodA)(env, activity, method, std::ptr::null())
+            })
+        };
+        match read {
+            Ok(mode) => {
+                if CALLS.heard(mode) {
+                    tracing::info!(target: LOG_TARGET, mode, in_call = CALLS.in_call(), "audio mode read");
+                }
+            }
+            Err(error) => tracing::warn!(target: LOG_TARGET, %error, "can't read the audio mode"),
+        }
+    }
+
+    /// Asks the activity to report the mode on its main thread, the one writer while the listener is added: one JNI
+    /// call, on each return to the foreground.
+    fn report_mode() {
+        // SAFETY: on SDL's thread; `reportAudioMode()V` takes no arguments and returns nothing.
+        let asked = unsafe {
+            on_activity(c"reportAudioMode", c"()V", |env, activity, method| {
+                ((*(*env)).v1_1.CallVoidMethodA)(env, activity, method, std::ptr::null());
+            })
+        };
+        match asked {
+            Ok(()) => {
+                tracing::info!(target: LOG_TARGET, "audio mode asked for on a return; the main thread reports it")
+            }
+            Err(error) => tracing::warn!(target: LOG_TARGET, %error, "can't ask for the audio mode"),
+        }
+    }
+
+    /// SDL's JNI environment and a new local reference to the activity, which the caller releases.
+    ///
+    /// # Safety
+    ///
+    /// On SDL's thread.
+    unsafe fn env_and_activity() -> Result<(*mut JNIEnv, jobject), String> {
+        // SAFETY: on SDL's thread, as the caller promises.
+        let env = unsafe { SDL_GetAndroidJNIEnv() }.cast::<JNIEnv>();
+        if env.is_null() {
+            return Err(format!("SDL has no JNI environment: {}", crate::sdl::last_error()));
+        }
+        // SAFETY: as above.
+        let activity: jobject = unsafe { SDL_GetAndroidActivity() }.cast();
+        if activity.is_null() {
+            return Err(format!("SDL has no activity: {}", crate::sdl::last_error()));
+        }
+        Ok((env, activity))
+    }
+
+    /// Clears a pending Java exception, which the JVM's log describes: whether there was one.
+    ///
+    /// # Safety
+    ///
+    /// `env` is valid on this thread.
+    unsafe fn caught(env: *mut JNIEnv) -> bool {
+        // SAFETY: as the caller promises; the throwable is a local reference, released here.
+        unsafe {
+            let table = *env;
+            let thrown = ((*table).v1_1.ExceptionOccurred)(env);
+            if thrown.is_null() {
+                return false;
+            }
+            ((*table).v1_1.ExceptionDescribe)(env);
+            ((*table).v1_1.ExceptionClear)(env);
+            ((*table).v1_1.DeleteLocalRef)(env, thrown);
+            true
+        }
+    }
+
+    /// Calls the activity's method `name` of `signature` through `call`, with its class's local references made
+    /// and released here.
+    ///
+    /// # Safety
+    ///
+    /// On SDL's thread; `call` makes the call JNI documents for the method's signature.
+    unsafe fn on_activity<T>(
+        name: &CStr,
+        signature: &CStr,
+        call: impl FnOnce(*mut JNIEnv, jobject, jmethodID) -> T,
+    ) -> Result<T, String> {
+        // SAFETY: on SDL's thread, as the caller promises; the method ID is the activity's class's own, used on the
+        // activity before either reference goes.
+        unsafe {
+            let (env, activity) = env_and_activity()?;
+            let table = *env;
+            let class = ((*table).v1_1.GetObjectClass)(env, activity);
+            let method = ((*table).v1_1.GetMethodID)(env, class, name.as_ptr(), signature.as_ptr());
+            let result = if caught(env) || method.is_null() {
+                Err(format!("the activity has no {}", name.to_string_lossy()))
+            } else {
+                let result = call(env, activity, method);
+                if caught(env) { Err(format!("{} threw", name.to_string_lossy())) } else { Ok(result) }
+            };
+            ((*table).v1_1.DeleteLocalRef)(env, class);
+            ((*table).v1_1.DeleteLocalRef)(env, activity);
+            result
+        }
     }
 
     /// Gives `ndk-context` the app's VM and activity, as a global reference it keeps for the life
@@ -263,12 +448,23 @@ mod imp {
     }
 
     pub(super) fn interrupted() -> bool {
-        // Audio focus isn't taken, so nothing interrupts: a call still routes over the stream, and
-        // a pause comes as a lifecycle event.
-        false
+        // No audio focus is taken (M6 U15): only a call interrupts, as on iOS.
+        poll_mode();
+        CALLS.in_call()
     }
 
     pub(super) fn activate() -> bool {
+        // A call may have come and gone while the app was away, unheard: the mode is read once. With the listener the
+        // main thread reports it, so a call the listener never heard (a callback dropped while the app was frozen)
+        // can let the mix sound for a moment on a return, until that report lands and suspends it. Without, it's read
+        // here, and counted as the poll's read, so the overdue poll doesn't read it again.
+        if CALLS.listened() {
+            report_mode();
+        } else {
+            // SAFETY: SDL_GetTicksNS has no preconditions.
+            CALLS.read_made(unsafe { SDL_GetTicksNS() });
+            read_mode();
+        }
         true
     }
 }

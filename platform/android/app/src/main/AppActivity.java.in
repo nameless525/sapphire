@@ -4,6 +4,7 @@ import android.annotation.TargetApi;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.pm.ApplicationInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
@@ -119,6 +120,56 @@ public final class $(CLASS) extends SDLActivity {
             }
         }
     }
+
+    /**
+     * Watches the audio mode for calls (M6 U15): {@code sapphire_platform} calls this once on
+     * SDL's thread as the audio is prepared, once it has registered {@link #audioModeChanged}.
+     * From API 31 the system tells the listener each change on the main thread, and the mode now
+     * is reported there after it ({@link #reportAudioMode}), so the main thread alone writes the
+     * mode; before it the game reads {@link #audioMode} now and then on SDL's thread, which alone
+     * writes it. The game takes no audio focus: it mixes with the
+     * player's own audio, as iOS's ambient session does, and a call suspends it.
+     *
+     * @return whether the system tells the listener, or the mode must be read
+     */
+    public boolean watchAudioMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return false;
+        }
+        getSystemService(AudioManager.class)
+                .addOnModeChangedListener(getMainExecutor(), $(CLASS)::audioModeChanged);
+        reportAudioMode();
+        return true;
+    }
+
+    /**
+     * The audio mode now, one of {@code AudioManager}'s {@code MODE_*} (M6 U15): read by
+     * {@code sapphire_platform} on SDL's thread where the system has no mode listener (API 29 and
+     * 30, or a listener that couldn't be added), about twice a second and on every return to the
+     * foreground. Only reads: there SDL's thread is the one writer of the mode.
+     */
+    public int audioMode() {
+        return getSystemService(AudioManager.class).getMode();
+    }
+
+    /**
+     * Reports the audio mode, as it is when the report runs, on the main thread, where the
+     * listener reports (M6 U15): {@link #watchAudioMode}'s first report, and {@code
+     * sapphire_platform}'s on every return to the foreground while the listener is added, so the
+     * main thread is the one writer of the mode and a change sent while the app was away is put
+     * right. Only while {@link #audioModeChanged} is registered.
+     */
+    public void reportAudioMode() {
+        AudioManager manager = getSystemService(AudioManager.class);
+        getMainExecutor().execute(() -> audioModeChanged(manager.getMode()));
+    }
+
+    /**
+     * Each audio mode the activity reports, one of {@code AudioManager}'s {@code MODE_*}, on the
+     * main thread, while the listener is added: native code {@code sapphire_platform} registers
+     * before it watches.
+     */
+    private static native void audioModeChanged(int mode);
 
     @Override
     protected String[] getLibraries() {

@@ -6,7 +6,7 @@
 //! swaps one in with the camera running: only goals change, so nothing jumps.
 
 use bevy_reflect::TypePath;
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ use crate::shake::{NamedShake, ShakeId};
 /// The shipped tuning (see [`CameraTuning::default_tuning`]).
 const DEFAULT_TUNING: &str = include_str!("../default_camera.ron");
 
-/// All of the camera's numbers (a `CameraTuning` document, schema 1). Angles are radians, distances
+/// All of the camera's numbers (a `CameraTuning` document). Angles are radians, distances
 /// metres and times seconds. A pitch above zero looks down.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::camera"]
@@ -30,15 +30,68 @@ pub struct CameraTuning {
     #[serde(default)]
     pub clearing: ClearingTuning,
     pub takeover: TakeoverTuning,
-    /// M6 A16b's climbing rig, so a document from before it still reads: it gets the shipped numbers.
+    /// M6 A16b's climbing rig. Defaulted to the shipped numbers, though no document this reads leaves it out: the
+    /// oldest version read is 3, which has it.
     #[serde(default)]
     pub climb: ClimbTuning,
+    /// M6 A20's gliding rig. Required at version 4; a version 3 document, which leaves it out, gets the shipped
+    /// numbers in [`CameraTuning::upgrade`](Versioned::upgrade).
+    pub glide: FollowTuning,
+    /// M6 A20's swimming rig, likewise.
+    pub swim: FollowTuning,
     pub shakes: ShakeTuning,
 }
 
 impl Versioned for CameraTuning {
-    /// 1: M2 G5. 2: M3 B1, `combat.bystander_reach`. 3: M6 A16b, `climb`.
-    const VERSION: u32 = 3;
+    /// 1: M2 G5. 2: M3 B1, `combat.bystander_reach`. 3: M6 A16b, `climb`. 4: M6 A20, `glide` and `swim`, which a
+    /// version 3 document leaves out and reads with the shipped numbers; a version 4 document must have them. Older
+    /// ones are refused by choice, as they were at version 3: version 3 is the oldest a document of this crate's can
+    /// be.
+    const VERSION: u32 = 4;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            3 => data.decode::<CameraTuningV3>().map(CameraTuningV3::upgrade).map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 3 }),
+        }
+    }
+}
+
+/// [`CameraTuning`] version 3 (M6 A16b): no follow rigs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CameraTuningV3 {
+    explore: ExploreTuning,
+    combat: CombatTuning,
+    lock_on: LockOnTuning,
+    look: LookTuning,
+    collision: CollisionTuning,
+    #[serde(default)]
+    clearing: ClearingTuning,
+    takeover: TakeoverTuning,
+    #[serde(default)]
+    climb: ClimbTuning,
+    shakes: ShakeTuning,
+}
+
+impl CameraTuningV3 {
+    /// Version 4, the follow rigs taking the shipped numbers.
+    fn upgrade(self) -> CameraTuning {
+        let Self { explore, combat, lock_on, look, collision, clearing, takeover, climb, shakes } = self;
+        CameraTuning {
+            explore,
+            combat,
+            lock_on,
+            look,
+            collision,
+            clearing,
+            takeover,
+            climb,
+            glide: FollowTuning::glide(),
+            swim: FollowTuning::swim(),
+            shakes,
+        }
+    }
 }
 
 /// Following one character around.
@@ -269,6 +322,71 @@ impl Default for ClimbTuning {
     }
 }
 
+/// A traversal rig that follows the player from behind, coming round to the way they face (M6 A20): gliding's and
+/// swimming's. Look input stays free: it turns the view, and the rig brings it back behind.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowTuning {
+    /// How fast this rig takes over and lets go.
+    pub blend_half_life: f32,
+    /// How far back it stands, which zoom scales.
+    pub distance: f32,
+    /// How far above the explore rig's pivot it looks, in metres.
+    pub rise: f32,
+    /// Its pitch: above zero looks down.
+    pub pitch: f32,
+    pub fov_y: f32,
+    /// How fast the pivot's height follows the player's. A glide sinks steadily, which a short one keeps up with;
+    /// a swim's strokes would bob a short one.
+    pub pivot_height_half_life: f32,
+    /// How fast the yaw comes round behind the player, along the way they face, and the pitch to this rig's.
+    pub turn_half_life: f32,
+}
+
+impl FollowTuning {
+    /// Gliding's: from behind and above, looking down past the glider at where it's sinking to, with the pivot's
+    /// height keeping up with a steady sink (the heroine's 2 m/s lags it about 10 cm), and coming round behind a turning
+    /// glider softly enough that a turn at the glide's 120° a second shows the way it goes.
+    #[must_use]
+    pub const fn glide() -> Self {
+        Self {
+            blend_half_life: 0.3,
+            distance: 6.0,
+            rise: 0.4,
+            pitch: 0.32,
+            fov_y: 0.95,
+            pivot_height_half_life: 0.04,
+            turn_half_life: 0.45,
+        }
+    }
+
+    /// Swimming's: from behind, closer and lower, near level so the view runs along the surface, with a pivot slow
+    /// in height so strokes don't bob it. A19 tunes it in play.
+    #[must_use]
+    pub const fn swim() -> Self {
+        Self {
+            blend_half_life: 0.3,
+            distance: 4.0,
+            rise: 0.1,
+            pitch: 0.12,
+            fov_y: 0.85,
+            pivot_height_half_life: 0.6,
+            turn_half_life: 0.6,
+        }
+    }
+
+    fn validate(&self, rig: &str) -> Result<(), CameraTuningError> {
+        let name = |field: &str| format!("{rig}.{field}");
+        half_life(&name("blend_half_life"), self.blend_half_life)?;
+        Check::range(&name("distance"), self.distance, 0.1, LONG_WAY)?;
+        Check::range(&name("rise"), self.rise, -5.0, 5.0)?;
+        Check::range(&name("pitch"), self.pitch, NEAR_LEVEL.0, NEAR_LEVEL.1)?;
+        Check::range(&name("fov_y"), self.fov_y, LENS.0, LENS.1)?;
+        half_life(&name("pivot_height_half_life"), self.pivot_height_half_life)?;
+        half_life(&name("turn_half_life"), self.turn_half_life)
+    }
+}
+
 /// A sequencer's takeover, which M3's cinematics drive.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -463,6 +581,8 @@ impl CameraTuning {
         Check::range("climb.lead_speed", climb.lead_speed, 0.01, LONG_WAY)?;
         Check::range("climb.fov_y", climb.fov_y, LENS.0, LENS.1)?;
         half_life("climb.turn_half_life", climb.turn_half_life)?;
+        self.glide.validate("glide")?;
+        self.swim.validate("swim")?;
 
         let clearing = &self.clearing;
         Check::range("clearing.check_every", clearing.check_every, 0.01, 10.0)?;
@@ -583,6 +703,12 @@ mod tests {
             ("clearing.reach", |t| t.clearing.reach = 4.0),
             ("clearing.tolerance", |t| t.clearing.tolerance = -0.5),
             ("clearing.better_by", |t| t.clearing.better_by = 100.0),
+            ("glide.distance", |t| t.glide.distance = 0.0),
+            ("glide.pitch", |t| t.glide.pitch = 2.0),
+            ("glide.pivot_height_half_life", |t| t.glide.pivot_height_half_life = 0.0),
+            ("swim.rise", |t| t.swim.rise = f32::NAN),
+            ("swim.fov_y", |t| t.swim.fov_y = 3.0),
+            ("swim.turn_half_life", |t| t.swim.turn_half_life = 20.0),
             ("takeover.blend_half_life", |t| t.takeover.blend_half_life = 0.0),
             ("shakes.rotation_limit", |t| t.shakes.rotation_limit = 1.0),
             ("shakes.presets[1].name", |t| t.shakes.presets[1].name = t.shakes.presets[0].name.clone()),
@@ -603,6 +729,49 @@ mod tests {
     #[test]
     fn a_document_with_no_clearing_gets_the_shipped_numbers() {
         assert_eq!(CameraTuning::default_tuning().clearing, ClearingTuning::default());
+    }
+
+    /// The follow rigs' defaults are what a version 3 document gets, so they say what's shipped.
+    #[test]
+    fn a_document_with_no_follow_rigs_gets_the_shipped_numbers() {
+        let shipped = CameraTuning::default_tuning();
+        assert_eq!(shipped.glide, FollowTuning::glide());
+        assert_eq!(shipped.swim, FollowTuning::swim());
+    }
+
+    /// Version 3 (M6 A16b's) reads, the glide and swim rigs getting the shipped numbers; older ones are refused, as
+    /// they were, and so is a version 4 document missing either rig.
+    #[test]
+    fn a_version_3_document_reads_and_older_ones_are_refused() {
+        let text = CameraTuning::default_tuning().to_ron().expect("it writes");
+        let (from, to) = (
+            text.find("        glide: (").expect("written"),
+            text.find("        shakes: (").expect("written"),
+        );
+        let version_3 = format!("{}{}", &text[..from], &text[to..]).replacen("version: 4,", "version: 3,", 1);
+        assert!(!version_3.contains("glide") && version_3.contains("version: 3,"), "{version_3}");
+        assert_eq!(
+            CameraTuning::from_ron(&version_3).expect("version 3 reads"),
+            CameraTuning::default_tuning()
+        );
+        let error = CameraTuning::from_ron(&version_3.replacen("version: 3,", "version: 2,", 1))
+            .expect_err("version 2 is older than this reads");
+        assert!(
+            matches!(error, CameraTuningError::Document(DocumentError::TooOld { found: 2, oldest: 3 })),
+            "{error}"
+        );
+
+        // At version 4 the rigs are required, as every other section is: the shipped numbers are version 3's alone.
+        let swim = text.find("        swim: (").expect("written");
+        let no_glide = format!("{}{}", &text[..from], &text[swim..]);
+        let no_swim = format!("{}{}", &text[..swim], &text[to..]);
+        assert!(!no_glide.contains("glide") && no_glide.contains("swim: ("), "{no_glide}");
+        assert!(no_swim.contains("glide: (") && !no_swim.contains("swim"), "{no_swim}");
+        for (rig, document) in [("glide", no_glide), ("swim", no_swim)] {
+            let error = CameraTuning::from_ron(&document).expect_err(rig);
+            assert!(matches!(error, CameraTuningError::Document(_)), "{rig}: {error}");
+            assert!(error.to_string().contains(rig), "{rig}: {error}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // `tuning.rs` says what each field means and the range it's held to.
 (
     type: "sapphire::camera::CameraTuning",
-    version: 3,
+    version: 4,
     data: (
         explore: (
             pivot_height: 0.8,
@@ -113,6 +113,24 @@
             lead_speed: 1.5,
             fov_y: 0.9,
             turn_half_life: 0.35,
+        ),
+        glide: (
+            blend_half_life: 0.3,
+            distance: 6.0,
+            rise: 0.4,
+            pitch: 0.32,
+            fov_y: 0.95,
+            pivot_height_half_life: 0.04,
+            turn_half_life: 0.45,
+        ),
+        swim: (
+            blend_half_life: 0.3,
+            distance: 4.0,
+            rise: 0.1,
+            pitch: 0.12,
+            fov_y: 0.85,
+            pivot_height_half_life: 0.6,
+            turn_half_life: 0.6,
         ),
         shakes: (
             rotation_limit: 0.05,

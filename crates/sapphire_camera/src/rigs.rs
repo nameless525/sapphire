@@ -20,8 +20,15 @@ pub enum Rig {
     LockOn,
     /// Stands off the face the player climbs and looks along it the way they go (M6 A16b): on while
     /// [`CameraFrame::face`](crate::CameraFrame::face) names a face. A traversal mode's rig, which the app
-    /// turns on from the controller's mode as it does the framing rigs from its own state.
+    /// turns on from the controller's mode as it does the framing rigs from its own state. While it's on with a
+    /// face named, [`CameraDirector::heading`](crate::CameraDirector::heading) is square to the face (M6 A20).
     Climb,
+    /// Follows a glider from behind and above, coming round behind the way it faces (M6 A20): a glide's heading
+    /// is its yaw, which the stick turns. A traversal mode's rig, as [`Self::Climb`] is.
+    Glide,
+    /// Follows a swimmer from behind, low and near level, coming round behind the way it faces (M6 A20). A
+    /// traversal mode's rig, as [`Self::Climb`] is.
+    Swim,
     /// A sequencer's authored shot (M3), given as a pose: see
     /// [`CameraDirector::set_takeover`](crate::CameraDirector::set_takeover).
     Takeover,
@@ -29,7 +36,7 @@ pub enum Rig {
 
 impl Rig {
     /// How many there are.
-    pub(crate) const COUNT: usize = 5;
+    pub(crate) const COUNT: usize = 7;
 }
 
 /// Someone the camera frames, in the world's metres at the frame's interpolated time: the app reads

@@ -427,6 +427,228 @@ fn the_climb_rigs_pivot_leads_the_climber_along_the_face_by_its_tuned_lead() {
     assert!((eye - unled).x.abs() < 0.01, "no lead across the face climbing straight up: {eye} {unled}");
 }
 
+/// The level way into a face from its normal, as A16a's `into_face` has it: what the face-square heading looks along.
+fn into_yaw(normal: Vec3) -> f32 {
+    (-normal.x).atan2(-normal.z)
+}
+
+/// How far a held right stick, turned into the world by `camera_yaw`, climbs up or down a face whose normal is
+/// `normal`: its part into the face, which A16a's `read` takes as up (out of it, down), at most 1.
+fn rise_of_a_sideways_stick(camera_yaw: f32, normal: Vec3) -> f32 {
+    world_stick(Vec2::X, camera_yaw).dot(Vec3::new(-normal.x, 0.0, -normal.z).normalize())
+}
+
+/// The heading while the climb's rig holds (M6 A20): look input holding the view 17° off square, against the rig's
+/// pull, turns the view and not the heading, so a held sideways stick, read by it, climbs level along the face, where
+/// read by the view's own heading it would climb 29% of the way up or down it (A16b's limit, 30% at 17°). Off the
+/// face it's the view's again on the first frame.
+#[test]
+fn on_a_face_the_heading_stays_square_to_it_whatever_look_input_does() {
+    let world = open_ground();
+    let mut camera = director();
+    camera.set_rig(Rig::Climb, true);
+    let on_face = Moment::climbing(Vec3::new(0.0, 2.0, 0.0), FACE);
+    run(&mut camera, &world, 60, (0.0, 3.0), |_| on_face, |_, _, _| {});
+    assert_eq!(camera.weight(Rig::Climb), 1.0);
+
+    // A thumb holding the view off square: each frame it pushes by a share of what's left to 17°, and a little
+    // more against the rig's pull back.
+    let off = 17.0_f32.to_radians();
+    let dt = 1.0 / 60.0;
+    let mut held = (f32::MAX, f32::MIN);
+    for frame in 0..300 {
+        let view = wrapped(yaw_of(&camera.pose()));
+        let look = Vec2::new((off - view) * 0.5 + 0.01, 0.0);
+        let pose = camera.update(&CameraFrame { look, ..on_face.frame(dt) }, &world);
+        if frame < 120 {
+            continue;
+        }
+        let view = wrapped(yaw_of(&pose));
+        held = (held.0.min(view), held.1.max(view));
+        assert!(wrapped(camera.heading() - into_yaw(FACE)).abs() < 1e-6, "square: {}", camera.heading());
+        let level = rise_of_a_sideways_stick(camera.heading(), FACE);
+        assert!(level.abs() < 1e-6, "a sideways stick climbs level: {level} up the face");
+        let by_the_view = rise_of_a_sideways_stick(view, FACE);
+        assert!(by_the_view.abs() > 0.27, "by the view's heading it would climb {by_the_view} up or down");
+    }
+    let degrees = (held.0.to_degrees(), held.1.to_degrees());
+    println!("the view held {degrees:?}° off square");
+    assert!(degrees.0 > 16.0 && degrees.1 < 18.5, "the view held {degrees:?}° off square, against 17°");
+
+    // Off the face, the view's heading at once.
+    let pose = camera.update(&Moment::alone(on_face.player.position).frame(dt), &world);
+    assert!(
+        wrapped(camera.heading() - yaw_of(&pose)).abs() < 1e-4,
+        "{} vs {}",
+        camera.heading(),
+        yaw_of(&pose)
+    );
+}
+
+/// The heading goes square when the rig is turned on with a face, before its blend has the view, so a grab's first
+/// tick reads square, and back to the view's when it's turned off, whatever its weight. On with no face named, it
+/// stays the view's.
+#[test]
+fn the_face_square_heading_follows_the_rigs_switch_not_its_blend() {
+    let world = open_ground();
+    let dt = 1.0 / 60.0;
+    let mut camera = director();
+    camera.look_from(0.6, 0.2);
+    let at = Vec3::new(0.0, 2.0, 0.0);
+    run(&mut camera, &world, 60, (0.0, 1.0), |_| Moment::alone(at), |_, _, _| {});
+    camera.set_rig(Rig::Climb, true);
+    let pose = camera.update(&Moment::alone(at).frame(dt), &world);
+    assert!(wrapped(camera.heading() - yaw_of(&pose)).abs() < 1e-4, "no face named: the view's");
+
+    camera.update(&Moment::climbing(at, FACE).frame(dt), &world);
+    assert!(camera.weight(Rig::Climb) < 0.05, "the blend has barely begun: {}", camera.weight(Rig::Climb));
+    assert!(wrapped(camera.heading() - into_yaw(FACE)).abs() < 1e-6, "square at once: {}", camera.heading());
+
+    run(&mut camera, &world, 60, (0.0, 0.2), |_| Moment::climbing(at, FACE), |_, _, _| {});
+    camera.set_rig(Rig::Climb, false);
+    let pose = camera.update(&Moment::climbing(at, FACE).frame(dt), &world);
+    let weight = camera.weight(Rig::Climb);
+    assert!(weight > 0.0 && weight < 1.0, "still blending: {weight}");
+    assert!(wrapped(camera.heading() - yaw_of(&pose)).abs() < 1e-4, "off: the view's");
+}
+
+/// Round a corner the controller turns the held face's normal tick by tick (M6 A16c's carry), and the heading turns
+/// with it, square to whichever way the climber faces, however far the view lags.
+#[test]
+fn round_a_corner_the_heading_turns_with_the_carry() {
+    let world = open_ground();
+    let mut camera = director();
+    camera.set_rig(Rig::Climb, true);
+    let at = Vec3::new(0.0, 2.0, 0.0);
+    let normal = |t: f32| {
+        let turned = (t / 0.4).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+        Vec3::new(-turned.sin(), 0.0, -turned.cos())
+    };
+    run(&mut camera, &world, 60, (0.0, 2.0), |_| Moment::climbing(at, FACE), |_, _, _| {});
+    let dt = 1.0 / 60.0;
+    let mut lag = 0.0_f32;
+    for frame in 1..=60 {
+        let t = frame as f32 * dt;
+        let pose = camera.update(&Moment::climbing(at, normal(t)).frame(dt), &world);
+        lag = lag.max(wrapped(yaw_of(&pose) - into_yaw(normal(t))).abs());
+        let square = into_yaw(normal(t));
+        assert!(
+            wrapped(camera.heading() - square).abs() < 1e-6,
+            "{t} s: {} against {square}",
+            camera.heading()
+        );
+    }
+    assert!(lag > 0.2, "the view lags the carry ({lag} rad), the heading doesn't");
+}
+
+/// A glider: from 30 m up facing +Z at the heroine's 6 m/s, sinking at 2 m/s, turning left (toward +X) at the
+/// glide's 120° a second for a quarter turn from 3 s, then straight on.
+fn gliding(t: f32) -> Moment {
+    const STEP: f32 = 1.0 / 600.0;
+    let yaw_at = |t: f32| ((t - 3.0) / 0.75).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    let mut across = Vec3::ZERO;
+    let steps = (t / STEP).round() as u32;
+    for step in 0..steps {
+        let yaw = yaw_at((step as f32 + 0.5) * STEP);
+        across += Vec3::new(yaw.sin(), 0.0, yaw.cos()) * (6.0 * STEP);
+    }
+    let position = Vec3::new(across.x, 30.0 - 2.0 * t, across.z);
+    Moment { player_yaw: yaw_at(t), ..Moment::alone(position) }
+}
+
+/// A swimmer at the surface heading along +X at the heroine's 2.5 m/s, bobbing 5 cm at 1.2 Hz as strokes would,
+/// turning right round to −Z from 3 s.
+fn swimming(t: f32) -> Moment {
+    let yaw = std::f32::consts::FRAC_PI_2 * (1.0 + ((t - 3.0) / 1.0).clamp(0.0, 1.0));
+    let along = 2.5 * t;
+    let bob = 0.05 * (std::f32::consts::TAU * 1.2 * t).sin();
+    Moment { player_yaw: yaw, ..Moment::alone(Vec3::new(along, bob, 0.0)) }
+}
+
+/// How long a follow rig's run lasts: past 3 s each script turns for a second at most.
+const END: f32 = 10.0;
+
+/// The safe frame the follow rigs keep their subject in, as a share of the screen's half width and height: the
+/// framing tests' own.
+const SAFE: Vec2 = Vec2::new(0.9, 0.9);
+
+/// A follow rig (M6 A20), on from `rig`'s mode: it comes on over its blend and lets go, from a view 0.6 rad off it
+/// comes round behind the subject, and through the subject's turn and after it stands behind along its facing,
+/// `distance` back at its own pitch, keeps it in the safe frame throughout, and leaves the heading the view's.
+/// Returns the eye's heights over the last second.
+fn assert_follows(rig: Rig, script: fn(f32) -> Moment, tuning: sapphire_camera::FollowTuning) -> Vec<f32> {
+    let world = open_ground();
+    let mut camera = director();
+    camera.look_from(script(0.0).player_yaw - 0.6, 0.0);
+    run(&mut camera, &world, 60, (0.0, 0.5), script, |_, _, _| {});
+    assert_eq!(camera.weight(rig), 0.0, "off until its mode turns it on");
+    camera.set_rig(rig, true);
+    let mut worst = Vec2::ZERO;
+    let mut heights = Vec::new();
+    run(&mut camera, &world, 60, (0.5, END), script, |t, pose, moment| {
+        if t >= 1.5 {
+            worst = worst.max(common::frame_use(pose, &moment.player));
+        }
+        if t >= END - 1.0 {
+            heights.push(pose.eye.y);
+        }
+        let off = wrapped(yaw_of(pose) - moment.player_yaw);
+        if (2.9..3.0).contains(&t) {
+            assert!(off.abs() < 0.1, "{rig:?} at {t} s: {off} rad off behind, coming round");
+        }
+        if t >= END - 1.5 {
+            assert!(off.abs() < 0.03, "{rig:?} at {t} s: {off} rad off behind");
+            assert!((pitch_of(pose) - tuning.pitch).abs() < 0.03, "{rig:?} at {t} s: {}", pitch_of(pose));
+        }
+    });
+    assert_eq!(camera.weight(rig), 1.0);
+    println!("{rig:?}: the subject used {worst} of the frame");
+    assert!(worst.x <= SAFE.x && worst.y <= SAFE.y, "{rig:?}: reached {worst}, outside {SAFE}");
+    let pose = camera.pose();
+    assert!(wrapped(camera.heading() - yaw_of(&pose)).abs() < 1e-4, "{rig:?}: the heading is the view's");
+    let moment = script(END);
+    let back = moment.player.position - pose.eye;
+    let level = Vec2::new(back.x, back.z).length();
+    // Within 0.6 m: the pivot trails a 6 m/s glider by about half a metre.
+    let wanted = tuning.distance * tuning.pitch.cos();
+    assert!((level - wanted).abs() < 0.6, "{rig:?}: {level} m back across the ground, against {wanted}");
+
+    // Its mode over, it lets go and leaves the view where it was.
+    camera.set_rig(rig, false);
+    let held = yaw_of(&pose);
+    let stopped = Moment { player_yaw: moment.player_yaw, ..Moment::alone(moment.player.position) };
+    run(&mut camera, &world, 60, (0.0, 3.0), |_| stopped, |_, _, _| {});
+    assert_eq!(camera.weight(rig), 0.0, "{rig:?} lets go");
+    assert!(wrapped(yaw_of(&camera.pose()) - held).abs() < 0.03, "{rig:?}: {}", yaw_of(&camera.pose()));
+    heights
+}
+
+/// The glide's rig follows the sinking glider from behind and above, looking down past it, and comes round behind
+/// it through a turn.
+#[test]
+fn the_glide_rig_follows_a_sinking_glider_from_behind_and_above() {
+    let tuning = CameraTuning::default_tuning().glide;
+    assert_follows(Rig::Glide, gliding, tuning);
+    let world = open_ground();
+    let mut camera = director();
+    camera.set_rig(Rig::Glide, true);
+    run(&mut camera, &world, 60, (0.0, 2.5), gliding, |t, pose, moment| {
+        if t > 1.0 {
+            let chest = moment.player.position.y + moment.player.height * 0.8;
+            assert!(pose.eye.y > chest + 1.0, "above the glider at {t} s: {} over {chest}", pose.eye.y);
+        }
+    });
+}
+
+/// The swim's rig follows the swimmer from behind, near level, and a stroke's bob barely moves it.
+#[test]
+fn the_swim_rig_follows_a_swimmer_from_behind_with_strokes_kept_out_of_the_view() {
+    let tuning = CameraTuning::default_tuning().swim;
+    let heights = assert_follows(Rig::Swim, swimming, tuning);
+    let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), &y| (low.min(y), high.max(y)));
+    assert!(high - low < 0.05, "the eye bobs {} m against the swimmer's 0.1", high - low);
+}
+
 /// The whole run with a shake fired against the same run without.
 fn with_shake(setting: f32, fire: bool) -> Vec<CameraPose> {
     let world = open_ground();

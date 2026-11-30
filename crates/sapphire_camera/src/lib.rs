@@ -68,8 +68,15 @@
 //!   square to it and `rise` over the climber's middle, pitched to `climb.pitch`, and leads along the face the
 //!   way the climber goes, up to `lead` radians at `lead_speed`, turning at `turn_half_life`. Look input
 //!   still turns it, the pull taking the view back. It's a traversal mode's rig: the app turns it on from the
-//!   controller's mode, and it blends in only while a face is named, so a gliding or swimming rig is another
-//!   rig on the same seam.
+//!   controller's mode, and it blends in only while a face is named. **While it's on with a face named, the
+//!   heading is square to the face** (M6 A20, [`CameraDirector::heading`]), not the view's, so look input turns
+//!   the view and never what a climber's stick means.
+//! - **Glide** (M6 A20) follows a glider from `glide.distance` behind and `rise` over the explore rig's pivot,
+//!   pitched down to `glide.pitch`, its yaw coming round behind the way the glider faces at `turn_half_life`
+//!   (a glide's heading is its yaw, which the stick turns), and its pivot's height keeping up with the sink at
+//!   `pivot_height_half_life`. **Swim** does the same from `swim`'s numbers: closer, lower and near level, with
+//!   a pivot slow in height. Both are traversal modes' rigs, on from the controller's mode as the climb's is;
+//!   look input still turns them, and the heading stays the view's.
 //! - **Takeover** is a sequencer's authored pose (M3): [`CameraDirector::set_takeover`].
 //!
 //! Zoom scales every rig's distance, within `zoom_min` and `zoom_max`, and framing still opens past it to
@@ -157,6 +164,6 @@ pub use director::{
 pub use rigs::{Rig, Subject};
 pub use shake::{MAX_SHAKES, NamedShake, Shake, ShakeId, ShakeStack};
 pub use tuning::{
-    CameraTuning, CameraTuningError, ClearingTuning, CollisionTuning, CombatTuning, ExploreTuning,
-    FramingTuning, LockOnTuning, LookTuning, ShakeTuning, TakeoverTuning,
+    CameraTuning, CameraTuningError, ClearingTuning, ClimbTuning, CollisionTuning, CombatTuning,
+    ExploreTuning, FollowTuning, FramingTuning, LockOnTuning, LookTuning, ShakeTuning, TakeoverTuning,
 };

@@ -80,7 +80,20 @@ fn a_walk_around_the_arena_never_starts_inside_a_collider() {
         assert_tour_stays_clear(director(), rate, "explore", tour);
         assert_tour_stays_clear(combat_director(), rate, "combat", tour);
         assert_tour_stays_clear(lock_on_director(), rate, "lock-on", tour);
+        // The traversal rigs that follow (M6 A20), facing the way the tour walks.
+        for (rig, what) in [(Rig::Glide, "glide"), (Rig::Swim, "swim")] {
+            let mut camera = director();
+            camera.set_rig(rig, true);
+            assert_tour_stays_clear(camera, rate, what, facing_the_way);
+        }
     }
+}
+
+/// The tour facing the way it walks, as a glider or a swimmer faces its heading.
+fn facing_the_way(t: f32) -> Moment {
+    let way = on_tour(t + 0.05) - on_tour(t);
+    let player_yaw = if way.length_squared() > 1e-8 { way.x.atan2(way.z) } else { 0.0 };
+    Moment { player_yaw, ..tour(t) }
 }
 
 /// A camera looking up hard from below the player's head, so the arm presses into the ground, and a lens

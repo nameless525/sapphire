@@ -11,7 +11,7 @@ use crate::collision::{Arm, CRAMPED, TakeoverEye};
 use crate::rigs::{Axes, Rig, Subject, framed_distance, framed_pivot, smoothstep, yaw_limit};
 use crate::shake::{ShakeId, ShakeStack};
 use crate::spring::{Follow, chase, rate_of};
-use crate::tuning::{CameraTuning, CameraTuningError, FramingTuning, LookTuning};
+use crate::tuning::{CameraTuning, CameraTuningError, FollowTuning, FramingTuning, LookTuning};
 
 /// The longest step the camera takes in one frame, in seconds: long past settling, and short enough
 /// that nothing it multiplies overflows.
@@ -137,8 +137,8 @@ pub struct CameraFrame {
     /// Width over height, which the framing rigs fit their frame to.
     pub aspect: f32,
     /// The face the player climbs, as its normal out of the face toward them (M6 A16b): what [`Rig::Climb`]
-    /// frames, and needs to come on. `None` off a face; a normal with no level part (a floor or a ceiling) is
-    /// none either.
+    /// frames, and needs to come on, and what [`CameraDirector::heading`] is square to while it's on (M6 A20).
+    /// `None` off a face; a normal with no level part (a floor or a ceiling) is none either.
     pub face: Option<Vec3>,
 }
 
@@ -411,8 +411,8 @@ impl CameraDirector {
             yaw: Angle::new(0.0),
             pitch: Angle::new(tuning.explore.pitch),
             tuning,
-            wanted: [true, false, false, false, false],
-            weights: [1.0, 0.0, 0.0, 0.0, 0.0],
+            wanted: [true, false, false, false, false, false, false],
+            weights: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             weight_speeds: [0.0; Rig::COUNT],
             lean: Vec2::ZERO,
             side: 1.0,
@@ -465,7 +465,7 @@ impl CameraDirector {
     /// within a frame or two barely moves. [`Rig::Explore`] is always on, and [`Rig::Takeover`] follows
     /// [`Self::set_takeover`], so both ignore this.
     pub fn set_rig(&mut self, rig: Rig, on: bool) {
-        if matches!(rig, Rig::Combat | Rig::LockOn | Rig::Climb) {
+        if matches!(rig, Rig::Combat | Rig::LockOn | Rig::Climb | Rig::Glide | Rig::Swim) {
             self.wanted[rig as usize] = on;
         }
     }
@@ -568,6 +568,16 @@ impl CameraDirector {
     /// what the app passes as `camera_yaw` to `CombatControls::next_tick`, which turns the raw stick into
     /// the world's, so a replay carries the direction the player meant and the simulation never reads a
     /// camera. It's the drawn view's, before any shake, so a shake can't move the stick.
+    ///
+    /// **On a face it's square to the face instead (M6 A20):** while [`Rig::Climb`] is on and the frame names a
+    /// face, it's the way into [`CameraFrame::face`], level, whatever the view does. A climber's stick is read
+    /// against the face by this heading (A16a), so look input turning the view off square turns the view and
+    /// never what the stick means: a held sideways stick climbs level along the face, where the view's own
+    /// heading, δ off square, would read it sin δ up or down the face. It holds from the first frame the rig is
+    /// on with a face named to the first it's off or names none: the rig's switch, not its blend, so a grab's
+    /// first tick reads square, though the view still comes round over `climb.blend_half_life`. Round a corner the
+    /// face is the one the controller's carry faces as it turns, so the heading turns with the carry. Off the face
+    /// it's the drawn view's again at once, which is what the player is looking along.
     #[must_use]
     pub fn heading(&self) -> f32 {
         self.heading
@@ -656,7 +666,9 @@ impl CameraDirector {
         self.step_takeover(&mut pose, world, dt, snap_eye);
 
         let forward = pose.forward();
-        if forward.x.abs().max(forward.z.abs()) > 1e-3 {
+        if let Some(square) = self.face_square(&frame) {
+            self.heading = square;
+        } else if forward.x.abs().max(forward.z.abs()) > 1e-3 {
             self.heading = forward.x.atan2(forward.z);
         }
 
@@ -743,6 +755,12 @@ impl CameraDirector {
         clean
     }
 
+    /// The heading square to the face, while [`Rig::Climb`] is on and `frame` names one: see [`Self::heading`].
+    fn face_square(&self, frame: &Steady) -> Option<f32> {
+        let into = -frame.face.filter(|_| self.wanted[Rig::Climb as usize])?;
+        Some(into.x.atan2(into.y))
+    }
+
     /// Moves each rig's weight toward on or off. Rigs that frame someone need someone to frame, and the climb's
     /// rig a face.
     fn step_weights(&mut self, frame: &Steady, dt: f32, snap: bool) {
@@ -755,14 +773,16 @@ impl CameraDirector {
             self.tuning.combat.framing.blend_half_life,
             self.tuning.lock_on.framing.blend_half_life,
             self.tuning.climb.blend_half_life,
+            self.tuning.glide.blend_half_life,
+            self.tuning.swim.blend_half_life,
             self.takeover_terms.map_or(self.tuning.takeover.blend_half_life, |terms| terms.blend_half_life),
         ];
-        for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Takeover] {
+        for rig in [Rig::Combat, Rig::LockOn, Rig::Climb, Rig::Glide, Rig::Swim, Rig::Takeover] {
             let index = rig as usize;
             let usable = match rig {
-                Rig::Takeover => true,
+                Rig::Takeover | Rig::Glide | Rig::Swim => true,
                 Rig::Climb => frame.face.is_some(),
-                _ => has_target,
+                Rig::Explore | Rig::Combat | Rig::LockOn => has_target,
             };
             let goal = if self.wanted[index] && usable { 1.0 } else { 0.0 };
             if snap || half_lives[index] <= 0.0 {
@@ -924,7 +944,8 @@ impl CameraDirector {
         let combat = self.weight(Rig::Combat);
         let lock_on = self.weight(Rig::LockOn);
         let climb = self.weight(Rig::Climb);
-        let explore = (1.0 - combat) * (1.0 - lock_on) * (1.0 - climb);
+        let (glide, swim) = (self.weight(Rig::Glide), self.weight(Rig::Swim));
+        let explore = (1.0 - combat) * (1.0 - lock_on) * (1.0 - climb) * (1.0 - glide) * (1.0 - swim);
         let look_tuning = self.tuning.look;
 
         self.zoom = (self.zoom + frame.zoom).clamp(look_tuning.zoom_min, look_tuning.zoom_max);
@@ -969,6 +990,16 @@ impl CameraDirector {
             let rate = rate_of(tuning.turn_half_life) * climb;
             yaw.add(wrap_angle(goal - self.yaw.heading), rate);
             pitch.add(tuning.pitch - self.pitch.heading, rate);
+        }
+
+        // Round behind a glider or a swimmer, along the way they face: a glide's heading is its yaw (A17), which the
+        // stick turns, so the view follows the turn.
+        for (tuning, weight) in [(&self.tuning.glide, glide), (&self.tuning.swim, swim)] {
+            if weight > 0.0 {
+                let rate = rate_of(tuning.turn_half_life) * weight;
+                yaw.add(wrap_angle(frame.player_yaw - self.yaw.heading), rate);
+                pitch.add(tuning.pitch - self.pitch.heading, rate);
+            }
         }
 
         if let Some(target) = target {
@@ -1084,6 +1115,12 @@ impl CameraDirector {
             let up_the_face = Shot { pivot: anchor + UP * tuning.rise + ahead, fov_y: tuning.fov_y, ..shot };
             shot = shot.mixed(&up_the_face, climb);
         }
+        for (tuning, rig) in [(&self.tuning.glide, Rig::Glide), (&self.tuning.swim, Rig::Swim)] {
+            let weight = self.weight(rig);
+            if weight > 0.0 {
+                shot = shot.mixed(&Shot::following(tuning, anchor, &shot), weight);
+            }
+        }
         shot
     }
 
@@ -1100,8 +1137,7 @@ impl CameraDirector {
     ) -> f32 {
         let zoom = self.zoom.exp();
         let mut goal = self.tuning.explore.distance * zoom;
-        let climb = self.weight(Rig::Climb);
-        let Some(target) = target else { return goal + (self.tuning.climb.distance * zoom - goal) * climb };
+        let Some(target) = target else { return self.traversal_distance(goal) };
         let half_fov = (fov_y * 0.5).tan();
         let pivot_speed =
             Vec3::new(self.pivot_across.velocity.x, self.pivot_height.velocity, self.pivot_across.velocity.y);
@@ -1137,7 +1173,21 @@ impl CameraDirector {
                 goal += (fitted - goal) * weight;
             }
         }
-        goal + (self.tuning.climb.distance * zoom - goal) * climb
+        self.traversal_distance(goal)
+    }
+
+    /// `goal`, the distance the rigs below ask for, with the traversal rigs' blended over it by their weights.
+    fn traversal_distance(&self, mut goal: f32) -> f32 {
+        let zoom = self.zoom.exp();
+        let tuning = &self.tuning;
+        for (distance, rig) in [
+            (tuning.climb.distance, Rig::Climb),
+            (tuning.glide.distance, Rig::Glide),
+            (tuning.swim.distance, Rig::Swim),
+        ] {
+            goal += (distance * zoom - goal) * self.weight(rig);
+        }
+        goal
     }
 
     /// `fitted`, the distance that fits the fighters, or further to keep the frame's bystanders in the shot:
@@ -1188,6 +1238,17 @@ impl Shot {
             pivot_height_half_life: tuning.pivot_height_half_life,
             pull_out_half_life: tuning.pull_out_half_life,
             push_in_half_life: tuning.push_in_half_life,
+        }
+    }
+
+    /// A rig following the player: over them by its rise, at its own lens and pivot height's pace, and otherwise as
+    /// `below` follows.
+    fn following(tuning: &FollowTuning, anchor: Vec3, below: &Self) -> Self {
+        Self {
+            pivot: anchor + UP * tuning.rise,
+            fov_y: tuning.fov_y,
+            pivot_height_half_life: tuning.pivot_height_half_life,
+            ..*below
         }
     }
 

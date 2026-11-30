@@ -11,16 +11,19 @@
 //! Add key adds to the lane picked at the playhead, and Remove key takes the selected key away. What's worked
 //! out, and refused, is [`crate::sequence`]'s. Everything else about a key's values is the Properties pane's.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Color32, RichText, Sense, Ui};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, DocumentSet, Refused};
-use sapphire_timeline::{Timeline, TimelineDocument};
+use sapphire_math::Vec3;
+use sapphire_timeline::{CameraKey, FocusOn, Timeline, TimelineDocument};
 
 use super::{Editor, Notice};
 use crate::commands::Command;
-use crate::sequence::{self, KeyRef, Lane, Planned, When, Write};
+use crate::gizmo::{Gizmo, ViewCamera, along_line};
+use crate::sequence::{self, KeyRef, Lane, Planned, Target, View, When, Write};
 use crate::viewport::TimelineShown;
 
 /// The playhead's frames a second: a game's.
@@ -55,6 +58,36 @@ pub(super) struct SequencerPanel {
     name: String,
     /// What a press on the tracks has hold of until it's let go.
     held: Option<Held>,
+    /// The scenarios that stand in a zone and list the timeline, and the one it plays in (M6 T16b).
+    fights: Option<Fights>,
+    /// The view over the timeline is the pilot's (M6 T16b).
+    pilot: bool,
+    /// Safe frames are drawn over the viewport (M6 T16b).
+    pub(super) safe_frames: bool,
+    /// What a press on the viewport has hold of while piloting, until it's let go (M6 T16b).
+    target: Option<Grip>,
+}
+
+/// The scenarios a timeline can play in, which stand in a zone and list it, in the build's order, and which it plays
+/// in: the first, until another is picked.
+#[derive(Debug)]
+struct Fights {
+    id: AssetId,
+    listing: Vec<&'static str>,
+    picked: usize,
+}
+
+/// A target of a camera key the gizmo has hold of: on timeline `on`, camera key `index`'s, by a handle that moves
+/// it along `along` from `origin`, the press `grab` metres along that from where the target was.
+#[derive(Debug)]
+struct TargetHeld {
+    on: AssetId,
+    index: usize,
+    target: Target,
+    origin: Vec3,
+    along: Vec3,
+    grab: f32,
+    begun: bool,
 }
 
 #[derive(Debug)]
@@ -137,7 +170,26 @@ impl SequencerPanel {
     }
 }
 
-/// What the viewport plays of `current`, if it's a timeline that cooks, at the playhead `panel` has.
+impl SequencerPanel {
+    /// The scenarios timeline `id`, at `path`, can play in, found again only for another timeline.
+    fn fights(&mut self, id: AssetId, path: Option<&Path>) -> &Fights {
+        if self.fights.as_ref().is_none_or(|fights| fights.id != id) {
+            let listing = path.map(game_combat::combat::zone_scenarios_listing).unwrap_or_default();
+            self.fights = Some(Fights { id, listing, picked: 0 });
+        }
+        self.fights.as_ref().expect("found above")
+    }
+
+    /// The camera key selected, by its place, if the key selected is one of the camera's or its focus's.
+    fn camera_key(&self, document: &TimelineDocument) -> Option<(usize, CameraKey)> {
+        let key = self.selected.as_ref().filter(|key| matches!(key.lane, Lane::Camera | Lane::Focus))?;
+        let keys = &document.camera.as_ref()?.keys;
+        keys.get(key.index).map(|found| (key.index, found.clone()))
+    }
+}
+
+/// What the viewport plays of `current`, if it's a timeline that cooks, at the playhead `panel` has: in the fight of
+/// the zone's scenario it plays in, if one lists it, and with the view the pilot's while piloting.
 pub(super) fn timeline_shown(
     documents: &DocumentSet,
     panel: &mut SequencerPanel,
@@ -146,7 +198,139 @@ pub(super) fn timeline_shown(
     let id = current?;
     let document = documents.get::<TimelineDocument>(id)?;
     let timeline = panel.cooked(id, document).ok()?;
-    Some(TimelineShown { id, timeline, frame: panel.frame_on(id) })
+    let frame = panel.frame_on(id);
+    let fights = panel.fights(id, documents.path(id));
+    let fight = fights.listing.get(fights.picked).copied();
+    let value = document.value()?;
+    let (pilot, key) = if panel.pilot {
+        (sequence::pilot_start(value, frame), panel.camera_key(value))
+    } else {
+        (None, None)
+    };
+    Some(TimelineShown { id, timeline, frame, fight, pilot, key })
+}
+
+/// The viewport's pointer on the selected camera key's targets while piloting (M6 T16b): a press on a look-at's or a
+/// focus point's arrow, or on a focus distance's ball along the key's view, takes hold of it, and a drag moves it
+/// along that, one gesture of a `Begin`, the `SetProperty`s of each frame it moves and an `End`, writing only that
+/// field. A focus on a role's head isn't dragged: it follows the role. Says whether it has hold of one.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn target_pointer(
+    panel: &mut SequencerPanel,
+    documents: &DocumentSet,
+    current: Option<AssetId>,
+    response: &egui::Response,
+    camera: Option<&ViewCamera>,
+    rect: egui::Rect,
+    asked: &mut Vec<Command>,
+) -> bool {
+    let value = current.and_then(|id| Some((id, documents.get::<TimelineDocument>(id)?.value()?)));
+    let pointer = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on());
+    let (Some((id, value)), Some(camera), Some(at), true) = (value, camera, pointer, panel.pilot) else {
+        // Let go, or the pane's gone from under it: the drag's gesture ends.
+        if let Some(Grip::Target(held)) = panel.target.take()
+            && held.begun
+        {
+            asked.push(Command::End);
+        }
+        return false;
+    };
+    // The pane went to another timeline under the drag: its gesture ends, as a key's drag lets go
+    // (`Editor::let_go_unless_on`), and what's left of the press neither writes nor turns this one's view.
+    if let Some(Grip::Target(held)) = &panel.target
+        && held.on != id
+    {
+        if let Some(Grip::Target(held)) = panel.target.replace(Grip::LetGo)
+            && held.begun
+        {
+            asked.push(Command::End);
+        }
+        return true;
+    }
+    let ray = camera.ray(at, rect);
+    if panel.target.is_none() {
+        // Where it was pressed: egui says a drag has started only once the pointer has gone some way.
+        let from = response.ctx.input(|input| input.pointer.press_origin()).unwrap_or(at);
+        let grip =
+            panel.camera_key(value).and_then(|(index, key)| take_target(id, index, &key, camera, rect, from));
+        panel.target = Some(grip.map_or(Grip::Nothing, Grip::Target));
+    }
+    let held = match &mut panel.target {
+        Some(Grip::Target(held)) => held,
+        Some(Grip::LetGo) => return true,
+        _ => return false,
+    };
+    let key = value.camera.as_ref().and_then(|camera| camera.keys.get(held.index));
+    let (Some(key), Some(along)) = (key, along_line(held.origin, held.along, ray)) else { return true };
+    let moved = along - held.grab;
+    let to = match held.target {
+        // Held to what the timeline takes by `writes`: never at the eye or behind it.
+        Target::FocusDistance => [moved, 0.0, 0.0],
+        Target::LookAt | Target::FocusPoint => (held.origin + held.along * moved).to_array(),
+    };
+    let writes = held.target.writes(key, held.index, to);
+    if writes.is_empty() {
+        return true;
+    }
+    // An undo or a save mid-drag ends the gesture: the rest of the drag is a step of its own.
+    let in_gesture = documents.any(held.on).is_some_and(|document| document.in_gesture());
+    if !held.begun || !in_gesture {
+        asked.push(Command::Begin("move a camera key's target".to_owned()));
+        held.begun = true;
+    }
+    asked.extend(writes.into_iter().map(|(path, value)| Command::SetProperty { path, value }));
+    true
+}
+
+/// What a press on the viewport took hold of, while piloting.
+#[derive(Debug)]
+enum Grip {
+    /// None of the targets: the view turns.
+    Nothing,
+    Target(TargetHeld),
+    /// A target let go as its timeline went: the rest of the press holds nothing and turns nothing.
+    LetGo,
+}
+
+/// The target of camera key `index`, `key`, whose handle the press at `at` is on, if one is.
+fn take_target(
+    on: AssetId,
+    index: usize,
+    key: &CameraKey,
+    camera: &ViewCamera,
+    rect: egui::Rect,
+    at: egui::Pos2,
+) -> Option<TargetHeld> {
+    let ray = camera.ray(at, rect);
+    let eye = Vec3::from(key.eye);
+    let forward = (Vec3::from(key.look_at) - eye).normalize_or(Vec3::NEG_Z);
+    Target::of(key).into_iter().find_map(|target| {
+        let point = match (target, key.focus.as_ref().map(|focus| &focus.on)) {
+            (Target::LookAt, _) => Vec3::from(key.look_at),
+            (Target::FocusPoint, Some(FocusOn::Point(point))) => Vec3::from(*point),
+            (Target::FocusDistance, Some(FocusOn::Distance(distance))) => {
+                let ball = eye + forward * *distance;
+                let near = camera.to_screen(ball, rect).is_some_and(|on| on.distance(at) <= Gizmo::REACH);
+                let grab = along_line(eye, forward, ray)? - *distance;
+                return near.then_some(TargetHeld {
+                    on,
+                    index,
+                    target,
+                    origin: eye,
+                    along: forward,
+                    grab,
+                    begun: false,
+                });
+            }
+            _ => return None,
+        };
+        let crate::handles::Handle::Move(axis) = Gizmo::at(point, camera).pick(camera, rect, at)? else {
+            return None;
+        };
+        let along = axis.direction();
+        let grab = along_line(point, along, ray)?;
+        Some(TargetHeld { on, index, target, origin: point, along, grab, begun: false })
+    })
 }
 
 /// Lands one of a planned edit's writes.
@@ -275,6 +459,79 @@ impl Editor {
         }
     }
 
+    /// What [`Command::TimelineFight`] does.
+    pub(super) fn timeline_fight(&mut self, scenario: &str) {
+        let Some(id) = self.current_timeline() else {
+            self.refuse("no timeline to play in a fight");
+            return;
+        };
+        let path = self.documents.path(id).map(Path::to_owned);
+        let fights = self.sequencer.fights(id, path.as_deref());
+        match fights.listing.iter().position(|listed| *listed == scenario) {
+            Some(at) => self.sequencer.fights.as_mut().expect("found above").picked = at,
+            None if fights.listing.is_empty() => {
+                self.refuse(format!(
+                    "no zone's scenario lists the timeline, so it plays on the square, not {scenario}"
+                ));
+            }
+            None => {
+                let listing = fights.listing.join(", ");
+                self.refuse(format!("scenario `{scenario}` doesn't list the timeline: {listing} do"));
+            }
+        }
+    }
+
+    /// The scenario the current timeline plays in, and those it could: none for one that plays on the square.
+    #[must_use]
+    pub fn timeline_fights(&mut self) -> Option<(&'static str, Vec<&'static str>)> {
+        let id = self.current_timeline()?;
+        let path = self.documents.path(id).map(Path::to_owned);
+        let fights = self.sequencer.fights(id, path.as_deref());
+        Some((fights.listing.get(fights.picked).copied()?, fights.listing.clone()))
+    }
+
+    /// What [`Command::PilotCamera`] does.
+    pub(super) fn pilot_camera(&mut self, on: bool) {
+        if on && self.current_timeline().is_none() {
+            self.refuse("no timeline to fly the view over");
+            return;
+        }
+        self.sequencer.pilot = on;
+        // Piloting stopped or started in the middle of a target's drag ends the drag's gesture, as letting go does.
+        if let Some(Grip::Target(held)) = self.sequencer.target.take()
+            && held.begun
+        {
+            self.act(Command::End);
+        }
+    }
+
+    /// Whether the view over the timeline is the pilot's.
+    #[must_use]
+    pub const fn piloting(&self) -> bool {
+        self.sequencer.pilot
+    }
+
+    /// Whether safe frames are drawn over the viewport.
+    #[must_use]
+    pub const fn safe_frames(&self) -> bool {
+        self.sequencer.safe_frames
+    }
+
+    /// What [`Command::KeyFromView`] does: the key it wrote is selected.
+    pub(super) fn key_from_view(&mut self, view: &View, frame: u32) {
+        let Some((id, value)) = self.timeline_to_edit() else { return };
+        let planned = sequence::from_view(&value, frame, view);
+        let index = planned.as_ref().ok().and_then(|planned| sequence::camera_key_on(&planned.after, frame));
+        let at = index
+            .and_then(|index| planned.as_ref().ok()?.after.camera.as_ref()?.keys.get(index))
+            .map(|key| When::At(key.at));
+        if self.write_keys(id, "camera key from view", planned) {
+            self.sequencer.lane = Some(Lane::Camera);
+            self.sequencer.selected = index.map(|index| KeyRef { lane: Lane::Camera, index });
+            self.sequencer.picked_on = Some((id, at));
+        }
+    }
+
     /// Writes a planned key edit into `id`'s text as one edit, a step of its own or of the gesture under way, or says
     /// why it's refused. Whether it landed.
     fn write_keys(&mut self, id: AssetId, label: &str, planned: Result<Planned, String>) -> bool {
@@ -376,6 +633,7 @@ impl Editor {
             ui.label(RichText::new(format!("It doesn't cook, so the viewport plays nothing: {why}")).weak());
         }
         self.key_buttons(ui, frame, &mut asked);
+        self.view_buttons(ui, id, frame, &mut asked);
 
         // The lanes on one ruler: a press on a key holds it, on a name picks its lane, and anywhere else scrubs.
         let width = ui.available_width();
@@ -481,6 +739,57 @@ impl Editor {
                 && let Some(key) = panel.selected.clone()
             {
                 asked.push(Command::RemoveKey(key));
+            }
+        });
+    }
+
+    /// Where the timeline plays, with a pick among the zones' scenarios that list it; Pilot, Camera key from view
+    /// (while piloting, from the view the viewport last drew) and Safe frames (M6 T16b).
+    fn view_buttons(&mut self, ui: &mut Ui, id: AssetId, frame: u32, asked: &mut Vec<Command>) {
+        let path = self.documents.path(id).map(Path::to_owned);
+        let fights = self.sequencer.fights(id, path.as_deref());
+        let (listing, picked) = (fights.listing.clone(), fights.picked);
+        ui.horizontal(|ui| {
+            match listing.get(picked) {
+                None => {
+                    ui.label(RichText::new("Plays on the square: no zone's scenario lists it.").weak());
+                }
+                Some(picked) if listing.len() == 1 => {
+                    ui.label(format!("Plays in {picked}'s fight, in its zone."));
+                }
+                Some(picked) => {
+                    ui.label("Plays in the fight of");
+                    egui::ComboBox::from_id_salt("timeline fight").selected_text(*picked).show_ui(ui, |ui| {
+                        for scenario in &listing {
+                            if ui.selectable_label(scenario == picked, *scenario).clicked()
+                                && scenario != picked
+                            {
+                                asked.push(Command::TimelineFight((*scenario).to_owned()));
+                            }
+                        }
+                    });
+                }
+            }
+            let mut pilot = self.sequencer.pilot;
+            if ui.checkbox(&mut pilot, "Pilot").changed() {
+                asked.push(Command::PilotCamera(pilot));
+            }
+            // A pilot starts from a camera key, the frame's or the one the lane holds: with no camera keys, there's
+            // none.
+            let shot = self.documents.get::<TimelineDocument>(id).and_then(|document| document.value());
+            let start = shot.and_then(|value| sequence::pilot_start(value, frame));
+            if shot.is_some() && start.is_none() {
+                ui.label(RichText::new("Pilot needs a camera track with a key.").weak());
+            }
+            let view = self.viewport.pilot().filter(|_| self.sequencer.pilot);
+            if ui.add_enabled(view.is_some(), egui::Button::new("Camera key from view")).clicked()
+                && let Some(view) = view
+            {
+                asked.push(Command::KeyFromView { view: view.key_view(start.as_ref()), at: frame });
+            }
+            let mut frames = self.sequencer.safe_frames;
+            if ui.checkbox(&mut frames, "Safe frames").changed() {
+                asked.push(Command::SafeFrames(frames));
             }
         });
     }

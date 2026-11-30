@@ -35,6 +35,7 @@ const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/sl
 const CUE: &str = include_str!("../../../content/audio/hit_heavy.cue.ron");
 const PROVING_GROUND: &str = include_str!("../../../content/zones/proving_ground/proving_ground.zone.ron");
 const SQUARE_LOOK: &str = include_str!("../../../content/sequences/square_look.timeline.ron");
+const COURT_GATE: &str = include_str!("../../../content/zones/lantern_ward/court_gate.timeline.ron");
 const CHARACTER_SCREEN: &str = include_str!("../../../content/ui/character.ui.ron");
 const CHARACTER_SCREEN_META: &str = include_str!("../../../content/ui/character.ui.ron.meta");
 const CHARACTER_MODEL: &str = include_str!("../../../content/ui/character.model.ron");
@@ -1626,6 +1627,172 @@ mod panes {
             r#"Begin("move a key"), MoveKey(key: (lane: Post(Exposure), index: 1), to: 75), End, Open("a/hit_heavy.cue.ron"), Open("s/square_look.timeline.ron"), Undo"#,
         );
         assert_same(&text_of(&editor), SQUARE_LOOK, "one undo for what it moved");
+    }
+
+    /// A zone's timeline plays in the fight of the first zone scenario that lists it, or another that does when
+    /// picked (M6 T16b); one no zone's scenario lists plays on the square, and a pick of another is refused.
+    #[test]
+    fn a_zones_timeline_plays_in_the_fight_of_a_scenario_that_lists_it() {
+        let dir = TestDir::new("sequencer_zone_fight");
+        let path = dir.write("content/zones/lantern_ward/court_gate.timeline.ron", COURT_GATE);
+        let mut editor = editor(&dir, Some(&path));
+        assert_eq!(editor.timeline_fights(), Some(("ward-court", vec!["ward-court", "ward-run"])));
+        run(&mut editor, &dir, r#"TimelineFight("ward-run")"#);
+        assert_eq!(editor.timeline_fights().map(|(picked, _)| picked), Some("ward-run"));
+        let arena = refused(&mut editor, r#"TimelineFight("arena")"#);
+        assert!(arena.contains("ward-court, ward-run do"), "{arena}");
+        assert_same(&text_of(&editor), COURT_GATE, "picking a fight edits nothing");
+
+        let square = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
+        let mut editor = self::editor(&dir, Some(&square));
+        assert_eq!(editor.timeline_fights(), None);
+        let none = refused(&mut editor, r#"TimelineFight("ward-court")"#);
+        assert!(none.contains("plays on the square"), "{none}");
+    }
+
+    /// Piloting and safe frames are the view's, and edit nothing; a camera key from view on a key writes its eye,
+    /// look-at and field of view, a number at a time, keeping its roll and ease, and between keys adds one; each is
+    /// one undo, back to the bytes (M6 T16b).
+    #[test]
+    fn a_camera_key_from_view_writes_the_view_and_is_one_undo() {
+        let dir = TestDir::new("sequencer_key_from_view");
+        let path = dir.write("content/zones/lantern_ward/court_gate.timeline.ron", COURT_GATE);
+        let mut editor = editor(&dir, Some(&path));
+        let refused_pilot = refused(&mut self::editor(&dir, None), "PilotCamera(true)");
+        assert!(refused_pilot.contains("no timeline"), "{refused_pilot}");
+        run(&mut editor, &dir, "PilotCamera(true), SafeFrames(true), Scrub(150)");
+        assert!(editor.piloting() && editor.safe_frames());
+        assert_same(&text_of(&editor), COURT_GATE, "the view edits nothing");
+        let view = "(eye: (0.5, 1.5, -80.0), look_at: (0.0, 1.8, -89.0), fov_degrees: 35.0)";
+        run(&mut editor, &dir, &format!("KeyFromView(view: {view}, at: 150)"));
+        let keyed = COURT_GATE.replacen(
+            "eye: (1.9, 1.3, -84.6), look_at: (0.0, 1.85, -89.5), roll_degrees: -3.0, fov_degrees: 36.0",
+            "eye: (0.5, 1.5, -80.0), look_at: (0.0, 1.8, -89.0), roll_degrees: -3.0, fov_degrees: 35.0",
+            1,
+        );
+        assert_same(&text_of(&editor), &keyed, "the key at 2.5 s takes the view");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), COURT_GATE, "one undo");
+
+        run(&mut editor, &dir, &format!("KeyFromView(view: {view}, at: 200), Save"));
+        let added = file(&path);
+        let value = sapphire_timeline::TimelineDocument::from_ron(&added).expect("it reads");
+        let keys = &value.camera.as_ref().expect("a camera").keys;
+        assert_eq!(keys.len(), 9, "a key added");
+        assert_eq!((keys[3].at, keys[3].eye, keys[3].fov_degrees), (200.0 / 60.0, [0.5, 1.5, -80.0], 35.0));
+        assert!(
+            (-4.0..-3.0).contains(&keys[3].roll_degrees),
+            "the roll the lane holds there: {}",
+            keys[3].roll_degrees
+        );
+        run(&mut editor, &dir, "Undo, Save, PilotCamera(false), SafeFrames(false)");
+        assert_same(&file(&path), COURT_GATE, "one undo, saved");
+        assert!(!editor.piloting() && !editor.safe_frames());
+    }
+
+    /// The script twin of a camera key's target held as its timeline goes (M6 T16b): the drag's `SetProperty`s on
+    /// the court gate, another timeline opened with the button down, and the `End` the pane then sends. The other
+    /// timeline's text is unchanged, and the gate's drag is one undo.
+    #[test]
+    fn a_target_held_as_its_timeline_goes_ends_its_drag() {
+        use sapphire_editor::sequence::Target;
+        use sapphire_timeline::TimelineDocument;
+
+        let dir = TestDir::new("sequencer_target_away");
+        let path = dir.write("content/zones/lantern_ward/court_gate.timeline.ron", COURT_GATE);
+        dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
+        let mut editor = editor(&dir, Some(&path));
+        let document = TimelineDocument::from_ron(COURT_GATE).expect("it reads");
+        let key = &document.camera.as_ref().expect("a camera track").keys[1];
+        let to = [key.look_at[0], key.look_at[1] + 0.4, key.look_at[2]];
+        let writes: Vec<String> = Target::LookAt
+            .writes(key, 1, to)
+            .iter()
+            .map(|(path, value)| format!(r#"SetProperty(path: "{path}", value: "{value}")"#))
+            .collect();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        run(
+            &mut editor,
+            &dir,
+            &format!(r#"PilotCamera(true), Begin("move a camera key's target"), {}"#, writes[0]),
+        );
+        let moved = text_of(&editor);
+        assert_ne!(moved, COURT_GATE, "the drag wrote");
+        run(&mut editor, &dir, r#"Open("s/square_look.timeline.ron"), End"#);
+        assert_same(&text_of(&editor), SQUARE_LOOK, "nothing of the drag reaches the other timeline");
+        run(&mut editor, &dir, r#"Open("content/zones/lantern_ward/court_gate.timeline.ron")"#);
+        assert!(!editor.current().expect("the gate").in_gesture(), "its gesture closed as it went");
+        assert_same(&text_of(&editor), &moved, "what it moved stays");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), COURT_GATE, "one undo for what it moved");
+    }
+
+    /// The script twins of a drag of a camera key's targets in the viewport (M6 T16b): each step's `SetProperty`s
+    /// are what the drag writes (`Target::writes`, from the key as it reads then), on its field alone, and the
+    /// gesture is one undo. A focus's distance pulled behind the eye is held 5 cm in front of it, and the timeline
+    /// still checks and cooks.
+    #[test]
+    fn a_camera_keys_targets_dragged_are_each_one_undo_on_their_field() {
+        use sapphire_editor::sequence::Target;
+        use sapphire_timeline::TimelineDocument;
+
+        let dir = TestDir::new("sequencer_targets");
+        let focused = SQUARE_LOOK
+            .replacen(
+                "look_at: (3.2, 1.2, 5.0), fov_degrees: 40.0)",
+                "look_at: (3.2, 1.2, 5.0), fov_degrees: 40.0, focus: Some((on: Point((3.0, 1.2, 5.0)), sharp: 0.3, near: 1.0, far: 6.0, blur: 0.01)))",
+                1,
+            )
+            .replacen(
+                "fov_degrees: 32.0, ease: Smooth)",
+                "fov_degrees: 32.0, ease: Smooth, focus: Some((on: Distance(4.0), sharp: 0.3, near: 1.0, far: 6.0, blur: 0.01)))",
+                1,
+            );
+        assert_ne!(focused, SQUARE_LOOK);
+        let path = dir.write("s/square_look.timeline.ron", &focused);
+        let mut editor = editor(&dir, Some(&path));
+        let drags = [
+            (
+                Target::LookAt,
+                0,
+                [[3.0, 1.2, 5.0], [2.75, 1.2, 5.0]],
+                (
+                    "look_at: (3.2, 1.2, 5.0), fov_degrees: 40.0",
+                    "look_at: (2.75, 1.2, 5.0), fov_degrees: 40.0",
+                ),
+            ),
+            (
+                Target::FocusPoint,
+                0,
+                [[3.0, 1.5, 5.0], [3.0, 1.75, 5.0]],
+                ("Point((3.0, 1.2, 5.0))", "Point((3.0, 1.75, 5.0))"),
+            ),
+            (Target::FocusDistance, 1, [[4.5; 3], [5.25; 3]], ("Distance(4.0)", "Distance(5.25)")),
+            (Target::FocusDistance, 1, [[1.0; 3], [-3.0; 3]], ("Distance(4.0)", "Distance(0.05)")),
+        ];
+        for (target, index, steps, (from, to)) in drags {
+            run(&mut editor, &dir, r#"Begin("move a camera key's target")"#);
+            for step in steps {
+                // As the drag does: what it writes is from the key as the document reads at that step.
+                let document = TimelineDocument::from_ron(&text_of(&editor)).expect("it reads");
+                let key = &document.camera.as_ref().expect("a camera track").keys[index];
+                let writes = target.writes(key, index, step);
+                assert!(!writes.is_empty(), "{target:?} to {step:?} writes");
+                let script: Vec<String> = writes
+                    .iter()
+                    .map(|(path, value)| format!(r#"SetProperty(path: "{path}", value: "{value}")"#))
+                    .collect();
+                run(&mut editor, &dir, &script.join(", "));
+            }
+            run(&mut editor, &dir, "End");
+            let text = text_of(&editor);
+            assert_same(&text, &focused.replacen(from, to, 1), to);
+            let document = TimelineDocument::from_ron(&text).expect("it reads");
+            document.check().expect("it checks");
+            document.cook().expect("it cooks");
+            run(&mut editor, &dir, "Undo");
+            assert_same(&text_of(&editor), &focused, "one undo");
+        }
     }
 
     #[test]

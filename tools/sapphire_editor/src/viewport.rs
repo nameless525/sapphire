@@ -28,7 +28,11 @@
 //! from its start on a fresh stage, a frame of [`crate::app::RATE`] at a time with nothing drawn, to the
 //! playhead, which then draws as any change does. So the frame at a playhead is the frame a capture at that
 //! time draws. Forward, it plays on; back, or after an edit, it starts over on a fresh stage. The view can't
-//! turn: the timeline's camera is the view.
+//! turn: the timeline's camera is the view. A timeline a zone's scenario lists (M6 T16b) plays on that scenario's
+//! fight instead, stood in its zone by the game's own route ([`stand_zone_fight`]). Piloting takes the view over from
+//! the timeline's camera where it is, turned and dollied as a view from outside is, at the roll the camera lane
+//! holds, with the selected camera key's frustum and targets drawn ([`ShotMarks`]) and its targets dragged; a key
+//! from view keys it. Piloting stopped stands a fresh stage again, so the frame is a capture's once more.
 //!
 //! A day or a light rig library (M6 T15a) stands the look-dev stage by its one path
 //! ([`sapphire_stage::lookdev::stand`]), from the description a plain `sapphire_sandbox --look-dev <shot> --capture`
@@ -67,7 +71,7 @@ use sapphire_assets::manifest::{self, Manifest};
 use sapphire_assets::ui::UiDocument;
 use sapphire_controls::CombatControls;
 use sapphire_gameplay::ActorId;
-use sapphire_gameplay::replay::LiveMoves;
+use sapphire_gameplay::replay::{LiveMoves, RunStart};
 use sapphire_input::InputMap;
 use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_math::{Vec2, Vec3};
@@ -87,7 +91,7 @@ use sapphire_stage::scene::{LaidOut, Scene, TownLook};
 use sapphire_stage::vfx::EffectAt;
 use sapphire_stage::{CaptureTextures, Content, ContentChanges, FrameLaps, SceneShow, Stage, StageDesc};
 use sapphire_time::{FixedStepConfig, FixedStepDriver, Stopwatch};
-use sapphire_timeline::Timeline;
+use sapphire_timeline::{CameraKey, FocusOn, Timeline};
 use sapphire_ui::Atlas;
 use sapphire_vfx::VfxBudget;
 use sapphire_zone::ZoneDocument;
@@ -98,6 +102,7 @@ use crate::markers::ZoneObjects;
 use crate::overlay::{OverlayDrawn, ZoneOverlay};
 use crate::play::{PlayRequest, Snapshot};
 use crate::screen::{ScreenShown, StandIn, model_of};
+use crate::sequence::View;
 
 /// The format a viewport draws in: an sRGB target, which encodes what post returns (`post.wgsl`).
 pub const VIEWPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -124,10 +129,63 @@ pub fn fit(pane: egui::Rect, (width, height): (u32, u32)) -> egui::Rect {
     egui::Rect::from_center_size(pane.center(), egui::vec2(width as f32, height as f32) * scale)
 }
 
+/// The frames a shot is framed for (M6 T16b): a desktop's or a console's 16:9, a phone held wide (19.5:9, as most
+/// recent phones are) and a tablet's 4:3, each by its name and a colour of its own.
+pub const SAFE_FRAMES: [(&str, f32, egui::Color32); 3] = [
+    ("16:9", 16.0 / 9.0, egui::Color32::from_rgb(240, 240, 240)),
+    ("19.5:9", 19.5 / 9.0, egui::Color32::from_rgb(120, 200, 255)),
+    ("4:3", 4.0 / 3.0, egui::Color32::from_rgb(255, 200, 90)),
+];
+
+/// How much of a safe frame's width and height its title-safe area keeps: 90%, an inset of 5% on each side. That's
+/// the graphics-safe area of SMPTE ST 2046-1 and EBU R 95 for 16:9 television, taken here for every aspect; recalled
+/// from those standards, not checked against their text.
+pub const TITLE_SAFE: f32 = 0.9;
+
+/// Where a safe frame of `aspect` lies over a stage's `frame` (M6 T16b), and whether it reaches past the frame's
+/// sides. The camera keeps its vertical field of view whatever the screen's shape (it widens, never crops its
+/// height), so a screen of any aspect shows the frame's full height: each safe frame is the frame's height tall
+/// and `aspect` times that wide, centred. One narrower than the frame shows what its screen crops at the sides; one
+/// wider shows more than the stage renders, so it's drawn clipped at the frame's sides and said to reach past them.
+#[must_use]
+pub fn safe_frame(frame: egui::Rect, aspect: f32) -> (egui::Rect, bool) {
+    let outer =
+        egui::Rect::from_center_size(frame.center(), egui::vec2(frame.height() * aspect, frame.height()));
+    (outer, outer.width() > frame.width() + 0.5)
+}
+
+/// Draws [`SAFE_FRAMES`] over a stage's `frame`, each where [`safe_frame`] puts it, with its title-safe area
+/// ([`TITLE_SAFE`]) dashed inside it, clipped to the frame. It's the pane's own drawing, on egui's painter: nothing
+/// of it reaches the stage's frame.
+pub fn draw_safe_frames(painter: &egui::Painter, frame: egui::Rect) {
+    let painter = painter.with_clip_rect(frame.intersect(painter.clip_rect()));
+    for (row, (name, aspect, color)) in SAFE_FRAMES.into_iter().enumerate() {
+        let (outer, past) = safe_frame(frame, aspect);
+        let stroke = egui::Stroke::new(1.0, color);
+        painter.rect_stroke(outer, 0.0, stroke, egui::StrokeKind::Inside);
+        let inner = egui::Rect::from_center_size(outer.center(), outer.size() * TITLE_SAFE);
+        let corners = [inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()];
+        for (at, corner) in corners.iter().enumerate() {
+            let edge = [*corner, corners[(at + 1) % 4]];
+            painter.add(egui::Shape::dashed_line(&edge, stroke, 6.0, 4.0));
+        }
+        let (label, at) = if past {
+            (format!("{name}, reaches past the pane"), egui::pos2(frame.left(), inner.top()))
+        } else {
+            (name.to_owned(), inner.left_top())
+        };
+        // Every frame is as tall as the pane, so their names stand a row apart.
+        let at = at + egui::vec2(3.0, 2.0 + 13.0 * row as f32);
+        painter.text(at, egui::Align2::LEFT_TOP, label, egui::FontId::monospace(11.0), color);
+    }
+}
+
 /// What a viewport stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stood {
     Fight,
+    /// A zone's scenario's fight, in its zone, for a timeline that scenario lists (M6 T16b).
+    ZoneFight(&'static str),
     Zone,
     Screen,
 }
@@ -269,6 +327,47 @@ impl OutsideView {
         self.focus - self.forward() * self.distance
     }
 
+    /// The view of a camera key (M6 T16b): from its eye, at its look-at, with its field of view. Its roll is the
+    /// stage's to turn ([`ViewShow::roll`]).
+    #[must_use]
+    pub fn of_key(key: &CameraKey) -> Self {
+        let (eye, look_at) = (Vec3::from(key.eye), Vec3::from(key.look_at));
+        let forward = (look_at - eye).normalize_or(Vec3::NEG_Z);
+        Self {
+            focus: look_at,
+            yaw: (-forward.x).atan2(-forward.z),
+            pitch: (-forward.y).clamp(-1.0, 1.0).asin(),
+            distance: eye.distance(look_at),
+            fov_y: key.fov_degrees.to_radians(),
+        }
+        .reaching(eye.distance(look_at))
+    }
+
+    /// What "Camera key from view" takes of this view (M6 T16b): its eye, look-at and field of view; or, while it's
+    /// still the view piloting started at from `start` ([`Self::of_key`]), `start`'s own numbers, so a key from a view
+    /// nobody moved writes the key back as it was, whatever its reach (which [`Self::of_key`] holds to a pilot's)
+    /// and however an `f32` rounds the eye it gives back.
+    #[must_use]
+    pub fn key_view(&self, start: Option<&CameraKey>) -> View {
+        match start {
+            Some(key) if Self::of_key(key) == *self => {
+                View { eye: key.eye, look_at: key.look_at, fov_degrees: key.fov_degrees }
+            }
+            _ => View {
+                eye: self.eye().to_array(),
+                look_at: self.focus.to_array(),
+                fov_degrees: self.fov_y.to_degrees(),
+            },
+        }
+    }
+
+    /// The same eye and direction, looking at what's `distance` ahead (at least half a metre, as a scroll allows).
+    #[must_use]
+    pub fn reaching(self, distance: f32) -> Self {
+        let distance = distance.clamp(0.5, 200.0);
+        Self { focus: self.eye() + self.forward() * distance, distance, ..self }
+    }
+
     /// Turns by a drag of `points`, and comes closer by a scroll of `dolly` points.
     pub fn moved(&mut self, points: Vec2, dolly: f32) {
         self.turned(points);
@@ -312,6 +411,88 @@ pub struct ViewShow {
     pub drawn: OverlayDrawn,
     /// A screen over it all.
     pub screen: Option<ScreenStack>,
+    /// How far the outside view turns about where it looks, in radians about its backward, as the fight's camera
+    /// turns a shot's roll ([`sapphire_stage::orbit::OrbitCamera::set_shake`]): a pilot's keeps the timeline's
+    /// (M6 T16b), and any other view is upright.
+    pub roll: f32,
+    /// The camera key selected while piloting, drawn with its targets (M6 T16b).
+    pub shot: Option<ShotMarks>,
+}
+
+/// A camera key as the pilot sees it (M6 T16b), drawn by the stage's debug draws as T9a's marks are: its eye, its
+/// frustum out to where it looks (at the frame's aspect, turned by its roll), its look-at, and the handles of its
+/// targets, or a focus on a role's head where that head is, which the role carries and no handle drags.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShotMarks {
+    pub key: CameraKey,
+    /// The frame's width over its height.
+    pub aspect: f32,
+    /// The arrows of its look-at and of its focus's point, as the pilot's camera sees them.
+    pub arrows: Vec<Gizmo>,
+    /// Its focus's distance, as a ball along its view, this large.
+    pub distance: Option<(Vec3, f32)>,
+    /// Where its focus on a role aims.
+    pub role_head: Option<Vec3>,
+}
+
+impl ShotMarks {
+    /// The marks of `key` as `camera` sees them, in a frame of `aspect`, its focus on a role aiming at `role_head`.
+    #[must_use]
+    pub fn of(key: CameraKey, camera: &ViewCamera, aspect: f32, role_head: Option<Vec3>) -> Self {
+        let (eye, look_at) = (Vec3::from(key.eye), Vec3::from(key.look_at));
+        let forward = (look_at - eye).normalize_or(Vec3::NEG_Z);
+        let mut arrows = vec![Gizmo::at(look_at, camera)];
+        let (mut distance, mut head) = (None, None);
+        match key.focus.as_ref().map(|focus| &focus.on) {
+            Some(FocusOn::Point(point)) => arrows.push(Gizmo::at(Vec3::from(*point), camera)),
+            Some(FocusOn::Distance(far)) => {
+                let ball = eye + forward * *far;
+                distance = Some((ball, Gizmo::length_at(ball, camera) * 0.08));
+            }
+            Some(FocusOn::Role(_)) => head = role_head,
+            None => {}
+        }
+        Self { key, aspect, arrows, distance, role_head: head }
+    }
+
+    /// Where its frustum meets the plane of its look-at, as the key's own camera frames it: bottom left, bottom right,
+    /// top right, top left. The turn is the sequencer's [`sapphire_sequencer::looking`], which the camera the key
+    /// cuts to is turned by, so a rolled key's corners are the ones its shot shows.
+    #[must_use]
+    pub fn corners(&self) -> [Vec3; 4] {
+        let (eye, look_at) = (Vec3::from(self.key.eye), Vec3::from(self.key.look_at));
+        let reach = eye.distance(look_at).max(0.1);
+        let rotation = sapphire_sequencer::looking(eye, look_at, self.key.roll_degrees);
+        let (right, up) = (rotation * Vec3::NEG_X, rotation * Vec3::Y);
+        let high = reach * (self.key.fov_degrees.to_radians() * 0.5).tan();
+        let wide = high * self.aspect;
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, y)| look_at + right * (x * wide) + up * (y * high))
+    }
+
+    /// Draws them, for the frame, over everything.
+    pub fn draw(&self) {
+        use sapphire_core::debug_draw::{self as dd, Color, Style};
+        let style = Style::new(Color::WHITE).on_top();
+        let (eye, look_at) = (Vec3::from(self.key.eye), Vec3::from(self.key.look_at));
+        let reach = eye.distance(look_at).max(0.1);
+        let corners = self.corners();
+        for (at, corner) in corners.iter().enumerate() {
+            dd::line(eye, *corner, style);
+            dd::line(*corner, corners[(at + 1) % 4], style);
+        }
+        dd::line(eye, look_at, style);
+        dd::sphere(eye, reach * 0.02, style);
+        for arrows in &self.arrows {
+            arrows.draw();
+        }
+        if let Some((ball, radius)) = self.distance {
+            dd::sphere(ball, radius, Style::new(Color::CYAN).on_top());
+        }
+        if let Some(head) = self.role_head {
+            dd::sphere(head, 0.12, Style::new(Color::YELLOW).on_top());
+        }
+    }
 }
 
 impl SceneShow for ViewShow {
@@ -350,7 +531,7 @@ impl SceneShow for ViewShow {
         if let Some(view) = &self.outside {
             let mut camera = scene.camera_mut();
             camera.set_view(view.eye(), view.forward(), view.fov_y);
-            camera.set_shake(Vec3::ZERO, Vec3::ZERO);
+            camera.set_shake(Vec3::new(0.0, 0.0, self.roll), Vec3::ZERO);
         }
     }
 
@@ -378,6 +559,9 @@ impl SceneShow for ViewShow {
 
     fn draw_debug(&mut self) {
         self.drawn = draw_zone(self.marks.as_ref(), self.gizmo.as_ref(), &self.overlay);
+        if let Some(shot) = &self.shot {
+            shot.draw();
+        }
         self.fight.draw_debug();
     }
 }
@@ -448,7 +632,45 @@ pub fn stand_fight(
     let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
     show.fight.stand_prepared(combat, scene, content, renderer, gpu, quality.active().id)?;
     scene.prewarm(&**show, renderer);
+    prewarm_marks(renderer);
     Ok(stage)
+}
+
+/// A stage on `gpu` with `host`'s content and the fight of `scenario`, a scenario that stands in a zone, stood in
+/// its zone as the game stands it (M6 T16b): [`Fight::stand_prepared`] on a run of the scenario from its start, so
+/// [`game_combat::fight::FightShow::stand_in_zone`] stands the zone, its cells, its crowd and the fighters at its
+/// spawners, and its timelines are held, all from the cook, with everything it can draw built and its textures
+/// [whole](Stage::capture_textures). Nobody plays it: a cutscene holds it, as it holds the game's.
+pub fn stand_zone_fight(
+    host: &Host,
+    gpu: &Arc<GpuContext>,
+    scenario: &str,
+) -> Result<Stage<ViewShow>, AppInitError> {
+    let documents = FightDocuments::read(host.content())
+        .map_err(|error| AppInitError::msg(format!("{error} (cook it with `cargo xtask content`)")))?;
+    let option = CombatOption::Run {
+        scenario: scenario.to_owned(),
+        start: RunStart::default(),
+        script: None,
+        keep: None,
+    };
+    let desc = fight_stage(StageDesc::new(host, gpu, VIEWPORT_FORMAT, QualitySettings::default()));
+    let mut content = Content::new(host, desc.character, desc.sky)?;
+    let mut show = ViewShow::default();
+    show.fight.documents = documents;
+    let combat = show.fight.prepare_stock_combat(&option, &mut content)?;
+    let mut stage = Stage::new_with_content(Arc::clone(gpu), desc, content)?.with_show(show);
+    let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
+    show.fight.stand_prepared(combat, scene, content, renderer, gpu, quality.active().id)?;
+    scene.prewarm(&**show, renderer);
+    prewarm_marks(renderer);
+    Ok(with_whole_textures(stage))
+}
+
+/// The debug lines a pilot's marks draw through ([`ShotMarks`], M6 T16b), built here rather than on the frame the
+/// first one shows.
+fn prewarm_marks(renderer: &mut sapphire_render::Renderer) {
+    renderer.prewarm(&PipelineInventory { debug_draw: true, ..PipelineInventory::default() });
 }
 
 /// A stage on `gpu` with `host`'s content and no fight, for a zone to be laid out on, with what the character draws
@@ -567,22 +789,46 @@ pub struct TimelineShown {
     pub timeline: Arc<Timeline>,
     /// The playhead, in frames of [`crate::app::RATE`].
     pub frame: u32,
+    /// The scenario whose fight it plays in, in that fight's zone (M6 T16b): the first of the build's scenarios that
+    /// stand in a zone and list it, or the one picked of those. `None` plays it on the fight of the town's square.
+    pub fight: Option<&'static str>,
+    /// While piloting (M6 T16b), the camera key the pilot starts from and whose roll it keeps: the key on the
+    /// playhead's frame, or the one the camera lane holds there ([`crate::sequence::pilot_start`]). `None` gives the
+    /// view back to the timeline's camera.
+    pub pilot: Option<CameraKey>,
+    /// While piloting, the camera key selected, by its place: drawn with its targets.
+    pub key: Option<(usize, CameraKey)>,
 }
 
 /// Plays `timeline` on `stage`'s fight from its start, as the game plays it: what a frame at a playhead plays on
 /// from with [`play_frames`].
 pub fn play_timeline(stage: &mut Stage<ViewShow>, timeline: Arc<Timeline>) {
     stage.show.outside = None;
+    stage.show.roll = 0.0;
+    stage.show.shot = None;
     stage.show.fight.show.play_timeline(timeline, Origin::default());
 }
 
 /// `frames` of [`crate::app::RATE`] of what `stage` plays, framed for a target of `size`, with nothing drawn: what
 /// a game's frames do between two a capture keeps. Each is [`Stage::skip_frame`]'s, with the target's aspect.
 pub fn play_frames(stage: &mut Stage<ViewShow>, frames: u32, size: (u32, u32)) {
-    let dt = 1.0 / crate::app::RATE;
+    play_frames_to(stage, frames, None, size);
+}
+
+/// [`play_frames`], its last frame as long as lands the timeline's playhead on `seconds` when that's given (M6
+/// T16b): the frame's exact time, where the frames' sum of 1/60 can fall short of a cut key's (the court gate's
+/// frame 150 sums to 2.4999983 s, before its 2.5 s cut).
+pub fn play_frames_to(stage: &mut Stage<ViewShow>, frames: u32, seconds: Option<f32>, size: (u32, u32)) {
+    let step = 1.0 / crate::app::RATE;
     let Stage { show, scene, content, renderer, gpu, .. } = stage;
     let show = &mut **show;
-    for _ in 0..frames {
+    for left in (0..frames).rev() {
+        let playhead = show.fight.show.timeline_player().map(sapphire_sequencer::TimelinePlayer::playhead);
+        let dt = match (seconds, playhead) {
+            // The difference of two floats within a factor of two of each other is exact, so the sum lands on it.
+            (Some(seconds), Some(playhead)) if left == 0 => (seconds - playhead).max(0.0),
+            _ => step,
+        };
         show.fight.show.drive_camera(dt, Vec2::ZERO, 0.0);
         content.update(renderer, gpu);
         scene.follow_content(content, show);
@@ -642,6 +888,8 @@ pub struct ViewportPane {
     effect_counts: Option<VfxRenderStats>,
     /// What the last frame of a zone drew of its overlay (M6 T11).
     overlay_drawn: Option<OverlayDrawn>,
+    /// The pilot's view over a timeline, as the last frame drew it (M6 T16b).
+    pilot: Option<OutsideView>,
 }
 
 /// Where the viewport's live graph state came from in its last pass, or why there's none (M6 T17b).
@@ -823,6 +1071,13 @@ impl ViewportPane {
         self.camera.as_ref()
     }
 
+    /// The pilot's view over the timeline, as the last frame drew it, while piloting (M6 T16b): what "Camera key
+    /// from view" keys.
+    #[must_use]
+    pub const fn pilot(&self) -> Option<OutsideView> {
+        self.pilot
+    }
+
     /// Whether more frames are coming with nothing more changing.
     #[must_use]
     pub const fn is_settling(&self) -> bool {
@@ -857,6 +1112,7 @@ impl ViewportPane {
         self.stop = false;
         self.status = None;
         self.camera = None;
+        self.pilot = None;
         self.note = Some("The GPU went away: the viewport comes back with the next one".to_owned());
     }
 }
@@ -929,6 +1185,14 @@ pub struct StageView {
     stands: u64,
     /// The look-dev stage, when the look pane's is what shows.
     look: Option<LookState>,
+    /// The zone's scenario whose fight the stage stands, for a timeline it lists (M6 T16b); `None` for the square's.
+    fought: Option<&'static str>,
+    /// The pilot's view over the timeline, and that timeline's document: kept over a fresh stage while piloting goes
+    /// on over it, and started again from another's key when another's shown (M6 T16b).
+    pilot: Option<(AssetId, OutsideView)>,
+    /// The stage's frames since it last stood have had the pilot's view: when piloting stops, it stands again, so the
+    /// frame the timeline's camera shows is a capture's.
+    piloted: bool,
 }
 
 /// What a screen on the stage shows.
@@ -1007,6 +1271,7 @@ impl StageView {
         frame: ViewportFrame<'_>,
     ) {
         let ViewportFrame { pane, open, content, cooked, moves, zone, timeline, screen, look, now } = frame;
+        pane.pilot = None;
         // Live only from a pass that draws a stage with a graph character (M6 T17b): a pane behind a tab, closed
         // or standing has no live graph state, whatever it last read.
         pane.graph_source = GraphSource::NotDrawn;
@@ -1044,16 +1309,18 @@ impl StageView {
         let screen = screen.filter(|_| self.run.is_none());
         let size = screen.map_or(wanted, |screen| screen.aspect.size());
         pane.fixed = screen.map(|screen| screen.aspect.size());
+        let fight = timeline.as_ref().and_then(|timeline| timeline.fight);
         let stood = if screen.is_some() {
             Stood::Screen
         } else if zone.is_some() {
             Stood::Zone
         } else {
-            Stood::Fight
+            fight.map_or(Stood::Fight, Stood::ZoneFight)
         };
         let changed = self.zoned != (stood == Stood::Zone)
             || self.screened != (stood == Stood::Screen)
-            || self.sequenced.is_some() != timeline.is_some();
+            || self.sequenced.is_some() != timeline.is_some()
+            || self.fought != fight;
         if self.run.is_none() && self.stage.is_some() && changed {
             self.stage = None;
             self.sequenced = None;
@@ -1063,7 +1330,7 @@ impl StageView {
             if self.stage.is_none() {
                 // A stand that failed may have failed on what this cook made again: it tries again unasked.
                 self.failed = false;
-            } else if stood == Stood::Fight {
+            } else if matches!(stood, Stood::Fight | Stood::ZoneFight(_)) {
                 // A fight's simulation holds the old cook's bodies, which a remount would put new meshes under:
                 // it stands again on the new cook, whose manifest `Content::new` reads.
                 self.stage = None;
@@ -1112,6 +1379,7 @@ impl StageView {
         self.screened = false;
         self.screen = None;
         self.sequenced = None;
+        self.fought = None;
         let Some(content) = content else {
             pane.note = Some("No cook to play: `cargo xtask content` makes one".to_owned());
             return;
@@ -1201,6 +1469,7 @@ impl StageView {
         let host = Host::with_content_at(content);
         let stood = match what {
             Stood::Fight => stand(&host, gpu),
+            Stood::ZoneFight(scenario) => stand_zone_fight(&host, gpu, scenario),
             Stood::Zone => stand_zone_stage(&host, gpu),
             Stood::Screen => stand_screen_stage(&host, gpu),
         };
@@ -1214,6 +1483,11 @@ impl StageView {
                 self.screen = None;
                 self.zoned = what == Stood::Zone;
                 self.screened = what == Stood::Screen;
+                self.fought = match what {
+                    Stood::ZoneFight(scenario) => Some(scenario),
+                    _ => None,
+                };
+                self.piloted = false;
                 self.showcase = false;
                 self.failed = false;
                 self.settling = SETTLING_FRAMES;
@@ -1347,7 +1621,11 @@ impl StageView {
     }
 
     /// Plays the timeline to the playhead: on from where it was, or from its start on a fresh stage when the
-    /// playhead's gone back or the timeline's another, as an edit makes it.
+    /// playhead's gone back, the timeline's another, as an edit makes it, or piloting has started or stopped. Played
+    /// again as piloting starts or stops, its last frame lands on the playhead's exact time, so the shot the stage
+    /// shows is the key the camera lane holds there, even at a cut key's own frame. While piloting, the view is the
+    /// pilot's from there on, starting from the key [`TimelineShown::pilot`] names, and again from another
+    /// timeline's when another's shown.
     fn follow_timeline(
         &mut self,
         gpu: &Arc<GpuContext>,
@@ -1356,12 +1634,14 @@ impl StageView {
         size: (u32, u32),
         pane: &mut ViewportPane,
     ) {
-        let TimelineShown { timeline, frame, .. } = shown;
-        let on = self.sequenced.as_ref().is_some_and(|(was, at)| Arc::ptr_eq(was, &timeline) && *at <= frame);
+        let TimelineShown { id, timeline, frame, fight, pilot, key } = shown;
+        let turned = pilot.is_some() != self.piloted;
+        let on = self.sequenced.as_ref().is_some_and(|(was, at)| Arc::ptr_eq(was, &timeline) && *at <= frame)
+            && !turned;
         if !on {
-            if self.sequenced.is_some() {
+            if self.sequenced.is_some() || self.piloted {
                 self.stage = None;
-                if !self.stood(gpu, content, Stood::Fight, pane) {
+                if !self.stood(gpu, content, fight.map_or(Stood::Fight, Stood::ZoneFight), pane) {
                     return;
                 }
             }
@@ -1372,10 +1652,44 @@ impl StageView {
         }
         let (Some(stage), Some((_, at))) = (&mut self.stage, &mut self.sequenced) else { return };
         if *at < frame {
-            play_frames(stage, frame - *at, size);
+            let exact = turned.then(|| crate::sequence::seconds_of(frame));
+            play_frames_to(stage, frame - *at, exact, size);
             *at = frame;
             self.settling = SETTLING_FRAMES;
         }
+        let Some(held) = pilot else {
+            self.pilot = None;
+            return;
+        };
+        let aspect = size.0 as f32 / size.1 as f32;
+        // From the key the pilot starts at, this timeline's: its eye, its look-at and its field of view.
+        let view = match self.pilot {
+            Some((piloted, view)) if piloted == id => view,
+            _ => self.pilot.insert((id, OutsideView::of_key(&held))).1,
+        };
+        // And its roll, about the pilot's own view as the arena's director turns a timeline's:
+        // `sapphire_sequencer::shake_roll`, from the upright the stage's camera looks with.
+        let roll = sapphire_sequencer::shake_roll(sapphire_sequencer::looking(
+            view.eye(),
+            view.focus,
+            held.roll_degrees,
+        ));
+        let show = &mut stage.show;
+        let marks = key.zip(pane.camera).map(|((_, key), camera)| {
+            let role = key.focus.as_ref().and_then(|focus| match &focus.on {
+                FocusOn::Role(role) => show.fight.show.role_head(role),
+                _ => None,
+            });
+            ShotMarks::of(key, &camera, aspect, role)
+        });
+        if marks.is_some() {
+            sapphire_core::debug_draw::set_enabled(true);
+        }
+        if show.outside != Some(view) || show.roll != roll || show.shot != marks {
+            (show.outside, show.roll, show.shot) = (Some(view), roll, marks);
+            self.settling = SETTLING_FRAMES;
+        }
+        self.piloted = true;
     }
 
     /// Shows `shown` over the stage: loaded from the cook when it's a new screen or language, and as its document
@@ -1427,10 +1741,12 @@ impl StageView {
     fn look(&mut self, pane: &mut ViewportPane, (width, height): (u32, u32)) {
         let Some(stage) = &mut self.stage else { return };
         let (dragged, scrolled) = (std::mem::take(&mut pane.dragged), std::mem::take(&mut pane.scrolled));
-        if self.sequenced.is_some() || self.screened {
+        // Over a timeline, its camera is the view, unless it's the pilot's (M6 T16b).
+        let piloting = self.sequenced.is_some() && self.pilot.is_some();
+        if (self.sequenced.is_some() && !piloting) || self.screened {
             return;
         }
-        if std::mem::take(&mut pane.back_to_game) && !self.zoned {
+        if std::mem::take(&mut pane.back_to_game) && !self.zoned && !piloting {
             stage.show.outside = None;
             self.settling = SETTLING_FRAMES;
         }
@@ -1444,6 +1760,9 @@ impl StageView {
         };
         let outside = stage.show.outside.insert(outside);
         outside.moved(Vec2::new(dragged.x, dragged.y), scrolled);
+        if let Some((_, view)) = self.pilot.as_mut().filter(|_| piloting) {
+            *view = *outside;
+        }
         self.settling = SETTLING_FRAMES;
     }
 
@@ -1472,6 +1791,7 @@ impl StageView {
             let aspect = size.0 as f32 / size.1 as f32;
             pane.camera = Some(ViewCamera::of(&stage.scene.camera().camera_data(aspect)));
         }
+        pane.pilot = self.pilot.filter(|_| self.sequenced.is_some()).map(|(_, view)| view);
         // A fighter the fixed step poses has a presentation player that plays nothing (M6 A9): its state is the
         // fixed history's.
         let fight = &stage.show.fight;
@@ -1813,6 +2133,87 @@ mod tests {
     use crate::gizmo::{Axis, Spot};
     use crate::handles::Handle;
     use crate::markers::{ObjectKind, SELECTED, ZoneObject, keyed};
+
+    /// A rolled camera key's frustum (M6 T16b) is drawn where the camera the key cuts to frames: each corner the
+    /// marks draw lands on that corner of the camera's own frame, turned by the shake the arena's director turns a
+    /// timeline's roll into ([`sapphire_sequencer::shake_roll`]). The shake's turn is a small angle's, so a roll of
+    /// a few degrees is matched to a few thousandths of the frame.
+    #[test]
+    fn a_rolled_keys_frustum_is_drawn_at_its_cameras_corners() {
+        let (eye, look_at) = (Vec3::new(1.0, 1.6, -3.0), Vec3::new(0.5, 1.2, 2.0));
+        let aspect = 1.6;
+        for roll in [-4.0, -3.0, 0.0, 6.0] {
+            let key = CameraKey {
+                at: 0.0,
+                eye: eye.to_array(),
+                look_at: look_at.to_array(),
+                roll_degrees: roll,
+                fov_degrees: 35.0,
+                ease: sapphire_timeline::Ease::Cut,
+                focus: None,
+            };
+            let marks = ShotMarks { key, aspect, arrows: Vec::new(), distance: None, role_head: None };
+            let mut camera = OrbitCamera::shot(Vec3::ZERO, 0.0, 0.0, 5.0, 0.8);
+            camera.set_view(eye, look_at - eye, 35.0_f32.to_radians());
+            let shake = sapphire_sequencer::shake_roll(sapphire_sequencer::looking(eye, look_at, roll));
+            camera.set_shake(Vec3::new(0.0, 0.0, shake), Vec3::ZERO);
+            let data = camera.camera_data(aspect);
+            let expected =
+                [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];
+            for (corner, expected) in marks.corners().into_iter().zip(expected) {
+                let clip = data.proj * data.view * corner.extend(1.0);
+                let ndc = clip.truncate().truncate() / clip.w;
+                assert!(ndc.distance(expected) < 3e-3, "roll {roll}: {corner} is at {ndc}, not {expected}");
+            }
+        }
+    }
+
+    /// A key from a pilot's view nobody moved (M6 T16b) is the key it started from, to the bit, for a vista's look-at
+    /// past the pilot's reach and one nearer than its least; a moved view gives its own numbers.
+    #[test]
+    fn a_key_from_an_unmoved_pilots_view_is_its_start_key() {
+        for look_at in [[40.0, 3.0, -900.0], [0.1, 1.5, 0.2], [2.0, 1.4, -3.0]] {
+            let key = CameraKey {
+                at: 2.48,
+                eye: [0.3, 1.6, 0.1],
+                look_at,
+                roll_degrees: 4.0,
+                fov_degrees: 38.0,
+                ease: sapphire_timeline::Ease::Linear,
+                focus: None,
+            };
+            let mut view = OutsideView::of_key(&key);
+            let kept = view.key_view(Some(&key));
+            assert_eq!((kept.eye, kept.look_at), (key.eye, key.look_at), "{look_at:?}");
+            assert_eq!(kept.fov_degrees.to_bits(), key.fov_degrees.to_bits());
+            view.moved(Vec2::new(3.0, 0.0), 0.0);
+            let moved = view.key_view(Some(&key));
+            assert_eq!(moved.look_at, view.focus.to_array());
+            assert!(Vec3::from(moved.eye).distance(view.eye()) < 1e-6);
+            // A turn orbits the focus: the eye is what moves.
+            assert!(Vec3::from(moved.eye).distance(Vec3::from(key.eye)) > 1e-3, "{:?}", moved.eye);
+        }
+    }
+
+    /// Safe frames (M6 T16b) keep the camera's vertical field of view: in a 1.6:1 pane each is the pane's full
+    /// height, centred, as wide as its aspect makes it. The 4:3 frame is narrower and shows what that screen crops;
+    /// 16:9's and 19.5:9's are wider than the pane and say so, to be drawn clipped at its sides.
+    #[test]
+    fn safe_frames_are_the_panes_height_and_say_when_they_reach_past_it() {
+        let pane = egui::Rect::from_min_size(egui::pos2(40.0, 20.0), egui::vec2(800.0, 500.0));
+        let frames: Vec<(egui::Rect, bool)> =
+            SAFE_FRAMES.iter().map(|(_, aspect, _)| safe_frame(pane, *aspect)).collect();
+        for ((frame, _), (name, aspect, _)) in frames.iter().zip(SAFE_FRAMES) {
+            assert_eq!(frame.height(), pane.height(), "{name}");
+            assert!((frame.width() - pane.height() * aspect).abs() < 1e-3, "{name}: {frame:?}");
+            assert!(frame.center().distance(pane.center()) < 1e-3, "{name}: {frame:?}");
+        }
+        let past: Vec<bool> = frames.iter().map(|(_, past)| *past).collect();
+        assert_eq!(past, [true, true, false], "16:9, 19.5:9 and 4:3");
+        assert!(frames[2].0.left() > pane.left() && frames[2].0.right() < pane.right());
+        let (square, past) = safe_frame(pane, 1.6);
+        assert!(!past && (square.width() - pane.width()).abs() < 1e-3, "the pane's own aspect is the pane");
+    }
 
     /// A zone with more marks than debug draw keeps a thread a frame still draws the gizmo, and what's selected,
     /// whole: they go first, and what's dropped is the last of the rest.

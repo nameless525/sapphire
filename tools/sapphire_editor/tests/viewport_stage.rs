@@ -35,7 +35,7 @@ use sapphire_editor::shell::Pane;
 use sapphire_editor::viewport::GraphSource;
 use sapphire_editor::viewport::{
     OutsideView, SETTLING_FRAMES, StageView, TimelineShown, ViewShow, ZoneMarks, on_pixels, play_frames,
-    play_timeline, stand, stand_zone_stage,
+    play_timeline, stand, stand_zone_fight, stand_zone_stage,
 };
 use sapphire_editor::{Editor, Options};
 use sapphire_gameplay::replay::{LiveMoves, SCENARIOS, find_scenario};
@@ -2089,6 +2089,610 @@ fn an_edited_timeline_shows_what_a_capture_of_it_saved_does() {
     assert_eq!(capture_stage.renderer.stats().pipelines.first_use_builds, 0);
     let stage = view.stage().expect("stood");
     assert_eq!(stage.renderer.stats().pipelines.first_use_builds, 0, "{}", stage.renderer.first_use_report());
+}
+
+// A zone's cutscene in its zone, and camera piloting (M6 T16b).
+
+/// Where a zone's scenario lists the Lantern Ward's court gate.
+const COURT_GATE: &str = "content/zones/lantern_ward/court_gate.timeline.ron";
+
+/// The court gate copied into a folder of its own, at the path its scenarios list it by, so an edit and a save
+/// leave the tree's alone.
+fn court_gate_copy(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_{name}_{}", std::process::id()));
+    let path = dir.join(COURT_GATE);
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+    std::fs::copy(root().join(COURT_GATE), &path).expect("a copy of the court gate");
+    (dir, path)
+}
+
+/// An editor on the timeline at `path`, with the viewport's tab in front, on the editor's cook (`cargo xtask
+/// content --cook editor`).
+fn timeline_harness_on(painter: &Painter, path: &Path) -> Harness<'static, Editor> {
+    let options = Options {
+        file: Some(path.to_owned()),
+        content: Some(editor_cook()),
+        link: None,
+        pipeline: None,
+        game: None,
+    };
+    let mut editor = Editor::new(options);
+    editor.shell_mut().open(Pane::Viewport);
+    harness_on(painter, editor, (1200.0, 700.0), 1.0)
+}
+
+/// What a stage built on a frame, built there on first use, and waited on there.
+fn fight_builds_on_frames(stage: &Stage<ViewShow>) -> (u32, u32, u32) {
+    let pipelines = stage.renderer.stats().pipelines;
+    (pipelines.first_use_builds, pipelines.frame_thread_builds, pipelines.frame_waits)
+}
+
+/// A fresh stage of the ward's court fight, `ward-court`, standing in the Lantern Ward as the game stands it, playing
+/// `timeline` through `frames` in turn as [`capture_timeline`] does on the square, from the editor's cook as the pane's.
+fn capture_zone_timeline(
+    gpu: &Arc<GpuContext>,
+    timeline: &Arc<sapphire_timeline::Timeline>,
+    size: (u32, u32),
+    frames: &[u32],
+) -> (Stage<ViewShow>, Image) {
+    let mut stage =
+        stand_zone_fight(&Host::with_content_at(&editor_cook()), gpu, "ward-court").expect("the ward stands");
+    play_timeline(&mut stage, Arc::clone(timeline));
+    let at = std::cell::Cell::new(0);
+    let image = capture(&mut stage, &vec![size; frames.len()], |stage, round| {
+        play_frames(stage, frames[round] - at.get(), size);
+        at.set(frames[round]);
+    });
+    (stage, image)
+}
+
+/// The pane against a capture in the zone: 0 pixels apart, or temporal AA's one-code flicker within the bound two
+/// stands of the ward were measured to keep (4 codes in 24 pixels).
+#[track_caller]
+fn assert_zone_frames_agree(frame: &Image, shell: &Image, rect: egui::Rect, name: &str) {
+    let (most, count, all) = differences(frame, shell, rect, 1.0, 0);
+    println!("{name}: {count} of {all} pixels differ from a capture in the ward, by at most {most}");
+    if count > 0 {
+        let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        keep(&shell.cropped(rect), &format!("zone_pane_{slug}"));
+    }
+    assert!(count == 0 || (most <= 4 && count <= 24), "{name}: {count} pixels differ, by up to {most}");
+}
+
+/// The court gate plays in the Lantern Ward, in `ward-court`'s fight, the hero and the warden standing there: the
+/// pane at the warden's shot (frame 200) and on into the hero's (frame 360) is what a capture by the same route on a
+/// fresh stage draws, and nothing's built on a frame. Safe frames drawn over it move nothing of the stage's frame.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_zones_cutscene_plays_in_its_zone_as_a_capture_does() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut harness = timeline_harness_on(&painter, &root().join(COURT_GATE));
+    let mut view = StageView::default();
+    harness.state_mut().scrub_to(200);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let shown = timeline_shown(&mut harness);
+    assert_eq!(shown.fight, Some("ward-court"), "the first zone scenario that lists it");
+    let stage = view.stage().expect("stood");
+    assert_eq!(fight_builds_on_frames(stage), (0, 0, 0), "{}", stage.renderer.first_use_report());
+    // The hero at the court's checkpoint and the warden, the scenario's warrior, at its far end.
+    let heads =
+        ["hero", "foe"].map(|role| stage.show.fight.show.role_head(role).expect("stands in the ward"));
+    assert!(heads.iter().all(|head| (-95.0..-55.0).contains(&head.z)), "{heads:?}");
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let at_200 = painter.paint(&gpu, &harness);
+
+    harness.state_mut().scrub_to(360);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let at_360 = painter.paint(&gpu, &harness);
+    let (_, moved, _) = differences(&at_200.cropped(rect), &at_360, rect, 1.0, 0);
+    assert!(moved > 10_000, "the hero's shot is another: {moved} pixels differ");
+    let (capture_stage, frame) = capture_zone_timeline(&gpu, &shown.timeline, pixels, &[200]);
+    is_a_picture(&frame, "zone_timeline_200");
+    assert_zone_frames_agree(&frame, &at_200, rect, "at frame 200, the warden's shot");
+    assert_eq!(fight_builds_on_frames(&capture_stage), (0, 0, 0));
+    drop(capture_stage);
+    let (_, frame) = capture_zone_timeline(&gpu, &shown.timeline, pixels, &[200, 360]);
+    is_a_picture(&frame, "zone_timeline_360");
+    assert_zone_frames_agree(&frame, &at_360, rect, "at frame 360, the hero's shot");
+    let stage = view.stage().expect("stood");
+    assert_eq!(fight_builds_on_frames(stage), (0, 0, 0), "{}", stage.renderer.first_use_report());
+
+    // Safe frames are the pane's drawing over the stage's frame: the frame doesn't move, or draw again.
+    let drawn = read_texture(&gpu, view.frame().expect("drawn"));
+    let frames = view.frames();
+    harness.state_mut().run(Command::SafeFrames(true)).expect("safe frames");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(view.frames(), frames, "nothing drew again");
+    let again = read_texture(&gpu, view.frame().expect("drawn"));
+    assert_eq!(differences(&drawn, &again, egui::Rect::ZERO, 1.0, 0).1, 0, "the stage's frame is the same");
+    let framed = painter.paint(&gpu, &harness);
+    let (_, lines, _) = differences(&drawn, &framed, rect, 1.0, 0);
+    assert!(lines > 1_000, "the safe frames show over it: {lines} pixels");
+    harness.state_mut().run(Command::SafeFrames(false)).expect("no safe frames");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(view.frames(), frames, "nothing drew again");
+    let plain = painter.paint(&gpu, &harness);
+    assert_eq!(differences(&drawn, &plain, rect, 1.0, 0).1, 0, "and gone");
+}
+
+/// Exit test 9's clause (M6 T16b): a key moved and a key from view, saved, and the pane in the ward at the
+/// playhead is what a capture of the saved timeline in the ward draws; undo gives back the bytes and the frame.
+/// Nothing's built on a frame after the stand or after each edit.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn an_edited_zone_cutscene_shows_what_a_capture_of_it_saved_does() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("zone_keys");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    harness.state_mut().scrub_to(200);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(fight_builds_on_frames(view.stage().expect("stood")), (0, 0, 0), "after the stand");
+    let original = std::fs::read_to_string(&path).expect("the copy");
+    let first = timeline_shown(&mut harness).timeline;
+    // A save's notice can move the pane: each frame is read where the pane is when it's painted.
+    let pane = |harness: &mut Harness<'_, Editor>| {
+        let rect = harness.state_mut().viewport().rect().expect("shown");
+        (rect, on_pixels(rect, 1.0).1)
+    };
+    let (rect, _) = pane(&mut harness);
+    let before = painter.paint(&gpu, &harness).cropped(rect);
+
+    let edits = [
+        r#"Begin("move a key"), MoveKey(key: (lane: Camera, index: 3), to: 290), End"#,
+        "KeyFromView(view: (eye: (1.0, 1.6, -82.0), look_at: (0.0, 1.85, -89.5), fov_degrees: 38.0), at: 200), Save",
+    ];
+    for edit in edits {
+        let script = Script::parse(&format!("(version: 1, commands: [{edit}])")).expect("a script");
+        harness.state_mut().run_script(&script).expect("the edit lands");
+        settle(&mut harness, &mut view, &gpu, &painter);
+        let stage = view.stage().expect("stood");
+        assert_eq!(
+            fight_builds_on_frames(stage),
+            (0, 0, 0),
+            "after {edit}: {}",
+            stage.renderer.first_use_report()
+        );
+    }
+    let shell = painter.paint(&gpu, &harness);
+    let (rect, pixels) = pane(&mut harness);
+    let saved = std::fs::read_to_string(&path).expect("saved");
+    assert_ne!(saved, original);
+    let timeline = Arc::new(
+        sapphire_timeline::TimelineDocument::from_ron(&saved).expect("reads").cook().expect("cooks"),
+    );
+    let (capture_stage, frame) = capture_zone_timeline(&gpu, &timeline, pixels, &[200]);
+    is_a_picture(&frame, "zone_timeline_keys_200");
+    assert_zone_frames_agree(&frame, &shell, rect, "edited, at frame 200");
+    assert_eq!(fight_builds_on_frames(&capture_stage), (0, 0, 0));
+    drop(capture_stage);
+    let (_, unedited) = capture_zone_timeline(&gpu, &first, pixels, &[200]);
+    let (_, moved, _) = differences(&frame, &unedited, egui::Rect::ZERO, 1.0, 0);
+    assert!(moved > 10_000, "the key from view shows: {moved} pixels differ from the file as it was");
+
+    let script = Script::parse("(version: 1, commands: [Undo, Undo, Save])").expect("a script");
+    harness.state_mut().run_script(&script).expect("the undos land");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(std::fs::read_to_string(&path).expect("saved"), original, "undo gives back the bytes");
+    let undone = painter.paint(&gpu, &harness);
+    let (rect, pixels) = pane(&mut harness);
+    let (_, frame) = capture_zone_timeline(&gpu, &first, pixels, &[200]);
+    assert_zone_frames_agree(
+        &frame,
+        &undone,
+        rect,
+        "undone, at frame 200, against a capture of the file as it was",
+    );
+    if (before.width, before.pixels.len()) == (frame.width, frame.pixels.len()) {
+        let (_, count, _) = differences(&frame, &before, egui::Rect::ZERO, 1.0, 0);
+        println!("undone, against the pane before the edits: {count} pixels differ");
+    }
+    assert_eq!(fight_builds_on_frames(view.stage().expect("stood")), (0, 0, 0), "after the undo");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pilot's camera on the timeline's frame: its matrices and place.
+fn pilot_frame_camera(view: &mut StageView, pixels: (u32, u32)) -> sapphire_render::CameraData {
+    let aspect = pixels.0 as f32 / pixels.1 as f32;
+    view.stage().expect("stood").scene.camera().camera_data(aspect)
+}
+
+/// Piloting (M6 T16b): the view turned off the timeline's camera at frame 200, in the warden's shot, keyed by Camera
+/// key from view, and the timeline played to that key's time with piloting off on a fresh stage, frames a camera
+/// whose view and projection and place are the pilot's to 1e-4. The key lies past the camera's blend in.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_camera_key_from_the_pilots_view_frames_what_the_pilot_saw() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("pilot_key");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    harness.state_mut().scrub_to(200);
+    harness.state_mut().run(Command::PilotCamera(true)).expect("piloting");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let from = rect.center() + egui::vec2(-150.0, 80.0);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(120.0, -30.0));
+    harness.step();
+    harness.drop_at(from + egui::vec2(120.0, -30.0));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let pilot = harness.state_mut().viewport().pilot().expect("the pilot's view");
+    let seen = pilot_frame_camera(&mut view, pixels);
+    assert!(seen.position.distance(pilot.eye()) < 1e-4, "the frame's is the pilot's");
+
+    harness.get_by_label("Camera key from view").click();
+    harness.step();
+    harness.state_mut().run(Command::Save).expect("saved");
+    let saved = std::fs::read_to_string(&path).expect("saved");
+    let value = sapphire_timeline::TimelineDocument::from_ron(&saved).expect("reads");
+    let camera = value.camera.as_ref().expect("a camera");
+    let key = camera.keys.iter().find(|key| key.at == 200.0 / 60.0).expect("a key at frame 200");
+    assert!(key.at > camera.blend_in, "past the blend in");
+    harness.state_mut().run(Command::PilotCamera(false)).expect("not piloting");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert!(view.stage().expect("stood").show.outside.is_none(), "the timeline's camera is the view");
+    let played = pilot_frame_camera(&mut view, pixels);
+    let mut summed = 0.0_f32;
+    (0..200).for_each(|_| summed += 1.0 / sapphire_editor::app::RATE);
+    println!("the pane's frames sum to {summed} s at frame 200, the key's at {} s", key.at);
+    println!("pilot {:?} {:?}\nplayed {:?} {:?}", seen.position, seen.view, played.position, played.view);
+    assert!(
+        played.position.abs_diff_eq(seen.position, 1e-4),
+        "{} against {}",
+        played.position,
+        seen.position
+    );
+    assert!(played.view.abs_diff_eq(seen.view, 1e-4), "{} against {}", played.view, seen.view);
+    assert!(played.proj.abs_diff_eq(seen.proj, 1e-4), "{} against {}", played.proj, seen.proj);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drag of a selected camera key's target in the pilot's view, as a hand does it: a press, ten moves, a release,
+/// from where `from` is on screen to where `to` is.
+fn drag_between(harness: &mut Harness<'_, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for step in 1..=10 {
+        harness.hover_at(from.lerp(to, step as f32 / 10.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.step();
+}
+
+/// The gizmo on a camera key's targets in the pilot's view (M6 T16b): a drag of its look-at's arrow, of its focus
+/// point's and of its focus distance's ball is each one undo step and writes only its field, on the bytes.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_camera_keys_targets_drag_one_field_each_as_one_undo() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("pilot_targets");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    // The warden's shot at frame 200, a camera key added there focused 3 m out, selected; the pilot's view turned off
+    // to its side. (At frame 150, the key at 2.5 s, the pane's frames sum to just short of it and frame the shot before.)
+    let script = Script::parse(
+        r#"(version: 1, commands: [
+            Scrub(200), AddKey(lane: Focus, name: None, at: 200),
+            SetProperty(path: "camera?.keys[3].focus?.on[0]", value: "3.0"), PilotCamera(true),
+        ])"#,
+    )
+    .expect("a script");
+    harness.state_mut().run_script(&script).expect("it lands");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let from = rect.left_center() + egui::vec2(40.0, 0.0);
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(280.0, 40.0));
+    harness.step();
+    harness.drop_at(from + egui::vec2(280.0, 40.0));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let text = |harness: &Harness<'_, Editor>| harness.state().current().expect("a file").text().to_owned();
+    let focused = text(&harness);
+    assert!(focused.contains("on: Distance(3.0)"), "{focused}");
+    let key = |harness: &Harness<'_, Editor>| {
+        let value = sapphire_timeline::TimelineDocument::from_ron(&text(harness)).expect("reads");
+        value.camera.expect("a camera").keys.swap_remove(3)
+    };
+    let changed = |before: &str, after: &str| -> Vec<(String, String)> {
+        let (before, after): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+        assert_eq!(before.len(), after.len(), "the same lines");
+        before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    };
+    let one_undo = |harness: &mut Harness<'_, Editor>, view: &mut StageView, then: &str| {
+        harness.state_mut().run(Command::Undo).expect("undone");
+        settle(harness, view, &gpu, &painter);
+        assert_eq!(text(harness), then, "one undo");
+    };
+
+    // The look-at, up its arrow.
+    let look_at = sapphire_math::Vec3::from(key(&harness).look_at);
+    drag_arrow(&mut harness, look_at, Axis::Y, 0.4);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let moved = key(&harness);
+    assert!((moved.look_at[1] - look_at.y - 0.4).abs() < 0.05, "{:?}", moved.look_at);
+    assert_eq!((moved.look_at[0], moved.look_at[2]), (look_at.x, look_at.z), "only its height");
+    let lines = changed(&focused, &text(&harness));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].0.contains("look_at:"), "{lines:?}");
+    one_undo(&mut harness, &mut view, &focused);
+
+    // The focus's distance, its ball pulled a metre further out along the key's view.
+    let (eye, ahead) =
+        (sapphire_math::Vec3::from(moved.eye), (look_at - sapphire_math::Vec3::from(moved.eye)).normalize());
+    let camera = *harness.state_mut().viewport().camera().expect("a frame's camera");
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let at = |metres: f32| camera.to_screen(eye + ahead * metres, rect).expect("in front");
+    drag_between(&mut harness, at(3.0), at(4.0));
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let Some(sapphire_timeline::FocusOn::Distance(far)) = key(&harness).focus.map(|focus| focus.on) else {
+        panic!("a distance")
+    };
+    assert!((far - 4.0).abs() < 0.1, "{far}");
+    let lines = changed(&focused, &text(&harness));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].1, lines[0].0.replacen("Distance(3.0)", &format!("Distance({far:?})"), 1), "only it");
+    one_undo(&mut harness, &mut view, &focused);
+
+    // A focus on a point, up its arrow.
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: "camera?.keys[3].focus?.on".to_owned(),
+            value: "Point((0.5, 1.5, -87.0))".to_owned(),
+        })
+        .expect("a point");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let pointed = text(&harness);
+    drag_arrow(&mut harness, sapphire_math::Vec3::new(0.5, 1.5, -87.0), Axis::Y, 0.3);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let Some(sapphire_timeline::FocusOn::Point(point)) = key(&harness).focus.map(|focus| focus.on) else {
+        panic!("a point")
+    };
+    assert!((point[1] - 1.8).abs() < 0.05 && point[0] == 0.5 && point[2] == -87.0, "{point:?}");
+    let lines = changed(&pointed, &text(&harness));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(key(&harness).look_at, moved_back(&focused), "the look-at stays");
+    one_undo(&mut harness, &mut view, &pointed);
+    let stage = view.stage().expect("stood");
+    assert!(stage.show.shot.is_some(), "the key's marks are drawn");
+    assert_eq!(fight_builds_on_frames(stage), (0, 0, 0), "{}", stage.renderer.first_use_report());
+
+    // Piloting stopped in the middle of a drag ends its gesture: the next edit is an undo step of its own.
+    let look_at = sapphire_math::Vec3::from(key(&harness).look_at);
+    let (from, to) =
+        (on_arrow(&mut harness, look_at, Axis::Y, 0.0), on_arrow(&mut harness, look_at, Axis::Y, 0.4));
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for step in 1..=5 {
+        harness.hover_at(from.lerp(to, step as f32 / 10.0));
+        harness.step();
+    }
+    harness.state_mut().run(Command::PilotCamera(false)).expect("not piloting");
+    harness.hover_at(to);
+    harness.step();
+    harness.drop_at(to);
+    harness.step();
+    let dragged = text(&harness);
+    assert_ne!(dragged, pointed, "the drag wrote before piloting stopped");
+    harness
+        .state_mut()
+        .run(Command::SetProperty {
+            path: "camera?.keys[3].roll_degrees".to_owned(),
+            value: "7.0".to_owned(),
+        })
+        .expect("a roll");
+    one_undo(&mut harness, &mut view, &dragged);
+    one_undo(&mut harness, &mut view, &pointed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// At a cut key's own frame (M6 T16b): the court gate cuts to the warden at 2.5 s, frame 150, where the pane's
+/// frames sum to just short of it (2.4999983 s) and show the shot before. Pilot turned on there with no input starts
+/// from the key the camera lane holds at the frame, the cut: its eye, look-at, field of view and roll, which the
+/// frame shows. Camera key from view then writes that key, at its time, with nothing changed of it past 1e-4 (its
+/// field of view to the bit), and played back with piloting off the frame's camera is the pilot's to 1e-4.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn at_a_cut_keys_own_frame_the_pilot_starts_from_its_shot() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("pilot_cut");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    harness.state_mut().scrub_to(150);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let original = std::fs::read_to_string(&path).expect("the copy");
+    let keys = sapphire_timeline::TimelineDocument::from_ron(&original)
+        .expect("reads")
+        .camera
+        .expect("a camera")
+        .keys;
+    let cut = keys.iter().position(|key| key.at == 2.5).expect("the cut at 2.5 s");
+    let held = keys[cut].clone();
+    assert_eq!(held.ease, sapphire_timeline::Ease::Cut);
+    let before = pilot_frame_camera(&mut view, pixels);
+    assert!(
+        before.position.distance(sapphire_math::Vec3::from(held.eye)) > 1.0,
+        "the pane shows the shot before"
+    );
+
+    harness.state_mut().run(Command::PilotCamera(true)).expect("piloting");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let (eye, look_at) = (sapphire_math::Vec3::from(held.eye), sapphire_math::Vec3::from(held.look_at));
+    let pilot = harness.state_mut().viewport().pilot().expect("the pilot's view");
+    assert!(pilot.eye().distance(eye) < 1e-4, "{} against {eye}", pilot.eye());
+    assert!(pilot.focus.distance(look_at) < 1e-4, "{} against {look_at}", pilot.focus);
+    assert!((pilot.fov_y - held.fov_degrees.to_radians()).abs() < 1e-6);
+    let seen = pilot_frame_camera(&mut view, pixels);
+    assert!(seen.position.distance(eye) < 1e-4, "the frame's is the key's");
+    let up = seen.view.inverse().transform_vector3(sapphire_math::Vec3::Y);
+    let rolled = sapphire_sequencer::looking(eye, look_at, held.roll_degrees) * sapphire_math::Vec3::Y;
+    assert!(up.distance(rolled) < 1e-4, "turned by the key's roll: {up} against {rolled}");
+
+    harness.get_by_label("Camera key from view").click();
+    harness.step();
+    harness.state_mut().run(Command::Save).expect("saved");
+    let saved = std::fs::read_to_string(&path).expect("saved");
+    let after =
+        sapphire_timeline::TimelineDocument::from_ron(&saved).expect("reads").camera.expect("a camera").keys;
+    assert_eq!(after.len(), keys.len(), "the cut's key is replaced, none added");
+    let key = &after[cut];
+    assert_eq!((key.at, key.roll_degrees, key.ease), (held.at, held.roll_degrees, held.ease));
+    assert_eq!(key.fov_degrees.to_bits(), held.fov_degrees.to_bits(), "its field of view's bytes");
+    assert!(sapphire_math::Vec3::from(key.eye).distance(eye) < 1e-4, "{:?}", key.eye);
+    assert!(sapphire_math::Vec3::from(key.look_at).distance(look_at) < 1e-4, "{:?}", key.look_at);
+
+    harness.state_mut().run(Command::PilotCamera(false)).expect("not piloting");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert!(view.stage().expect("stood").show.outside.is_none(), "the timeline's camera is the view");
+    let played = pilot_frame_camera(&mut view, pixels);
+    assert!(
+        played.position.abs_diff_eq(seen.position, 1e-4),
+        "{} against {}",
+        played.position,
+        seen.position
+    );
+    assert!(played.view.abs_diff_eq(seen.view, 1e-4), "{} against {}", played.view, seen.view);
+    assert!(played.proj.abs_diff_eq(seen.proj, 1e-4), "{} against {}", played.proj, seen.proj);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A camera key's target held as its timeline goes (M6 T16b): with Pilot on over the court gate, the look-at of the
+/// key added at frame 200, its fourth, dragged half way up its arrow, then another copy of the gate opened with the
+/// button still down and the drag carried on. That copy has a fourth camera key too, whose look-at the drag would
+/// otherwise write: nothing of it reaches the copy's text, the rest of the press doesn't turn the copy's pilot from
+/// its own key, and the first's gesture closed as it went, one undo taking it back to before the drag.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_pilots_target_held_as_its_timeline_goes_ends_its_drag() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("pilot_target_away");
+    let other = dir.join("other/court_gate.timeline.ron");
+    std::fs::create_dir_all(other.parent().expect("a folder")).expect("a folder");
+    std::fs::copy(&path, &other).expect("another copy of the court gate");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    let script = Script::parse(
+        "(version: 1, commands: [Scrub(200), AddKey(lane: Focus, name: None, at: 200), PilotCamera(true)])",
+    )
+    .expect("a script");
+    harness.state_mut().run_script(&script).expect("it lands");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let text = |harness: &Harness<'_, Editor>| harness.state().current().expect("a file").text().to_owned();
+    let added = text(&harness);
+    let look_at = sapphire_math::Vec3::from(moved_back(&added));
+    let (from, to) =
+        (on_arrow(&mut harness, look_at, Axis::Y, 0.0), on_arrow(&mut harness, look_at, Axis::Y, 0.4));
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for step in 1..=5 {
+        harness.hover_at(from.lerp(to, step as f32 / 10.0));
+        harness.step();
+    }
+    assert!(harness.state().current().expect("the gate").in_gesture(), "the drag under way");
+    let dragged = text(&harness);
+    assert_ne!(dragged, added, "the drag wrote");
+
+    harness.state_mut().open(&other);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    for step in 6..=10 {
+        harness.hover_at(from.lerp(to, step as f32 / 10.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.step();
+    let original = std::fs::read_to_string(&other).expect("the other copy");
+    assert_eq!(text(&harness), original, "nothing of the drag reaches the other timeline");
+    // Nor does it turn the copy's pilot, which still starts from its own key at its playhead, frame 0.
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let start = sapphire_timeline::TimelineDocument::from_ron(&original)
+        .expect("reads")
+        .camera
+        .expect("a camera")
+        .keys
+        .swap_remove(0);
+    assert_eq!(start.at, 0.0);
+    let (eye, look_at) = (sapphire_math::Vec3::from(start.eye), sapphire_math::Vec3::from(start.look_at));
+    let pilot = harness.state_mut().viewport().pilot().expect("the pilot's view over the copy");
+    assert!(
+        pilot.eye().distance(eye) < 1e-4,
+        "the rest of the press turned it: {} against {eye}",
+        pilot.eye()
+    );
+    assert!(pilot.focus.distance(look_at) < 1e-4, "{} against {look_at}", pilot.focus);
+    harness.state_mut().open(&path);
+    harness.run_steps(1);
+    assert!(!harness.state().current().expect("the gate").in_gesture(), "its gesture closed as it went");
+    assert_eq!(text(&harness), dragged, "what it moved stays");
+    harness.state_mut().run(Command::Undo).expect("undone");
+    assert_eq!(text(&harness), added, "one undo for the drag");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another timeline shown while piloting (M6 T16b): with Pilot on over the court gate's warden at frame 200, opening
+/// the square's look starts the pilot again from that timeline's own key at its playhead (frame 0, its first), not
+/// from the ward's view, and the frame shows it.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn another_timeline_opened_while_piloting_starts_from_its_own_key() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let (dir, path) = court_gate_copy("pilot_switch");
+    let mut harness = timeline_harness_on(&painter, &path);
+    let mut view = StageView::default();
+    harness.state_mut().scrub_to(200);
+    harness.state_mut().run(Command::PilotCamera(true)).expect("piloting");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let ward = harness.state_mut().viewport().pilot().expect("the pilot's view over the gate");
+
+    harness.state_mut().run(Command::Open(square_look_path())).expect("the square's look opens");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert!(harness.state().piloting(), "still piloting");
+    let text = std::fs::read_to_string(square_look_path()).expect("the square's look");
+    let keys =
+        sapphire_timeline::TimelineDocument::from_ron(&text).expect("reads").camera.expect("a camera").keys;
+    let held = &keys[0];
+    assert_eq!(held.at, 0.0, "its first key is on frame 0");
+    let (eye, look_at) = (sapphire_math::Vec3::from(held.eye), sapphire_math::Vec3::from(held.look_at));
+    assert!(ward.eye().distance(eye) > 10.0, "the ward's view is elsewhere: {}", ward.eye());
+    let pilot = harness.state_mut().viewport().pilot().expect("the pilot's view over the square");
+    assert!(pilot.eye().distance(eye) < 1e-4, "{} against {eye}", pilot.eye());
+    assert!(pilot.focus.distance(look_at) < 1e-4, "{} against {look_at}", pilot.focus);
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let seen = pilot_frame_camera(&mut view, pixels);
+    assert!(seen.position.distance(eye) < 1e-4, "the frame's is the key's: {}", seen.position);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The look-at of the camera key the test added to the court gate, its fourth, in `text`.
+fn moved_back(text: &str) -> [f32; 3] {
+    let value = sapphire_timeline::TimelineDocument::from_ron(text).expect("reads");
+    value.camera.expect("a camera").keys[3].look_at
 }
 
 /// What the sequencer costs against the editor's frame: a pass with its pane in front, Play's frames, and a scrub

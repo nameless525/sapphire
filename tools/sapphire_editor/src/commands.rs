@@ -28,7 +28,7 @@ use crate::game::GameTarget;
 use crate::handles::{Axes, GizmoMode, Handle};
 use crate::look::{LookShot, Side};
 use crate::screen::{Aspect, StandIn};
-use crate::sequence::{KeyRef, Lane};
+use crate::sequence::{KeyRef, Lane, View};
 use crate::shell::Pane;
 
 /// What a script's `version` must say.
@@ -249,6 +249,22 @@ pub enum Command {
     AddKey { lane: Lane, name: Option<String>, at: u32 },
     /// Removes a key of the current timeline: from the focus lane, its camera key's focus.
     RemoveKey(KeyRef),
+    /// Plays the current timeline in the fight of a scenario that stands in a zone and lists it, by the scenario's
+    /// name (M6 T16b): the first such is the one a timeline plays in until another is picked. Refused for one that
+    /// doesn't list it.
+    TimelineFight(String),
+    /// Hands the view over the current timeline's stage to the pilot, starting from the camera key on the playhead's
+    /// frame, or from the one the camera lane holds there (`sequence::pilot_start`), or gives it back to the
+    /// timeline's camera (M6 T16b). A drag on the viewport turns the pilot, a
+    /// scroll moves it nearer, and nothing of the document changes.
+    PilotCamera(bool),
+    /// Writes `view`, the pilot's, into the current timeline's camera lane at frame `at`, the playhead's (M6 T16b):
+    /// the key on that frame takes its eye, look-at and field of view, keeping its roll, ease and focus, or a key
+    /// is added there holding the lane's. One step of undo.
+    KeyFromView { view: View, at: u32 },
+    /// Draws safe frames over the viewport (M6 T16b): a wide 16:9's, a phone's 19.5:9 and a tablet's 4:3, each with
+    /// its title-safe inset. egui's, over the pane: no stage's frame holds them.
+    SafeFrames(bool),
     /// Previews the current screen at an aspect.
     Aspect(Aspect),
     /// Previews the current screen in a language: `en` or `ja`.
@@ -450,6 +466,10 @@ impl Command {
             Self::MoveKey { .. } => "MoveKey",
             Self::AddKey { .. } => "AddKey",
             Self::RemoveKey(_) => "RemoveKey",
+            Self::TimelineFight(_) => "TimelineFight",
+            Self::PilotCamera(_) => "PilotCamera",
+            Self::KeyFromView { .. } => "KeyFromView",
+            Self::SafeFrames(_) => "SafeFrames",
             Self::Aspect(_) => "Aspect",
             Self::Language(_) => "Language",
             Self::StandIn { .. } => "StandIn",
@@ -619,6 +639,12 @@ const COMMANDS: &[Registered] = registry! {
         "Moves a key of the timeline to a frame, as a drag in the sequencer does";
     "AddKey", "AddKey(lane: Camera, name: None, at: 0)", None, "Adds a key to a lane of the timeline at a frame";
     "RemoveKey", "RemoveKey((lane: Camera, index: 0))", None, "Removes a key of the timeline";
+    "TimelineFight", r#"TimelineFight("ward-court")"#, None,
+        "Plays the timeline in the fight of a zone's scenario that lists it";
+    "PilotCamera", "PilotCamera(true)", None, "Flies the view over the timeline from its camera, or gives it back";
+    "KeyFromView", "KeyFromView(view: (eye: (0.0, 2.0, 5.0), look_at: (0.0, 1.5, 0.0), fov_degrees: 40.0), at: 0)",
+        None, "Keys the pilot's view into the timeline's camera at a frame";
+    "SafeFrames", "SafeFrames(true)", None, "Draws safe frames over the viewport";
     "Aspect", "Aspect(Wide)", None, "Previews the screen at an aspect";
     "Language", r#"Language("en")"#, None, "Previews the screen in a language";
     "StandIn", r#"StandIn(path: "", value: Number(0.0))"#, None, "Has a screen's path read a value";

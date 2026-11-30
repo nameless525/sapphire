@@ -28,9 +28,10 @@
 
 use bevy_reflect::PartialReflect;
 use sapphire_assets::rig::ExpressionPreset;
+use sapphire_timeline::document::MAX_COORDINATE;
 use sapphire_timeline::{
-    CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceKey, FocusKey, FocusOn, LookKey, PlaceKey, PlayRange,
-    PostParameter, ScalarKey, SubtitleKey, TimelineDocument,
+    CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceKey, FocusKey, FocusOn, LookKey, MAX_FOCUS_RANGE,
+    PlaceKey, PlayRange, PostParameter, ScalarKey, SubtitleKey, TimelineDocument,
 };
 use serde::{Deserialize, Serialize};
 
@@ -725,6 +726,177 @@ fn held_focus(from: Option<&FocusKey>, to: Option<&FocusKey>, share: f32) -> Opt
     (focus.blur > 0.0).then_some(focus)
 }
 
+/// A view as a camera key frames it (M6 T16b): where it stands, what it looks at, and its full vertical field of view
+/// in degrees. What "Camera key from view" takes from the pilot.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub eye: [f32; 3],
+    pub look_at: [f32; 3],
+    pub fov_degrees: f32,
+}
+
+/// The camera key the camera lane holds at `frame`, as [`added`] would add it there: what the timeline frames at
+/// the playhead, which piloting starts from on a frame with no key of its own ([`pilot_start`]). `None` with no
+/// camera track or no keys.
+#[must_use]
+pub fn held_shot(document: &TimelineDocument, frame: u32) -> Option<CameraKey> {
+    let keys = &document.camera.as_ref()?.keys;
+    (!keys.is_empty()).then(|| {
+        let at = seconds_of(frame);
+        held_camera(keys, at, keys.partition_point(|key| key.at < at))
+    })
+}
+
+/// The camera key on `frame`, by its place: one whose time is that frame's, to the nearest whole frame.
+#[must_use]
+pub fn camera_key_on(document: &TimelineDocument, frame: u32) -> Option<usize> {
+    let keys = &document.camera.as_ref()?.keys;
+    keys.iter().position(|key| frame_of(key.at) == frame)
+}
+
+/// The camera key piloting starts from at `frame` (M6 T16b): the key on that frame, as it is, so a key from a view
+/// nobody moved writes it back unchanged, even at a time off a whole frame; with none there, the one the camera lane
+/// holds ([`held_shot`]). `None` with no camera track or no keys.
+#[must_use]
+pub fn pilot_start(document: &TimelineDocument, frame: u32) -> Option<CameraKey> {
+    match camera_key_on(document, frame) {
+        Some(index) => document.camera.as_ref().map(|camera| camera.keys[index].clone()),
+        None => held_shot(document, frame),
+    }
+}
+
+/// "Camera key from view" at `frame` (M6 T16b): the camera key on that frame takes `view`'s eye, look-at and field
+/// of view, keeping its time, roll, ease and focus, a number at a time; with none there, a key is added as
+/// [`added`] adds one, holding the lane's roll, ease and focus there, with `view`'s three. Each number is the
+/// nearest `f32`, spelled shortest, as a drag's time is. Refused for a view that isn't numbers or past the end.
+pub fn from_view(document: &TimelineDocument, frame: u32, view: &View) -> Result<Planned, String> {
+    ready(document)?;
+    let numbers = view.eye.iter().chain(&view.look_at).chain([&view.fov_degrees]);
+    if !numbers.into_iter().all(|value| value.is_finite()) {
+        return Err("a view's eye, look-at and field of view must be numbers".to_owned());
+    }
+    let list = Lane::Camera.list(document)?;
+    let Some(index) = camera_key_on(document, frame) else {
+        let mut planned = added(document, &Lane::Camera, frame, None)?;
+        let (Some(Write::Insert { at, .. }), Some(camera)) =
+            (planned.writes.first(), &mut planned.after.camera)
+        else {
+            unreachable!("a camera key is added by one insert");
+        };
+        let key = &mut camera.keys[*at];
+        (key.eye, key.look_at) = (view.eye, view.look_at);
+        key.fov_degrees = kept_fov(key.fov_degrees, view.fov_degrees);
+        let key = key.clone();
+        let at = *at;
+        return checked(vec![Write::Insert { list, at, value: Box::new(key) }], planned.after);
+    };
+    let mut after = document.clone();
+    let key = &mut after.camera.as_mut().expect("its lane's list was found").keys[index];
+    (key.eye, key.look_at) = (view.eye, view.look_at);
+    let fov = kept_fov(key.fov_degrees, view.fov_degrees);
+    let path = format!("{list}[{index}]");
+    let mut writes = point_writes(&format!("{path}.eye"), view.eye);
+    writes.extend(point_writes(&format!("{path}.look_at"), view.look_at));
+    if fov.to_bits() != key.fov_degrees.to_bits() {
+        key.fov_degrees = fov;
+        writes.push(Write::Literal { path: format!("{path}.fov_degrees"), literal: spelled(fov) });
+    }
+    checked(writes, after)
+}
+
+/// How near a view's field of view is to a key's to be the key's own, in degrees: the pilot never changes it, and a
+/// camera's projection gives it back an `f32`'s rounding off (30 as 30.000002).
+const SAME_FOV_DEGREES: f32 = 1e-5;
+
+/// The field of view a key from view writes over `kept`: `kept` itself, to the bit, unless `view`'s differs from it
+/// by more than [`SAME_FOV_DEGREES`].
+fn kept_fov(kept: f32, view: f32) -> f32 {
+    if (view - kept).abs() <= SAME_FOV_DEGREES { kept } else { view }
+}
+
+/// A point's three numbers, each by its own path, as a whole `[f32; 3]` can't be set by reflection.
+fn point_writes(path: &str, point: [f32; 3]) -> Vec<Write> {
+    (0..3)
+        .map(|axis| Write::Literal { path: format!("{path}[{axis}]"), literal: spelled(point[axis]) })
+        .collect()
+}
+
+/// What the gizmo moves of a camera key (M6 T16b): its look-at, its focus's point, or its focus's distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    LookAt,
+    FocusPoint,
+    FocusDistance,
+}
+
+impl Target {
+    /// The nearest a focus's distance is dragged to: 5 cm in front of the eye, as the timeline takes none at or behind
+    /// it.
+    pub const NEAREST_FOCUS: f32 = 0.05;
+
+    /// The nearest a look-at is dragged to its key's eye, squared, summed as the timeline's check sums it: a
+    /// millimetre, as the timeline takes no key that looks at where it stands.
+    const NEAREST_LOOK_AT_SQUARED: f32 = 1e-6;
+
+    /// The targets camera key `key` has to drag: its look-at, and its focus's point or distance; a focus on a
+    /// role's head follows the role, and has none.
+    #[must_use]
+    pub fn of(key: &CameraKey) -> Vec<Self> {
+        let focus = key.focus.as_ref().and_then(|focus| match focus.on {
+            FocusOn::Point(_) => Some(Self::FocusPoint),
+            FocusOn::Distance(_) => Some(Self::FocusDistance),
+            FocusOn::Role(_) => None,
+        });
+        std::iter::once(Self::LookAt).chain(focus).collect()
+    }
+
+    /// The `SetProperty` paths and values that put this target of camera key `index` at `value`, a point's three
+    /// numbers or a distance's one, each the nearest `f32` spelled shortest: only those that change, so a drag
+    /// writes only its field, and only what moved of it. Each is held to what the timeline's check takes, so a drag
+    /// never leaves the timeline refusing to cook: a distance to [`Self::NEAREST_FOCUS`] to [`MAX_FOCUS_RANGE`], a
+    /// point's numbers to within [`MAX_COORDINATE`] of the origin, and a look-at that would land within a millimetre
+    /// of the key's eye writes nothing, the look-at staying where it was.
+    #[must_use]
+    pub fn writes(self, key: &CameraKey, index: usize, value: [f32; 3]) -> Vec<(String, String)> {
+        let value = match self {
+            Self::FocusDistance => [value[0].clamp(Self::NEAREST_FOCUS, MAX_FOCUS_RANGE), 0.0, 0.0],
+            Self::LookAt | Self::FocusPoint => {
+                value.map(|number| number.clamp(-MAX_COORDINATE, MAX_COORDINATE))
+            }
+        };
+        let path = format!("camera?.keys[{index}]");
+        let (path, now): (String, Vec<f32>) = match (self, key.focus.as_ref().map(|focus| &focus.on)) {
+            (Self::LookAt, _) => {
+                let along: f32 = (0..3)
+                    .map(|axis| {
+                        let distance = value[axis] - key.eye[axis];
+                        distance * distance
+                    })
+                    .sum();
+                if along < Self::NEAREST_LOOK_AT_SQUARED {
+                    return Vec::new();
+                }
+                (format!("{path}.look_at"), key.look_at.to_vec())
+            }
+            (Self::FocusPoint, Some(FocusOn::Point(point))) => {
+                (format!("{path}.focus?.on[0]"), point.to_vec())
+            }
+            (Self::FocusDistance, Some(FocusOn::Distance(distance))) => {
+                return if *distance == value[0] {
+                    Vec::new()
+                } else {
+                    vec![(format!("{path}.focus?.on[0]"), spelled(value[0]))]
+                };
+            }
+            _ => return Vec::new(),
+        };
+        (0..3)
+            .filter(|&axis| now[axis] != value[axis])
+            .map(|axis| (format!("{path}[{axis}]"), spelled(value[axis])))
+            .collect()
+    }
+}
+
 /// Where a look track looks at `at`: nothing before its first key, or from a key that hands the look back; between
 /// two that look somewhere, by the second's ease; up to one that hands back, where the one before looks.
 fn held_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
@@ -962,6 +1134,190 @@ mod tests {
         assert_eq!(taken.after, document, "the key stays, without its focus");
         let none = removed(&document, &KeyRef { lane: Lane::Focus, index: 0 }).unwrap_err();
         assert!(none.contains("has no focus"), "{none}");
+    }
+
+    /// "Camera key from view" (M6 T16b) on the key at 3 s writes its eye, look-at and field of view a number at a
+    /// time and keeps its roll, ease and focus; between keys it adds one that holds the lane's roll and ease there,
+    /// with the view's three. Played to that key's time, the shot is the view's.
+    #[test]
+    fn a_key_from_view_replaces_the_keys_shot_or_adds_one() {
+        let document = focused();
+        let view = View { eye: [0.25, 1.75, -2.5], look_at: [0.1, 1.3, 0.2], fov_degrees: 33.5 };
+        let on_key = from_view(&document, 180, &view).expect("the key at 3 s");
+        let literals: Vec<(String, String)> = on_key
+            .writes
+            .iter()
+            .map(|write| match write {
+                Write::Literal { path, literal } => (path.clone(), literal.clone()),
+                other => panic!("only numbers: {other:?}"),
+            })
+            .collect();
+        let expected: Vec<(String, String)> = [
+            ("eye[0]", "0.25"),
+            ("eye[1]", "1.75"),
+            ("eye[2]", "-2.5"),
+            ("look_at[0]", "0.1"),
+            ("look_at[1]", "1.3"),
+            ("look_at[2]", "0.2"),
+            ("fov_degrees", "33.5"),
+        ]
+        .map(|(path, literal)| (format!("camera?.keys[2].{path}"), literal.to_owned()))
+        .into();
+        assert_eq!(literals, expected);
+        let (before, after) =
+            (&document.camera.as_ref().unwrap().keys[2], &on_key.after.camera.as_ref().unwrap().keys[2]);
+        assert_eq!(
+            (after.at, after.roll_degrees, after.ease, &after.focus),
+            (before.at, 4.0, Ease::Cut, &before.focus)
+        );
+        assert_eq!((after.eye, after.look_at, after.fov_degrees), (view.eye, view.look_at, view.fov_degrees));
+
+        let between = from_view(&document, 100, &view).expect("a new key");
+        assert!(matches!(between.writes[..], [Write::Insert { at: 1, .. }]), "{:?}", between.writes);
+        let held = held_shot(&document, 100).expect("a shot");
+        let added = &between.after.camera.as_ref().unwrap().keys[1];
+        assert_eq!(
+            *added,
+            CameraKey { eye: view.eye, look_at: view.look_at, fov_degrees: view.fov_degrees, ..held }
+        );
+        let mut player =
+            TimelinePlayer::new(Arc::new(between.after.cook().expect("it cooks")), Origin::default());
+        player.advance(seconds_of(100), None);
+        let shot = player.shot().expect("a shot");
+        assert!(shot.eye.distance(Vec3::from(view.eye)) < 1e-5, "{:?}", shot.eye);
+        assert!((shot.fov_y - view.fov_degrees.to_radians()).abs() < 1e-6);
+
+        let nothing = View { eye: [f32::NAN, 0.0, 0.0], ..view };
+        assert!(from_view(&document, 100, &nothing).unwrap_err().contains("must be numbers"));
+    }
+
+    /// A target's drag writes only the numbers of its field that change: a look-at's or a point's axes, a
+    /// distance's one number; a focus on a role has no target.
+    #[test]
+    fn a_target_writes_only_what_moved_of_its_field() {
+        let document = aimed("Point((0.0, 1.0, 0.0))", "Distance(5.0)");
+        let keys = &document.camera.as_ref().unwrap().keys;
+        assert_eq!(Target::of(&keys[0]), [Target::LookAt, Target::FocusPoint]);
+        assert_eq!(Target::of(&keys[1]), [Target::LookAt, Target::FocusDistance]);
+        assert_eq!(Target::of(&focused().camera.unwrap().keys[0]), [Target::LookAt]);
+        let pair = |path: &str, value: &str| (path.to_owned(), value.to_owned());
+        assert_eq!(
+            Target::LookAt.writes(&keys[0], 0, [0.5, 1.4, 0.0]),
+            [pair("camera?.keys[0].look_at[0]", "0.5")]
+        );
+        assert_eq!(
+            Target::FocusPoint.writes(&keys[0], 0, [0.0, 1.25, -0.5]),
+            [
+                pair("camera?.keys[0].focus?.on[0][1]", "1.25"),
+                pair("camera?.keys[0].focus?.on[0][2]", "-0.5")
+            ]
+        );
+        assert_eq!(
+            Target::FocusDistance.writes(&keys[1], 1, [3.5, 0.0, 0.0]),
+            [pair("camera?.keys[1].focus?.on[0]", "3.5")]
+        );
+        assert!(Target::FocusDistance.writes(&keys[1], 1, [5.0, 0.0, 0.0]).is_empty());
+        assert!(Target::FocusPoint.writes(&keys[1], 1, [1.0, 1.0, 1.0]).is_empty(), "not its focus");
+    }
+
+    /// A target dragged past what the timeline's check takes writes the nearest it takes: a distance pulled to the
+    /// eye or behind it 5 cm in front of it, one pushed out to the focus's range, a point to within the bound on a
+    /// coordinate. Written, the timeline still checks and cooks.
+    #[test]
+    fn a_target_dragged_past_what_the_timeline_takes_is_held_to_it() {
+        let mut document = aimed("Point((0.0, 1.0, 0.0))", "Distance(5.0)");
+        let keys = document.camera.as_ref().unwrap().keys.clone();
+        let number =
+            |writes: &[(String, String)], at: usize| -> f32 { writes[at].1.parse().expect("a number") };
+        let behind = Target::FocusDistance.writes(&keys[1], 1, [-2.0, 0.0, 0.0]);
+        assert_eq!(behind[0].0, "camera?.keys[1].focus?.on[0]");
+        assert_eq!(number(&behind, 0), Target::NEAREST_FOCUS);
+        let beyond = Target::FocusDistance.writes(&keys[1], 1, [1e9, 0.0, 0.0]);
+        assert_eq!(number(&beyond, 0), MAX_FOCUS_RANGE);
+        let point = Target::FocusPoint.writes(&keys[0], 0, [2e7, 1.0, f32::NEG_INFINITY]);
+        assert_eq!(point.len(), 2, "{point:?}");
+        assert_eq!((number(&point, 0), number(&point, 1)), (MAX_COORDINATE, -MAX_COORDINATE));
+        let look = Target::LookAt.writes(&keys[1], 1, [0.0, -3e9, 0.0]);
+        assert!(look.iter().all(|(_, literal)| literal.parse::<f32>().unwrap().abs() <= MAX_COORDINATE));
+        // A look-at dragged onto the eye, within the millimetre the check refuses, stays; one just past it moves.
+        let eye = keys[1].eye;
+        assert!(Target::LookAt.writes(&keys[1], 1, [eye[0], eye[1], eye[2] + 5e-4]).is_empty());
+        let near = Target::LookAt.writes(&keys[1], 1, [eye[0], eye[1], eye[2] + 2e-3]);
+        assert!(!near.is_empty());
+
+        let camera = document.camera.as_mut().unwrap();
+        camera.keys[1].focus.as_mut().unwrap().on = FocusOn::Distance(number(&behind, 0));
+        camera.keys[0].focus.as_mut().unwrap().on =
+            FocusOn::Point([number(&point, 0), 1.0, number(&point, 1)]);
+        document.check().expect("it checks");
+        document.cook().expect("it cooks");
+        let camera = document.camera.as_mut().unwrap();
+        camera.keys[1].focus.as_mut().unwrap().on = FocusOn::Distance(number(&beyond, 0));
+        document.check().expect("it checks at the far end too");
+        let camera = document.camera.as_mut().unwrap();
+        for (path, literal) in &near {
+            let axis: usize = path[path.len() - 2..path.len() - 1].parse().expect("an axis");
+            camera.keys[1].look_at[axis] = literal.parse().expect("a number");
+        }
+        document.check().expect("it checks with its look-at 2 mm from its eye");
+    }
+
+    /// Piloting starts from the key on the playhead's frame, as it is (M6 T16b), even at a time off a whole frame,
+    /// where the shot the lane holds at the frame's time has moved on from it; off any key, from the shot the lane
+    /// holds. A key from that key's own numbers rewrites nothing of it.
+    #[test]
+    fn the_pilot_starts_from_the_frames_own_key() {
+        let text = CUTSCENE.replacen("(at: 2.5, eye:", "(at: 2.48, eye:", 1).replacen(
+            "ease: Cut)",
+            "ease: Linear)",
+            1,
+        );
+        let document = TimelineDocument::from_ron(&text).expect("it reads");
+        let key = document.camera.as_ref().unwrap().keys[1].clone();
+        assert_eq!(frame_of(key.at), 149);
+        let start = pilot_start(&document, 149).expect("a key");
+        assert_eq!(start, key);
+        let held = held_shot(&document, 149).expect("a shot");
+        assert!(Vec3::from(held.eye).distance(Vec3::from(key.eye)) > 0.01, "{held:?}");
+        assert_eq!(pilot_start(&document, 100), held_shot(&document, 100));
+
+        let view = View { eye: key.eye, look_at: key.look_at, fov_degrees: key.fov_degrees };
+        let written = from_view(&document, 149, &view).expect("the key on frame 149");
+        assert_eq!(written.after, document, "nothing of it changes");
+    }
+
+    /// A key from view keeps the key's field of view, to the bit, where the view's is the key's within 1e-5°, as a
+    /// camera's projection can give 30 back an `f32` off: it writes no number nobody changed.
+    #[test]
+    fn a_key_from_view_keeps_a_field_of_view_its_view_rounds() {
+        let document = focused();
+        let key = document.camera.as_ref().unwrap().keys[2].clone();
+        let view = View {
+            eye: [0.25, 1.75, -2.5],
+            look_at: [0.1, 1.3, 0.2],
+            fov_degrees: f32::from_bits(key.fov_degrees.to_bits() + 1),
+        };
+        assert_ne!(view.fov_degrees.to_bits(), key.fov_degrees.to_bits());
+        let on_key = from_view(&document, 180, &view).expect("the key at 3 s");
+        let paths: Vec<String> = on_key
+            .writes
+            .iter()
+            .map(|write| match write {
+                Write::Literal { path, .. } => path.clone(),
+                other => panic!("only numbers: {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths.len(), 6, "{paths:?}");
+        assert!(paths.iter().all(|path| !path.ends_with("fov_degrees")), "{paths:?}");
+        let after = &on_key.after.camera.as_ref().unwrap().keys[2];
+        assert_eq!(after.fov_degrees.to_bits(), key.fov_degrees.to_bits());
+
+        let held = held_shot(&document, 100).expect("a shot");
+        let near = View { fov_degrees: f32::from_bits(held.fov_degrees.to_bits() + 1), ..view };
+        assert_ne!(near.fov_degrees.to_bits(), held.fov_degrees.to_bits());
+        let between = from_view(&document, 100, &near).expect("a new key");
+        let added = &between.after.camera.as_ref().unwrap().keys[1];
+        assert_eq!(added.fov_degrees.to_bits(), held.fov_degrees.to_bits(), "{held:?}");
     }
 
     /// A drag writes only the key's time, snapped to frames: a span's two ends by the same frames.

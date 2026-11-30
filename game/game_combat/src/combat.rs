@@ -63,6 +63,7 @@ use std::sync::LazyLock;
 
 use sapphire_assets::AssetId;
 use sapphire_dialogue::ConditionId;
+use sapphire_gameplay::replay::document::ScenarioDocument;
 use sapphire_gameplay::replay::{
     ARCHITECTURE, ActionSource, ChecksumFile, Divergence, FightWorld, KindOfEnemy, LiveMoves, Played, Player,
     PreparedFight, RecordedTrail, Recording, Replay, ReplayCommand, ReplayError, RunStart, SCRIPTS, Scenario,
@@ -83,6 +84,22 @@ use crate::LOG_TARGET;
 pub static SCENARIOS: LazyLock<Vec<Scenario>> = LazyLock::new(|| {
     sapphire_script::scenarios::ALL.iter().map(|scenario| Scenario { zones: ZONES, ..*scenario }).collect()
 });
+
+/// The scenarios that stand their fight in a zone's document and list the timeline at `timeline` among those a run
+/// can play, in [`SCENARIOS`]' order (M6 T16b): where a zone's cutscene plays with its fighters at its places, as
+/// `ward-court` plays the court's gate. `timeline` is matched by its ending, so a path from anywhere names the file
+/// a scenario names from the repository's root.
+#[must_use]
+pub fn zone_scenarios_listing(timeline: &Path) -> Vec<&'static str> {
+    let lists = |document: &ScenarioDocument| {
+        document.zone.is_some() && document.timelines.iter().any(|listed| timeline.ends_with(listed))
+    };
+    SCENARIOS
+        .iter()
+        .filter(|scenario| scenario.document().is_some_and(lists))
+        .map(|scenario| scenario.name)
+        .collect()
+}
 
 /// The zones code builds that this build's scenarios can stand on: the benchmark's, under `dev`.
 #[cfg(feature = "dev")]
@@ -1711,6 +1728,24 @@ mod tests {
             let _ = fs::remove_file(&path);
             Self(path)
         }
+    }
+
+    /// A zone's cutscene finds the scenarios that stand its fight in the zone and list it, from wherever its path
+    /// starts (M6 T16b); a timeline no zone's scenario lists finds none.
+    #[test]
+    fn a_zones_timeline_finds_the_scenarios_that_play_it() {
+        let gate = Path::new("/somewhere/content/zones/lantern_ward/court_gate.timeline.ron");
+        assert_eq!(zone_scenarios_listing(gate), ["ward-court", "ward-run"]);
+        let relative = Path::new("content/zones/lantern_ward/court_gate.timeline.ron");
+        assert_eq!(zone_scenarios_listing(relative), ["ward-court", "ward-run"]);
+        let square = Path::new("/somewhere/content/sequences/square_look.timeline.ron");
+        assert_eq!(zone_scenarios_listing(square), Vec::<&str>::new());
+        let named_alike = Path::new("/somewhere/court_gate.timeline.ron");
+        assert_eq!(
+            zone_scenarios_listing(named_alike),
+            Vec::<&str>::new(),
+            "a path ends with a whole listed path"
+        );
     }
 
     impl Drop for Scratch {

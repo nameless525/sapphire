@@ -698,12 +698,21 @@ impl Editor {
         let zone = self.current_zone();
         let (documents, panel, asked, selection) =
             (&self.documents, &mut self.zone, &mut self.asked, &self.selection);
+        let (sequencer, current) = (&mut self.sequencer, self.current);
         self.viewport.ui(ui, |response, camera, rect| {
             panel.pointer(documents, zone, selection, response, camera, rect, asked)
+                || super::sequencer::target_pointer(
+                    sequencer, documents, current, response, camera, rect, asked,
+                )
         });
         if let Some(drawn) = self.zone.drawn_box() {
             let stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
             ui.painter().rect_stroke(drawn, 0.0, stroke, egui::StrokeKind::Middle);
+        }
+        if self.sequencer.safe_frames
+            && let Some(frame) = self.viewport.frame_rect()
+        {
+            crate::viewport::draw_safe_frames(ui.painter(), frame);
         }
         let play = self.viewport.take_asked_to_play();
         if play {

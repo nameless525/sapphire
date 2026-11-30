@@ -455,8 +455,10 @@ fn sample_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
     Some(lerp3(from, to, next.ease.eased(share)))
 }
 
-/// The rotation that turns +Z to `eye`'s way to `at`, with `roll` degrees about it, as a camera pose's does.
-fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
+/// The rotation that turns +Z to `eye`'s way to `at`, with `roll` degrees about it, as a camera pose's does: what a
+/// camera key frames, its side +X and its up +Y.
+#[must_use]
+pub fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
     let forward = (at - eye).normalize_or(Vec3::Z);
     // Straight up or down, world up says nothing about the side: use the view's nearest.
     let up = if forward.y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
@@ -466,12 +468,57 @@ fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
     (unrolled * Quat::from_rotation_z(roll.to_radians())).normalize()
 }
 
+/// How far `rotation`, a camera pose's (+Z its forward, +Y its up), is turned from upright about its backward, in
+/// radians: the roll a stage's orbit camera takes as its shake's (`OrbitCamera::set_shake`'s z), from the upright it
+/// looks with (`OrbitCamera::camera_data` looks with world up, +Y). Away from straight up or down that is the upright
+/// [`looking`] rolls from, so a shot of `roll` degrees gives minus `roll` in radians, away from a turn of half a
+/// circle; within a few degrees of vertical, where [`looking`] rolls from +Z's, it is what turns +Y's upright onto
+/// the shot. The one reckoning the arena's director and the editor's pilot share (M6 T16b).
+#[must_use]
+pub fn shake_roll(rotation: Quat) -> f32 {
+    let forward = rotation * Vec3::Z;
+    let right = forward.cross(Vec3::Y).normalize_or_zero();
+    let upright = right.cross(forward);
+    let up = rotation * Vec3::Y;
+    (-up.dot(right)).atan2(up.dot(upright))
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
     use sapphire_timeline::TimelineDocument;
 
     use super::*;
+
+    /// A shot's roll reads back as the shake that turns a camera looking with world up (+Y), as a stage's orbit
+    /// camera looks, onto the shot (M6 T16b): away from straight up or down, minus the roll in radians; within the
+    /// band where [`looking`] rolls from +Z's upright instead (|forward.y| > 0.999), still the turn from +Y's.
+    #[test]
+    fn a_shots_roll_reads_back_as_the_shakes() {
+        let eye = Vec3::new(1.0, 2.0, 3.0);
+        let rolls = [-170.0_f32, -4.0, 0.0, 3.0, 90.0, 179.0];
+        for at in [Vec3::new(4.0, 1.5, -6.0), Vec3::new(-2.0, 2.4, 3.5)] {
+            for roll in rolls {
+                let read = shake_roll(looking(eye, at, roll));
+                assert!((read + roll.to_radians()).abs() < 1e-4, "{roll} toward {at}: {read}");
+            }
+        }
+        // Near straight down (tipped toward +X, then toward -Z) and near straight up. World up's side is read off a
+        // view's lean from vertical, as little as a thousandth here, so an `f32` rotation's rounding turns it by
+        // about 1e-4.
+        for at in [Vec3::new(1.01, -8.0, 3.0), Vec3::new(1.0, -8.0, 2.7), Vec3::new(0.8, 12.0, 3.0)] {
+            let forward = (at - eye).normalize();
+            assert!(forward.y.abs() > 0.999, "{at} is in the band");
+            let side = Vec3::Y.cross(forward).normalize();
+            let upright = Quat::from_mat3(&Mat3::from_cols(side, forward.cross(side), forward));
+            for roll in rolls {
+                let shot = looking(eye, at, roll);
+                let shaken = upright * Quat::from_rotation_z(-shake_roll(shot));
+                let (up, wanted) = (shaken * Vec3::Y, shot * Vec3::Y);
+                assert!(up.distance(wanted) < 1e-3, "{roll} toward {at}: {up} against {wanted}");
+            }
+        }
+    }
 
     #[global_allocator]
     static GLOBAL: CountingAllocator<std::alloc::System> = CountingAllocator::new(std::alloc::System);

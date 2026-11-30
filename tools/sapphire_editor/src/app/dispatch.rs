@@ -401,6 +401,10 @@ impl Editor {
             Command::MoveKey { key, to } => self.move_key(key, *to),
             Command::AddKey { lane, name, at } => self.add_key(lane, name.as_deref(), *at),
             Command::RemoveKey(key) => self.remove_key(key),
+            Command::TimelineFight(scenario) => self.timeline_fight(scenario),
+            Command::PilotCamera(on) => self.pilot_camera(*on),
+            Command::KeyFromView { view, at } => self.key_from_view(view, *at),
+            Command::SafeFrames(on) => self.sequencer.safe_frames = *on,
             Command::Aspect(aspect) => self.preview_at(*aspect),
             Command::Language(language) => {
                 if !self.preview_in(language) {

@@ -708,13 +708,9 @@ fn blow_from(hit: &HitCue, by: Option<Vec3>, actor: &ActorView) -> Vec2 {
 }
 
 /// How far a view is turned about where it looks, from upright, as [`OrbitCamera::set_shake`] takes it:
-/// radians about its backward.
+/// radians about its backward: [`sapphire_sequencer::shake_roll`], which the editor's pilot shares (M6 T16b).
 fn roll_of(rotation: Quat) -> f32 {
-    let forward = rotation * sapphire_math::FORWARD;
-    let right = forward.cross(Vec3::Y).normalize_or_zero();
-    let upright = right.cross(forward);
-    let up = rotation * Vec3::Y;
-    (-up.dot(right)).atan2(up.dot(upright))
+    sapphire_sequencer::shake_roll(rotation)
 }
 
 /// Whether `view` is someone to fight, for someone of `side`: up, and not of that side.

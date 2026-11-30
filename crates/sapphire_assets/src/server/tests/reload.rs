@@ -132,6 +132,20 @@ fn a_changed_asset_reloads_behind_its_handle_and_its_dependents_follow() {
     assert!(server.take_changes().is_empty());
 }
 
+/// An asset's cooked hash is the mounted pack's, loaded or not: a remount that changes its bytes changes it, and
+/// leaves an unchanged one's as it was (M6 U12b, what a pushed audio pack's reload compares).
+#[test]
+fn a_cooked_hash_follows_the_pack_a_remount_mounts() {
+    let (mut server, source) = serve(character(), unlimited());
+    let before = [TEXTURE, MATERIAL, MESH].map(|asset| server.cooked_hash(id(asset)).unwrap());
+    source.insert("shared", character_pack(9, &same_material()));
+    server.remount("shared").unwrap();
+    let after = [TEXTURE, MATERIAL, MESH].map(|asset| server.cooked_hash(id(asset)).unwrap());
+    assert_ne!(after[0], before[0], "the texture's new bytes");
+    assert_eq!(after[1..], before[1..]);
+    assert_eq!(server.cooked_hash(id(99)), None, "no pack holds it");
+}
+
 /// A split texture's tail and levels each reload behind their handles, in the slots they were uploaded
 /// for, the tail before its level (M5 M3).
 #[test]

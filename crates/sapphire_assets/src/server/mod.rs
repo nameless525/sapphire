@@ -1279,6 +1279,14 @@ impl AssetServer {
         Some(self.mounts[mount].parts.entry(entry).kind)
     }
 
+    /// The hash of asset `id`'s bytes as the mounted pack that holds it has them (its table of contents' blake3 of
+    /// the decoded asset), whether loaded or not: what tells a copy taken out of the server before a remount from the
+    /// pack's version after it (M6 U12b's pushed audio). None if no mounted pack holds it.
+    pub fn cooked_hash(&self, id: AssetId) -> Option<[u8; 32]> {
+        let &(mount, entry) = self.index.get(&id)?;
+        Some(self.mounts[mount].parts.entry(entry).hash)
+    }
+
     /// A strong handle from a weak one, if its asset is still loaded. A weak handle is only an
     /// index and a generation, so one from another server may find an unrelated asset of its kind
     /// here; strong handles are checked against the server they came from.

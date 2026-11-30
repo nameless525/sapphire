@@ -125,8 +125,8 @@
 // the director. `arena-boss` plays a boss (M3 B3), just past the phase where it enrages, with its bar and
 // phase marks. `arena-captain` draws two kinds of enemy at once, each as itself (M3 B3b). `traverse-*` (M6 A16b)
 // stand the traversal course in the square as stone blocks (`--zone-blocks`), the only scenes that do, on the
-// director, whose climbing rig is what they show: a climb, a mantle and a glide. The course is a zone code
-// builds, so they play in the development sandbox (`dev: true`).
+// director, whose climbing rig frames the climb and the mantle and whose glide rig the glide (`Rig::Glide`,
+// M6 A20). The course is a zone code builds, so they play in the development sandbox (`dev: true`).
 // `color-vision-telegraph` alone shows the colour-vision view (`--color-vision`, M4 A5; off, every other
 // scene's, builds and draws nothing): an enemy's wind-up and its mark as a deuteranope sees them.
 //
@@ -1444,12 +1444,17 @@
                 dev: true,
                 ci_seconds: (lavapipe: 16.4, warp: 57.8),
             ),
-            // Gliding off the climbing wall's top, the town's roofs below (M6 A16b).
+            // Gliding off the climbing wall's top, the town's roofs below (M6 A16b), framed by the glide rig from
+            // behind and above (M6 A20). Its 32 frames step a tick each, 1049 to 1080, all in the glide (open from
+            // tick 1026): the graph, which the capture fast-forwards from its first state, needs ticks to pass to go
+            // through its takeoff into `glide`, and with every frame at one frozen tick it stayed in the takeoff's
+            // stride (A20's finding).
             (
                 name: "traverse-glide",
                 ticks: 1080,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-glide.sreplay",
-                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32"],
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
+                       "--capture-step", "1"],
                 dev: true,
                 ci_seconds: (lavapipe: 42.8, warp: 109.9),
             ),

@@ -1492,6 +1492,27 @@
                 dev: true,
                 ci_seconds: (lavapipe: 60.2, warp: 147.9),
             ),
+            // Her surface stroke played in place on look-dev (M6 A19), which needs no water drawn: the 48-tick
+            // `swim_surface` cycle's reach and pull, its 16 frames a tick apart from 25 to 40, one arm reaching
+            // up and forward by the head while the legs kick. Metal only.
+            (
+                name: "lookdev-swim-surface",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "swim_surface",
+                       "--clip-in-place", "--springs", "off", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "16", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 24.7, warp: 49.9),
+            ),
+            // Her stroke under the surface played in place (M6 A19): `swim_under`, the body level and both arms
+            // drawing back together. Metal only.
+            (
+                name: "lookdev-swim-under",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--clip", "swim_under",
+                       "--clip-in-place", "--springs", "off", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "16", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 13.2, warp: 62.9),
+            ),
             (
                 name: "materials-day",
                 ticks: 90,

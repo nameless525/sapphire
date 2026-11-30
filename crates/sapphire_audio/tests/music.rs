@@ -654,7 +654,9 @@ fn the_conversations_line_takes_a_ring_from_the_lowest_line() {
     let talk = SpeechRequest { line: LineKey::of("talk"), serial: 1, target: CueTarget::Flat, held: false };
     play_frame_speaking(&mut system, music, &[], Some(talk), &mut out);
     let waiting = system.speaking().expect("the line waits to speak");
-    assert_eq!(waiting.seconds, 0.0, "its playhead waits with it");
+    // Its playhead waits at its start, heard the output's latency later (M6 U15): not yet reaching the ear.
+    let latency = system.output_latency().total().as_secs_f32();
+    assert!((waiting.seconds + latency).abs() < 1e-6, "its playhead waits with it: {}", waiting.seconds);
     for _ in 0..6 {
         play_frame_speaking(&mut system, music, &[], Some(talk), &mut out);
     }

@@ -73,6 +73,9 @@ struct Shared {
     /// Whether a stream was refused the low-latency path it asked for: see
     /// [`DeviceStatus::low_latency_refused`].
     low_latency_refused: AtomicBool,
+    /// [`DeviceStatus::latency`] in nanoseconds, and [`DeviceStatus::latency_reported`]: the callback writes both.
+    latency_nanos: AtomicU64,
+    latency_reported: AtomicBool,
     /// What the stream's error callback last said, for the worker to log: it may be called on the
     /// audio thread, so it only ever tries the lock.
     last_error: Mutex<Option<cpal::Error>>,
@@ -161,6 +164,8 @@ impl Backend for CpalOutput {
             mix_nanos_max: AtomicU64::new(0),
             streams_opened: AtomicU32::new(0),
             low_latency_refused: AtomicBool::new(false),
+            latency_nanos: AtomicU64::new(0),
+            latency_reported: AtomicBool::new(false),
             last_error: Mutex::new(None),
         });
         Ok((Self { shared, opened: opened.ok(), worker: None }, sample_rate))
@@ -218,6 +223,8 @@ impl Output for CpalOutput {
             mix_nanos_max: shared.mix_nanos_max.load(Ordering::Relaxed),
             streams_opened: shared.streams_opened.load(Ordering::Relaxed),
             low_latency_refused: shared.low_latency_refused.load(Ordering::Relaxed),
+            latency: Duration::from_nanos(shared.latency_nanos.load(Ordering::Relaxed)),
+            latency_reported: shared.latency_reported.load(Ordering::Relaxed),
         }
     }
 }
@@ -414,9 +421,9 @@ where
 {
     let StreamParts { device, config, renderer, shared } = parts;
     let config = config.config();
-    let channels = config.channels;
+    let (channels, rate) = (config.channels, config.sample_rate);
     let data_shared = shared.clone();
-    let on_data = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+    let on_data = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
         let timer = Stopwatch::start();
         match renderer.try_lock() {
             Ok(mut renderer) => fill(&mut renderer, data, channels),
@@ -424,8 +431,12 @@ where
         }
         let nanos = timer.elapsed().as_nanos() as u64;
         let shared = &data_shared;
+        let frames = data.len() / usize::from(channels.max(1));
+        let (latency, reported) = heard_after(info.timestamp(), frames, rate);
+        shared.latency_nanos.store(latency.as_nanos() as u64, Ordering::Relaxed);
+        shared.latency_reported.store(reported, Ordering::Relaxed);
         shared.callbacks.fetch_add(1, Ordering::Relaxed);
-        shared.frames.fetch_add((data.len() / usize::from(channels.max(1))) as u64, Ordering::Relaxed);
+        shared.frames.fetch_add(frames as u64, Ordering::Relaxed);
         shared.mix_nanos.fetch_add(nanos, Ordering::Relaxed);
         shared.mix_nanos_max.fetch_max(nanos, Ordering::Relaxed);
     };
@@ -433,6 +444,23 @@ where
     device
         .build_output_stream(config, on_data, on_error, None)
         .map_err(|error| format!("can't open a stream: {error}"))
+}
+
+/// How long after a callback its first frame is heard (M6 U15), and whether the host said so: `timestamp`'s playback
+/// less its callback (cpal's CoreAudio adds the session's or the device's buffer and output latency, its AAudio reads
+/// the stream's presentation timestamp, and WASAPI and ALSA their own delays), held to at least the callback's own
+/// `frames` at `rate`, the device's block. Whether the host gave a figure at all: under a millisecond is none, as
+/// AAudio without a presentation timestamp yet stamps both ends with the time it asks, a microsecond apart, and the
+/// block stands alone. A figure under the block is held to it (the iOS Simulator's session says its IO buffer, a
+/// little under the frames each callback asks, and no output latency past it). Allocates nothing: it runs on the
+/// audio thread.
+fn heard_after(timestamp: cpal::OutputStreamTimestamp, frames: usize, rate: u32) -> (Duration, bool) {
+    const NO_FIGURE: Duration = Duration::from_millis(1);
+    let block = Duration::from_nanos(frames as u64 * 1_000_000_000 / u64::from(rate.max(1)));
+    match timestamp.playback.checked_duration_since(timestamp.callback) {
+        Some(latency) if latency >= NO_FIGURE => (latency.max(block), true),
+        _ => (block, false),
+    }
 }
 
 /// What a stream's error callback does with `error`, which may come on the audio thread itself.
@@ -770,6 +798,8 @@ mod tests {
             mix_nanos_max: AtomicU64::new(0),
             streams_opened: AtomicU32::new(0),
             low_latency_refused: AtomicBool::new(false),
+            latency_nanos: AtomicU64::new(0),
+            latency_reported: AtomicBool::new(false),
             last_error: Mutex::new(None),
         })
     }
@@ -807,18 +837,23 @@ mod tests {
             Ok(Self { device, renderer, shared, _backend: backend })
         }
 
-        /// What the device would be given for `frames` frames of `T`s.
+        /// What the device would be given for `frames` frames of `T`s, by a host that says nothing of when they're
+        /// heard.
         fn callback<T: SizedSample>(&self, frames: usize) -> Vec<T> {
+            self.callback_heard(frames, Duration::ZERO)
+        }
+
+        /// What the device would be given for `frames` frames of `T`s, by a host that says they're heard `after`
+        /// the callback.
+        fn callback_heard<T: SizedSample>(&self, frames: usize, after: Duration) -> Vec<T> {
             let mut samples = vec![T::EQUILIBRIUM; frames * usize::from(self.device.channels)];
             let mut slot = self.device.callback.lock().expect("not poisoned");
             let callback = slot.as_mut().expect("the stream was built");
             // SAFETY: `samples` is `T`s, as `T::FORMAT` says, and outlives the call.
             let mut data = unsafe { Data::from_parts(samples.as_mut_ptr().cast(), samples.len(), T::FORMAT) };
-            let now = StreamInstant::new(0, 0);
-            callback(
-                &mut data,
-                &OutputCallbackInfo::new(OutputStreamTimestamp { callback: now, playback: now }),
-            );
+            let now = StreamInstant::new(7, 0);
+            let playback = now + after;
+            callback(&mut data, &OutputCallbackInfo::new(OutputStreamTimestamp { callback: now, playback }));
             samples
         }
     }
@@ -872,6 +907,38 @@ mod tests {
         heard(&shared, &worker, cpal::Error::new(ErrorKind::DeviceChanged));
         assert!(shared.rebuild.load(Ordering::Relaxed));
         assert!(shared.last_error.lock().expect("not poisoned").is_some(), "a lost device is still said");
+    }
+
+    /// M6 U15: the device's latency is the host's figure from the callback's timestamps, never under the callback's
+    /// own block, which stands alone when the host says nothing more.
+    #[test]
+    fn the_device_latency_is_the_hosts_figure_or_the_callbacks_block() {
+        let stream = OnDevice::open(OneFormat::new(SampleFormat::F32, 2)).expect("opens");
+        let latency = || {
+            let shared = &stream.shared;
+            (
+                Duration::from_nanos(shared.latency_nanos.load(Ordering::Relaxed)),
+                shared.latency_reported.load(Ordering::Relaxed),
+            )
+        };
+        // 480 frames at 48 kHz is 10 ms.
+        let block = Duration::from_millis(10);
+        stream.callback::<f32>(480);
+        assert_eq!(latency(), (block, false), "no word from the host: the block");
+        stream.callback_heard::<f32>(480, Duration::from_micros(1));
+        assert_eq!(latency(), (block, false), "AAudio's two clock reads a microsecond apart are no figure");
+        stream.callback_heard::<f32>(480, Duration::from_micros(23_500));
+        assert_eq!(latency(), (Duration::from_micros(23_500), true), "the host's own");
+        stream.callback_heard::<f32>(960, Duration::from_millis(15));
+        assert_eq!(
+            latency(),
+            (Duration::from_millis(20), true),
+            "a figure under its own block is held to it"
+        );
+        let status =
+            || CpalOutput { shared: Arc::clone(&stream.shared), opened: None, worker: None }.status();
+        stream.callback_heard::<f32>(480, Duration::from_millis(42));
+        assert_eq!((status().latency, status().latency_reported), (Duration::from_millis(42), true));
     }
 
     #[test]

@@ -172,6 +172,13 @@ pub struct DeviceStatus {
     /// normal one, tens of milliseconds later: Android's AAudio on the emulator always, and on a phone
     /// for some outputs. Not an error, and said once in the log.
     pub low_latency_refused: bool,
+    /// How long after a callback its first frame is heard (M6 U15), as of the last callback: the OS's own figure
+    /// where it gives one through the callback's timestamps (the device's buffer and its output's latency, on
+    /// CoreAudio from the session or the device, on AAudio from its presentation timestamp), held to at least the
+    /// callback's own block, which stands alone where the OS says nothing more. Zero before the first callback.
+    pub latency: Duration,
+    /// Whether the OS gave a figure at all (a millisecond or more), where false is the callback's block alone.
+    pub latency_reported: bool,
 }
 
 impl DeviceStatus {

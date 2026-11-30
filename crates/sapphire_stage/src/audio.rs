@@ -1940,7 +1940,8 @@ mod tests {
 
     /// M5 C6, through the real mixer with no device: a conversation's voiced line, the committed `guide_greet`
     /// with its cooked curve, sounds from the frame that asks for it, its mouth is read at the voice's own
-    /// playhead, and the curve's loudest moment is the mix's within a frame. A pause holds both.
+    /// playhead as it's heard, the master's look-ahead behind it (M6 U15), and the curve's loudest moment is the
+    /// mix's within a frame. A pause holds both.
     #[test]
     fn a_conversations_voice_plays_where_its_line_says_and_its_mouth_keeps_time() {
         use sapphire_assets::cue::{Bus, CueNode, HitstopResponse};
@@ -2017,12 +2018,13 @@ mod tests {
                 heard.push((said, power / samples as f64));
             }
             assert_eq!(audio.stats().streams.underruns, 0);
-            heard
+            (heard, audio.stats().latency.total().as_secs_f32())
         };
         let play = |held| play_as(held, false);
-        let heard = play(0..0);
+        let (heard, latency) = play(0..0);
+        assert!(latency > 0.0 && latency < DT, "the master's look-ahead alone: {latency}");
         // M6 U8b: streamed, as the game holds a line, it's the same mouth and the same mix, frame for frame.
-        assert!(play_as(0..0, true) == heard, "a streamed line plays as the decoded one");
+        assert!(play_as(0..0, true).0 == heard, "a streamed line plays as the decoded one");
         // The line starts with a little silence, so the mix is first heard that far after the asking.
         let lead =
             decoded.samples.iter().position(|&sample| sample != 0.0).unwrap() / decoded.channels as usize;
@@ -2036,8 +2038,9 @@ mod tests {
         for (frame, (said, _)) in heard.iter().enumerate().skip(ASKED).take(length - 2) {
             let said = said.unwrap_or_else(|| panic!("frame {frame} says nothing"));
             assert_eq!(said.serial, 1);
-            // The playhead is a sum of frames' seconds, so it may be an ulp from a product of them.
-            let expected = curve.at((frame - ASKED) as f32 * DT);
+            // The playhead is a sum of frames' seconds, so it may be an ulp from a product of them; heard the
+            // master's look-ahead late.
+            let expected = curve.at((frame - ASKED) as f32 * DT - latency);
             let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
             assert!(near(said.mouth.open, expected.open), "frame {frame}: {said:?} against {expected:?}");
             assert!(
@@ -2060,8 +2063,8 @@ mod tests {
         // both go on from there. The voice plays on through its freeze's fade, and so does the mouth (M6 U2,
         // fixed after its review), so it stops `STOP_FADE` past where the pause found it.
         const HELD: std::ops::Range<usize> = ASKED + 30..ASKED + 50;
-        let paused = play(HELD);
-        assert!(play_as(HELD, true) == paused, "and held by a pause too");
+        let (paused, _) = play(HELD);
+        assert!(play_as(HELD, true).0 == paused, "and held by a pause too");
         assert_eq!(paused[HELD.start].0.unwrap().mouth, heard[HELD.start].0.unwrap().mouth);
         let faded = sapphire_audio::STOP_FADE.as_secs_f32();
         let near = |said: MouthSample, at: f32| {
@@ -2070,9 +2073,10 @@ mod tests {
             near(said.open, expected.open)
                 && said.visemes.iter().zip(expected.visemes).all(|(&a, b)| near(a, b))
         };
-        let at_pause = paused[HELD.start + 1].0.unwrap().mouth;
+        // Heard the master's look-ahead late: a frame on.
+        let at_pause = paused[HELD.start + 2].0.unwrap().mouth;
         assert!(near(at_pause, (HELD.start - ASKED) as f32 * DT + faded), "{at_pause:?}");
-        for (frame, (said, _)) in paused.iter().enumerate().take(HELD.end).skip(HELD.start + 1) {
+        for (frame, (said, _)) in paused.iter().enumerate().take(HELD.end).skip(HELD.start + 2) {
             assert_eq!(said.unwrap().mouth, at_pause, "frame {frame}");
         }
         assert!(
@@ -2081,7 +2085,7 @@ mod tests {
         );
         let after = HELD.end + 1;
         let resumed = paused[after].0.unwrap().mouth;
-        assert!(near(resumed, (after - HELD.len() - ASKED) as f32 * DT + faded), "{resumed:?}");
+        assert!(near(resumed, (after - HELD.len() - ASKED) as f32 * DT + faded - latency), "{resumed:?}");
     }
 
     /// M6 U9: the fight's frame parameters reach the mixer with its music ask, so a score's stems follow its

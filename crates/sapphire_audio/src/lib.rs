@@ -69,7 +69,8 @@
 //! - **A conversation's line** (M5 C6): one [`SpeechRequest`] at a time, started, held by a pause and cut
 //!   by the next or by none, with its playhead counted here in the real seconds its voice has played
 //!   ([`AudioSystem::speaking`]), so a face can read the sound's mouth curve at it without asking the
-//!   audio thread anything.
+//!   audio thread anything. It's read as heard (M6 U15): where the playhead was the [`OutputLatency`] ago, the
+//!   master's look-ahead, the device's latency as its callbacks say and the player's audio delay.
 //! - **Stats** ([`AudioStats`], rule R9): the update's time against spec §3.2's budget, voices,
 //!   dropped cues, lines and phase changes, and what the device has done ([`DeviceStatus`]).
 //!
@@ -105,6 +106,7 @@
 mod backend;
 mod events;
 mod kira_backend;
+mod latency;
 pub mod loudness;
 mod master;
 mod mix;
@@ -130,6 +132,7 @@ pub use events::{
     THUNDER, WETNESS, WIND, WIND_SPEED,
 };
 pub use kira_backend::KiraBackend;
+pub use latency::{MAX_DEVICE_LATENCY, MAX_OUTPUT_DELAY, OutputLatency};
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
 pub use mock::{MockBackend, MockCall};
 pub use music::{INTENSITY_TWEEN, LEAD_SECONDS, MusicRequest, ScoreAdded};

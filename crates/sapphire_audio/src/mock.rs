@@ -115,6 +115,8 @@ pub struct MockBackend {
     sounds: HashMap<AssetId, u64>,
     finished: HashSet<VoiceSlot>,
     state: DeviceState,
+    /// What the device says of its own latency (M6 U15).
+    latency: Duration,
     stems: Vec<StemStart>,
     /// The segment readied for a transition (M6 U9).
     readied: Vec<StemStart>,
@@ -153,6 +155,11 @@ impl MockBackend {
     /// Makes the output report `state`: a device lost, say.
     pub fn set_state(&mut self, state: DeviceState) {
         self.state = state;
+    }
+
+    /// Makes the output report `latency` as its own (M6 U15): a Bluetooth device's, or a misreport.
+    pub fn set_latency(&mut self, latency: Duration) {
+        self.latency = latency;
     }
 
     /// The stems of the last [`MockCall::LoadMusic`].
@@ -347,7 +354,7 @@ impl AudioBackend for MockBackend {
     }
 
     fn status(&mut self) -> DeviceStatus {
-        DeviceStatus { state: self.state, ..DeviceStatus::default() }
+        DeviceStatus { state: self.state, latency: self.latency, ..DeviceStatus::default() }
     }
 
     fn set_mono(&mut self, mono: bool) {

@@ -25,6 +25,7 @@ use crate::backend::{
 use crate::events::{
     BlendPath, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs, ParameterValue,
 };
+use crate::latency::{HeardPlayhead, MAX_DEVICE_LATENCY, MAX_OUTPUT_DELAY, OutputLatency};
 use crate::master::DynamicRange;
 use crate::mix::MixState;
 use crate::music::{Music, MusicRequest, MusicStep, ScoreAdded};
@@ -257,14 +258,15 @@ impl StartedCue {
 /// listed.
 const STARTED_CUES: usize = 32;
 
-/// What a conversation's line is saying (M5 C6): the sound its voice plays, and how far into it the voice
-/// is, by the system's own count of the real seconds it has played, never asked of the audio thread.
+/// What a conversation's line is saying (M5 C6): the sound its voice plays, and how far into it the ear is
+/// (M6 U15): the voice's playhead as it was the output's latency ago, by the system's own count of the real seconds
+/// it has played, never asked of the audio thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speaking {
     /// The [`SpeechRequest::serial`] it was asked by.
     pub serial: u64,
     pub sound: AssetId,
-    /// Seconds into the sound.
+    /// Seconds into the sound as it's heard: negative until its first frame reaches the ear.
     pub seconds: f32,
 }
 
@@ -413,6 +415,8 @@ pub struct AudioStats {
     /// What a zone's ambience asked of the mixer (M6 U7). The system plays it as any other sound and leaves this
     /// empty: whoever chooses it (`sapphire_stage::audio`) fills it in what it reports, as occlusion's.
     pub ambience: AmbienceStats,
+    /// How late what plays is heard (M6 U15), as of the last update: [`AudioSystem::output_latency`].
+    pub latency: OutputLatency,
 }
 
 /// What measuring the emitters' [`Emitter::occlusion`] did (M6 U6, rule R9), against the measurer's own budget a
@@ -619,11 +623,25 @@ fn standing(a: &Voice, b: &Voice) -> std::cmp::Ordering {
 }
 
 /// The conversation's line, as asked and as spoken.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Speech {
     serial: u64,
     /// The voice saying it and its sound, until it ends or is cut: none if it never started.
     voice: Option<(VoiceId, AssetId)>,
+    /// Its playheads, so it's read as heard (M6 U15): on past its voice's end for the latency, emptied by a cut.
+    heard: HeardPlayhead,
+}
+
+impl Speech {
+    const fn new(serial: u64) -> Self {
+        Self { serial, voice: None, heard: HeardPlayhead::new() }
+    }
+
+    /// Cut: its voice is gone, and so is what's heard of it.
+    fn cut(&mut self) {
+        self.voice = None;
+        self.heard = HeardPlayhead::new();
+    }
 }
 
 /// What a bus was last sent.
@@ -732,6 +750,11 @@ pub struct AudioSystem<B: AudioBackend> {
     voice: VoiceRoute,
     /// The conversation's line (M5 C6).
     speech: Option<Speech>,
+    /// Real seconds the output has played, by the updates' `dt` while it runs (M6 U15): the clock a line's heard
+    /// playhead is kept by.
+    played: f64,
+    /// The player's audio delay (M6 U15), on top of what the device says.
+    output_delay: Duration,
     /// The lines the last update started, and their lengths (M6 U14).
     heard: Vec<HeardLine>,
     /// The frame's cue requests the last update started, and what each picked (M6 U12a).
@@ -797,6 +820,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             music: Music::default(),
             voice: VoiceRoute::new(),
             speech: None,
+            played: 0.0,
+            output_delay: Duration::ZERO,
             heard: Vec::with_capacity(HEARD_LINES),
             started: Vec::with_capacity(STARTED_CUES),
             background: false,
@@ -895,10 +920,28 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// How late the mix leaves for the device past when it was asked (M6 U10): the master limiter's look-ahead,
-    /// which a device's own latency adds to. What a face's mouth waits for, beside that (U15).
+    /// which a device's own latency adds to ([`Self::output_latency`]).
     #[must_use]
     pub fn mix_latency(&self) -> Duration {
         self.backend.mix_latency()
+    }
+
+    /// How late what the mixer plays is heard (M6 U15), by its parts: the master's look-ahead, the device's latency as
+    /// of the last update up to [`MAX_DEVICE_LATENCY`], and the player's [`Self::set_output_delay`]. What
+    /// [`Self::speaking`] reads a line behind its playhead by.
+    #[must_use]
+    pub fn output_latency(&self) -> OutputLatency {
+        OutputLatency {
+            mix: self.backend.mix_latency(),
+            device: self.stats.device.latency.min(MAX_DEVICE_LATENCY),
+            delay: self.output_delay,
+        }
+    }
+
+    /// The player's audio delay (M6 U15): what an output's own latency leaves out, as a Bluetooth headset's often
+    /// is, up to [`MAX_OUTPUT_DELAY`]. Zero, as a new system has it, is the device's word alone.
+    pub fn set_output_delay(&mut self, delay: Duration) {
+        self.output_delay = delay.min(MAX_OUTPUT_DELAY);
     }
 
     /// Gives a sound's mouth curve, for the ducking rules that follow a voice line's envelope (M6 U2). Load-time
@@ -1003,7 +1046,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         if let Some(speech) = &mut self.speech
             && speech.voice.is_some_and(|(id, _)| self.voices.iter().all(|voice| voice.id != id))
         {
-            speech.voice = None;
+            speech.cut();
         }
         let mut sounds: Vec<AssetId> = Vec::new();
         for cue in &cues {
@@ -1115,7 +1158,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.voices.clear();
         // A conversation's line is cut too, and not started again while it's asked for by the same serial.
         if let Some(speech) = &mut self.speech {
-            speech.voice = None;
+            speech.cut();
         }
     }
 
@@ -1130,14 +1173,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         voice.mode = Mode::Gone;
     }
 
-    /// What the conversation's line is saying, as of the last [`Self::update`]: none once it has ended or
-    /// been cut, or if it never started (no such line in the voice language, no output).
+    /// What the conversation's line is saying, as of the last [`Self::update`], as it's heard (M6 U15): where its
+    /// playhead was the [`Self::output_latency`] ago, so negative until its first frame reaches the ear, and on for
+    /// that long past its voice's end. None once that's passed or it has been cut, or if it never started (no such
+    /// line in the voice language, no output).
     #[must_use]
     pub fn speaking(&self) -> Option<Speaking> {
-        let speech = self.speech?;
-        let (id, sound) = speech.voice?;
-        let voice = self.voices.iter().find(|voice| voice.id == id && voice.live())?;
-        Some(Speaking { serial: speech.serial, sound, seconds: voice.seconds as f32 })
+        let speech = self.speech.as_ref()?;
+        let latency = self.output_latency().total().as_secs_f64();
+        let (sound, seconds) = speech.heard.heard(self.played, latency)?;
+        Some(Speaking { serial: speech.serial, sound, seconds: seconds as f32 })
     }
 
     /// The voice lines the last [`Self::update`] started, in the order asked, each with how long it plays: what a
@@ -1288,6 +1333,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.place_voices(&frame.listener, &frame.rooms);
         }
         self.follow_bus_gains(frame.dt);
+        self.hear_speech(frame.dt, state);
+        self.stats.latency = self.output_latency();
 
         let real = self.voices.iter().filter(|voice| matches!(voice.mode, Mode::Real(_))).count();
         self.stats.voices = (real + self.ending.len()) as u32;
@@ -1531,7 +1578,24 @@ impl<B: AudioBackend> AudioSystem<B> {
         let Some(speech) = &mut self.speech else { return };
         let Some((id, _)) = speech.voice else { return };
         if !self.voices.iter().any(|voice| voice.id == id) {
+            // Played out: heard on for the latency yet.
             speech.voice = None;
+            speech.heard.end(self.played);
+        }
+    }
+
+    /// Keeps the conversation's line's playhead by the output's clock, which runs `dt` while it plays (M6 U15): at
+    /// the update's end, where [`Self::speaking`] reads it.
+    fn hear_speech(&mut self, dt: f32, state: DeviceState) {
+        if state == DeviceState::Running && dt > 0.0 && dt.is_finite() {
+            self.played += f64::from(dt);
+        }
+        let Some(speech) = &mut self.speech else { return };
+        let Some((id, sound)) = speech.voice else { return };
+        match self.voices.iter().find(|voice| voice.id == id && voice.live()) {
+            Some(voice) => speech.heard.push(self.played, sound, voice.seconds),
+            // Ended where it stands (a virtual one-shot past its end): heard on for the latency, as one played out.
+            None => speech.heard.end(self.played),
         }
     }
 
@@ -1642,7 +1706,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         let Some(asked) = asked else { return };
-        let mut speech = Speech { serial: asked.serial, voice: None };
+        let mut speech = Speech::new(asked.serial);
         if let Some(cue) = self.route_line(asked.line) {
             if state.plays() {
                 let request = CueRequest::new(cue, asked.target);
@@ -4469,5 +4533,25 @@ mod tests {
         let mut rng = CueRng::new(1);
         system.update(&frame(&[wet_actor(0.0)], &play(CueTarget::On(ACTOR))), &mut rng);
         assert_eq!(started(&mut system).gain_db, MAX_VOLUME_DB);
+    }
+
+    /// M6 U15, after its review: a device's latency past [`MAX_DEVICE_LATENCY`] is a misreport, read as the bound in
+    /// the estimate and its stats, while the device's own status keeps the figure it gave.
+    #[test]
+    fn a_device_latency_past_half_a_second_reads_as_half_a_second() {
+        let mut system = system_with(plain_cue());
+        let mut rng = CueRng::new(1);
+        system.backend_mut().set_latency(Duration::from_secs(2));
+        system.update(&frame(&[], &[]), &mut rng);
+        assert_eq!(system.output_latency().device, MAX_DEVICE_LATENCY);
+        assert_eq!(system.stats().latency.device, MAX_DEVICE_LATENCY);
+        assert_eq!(
+            system.stats().device.latency,
+            Duration::from_secs(2),
+            "the raw figure, for the stats line"
+        );
+        system.backend_mut().set_latency(Duration::from_millis(180));
+        system.update(&frame(&[], &[]), &mut rng);
+        assert_eq!(system.stats().latency.device, Duration::from_millis(180), "a Bluetooth device's own");
     }
 }

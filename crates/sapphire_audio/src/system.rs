@@ -599,6 +599,9 @@ struct Voice {
     follows: bool,
     /// What the backend was last told, while it's real.
     sent: VoiceParams,
+    /// The pitch it was last sent carried its bus's bend (a snapshot's, M6 U2): the bend's end is sent exactly,
+    /// however little of it was left (M6 U12b), so no voice stays a little off its own pitch.
+    bent: bool,
     /// Waiting where it is: what the backend was told, while it's real.
     frozen: bool,
     /// Of the freeze it was sent last, the seconds of its fade still to play ([`STOP_FADE`]), which its playhead
@@ -1979,6 +1982,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             asked: request.parameters,
             follows: curved || !first.blends.is_empty(),
             sent: VoiceParams::NEUTRAL,
+            bent: false,
             frozen: false,
             playing_out: 0.0,
             held: speech.unwrap_or(false),
@@ -2117,6 +2121,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
     }
 
+    /// Whether `voice`'s bus bends its pitch now: a snapshot's pitch, not yet wholly out.
+    fn bends(&self, voice: &Voice) -> bool {
+        self.mix.now(BusId::category(voice.bus).index()).pitch != 1.0
+    }
+
     /// Whether `voice` should wait where it is: held by its speech, or frozen by its emitter's hitstop.
     fn is_frozen(&self, voice: &Voice) -> bool {
         voice.held || (self.in_hitstop(voice) && voice.hitstop == HitstopResponse::Freeze)
@@ -2238,8 +2247,13 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn place(&mut self, index: usize, real: bool, kept: bool) {
         let voice = &self.voices[index];
         let frozen = self.is_frozen(voice);
+        let bending = self.bends(voice);
         // Only what this reads, not the whole voice (fixed after M6 U4b's review: a voice is 328 bytes).
         let (mode, params, sent, was_frozen) = (voice.mode, voice.params, voice.sent, voice.frozen);
+        // A bend's end is sent exactly, however little of it was left (M6 U12b). It keys on the bus back at
+        // exactly 1, so were a second snapshot still holding a pitch as one released, the last step under
+        // `PITCH_STEP` would go unsent until that one ended too; only `slow_motion` bends pitch today.
+        let unbent = voice.bent && !bending && params.pitch != sent.pitch;
         // A freeze plays out over its fade, and a voice that sounds counts it, real or virtual, so a virtual
         // voice's playhead is held as a real one's is (fixed after M6 U2's review). A virtual voice coming back
         // starts frozen, silent, so it has none to play.
@@ -2252,9 +2266,10 @@ impl<B: AudioBackend> AudioSystem<B> {
                 if frozen != was_frozen {
                     self.backend.freeze_voice(slot, frozen);
                 }
-                if moved(params, sent) {
+                if moved(params, sent) || unbent {
                     self.backend.set_voice(slot, params);
                     self.voices[index].sent = params;
+                    self.voices[index].bent = bending;
                 }
                 self.voices[index].frozen = frozen;
             }
@@ -2330,6 +2345,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             Ok(slot) => {
                 self.voices[index].mode = Mode::Real(slot);
                 self.voices[index].sent = voice.params;
+                self.voices[index].bent = self.bends(&voice);
                 if revived {
                     self.stats.voices_revived += 1;
                 } else {
@@ -2943,6 +2959,42 @@ mod tests {
         let calls = system.backend_mut().take_calls();
         let open = MockCall::SetBus { bus: BusId::category(Bus::Sfx), params: BusParams::OPEN };
         assert!(calls.contains(&open), "{calls:?}");
+    }
+
+    /// M6 U12b: slow motion let go, the world's voices are sent their own pitch exactly, however little of the
+    /// bend was left when it went: never left a little flat, as once the last of a release moved by less than
+    /// [`PITCH_STEP`]. The first plays through the dip; the second starts late in the release, within a step of its
+    /// own pitch, so it never moves a step before the bend goes and only its start says it was bent.
+    #[test]
+    fn a_bends_end_is_sent_exactly() {
+        let mut system = system_with(plain_cue());
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        system.update(&frame(&[], &play(CueTarget::Flat)), &mut rng);
+        let slow = AudioFrame { world_time_scale: 0.2, ..frame(&[], &[]) };
+        for _ in 0..60 {
+            system.update(&slow, &mut rng);
+        }
+        let calls = system.backend_mut().take_calls();
+        let bent = |call: &MockCall| matches!(call, MockCall::SetVoice { params, .. } if params.pitch < 0.76);
+        assert!(calls.iter().any(bent), "the dip bends the first: {calls:?}");
+        for _ in 0..88 {
+            system.update(&frame(&[], &[]), &mut rng);
+        }
+        system.update(&frame(&[], &play(CueTarget::Flat)), &mut rng);
+        let late = started(&mut system).pitch;
+        assert!(late < 1.0 && 1.0 - late < PITCH_STEP, "within a step of its own: {late}");
+        for _ in 0..600 {
+            system.update(&frame(&[], &[]), &mut rng);
+        }
+        let calls = system.backend_mut().take_calls();
+        for slot in [VoiceSlot(0), VoiceSlot(1)] {
+            let last = calls.iter().rev().find_map(|call| match *call {
+                MockCall::SetVoice { slot: seen, params } if seen == slot => Some(params.pitch),
+                _ => None,
+            });
+            assert_eq!(last, Some(1.0), "{slot:?}: {calls:?}");
+        }
     }
 
     /// M6 U2: a mix that doesn't check changes nothing, and one that does ends what played on the last.

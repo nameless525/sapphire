@@ -54,7 +54,7 @@ mod rig;
 mod solve;
 
 pub use authored_support::AuthoredFootMotion;
-pub use face::LimbProbe;
+pub use face::{HeldFace, LimbProbe};
 pub use feet::{
     FeetInput, FootContact, FootGround, FootPlacement, FootProbe, FootSettings, GroundHit, LegBones,
 };
@@ -273,15 +273,15 @@ impl CharacterIk {
         self.solve_with_head_weight(pose, &input, head_weight);
     }
 
-    /// Puts the hands and feet on the face it climbs, whose world normal is `face` (M6 A16b), or eases them
-    /// off it with none, `dt` seconds of the owner's clock on: one ray a limb while climbing, each cast by
+    /// Puts the hands and feet on the face it climbs, `face` (either of a corner's two faces mid-turn, M6 A18), or
+    /// eases them off it with none, `dt` seconds of the owner's clock on: one ray a limb while climbing, each cast by
     /// `cast`, and none once every limb has let go. After [`Self::solve`] or [`Self::solve_on_ground`], before
     /// [`CharacterPose::finish`]. Presentation's alone: a fixed step's body never calls it. Allocates nothing.
     pub fn solve_on_face(
         &mut self,
         pose: &mut CharacterPose,
         world_from_model: &Affine3A,
-        face: Option<Vec3>,
+        face: Option<HeldFace>,
         dt: f32,
         cast: impl FnMut(LimbProbe) -> Option<GroundHit>,
     ) {

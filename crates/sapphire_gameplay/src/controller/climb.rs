@@ -575,6 +575,9 @@ pub(super) fn step(
                 Carried::Done { at, normal } => {
                     hold.normal = normal;
                     hold.turn = None;
+                    // A lip reached on the face it left isn't this one's (M6 A18, from A16c's review: the top of a
+                    // 3 m face turned onto a 6 m wing). The next tick up finds this face's own, by its own ray.
+                    hold.lip = Lip::Below;
                     if hold.latched == Vec2::ZERO {
                         hold.frame = normal;
                     }

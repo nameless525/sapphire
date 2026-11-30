@@ -81,7 +81,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AuthoredFootMotion, GraphInput, HitTaken, MAX_HITS, ReactionInput};
+use sapphire_anim::{AuthoredFootMotion, GraphInput, HeldFace, HitTaken, MAX_HITS, ReactionInput};
 use sapphire_assets::AssetId;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
@@ -1281,11 +1281,10 @@ impl ArenaActors {
         })
     }
 
-    /// The world normal of the face `fighter` climbs, from the last step, or `None` off one (M6 A16b): what its
-    /// hands and feet hold.
-    pub(crate) fn climb_face(&self, fighter: usize) -> Option<Vec3> {
-        let state = &self.seen.get(fighter)?.as_ref()?.controller.state;
-        state.climb.filter(|_| state.traversal == TraversalMode::Climbing).map(|hold| hold.normal)
+    /// The face `fighter` climbs, from the last step, or `None` off one (M6 A16b): what its hands and feet hold,
+    /// either of a corner's two faces while a turn carries it (M6 A18).
+    pub(crate) fn climb_face(&self, fighter: usize) -> Option<HeldFace> {
+        sapphire_gameplay::body::held_face(self.seen.get(fighter)?.as_ref()?)
     }
 
     /// What `fighter` looks at: the head of whoever it's fighting, while they're up to look at. The player's

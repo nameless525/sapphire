@@ -32,9 +32,9 @@ pub use graph::{
 };
 pub use ik::{
     AimGoal, ArmBones, AuthoredFootMotion, CharacterIk, EyeDrive, EyeRig, FeetInput, FootContact, FootGround,
-    FootPlacement, FootProbe, FootSettings, Grip, GroundHit, Hand, HeldWeapon, IkInput, IkRig, LegBones,
-    LimbProbe, LookAt, LookBones, LookInput, LookSettings, RangeMap, SolvePose, TwoBone, TwoBoneGoal,
-    WeaponPlace, aim, two_bone,
+    FootPlacement, FootProbe, FootSettings, Grip, GroundHit, Hand, HeldFace, HeldWeapon, IkInput, IkRig,
+    LegBones, LimbProbe, LookAt, LookBones, LookInput, LookSettings, RangeMap, SolvePose, TwoBone,
+    TwoBoneGoal, WeaponPlace, aim, two_bone,
 };
 pub use locomotion_history::{MotionHistory, MotionObservation};
 #[doc(hidden)]

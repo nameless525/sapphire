@@ -1005,3 +1005,37 @@ fn a_defeat_on_a_face_forces_its_swap_off_the_face() {
     }
     panic!("no forced swap");
 }
+
+/// At the top of a 3 m face, along it into the corner of a 6 m wing (A16c's review): the lip she reached on the
+/// short face isn't the wing's, so once the turn has carried her onto the wing the stick up climbs it, rather
+/// than asking for a top-out that finds no ledge and hanging there refused.
+#[test]
+fn a_lip_reached_before_a_corner_is_left_on_the_face_it_was_reached() {
+    let (mut sim, actor) = heroine(vec![floor(), wall(3.0, climbable()), wing()], 1.5);
+    grab(&mut sim, actor);
+    let mut reached = false;
+    for _ in 0..200 {
+        step(&mut sim, actor, Buttons::NONE, TOWARD);
+        if sim.actor(actor).unwrap().controller.state.climb.expect("climbing").lip == Lip::Reached {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "its hands reached the short face's lip");
+    let lip = feet(&sim, actor).y;
+    turn_corner(&mut sim, actor, EAST);
+    assert!((normal(&sim, actor) - Vec3::NEG_X).length() < 1e-5, "onto the wing");
+    step(&mut sim, actor, Buttons::NONE, Stick::CENTER);
+    for _ in 0..60 {
+        // Into the wing, which she faces east, is up it.
+        step(&mut sim, actor, Buttons::NONE, EAST);
+    }
+    let hold = sim.actor(actor).unwrap().controller.state.climb.expect("still on the wing");
+    assert_eq!(hold.lip, Lip::Below, "below the wing's top");
+    assert_eq!(sim.stats().climb_top_outs, 0);
+    assert!(
+        feet(&sim, actor).y > lip + 0.5,
+        "it climbed the wing past the short face's lip: {}",
+        feet(&sim, actor)
+    );
+}

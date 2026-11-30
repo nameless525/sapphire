@@ -1577,7 +1577,7 @@ fn a_hit_on_the_held_face_holds_every_limb_at_once_and_reset_lets_go() {
     ik.solve_on_face(
         &mut pose,
         &Affine3A::IDENTITY,
-        Some(FACE_NORMAL),
+        Some(HeldFace::on(FACE_NORMAL)),
         TICK,
         face_cast(FACE_NORMAL, &mut rays),
     );
@@ -1593,7 +1593,13 @@ fn a_hit_more_than_45_degrees_off_the_held_face_is_refused() {
     let before = bits(&pose);
     let mut rays = 0;
     // An inside corner's other wall, a quarter turn round.
-    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, face_cast(Vec3::X, &mut rays));
+    ik.solve_on_face(
+        &mut pose,
+        &Affine3A::IDENTITY,
+        Some(HeldFace::on(FACE_NORMAL)),
+        TICK,
+        face_cast(Vec3::X, &mut rays),
+    );
     assert_eq!(rays, 4);
     assert!(ik.face.is_idle(), "{:?}", ik.face.weights());
     assert_eq!(bits(&pose), before, "nothing moves");
@@ -1606,16 +1612,22 @@ fn a_miss_eases_a_limb_off_over_the_fade_and_a_frozen_clock_holds_it() {
     ik.solve_on_face(
         &mut pose,
         &Affine3A::IDENTITY,
-        Some(FACE_NORMAL),
+        Some(HeldFace::on(FACE_NORMAL)),
         TICK,
         face_cast(FACE_NORMAL, &mut rays),
     );
     let miss = |_: LimbProbe| None;
     // A frozen clock: the weights hold.
-    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), 0.0, miss);
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(HeldFace::on(FACE_NORMAL)), 0.0, miss);
     assert_eq!(ik.face.weights(), [1.0; 4]);
     // Half the fade on: half let go, not dropped at once.
-    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), face::FaceHold::FADE * 0.5, miss);
+    ik.solve_on_face(
+        &mut pose,
+        &Affine3A::IDENTITY,
+        Some(HeldFace::on(FACE_NORMAL)),
+        face::FaceHold::FADE * 0.5,
+        miss,
+    );
     for weight in ik.face.weights() {
         assert!((weight - 0.5).abs() < 1e-5, "{:?}", ik.face.weights());
     }
@@ -1649,16 +1661,54 @@ fn a_flat_face_where_the_clip_was_keyed_moves_nothing_and_a_nearer_one_only_the_
     let before = bits(&pose);
     let wrists = [LEFT_HAND, RIGHT_HAND].map(|hand| Vec3::from(pose.model()[hand].translation));
     // The face the climb's clips were keyed against, 0.32 m ahead of the root.
-    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, flat_face(0.32));
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(HeldFace::on(FACE_NORMAL)), TICK, flat_face(0.32));
     assert_eq!(ik.face.weights(), [1.0; 4], "every limb holds the face");
     pose.finish();
     assert_eq!(bits(&pose), before, "the face the clip was keyed against moves nothing");
 
     // 4 cm nearer: each hand comes back by the 4 cm, wherever the clip put it off the face.
-    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(FACE_NORMAL), TICK, flat_face(0.28));
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(HeldFace::on(FACE_NORMAL)), TICK, flat_face(0.28));
     pose.finish();
     for (hand, was) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(wrists) {
         let moved = Vec3::from(pose.model()[hand].translation) - was;
         assert!(moved.abs_diff_eq(Vec3::new(0.0, 0.0, -0.04), 1e-3), "joint {hand} moved {moved}");
+    }
+}
+
+/// Mid-corner (M6 A18, A16c's owed half): the held normal is the carry's, a third of the way from the face she
+/// left to the one she turns onto, a quarter turn round. A hit on the face she turns onto, over 45° off the held
+/// normal, holds each limb only while the hold names the turn, and moves it along that face's own normal.
+#[test]
+fn mid_turn_a_hit_on_either_of_the_turns_faces_holds_along_its_own_normal() {
+    let onto = Vec3::X;
+    let held = (FACE_NORMAL * 2.0 + onto).normalize();
+    assert!(held.dot(onto) < std::f32::consts::FRAC_1_SQRT_2, "over 45° off the held normal");
+    // The face she turns onto, met halfway along every limb's ray.
+    let wall = |probe: LimbProbe| {
+        Some(GroundHit { point: probe.from + probe.direction * (probe.reach * 0.5), normal: onto })
+    };
+
+    let (mut pose, mut ik) = character();
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(HeldFace::on(held)), TICK, wall);
+    assert!(ik.face.is_idle(), "off a turn it's no hit: {:?}", ik.face.weights());
+
+    let (mut pose, mut ik) = character();
+    pose.finish();
+    let wrists = [LEFT_HAND, RIGHT_HAND].map(|hand| Vec3::from(pose.model()[hand].translation));
+    let turning = HeldFace { normal: held, turn: Some([FACE_NORMAL, onto]) };
+    ik.solve_on_face(&mut pose, &Affine3A::IDENTITY, Some(turning), TICK, wall);
+    let weights = ik.face.weights();
+    assert!(weights[..2].iter().all(|&weight| weight == 1.0), "both hands hold the face: {weights:?}");
+    pose.finish();
+    for (hand, was) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(wrists) {
+        let moved = Vec3::from(pose.model()[hand].translation) - was;
+        assert!(moved.length() > 1e-3, "joint {hand} was pulled onto the face");
+    }
+    // Each pull is along the face's own normal; where the arm's two bones then put the wrist is theirs.
+    for pull in &ik.face.pulls()[..2] {
+        assert!(
+            pull.x.abs() > 1e-3 && pull.y.abs() < 1e-6 && pull.z.abs() < 1e-6,
+            "{pull} is along +X alone"
+        );
     }
 }

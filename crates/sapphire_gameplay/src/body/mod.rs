@@ -11,7 +11,7 @@ pub use sapphire_body_pose::{BodySample, BodyTuning, MotionHistory, MotionObserv
 use bevy_ecs::system::SystemState;
 use sapphire_body_pose::{
     AuthoredFootMotion, BodyRoot, BodyStep, CombatInput, FootContact, FootSettings, GraphInput,
-    GraphStepStamp, GroundHit, LookInput,
+    GraphStepStamp, GroundHit, HeldFace, LookInput,
 };
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Vec3, det};
@@ -38,6 +38,15 @@ pub fn observe_motion(view: &ActorView) -> MotionObservation {
         traversal: state.traversal,
         face: state.climb.filter(|_| state.traversal == TraversalMode::Climbing).map(|hold| hold.normal),
     }
+}
+
+/// The face an actor climbs, as its hands and feet hold it (M6 A16b): the hold's normal, and while a corner's turn
+/// carries it, the two faces it turns between (M6 A18), so a limb on either is held. `None` off a face.
+#[must_use]
+pub fn held_face(view: &ActorView) -> Option<HeldFace> {
+    let state = &view.controller.state;
+    let hold = state.climb.filter(|_| state.traversal == TraversalMode::Climbing)?;
+    Some(HeldFace { normal: hold.normal, turn: hold.turn.map(|turn| [turn.from, turn.onto]) })
 }
 
 /// Casts the same scenery-only ground probe as the legacy presentation IK.

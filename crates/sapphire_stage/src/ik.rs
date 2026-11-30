@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use sapphire_anim::{
     BodyTuning, CharacterIk, CharacterMotion, CharacterPose, FeetInput, FootContact, FootProbe, GroundHit,
-    HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
+    HeldFace, HeldWeapon, IkInput, IkRig, LookInput, SpringFloor,
 };
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
 use sapphire_physics::{
@@ -237,8 +237,8 @@ pub struct IkDriver {
     solved: Option<(IkControls, Mat4)>,
     /// Whether its feet and look let go, for a character too far for them to show (M5 C1).
     resting: bool,
-    /// The world normal of the face it climbs, which its hands and feet hold (M6 A16b): `None` off a face.
-    face: Option<Vec3>,
+    /// The face it climbs, which its hands and feet hold (M6 A16b; round a corner, M6 A18): `None` off a face.
+    face: Option<HeldFace>,
     /// The rays its last solve cast for its hands and feet on a face, through the tallied path.
     limb_rays: u32,
 }
@@ -300,10 +300,10 @@ impl IkDriver {
         self.resting
     }
 
-    /// Holds its hands and feet on the face whose world normal is `face`, while it climbs, or lets them go
-    /// with `None` (M6 A16b): one ray a limb a solve, cast through [`PhysicsWorld::cast_ray_tallied`], so the
+    /// Holds its hands and feet on the face it climbs, `face` (either of a corner's two faces while one carries it,
+    /// M6 A18), or lets them go with `None` (M6 A16b): one ray a limb a solve, cast through [`PhysicsWorld::cast_ray_tallied`], so the
     /// simulation's per-step tally never sees them. They come and go over their own fade, on its clock.
-    pub fn set_climb_face(&mut self, face: Option<Vec3>) {
+    pub fn set_climb_face(&mut self, face: Option<HeldFace>) {
         self.face = face;
     }
 

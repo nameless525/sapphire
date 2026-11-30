@@ -19,8 +19,8 @@
 //! counts where a ray back along the face's normal from its palm meets that face: one past an outside corner or
 //! over the lip has let go, as the IK lets it go: at most [`MISSED`], each near a turn. On a frame a corner's turn
 //! carries her, a palm is measured against the nearer of the turn's two faces its ray meets, since the hold's
-//! normal is then between them; the face IK lets go of a limb more than 45° off that normal, so those palms
-//! float with the clip and aren't held to the line, only to [`TURN_OFF`] (owed to the IK).
+//! normal is then between them. The face IK takes both of the turn's faces (M6 A18) and holds a limb on either,
+//! but round the outside corner a few palms still float past the line, held only to [`TURN_OFF`].
 //!
 //! **The frames with no hand held** go unmeasured, at most [`BARE`]: each is between poses, as her graph blends
 //! from one climbing pose to another (the slower hand moving 1.1 cm to 3.4 cm a tick, the faster 2.5 cm to 6.9 cm).
@@ -90,18 +90,20 @@ const FIRST: u32 = 49;
 /// turns from along the wing's south face to up it and one at the top-out.
 const BARE: usize = 14;
 /// The most a held hand's palm is off the nearer of a turn's two faces on a frame the turn carries her:
-/// `course-climb`'s worst is 27.4 cm, round the outside corner. The face IK holds a limb only within 45° of the
-/// carry's normal, so mid-turn a hand on either face is let go and floats with the clip (owed: the IK holding a
-/// limb on either of a turn's faces).
-const TURN_OFF: f32 = 0.3;
+/// `course-climb`'s worst is 23.5 cm, the right hand at tick 990, late round the outside corner (27.4 cm before
+/// M6 A18, when the face IK held a limb only within 45° of the carry's normal). Since A18 it holds one on either of
+/// the turn's faces, along that face's own normal, and casts its ray twice as far past mid-turn; the palms still
+/// over the line are the few whose clip has them more than that past the old face's edge, or still reaching onto
+/// the new one, which no ray along either normal meets near them (owed: a ray along the carry's own path).
+const TURN_OFF: f32 = 0.24;
 /// The most held palms past [`WITHIN`] on each of `course-climb`'s turns, the inside corner's and then the outside
-/// one's: 2 and 15 (13 before M6 A7c's slow walk shifted her climbing cycle by a tick), where the IK let go of
-/// the hand.
-const TURN_OVER: [usize; 2] = [2, 15];
-/// The most held palms whose ray meets no face: `course-climb`'s 8 are all at the outside corner, reaching past
+/// one's: none and 8 (2 and 15 before M6 A18's face IK took both of a turn's faces; 13 before A7c's slow walk
+/// shifted her climbing cycle by a tick): the left hand on four ticks from 972 and the right on four from 987.
+const TURN_OVER: [usize; 2] = [0, 8];
+/// The most held palms whose ray meets no face: `course-climb`'s 7 are all at the outside corner, reaching past
 /// its edge in the ticks before the turn (the IK lets them go, as past any outside corner) or still on the old
-/// face late in it.
-const MISSED: usize = 8;
+/// face late in it (8 before M6 A18).
+const MISSED: usize = 7;
 /// The ticks before a turn starts within which a held palm may miss: a hand reaching past an outside edge.
 const BEFORE_TURN: u32 = 8;
 /// The ticks past a corner's turn within which no frame is bare: A16a's corner, carried in one tick, left her
@@ -465,11 +467,17 @@ fn each_held_hand_is_within_3_cm_of_the_face_off_a_corners_turn() {
         );
         let mut rays = 0;
         let clock = Stopwatch::start();
-        ik.solve_on_face(player.pose_mut(), &world_from_model, face, dt, |probe| {
-            rays += 1;
-            let hit = world.cast_ray(probe.from, probe.direction, probe.reach, &scenery)?;
-            (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
-        });
+        ik.solve_on_face(
+            player.pose_mut(),
+            &world_from_model,
+            sapphire_gameplay::body::held_face(&view),
+            dt,
+            |probe| {
+                rays += 1;
+                let hit = world.cast_ray(probe.from, probe.direction, probe.reach, &scenery)?;
+                (hit.distance > 0.0).then_some(GroundHit { point: hit.point, normal: hit.normal })
+            },
+        );
         let took = clock.elapsed();
         player.finish();
         let Some(normal) = face.filter(|_| held >= SETTLED) else { continue };

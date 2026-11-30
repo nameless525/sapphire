@@ -12,6 +12,11 @@
 //!   the climb's reach and stride are the clip's and only the face's depth is the world's. A hit that faces
 //!   more than 45° away from the held face (the other wall at an inside corner) or that the ray starts inside
 //!   is no hit.
+//! - **Round a corner, either face** (M6 A18, A16c's owed half): while a corner's turn carries the climber
+//!   ([`HeldFace::turn`]), the held normal is the carry's, between the two faces', so a limb still on the face
+//!   it left or already on the one it turns onto meets a face up to 90° off it. A hit within 45° of either
+//!   face holds its limb on that face, by the gap the clip keyed off the held one, along the face's own normal:
+//!   the limb is where the clip put it, moved onto that face's plane at the same gap.
 //! - **On at once, off by easing.** A limb whose ray meets nothing (past an outside corner, over the lip) eases
 //!   off over [`FADE`] from the pull it last had, as does every limb once the climb ends; one whose ray meets the
 //!   face is on it that frame, as a hand put down is, so no frame of a climb has a hand off the face it can
@@ -33,6 +38,9 @@ const LIMBS: usize = 4;
 /// How far behind a limb, out from the face, its ray starts, and how far past the limb it reaches into it.
 const BEHIND: f32 = 0.3;
 const PAST: f32 = 0.3;
+/// How far past the limb its ray reaches while a corner's turn carries the climber: along the carry's normal, a
+/// face up to 60° off it is twice as far away as along its own, and an outside corner's far face is about that.
+const TURN_PAST: f32 = 2.0 * PAST;
 /// How far ahead of the root, along the model's forward, the face is that the climb's clips were keyed against:
 /// the capsule's radius and two skins, as `tools/motion/traversal.py` keys its `WALL` from the heroine's
 /// profile (`test_traversal.py` holds the two together).
@@ -43,6 +51,31 @@ const FADE: f32 = 0.12;
 const SAME_FACE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// How far a hand reaches before it eases off: see [`TwoBoneGoal::soften`].
 const SOFTEN: f32 = 0.99;
+
+/// The face a climber holds, as its hands and feet hold it: see the `face` module's docs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldFace {
+    /// Out of the face toward the climber, which faces into it: each limb's ray goes back along it.
+    pub normal: Vec3,
+    /// While a corner's turn carries the climber, the face it turns from and the one it turns onto, each out of
+    /// its face (M6 A18): a hit within 45° of either holds its limb on that face.
+    pub turn: Option<[Vec3; 2]>,
+}
+
+impl HeldFace {
+    /// A face held off any corner.
+    #[must_use]
+    pub const fn on(normal: Vec3) -> Self {
+        Self { normal, turn: None }
+    }
+
+    /// Whether a hit whose normal is `hit` is on a face this holds: within 45° of the held normal, or of either
+    /// of a turn's faces.
+    fn holds(&self, hit: Vec3) -> bool {
+        let faces = self.turn.unwrap_or([self.normal; 2]);
+        [self.normal, faces[0], faces[1]].iter().any(|&face| hit.dot(face) >= SAME_FACE)
+    }
+}
 
 /// One limb's ray, in the world: from `from` along unit `direction`, `reach` long.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +127,12 @@ impl FaceHold {
         self.weights
     }
 
+    /// Each limb's last pull, in the model's space, in [`Self::weights`]' order.
+    #[cfg(test)]
+    pub(crate) fn pulls(&self) -> [Vec3; LIMBS] {
+        self.pulls
+    }
+
     /// How long a limb that meets nothing takes to let go, in seconds.
     #[cfg(test)]
     pub(crate) const FADE: f32 = FADE;
@@ -112,7 +151,7 @@ impl FaceHold {
         arms: Option<&[ArmBones; 2]>,
         legs: Option<&[LegBones; 2]>,
         world_from_model: &Affine3A,
-        face: Option<Vec3>,
+        face: Option<HeldFace>,
         dt: f32,
         mut cast: impl FnMut(LimbProbe) -> Option<GroundHit>,
     ) {
@@ -126,15 +165,26 @@ impl FaceHold {
         for index in 0..LIMBS {
             let Some(limb) = limb(arms, legs, index) else { continue };
             let tip = pose.position(limb.tip);
-            if let Some(normal) = face {
+            if let Some(held) = face {
+                let normal = held.normal;
                 let at = world_from_model.transform_point3(tip);
+                let past = if held.turn.is_some() { TURN_PAST } else { PAST };
                 let probe =
-                    LimbProbe { from: at + normal * BEHIND, direction: -normal, reach: BEHIND + PAST };
-                let hit = cast(probe).filter(|hit| hit.normal.dot(normal) >= SAME_FACE);
+                    LimbProbe { from: at + normal * BEHIND, direction: -normal, reach: BEHIND + past };
+                let hit = cast(probe).filter(|hit| held.holds(hit.normal));
                 if let Some(hit) = hit {
-                    // Along the held face's normal, by how far the plane the ray met is from the keyed one.
-                    let depth = (origin - hit.point).dot(normal);
-                    self.pulls[index] = model_from_world.transform_vector3(normal * (AUTHORED_WALL - depth));
+                    let pull = if held.turn.is_none() {
+                        // Along the held face's normal, by how far the plane the ray met is from the keyed one.
+                        let depth = (origin - hit.point).dot(normal);
+                        normal * (AUTHORED_WALL - depth)
+                    } else {
+                        // Mid-turn, onto the plane it met along that plane's own normal, at the gap the clip
+                        // keyed the limb off the held face: on a face square to the held one this is the line
+                        // above, written for a face at any angle.
+                        let gap = (at - origin).dot(normal) + AUTHORED_WALL;
+                        hit.normal * (gap - (at - hit.point).dot(hit.normal))
+                    };
+                    self.pulls[index] = model_from_world.transform_vector3(pull);
                 }
                 self.weights[index] = if hit.is_some() { 1.0 } else { eased_off(self.weights[index], step) };
             } else {

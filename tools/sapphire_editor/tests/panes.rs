@@ -28,6 +28,8 @@ use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push, list_cvars, set_cva
 use sapphire_moves::MoveSetDocument;
 use sapphire_time::Stopwatch;
 
+mod refusing_cook;
+
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
 const SLICE: &str = include_str!("../../../crates/sapphire_moves/test_content/slice.moves.ron");
 const CUE: &str = include_str!("../../../content/audio/hit_heavy.cue.ron");
@@ -895,6 +897,93 @@ fn the_zone_pane_lists_placements_and_a_row_selects_one() {
     assert_eq!(harness.state().selected_placement(), Some(2));
     assert_eq!(text_of(&harness), PROVING_GROUND, "selecting edits nothing");
     assert!(harness.query(By::new().label_contains("(backdrop)")).is_some(), "the ground says what it is");
+}
+
+/// M6 T11: the zone pane's Refusals toggle (its Draw menu) marks a spawner, the checkpoint and a patrol point dragged off the
+/// stand-in cook's navmesh, after the one cook their save makes, each listed under the bar with where it stands and
+/// what the cook said, and in the problems pane; the toggle turned off marks nothing; dragged back and saved, the
+/// next cook clears them.
+#[test]
+fn the_cooks_refusals_are_marked_where_they_stand_until_moved_back() {
+    let dir = TestDir::new("refusals");
+    let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+    let mut harness = harness(&path);
+    harness.state_mut().cook_with(Box::new(refusing_cook::RefusingCook { zone: path.clone() }));
+    harness.run_steps(2);
+    let toggle = |harness: &mut Harness<'static, Editor>| {
+        if harness.query(By::new().label("Refusals")).is_none() {
+            harness.get(By::new().label("Draw")).click();
+            harness.run_steps(2);
+        }
+        harness.get(By::new().label("Refusals")).click();
+        harness.run_steps(2);
+    };
+    toggle(&mut harness);
+    assert!(harness.state().overlays_shown().refusals, "the toggle ran its command");
+    let drag = |harness: &mut Harness<'static, Editor>, off: bool| {
+        let script = format!("(version: 1, commands: [{}, Save])", refusing_cook::drags(off));
+        let script = sapphire_editor::commands::Script::parse(&script).expect("a script");
+        harness.state_mut().run_script(&script).expect("it runs");
+        harness.state_mut().finish_cooks();
+        harness.run_steps(2);
+    };
+    drag(&mut harness, true);
+    assert!(harness.query(By::new().label_contains("Refused: 3")).is_some());
+    for (field, at) in refusing_cook::REFUSED.iter().zip([
+        "(20.00, 0.00, 4.00)",
+        "(20.00, 0.00, -4.00)",
+        "(20.00, 0.00, 4.00)",
+    ]) {
+        let row = format!("{field}  {at}");
+        assert!(harness.query(By::new().label_contains(&row)).is_some(), "{row}");
+    }
+    assert_eq!(harness.state().cook_stats().map(|stats| stats.cooks), Some(1), "the one cook the save made");
+    let labels: Vec<String> = (harness.state_mut().zone_overlay().expect("a zone").refused.iter())
+        .map(|mark| mark.label.clone())
+        .collect();
+    assert_eq!(labels, refusing_cook::LABELS, "what the viewport is handed, each labelled");
+    let rows: Vec<String> = harness
+        .state()
+        .content_problems()
+        .iter()
+        .filter_map(|problem| problem.at.field().map(str::to_owned))
+        .collect();
+    assert_eq!(rows, refusing_cook::REFUSED);
+
+    toggle(&mut harness);
+    assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty(), "off: nothing marked");
+    assert!(harness.query(By::new().label_contains("Refused: ")).is_none());
+    toggle(&mut harness);
+
+    drag(&mut harness, false);
+    assert!(harness.query(By::new().label_contains("Refused: 0")).is_some(), "the next cook clears them");
+    assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty());
+    assert_eq!(fs::read_to_string(&path).expect("saved"), refusing_cook::ZONE);
+}
+
+/// M6 T11: past three refusals, the zone pane lists the first three under its bar and says how many more the
+/// problems pane has, so the zone's own list stays in view.
+#[test]
+fn past_three_refusals_the_pane_says_how_many_more() {
+    let dir = TestDir::new("refusals_more");
+    let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+    let mut harness = harness(&path);
+    harness.state_mut().cook_with(Box::new(refusing_cook::RefusingCook { zone: path.clone() }));
+    harness.run_steps(2);
+    let west = r#"SetProperty(path: "spawners[\"west\"].position[0]", value: "20.0")"#;
+    let script =
+        format!("(version: 1, commands: [ShowRefusals(true), {west}, {}, Save])", refusing_cook::drags(true));
+    let script = sapphire_editor::commands::Script::parse(&script).expect("a script");
+    harness.state_mut().run_script(&script).expect("it runs");
+    harness.state_mut().finish_cooks();
+    harness.run_steps(2);
+    assert!(harness.query(By::new().label_contains("Refused: 4")).is_some());
+    for field in ["spawners[0]  (", "spawners[1]  (", "checkpoints[0]  ("] {
+        assert!(harness.query(By::new().label_contains(field)).is_some(), "{field} listed");
+    }
+    assert!(harness.query(By::new().label_contains("splines[0].points[1]  (")).is_none(), "the fourth isn't");
+    assert!(harness.query(By::new().label_contains("and 1 more: see Problems")).is_some());
+    assert_eq!(harness.state().content_problems().len(), 4, "the problems pane has every one");
 }
 
 /// A zone of `count` instances in a row and a spawner (M6 T9a).

@@ -26,6 +26,8 @@ use sapphire_moves::MoveSetDocument;
 use sapphire_stage::scene::TownLook;
 use sapphire_time::Stopwatch;
 
+mod refusing_cook;
+
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
 const PLAYER_META: &str = include_str!("../../../content/combat/player/player.moves.ron.meta");
 const WARRIOR: &str = include_str!("../../../content/combat/enemy/warrior.moves.ron");
@@ -2718,6 +2720,137 @@ mod panes {
         assert_eq!(EFFECTS.matches(was).count(), 1, "spark_bounce's sparks' size");
         assert!(EFFECTS.contains("collide: Some((bounce: 0.45, friction: 0.25))"));
         assert_same(&fs::read_to_string(&path).expect("saved"), &EFFECTS.replacen(was, now, 1), "saved");
+    }
+
+    /// The twin of the kittest (M6 T11): with the refusals on, a spawner, the checkpoint and a patrol point dragged
+    /// off the stand-in cook's navmesh and saved are each marked where they stand after one cook, with what the cook
+    /// said, and each has a row in the problems pane; turned off, nothing is marked; dragged back and saved, the
+    /// next cook clears them.
+    #[test]
+    fn the_cooks_refusals_are_marked_where_they_stand_until_moved_back() {
+        let dir = TestDir::new("refusals");
+        let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+        let mut editor = editor(&dir, Some(&path));
+        editor.cook_with(Box::new(refusing_cook::RefusingCook { zone: path.clone() }));
+        let cooks = |editor: &Editor| editor.cook_stats().map_or(0, |stats| stats.cooks);
+        run(&mut editor, &dir, &format!("ShowRefusals(true), {}, Save", refusing_cook::drags(true)));
+        editor.finish_cooks();
+        assert_eq!(cooks(&editor), 1, "the one cook the save made");
+        let overlay = editor.zone_overlay().expect("a zone");
+        let labels: Vec<String> = overlay.refused.iter().map(|mark| mark.label.clone()).collect();
+        assert_eq!(labels, refusing_cook::LABELS, "what the viewport labels each mark with");
+        let marked: Vec<(Option<&str>, [f32; 3])> =
+            overlay.refused.iter().map(|mark| (mark.field.as_deref(), mark.place.to_array())).collect();
+        assert_eq!(
+            marked,
+            [
+                (Some(refusing_cook::REFUSED[0]), [20.0, 0.0, 4.0]),
+                (Some(refusing_cook::REFUSED[1]), [20.0, 0.0, -4.0]),
+                (Some(refusing_cook::REFUSED[2]), [20.0, 0.0, 4.0]),
+            ],
+            "one cook, every one"
+        );
+        assert!(overlay.refused.iter().all(|mark| mark.message.contains("isn't on the navmesh")));
+        let rows: Vec<Option<&str>> =
+            editor.content_problems().iter().map(|problem| problem.at.field()).collect();
+        assert_eq!(rows, refusing_cook::REFUSED.map(Some), "a row each");
+
+        run(&mut editor, &dir, "ShowRefusals(false)");
+        assert!(editor.zone_overlay().expect("a zone").refused.is_empty(), "off: nothing marked");
+        run(&mut editor, &dir, "ShowRefusals(true)");
+        assert_eq!(editor.zone_overlay().expect("a zone").refused.len(), 3, "on again: the same cook's");
+
+        run(&mut editor, &dir, &format!("{}, Save", refusing_cook::drags(false)));
+        editor.finish_cooks();
+        assert_eq!(cooks(&editor), 2, "the next cook");
+        assert_eq!(editor.cook_refusal(), None);
+        assert!(editor.zone_overlay().expect("a zone").refused.is_empty(), "the next cook clears them");
+        assert!(editor.content_problems().is_empty(), "{:?}", editor.content_problems());
+        assert_same(&file(&path), refusing_cook::ZONE, "dragged back to the bytes it started from");
+    }
+
+    /// The twin of the kittest (M6 T11): four refused after one cook are four marks and four problems, which the
+    /// pane lists three of and says how many more.
+    #[test]
+    fn past_three_refusals_the_pane_says_how_many_more() {
+        let dir = TestDir::new("refusals_more");
+        let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+        let mut editor = editor(&dir, Some(&path));
+        editor.cook_with(Box::new(refusing_cook::RefusingCook { zone: path.clone() }));
+        let west = r#"SetProperty(path: "spawners[\"west\"].position[0]", value: "20.0")"#;
+        run(&mut editor, &dir, &format!("ShowRefusals(true), {west}, {}, Save", refusing_cook::drags(true)));
+        editor.finish_cooks();
+        let fields: Vec<Option<String>> =
+            editor.zone_overlay().expect("a zone").refused.iter().map(|mark| mark.field.clone()).collect();
+        let mut every = vec![Some("spawners[0]".to_owned())];
+        every.extend(refusing_cook::REFUSED.map(|field| Some(field.to_owned())));
+        assert_eq!(fields, every, "four marks");
+        assert_eq!(editor.content_problems().len(), 4, "the problems pane has every one");
+    }
+
+    /// M6 T11: colliders the zone names that no file holds aren't looked for again by a frame with the toggle left
+    /// on, nor by an edit of the zone (a spawner dragged), which names the same colliders.
+    #[test]
+    fn colliders_no_file_holds_are_looked_for_by_no_frame_and_no_zone_edit() {
+        let dir = TestDir::new("no_colliders");
+        let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, "ShowColliders(true)");
+        assert!(editor.zone_overlay().expect("a zone").colliders.is_none());
+        assert!(editor.colliders_trouble().is_some(), "says why");
+        let scans = editor.documents().scans();
+        for _ in 0..5 {
+            editor.zone_overlay();
+        }
+        assert_eq!(editor.documents().scans(), scans, "no frame looks again");
+        for x in ["1.0", "2.0", "3.0"] {
+            let drag = format!(r#"SetProperty(path: "spawners[\"lost\"].position[0]", value: "{x}")"#);
+            run(&mut editor, &dir, &drag);
+            editor.zone_overlay();
+        }
+        assert_eq!(editor.documents().scans(), scans, "a drag looks at the content tree no more");
+        assert!(editor.colliders_trouble().is_some());
+    }
+
+    /// M6 T11: colliders found are cooked once a revision of theirs: a zone edit (a spawner dragged) keeps their
+    /// shapes, the same list, and an edit of the colliders made while the zone stays current (as a placement's drag
+    /// moves them) makes them again.
+    #[test]
+    fn a_zone_edit_keeps_its_colliders_shapes_and_a_colliders_edit_makes_them_again() {
+        let dir = TestDir::new("kept_colliders");
+        let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+        dir.write("z/refusals.colliders.ron", refusing_cook::COLLIDERS);
+        dir.write("z/refusals.colliders.ron.meta", &refusing_cook::colliders_meta());
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, "ShowColliders(true)");
+        let shapes = |editor: &mut Editor| editor.zone_overlay().expect("a zone").colliders.expect("found");
+        let first = shapes(&mut editor);
+        assert_eq!(first.count(), 1);
+        run(&mut editor, &dir, r#"SetProperty(path: "spawners[\"lost\"].position[0]", value: "1.0")"#);
+        assert!(std::sync::Arc::ptr_eq(&first, &shapes(&mut editor)), "a zone edit keeps them");
+        let id: sapphire_serialize::AssetId = refusing_cook::COLLIDERS_ID.parse().expect("an ID");
+        let west: sapphire_document::PropertyPath =
+            r#"colliders["west"].position[1]"#.parse().expect("a path");
+        let opened = editor.documents_mut().any_mut(id).expect("opened to be drawn");
+        opened.set_ron("lower", &west, "-0.4").expect("an edit of the colliders");
+        assert!(!std::sync::Arc::ptr_eq(&first, &shapes(&mut editor)), "a colliders edit makes them again");
+    }
+
+    /// M6 T11: colliders written after the zone named them are found at the set's next look at the content tree,
+    /// with no edit of the zone.
+    #[test]
+    fn colliders_written_later_are_found_at_the_next_look() {
+        let dir = TestDir::new("later_colliders");
+        let path = dir.write("z/refusals.zone.ron", refusing_cook::ZONE);
+        assert!(refusing_cook::ZONE.contains(refusing_cook::COLLIDERS_ID), "the ID the zone names");
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, "ShowColliders(true)");
+        assert!(editor.zone_overlay().expect("a zone").colliders.is_none(), "none yet");
+        dir.write("z/refusals.colliders.ron", refusing_cook::COLLIDERS);
+        dir.write("z/refusals.colliders.ron.meta", &refusing_cook::colliders_meta());
+        editor.poll(6.0);
+        let found = editor.zone_overlay().expect("a zone").colliders;
+        assert!(found.is_some_and(|shapes| shapes.count() == 1), "{:?}", editor.colliders_trouble());
     }
 }
 

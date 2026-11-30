@@ -3240,3 +3240,123 @@ fn a_tier_refused_on_the_effects_pane_goes_back_there() {
     let status = harness.state_mut().viewport().look_status().map(str::to_owned);
     assert_eq!(status.as_deref(), Some("Mobile-High can't be built here: Desktop-High draws on"));
 }
+
+/// M6 T11: each overlay of the zone pane, turned on in turn over the proving ground (its navmesh from the editor's
+/// cook, its colliders as their document reads, a mark at each point a stand-in cook refuses), draws through debug
+/// draw, which the zone's stage declared to the warm-up: none builds a pipeline, on first use or on the frame's
+/// thread. The navmesh draws every polygon of the cook's `.snav`, none past debug draw's room.
+#[test]
+#[ignore = "needs a GPU and an editor's cook"]
+fn the_zones_overlays_build_no_pipeline() {
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    // Its colliders beside it, as `proving_ground` lays the zone out, so the editor finds them by their ID.
+    let dir = std::env::temp_dir().join(format!("sapphire_editor_overlays_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for file in ["proving_ground.colliders.ron", "proving_ground.colliders.ron.meta"] {
+        std::fs::copy(root().join("content/zones/proving_ground").join(file), dir.join(file))
+            .expect("copied");
+    }
+    let (mut harness, path) = zone_harness(&painter, "overlays", (1200.0, 700.0), 1.0);
+    harness.state_mut().cook_with(Box::new(RefusesPastX { zone: path.clone(), edge: 0.0 }));
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let builds = |view: &mut StageView| {
+        let pipelines = view.stage().expect("stood").renderer.stats().pipelines;
+        (pipelines.first_use_builds, pipelines.frame_thread_builds)
+    };
+    assert_eq!(builds(&mut view), (0, 0), "opening the zone");
+    // A save the stand-in refuses, so there are refusals to mark.
+    let save = Script::parse("(version: 1, commands: [Save])").expect("a script");
+    harness.state_mut().run_script(&save).expect("saves");
+    harness.state_mut().finish_cooks();
+    for toggle in ["ShowNavigation(true)", "ShowColliders(true)", "ShowRefusals(true)"] {
+        harness.state_mut().run(Command::parse(toggle).expect("a command")).expect("runs");
+        settle(&mut harness, &mut view, &gpu, &painter);
+        assert_eq!(builds(&mut view), (0, 0), "with {toggle}");
+    }
+    let overlay = harness.state_mut().zone_overlay().expect("a zone");
+    let trouble = harness.state().navigation_trouble().map(str::to_owned);
+    let outline = overlay.navigation.as_ref().unwrap_or_else(|| panic!("the cook's navmesh: {trouble:?}"));
+    let trouble = harness.state().colliders_trouble().map(str::to_owned);
+    assert!(
+        overlay.colliders.as_ref().is_some_and(|colliders| colliders.count() > 0),
+        "colliders: {trouble:?}"
+    );
+    assert!(!overlay.refused.is_empty(), "the stand-in refused its spawners");
+    let drawn = harness.state_mut().viewport().overlay_drawn().expect("a zone's frame");
+    // Each refusal's label, painted over the pane's image where its post shows: the proving ground's spawners are
+    // all in the default view.
+    assert_eq!(harness.state().refusal_labels_painted(), overlay.refused.len(), "a label at each mark");
+    assert_eq!((drawn.polygons, drawn.polygons_dropped), (outline.polygon_count(), 0), "{drawn:?}");
+    assert_eq!((drawn.colliders_dropped, drawn.refusals), (0, overlay.refused.len()), "{drawn:?}");
+    // A run played from the zone draws none of its marks, so no label paints over it: not on the pass it's asked
+    // for, whose frame is the run's first, nor after.
+    harness.state_mut().play_in_viewport(None);
+    for _ in 0..3 {
+        harness.step();
+        assert_eq!(harness.state().refusal_labels_painted(), 0, "none over a run's first frames");
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+    }
+    assert!(harness.state_mut().viewport().is_playing(), "{:?}", harness.state_mut().viewport().note());
+    harness.step();
+    assert_eq!(harness.state().refusal_labels_painted(), 0, "none over a run");
+    // And not for want of a place: a label would show through the run's camera, so the 0 is the check's.
+    let viewport = harness.state_mut().viewport();
+    let (camera, rect) =
+        (viewport.camera().expect("the run's camera"), viewport.frame_rect().expect("laid out"));
+    assert!(
+        overlay
+            .refused
+            .iter()
+            .any(|mark| camera.to_screen(mark.label_at(), rect).is_some_and(|at| rect.contains(at))),
+        "a label at a mark the run's camera sees"
+    );
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A cook that refuses every spawner of a zone past `edge` along X, at its place, and writes nothing.
+#[derive(Debug)]
+struct RefusesPastX {
+    zone: PathBuf,
+    edge: f32,
+}
+
+impl Runner for RefusesPastX {
+    fn reads(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn start(&mut self, _: bool) -> Result<Option<Box<dyn Running>>, CookRefusal> {
+        let text = std::fs::read_to_string(&self.zone).expect("saved");
+        let zone = sapphire_zone::ZoneDocument::from_ron(&text).expect("reads");
+        let mut refused: Vec<sapphire_editor::cook::Refused> = (zone.spawners.iter().enumerate())
+            .filter(|(_, spawner)| spawner.position[0] > self.edge)
+            .map(|(index, spawner)| sapphire_editor::cook::Refused {
+                source: Some(self.zone.clone()),
+                field: Some(format!("spawners[{index}]")),
+                message: "past the stand-in's edge".to_owned(),
+                place: Some(spawner.position),
+            })
+            .collect();
+        let first = refused.remove(0);
+        let refusal = CookRefusal {
+            source: first.source,
+            field: first.field,
+            message: first.message,
+            place: first.place,
+            further: refused,
+        };
+        Ok(Some(Box::new(Refuses(refusal))))
+    }
+}
+
+#[derive(Debug)]
+struct Refuses(CookRefusal);
+
+impl Running for Refuses {
+    fn finish(&mut self, _: bool) -> Option<Result<Cooked, CookRefusal>> {
+        Some(Err(self.0.clone()))
+    }
+}

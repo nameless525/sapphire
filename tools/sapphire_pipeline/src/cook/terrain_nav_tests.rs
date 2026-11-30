@@ -175,6 +175,14 @@ fn the_test_terrains_navmesh_keeps_off_its_holes_and_no_navigation_and_walks_whe
         (0..graph.polygon_count() as u32).all(|polygon| graph.is_ground(polygon)),
         "terrain alone: all ground"
     );
+    // The editor outlines each polygon a line a side (M6 T11): the whole navmesh fits the room debug draw keeps a
+    // thread a frame, so none of it is dropped.
+    let sides: usize = (0..graph.polygon_count() as u32).map(|polygon| graph.polygon(polygon).count()).sum();
+    #[allow(clippy::print_stdout, reason = "with --nocapture, the count the editor's room is held to")]
+    {
+        println!("the test terrain's navmesh: {} polygons, {sides} sides", graph.polygon_count());
+    }
+    assert!(sides <= sapphire_core::debug_draw::THREAD_BUFFER, "{sides} sides past debug draw's room");
 
     // No polygon over the hole or the no-navigation squares.
     for z in HOLE[1][0]..HOLE[1][1] {

@@ -6,7 +6,8 @@
 //! errors no sidecar waives; and a cook of the whole tree into a scratch folder, whose refusal, if it refuses,
 //! names its field as the editor's does ([`Refusal::of_cook`]). A fault two of them find is one problem
 //! ([`problem::deduplicated`]). A cook stops at its first refusal, so a second refusal shows once the first is
-//! mended; the documents and the rules are read whole.
+//! mended, but for a zone's navigation, which names every spawner, checkpoint and patrol point it refuses at once
+//! (M6 T11); the documents and the rules are read whole.
 //!
 //! It fails on every problem it finds, whichever document has it: a document's problem can be another's doing (a
 //! zone refused for a prefab a commit takes away), a cook stops at its first refusal, which may be any
@@ -114,9 +115,11 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         &CookOptions { cook: options.cook, cache: options.cache, locked: options.locked, editor: false },
     );
     if let Err(error) = cooked {
-        let refusal = Refusal::of_cook(&error);
-        let document = refusal.source.clone().unwrap_or_else(|| options.source.to_owned());
-        found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
+        // Every refusal the record holds: a zone's navigation names each point it refuses (M6 T11).
+        for refusal in Refusal::of_cook(&error).all() {
+            let document = refusal.source.clone().unwrap_or_else(|| options.source.to_owned());
+            found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
+        }
     }
     // Each tool names a document as it found it; the walk's name is the one printed, and one fault is one row.
     let walked: Vec<(PathBuf, &PathBuf)> = documents.iter().map(|path| (same_file(path), path)).collect();

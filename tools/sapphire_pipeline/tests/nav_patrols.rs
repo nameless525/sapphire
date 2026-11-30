@@ -152,6 +152,22 @@ fn a_cook_refuses_a_patrol_point_off_the_mesh_or_cut_off_and_names_it() {
     assert!(across.contains("`splines[1].points[1]`") && across.contains("no way to it"), "{across}");
 }
 
+/// A point after one off the mesh is held to a way from the last point on it: on the west floor, between the
+/// floors, then on the east floor, one cook names the second for where it is and the third for its way (M6 T11).
+#[test]
+fn a_point_after_one_off_the_mesh_is_held_to_the_last_on_it() {
+    let refused =
+        cook("(5.0, 0.0, 5.0), (20.0, 0.0, 0.0), (40.0, 0.0, 5.0)").expect_err("two points refused");
+    let ZoneCookError::Unplaced(unplaced) = &refused else { panic!("{refused:?}") };
+    let named: Vec<(&str, String)> =
+        unplaced.iter().map(|point| (point.field.as_str(), point.error.to_string())).collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(named[0].0, "splines[1].points[1]");
+    assert!(named[0].1.contains("isn't on the navmesh"), "{named:?}");
+    assert_eq!(named[1].0, "splines[1].points[2]");
+    assert!(named[1].1.contains("no way to it from the last point before it on the navmesh"), "{named:?}");
+}
+
 /// A moved point has to be checked again, so a navmesh's key has to see it: and a spline nobody walks doesn't
 /// rebake anything.
 #[test]
@@ -178,4 +194,73 @@ fn a_navmeshs_key_sees_what_is_patrolled_and_only_that() {
     let base = recipe(rail, walk);
     assert_eq!(recipe("(0.0, 8.0, 0.0), (9.0, 9.0, 0.0)", walk), base, "nobody walks the rail");
     assert_ne!(recipe(rail, "(0.0, 0.0, 0.0), (5.0, 0.0, 4.0)"), base);
+}
+
+/// M6 T11: one cook names every spawner, checkpoint and patrol point the navmesh doesn't hold, each on its own
+/// field and place, the seeds first as the bake floods from them; and says what the first says, as a cook that
+/// stopped at it did. The refusal record holds them all, the first leading.
+#[test]
+fn one_cook_names_every_point_off_the_mesh() {
+    let text = r#"(
+        type: "sapphire::zone::ZoneDocument",
+        version: 1,
+        data: (
+            grid: (cell_size: 32.0),
+            colliders: Some("0aec06e8-ef8a-4f60-8dce-1e159cc277fa"),
+            navigation: Some((min: (-16.0, -16.0), max: (56.0, 16.0))),
+            spawners: [
+                (name: "west", position: (0.0, 0.0, 0.0), spawns: "warrior", patrol: "walk"),
+                (name: "lost", position: (20.0, 0.0, 0.0), spawns: "warrior"),
+                (name: "far", position: (20.0, 0.0, 8.0), spawns: "warrior"),
+            ],
+            checkpoints: [
+                (name: "gap", position: (20.0, 0.0, -5.0), yaw_degrees: 0.0, volume: Sphere(radius: 1.0)),
+                (name: "east", position: (40.0, 0.0, 0.0), yaw_degrees: 0.0, volume: Sphere(radius: 1.0)),
+            ],
+            splines: [(name: "walk", points: [(0.0, 0.0, 0.0), (20.0, 0.0, 2.0), (5.0, 0.0, 5.0)])],
+        ),
+    )"#;
+    let plan =
+        ZonePlan::new(NAVIGATION, text.as_bytes(), &HashMap::new(), &HashMap::new(), None).expect("plans");
+    let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");
+    let refused = cook_navigation(&plan, Some(colliders.to_cooked().expect("it writes").as_slice()), None)
+        .expect_err("three seeds and a point are off the mesh");
+    let ZoneCookError::Unplaced(unplaced) = &refused else { panic!("{refused:?}") };
+    let named: Vec<(&str, [f32; 3])> =
+        unplaced.iter().map(|point| (point.field.as_str(), point.position)).collect();
+    assert_eq!(
+        named,
+        [
+            ("spawners[1]", [20.0, 0.0, 0.0]),
+            ("spawners[2]", [20.0, 0.0, 8.0]),
+            ("checkpoints[0]", [20.0, 0.0, -5.0]),
+            ("splines[0].points[1]", [20.0, 0.0, 2.0]),
+        ]
+    );
+    let chain = sapphire_pipeline::refusal::chain(&refused);
+    assert!(
+        chain.starts_with("`navigation`: its bake failed\n`spawners[1]` at"),
+        "the first, as ever: {chain}"
+    );
+
+    let path = std::path::PathBuf::from("content/zones/gap/gap.zone.ron");
+    let error = sapphire_pipeline::cook::CookError::Zone { path: path.clone(), source: Box::new(refused) };
+    let refusal = sapphire_pipeline::refusal::Refusal::of_cook(&error);
+    assert_eq!((refusal.field.as_deref(), refusal.place), (Some("spawners[1]"), Some([20.0, 0.0, 0.0])));
+    assert_eq!(refusal.message, format!("failed to cook zone {}\n{chain}", path.display()));
+    let further: Vec<(Option<&str>, Option<[f32; 3]>)> =
+        refusal.further.iter().map(|each| (each.field.as_deref(), each.place)).collect();
+    assert_eq!(
+        further,
+        [
+            (Some("spawners[2]"), Some([20.0, 0.0, 8.0])),
+            (Some("checkpoints[0]"), Some([20.0, 0.0, -5.0])),
+            (Some("splines[0].points[1]"), Some([20.0, 0.0, 2.0])),
+        ]
+    );
+    assert!(refusal.further.iter().all(|each| each.source.as_deref() == Some(path.as_path())));
+    let point = &refusal.further[2].message;
+    assert!(point.starts_with("failed to cook zone") && point.contains("isn't on the navmesh"), "{point}");
+    let checkpoint = &refusal.further[1].message;
+    assert!(checkpoint.contains("`checkpoints[0] (gap)` at"), "{checkpoint}");
 }

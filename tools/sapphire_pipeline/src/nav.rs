@@ -1,7 +1,7 @@
 //! Navmesh baking (M3 P0, P1): a zone's colliders in, `sapphire_navmesh`'s plain graph out.
 //!
 //! `rerecast` bakes one tile at a time ([`bake_tile`]) and knows nothing of its neighbours;
-//! [`stitch()`] joins tiles into the one flat graph the simulation reads, and [`keep_seeded`] drops what
+//! [`stitch()`] joins tiles into the one flat graph the simulation reads, and [`prune_to_seeds`] drops what
 //! a character can't get to. Tiles are this module's unit alone, so that an edit can rebake only what it
 //! touched ([`bake_cached`]), and they sit on a grid anchored at the world's origin, in rows fixed for
 //! every bake ([`ROWS`]), so adding a building doesn't shift every other tile.
@@ -55,7 +55,7 @@ pub use bake::{
 };
 pub use contours::merge_holes;
 pub use geometry::{TRIANGULATION, Triangle, colliders_to_triangles, is_walkable};
-pub use islands::{IslandStats, Seed, keep_seeded};
+pub use islands::{IslandStats, Seed, Seeded, prune_to_seeds, refuse_first};
 pub use stitch::{SeamReport, stitch};
 
 use sapphire_colliders::{ColliderError, ColliderSet, Group};
@@ -93,7 +93,7 @@ pub fn solid_groups() -> sapphire_colliders::GroupMask {
 }
 
 /// A zone's navmesh from its cooked colliders, the bytes the simulation reads: baked over the tiles of
-/// `min` to `max`, and pruned to what `seeds` can walk to.
+/// `min` to `max`, and pruned to what `seeds` can walk to. A seed nothing lies under fails the bake, the first.
 pub fn bake_colliders(
     colliders: &[u8],
     area: ([f32; 2], [f32; 2]),
@@ -103,12 +103,17 @@ pub fn bake_colliders(
 ) -> Result<(Baked, IslandStats), NavBakeError> {
     let set: ColliderSet = ColliderSet::from_cooked(colliders)?;
     let triangles = colliders_to_triangles(&set, solid_groups());
-    bake_ground(&Ground::solids(&triangles), None, area, seeds, settings, cache)
+    let (baked, islands, off_mesh) =
+        bake_ground(&Ground::solids(&triangles), None, area, seeds, settings, cache)?;
+    refuse_first(off_mesh)?;
+    Ok((baked, islands))
 }
 
 /// A navmesh from what stops a character, as triangles ([`Ground`]: its colliders' solids, a terrain's rolling
 /// ground and the squares kept off it, M6 W12c), baked over the tiles of `min` to `max` and pruned to what
 /// `seeds` can walk to, a seed over the ground found by `heights` (a terrain's field) as the runtime finds it.
+/// The seeds nothing lies under come back beside it, in their order, for the caller to refuse ([`prune_to_seeds`],
+/// M6 T11): a zone's cook names them all.
 pub fn bake_ground(
     ground: &Ground,
     heights: Option<std::sync::Arc<dyn sapphire_nav::GroundHeights>>,
@@ -116,12 +121,12 @@ pub fn bake_ground(
     seeds: &[Seed],
     settings: &BakeSettings,
     cache: Option<&Cache>,
-) -> Result<(Baked, IslandStats), NavBakeError> {
+) -> Result<(Baked, IslandStats, Vec<Seed>), NavBakeError> {
     let bounds = tiles_over(area.0, area.1, settings)?;
     let mut baked = bake_cached(ground, bounds, settings, cache)?;
-    let (mesh, islands) = keep_seeded(&baked.mesh, seeds, heights)?;
+    let Seeded { mesh, islands, off_mesh } = prune_to_seeds(&baked.mesh, seeds, heights)?;
     baked.mesh = mesh;
-    Ok((baked, islands))
+    Ok((baked, islands, off_mesh))
 }
 
 /// A bake that can't finish.

@@ -3,9 +3,14 @@
 //! fails and takes an old one away when a cook succeeds, so the file is there exactly when the last cook failed.
 //!
 //! The editor reads it after a cook it started from a save fails, and shows it by document and field. It's a
-//! document like any (`sapphire::pipeline::CookRefusal`, version 1), written whole through a temporary and a rename,
+//! document like any (`sapphire::pipeline::CookRefusal`, version 2), written whole through a temporary and a rename,
 //! so a reader never sees half of one. The editor can't link a tool, so it reads it by a type of its own under the
 //! same name.
+//!
+//! **Every refusal of a zone's navigation (M6 T11):** a cook stops at its first refusal, but a zone's navigation
+//! checks every spawner, checkpoint, seed and patrol point before it fails, and the record holds them all: the
+//! first as ever, where it stands ([`Refusal::place`]), and the rest beside it ([`Refusal::further`]), each with its
+//! field, message and place. So the editor marks each where it is, and a cook's printed error is still the first.
 
 use std::error::Error;
 use std::fs;
@@ -18,9 +23,10 @@ use sapphire_reflect::{Decoder, VersionError, Versioned};
 use serde::{Deserialize, Serialize};
 
 use crate::cook::CookError;
+use crate::zone::{UnplacedPoint, ZoneCookError};
 
 /// Why a cook stopped.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TypePath)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
 #[type_path = "sapphire::pipeline"]
 #[type_name = "CookRefusal"]
 #[serde(deny_unknown_fields)]
@@ -32,28 +38,98 @@ pub struct Refusal {
     pub field: Option<String>,
     /// What went wrong, then each thing that caused it, a line each.
     pub message: String,
+    /// Where in its zone what it refused stands, when that's a place: a spawner, checkpoint, seed or patrol point the
+    /// navmesh doesn't hold (M6 T11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[f32; 3]>,
+    /// The cook's other refusals, after this one, each said as this one is (M6 T11): a zone's navigation names
+    /// every point it refuses in one cook.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub further: Vec<Further>,
+}
+
+/// One of a cook's refusals after its first ([`Refusal::further`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Further {
+    pub source: Option<PathBuf>,
+    pub field: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[f32; 3]>,
 }
 
 impl Versioned for Refusal {
-    /// 1: M6 T5.
-    const VERSION: u32 = 1;
+    /// 1: M6 T5. 2: M6 T11, `place` and `further`, which a version 1 record has none of.
+    const VERSION: u32 = 2;
 
-    fn upgrade<D: Decoder>(version: u32, _data: D) -> Result<Self, VersionError<D::Error>> {
-        Err(VersionError::TooOld { found: version, oldest: Self::VERSION })
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
     }
 }
 
 impl Refusal {
-    /// The refusal a cook's error amounts to.
+    /// The refusal a cook's error amounts to: with every point a zone's navigation refused beside the first, each
+    /// on its own field and place, under the cook's own line for the zone.
     #[must_use]
     pub fn of_cook(error: &CookError) -> Self {
-        Self { source: source_of(error).map(Path::to_owned), field: field_of(error), message: chain(error) }
+        let source = source_of(error).map(Path::to_owned);
+        let CookError::Zone { source: zone, .. } = error else {
+            return Self {
+                source,
+                field: field_of(error),
+                message: chain(error),
+                place: None,
+                further: Vec::new(),
+            };
+        };
+        let ZoneCookError::Unplaced(unplaced) = &**zone else {
+            return Self {
+                source,
+                field: field_of(error),
+                message: chain(error),
+                place: None,
+                further: Vec::new(),
+            };
+        };
+        let said = |point: &UnplacedPoint| format!("{error}\n{}", chain(&point.error));
+        let (first, rest) = (unplaced.first(), unplaced.rest());
+        let further = rest
+            .iter()
+            .map(|point| Further {
+                source: source.clone(),
+                field: Some(point.field.clone()),
+                message: said(point),
+                place: Some(point.position),
+            })
+            .collect();
+        Self {
+            source,
+            field: Some(first.field.clone()),
+            message: said(first),
+            place: Some(first.position),
+            further,
+        }
     }
 
     /// A refusal that names no source: what went wrong after the assets cooked (the audit, the index, the packs).
     #[must_use]
     pub fn of_other(error: &(dyn Error + 'static)) -> Self {
-        Self { source: None, field: None, message: chain(error) }
+        Self { source: None, field: None, message: chain(error), place: None, further: Vec::new() }
+    }
+
+    /// Every refusal it holds, the first first, each as a [`Further`] says it.
+    pub fn all(&self) -> impl Iterator<Item = Further> + '_ {
+        let first = Further {
+            source: self.source.clone(),
+            field: self.field.clone(),
+            message: self.message.clone(),
+            place: self.place,
+        };
+        std::iter::once(first).chain(self.further.iter().cloned())
     }
 
     /// Writes it to `path` whole, through a temporary beside it and a rename.
@@ -75,7 +151,7 @@ impl Refusal {
 }
 
 /// An error and what caused it, a line each.
-pub(crate) fn chain(error: &(dyn Error + 'static)) -> String {
+pub fn chain(error: &(dyn Error + 'static)) -> String {
     let mut message = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {
@@ -304,5 +380,28 @@ mod tests {
         assert!(!file.exists());
         Refusal::clear(&file).expect("nothing to take away is no error");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A version 1 record (M6 T5's) reads as a refusal with no place and nothing further; a record with places and
+    /// further refusals reads back as it was written (M6 T11).
+    #[test]
+    fn a_first_version_refusal_reads_and_a_second_keeps_its_further_refusals() {
+        let old = r#"(type: "sapphire::pipeline::CookRefusal", version: 1, data: (source: None, field: Some("spawners[0]"), message: "off"))"#;
+        let read: Refusal = sapphire_serialize::from_ron(old).expect("version 1 reads");
+        assert_eq!((read.field.as_deref(), read.place, read.further.len()), (Some("spawners[0]"), None, 0));
+
+        let further = Further {
+            source: Some(PathBuf::from("a.zone.ron")),
+            field: Some("splines[0].points[1]".to_owned()),
+            message: "far".to_owned(),
+            place: Some([1.0, 2.0, 3.0]),
+        };
+        let refusal = Refusal { place: Some([4.0, 5.0, 6.0]), further: vec![further.clone()], ..read };
+        let text = sapphire_serialize::to_ron(&refusal).expect("writes");
+        assert!(text.contains("version: 2"), "{text}");
+        let back: Refusal = sapphire_serialize::from_ron(&text).expect("reads");
+        assert_eq!(back, refusal);
+        let all: Vec<Option<String>> = back.all().map(|each| each.field).collect();
+        assert_eq!(all, [Some("spawners[0]".to_owned()), further.field]);
     }
 }

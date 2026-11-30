@@ -30,15 +30,37 @@ pub struct IslandStats {
     pub islands_dropped: usize,
 }
 
-/// `mesh` with only what can be walked to from a seed. Polygons and vertices keep their relative
-/// order, so this adds no order of its own. A seed nothing lies under fails, by its field, so a spawner
-/// off the mesh is a failed cook rather than an enemy that stands still in a shipped build. A seed over a ground
-/// polygon is found by the ground's height, from `heights`, as the runtime finds it (M6 W12c).
-pub fn keep_seeded(
+/// What [`prune_to_seeds`] kept, and the seeds nothing lies under.
+#[derive(Clone, Debug)]
+pub struct Seeded {
+    pub mesh: NavMesh,
+    pub islands: IslandStats,
+    /// Each seed nothing a character could stand on lies under, in the order given (M6 T11): the caller says
+    /// what it refuses, so a zone's cook names every one in a run rather than the first.
+    pub off_mesh: Vec<Seed>,
+}
+
+/// Refuses the first of `off_mesh`, by its field, so a spawner off the mesh is a failed cook rather than an enemy
+/// that stands still in a shipped build: a bake that names one refusal ([`bake_colliders`](super::bake_colliders)).
+/// A zone's cook names them all (M6 T11).
+pub fn refuse_first(off_mesh: Vec<Seed>) -> Result<(), NavBakeError> {
+    match off_mesh.into_iter().next() {
+        Some(Seed { field, position }) => Err(NavBakeError::OffMesh { field, position }),
+        None => Ok(()),
+    }
+}
+
+/// `mesh` with only what can be walked to from the seeds that are on it, and the seeds that aren't (M6 T11).
+/// Polygons and vertices keep their relative order, so this adds no order of its own. A seed over a ground polygon
+/// is found by the ground's height, from `heights`, as the runtime finds it (M6 W12c). What's checked against the
+/// pruned mesh after a seed is refused (a patrol's points) is checked against what the seeds on it reach: a spawner
+/// off the mesh that was its island's only seed takes the island with it, so each point of a patrol it walks
+/// there is refused too, though none moved.
+pub fn prune_to_seeds(
     mesh: &NavMesh,
     seeds: &[Seed],
     heights: Option<Arc<dyn GroundHeights>>,
-) -> Result<(NavMesh, IslandStats), NavBakeError> {
+) -> Result<Seeded, NavBakeError> {
     if mesh.polygon_count() == 0 {
         return Err(NavBakeError::Nothing);
     }
@@ -51,11 +73,12 @@ pub fn keep_seeded(
     let count = mesh.polygon_count();
     let mut kept = vec![false; count];
     let mut stack = Vec::new();
+    let mut off_mesh = Vec::new();
     for seed in seeds {
-        let Some(location) = graph.locate(Vec3::from(seed.position), Reach::CHARACTER) else {
-            return Err(NavBakeError::OffMesh { field: seed.field.clone(), position: seed.position });
-        };
-        flood(&graph, location.polygon, &mut kept, &mut stack);
+        match graph.locate(Vec3::from(seed.position), Reach::CHARACTER) {
+            Some(location) => flood(&graph, location.polygon, &mut kept, &mut stack),
+            None => off_mesh.push(seed.clone()),
+        }
     }
 
     let mut seen = kept.clone();
@@ -104,12 +127,12 @@ pub fn keep_seeded(
         pruned.polygon_starts.push(pruned.corners.len() as u32);
         pruned.set_ground(pruned.polygon_count() - 1, mesh.is_ground(polygon));
     }
-    let stats = IslandStats {
+    let islands = IslandStats {
         polygons_kept: polygons_kept as usize,
         polygons_dropped: count - polygons_kept as usize,
         islands_dropped,
     };
-    Ok((pruned, stats))
+    Ok(Seeded { mesh: pruned, islands, off_mesh })
 }
 
 /// Marks in `seen` what's reachable from `from`.
@@ -164,9 +187,16 @@ mod tests {
         Seed { field: format!("spawners[{x}]"), position: [x, 0.0, 0.5] }
     }
 
+    /// The three islands pruned to `seeds`, the first off the mesh refused.
+    fn keep(seeds: &[Seed]) -> Result<(NavMesh, IslandStats), NavBakeError> {
+        let Seeded { mesh, islands, off_mesh } = prune_to_seeds(&three_islands(), seeds, None)?;
+        refuse_first(off_mesh)?;
+        Ok((mesh, islands))
+    }
+
     #[test]
     fn what_a_seed_cant_walk_to_goes_and_what_stays_still_reads() {
-        let (kept, stats) = keep_seeded(&three_islands(), &[seed(11.5)], None).expect("it prunes");
+        let (kept, stats) = keep(&[seed(11.5)]).expect("it prunes");
         assert_eq!(stats, IslandStats { polygons_kept: 3, polygons_dropped: 3, islands_dropped: 2 });
         assert_eq!(kept.vertices.len(), 12, "no vertex of what went is left");
         assert_eq!(kept.neighbours[2], 1, "the first square's neighbour, by its new ID");
@@ -176,7 +206,7 @@ mod tests {
 
     #[test]
     fn two_seeds_keep_two_islands_in_their_first_order() {
-        let (kept, stats) = keep_seeded(&three_islands(), &[seed(20.5), seed(0.5)], None).expect("it prunes");
+        let (kept, stats) = keep(&[seed(20.5), seed(0.5)]).expect("it prunes");
         assert_eq!(stats, IslandStats { polygons_kept: 3, polygons_dropped: 3, islands_dropped: 1 });
         assert_eq!(kept.vertices[0], [0, 0, 0], "polygons keep their order, whichever seed came first");
         assert_eq!(kept.vertices[8], [20, 0, 0]);
@@ -184,16 +214,30 @@ mod tests {
 
     #[test]
     fn a_seed_off_the_mesh_says_which() {
-        let refused = keep_seeded(&three_islands(), &[seed(0.5), seed(15.5)], None);
+        let refused = keep(&[seed(0.5), seed(15.5)]);
         let Err(NavBakeError::OffMesh { field, position }) = refused else {
             panic!("{refused:?}");
         };
         assert_eq!((field.as_str(), position), ("spawners[15.5]", [15.5, 0.0, 0.5]));
     }
 
+    /// Every seed off the mesh comes back, in order, and what the others reach is kept as if they were all
+    /// there were (M6 T11).
+    #[test]
+    fn every_seed_off_the_mesh_comes_back_and_the_rest_still_prune() {
+        let seeds = [seed(15.5), seed(0.5), seed(30.5)];
+        let Seeded { mesh, islands, off_mesh } =
+            prune_to_seeds(&three_islands(), &seeds, None).expect("prunes");
+        let fields: Vec<&str> = off_mesh.iter().map(|seed| seed.field.as_str()).collect();
+        assert_eq!(fields, ["spawners[15.5]", "spawners[30.5]"]);
+        assert_eq!(islands, IslandStats { polygons_kept: 2, polygons_dropped: 4, islands_dropped: 2 });
+        let (alone, _) = keep(&[seed(0.5)]).expect("prunes");
+        assert_eq!(mesh, alone, "the seeds on the mesh keep what they would alone");
+    }
+
     #[test]
     fn a_seed_a_floor_away_is_off_the_mesh() {
         let high = Seed { field: "navigation.seeds[0]".to_owned(), position: [0.5, 5.0, 0.5] };
-        assert!(matches!(keep_seeded(&three_islands(), &[high], None), Err(NavBakeError::OffMesh { .. })));
+        assert!(matches!(keep(&[high]), Err(NavBakeError::OffMesh { .. })));
     }
 }

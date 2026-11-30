@@ -365,6 +365,71 @@ pub enum ZoneCookError {
     /// A source the plan read was saved since: the cook starts again from the top.
     #[error("{} changed during the cook", path.display())]
     SourceChanged { path: PathBuf },
+    /// Spawners, checkpoints, seeds and patrol points the navmesh doesn't hold (M6 T11): every one the cook found,
+    /// said as the first is.
+    #[error(transparent)]
+    Unplaced(Box<Unplaced>),
+}
+
+/// Every spawner, checkpoint, seed and patrol point a zone's navigation refuses in one cook (M6 T11), in the order
+/// the cook looks (spawners, checkpoints, the zone's own seeds, then each patrol's points), never empty. It says
+/// what its first says, and is caused by what caused that, so a cook that prints its error prints the first, as
+/// it did when the first stopped the cook; the rest are for a tool that reads them ([`crate::refusal::Refusal`]).
+#[derive(Debug)]
+pub struct Unplaced {
+    first: UnplacedPoint,
+    rest: Vec<UnplacedPoint>,
+}
+
+impl Unplaced {
+    /// A refusal of `points`, if there are any.
+    fn refuse(points: Vec<UnplacedPoint>) -> Result<(), ZoneCookError> {
+        let mut points = points.into_iter();
+        match points.next() {
+            Some(first) => Err(ZoneCookError::Unplaced(Box::new(Self { first, rest: points.collect() }))),
+            None => Ok(()),
+        }
+    }
+
+    /// The first point refused: what it says.
+    #[must_use]
+    pub const fn first(&self) -> &UnplacedPoint {
+        &self.first
+    }
+
+    /// The others, in order.
+    #[must_use]
+    pub fn rest(&self) -> &[UnplacedPoint] {
+        &self.rest
+    }
+
+    /// Every point, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &UnplacedPoint> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+}
+
+/// One point of [`Unplaced`].
+#[derive(Debug)]
+pub struct UnplacedPoint {
+    /// Its field, as a property path of the zone document: `spawners[2]`, `splines[0].points[3]`.
+    pub field: String,
+    /// Where the document puts it.
+    pub position: [f32; 3],
+    /// Why, as the cook says it.
+    pub error: ZoneCookError,
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.first.error, formatter)
+    }
+}
+
+impl std::error::Error for Unplaced {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.first.error)
+    }
 }
 
 impl ZoneCookError {
@@ -1714,22 +1779,23 @@ pub fn cook_navigation(
 ) -> Result<Vec<u8>, ZoneCookError> {
     let document = plan.document();
     let navigation = document.navigation.as_ref().expect("only a document with `navigation` bakes");
-    let spawners = document
-        .spawners
-        .iter()
-        .enumerate()
-        .map(|(index, spawner)| Seed { field: format!("spawners[{index}]"), position: spawner.position });
-    // Where the player comes back to stands on ground enemies can walk to, or the cook refuses it.
-    let checkpoints = document.checkpoints.iter().enumerate().map(|(index, checkpoint)| Seed {
-        field: format!("checkpoints[{index}] ({})", checkpoint.name),
-        position: checkpoint.position,
+    let spawners = document.spawners.iter().enumerate().map(|(index, spawner)| {
+        let field = format!("spawners[{index}]");
+        (Seed { field: field.clone(), position: spawner.position }, field)
     });
-    let seeds = navigation
-        .seeds
-        .iter()
-        .enumerate()
-        .map(|(index, position)| Seed { field: format!("navigation.seeds[{index}]"), position: *position });
-    let seeds: Vec<Seed> = spawners.chain(checkpoints).chain(seeds).collect();
+    // Where the player comes back to stands on ground enemies can walk to, or the cook refuses it.
+    let checkpoints = document.checkpoints.iter().enumerate().map(|(index, checkpoint)| {
+        let seed = Seed {
+            field: format!("checkpoints[{index}] ({})", checkpoint.name),
+            position: checkpoint.position,
+        };
+        (seed, format!("checkpoints[{index}]"))
+    });
+    let seeds = navigation.seeds.iter().enumerate().map(|(index, position)| {
+        let field = format!("navigation.seeds[{index}]");
+        (Seed { field: field.clone(), position: *position }, field)
+    });
+    let (seeds, fields): (Vec<Seed>, Vec<String>) = spawners.chain(checkpoints).chain(seeds).unzip();
     let (mut ground, heights) = match &plan.terrain {
         Some(terrain) => {
             let (ground, heights) = terrain.navigation_ground()?;
@@ -1743,7 +1809,7 @@ pub fn cook_navigation(
         ground.solids = nav::colliders_to_triangles(&set, nav::solid_groups());
     }
     let area = (navigation.min, navigation.max);
-    let (baked, _) = nav::bake_ground(&ground, heights.clone(), area, &seeds, &BakeSettings::CHARACTER, cache)
+    let (baked, _, off_mesh) = nav::bake_ground(&ground, heights.clone(), area, &seeds, &BakeSettings::CHARACTER, cache)
         .map_err(|error| match error {
             // Ground past the rows every bake has (`nav::ROWS`) is the zone's to fix, so its field says so.
             NavBakeError::OutOfRows { y, low, high } => ZoneCookError::from(ZoneError::Invalid {
@@ -1755,40 +1821,68 @@ pub fn cook_navigation(
             }),
             error => ZoneCookError::Navigation(error),
         })?;
+    // Each seed off the mesh, on its own field: what the bake floods from is checked first, as it always was.
+    let mut unplaced: Vec<UnplacedPoint> = off_mesh
+        .into_iter()
+        .map(|seed| {
+            let at = seeds.iter().position(|each| each.field == seed.field).expect("a seed it was given");
+            let position = seed.position;
+            let error = ZoneCookError::Navigation(NavBakeError::OffMesh { field: seed.field, position });
+            UnplacedPoint { field: fields[at].clone(), position, error }
+        })
+        .collect();
+    // With no seed on it, nothing is kept, and there's nothing to hold a patrol to.
+    if baked.mesh.polygon_count() == 0 {
+        Unplaced::refuse(std::mem::take(&mut unplaced))?;
+    }
     let cooked = baked.mesh.to_cooked().map_err(|error| ZoneCookError::Navigation(error.into()))?;
-    // A terrain zone's navmesh grows with its cells; half the phones' pool, so two fit across a zone change.
-    terrain::hold_navigation_to_budget(cooked.len())?;
+    // A terrain zone's navmesh grows with its cells; half the phones' pool, so two fit across a zone change. A
+    // zone refused for its seeds is refused for them alone: its pruned navmesh isn't the one it would have.
+    if unplaced.is_empty() {
+        terrain::hold_navigation_to_budget(cooked.len())?;
+    }
     let mesh = NavMesh::read(&cooked).map_err(|error| ZoneCookError::Navigation(error.into()))?;
     let mut graph = NavGraph::new(mesh);
     if let Some(heights) = heights {
         graph = graph.with_ground_heights(heights);
     }
-    check_patrols(document, &graph)?;
+    unplaced.extend(check_patrols(document, &graph));
+    Unplaced::refuse(unplaced)?;
     Ok(cooked.into_vec())
 }
 
-/// Whether each patrol's points are on `graph`, with a way to each from the one before: what a document
-/// can't say for itself, so a walker can't be sent somewhere it would stand and stare.
-fn check_patrols(document: &ZoneDocument, graph: &NavGraph) -> Result<(), ZoneCookError> {
+/// Each patrol point not on `graph`, or with no way to it from the one before: what a document can't say for
+/// itself, so a walker can't be sent somewhere it would stand and stare. Every one, in order (M6 T11): a point
+/// after one off the mesh is held to a way from the last point that is on it, so one cook names both.
+fn check_patrols(document: &ZoneDocument, graph: &NavGraph) -> Vec<UnplacedPoint> {
     let mut search = PathSearch::new(graph, graph.polygon_count() as u32);
     let mut corridor = [0; 1];
+    let mut refused = Vec::new();
     for (index, spline) in document.patrols() {
-        let field = |point: usize| format!("splines[{index}].points[{point}]");
-        let mut last = None;
+        // The last point on the mesh, and whether a point off it came since.
+        let (mut last, mut skipped) = (None, false);
         for (point, place) in spline.points.iter().enumerate() {
+            let field = format!("splines[{index}].points[{point}]");
+            let mut refuse = |problem: String| {
+                let error = ZoneCookError::invalid(field.clone(), problem);
+                refused.push(UnplacedPoint { field: field.clone(), position: *place, error });
+            };
             let Some(here) = graph.locate(Vec3::from_array(*place), Reach::CHARACTER) else {
-                return Err(ZoneCookError::invalid(field(point), format!("{place:?} isn't on the navmesh")));
+                refuse(format!("{place:?} isn't on the navmesh"));
+                skipped = true;
+                continue;
             };
             if let Some(last) = last
                 && search.find(graph, last, here, &mut corridor).end != RouteEnd::Reached
             {
-                let problem = format!("{place:?} has no way to it from the point before");
-                return Err(ZoneCookError::invalid(field(point), problem));
+                let from =
+                    if skipped { "the last point before it on the navmesh" } else { "the point before" };
+                refuse(format!("{place:?} has no way to it from {from}"));
             }
-            last = Some(here);
+            (last, skipped) = (Some(here), false);
         }
     }
-    Ok(())
+    refused
 }
 
 /// A place's mesh, as a zone's cook reads it.

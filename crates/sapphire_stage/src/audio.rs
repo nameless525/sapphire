@@ -104,6 +104,13 @@ const SHIPPED_MIX: AssetId = AssetId::from_text("9786340a-c6ae-4ffb-b3cb-8ec5220
 /// The snapshots a paused game asks for.
 const PAUSED: [Name; 1] = [PAUSE_SNAPSHOT];
 
+/// The parameters the game sets for its cues, by name (M6 U12a): a cue's curve, blend or switch reading a name none
+/// of these is hears its default, which the editor's audio pane flags as nothing setting it, since a misspelled name
+/// is silent otherwise. A footstep's [`SURFACE`](sapphire_audio::SURFACE), from the ground its clip's foot lands on
+/// (M6 A6), is the one so far; a zone's ambience (U7) adds what it sets from the weather here as it sets it. A
+/// score's intensity is the score's own name for a frame parameter, so it isn't one of these.
+pub const GAME_PARAMETERS: &[&str] = &["surface"];
+
 /// What a fight or whatever else fires sounds asks of the audio system this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct CueSounds<'a> {
@@ -1344,6 +1351,15 @@ pub fn stayed_shut(opens: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M6 U12a: the names the game sets are the names its code sets, by hash.
+    #[test]
+    fn the_parameters_the_game_sets_are_named_as_it_sets_them() {
+        assert_eq!(
+            GAME_PARAMETERS.iter().map(|name| Name::new(name)).collect::<Vec<_>>(),
+            [sapphire_audio::SURFACE]
+        );
+    }
 
     /// M6 U10: a desktop plays at home's loudness and a phone at a portable's, louder.
     #[test]

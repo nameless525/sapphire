@@ -25,8 +25,9 @@
 // - E4's trip unit with 20 or more reflection probes: no zone a trip reaches has probes, and the district's first
 //   show of its set lands in the cold phase alone (M6 B4), which no timed row reads. E4 adds the unit.
 // - J4's streamer split, with its count of textures skipped: the counter is J4's own, so J4 adds the counted
-//   streaming arm beside the batch's `counted-streaming` units. P7, F4, X3 and Z1 wait on B9 but read their own
-//   spike, B2's passes timed alone, the phone session and the exit run.
+//   streaming arm beside the batch's `counted-streaming` units. P7, X3 and Z1 wait on B9 but read their own
+//   spike, the phone session and the exit run. F4's `character-prepass` probes joined at the end in F4's pull
+//   request.
 // - Each later package's own arms (W1's nature units, the G, H, Y, V and N probes) join here in that package's pull
 //   request, after every run above. That keeps every earlier run's units in their order, not its sittings' numbers:
 //   units run by round, then tier, then run, so a run added at the end lands inside its tiers' blocks and moves
@@ -852,6 +853,75 @@
                 ],
                 rows: ["gpu frame", "gpu taa", "gpu effects"],
                 settles: ["F6"],
+            ),
+            // F4: one character geometry pass for both prepasses (M6 F4: the listed characters drawn once, first in
+            // the scene prepass, into its targets and the character prepass's) against the two passes before it
+            // (`--character-prepass separate`), on the district's fight by `df-switches`' exact arguments on the
+            // desktops and on the arena's party fight by `party-kinds`' on Mobile-High, the tiers with a scene
+            // prepass; Mobile-Low draws none, so it keeps its character prepass either way. Then both arms on
+            // Desktop-High with each pass alone (`--serial-passes`, B2), whose trace's `gpu_character_prepass` column
+            // splits the character prepass out of `gpu prepasses`; in `shared` that column is the triangle that unpacks
+            // the characters' depth and IDs alone. The kill line is judged per tier from these three probes' runs of
+            // both arms (sharing stores one more colour, and the triangle loads it and stores the depth and IDs):
+            // `gpu frame` p50 decides, shared against separate, and a tier whose shared arm is slower by more than the
+            // pair's spread across sittings (the wider of the two arms' p50 ranges over the run's valid rounds; with
+            // fewer than two valid rounds a side, the run goes again before a tier goes back) goes back to the two
+            // passes, a tier setting for that added only if the sitting finds one; `gpu prepasses` says why and
+            // decides nothing.
+            // `separate`'s serial median under 0.3 ms on Desktop-High retires the package.
+            (
+                name: "character-prepass",
+                about: "the district's fight with the characters drawn once in the scene prepass against a character prepass of their own as well",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "shared", args: []),
+                    (name: "separate", args: ["--character-prepass", "separate"]),
+                ],
+                rows: ["gpu frame", "gpu prepasses"],
+                settles: ["F4"],
+            ),
+            (
+                name: "character-prepass-phones",
+                about: "the arena's party fight on Mobile-High with the characters drawn once in the scene prepass against a character prepass of their own as well",
+                args: [
+                    "--arena", "--party", "--replay", "{replays}/party-three-kinds.sreplay", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-high"],
+                frames: Count(600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "shared", args: []),
+                    (name: "separate", args: ["--character-prepass", "separate"]),
+                ],
+                rows: ["gpu frame", "gpu prepasses"],
+                settles: ["F4"],
+            ),
+            (
+                name: "character-prepass-serial",
+                about: "the district's fight on Desktop-High with each pass alone, the characters' one pass against their two",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes", "--serial-passes",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                read: [Gpu],
+                trace: true,
+                variants: [
+                    (name: "shared", args: []),
+                    (name: "separate", args: ["--character-prepass", "separate"]),
+                ],
+                rows: ["gpu frame", "gpu prepasses"],
+                settles: ["F4"],
             ),
         ],
     ),

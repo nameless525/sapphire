@@ -611,6 +611,12 @@
 //!   effects after it over a display frame the resolve writes beside the history, or over depth of field's
 //!   composite, with no copy; `separate` the frame before F6, the `responsive mask` pass and the effects over a
 //!   whole copy of the frame. The frame is the same to the byte, so a timed pair prices the pass and the copy.
+//! - `--character-prepass separate|shared`: where the scene prepass runs (the desktop tiers and Mobile-High), whether
+//!   the characters draw once, first in it, into its targets and the character prepass's (`shared`, the default and
+//!   the shipping frame, M6 F4), or in a character prepass of their own and again in the scene prepass (`separate`,
+//!   the two passes before F4), so a timed run prices the one against the two. The frame is the same but where a
+//!   listed character's surface ties exactly in depth, which the character section's order then decides
+//!   (the renderer's crate docs).
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

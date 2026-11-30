@@ -1641,6 +1641,7 @@ mod tests {
                                 || arg.starts_with("--hull-shadow")
                                 || arg.starts_with("--character-cleanups")
                                 || arg.starts_with("--resolve-outputs")
+                                || arg.starts_with("--character-prepass")
                                 || arg == "--max-encoders"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {

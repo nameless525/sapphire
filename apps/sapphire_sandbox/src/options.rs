@@ -95,6 +95,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-pixels               Count character, hull and flat upscale pixels
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
+  --character-prepass <how>      separate (two passes, before F4) or shared
 
 The sapphire_sandbox crate's Arguments documentation lists all scene, capture,
 benchmark, animation, HUD and development options (cargo doc -p sapphire_sandbox).";
@@ -682,6 +683,10 @@ pub(crate) struct Options {
     /// `RenderSettings::resolve_outputs`): `separate` keeps the responsive mask's pass and the effects' copy of the
     /// frame from before F6, so a timed run prices them; the default is the shipping frame.
     pub resolve_outputs: ResolveOutputs,
+    /// `--character-prepass separate|shared` (`dev` builds): `separate` draws the characters in a character prepass
+    /// of their own and again in the scene prepass, as before M6 F4 (`RenderSettings::measure_separate_prepasses`),
+    /// so a timed run prices F4's one pass against the two; `shared`, the default, is the shipping frame.
+    pub separate_prepasses: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1209,6 +1214,7 @@ impl Options {
             measure_pixels: self.measure_pixels,
             measure_unfolded_overlays: self.measure_unfolded_overlays,
             resolve_outputs: self.resolve_outputs,
+            measure_separate_prepasses: self.separate_prepasses,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -2067,6 +2073,19 @@ impl Options {
                         "inline" => ResolveOutputs::Inline,
                         "separate" => ResolveOutputs::Separate,
                         other => return Err(format!("{name} expects inline or separate, got {other:?}")),
+                    };
+                }
+                "--character-prepass" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the characters' pass against the two before M6 F4, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.separate_prepasses = match value(name)?.as_str() {
+                        "separate" => true,
+                        "shared" => false,
+                        other => return Err(format!("{name} expects separate or shared, got {other:?}")),
                     };
                 }
                 "--capsule-bins" => {
@@ -5488,7 +5507,7 @@ mod tests {
     /// without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 13] = [
+        let flags: [&[&str]; 14] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5502,6 +5521,7 @@ mod tests {
             &["--measure-pixels"],
             &["--measure-unfolded-overlays"],
             &["--resolve-outputs", "separate"],
+            &["--character-prepass", "separate"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5509,6 +5529,7 @@ mod tests {
                 && !plain.measure_pixels
                 && !plain.measure_unfolded_overlays
                 && plain.resolve_outputs == ResolveOutputs::Inline
+                && !plain.separate_prepasses
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5522,8 +5543,14 @@ mod tests {
             let on = usize::from(!options.character_switches.is_shipping())
                 + usize::from(options.measure_pixels)
                 + usize::from(options.measure_unfolded_overlays)
-                + usize::from(options.resolve_outputs != ResolveOutputs::Inline);
+                + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
+                + usize::from(options.separate_prepasses);
             assert_eq!(on, 1, "{flag:?} sets one thing");
+        }
+        if cfg!(feature = "dev") {
+            // M6 F4: `shared`, the shipping pass, is the default; anything else but `separate` is refused.
+            assert!(!parse(&["--character-prepass", "shared"]).expect("shared").0.separate_prepasses);
+            assert!(parse(&["--character-prepass", "both"]).unwrap_err().contains("separate or shared"));
         }
         if cfg!(feature = "dev") {
             let switches = |args: &[&str]| parse(args).expect("good arguments").0.character_switches;

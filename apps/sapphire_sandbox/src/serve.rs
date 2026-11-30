@@ -47,6 +47,7 @@ use crate::app::create_renderer;
 use crate::fight_bench::{frame_length, steps_a_frame};
 use crate::offscreen::{FORMAT, Stage, set_motion_tier};
 use crate::options::Options;
+use sapphire_stage::audio::live::LiveAudio;
 use sapphire_stage::audio::{Heard, OfflineAudio, ShowSounds};
 
 /// How often the frame stats line is logged, as the windowed app's.
@@ -152,16 +153,24 @@ impl Serving {
         // The zone's ambience plays beside the fight's cues (M6 U7), and without them, for a zone with sounds: its
         // cues are `follow_zone`'s to load, on the first frame, so one that doesn't load costs only itself.
         let ambience = !stage.scene.ambience_cues().is_empty();
-        let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {
-            Some(sounds) => Some(sounds),
-            None if ambience => Some(ShowSounds::default()),
-            None => None,
-        };
-        let audio = match audio {
-            Some(sounds) => {
+        let show = stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load);
+        let audio = match (show, &options.cue) {
+            (Some(sounds), _) => {
                 Some(OfflineAudio::for_show(&sounds, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
             }
-            None => None,
+            // `--offline-audio`'s cue (M6 U12b): the mixer runs, and nothing is heard. Asked before a zone's
+            // ambience alone, which `follow_zone` brings to it all the same (fixed after line 29's review: the
+            // ambience's arm came first, and a zone with sounds played no cue).
+            (None, Some(cue)) if options.offline_audio => {
+                Some(OfflineAudio::for_cue(cue, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
+            }
+            (None, _) if ambience => Some(OfflineAudio::for_show(
+                &ShowSounds::default(),
+                &mut stage.content,
+                &mut stage.renderer,
+                &stage.gpu,
+            )?),
+            (None, _) => None,
         };
         let target = stage.target(width, height, wgpu::TextureUsages::empty());
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -283,6 +292,8 @@ impl Serving {
             audio.update(dt, stage.scene.sound(), stage.show.fight.cue_sounds(false));
             audio.mix(dt);
         }
+        let live = self.audio.as_mut().map(|audio| audio as &mut dyn LiveAudio);
+        stage.hooks.dev.serve_audio(live, &mut stage.content, &mut stage.renderer, &stage.gpu);
         // A conversation's voice moves its role's mouth, and a heard line keeps its caption, as in the game (M5 C6,
         // M6 U14).
         stage.show.fight.hear(self.audio.as_ref().map_or(Heard::NOTHING, OfflineAudio::heard));

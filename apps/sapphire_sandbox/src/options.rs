@@ -870,6 +870,10 @@ pub(crate) struct Options {
     /// `--quit-on-stdin-eof`: `--offscreen` quits, as a quit request does, once its standard input ends (M6 T19),
     /// so a game the editor started goes when the editor does, however it goes. Only `dev` builds have it.
     pub quit_on_stdin_eof: bool,
+    /// `--offline-audio`: `--offscreen` plays `--cue`'s cue through the real mixer into its offline output (M6 U12b):
+    /// no device opens and nothing is heard, but the mixer runs, so live link reports its audio and a pushed cue
+    /// reaches it. Only `dev` builds have it.
+    pub offline_audio: bool,
     /// `--defeat-burst <tick>[,<tick>...]`: every enemy standing that neither holds a fall nor lies as one
     /// fell falls as a ragdoll at the first frame on or past each of the fight's `tick`s, defeated or not,
     /// each once a run (M6 A11): what drops ragdolls at a tier's cap in a fight that plays too few defeats
@@ -2210,6 +2214,16 @@ impl Options {
                     }
                     options.quit_on_stdin_eof = true;
                 }
+                "--offline-audio" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(
+                            "--offline-audio mixes `--offscreen`'s sound, which only `dev` builds serve \
+                                    (`--features dev`)"
+                                .to_owned(),
+                        );
+                    }
+                    options.offline_audio = true;
+                }
                 "--live-link-address" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(
@@ -2447,7 +2461,16 @@ impl Options {
         if cue_repeat.is_some() && cue.is_none() {
             return Err("--cue-repeat needs --cue".to_owned());
         }
-        if cue.is_some() && (capture.is_some() || bench.is_some() || serve || sheet.is_some()) {
+        if options.offline_audio && !serve {
+            return Err(format!("--offline-audio mixes {OFFSCREEN_FLAG}'s sound: it needs {OFFSCREEN_FLAG}"));
+        }
+        if options.offline_audio && cue.is_none() {
+            return Err("--offline-audio mixes --cue's cue: with none it would mix nothing".to_owned());
+        }
+        let mixed_offline = serve && options.offline_audio;
+        if cue.is_some()
+            && (capture.is_some() || bench.is_some() || (serve && !mixed_offline) || sheet.is_some())
+        {
             return Err(format!(
                 "--cue plays on the audio device, which {CAPTURE_FLAG}, {BENCH_FLAG}, {OFFSCREEN_FLAG} and {CONTACT_SHEET_FLAG} never open"
             ));
@@ -4858,7 +4881,13 @@ mod tests {
                 assert!(refused.contains("listens"), "{refused}");
             }
             assert!(parse(&["--quit-on-stdin-eof"]).unwrap().0.quit_on_stdin_eof);
+            let (options, _) = parse(&["--offscreen", "--offline-audio", "--cue", "swing"]).unwrap();
+            assert!(options.offline_audio && options.cue.is_some(), "an offscreen run mixes a cue offline");
+            assert!(parse(&["--offline-audio"]).unwrap_err().contains("--offscreen"));
+            assert!(parse(&["--capture", "x.png", "--offline-audio"]).unwrap_err().contains("--offscreen"));
+            assert!(parse(&["--offscreen", "--offline-audio"]).unwrap_err().contains("--cue"));
         } else {
+            assert!(parse(&["--offscreen", "--offline-audio"]).unwrap_err().contains("dev"));
             assert!(parse(&["--live-link-address", "link.txt"]).unwrap_err().contains("dev"));
             assert!(parse(&["--quit-on-stdin-eof"]).unwrap_err().contains("dev"));
         }

@@ -505,6 +505,9 @@
 //!   start there or the file can't be written, the app doesn't start.
 //! - `--quit-on-stdin-eof` (`dev` builds): `--offscreen` quits, as Ctrl-C quits it, once its standard
 //!   input ends, so a child goes when its parent does, however the parent goes (M6 T19).
+//! - `--offline-audio` (`dev` builds, with `--offscreen`): plays `--cue`'s cue through the real mixer into
+//!   kira's offline output, no device opened and nothing heard (M6 U12b), so live link reports the run's
+//!   audio and a pushed audio pack's changed cues reach it.
 //! - `--debug-overlay[=panels]` (`dev` builds): show the overlay from the start, with its
 //!   default panels or a comma-separated list (`stats`, `graph`, `time`, `day`, `effects`,
 //!   `combat`, `console`, `cvars`, `all`). Offscreen captures draw it too.

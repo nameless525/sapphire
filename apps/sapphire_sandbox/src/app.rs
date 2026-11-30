@@ -708,6 +708,13 @@ impl App for SandboxApp {
                 self.show.fight.cue_sounds(self.input.is_paused()),
             );
         }
+        // Live link's audio reports, and a pushed pack's audio added again (M6 U12b).
+        #[cfg(feature = "dev")]
+        {
+            let live =
+                self.audio.as_mut().map(|audio| audio as &mut dyn sapphire_stage::audio::live::LiveAudio);
+            self.dev.serve_audio(live, &mut self.content, &mut self.renderer, &self.gpu);
+        }
         // A conversation's voice moves its role's mouth (M5 C6), and the lines heard keep their captions up as
         // long as they play (M6 U14): with no audio, every mouth's shut.
         self.show.fight.hear(self.audio.as_ref().map_or(Heard::NOTHING, DeviceAudio::heard));

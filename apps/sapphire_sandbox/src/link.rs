@@ -40,7 +40,7 @@ use sapphire_assets::AssetChange;
 use sapphire_core::cvar::CvarRegistry;
 use sapphire_debug::LiveLinkStatus;
 use sapphire_livelink::protocol::{
-    Capture, DeviceStatus, MAX_CAPTURE, MoveAttempt, PushedPackStatus, ReplyBody, SourceFile,
+    AudioReport, Capture, DeviceStatus, MAX_CAPTURE, MoveAttempt, PushedPackStatus, ReplyBody, SourceFile,
 };
 use sapphire_livelink::{
     LinkMode, LiveLink, LivePacks, Push, ReloadTracker, Responder, capture_refusal, list_cvars, set_cvar,
@@ -63,6 +63,7 @@ use game_combat::tuning::{
     override_graph,
 };
 use sapphire_stage::Readback;
+use sapphire_stage::audio::live::LiveAudio;
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
 
@@ -74,6 +75,9 @@ const PUSHES_PER_FRAME: usize = 4;
 /// The most captures waiting for a frame; they share it. More are refused, so a tool asking
 /// while nothing draws (the app in the background) can't grow the list.
 const WAITING_CAPTURES: usize = 8;
+
+/// The most audio reports waiting for the frame's audio (M6 U12b), as [`WAITING_CAPTURES`] for captures.
+const WAITING_AUDIO: usize = 8;
 
 /// Live link's state in the app.
 pub(crate) struct Link {
@@ -89,6 +93,10 @@ pub(crate) struct Link {
     errors: Vec<String>,
     /// Captures waiting for the next frame drawn.
     captures: Vec<Responder>,
+    /// Audio reports waiting for the frame's audio update (M6 U12b): [`Self::serve_audio`] answers them.
+    audio_asks: Vec<Responder>,
+    /// A pushed pack landed since the last [`Self::serve_audio`], which adds again what it changed in the mixer.
+    audio_pack_landed: bool,
     /// Holds the readback/encoder slot through reply enqueueing. Pending replies and socket writes
     /// retain separate live-link request permits.
     encoding: Arc<AtomicBool>,
@@ -145,6 +153,8 @@ impl Link {
             },
             errors: Vec::new(),
             captures: Vec::new(),
+            audio_asks: Vec::new(),
+            audio_pack_landed: false,
             encoding: Arc::default(),
         };
         let mode = match option {
@@ -288,6 +298,7 @@ impl Link {
                                 "live link pushed a pack"
                             );
                             self.tracker.track(reply, outcome);
+                            self.audio_pack_landed = true;
                         }
                         Err(error) => {
                             refuse(&mut self.errors, reply, format!("pack {name:?}: {}", error_chain(&error)))
@@ -316,8 +327,10 @@ impl Link {
                 Push::Capture { reply } => {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
-                // The sandbox serves its audio from M6 U12b's next step on.
-                Push::Audio { reply } => reply.refuse("this app doesn't report its audio".to_owned()),
+                Push::Audio { reply } if self.audio_asks.len() < WAITING_AUDIO => self.audio_asks.push(reply),
+                Push::Audio { reply } => {
+                    reply.refuse(format!("{WAITING_AUDIO} audio reports wait for a frame already"))
+                }
             }
         }
         if self.tracker.waiting() {
@@ -325,6 +338,43 @@ impl Link {
         }
         let excess = self.errors.len().saturating_sub(SHOWN_ERRORS);
         self.errors.drain(..excess);
+    }
+
+    /// The frame's audio, after its update (M6 U12b): adds again what a pushed pack landed since the last call
+    /// changed in the mixer, notes the cooked hashes of what the mixer holds that it hasn't yet (what the next pack is
+    /// compared with), and answers the audio reports asked for. An app with no audio answers each with an empty
+    /// report. Nothing allocates but a report.
+    pub fn serve_audio(
+        &mut self,
+        audio: Option<&mut dyn LiveAudio>,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) {
+        let landed = std::mem::take(&mut self.audio_pack_landed);
+        let Some(audio) = audio else {
+            for reply in self.audio_asks.drain(..) {
+                reply.reply(ReplyBody::Audio(AudioReport::default()));
+            }
+            return;
+        };
+        if landed {
+            match audio.reload_changed(content, renderer, gpu) {
+                Ok(reloaded) if !reloaded.is_empty() => {
+                    tracing::info!(target: LOG_TARGET, ?reloaded, "live link's pack changed the mixer's audio");
+                }
+                Ok(_) => {}
+                Err(error) => self.errors.push(format!("a pushed pack's audio: {error}")),
+            }
+        } else {
+            audio.note_new(content);
+        }
+        if !self.audio_asks.is_empty() {
+            let report = audio.report();
+            for reply in self.audio_asks.drain(..) {
+                reply.reply(ReplyBody::Audio(report.clone()));
+            }
+        }
     }
 
     /// Takes in the errors of shader pushes that failed to build, which their replies refused.

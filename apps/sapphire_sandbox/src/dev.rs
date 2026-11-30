@@ -38,6 +38,7 @@ use game_combat::combat::{Combat, SessionRecorder};
 use game_combat::fight::Fight;
 use game_combat::tuning::{DocumentFrame, DocumentHost, LiveFight, LiveTuning};
 use sapphire_stage::TextureStreamingStats;
+use sapphire_stage::audio::live::LiveAudio;
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
 
@@ -228,6 +229,18 @@ impl DevTools {
     /// After the frame's fixed steps, before it draws: reports an attempt that plays a live edit.
     pub fn after_steps(&mut self, combat: Option<&Combat>, scene: &Scene) {
         self.tuning.after_steps(combat, scene);
+    }
+
+    /// The frame's audio after its update (M6 U12b): live link's audio reports answered, and a pushed pack's
+    /// changed cues and sounds added to the mixer again ([`Link::serve_audio`]).
+    pub fn serve_audio(
+        &mut self,
+        audio: Option<&mut dyn LiveAudio>,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) {
+        self.link.serve_audio(audio, content, renderer, gpu);
     }
 
     /// The captures live link asked for, if any: the frame about to be drawn answers them

@@ -316,6 +316,8 @@ impl Link {
                 Push::Capture { reply } => {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
+                // The sandbox serves its audio from M6 U12b's next step on.
+                Push::Audio { reply } => reply.refuse("this app doesn't report its audio".to_owned()),
             }
         }
         if self.tracker.waiting() {

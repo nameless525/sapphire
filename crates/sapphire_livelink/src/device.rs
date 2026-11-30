@@ -99,6 +99,8 @@ pub enum Push {
     /// A parameter of a graph pinned to `value` (`Some`), or every one of its parameters let go (`None`):
     /// answer with [`ReplyBody::GraphOverridden`].
     GraphOverride { graph: String, set: Option<(String, f32)>, reply: Responder },
+    /// The app's audio as of its last frame (M6 U12b): answer with [`ReplyBody::Audio`].
+    Audio { reply: Responder },
 }
 
 /// Answers one request, on the connection it came from. Replying never blocks: the
@@ -181,7 +183,9 @@ impl Responder {
             ReplyBody::Status(_)
             | ReplyBody::Cvars(_)
             | ReplyBody::PackNeed { .. }
-            | ReplyBody::Captured(_) => 0,
+            | ReplyBody::Captured(_)
+            | ReplyBody::GraphTrace(_)
+            | ReplyBody::Audio(_) => 0,
             _ => self.shared.applied.fetch_add(1, Ordering::Relaxed),
         };
         // A closed connection no longer wants it. Its place in the queue was taken with the
@@ -725,6 +729,7 @@ impl Session<'_> {
             RequestBody::GraphClear { graph } => {
                 self.forward(Push::GraphOverride { graph, set: None, reply })
             }
+            RequestBody::Audio => self.forward(Push::Audio { reply }),
         }
     }
 }
@@ -748,7 +753,8 @@ fn overlong(body: &RequestBody) -> Option<String> {
         | RequestBody::ListCvars
         | RequestBody::PackChunk { .. }
         | RequestBody::PackEnd
-        | RequestBody::Capture => {
+        | RequestBody::Capture
+        | RequestBody::Audio => {
             return None;
         }
     };

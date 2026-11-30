@@ -8,8 +8,8 @@ use sapphire_assets::pack::{PackError, PackHeader};
 use sapphire_time::Stopwatch;
 
 use crate::protocol::{
-    CHUNK_LEN, Capture, CvarStatus, DeviceStatus, GraphTrace, LinkError, PackOutcome, Preamble, Reply,
-    ReplyBody, Request, RequestBody, SourceFile, read_frame, write_frame,
+    AudioReport, CHUNK_LEN, Capture, CvarStatus, DeviceStatus, GraphTrace, LinkError, PackOutcome, Preamble,
+    Reply, ReplyBody, Request, RequestBody, SourceFile, read_frame, write_frame,
 };
 
 /// How long a device has to answer a request, and to connect; and how long it may go without
@@ -136,6 +136,15 @@ impl Client {
         match self.request(RequestBody::Shaders { files }, Self::PACK_TIMEOUT)? {
             ReplyBody::ShadersApplied { programs, pipelines, frames } => Ok((programs, pipelines, frames)),
             other => Err(unexpected("shaders applied", &other)),
+        }
+    }
+
+    /// The device's audio as of its last frame (M6 U12b): its mixer's counters, its buses' meters and every voice it
+    /// keeps; [`AudioReport::default`] from an app with no audio.
+    pub fn audio(&mut self) -> Result<AudioReport, LinkError> {
+        match self.request(RequestBody::Audio, TIMEOUT)? {
+            ReplyBody::Audio(report) => Ok(report),
+            other => Err(unexpected("audio", &other)),
         }
     }
 

@@ -52,8 +52,9 @@ use serde::{Deserialize, Serialize};
 /// ([`DeviceStatus`]); version 5 (M3 E2) [`RequestBody::ListCvars`], for the editor's cvar panel; version 6
 /// (M3 L3) [`RequestBody::Script`], a script's source for a running fight; version 7 (M6 A9) a fighter's
 /// animation graph as it plays ([`RequestBody::GraphTrace`]) and its parameters set by hand
-/// ([`RequestBody::GraphOverride`], [`RequestBody::GraphClear`]).
-pub const PROTOCOL_VERSION: u32 = 7;
+/// ([`RequestBody::GraphOverride`], [`RequestBody::GraphClear`]); version 8 (M6 U12b) a running app's audio, its
+/// counters, its buses' meters and every voice it keeps ([`RequestBody::Audio`]).
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// The port a device listens on and the tool connects to by default.
 pub const DEFAULT_PORT: u16 = 7811;
@@ -267,6 +268,9 @@ pub enum RequestBody {
     /// Lets every parameter of the graph of this file name read what it reads again.
     /// [`ReplyBody::GraphOverridden`].
     GraphClear { graph: String },
+    /// The app's audio as of its last frame (M6 U12b): its mixer's counters, each bus's meter and every voice it
+    /// keeps. [`ReplyBody::Audio`].
+    Audio,
 }
 
 impl RequestBody {
@@ -286,6 +290,7 @@ impl RequestBody {
             Self::GraphTrace { .. } => "graph trace",
             Self::GraphOverride { .. } => "graph override",
             Self::GraphClear { .. } => "graph clear",
+            Self::Audio => "audio",
         }
     }
 }
@@ -328,6 +333,7 @@ impl fmt::Debug for RequestBody {
                 .field("value", value)
                 .finish(),
             Self::GraphClear { graph } => f.debug_struct("GraphClear").field("graph", graph).finish(),
+            Self::Audio => f.write_str("Audio"),
         }
     }
 }
@@ -410,6 +416,8 @@ pub enum ReplyBody {
     GraphOverridden {
         characters: u32,
     },
+    /// What a [`RequestBody::Audio`] asked for.
+    Audio(AudioReport),
 }
 
 impl ReplyBody {
@@ -428,6 +436,7 @@ impl ReplyBody {
             Self::Cvars(_) => "cvars",
             Self::GraphTrace(_) => "graph trace",
             Self::GraphOverridden { .. } => "graph overridden",
+            Self::Audio(_) => "audio",
         }
     }
 }
@@ -551,6 +560,82 @@ pub struct TracedParameter {
     /// What the graph read: the override's value, if it has one.
     pub value: f32,
     pub overridden: bool,
+}
+
+/// The most voices an [`AudioReport`] lists: every voice a mixer keeps, real and virtual, and the conversation's
+/// line (`sapphire_audio`'s 64 and 256, and one), so a report is some tens of kilobytes at most.
+pub const MAX_REPORTED_VOICES: usize = 321;
+
+/// A running app's audio as of its last frame (M6 U12b), for the editor's mix desk to show beside its own: the
+/// mixer's counters, each bus's level and every voice it keeps, names as text. An app with no audio answers with
+/// [`AudioReport::default`], `playing` false.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AudioReport {
+    /// The app has a mixer: false, and the rest is empty.
+    pub playing: bool,
+    /// The output's state, as the stats line says it: running, suspended, no device.
+    pub device: String,
+    pub counters: AudioCounters,
+    /// Each of the mix's buses, in its order, the five categories first.
+    pub buses: Vec<BusReport>,
+    /// The snapshots the game asked for by name in the frame (a paused game's `pause`).
+    pub snapshots: Vec<String>,
+    /// Every voice the mixer keeps, oldest first, [`MAX_REPORTED_VOICES`] at most.
+    pub voices: Vec<VoiceReport>,
+}
+
+/// The mixer's counters, as `sapphire_audio::AudioStats` has them, for an [`AudioReport`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AudioCounters {
+    /// Voices mixed now, those fading out among them, and those kept virtual.
+    pub voices: u32,
+    pub virtual_voices: u32,
+    /// Of them, those that follow live parameters.
+    pub following: u32,
+    /// Streams open now, and underruns all told.
+    pub streams: u32,
+    pub underruns: u64,
+    pub decoded_bytes: u64,
+    /// Starts that played, all told, and voices refused, stolen, sent virtual and brought back.
+    pub cues_played: u64,
+    pub dropped: u64,
+    pub stolen: u64,
+    pub virtualized: u64,
+    pub revived: u64,
+    /// Occlusion rays cast in the last frame, and the frame's budget.
+    pub rays: u32,
+    pub ray_budget: u32,
+    /// The last update's time on the calling thread, in microseconds.
+    pub update_us: u32,
+    /// How much of real time the mix takes on the audio thread, 0 to 1.
+    pub mix_load: f32,
+}
+
+/// A bus's level, for an [`AudioReport`]: in decibels of full scale, its gain included, or none if the mixer
+/// meters nothing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BusReport {
+    pub name: String,
+    pub peak_db: Option<f32>,
+    pub rms_db: Option<f32>,
+}
+
+/// A voice the mixer keeps, for an [`AudioReport`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoiceReport {
+    pub cue: AssetId,
+    pub sound: AssetId,
+    /// Its category's bus, by name.
+    pub bus: String,
+    /// Mixed, or kept virtual.
+    pub real: bool,
+    pub priority: u8,
+    /// Its own gain as heard now, before its bus's, in decibels.
+    pub gain_db: f32,
+    /// The occlusion it's heard through, 0 to 1, while the mix occludes and it plays on an emitter.
+    pub occlusion: Option<f32>,
+    /// It follows live parameters, or holds what it sounds like.
+    pub following: bool,
 }
 
 /// Bytes `offset..offset + len` of a pack.
@@ -748,6 +833,7 @@ mod tests {
                 value: 3.5,
             },
             RequestBody::GraphClear { graph: "warrior.animgraph.ron".into() },
+            RequestBody::Audio,
         ];
         for (id, body) in requests.into_iter().enumerate() {
             let request = Request { id: id as u32, body };
@@ -816,6 +902,31 @@ mod tests {
                 parameters: vec![TracedParameter { name: "speed".into(), value: 2.0, overridden: true }],
             }),
             ReplyBody::GraphOverridden { characters: 3 },
+            ReplyBody::Audio(AudioReport {
+                playing: true,
+                device: "running".into(),
+                counters: AudioCounters {
+                    voices: 3,
+                    virtual_voices: 1,
+                    mix_load: 0.02,
+                    ..AudioCounters::default()
+                },
+                buses: vec![
+                    BusReport { name: "sfx".into(), peak_db: Some(-12.5), rms_db: Some(-18.0) },
+                    BusReport { name: "music".into(), peak_db: None, rms_db: None },
+                ],
+                snapshots: vec!["pause".into()],
+                voices: vec![VoiceReport {
+                    cue: AssetId::from_bytes([4; 16]),
+                    sound: AssetId::from_bytes([5; 16]),
+                    bus: "sfx".into(),
+                    real: true,
+                    priority: 128,
+                    gain_db: -6.0,
+                    occlusion: Some(0.25),
+                    following: false,
+                }],
+            }),
             ReplyBody::ScriptApplied { changed: true },
             ReplyBody::PackNeed { ranges: vec![ByteRange { offset: 512, len: 64 }] },
             ReplyBody::PackApplied(outcome),
@@ -856,6 +967,32 @@ mod tests {
                 assert!(postcard::from_bytes::<Whole>(cut).is_err(), "{len} bytes");
             }
         }
+    }
+
+    /// The fullest report a device sends fits a frame with room to spare.
+    #[test]
+    fn the_fullest_audio_report_fits_a_frame() {
+        let voice = VoiceReport {
+            cue: AssetId::from_bytes([4; 16]),
+            sound: AssetId::from_bytes([5; 16]),
+            bus: "ambience".into(),
+            real: false,
+            priority: 255,
+            gain_db: -60.0,
+            occlusion: Some(1.0),
+            following: true,
+        };
+        let report = AudioReport {
+            playing: true,
+            device: "running".into(),
+            buses: (0..64)
+                .map(|at| BusReport { name: format!("bus/{at}"), ..BusReport::default() })
+                .collect(),
+            voices: vec![voice; MAX_REPORTED_VOICES],
+            ..AudioReport::default()
+        };
+        let bytes = postcard::to_stdvec(&Reply { id: 1, body: ReplyBody::Audio(report) }).unwrap();
+        assert!(bytes.len() < MAX_FRAME / 16, "{} bytes", bytes.len());
     }
 
     #[test]

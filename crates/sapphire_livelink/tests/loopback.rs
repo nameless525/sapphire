@@ -19,8 +19,8 @@ use sapphire_assets::{
 };
 use sapphire_core::cvar::{AnyCvar, Cvar, CvarRegistry};
 use sapphire_livelink::protocol::{
-    Capture, DeviceStatus, GraphTrace, MAX_FRAME, Preamble, Reply, ReplyBody, Request, RequestBody,
-    TracedParameter, read_frame, write_frame,
+    AudioCounters, AudioReport, BusReport, Capture, DeviceStatus, GraphTrace, MAX_FRAME, Preamble, Reply,
+    ReplyBody, Request, RequestBody, TracedParameter, VoiceReport, read_frame, write_frame,
 };
 use sapphire_livelink::{
     Client, LinkError, LinkMode, LiveLink, LivePacks, PROTOCOL_VERSION, Push, PushLimits, ReloadTracker,
@@ -217,6 +217,28 @@ impl App {
                     Ok(outcome) => self.tracker.track(reply, outcome),
                     Err(error) => reply.refuse(error.to_string()),
                 },
+                // What a mixer would say (M6 U12b): here, its frame in the counters, and one voice.
+                Push::Audio { reply } => reply.reply(ReplyBody::Audio(AudioReport {
+                    playing: true,
+                    device: "running".into(),
+                    counters: AudioCounters {
+                        voices: 1,
+                        update_us: self.frame as u32,
+                        ..AudioCounters::default()
+                    },
+                    buses: vec![BusReport { name: "sfx".into(), peak_db: Some(-6.0), rms_db: Some(-9.0) }],
+                    snapshots: Vec::new(),
+                    voices: vec![VoiceReport {
+                        cue: MATERIAL,
+                        sound: TEXTURE,
+                        bus: "sfx".into(),
+                        real: true,
+                        priority: 128,
+                        gain_db: -3.0,
+                        occlusion: None,
+                        following: false,
+                    }],
+                })),
                 // A frame "drawn": its number in every byte.
                 Push::Capture { reply } => reply.reply(ReplyBody::Captured(Capture {
                     frame: self.frame,
@@ -668,6 +690,48 @@ fn other_protocol_versions_are_refused_on_both_sides() {
     let error = Client::connect(address).unwrap_err();
     assert!(
         matches!(error, LinkError::Version { peer, ours } if peer == PROTOCOL_VERSION + 1 && ours == PROTOCOL_VERSION),
+        "{error}"
+    );
+    fake.join().unwrap();
+}
+
+/// A running app's audio comes back whole (M6 U12b), and a peer of the protocol before it, which can't ask for it,
+/// is refused on both sides by the preamble before anything is sent. An ask is a read, never counted as applied.
+#[test]
+fn a_devices_audio_round_trips_and_a_peer_before_it_is_refused() {
+    let mut app = App::new({
+        let base = MemoryPackSource::new();
+        base.insert("shared", shared([1.0; 4]));
+        base
+    });
+    let (report, status) =
+        app.serve(on_client(app.address(), |client| (client.audio().unwrap(), client.status().unwrap())));
+    assert_eq!(status.applied, 0, "an ask is a read: it applies nothing");
+    assert!(report.playing);
+    assert_eq!(report.counters.voices, 1);
+    assert!(report.counters.update_us > 0, "as of a frame the app ran");
+    assert_eq!(report.buses, [BusReport { name: "sfx".into(), peak_db: Some(-6.0), rms_db: Some(-9.0) }]);
+    assert_eq!((report.voices.len(), report.voices[0].cue), (1, MATERIAL));
+
+    let before = PROTOCOL_VERSION - 1;
+    let mut stream = TcpStream::connect(app.address()).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    stream.write_all(&Preamble { version: before }.to_bytes()).unwrap();
+    assert_eq!(Preamble::read(&mut stream).unwrap().version, PROTOCOL_VERSION);
+    let mut rest = Vec::new();
+    let _ = stream.read_to_end(&mut rest);
+    assert!(rest.is_empty(), "nothing after the preamble");
+
+    let device = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = device.local_addr().unwrap();
+    let fake = std::thread::spawn(move || {
+        let (mut stream, _) = device.accept().unwrap();
+        stream.write_all(&Preamble { version: before }.to_bytes()).unwrap();
+        let _ = Preamble::read(&mut stream);
+    });
+    let error = Client::connect(address).unwrap_err();
+    assert!(
+        matches!(error, LinkError::Version { peer, ours } if peer == before && ours == PROTOCOL_VERSION),
         "{error}"
     );
     fake.join().unwrap();

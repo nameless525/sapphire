@@ -119,7 +119,9 @@ impl Versioned for GraphProgram {
     /// 7: no layout change: the feet's IK a fixed body runs through a turn's step (M6 A7c), so each fixed
     /// body's fingerprint moves once. The heroine's moves for her graph's bytes too, since her fixed step's
     /// ground blend plays A7c's slow walk below 2 m/s.
-    const VERSION: u32 = 7;
+    /// 8: a transition's [`starts_cycle`](crate::graph::v2::TransitionRules::starts_cycle) rule (M6 A19), one more
+    /// byte in each transition's rules, so each fixed body's fingerprint moves once.
+    const VERSION: u32 = 8;
 }
 
 /// Where a program runs, which says what its compile refuses.
@@ -907,13 +909,16 @@ impl ArchivedGraphProgram {
 mod tests {
     use super::*;
 
-    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 7's sizes (and 6's:
-    /// 7 changed no layout), so a field or a variant that grows the archive fails here first, where an rkyv
-    /// enum grown under an unchanged version would read old bytes wrongly.
+    /// A change to the cooked layout bumps [`GraphProgram::VERSION`]. These are version 8's sizes (8 grew a
+    /// transition's rules by a byte, which the transition's padding held, so it stayed 36; 7 changed no layout), so a field or a variant that grows the archive fails
+    /// here first, where an rkyv enum grown under an unchanged version would read old bytes wrongly.
     #[test]
-    fn the_archived_layout_is_version_7s() {
+    fn the_archived_layout_is_version_8s() {
+        use crate::graph::v2::ArchivedTransitionRules;
         use crate::graph::{ArchivedEyes, ArchivedFit, ArchivedFitLean, ArchivedImpact, ArchivedImpactJoint};
-        assert_eq!(GraphProgram::VERSION, 7);
+        assert_eq!(GraphProgram::VERSION, 8);
+        assert_eq!(size_of::<ArchivedTransitionRules>(), 7);
+        assert_eq!(size_of::<ArchivedProgramTransition>(), 36);
         assert_eq!(size_of::<ArchivedEyes>(), 24);
         assert_eq!(size_of::<rkyv::option::ArchivedOption<ArchivedEyes>>(), 28);
         assert_eq!(size_of::<ArchivedImpactJoint>(), 8);

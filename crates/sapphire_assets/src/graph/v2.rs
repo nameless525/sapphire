@@ -528,6 +528,11 @@ pub struct TransitionRules {
     /// Holds through the accelerating catch by the catch's own rule (v1's `FinishedAtPhase`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub catch: bool,
+    /// Starts the state it enters at its own synced cycles' start, phase 0, rather than where the cycles it
+    /// leaves had got to (M6 A19): a swim's first stroke starts the stroke, whatever the gait before it. v1 had
+    /// none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub starts_cycle: bool,
 }
 
 impl TransitionRules {

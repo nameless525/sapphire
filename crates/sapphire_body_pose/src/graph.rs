@@ -1752,6 +1752,9 @@ impl GraphPlayer {
             });
             if let Some(phase) = change.phase {
                 self.layers.phase = phase;
+            } else if change.rules.starts_cycle {
+                // The entered state's own cycles from their start (M6 A19), not the gait's left-off phase.
+                self.layers.phase = 0.0;
             }
             let hidden = self
                 .layers
@@ -1763,6 +1766,7 @@ impl GraphPlayer {
                     && self.layers.combat.is_none();
                 landing_handoff = was_landing
                     && change.phase.is_none()
+                    && !change.rules.starts_cycle
                     && matches!(&self.graph.states[usize::from(self.layers.state)].motion, Motion::Blend(_))
                     && self.key.is_some_and(|key| key.input.combat.is_none())
                     && self.layers.combat.is_none();

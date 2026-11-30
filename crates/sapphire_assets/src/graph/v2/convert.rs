@@ -281,6 +281,7 @@ fn rules(when: Condition, touchdown: bool, landing_aware: bool) -> TransitionRul
         at_drawn: matches!(when, Condition::FinishedAtPhase(_))
             || (touchdown && matches!(when, Condition::Finished)),
         catch: matches!(when, Condition::FinishedAtPhase(_)),
+        starts_cycle: false,
     }
 }
 

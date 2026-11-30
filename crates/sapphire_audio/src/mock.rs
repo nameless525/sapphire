@@ -36,6 +36,7 @@ pub enum MockCall {
         from_seconds: f64,
         looped: bool,
         fade_in: Duration,
+        on_beat: Option<u64>,
     },
     SetVoice {
         slot: VoiceSlot,
@@ -78,6 +79,17 @@ pub enum MockCall {
         fade: Duration,
     },
     PlayMusic,
+    /// A transition's segment (M6 U9), whose stems are [`MockBackend::readied`].
+    ReadySegment,
+    EnterSegment {
+        beat: u64,
+        fade: Duration,
+    },
+    EndLeftSegment,
+    /// The readied segment dropped (M6 U9, after its review).
+    DropReadiedSegment,
+    /// The last entry called off: [`MockBackend::stems`] are the stems it left again, at their gains.
+    CallOffEntry,
     FadeStem {
         stem: usize,
         gain_db: f32,
@@ -94,7 +106,8 @@ pub enum MockCall {
 
 /// A backend that plays nothing and writes everything down. Voices last until [`Self::finish`], and
 /// the music's clock reads what [`Self::set_music_beats`] says. It says it holds each sound as it was
-/// given, `f32` samples, and nothing for a streamed one, whose voices it starts as it does any other.
+/// given, `f32` samples, and nothing for a streamed one, whose voices it starts as it does any other. A readied
+/// segment is ready unless [`Self::hold_segment`] holds it.
 #[derive(Debug, Default)]
 pub struct MockBackend {
     calls: Vec<MockCall>,
@@ -103,6 +116,11 @@ pub struct MockBackend {
     finished: HashSet<VoiceSlot>,
     state: DeviceState,
     stems: Vec<StemStart>,
+    /// The segment readied for a transition (M6 U9).
+    readied: Vec<StemStart>,
+    /// The stems the last transition left, until they end (M6 U9).
+    left: Vec<StemStart>,
+    segment_held: bool,
     music_beats: Option<f64>,
     refuse_mixes: bool,
 }
@@ -140,6 +158,17 @@ impl MockBackend {
     /// The stems of the last [`MockCall::LoadMusic`].
     pub fn stems(&self) -> &[StemStart] {
         &self.stems
+    }
+
+    /// The stems of the last [`MockCall::ReadySegment`] (M6 U9), which [`MockCall::EnterSegment`] makes
+    /// [`Self::stems`].
+    pub fn readied(&self) -> &[StemStart] {
+        &self.readied
+    }
+
+    /// Makes a readied segment not ready, as one whose rings are still filling, or ready again (M6 U9).
+    pub fn hold_segment(&mut self, held: bool) {
+        self.segment_held = held;
     }
 
     /// Makes the music's clock read `beats`.
@@ -185,7 +214,7 @@ impl AudioBackend for MockBackend {
             return Err(StartError::UnknownSound(sound));
         }
         self.finished.remove(&slot);
-        let VoiceStart { params, frozen, from_seconds, looped, fade_in } = start;
+        let VoiceStart { params, frozen, from_seconds, looped, fade_in, on_beat } = start;
         self.calls.push(MockCall::StartVoice {
             slot,
             sound,
@@ -195,6 +224,7 @@ impl AudioBackend for MockBackend {
             from_seconds,
             looped,
             fade_in,
+            on_beat,
         });
         Ok(())
     }
@@ -251,6 +281,47 @@ impl AudioBackend for MockBackend {
 
     fn play_music(&mut self) {
         self.calls.push(MockCall::PlayMusic);
+    }
+
+    fn ready_segment(&mut self, stems: &[StemStart]) -> Result<(), StartError> {
+        if let Some(stem) = stems.iter().find(|stem| !self.sounds.contains_key(&stem.sound)) {
+            return Err(StartError::UnknownSound(stem.sound));
+        }
+        self.readied.clear();
+        self.readied.extend_from_slice(stems);
+        self.calls.push(MockCall::ReadySegment);
+        Ok(())
+    }
+
+    fn segment_ready(&mut self) -> bool {
+        !self.segment_held
+    }
+
+    fn enter_segment(&mut self, beat: u64, fade: Duration) {
+        // Round the three buffers, so none allocates again.
+        std::mem::swap(&mut self.left, &mut self.stems);
+        std::mem::swap(&mut self.stems, &mut self.readied);
+        self.readied.clear();
+        self.calls.push(MockCall::EnterSegment { beat, fade });
+    }
+
+    fn end_left_segment(&mut self) {
+        self.left.clear();
+        self.calls.push(MockCall::EndLeftSegment);
+    }
+
+    fn drop_readied_segment(&mut self) {
+        self.readied.clear();
+        self.calls.push(MockCall::DropReadiedSegment);
+    }
+
+    fn call_off_entry(&mut self, gains_db: &[f32]) {
+        std::mem::swap(&mut self.stems, &mut self.left);
+        self.left.clear();
+        for (stem, &gain_db) in self.stems.iter_mut().zip(gains_db) {
+            stem.gain_db = gain_db;
+        }
+        self.calls.push(MockCall::CallOffEntry);
     }
 
     fn fade_stem(&mut self, stem: usize, gain_db: f32, beat: u64, fade: Duration) {

@@ -432,7 +432,7 @@ impl AssetKind {
     }
 
     /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
-    /// materials on textures, texture levels on their textures, clips on skeletons, cues and scores on sounds, voice lines on cues, animation
+    /// materials on textures, texture levels on their textures, clips on skeletons, cues on sounds, scores on sounds and their stingers' cues (M6 U9), voice lines on cues, animation
     /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on
     /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
     /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
@@ -448,7 +448,7 @@ impl AssetKind {
                 | (Self::TextureLevel, Self::Texture)
                 | (Self::Clip, Self::Skeleton)
                 | (Self::Cue | Self::Score, Self::Sound)
-                | (Self::VoiceLines, Self::Cue)
+                | (Self::VoiceLines | Self::Score, Self::Cue)
                 | (Self::AnimGraph, Self::Clip)
                 | (Self::Zone, Self::Colliders | Self::NavMesh | Self::Encounter)
                 | (Self::FontChains, Self::Font)
@@ -581,7 +581,19 @@ impl AssetKind {
                 Vec::new()
             }
             Self::Cue => Cue::read(bytes)?.to_owned_cue().sounds(),
-            Self::Score => Score::read(bytes)?.stems.iter().map(|stem| stem.sound).collect(),
+            Self::Score => {
+                let score = Score::read(bytes)?;
+                let stems =
+                    score.segments.iter().flat_map(|segment| segment.stems.iter().map(|stem| stem.sound));
+                stems
+                    .chain(
+                        score
+                            .transitions
+                            .iter()
+                            .filter_map(|transition| transition.stinger.as_ref().copied()),
+                    )
+                    .collect()
+            }
             Self::VoiceLines => VoiceLines::read(bytes)?.lines.iter().map(|line| line.cue).collect(),
             // A move set's tables are baked into it, and it refers to nothing else.
             Self::MoveSet => {

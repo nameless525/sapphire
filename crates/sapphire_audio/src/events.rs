@@ -98,8 +98,8 @@ impl<const N: usize> Parameters<N> {
         self.entries.iter().flatten().find(|(held, _)| *held == name).map(|&(_, value)| value)
     }
 
-    /// `name`'s value if it's a number, and a finite one.
-    fn number(&self, name: Name) -> Option<f32> {
+    /// `name`'s value if it's a number, and a finite one: what a curve reads, and a score's intensity (M6 U9).
+    pub(crate) fn number(&self, name: Name) -> Option<f32> {
         match self.get(name) {
             Some(ParameterValue::Number(value)) if value.is_finite() => Some(value),
             _ => None,

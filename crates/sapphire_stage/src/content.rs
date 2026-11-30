@@ -3112,7 +3112,7 @@ impl Content {
             .finish(&handle, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| failed(&error))?;
         let score = self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?.to_owned_score();
-        let stems: Vec<AssetId> = score.stems.iter().map(|stem| stem.sound).collect();
+        let stems: Vec<AssetId> = score.sounds().collect();
         let sounds = self.read_sounds(&stems, read, renderer, gpu).map_err(|error| failed(&error))?;
         Ok((score, sounds))
     }
@@ -4397,15 +4397,23 @@ pub(crate) mod new_renderer_tests {
         )
         .expect("the stem is in the tree");
         let stem = Sound::from_vorbis(vorbis).expect("cooks");
+        let pulse =
+            sapphire_assets::score::Stem { name: "pulse".to_owned(), sound: stem_id, intensity: Vec::new() };
         let score = Score {
             tempo_bpm: 120.0,
             beats_per_bar: 4,
-            bars: 4,
-            stems: vec![sapphire_assets::score::Stem { name: "pulse".to_owned(), sound: stem_id }],
+            segments: vec![sapphire_assets::score::Segment {
+                name: "main".to_owned(),
+                bars: 4,
+                stems: vec![pulse],
+            }],
             phases: vec![sapphire_assets::score::Phase {
                 name: "running".to_owned(),
+                segment: "main".to_owned(),
                 play: vec!["pulse".to_owned()],
             }],
+            transitions: Vec::new(),
+            intensity: None,
             fade_beats: 1.0,
             volume_db: 0.0,
         };

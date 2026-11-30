@@ -1043,8 +1043,10 @@ pub enum CookError {
     },
     #[error("cue {} names {id}, which is not a sound of this content tree that cooks", path.display())]
     NotASound { path: PathBuf, id: AssetId },
-    #[error("score {} has stem `{stem}` play {id}, which is not a sound of this content tree that cooks", path.display())]
-    NotAStem { path: PathBuf, stem: String, id: AssetId },
+    #[error("score {} has segment `{segment}`'s stem `{stem}` play {id}, which is not a sound of this content tree that cooks", path.display())]
+    NotAStem { path: PathBuf, segment: String, stem: String, id: AssetId },
+    #[error("score {} has a transition's stinger play {id}, which is not a cue of this content tree that cooks", path.display())]
+    NotAStinger { path: PathBuf, id: AssetId },
     #[error("voice lines {} say `{key}` with {id}, which is not a cue of this content tree that cooks", path.display())]
     NotALine { path: PathBuf, key: String, id: AssetId },
     #[error(
@@ -4374,19 +4376,28 @@ fn source_dependencies(
             }
             Ok(Vec::new())
         }
-        // A score holds only its stems' IDs, but each stem is held to the loop's length, from its source.
+        // A score holds only its stems' and stingers' IDs, but each stem is held to its segment's loop, from its
+        // source, and each stinger must be a cue (M6 U9).
         ImportSettings::Score(_) => {
             let score = audio::read_score(bytes).map_err(audio_error(path))?;
-            for stem in &score.stems {
-                let Some(planned) = assets.get(stem.sound).filter(|planned| planned.is_sound()) else {
-                    return Err(CookError::NotAStem {
-                        path: path.to_owned(),
-                        stem: stem.name.clone(),
-                        id: stem.sound,
-                    });
-                };
-                let vorbis = read_source(&planned.asset.path)?;
-                audio::check_stem(&score, &stem.name, &vorbis).map_err(audio_error(path))?;
+            for segment in &score.segments {
+                for stem in &segment.stems {
+                    let Some(planned) = assets.get(stem.sound).filter(|planned| planned.is_sound()) else {
+                        return Err(CookError::NotAStem {
+                            path: path.to_owned(),
+                            segment: segment.name.clone(),
+                            stem: stem.name.clone(),
+                            id: stem.sound,
+                        });
+                    };
+                    let vorbis = read_source(&planned.asset.path)?;
+                    audio::check_stem(&score, segment, &stem.name, &vorbis).map_err(audio_error(path))?;
+                }
+            }
+            for id in score.stingers() {
+                if !assets.get(id).is_some_and(Planned::is_cue) {
+                    return Err(CookError::NotAStinger { path: path.to_owned(), id });
+                }
             }
             Ok(Vec::new())
         }

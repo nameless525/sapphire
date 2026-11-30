@@ -81,13 +81,16 @@ pub struct VoiceStart {
     pub looped: bool,
     /// How long it takes to come in: none for a sound from its start, whose own attack it is.
     pub fade_in: Duration,
+    /// Waits, silent, for this beat of the music's clock (M6 U9): a transition's stinger, which starts on the line
+    /// the new segment's stems do. None starts from the mixer's next buffer.
+    pub on_beat: Option<u64>,
 }
 
 impl VoiceStart {
     /// A sound played once through from its start, as authored.
     #[must_use]
     pub const fn once(params: VoiceParams, frozen: bool) -> Self {
-        Self { params, frozen, from_seconds: 0.0, looped: false, fade_in: Duration::ZERO }
+        Self { params, frozen, from_seconds: 0.0, looped: false, fade_in: Duration::ZERO, on_beat: None }
     }
 }
 
@@ -291,9 +294,38 @@ pub trait AudioBackend {
     /// Starts the music [`Self::load_music`] readied, from the mixer's next buffer.
     fn play_music(&mut self);
 
-    /// Fades the stem at `stem` in the last [`Self::load_music`] to `gain_db` over `fade`, beginning
-    /// on the music clock's beat `beat`, or as soon as the command lands if that's past. A fade not yet
-    /// begun is replaced.
+    /// Readies `stems` as the segment a transition enters (M6 U9), each to loop from its first frame on the music
+    /// track at its gain, unstarted until [`Self::enter_segment`]: a streamed stem's stream opens now, so its ring
+    /// holds its first frames by then. Replaces any segment readied and not entered. The mixer allocates for each
+    /// stem, as [`Self::load_music`]'s.
+    fn ready_segment(&mut self, stems: &[StemStart]) -> Result<(), StartError>;
+
+    /// Whether the segment [`Self::ready_segment`] readied can start with its sound (M6 U9): every streamed stem's
+    /// ring holds its first frames, as [`Self::music_ready`] says of a score's. A decoded stem is always ready.
+    fn segment_ready(&mut self) -> bool {
+        true
+    }
+
+    /// Starts the readied segment's stems on the music clock's beat `beat`, from their first frames, and fades the
+    /// playing segment's stems to silence from that beat over `fade` (M6 U9): from then on [`Self::fade_stem`] moves
+    /// the new segment's. The stems it leaves play on, silent, until [`Self::end_left_segment`].
+    fn enter_segment(&mut self, beat: u64, fade: Duration);
+
+    /// Ends the stems the last [`Self::enter_segment`] left, silent by now (M6 U9), freeing their voices and rings.
+    fn end_left_segment(&mut self);
+
+    /// Drops the segment [`Self::ready_segment`] readied and not entered, for another score (M6 U9, after its
+    /// review): nothing of it has played, and its streamed stems' rings go back.
+    fn drop_readied_segment(&mut self);
+
+    /// Calls off the last [`Self::enter_segment`] before its beat, for another score (M6 U9, after its review): the
+    /// stems it entered, still waiting on the clock, end unheard, and the stems it left are the segment playing
+    /// again, moved to `gains_db`, in their order, at once in place of their fade.
+    fn call_off_entry(&mut self, gains_db: &[f32]);
+
+    /// Fades the stem at `stem` of the segment playing (the last [`Self::load_music`]'s, or the last
+    /// [`Self::enter_segment`]'s) to `gain_db` over `fade`, beginning on the music clock's beat `beat`, or as soon as
+    /// the command lands if that's past: beat 0 is at once once the clock runs. A fade not yet begun is replaced.
     fn fade_stem(&mut self, stem: usize, gain_db: f32, beat: u64, fade: Duration);
 
     /// Fades the music out over `fade`, and stops its clock.

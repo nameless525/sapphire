@@ -1,16 +1,17 @@
 //! What a cue costs the allocator. Cues come from gameplay every frame, so this is measured rather
 //! than assumed, with the counting allocator every app installs (spec R6; `sapphire_core::alloc`).
 //! One test, since the counts are of this thread and a harness thread of its own keeps them honest.
-//! Music's phase changes (M3 A1) are held to none, once a score plays, in the same test.
+//! Music's phase changes (M3 A1) are held to none, once a score plays, in the same test; its transitions, stingers
+//! and intensity (M6 U9) to none through the mock, and to their starts' own through kira.
 
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{
-    Attenuation, AttenuationCurve, Bus, Cue, CueNode, HitstopResponse, Limit, LimitRule, RandomNode,
-    SwitchCase, SwitchNode,
+    Attenuation, AttenuationCurve, Bus, Cue, CueNode, CurvePoint, HitstopResponse, Limit, LimitRule,
+    RandomNode, SwitchCase, SwitchNode,
 };
 use sapphire_assets::mix::{Mix, VoiceGroup};
 use sapphire_assets::mouth::MouthCurve;
-use sapphire_assets::score::{Phase, Score, Stem};
+use sapphire_assets::score::{Boundary, Intensity, Phase, Score, Segment, Stem, Transition};
 use sapphire_assets::sound::DecodedSound;
 use sapphire_audio::{
     AudioBackend, AudioFrame, AudioSystem, BusId, CueRequest, CueRng, CueTarget, Emitter, EmitterId,
@@ -129,6 +130,7 @@ fn what_a_cue_allocates_on_the_calling_thread() {
     every_voice_filtering_mixes_with_no_allocation();
     music_changes_phase_with_no_allocation(false);
     music_changes_phase_with_no_allocation(true);
+    music_moves_segments_with_no_allocation();
     the_mix_moves_with_no_allocation();
     voice_limits_place_with_no_allocation();
     rooms_cross_with_no_allocation(2);
@@ -629,9 +631,20 @@ fn music_changes_phase_with_no_allocation(streamed: bool) {
     let score = Score {
         tempo_bpm: 120.0,
         beats_per_bar: 4,
-        bars: 1,
-        stems: stems.iter().enumerate().map(|(n, &sound)| Stem { name: format!("s{n}"), sound }).collect(),
-        phases: (0..4).map(|n| Phase { name: format!("p{n}"), play: vec![format!("s{n}")] }).collect(),
+        segments: vec![Segment {
+            name: "main".to_owned(),
+            bars: 1,
+            stems: stems
+                .iter()
+                .enumerate()
+                .map(|(n, &sound)| Stem { name: format!("s{n}"), sound, intensity: Vec::new() })
+                .collect(),
+        }],
+        phases: (0..4)
+            .map(|n| Phase { name: format!("p{n}"), segment: "main".to_owned(), play: vec![format!("s{n}")] })
+            .collect(),
+        transitions: Vec::new(),
+        intensity: None,
         fade_beats: 1.0,
         volume_db: 0.0,
     };
@@ -681,6 +694,155 @@ fn music_changes_phase_with_no_allocation(streamed: bool) {
     assert_eq!(stats.music_phase_changes, 15);
     assert_eq!(changing.allocations, 0, "a phase change or the music's mix allocated");
     assert_eq!((stats.streams.open, stats.streams.underruns), (if streamed { 4 } else { 0 }, 0));
+}
+
+/// Two segments of two decoded stems each (M6 U9), every stem following the intensity, moving on the beat each way
+/// with a stinger; the stinger's cue is the plain cue's sound on the music bus.
+fn moving_score() -> (Score, [AssetId; 4], AssetId) {
+    let id = |n: usize| -> AssetId { format!("5c0e0000-0000-4000-8000-0000000003{n:02x}").parse().unwrap() };
+    let sounds = [id(0), id(1), id(2), id(3)];
+    let stinger = id(0x20);
+    let follows = vec![CurvePoint { at: 0.0, value: -12.0 }, CurvePoint { at: 1.0, value: 0.0 }];
+    let segment = |k: usize| Segment {
+        name: format!("g{k}"),
+        bars: 1,
+        stems: (0..2)
+            .map(|n| Stem { name: format!("s{n}"), sound: sounds[2 * k + n], intensity: follows.clone() })
+            .collect(),
+    };
+    let phase = |k: usize| Phase {
+        name: format!("p{k}"),
+        segment: format!("g{k}"),
+        play: vec!["s0".to_owned(), "s1".to_owned()],
+    };
+    let transition = |from: usize, to: usize| Transition {
+        from: format!("g{from}"),
+        to: format!("g{to}"),
+        on: Boundary::Beat,
+        stinger: Some(stinger),
+        fade_beats: Some(1.0),
+    };
+    let score = Score {
+        tempo_bpm: 120.0,
+        beats_per_bar: 4,
+        segments: vec![segment(0), segment(1)],
+        phases: vec![phase(0), phase(1)],
+        transitions: vec![transition(0, 1), transition(1, 0)],
+        intensity: Some(Intensity { on: "intensity".to_owned(), default: 0.5 }),
+        fade_beats: 1.0,
+        volume_db: 0.0,
+    };
+    (score, sounds, stinger)
+}
+
+/// A game frame asking `phase` of the score, the intensity at `intensity`.
+fn moving_frame(phase: &str, intensity: f32) -> AudioFrame<'_> {
+    AudioFrame {
+        music: Some(MusicRequest { score: SCORE, phase, instead: None }),
+        parameters: FrameParameters::NONE.with(Name::new("intensity"), ParameterValue::Number(intensity)),
+        ..frame(&[], &[])
+    }
+}
+
+/// Music's transitions, stingers and intensity (M6 U9), round both segments eight times with the intensity moving
+/// every frame. Through the mock, the system's own moving, its stingers and its following allocate nothing; through
+/// kira, the intensity moving allocates nothing, and a transition's only allocations are its stems' starts and its
+/// stinger's, as a cue's are.
+fn music_moves_segments_with_no_allocation() {
+    let (score, sounds, stinger) = moving_score();
+    let stem = DecodedSound { sample_rate: RATE, channels: 1, samples: vec![0.1; 2 * RATE as usize] };
+    // Three beats a phase: a transition lands within the next beat and fades one.
+    let wave = |frame: usize| (frame % 47) as f32 / 46.0;
+    let rounds = |frames: std::ops::Range<usize>| {
+        frames.map(move |frame| (["p0", "p1"][(frame / 90) % 2], wave(frame)))
+    };
+
+    let mut system = AudioSystem::new(MockBackend::new());
+    ready_moving(&mut system, &score, sounds, stinger, &stem);
+    system.backend_mut().reserve_calls(1 << 16);
+    let mut rng = CueRng::new(1);
+    let mut beats = 0.0;
+    let mut mock_frame = |system: &mut AudioSystem<MockBackend>, phase: &str, intensity: f32| {
+        system.update(&moving_frame(phase, intensity), &mut rng);
+        system.backend_mut().set_music_beats(Some(beats));
+        beats += 1.0 / 30.0;
+    };
+    for (phase, intensity) in rounds(0..360) {
+        mock_frame(&mut system, phase, intensity);
+    }
+    let mut moving = 0;
+    for (n, (phase, intensity)) in rounds(360..1800).enumerate() {
+        let ((), counts) = count_in_scope(|| mock_frame(&mut system, phase, intensity));
+        moving += counts.allocations;
+        // Each stinger plays out before the next. Outside the count: the mock writes it down in a set.
+        if n % 90 == 89 {
+            for slot in 0..2 * MAX_VOICES as u32 {
+                system.backend_mut().finish(VoiceSlot(slot));
+            }
+        }
+    }
+    let stats = system.stats();
+    assert_eq!((stats.music_transitions, stats.music_stingers_refused), (19, 0), "{stats:?}");
+    assert_eq!(stats.music_stingers, 19);
+    assert_eq!(moving, 0, "moving between segments, a stinger or the intensity allocated");
+
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    ready_moving(&mut system, &score, sounds, stinger, &stem);
+    let mut buffer = vec![0.0; GAME_FRAME * 2];
+    let mut kira_frame =
+        |system: &mut AudioSystem<KiraBackend<OfflineOutput>>, phase: &str, intensity: f32| {
+            system.update(&moving_frame(phase, intensity), &mut rng);
+            system.backend_mut().output_mut().render_into(&mut buffer);
+        };
+    for (phase, intensity) in rounds(0..360) {
+        kira_frame(&mut system, phase, intensity);
+    }
+    let before = system.stats();
+    let ((), following) = count_in_scope(|| {
+        for (_, intensity) in rounds(360..450) {
+            kira_frame(&mut system, "p1", intensity);
+        }
+    });
+    let ((), transitions) = count_in_scope(|| {
+        for (phase, intensity) in rounds(450..1800) {
+            kira_frame(&mut system, phase, intensity);
+        }
+    });
+    let after = system.stats();
+    let moved = after.music_transitions - before.music_transitions;
+    let stung = after.music_stingers - before.music_stingers;
+    let starts = 2 * moved + stung;
+    #[allow(clippy::print_stdout, reason = "the measurement the plan's note reports")]
+    {
+        println!(
+            "the intensity moving 90 frames: {} allocations; {moved} transitions and {stung} stingers through kira: {} \
+             allocations for {starts} starts",
+            following.allocations, transitions.allocations
+        );
+    }
+    assert!(moved > 10 && stung == moved, "{moved} transitions, {stung} stingers");
+    assert_eq!(following.allocations, 0, "the intensity moving allocated");
+    assert!(
+        transitions.allocations <= starts * PLAY_ALLOCATIONS,
+        "{} allocations for {starts} starts",
+        transitions.allocations
+    );
+}
+
+/// Loads [`music_moves_segments_with_no_allocation`]'s stems, stinger and score.
+fn ready_moving<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    score: &Score,
+    sounds: [AssetId; 4],
+    stinger: AssetId,
+    stem: &DecodedSound,
+) {
+    for sound in sounds {
+        system.add_sound(sound, stem);
+    }
+    system.add_sound(SOUND, &sound());
+    system.add_cue(stinger, Cue { bus: Bus::Music, attenuation: None, ..cue() });
+    system.add_score(SCORE, score.clone());
 }
 
 /// Voice limits (M6 U3) under a storm: 200 requests a frame against a group's limit, the tier's caps and the

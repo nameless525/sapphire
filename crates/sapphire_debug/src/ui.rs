@@ -809,6 +809,14 @@ fn audio(ui: &mut Ui, stats: &sapphire_audio::AudioStats) {
         );
         row(
             ui,
+            "  Score",
+            format!(
+                "{} transitions; {} stingers, {} refused",
+                stats.music_transitions, stats.music_stingers, stats.music_stingers_refused
+            ),
+        );
+        row(
+            ui,
             "  Mix",
             format!(
                 "{:.1}% of real time, longest {}, {} callbacks, {} underruns",

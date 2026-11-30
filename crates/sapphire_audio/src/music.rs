@@ -1,9 +1,29 @@
-//! A score's stems by phase (M3 A1): which play, and the bar a change of phase lands on.
+//! A score's segments and phases (M3 A1, M6 U9): which stems play, the bar or beat a change lands on, and how
+//! loud each stem is along the score's intensity.
 //!
-//! Every stem of a score loops from the same first frame, the silent ones at
-//! [`SILENCE_DB`], so they stay in time with one another; a phase is the set that's up. A change of
-//! phase fades the stems that differ on the next bar line of the music's clock, as the mixer counts
-//! it, so the frame that asks only has to ask a little ahead: [`LEAD_SECONDS`].
+//! Every stem of the segment playing loops from the same first frame, the silent ones at [`SILENCE_DB`], so they
+//! stay in time with one another; a phase is a segment and the set of its stems that's up. A change of phase within
+//! the segment fades the stems that differ on its next bar line of the music's clock, as the mixer counts it, so the
+//! frame that asks only has to ask a little ahead: [`LEAD_SECONDS`].
+//!
+//! **Transitions** (M6 U9). A change to a phase of another segment readies that segment's stems on the frame it's
+//! asked ([`AudioBackend::ready_segment`]), each a voice not yet played, its stream opened if it streams; once every
+//! streamed stem's ring holds its first frames, which on a device is the audio-IO worker's next pass, the move is
+//! entered on the first bar or beat of the segment playing at least [`LEAD_SECONDS`] ahead: the new stems start
+//! on the clock at that line, the old ones fade from it over the transition's beats and end once they're silent,
+//! and the transition's stinger, a cue, starts on the clock at the line too. The clock never stops, so the new
+//! segment's bars count from its line. One transition is under way at a time, and none starts while the last
+//! score's stems may still be fading. Nor does a new score start while a transition is under way or the last score's
+//! stems still fade, and a score stopped keeps its fade, counted in real time, for the next to wait on: so the music
+//! holds at most two sets of stems, and their rings, as two scores crossfading do
+//! ([`MAX_STREAMS`](crate::MAX_STREAMS)). A change or a score asked meanwhile waits for them, but for a transition
+//! not yet heard: a new score calls off one readied, or entered with its line still [`LEAD_SECONDS`] ahead, so
+//! nothing of it sounds and the new score crossfades from the stems playing.
+//!
+//! **Intensity** (M6 U9). A score's stems may each follow one parameter of the frame's, by name, with a curve of
+//! decibels on its level: each frame the value moves, the stems up in the segment playing move to their new levels
+//! over [`INTENSITY_TWEEN`], or, where a stem's fade is under way, by the rest of that fade, so it lands where the
+//! fade would. A stem that's down waits silent at its new level for the next phase that brings it up.
 //!
 //! A request can name a phase to play in place of the one it asks for, if the score has it (M3 Z5a,
 //! [`MusicRequest::instead`]): a boss's named phase, which the simulation keeps only as a [`Name`], so the
@@ -14,18 +34,29 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
-use sapphire_assets::cue::SILENCE_DB;
-use sapphire_assets::score::{MAX_STEMS, Score};
+use sapphire_assets::cue::{CurvePoint, MAX_VOLUME_DB, SILENCE_DB};
+use sapphire_assets::score::{Boundary, MAX_STEMS, Score, Stem};
 use sapphire_core::Name;
 
 use crate::LOG_TARGET;
-use crate::backend::{AudioBackend, StemStart};
+use crate::backend::{AudioBackend, STOP_FADE, StartError, StemStart};
+use crate::events::FrameParameters;
+use crate::stream::STREAM_WAKE;
 use crate::voice::fnv1a;
 
 /// How far ahead of a bar line a change must be asked to land on it. The clock a frame reads is up to
 /// one device callback old, and the command lands at the next: on desktop and phone devices each is
 /// 5 to 20 ms. A change asked closer to the line takes the bar after.
 pub const LEAD_SECONDS: f64 = 0.05;
+
+/// How long a stem takes to follow its intensity (M6 U9): a voice's own parameters' time, enough to hide the steps
+/// of a frame's updates.
+pub const INTENSITY_TWEEN: Duration = Duration::from_millis(30);
+
+/// How long stems ended take to be silent and give their rings back, past their fade (M6 U9, after its review): the
+/// command lands a callback later, within [`LEAD_SECONDS`], each fades out over [`STOP_FADE`], and the audio-IO
+/// worker frees a ring on its next pass.
+const RINGS_BACK_SECONDS: f64 = LEAD_SECONDS + STOP_FADE.as_secs_f64() + STREAM_WAKE.as_secs_f64();
 
 /// The music asked for this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,13 +70,15 @@ pub struct MusicRequest<'a> {
     pub instead: Option<Name>,
 }
 
-/// A score, with each phase's stems as a mask.
+/// A score, with each phase's segment and stems.
 struct LoadedScore {
     score: Score,
-    /// Bit `n` set: stem `n` plays in that phase.
-    masks: Vec<u8>,
+    /// Each phase's segment, by place, and its stems as a mask: bit `n` set, the segment's stem `n` plays.
+    phases: Vec<(usize, u8)>,
     /// Each phase's name, hashed, for [`MusicRequest::instead`].
     names: Vec<Name>,
+    /// The intensity's name, hashed, if the score has one.
+    intensity: Option<Name>,
 }
 
 impl LoadedScore {
@@ -59,25 +92,177 @@ impl LoadedScore {
         60.0 / f64::from(self.score.tempo_bpm)
     }
 
-    fn fade(&self) -> Duration {
-        Duration::from_secs_f64(f64::from(self.score.fade_beats) * self.beat_seconds())
+    /// `beats` of the score's, as time.
+    fn seconds(&self, beats: f64) -> Duration {
+        Duration::from_secs_f64(beats.max(0.0) * self.beat_seconds())
     }
 
-    fn gain_of(&self, mask: u8, stem: usize) -> f32 {
-        if mask & (1 << stem) != 0 { self.score.volume_db } else { SILENCE_DB }
+    fn fade(&self) -> Duration {
+        self.seconds(f64::from(self.score.fade_beats))
+    }
+
+    /// The segment's stems, by place.
+    fn stems(&self, segment: usize) -> &[Stem] {
+        &self.score.segments[segment].stems
+    }
+
+    /// The intensity the stems' curves read: the frame's, or else the score's default.
+    fn intensity(&self, parameters: &FrameParameters) -> f32 {
+        match (&self.score.intensity, self.intensity) {
+            (Some(intensity), Some(name)) => parameters.number(name).unwrap_or(intensity.default),
+            _ => 0.0,
+        }
+    }
+
+    /// Each of `segment`'s stems' level at `intensity`, in decibels.
+    fn levels(&self, segment: usize, intensity: f32) -> [f32; MAX_STEMS] {
+        let mut levels = [0.0; MAX_STEMS];
+        for (level, stem) in levels.iter_mut().zip(self.stems(segment)) {
+            *level = along(&stem.intensity, intensity);
+        }
+        levels
+    }
+
+    /// The gain of stem `stem` under `mask` at `level`.
+    fn gain_of(&self, mask: u8, stem: usize, level: f32) -> f32 {
+        if mask & (1 << stem) != 0 { (self.score.volume_db + level).min(MAX_VOLUME_DB) } else { SILENCE_DB }
+    }
+
+    /// `segment`'s stems as they start under `mask` at `levels`: on the stack, past the segment's own count never
+    /// read.
+    fn starts(&self, segment: usize, mask: u8, levels: &[f32; MAX_STEMS]) -> [StemStart; MAX_STEMS] {
+        let stems = self.stems(segment);
+        std::array::from_fn(|index| {
+            let stem = stems.get(index).unwrap_or(&stems[0]);
+            StemStart { sound: stem.sound, gain_db: self.gain_of(mask, index, levels[index]) }
+        })
     }
 }
+
+/// A curve of `points` at `x`, straight between points and held past its ends: none is 0 dB.
+fn along(points: &[CurvePoint], x: f32) -> f32 {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return 0.0 };
+    if x <= first.at {
+        return first.value;
+    }
+    if x >= last.at {
+        return last.value;
+    }
+    let pair = points.windows(2).find(|pair| x <= pair[1].at).unwrap_or(&points[points.len() - 2..]);
+    let (low, high) = (pair[0], pair[1]);
+    low.value + (high.value - low.value) * ((x - low.at) / (high.at - low.at))
+}
+
+/// A stem's fade under way, in beats of the music's clock: from the line it begins on to where it's done.
+#[derive(Clone, Copy, Debug)]
+struct Fade {
+    from: u64,
+    to: f64,
+}
+
+/// A transition under way (M6 U9).
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    /// The segment's stems readied, waiting for their streamed stems' first frames: its phase's mask, the
+    /// transition by place in the score's (none takes the defaults), and its stems' levels at the intensity they
+    /// were readied at.
+    Readied { segment: usize, mask: u8, transition: Option<usize>, levels: [f32; MAX_STEMS], intensity: f32 },
+    /// Entered on the beat `line`: the stems it left, of the segment `left`, are silent from the beat `done` on,
+    /// and `back` is how they played, to go back to if it's called off before its line.
+    Entered { done: f64, left: usize, line: u64, back: Back },
+}
+
+/// How a segment's stems played as a transition left them (M6 U9, after its review).
+#[derive(Clone, Copy, Debug)]
+struct Back {
+    origin: u64,
+    mask: u8,
+    intensity: f32,
+    levels: [f32; MAX_STEMS],
+}
+
+/// What was asked once a called-off transition's phase is forgotten: no phase's, so asking it again moves again.
+const FORGOTTEN: (u64, Option<Name>) = (0, None);
 
 /// The score playing.
 struct Playing {
     score: AssetId,
     /// Readied, and told to play on a later frame ([`AudioBackend::load_music`]).
     started: bool,
-    /// The stems up, or going up at the bar.
+    /// The segment playing, by place, or the one a transition entered.
+    segment: usize,
+    /// The beat its first bar starts on: 0 for the one the score started with, a transition's line for another.
+    origin: u64,
+    /// Its stems up, or going up at the bar.
     mask: u8,
     /// What was last asked for: the phase's name hashed and the one in its place, so a frame asking the same
     /// compares two numbers.
     asked: (u64, Option<Name>),
+    /// The intensity its stems' levels were last sent at, and those levels, in decibels.
+    intensity: f32,
+    levels: [f32; MAX_STEMS],
+    /// Each stem's fade under way, on the bar of a phase change.
+    fades: [Option<Fade>; MAX_STEMS],
+    moving: Option<Move>,
+    /// The beat of its clock the last score's stems are surely silent by, which they fade out over in real time
+    /// from before this clock started: no transition is readied, and no other score started, before it.
+    settled: f64,
+}
+
+/// A transition's stems just ended, its left ones or one called off (after U9's reviews): their sounds, and the real
+/// seconds until their rings are surely back. Kept by [`Music`], so they outlast the score that ended them.
+#[derive(Clone, Copy, Debug)]
+struct Ending {
+    sounds: [AssetId; MAX_STEMS],
+    count: usize,
+    left: f64,
+}
+
+/// The stems just ended: two at most in [`RINGS_BACK_SECONDS`], a third taking the place of the nearest back.
+type Endings = [Option<Ending>; 2];
+
+/// Counts `stems`, just ended, as on their way back for [`RINGS_BACK_SECONDS`]: in a free place, or in place of the
+/// one nearest back.
+fn end_stems(endings: &mut Endings, stems: &[Stem]) {
+    let left = |place: &Option<Ending>| place.map_or(0.0, |ending| ending.left);
+    let place = usize::from(left(&endings[0]) > left(&endings[1]));
+    let sounds = std::array::from_fn(|index| stems.get(index).unwrap_or(&stems[0]).sound);
+    endings[place] = Some(Ending { sounds, count: stems.len(), left: RINGS_BACK_SECONDS });
+}
+
+/// The real seconds until every stem just ended has its ring back.
+fn ending_left(endings: &Endings) -> f64 {
+    endings.iter().flatten().map(|ending| ending.left).fold(0.0, f64::max)
+}
+
+impl Playing {
+    /// Whether the last score's stems are surely silent by `beats` of its clock.
+    fn settled(&self, beats: Option<f64>) -> bool {
+        self.settled <= 0.0 || beats.is_some_and(|beats| beats >= self.settled)
+    }
+
+    /// Whether it holds two sets of stems, its own and a transition's or the last score's still fading, by `beats`
+    /// of its clock: no other score starts then, which would make a third.
+    fn holds_two(&self, beats: Option<f64>) -> bool {
+        self.moving.is_some() || !self.settled(beats)
+    }
+
+    /// What still sounds once it ends over its score's fade at `beats` of its clock, as [`Music::fading`] keeps it:
+    /// its stems, and with them a transition's left stems (ended over the same fade), its readied stems' rings on
+    /// their way back, a transition's stems just ended (left, or called off) whose rings may not be back yet, or the
+    /// last score's stems still fading. `ending` is the real seconds until the stems just ended have their rings back.
+    fn ended(&self, loaded: &LoadedScore, beats: Option<f64>, ending: f64) -> [f64; 2] {
+        let fade = loaded.fade().as_secs_f64() + RINGS_BACK_SECONDS;
+        let other = match self.moving {
+            // Stems just ended are back by the time the left ones have faded.
+            Some(Move::Entered { .. }) => fade,
+            Some(Move::Readied { .. }) => ending.max(RINGS_BACK_SECONDS),
+            None if self.settled(beats) => ending,
+            // `settled` holds the rings' return already, and a transition waited for it.
+            None => (self.settled - beats.unwrap_or(0.0)) * loaded.beat_seconds(),
+        };
+        [fade, other]
+    }
 }
 
 /// What `request` asks for, as [`Playing::asked`] keeps it.
@@ -85,11 +270,47 @@ fn asked(request: MusicRequest<'_>) -> (u64, Option<Name>) {
     (fnv1a(request.phase.as_bytes()), request.instead)
 }
 
+/// The segment and stems `request` would move `playing` to now, if it asks for a transition that can be readied:
+/// the music has started, none is under way, and the last score's stems are silent by `beats`, the clock as the
+/// frame before read it.
+fn transition_to(
+    loaded: &LoadedScore,
+    playing: &Playing,
+    request: MusicRequest<'_>,
+    beats: Option<f64>,
+) -> Option<(usize, u8)> {
+    if asked(request) == playing.asked || playing.moving.is_some() || !playing.started {
+        return None;
+    }
+    let (segment, mask) = loaded.phases[loaded.phase_of(request)?];
+    (segment != playing.segment && playing.settled(beats)).then_some((segment, mask))
+}
+
+/// A transition's stinger to start (M6 U9): its cue, on the music clock's `beat`, `wait` seconds from now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stinger {
+    pub cue: AssetId,
+    pub beat: u64,
+    pub wait: f64,
+}
+
+/// What a frame of [`Music::update`] asks of the voices (M6 U9).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MusicStep {
+    /// A transition's stinger, to start on the clock.
+    pub stinger: Option<Stinger>,
+    /// The stingers waiting on the music's clock end: it stopped or started again, where they'd never sound or sound
+    /// on another score's beat, or the transition they were for was called off (after U9's review).
+    pub end_stingers: bool,
+}
+
 /// What [`Music::update`] did, for the stats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MusicCounts {
     pub phase_changes: u64,
     pub unknown_phases: u64,
+    /// Transitions entered (M6 U9).
+    pub transitions: u64,
 }
 
 /// The scores, and the one playing.
@@ -99,156 +320,506 @@ pub(crate) struct Music {
     playing: Option<Playing>,
     /// A score that couldn't start, not tried again.
     failed: Option<AssetId>,
+    /// The music's clock in beats, as the last update read it.
+    beats: Option<f64>,
+    /// Said that a segment's stems couldn't be readied (M6 U9).
+    warned_segment: bool,
+    /// The sets of stems ended that may still sound while no score plays (M6 U9, after its review): each one's real
+    /// seconds until it's surely silent and its rings are back, counted down by the frames heard since
+    /// ([`Self::heard`]), 0 for none. A stop leaves its score's stems and, with them, a transition's or the last
+    /// score's. A new score starts while one at most still sounds, and its transitions wait for that one.
+    fading: [f64; 2],
+    /// The stems just ended, a transition's left ones or one called off, whose rings may not be back yet (after U9's
+    /// reviews), counted down by [`Self::heard`] whichever score plays: [`Self::rings_coming`].
+    ending: Endings,
     pub counts: MusicCounts,
 }
 
 impl Music {
-    pub fn add_score(&mut self, id: AssetId, score: Score) {
-        let masks = score
+    /// Adds `score` as `id`, replacing any of that ID. One re-added as it plays (U12a's hot reload) ends over its
+    /// fade, as a stop does (after U9's review): its segment and the transition it readied are places in the last
+    /// version, so the next request starts the new one at its phase. Whether it ended one.
+    pub fn add_score(&mut self, id: AssetId, score: Score, backend: &mut impl AudioBackend) -> bool {
+        let ended = self.playing.as_ref().is_some_and(|playing| playing.score == id) && self.stop(backend);
+        if self.failed == Some(id) {
+            self.failed = None;
+        }
+        let phases = score
             .phases
             .iter()
             .map(|phase| {
-                // `Score::check` held every name to a stem.
-                phase.play.iter().filter_map(|name| score.stem(name)).fold(0, |mask, stem| mask | 1 << stem)
+                // `Score::check` held every name to a segment and each played name to one of its stems.
+                let segment = score.segment(&phase.segment).unwrap_or(0);
+                let stems = &score.segments[segment];
+                let mask = phase
+                    .play
+                    .iter()
+                    .filter_map(|name| stems.stem(name))
+                    .fold(0, |mask, stem| mask | 1 << stem);
+                (segment, mask)
             })
             .collect();
         let names = score.phases.iter().map(|phase| Name::new(&phase.name)).collect();
-        self.scores.insert(id, LoadedScore { score, masks, names });
+        let intensity = score.intensity.as_ref().map(|intensity| Name::new(&intensity.on));
+        self.scores.insert(id, LoadedScore { score, phases, names, intensity });
+        ended
+    }
+
+    /// Ends the score playing over its fade, keeping what still sounds in [`Self::fading`]. Whether one played.
+    fn stop(&mut self, backend: &mut impl AudioBackend) -> bool {
+        let Some(playing) = self.playing.take() else { return false };
+        let loaded = self.scores.get(&playing.score);
+        // Read before the clock stops with the music.
+        let beats = backend.music_beats();
+        backend.stop_music(loaded.map_or(Duration::ZERO, LoadedScore::fade));
+        let ending = ending_left(&self.ending);
+        self.fading = loaded.map_or([0.0; 2], |loaded| playing.ended(loaded, beats, ending));
+        self.beats = None;
+        true
+    }
+
+    /// Counts `dt` real seconds of the output's toward the stems ended that still sound (M6 U9, after its review).
+    /// Called each frame the output runs, before [`Self::starting`] and [`Self::update`], so both read the same.
+    pub fn heard(&mut self, dt: f32) {
+        if !(dt > 0.0 && dt.is_finite()) {
+            return;
+        }
+        let dt = f64::from(dt);
+        for fading in &mut self.fading {
+            *fading = (*fading - dt).max(0.0);
+        }
+        for ending in &mut self.ending {
+            *ending = ending
+                .map(|ending| Ending { left: ending.left - dt, ..ending })
+                .filter(|ending| ending.left > 0.0);
+        }
+    }
+
+    /// Whether a score other than the one playing may start: not while that one holds two sets of stems, by the
+    /// clock as the frame before read it, nor while two sets ended still sound.
+    fn room_for_a_score(&self) -> bool {
+        match &self.playing {
+            Some(playing) => !playing.holds_two(self.beats),
+            None => self.fading.iter().any(|&left| left <= 0.0),
+        }
+    }
+
+    /// The sounds of the stems a transition left, or one called off, whose rings are on their way back (M6 U9, after
+    /// its reviews): ended, but maybe not yet freed, whichever score plays now. So a ring the next segment, score or
+    /// line waits for isn't taken from a line for nothing.
+    pub fn rings_coming(&self) -> impl Iterator<Item = AssetId> + '_ {
+        self.ending.iter().flatten().flat_map(|ending| ending.sounds[..ending.count].iter().copied())
+    }
+
+    /// The score playing, or loaded to play once its stems are ready (after U9's reviews).
+    #[must_use]
+    pub fn playing(&self) -> Option<AssetId> {
+        self.playing.as_ref().map(|playing| playing.score)
     }
 
     /// Forgets the score playing, which the mixer ended with its mix (M6 U2): the next request starts it again.
     pub fn forget_playing(&mut self) {
         self.playing = None;
         self.failed = None;
+        self.beats = None;
+        // The mixer ended every stem at once. Their rings aren't counted as on their way back, as those of the voices
+        // `set_mix` ends aren't: a change of mix is a load, not a frame of play.
+        self.fading = [0.0; 2];
+        self.ending = [None; 2];
     }
 
-    /// The sounds of the stems the score `request` asks for would start, as [`Self::update`] would start it now if
-    /// the output plays (M6 U8b): none while it plays already, if it failed, or if it isn't loaded.
+    /// The sounds of the stems [`Self::update`] would start now for `request` if the output plays (M6 U8b): a
+    /// score's as it starts, those of its asked phase's segment, or a transition's segment's as it's readied (M6 U9);
+    /// none while neither would (a new score waiting for the stems still sounding), if the score failed, or if it
+    /// isn't loaded.
     pub fn starting(&self, request: Option<MusicRequest<'_>>) -> impl Iterator<Item = AssetId> + '_ {
-        let score = request.map(|request| request.score).filter(|&score| {
-            self.playing.as_ref().is_none_or(|playing| playing.score != score) && self.failed != Some(score)
+        let stems = request.and_then(|request| match &self.playing {
+            Some(playing) if playing.score == request.score => {
+                let loaded = &self.scores[&playing.score];
+                transition_to(loaded, playing, request, self.beats).map(|(segment, _)| loaded.stems(segment))
+            }
+            _ if self.failed == Some(request.score) || !self.room_for_a_score() => None,
+            _ => self.scores.get(&request.score).map(|loaded| {
+                let segment = loaded.phase_of(request).map_or(0, |phase| loaded.phases[phase].0);
+                loaded.stems(segment)
+            }),
         });
-        score
-            .and_then(|score| self.scores.get(&score))
-            .into_iter()
-            .flat_map(|loaded| loaded.score.stems.iter().map(|stem| stem.sound))
+        stems.into_iter().flatten().map(|stem| stem.sound)
     }
 
-    /// One frame: starts, changes or ends the music as `request` asks. `plays` says whether the output
-    /// would be heard, without which nothing starts.
+    /// One frame: starts, changes or ends the music as `request` asks, its stems' levels at `parameters`'
+    /// intensity. `may_start` says whether stems may start now, the output heard and the rings they take free,
+    /// without which no score starts and no transition is readied. Another score waits while the one playing holds
+    /// two sets of stems, which goes on to end its transition, or while two sets ended still sound; but a transition
+    /// not yet heard, readied or entered before its line, it calls off ([`Playing::call_off`]) and starts once the
+    /// stems left allow.
     pub fn update(
         &mut self,
         request: Option<MusicRequest<'_>>,
-        plays: bool,
+        parameters: &FrameParameters,
+        may_start: bool,
         backend: &mut impl AudioBackend,
-    ) {
+    ) -> MusicStep {
+        let mut step = MusicStep::default();
         let Some(request) = request else {
-            if let Some(playing) = self.playing.take() {
-                let fade = self.scores.get(&playing.score).map_or(Duration::ZERO, LoadedScore::fade);
-                backend.stop_music(fade);
-            }
-            return;
+            step.end_stingers = self.stop(backend);
+            self.beats = None;
+            return step;
         };
+        let room = self.room_for_a_score();
         match &mut self.playing {
-            Some(playing) if playing.score == request.score => {
+            Some(playing) if playing.score == request.score || !room => {
+                // Another score waits for this one's transition to end, but for one not yet heard, which it calls
+                // off (after U9's review).
+                let ours = playing.score == request.score;
+                let loaded = &self.scores[&playing.score];
                 // A streamed stem's first frames first, so the first beat comes with its sound (M6 U8b).
                 if !playing.started && backend.music_ready() {
                     playing.started = true;
                     backend.play_music();
                 }
-                self.change_phase(request, backend);
+                // Decisions to ready a transition read the clock as the frame before did, as `starting` did this
+                // frame; lines are placed by the clock now.
+                let (before, beats) = (self.beats, backend.music_beats());
+                let ending = &mut self.ending;
+                if !ours && playing.call_off(loaded, beats, backend, ending) {
+                    step.end_stingers = true;
+                }
+                step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
+                let change = Change { request, before, beats, may_start };
+                let warned = &mut self.warned_segment;
+                if ours
+                    && let Some(stinger) =
+                        playing.change_phase(loaded, change, backend, &mut self.counts, ending, warned)
+                {
+                    step.stinger = Some(stinger);
+                }
+                playing.follow_intensity(loaded, parameters, beats, backend);
+                self.beats = beats;
             }
-            _ if plays && self.failed != Some(request.score) => self.start(request, backend),
+            _ if may_start && room && self.failed != Some(request.score) => {
+                self.start(request, parameters, backend);
+                step.end_stingers = true;
+                self.beats = None;
+            }
             _ => {}
         }
+        step
     }
 
     /// Readies `request`'s score at its phase, ending what played before over its own fade.
-    fn start(&mut self, request: MusicRequest<'_>, backend: &mut impl AudioBackend) {
+    fn start(
+        &mut self,
+        request: MusicRequest<'_>,
+        parameters: &FrameParameters,
+        backend: &mut impl AudioBackend,
+    ) {
         let Some(loaded) = self.scores.get(&request.score) else {
             self.failed = Some(request.score);
             tracing::warn!(target: LOG_TARGET, score = %request.score, "no music: the score isn't loaded");
             return;
         };
-        let mask = match loaded.phase_of(request) {
-            Some(phase) => loaded.masks[phase],
+        let (segment, mask) = match loaded.phase_of(request) {
+            Some(phase) => loaded.phases[phase],
             None => {
                 self.counts.unknown_phases += 1;
-                0
+                (0, 0)
             }
         };
-        // On the stack: past the score's own count, the rest are never read.
-        let stems: [StemStart; MAX_STEMS] = std::array::from_fn(|index| {
-            let stem = loaded.score.stems.get(index).unwrap_or(&loaded.score.stems[0]);
-            StemStart { sound: stem.sound, gain_db: loaded.gain_of(mask, index) }
-        });
-        let fade = self
-            .playing
-            .as_ref()
-            .and_then(|playing| self.scores.get(&playing.score))
-            .map_or(Duration::ZERO, LoadedScore::fade);
-        match backend.load_music(loaded.score.tempo_bpm, &stems[..loaded.score.stems.len()], fade) {
+        let intensity = loaded.intensity(parameters);
+        let levels = loaded.levels(segment, intensity);
+        let stems = loaded.starts(segment, mask, &levels);
+        // What still sounds once the score playing ends, or what a stop left (after U9's review).
+        let (fade, sounding) = match &self.playing {
+            Some(playing) => self.scores.get(&playing.score).map_or((Duration::ZERO, [0.0; 2]), |last| {
+                (last.fade(), playing.ended(last, self.beats, ending_left(&self.ending)))
+            }),
+            None => (Duration::ZERO, self.fading),
+        };
+        let count = loaded.stems(segment).len();
+        match backend.load_music(loaded.score.tempo_bpm, &stems[..count], fade) {
             Ok(()) => {
-                self.playing =
-                    Some(Playing { score: request.score, started: false, mask, asked: asked(request) });
+                self.fading = [0.0; 2];
+                self.playing = Some(Playing {
+                    score: request.score,
+                    started: false,
+                    segment,
+                    origin: 0,
+                    mask,
+                    asked: asked(request),
+                    intensity,
+                    levels,
+                    fades: [None; MAX_STEMS],
+                    moving: None,
+                    settled: sounding[0].max(sounding[1]) / loaded.beat_seconds(),
+                });
             }
             Err(error) => {
                 self.playing = None;
+                self.fading = sounding;
                 self.failed = Some(request.score);
                 tracing::warn!(target: LOG_TARGET, score = %request.score, %error, "no music");
             }
         }
     }
+}
 
-    /// Fades the stems `request`'s phase changes on the next bar line it can make.
-    fn change_phase(&mut self, request: MusicRequest<'_>, backend: &mut impl AudioBackend) {
-        let Some(playing) = &mut self.playing else { return };
-        let asked = asked(request);
-        if asked == playing.asked {
-            return;
+/// What a frame asks of the score playing: `request`, with the clock as the frame before read it and as it reads
+/// now, and whether stems may start.
+#[derive(Clone, Copy)]
+struct Change<'a> {
+    request: MusicRequest<'a>,
+    before: Option<f64>,
+    beats: Option<f64>,
+    may_start: bool,
+}
+
+impl Playing {
+    /// Takes a transition under way on (M6 U9): enters its segment once its stems are ready and the clock runs, and
+    /// ends the stems it left once they're silent. The stinger to start, if it entered one with one.
+    fn advance(
+        &mut self,
+        loaded: &LoadedScore,
+        beats: Option<f64>,
+        backend: &mut impl AudioBackend,
+        counts: &mut MusicCounts,
+        ending: &mut Endings,
+    ) -> Option<Stinger> {
+        match (self.moving, beats) {
+            (Some(Move::Readied { .. }), Some(now)) if backend.segment_ready() => {
+                self.enter(loaded, now, backend, counts)
+            }
+            (Some(Move::Entered { done, left, .. }), Some(now)) if now >= done => {
+                backend.end_left_segment();
+                self.moving = None;
+                end_stems(ending, loaded.stems(left));
+                None
+            }
+            _ => None,
         }
-        playing.asked = asked;
-        let loaded = &self.scores[&playing.score];
-        let Some(index) = loaded.phase_of(request) else {
-            // The stems stay as they were.
-            self.counts.unknown_phases += 1;
-            return;
+    }
+
+    /// Calls off a transition not yet heard, for another score asked (M6 U9, after its review): one readied is
+    /// dropped, its rings going back; one entered with its line still [`LEAD_SECONDS`] ahead of `beats` ends its
+    /// stems unheard and puts back the stems it left as they played, its stinger to end with them. Past that, it plays
+    /// out. Its phase is forgotten, so asking for it again moves again. Whether an entry was called off.
+    fn call_off(
+        &mut self,
+        loaded: &LoadedScore,
+        beats: Option<f64>,
+        backend: &mut impl AudioBackend,
+        ending: &mut Endings,
+    ) -> bool {
+        match self.moving {
+            Some(Move::Readied { .. }) => {
+                backend.drop_readied_segment();
+                (self.moving, self.asked) = (None, FORGOTTEN);
+                false
+            }
+            Some(Move::Entered { line, left, back, .. })
+                if beats.is_none_or(|now| now + LEAD_SECONDS / loaded.beat_seconds() < line as f64) =>
+            {
+                let count = loaded.stems(left).len();
+                let gains: [f32; MAX_STEMS] =
+                    std::array::from_fn(|stem| loaded.gain_of(back.mask, stem, back.levels[stem]));
+                backend.call_off_entry(&gains[..count]);
+                // Their rings come back once the mixer reads the stops, as a transition's left stems' do.
+                end_stems(ending, loaded.stems(self.segment));
+                (self.segment, self.origin, self.mask) = (left, back.origin, back.mask);
+                (self.intensity, self.levels, self.fades) = (back.intensity, back.levels, [None; MAX_STEMS]);
+                (self.moving, self.asked) = (None, FORGOTTEN);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Enters the readied segment on the first line of the segment playing at least [`LEAD_SECONDS`] after `now`.
+    fn enter(
+        &mut self,
+        loaded: &LoadedScore,
+        now: f64,
+        backend: &mut impl AudioBackend,
+        counts: &mut MusicCounts,
+    ) -> Option<Stinger> {
+        let Some(Move::Readied { segment, mask, transition, levels, intensity }) = self.moving else {
+            return None;
         };
-        self.counts.phase_changes += 1;
-        let mask = loaded.masks[index];
-        if mask == playing.mask {
-            return;
+        let score = &loaded.score;
+        let transition = transition.map(|place| &score.transitions[place]);
+        let on = transition.map_or(Boundary::Bar, |transition| transition.on);
+        let fade_beats = transition.and_then(|transition| transition.fade_beats).unwrap_or(score.fade_beats);
+        let every = match on {
+            Boundary::Bar => score.beats_per_bar,
+            Boundary::Beat => 1,
+        };
+        let line = next_line(Some(now), self.origin, every, loaded.beat_seconds());
+        backend.enter_segment(line, loaded.seconds(f64::from(fade_beats)));
+        counts.transitions += 1;
+        let (left, back) = (
+            self.segment,
+            Back { origin: self.origin, mask: self.mask, intensity: self.intensity, levels: self.levels },
+        );
+        (self.segment, self.origin, self.mask) = (segment, line, mask);
+        (self.intensity, self.levels, self.fades) = (intensity, levels, [None; MAX_STEMS]);
+        let done = line as f64 + f64::from(fade_beats);
+        self.moving = Some(Move::Entered { done, left, line, back });
+        let stinger = transition.and_then(|transition| transition.stinger)?;
+        Some(Stinger { cue: stinger, beat: line, wait: (line as f64 - now) * loaded.beat_seconds() })
+    }
+
+    /// Follows `change`'s request: a phase of the segment playing fades the stems it changes on its next bar line; a
+    /// phase of another readies a transition to it, entered at once if its stems are ready. A change that can't be
+    /// taken yet (a transition under way, the last score's stems still fading, no room for its stems) waits, asked
+    /// again the next frame.
+    fn change_phase(
+        &mut self,
+        loaded: &LoadedScore,
+        change: Change<'_>,
+        backend: &mut impl AudioBackend,
+        counts: &mut MusicCounts,
+        ending: &mut Endings,
+        warned: &mut bool,
+    ) -> Option<Stinger> {
+        let asked = asked(change.request);
+        if asked == self.asked {
+            return None;
         }
-        let bar = next_bar(backend.music_beats(), loaded);
-        let fade = loaded.fade();
-        for stem in 0..loaded.score.stems.len() {
-            if (mask ^ playing.mask) & (1 << stem) != 0 {
-                backend.fade_stem(stem, loaded.gain_of(mask, stem), bar, fade);
+        let Some(index) = loaded.phase_of(change.request) else {
+            // The stems stay as they were.
+            self.asked = asked;
+            counts.unknown_phases += 1;
+            return None;
+        };
+        let (segment, mask) = loaded.phases[index];
+        let readied = matches!(self.moving, Some(Move::Readied { .. }));
+        if segment == self.segment && !readied {
+            self.asked = asked;
+            counts.phase_changes += 1;
+            self.fade_to(loaded, mask, change.beats, backend);
+            return None;
+        }
+        if !change.may_start || transition_to(loaded, self, change.request, change.before).is_none() {
+            return None;
+        }
+        let segments = &loaded.score.segments;
+        let (from, to) = (&segments[self.segment].name, &segments[segment].name);
+        let transition = loaded
+            .score
+            .transitions
+            .iter()
+            .position(|transition| transition.from == *from && transition.to == *to);
+        let levels = loaded.levels(segment, self.intensity);
+        let stems = loaded.starts(segment, mask, &levels);
+        match backend.ready_segment(&stems[..loaded.stems(segment).len()]) {
+            Ok(()) => {
+                self.asked = asked;
+                counts.phase_changes += 1;
+                let intensity = self.intensity;
+                self.moving = Some(Move::Readied { segment, mask, transition, levels, intensity });
+                self.advance(loaded, change.beats, backend, counts, ending)
+            }
+            // No ring or no room in the mixer for now: asked again.
+            Err(StartError::MixerFull) => None,
+            Err(error) => {
+                self.asked = asked;
+                if !std::mem::replace(warned, true) {
+                    tracing::warn!(target: LOG_TARGET, score = %self.score, %error, "a segment's stems can't play: the music stays where it is");
+                }
+                None
             }
         }
-        playing.mask = mask;
+    }
+
+    /// Fades the stems `mask` changes from the segment's on its next bar line.
+    fn fade_to(
+        &mut self,
+        loaded: &LoadedScore,
+        mask: u8,
+        beats: Option<f64>,
+        backend: &mut impl AudioBackend,
+    ) {
+        if mask == self.mask {
+            return;
+        }
+        let bar = next_line(beats, self.origin, loaded.score.beats_per_bar, loaded.beat_seconds());
+        let fade = loaded.fade();
+        for stem in 0..loaded.stems(self.segment).len() {
+            if (mask ^ self.mask) & (1 << stem) != 0 {
+                backend.fade_stem(stem, loaded.gain_of(mask, stem, self.levels[stem]), bar, fade);
+                self.fades[stem] =
+                    Some(Fade { from: bar, to: bar as f64 + f64::from(loaded.score.fade_beats) });
+            }
+        }
+        self.mask = mask;
+    }
+
+    /// Moves the stems up in the segment playing to their levels at the frame's intensity (M6 U9), where it moved:
+    /// over [`INTENSITY_TWEEN`], or a stem whose fade is under way by that fade's rest. A readied segment takes its
+    /// levels as it enters.
+    fn follow_intensity(
+        &mut self,
+        loaded: &LoadedScore,
+        parameters: &FrameParameters,
+        beats: Option<f64>,
+        backend: &mut impl AudioBackend,
+    ) {
+        if loaded.intensity.is_none() || matches!(self.moving, Some(Move::Readied { .. })) {
+            return;
+        }
+        let intensity = loaded.intensity(parameters);
+        if intensity == self.intensity {
+            return;
+        }
+        self.intensity = intensity;
+        for (stem, curve) in loaded.stems(self.segment).iter().enumerate() {
+            let level = along(&curve.intensity, intensity);
+            if curve.intensity.is_empty() || level == self.levels[stem] {
+                continue;
+            }
+            self.levels[stem] = level;
+            if self.mask & (1 << stem) == 0 {
+                continue;
+            }
+            let gain = loaded.gain_of(self.mask, stem, level);
+            match (self.fades[stem], beats) {
+                // Not begun: the same fade, to the new level.
+                (Some(fade), now) if now.is_none_or(|now| now < fade.from as f64) => {
+                    backend.fade_stem(stem, gain, fade.from, loaded.seconds(fade.to - fade.from as f64));
+                }
+                // Part way: the rest of it, from now.
+                (Some(fade), Some(now)) if now < fade.to => {
+                    backend.fade_stem(stem, gain, 0, loaded.seconds(fade.to - now))
+                }
+                _ => {
+                    self.fades[stem] = None;
+                    backend.fade_stem(stem, gain, 0, INTENSITY_TWEEN);
+                }
+            }
+        }
     }
 }
 
-/// The first bar line at least [`LEAD_SECONDS`] after `beats`, in beats: the first, while the clock
-/// hasn't run.
-fn next_bar(beats: Option<f64>, loaded: &LoadedScore) -> u64 {
-    let Some(beats) = beats else { return 0 };
-    let per_bar = f64::from(loaded.score.beats_per_bar);
-    let earliest = beats + LEAD_SECONDS / loaded.beat_seconds();
-    ((earliest / per_bar).ceil() * per_bar) as u64
+/// The first line of a grid of `every` beats from `origin` at least [`LEAD_SECONDS`] after `beats`, in beats:
+/// `origin` itself while the clock hasn't run, or if it's that far ahead still.
+fn next_line(beats: Option<f64>, origin: u64, every: u32, beat_seconds: f64) -> u64 {
+    let Some(beats) = beats else { return origin };
+    let every = f64::from(every);
+    let earliest = beats + LEAD_SECONDS / beat_seconds - origin as f64;
+    origin + ((earliest.max(0.0) / every).ceil() * every) as u64
 }
 
 #[cfg(test)]
 mod tests {
     use sapphire_assets::cue::{Bus, Cue, CueNode, HitstopResponse};
+    use sapphire_assets::cue::{CurvePoint, Limit, LimitRule};
     use sapphire_assets::mix::{DuckFollow, DuckRule, DuckTarget, Mix};
-    use sapphire_assets::score::{Phase, Stem};
+    use sapphire_assets::score::{Intensity, Phase, Segment, Transition};
     use sapphire_assets::sound::DecodedSound;
     use sapphire_assets::voice::{VoiceLine, VoiceLines};
 
     use super::*;
-    use crate::backend::{BusId, DeviceState};
+    use crate::backend::{BusId, DeviceState, VoiceSlot};
     use crate::mock::{MockBackend, MockCall};
     use crate::rng::CueRng;
     use crate::system::{AudioFrame, AudioSystem, BUS_FADE, CueTarget, LineRequest, Listener};
@@ -262,26 +833,59 @@ mod tests {
     ];
     const LINE_EN: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000b0");
     const LINE_JA: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000b1");
+    /// The boss segment's stems (M6 U9), and the stinger into it, a cue of its own sound.
+    const BOSS_STEMS: [AssetId; 2] = [
+        AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c0"),
+        AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c1"),
+    ];
+    const STINGER: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c2");
     const VOLUME_DB: f32 = -6.0;
+    /// The boss's drive at no intensity: 12 dB down.
+    const DRIVE_QUIET_DB: f32 = VOLUME_DB - 12.0;
+    /// The transition into the boss's fade, two beats.
+    const A_SECOND: Duration = Duration::from_secs(1);
     /// A beat at 120 beats a minute, and the score's fade.
     const HALF_A_SECOND: Duration = Duration::from_millis(500);
 
+    /// The main segment of three stems, as a version 2 score was, and a boss's of two (M6 U9), entered on the next
+    /// beat with a stinger and left on the bar, whose drive follows the intensity: 12 dB down at none, up at 1.
     fn score() -> Score {
-        let phase = |name: &str, play: &[&str]| Phase {
+        let phase = |name: &str, segment: &str, play: &[&str]| Phase {
             name: name.to_owned(),
+            segment: segment.to_owned(),
             play: play.iter().map(|&stem| stem.to_owned()).collect(),
         };
-        let stems = ["pad", "drums", "lead"].iter().zip(STEMS);
+        let stem = |name: &str, sound, intensity: &[(f32, f32)]| Stem {
+            name: name.to_owned(),
+            sound,
+            intensity: intensity.iter().map(|&(at, value)| CurvePoint { at, value }).collect(),
+        };
+        let main =
+            ["pad", "drums", "lead"].iter().zip(STEMS).map(|(name, sound)| stem(name, sound, &[])).collect();
+        let boss =
+            vec![stem("bell", BOSS_STEMS[0], &[]), stem("drive", BOSS_STEMS[1], &[(0.0, -12.0), (1.0, 0.0)])];
         Score {
             tempo_bpm: 120.0,
             beats_per_bar: 4,
-            bars: 4,
-            stems: stems.map(|(name, sound)| Stem { name: (*name).to_owned(), sound }).collect(),
-            phases: vec![
-                phase("waiting", &["pad"]),
-                phase("running", &["pad", "drums", "lead"]),
-                phase("cleared", &["pad", "lead"]),
+            segments: vec![
+                Segment { name: "main".to_owned(), bars: 4, stems: main },
+                Segment { name: "boss".to_owned(), bars: 2, stems: boss },
             ],
+            phases: vec![
+                phase("waiting", "main", &["pad"]),
+                phase("running", "main", &["pad", "drums", "lead"]),
+                phase("cleared", "main", &["pad", "lead"]),
+                phase("furious", "boss", &["bell", "drive"]),
+                phase("winded", "boss", &["bell"]),
+            ],
+            transitions: vec![Transition {
+                from: "main".to_owned(),
+                to: "boss".to_owned(),
+                on: Boundary::Beat,
+                stinger: Some(STINGER),
+                fade_beats: Some(2.0),
+            }],
+            intensity: Some(Intensity { on: "intensity".to_owned(), default: 0.0 }),
             fade_beats: 1.0,
             volume_db: VOLUME_DB,
         }
@@ -309,15 +913,17 @@ mod tests {
         let mut system = AudioSystem::new(MockBackend::new());
         system.set_mix(&ducking_mix()).unwrap();
         let sound = DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.25; 480] };
-        for id in STEMS.into_iter().chain([LINE_EN, LINE_JA]) {
+        for id in STEMS.into_iter().chain(BOSS_STEMS).chain([LINE_EN, LINE_JA, STINGER]) {
             system.add_sound(id, &sound);
             let cue = Cue {
                 play: CueNode::one_of(vec![id]),
                 volume_db: [0.0, 0.0],
                 pitch: [1.0, 1.0],
                 attenuation: None,
-                bus: Bus::Voice,
+                bus: if id == STINGER { Bus::Music } else { Bus::Voice },
                 hitstop: HitstopResponse::Ignore,
+                // One stinger at a time.
+                limit: (id == STINGER).then_some(Limit { max: 1, rule: LimitRule::RefuseNew }),
                 ..Cue::default()
             };
             system.add_cue(id, cue);
@@ -586,5 +1192,410 @@ mod tests {
             update(&mut system, Some("running"), &[]),
             [MockCall::SetBusGain { bus: music_bus(), gain_db: 0.0, fade: BUS_FADE }]
         );
+    }
+
+    /// A frame asking for `phase` with the frame's intensity at `intensity`, if it has one (M6 U9).
+    fn ask_at(system: &mut AudioSystem<MockBackend>, phase: &str, intensity: Option<f32>) -> Vec<MockCall> {
+        let parameters = intensity.map_or(FrameParameters::NONE, |value| {
+            FrameParameters::NONE.with(Name::new("intensity"), crate::events::ParameterValue::Number(value))
+        });
+        let frame = AudioFrame {
+            music: Some(MusicRequest { score: SCORE, phase, instead: None }),
+            parameters,
+            ..AudioFrame::new(1.0 / 60.0, Listener::default())
+        };
+        system.update(&frame, &mut CueRng::new(1));
+        system.backend_mut().take_calls()
+    }
+
+    /// The score started at `waiting` and playing.
+    fn playing() -> AudioSystem<MockBackend> {
+        let mut system = system();
+        assert!(matches!(update(&mut system, Some("waiting"), &[])[..], [MockCall::LoadMusic { .. }]));
+        assert_eq!(update(&mut system, Some("waiting"), &[]), [MockCall::PlayMusic]);
+        system
+    }
+
+    /// The stinger's start among `calls`: its voice's slot and the beat it waits for.
+    fn stinger_of(calls: &[MockCall]) -> Option<(VoiceSlot, Option<u64>)> {
+        calls.iter().find_map(|call| match *call {
+            MockCall::StartVoice { slot, sound: STINGER, on_beat, .. } => Some((slot, on_beat)),
+            _ => None,
+        })
+    }
+
+    /// M6 U9, the row's: a change to a phase of another segment readies its stems and, decoded, enters it at once on
+    /// the next line it names (a beat here), its stinger waiting on the clock for the same beat and its fade the
+    /// transition's own; the stems it left end once they're silent. Back again takes the defaults: the bar of the
+    /// segment playing, counted from its own first bar, no stinger, the score's fade.
+    #[test]
+    fn a_transition_lands_its_segment_and_stinger_on_its_line() {
+        let mut system = playing();
+        system.backend_mut().set_music_beats(Some(5.3));
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 6, fade: A_SECOND }]);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [VOLUME_DB, DRIVE_QUIET_DB], "the boss's stems, the drive at no intensity");
+        let (_, on_beat) = stinger_of(&calls).expect("the stinger starts");
+        assert_eq!(on_beat, Some(6), "on the transition's beat: {calls:?}");
+        let stats = system.stats();
+        assert_eq!((stats.music_phase_changes, stats.music_transitions), (1, 1));
+        assert_eq!((stats.music_stingers, stats.music_stingers_refused), (1, 0));
+
+        // The main segment's stems fade over the transition's two beats from beat 6: silent from beat 8.
+        system.backend_mut().set_music_beats(Some(7.9));
+        assert_eq!(update(&mut system, Some("furious"), &[]), []);
+        system.backend_mut().set_music_beats(Some(8.0));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::EndLeftSegment]);
+
+        // The boss's bars run from beat 6: 6, 10, 14.
+        system.backend_mut().set_music_beats(Some(9.2));
+        let calls = update(&mut system, Some("running"), &[]);
+        assert_eq!(calls, [MockCall::ReadySegment, MockCall::EnterSegment { beat: 10, fade: HALF_A_SECOND }]);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [VOLUME_DB; 3]);
+        // And a phase change within it fades on its bars from 10.
+        system.backend_mut().set_music_beats(Some(10.8));
+        assert_eq!(
+            update(&mut system, Some("cleared"), &[]),
+            [MockCall::FadeStem { stem: 1, gain_db: SILENCE_DB, beat: 14, fade: HALF_A_SECOND }]
+        );
+        let stats = system.stats();
+        assert_eq!((stats.music_phase_changes, stats.music_transitions, stats.music_stingers), (3, 2, 1));
+    }
+
+    /// M6 U9: a readied segment whose streamed stems' rings aren't yet full waits to enter, the line taken from
+    /// when they are; one transition is under way at a time, so a change asked meanwhile waits for it to end, the
+    /// stems it left ended first.
+    #[test]
+    fn a_transition_waits_for_its_stems_and_for_the_one_before() {
+        let mut system = playing();
+        system.backend_mut().hold_segment(true);
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::ReadySegment]);
+        system.backend_mut().set_music_beats(Some(1.5));
+        assert_eq!(
+            update(&mut system, Some("running"), &[]),
+            [],
+            "waiting for the boss, even for the main segment"
+        );
+        system.backend_mut().hold_segment(false);
+        system.backend_mut().set_music_beats(Some(2.97));
+        let calls = update(&mut system, Some("running"), &[]);
+        // 15 ms short of beat 3 can't be sure of it: beat 4.
+        assert_eq!(calls[0], MockCall::EnterSegment { beat: 4, fade: A_SECOND });
+        assert_eq!(stinger_of(&calls).map(|(_, beat)| beat), Some(Some(4)));
+        system.backend_mut().set_music_beats(Some(5.0));
+        assert_eq!(update(&mut system, Some("running"), &[]), [], "the main segment's stems still fading");
+        system.backend_mut().set_music_beats(Some(6.0));
+        assert_eq!(
+            update(&mut system, Some("running"), &[]),
+            [
+                MockCall::EndLeftSegment,
+                MockCall::ReadySegment,
+                MockCall::EnterSegment { beat: 8, fade: HALF_A_SECOND }
+            ]
+        );
+        assert_eq!(system.stats().music_transitions, 2);
+    }
+
+    /// M6 U9, after its review: a second score, the first's under another ID.
+    const OTHER: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-000000000002");
+
+    /// M6 U9, after its review: a new score never makes a third set of stems. Asked while a transition is under way,
+    /// it waits for the stems the transition left to end; asked as a score stops, its first transition waits for the
+    /// stopped one's fade; and asked as a score stops mid-transition, with two sets still sounding, it waits for them.
+    #[test]
+    fn a_new_score_waits_for_the_stems_still_sounding() {
+        let mut system = playing();
+        system.add_score(OTHER, score());
+        let other = |phase| Some(MusicRequest { score: OTHER, phase, instead: None });
+        system.backend_mut().set_music_beats(Some(5.3));
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 6, fade: A_SECOND }]);
+        // The main segment's stems fade until beat 8: the other score waits, the transition going on.
+        system.backend_mut().set_music_beats(Some(6.5));
+        assert_eq!(ask(&mut system, other("waiting"), &[]), []);
+        system.backend_mut().set_music_beats(Some(8.0));
+        assert_eq!(ask(&mut system, other("waiting"), &[]), [MockCall::EndLeftSegment]);
+        let calls = ask(&mut system, other("waiting"), &[]);
+        assert_eq!(calls[0], MockCall::LoadMusic { tempo_bpm: 120.0, fade: HALF_A_SECOND }, "{calls:?}");
+        assert_eq!(ask(&mut system, other("waiting"), &[]), [MockCall::PlayMusic]);
+
+        // Stopped, and the first score asked at once: the first score's left stems, ended three frames before, may
+        // not have their rings back for one frame more, so two sets still sound. Then it starts, and its first
+        // transition waits for the other's half second of fade, and the rings' return, 1.15 beats less the two
+        // frames between.
+        assert_eq!(ask(&mut system, None, &[]), [MockCall::StopMusic { fade: HALF_A_SECOND }]);
+        system.backend_mut().set_music_beats(None);
+        assert_eq!(update(&mut system, Some("waiting"), &[]), []);
+        assert!(matches!(update(&mut system, Some("waiting"), &[])[..], [MockCall::LoadMusic { .. }]));
+        assert_eq!(update(&mut system, Some("waiting"), &[]), [MockCall::PlayMusic]);
+        system.backend_mut().set_music_beats(Some(1.0));
+        assert_eq!(update(&mut system, Some("furious"), &[]), []);
+        assert_eq!(
+            update(&mut system, Some("furious"), &[]),
+            [],
+            "the stopped score's stems may still sound"
+        );
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [], "as the frame before read the clock");
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 2, fade: A_SECOND }]);
+
+        // Stopped mid-transition, its stinger waiting ended: its stems and those it left fade, and the other score
+        // waits for both, 0.575 s.
+        assert_eq!(ask(&mut system, None, &[])[0], MockCall::StopMusic { fade: HALF_A_SECOND });
+        let waited = (1..=40).find(|_| !ask(&mut system, other("waiting"), &[]).is_empty());
+        assert_eq!(waited, Some(35), "35 frames of a sixtieth of a second");
+    }
+
+    /// M6 U9, after its line review's third round: a third set of stems ended takes the place of the one with less
+    /// time left, whichever place that is, and the other is kept.
+    #[test]
+    fn stems_ended_past_two_take_the_place_nearest_back() {
+        let stems = |sounds: &[AssetId]| -> Vec<Stem> {
+            sounds.iter().map(|&sound| Stem { name: String::new(), sound, intensity: Vec::new() }).collect()
+        };
+        let (main, boss, third) = (stems(&STEMS), stems(&BOSS_STEMS), stems(&[STINGER]));
+        for nearer in 0..2 {
+            let mut endings: Endings = [None; 2];
+            end_stems(&mut endings, &main);
+            end_stems(&mut endings, &boss);
+            assert!(endings.iter().all(Option::is_some), "a free place first");
+            for (place, ending) in endings.iter_mut().enumerate() {
+                ending.as_mut().unwrap().left = if place == nearer { 0.02 } else { 0.05 };
+            }
+            let kept = endings[1 - nearer].unwrap().sounds;
+            end_stems(&mut endings, &third);
+            let replaced = endings[nearer].unwrap();
+            assert_eq!(
+                (replaced.sounds[..replaced.count].to_vec(), replaced.left),
+                (vec![STINGER], RINGS_BACK_SECONDS)
+            );
+            let other = endings[1 - nearer].unwrap();
+            assert_eq!((other.sounds, other.left), (kept, 0.05), "the other kept");
+        }
+    }
+
+    /// M6 U9, after its line review's second round: both places of the stems just ended fill, a transition's left
+    /// stems ended on the update that enters the next, and that one called off the update after for another score:
+    /// the main segment's stems twice, left and then entered again. Both count as on their way back, and still do
+    /// once the other score plays, until 75 ms have been heard.
+    #[test]
+    fn stems_just_ended_fill_both_places_whichever_score_plays() {
+        let mut backend = MockBackend::new();
+        let sound = DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.25; 480] };
+        for id in STEMS.into_iter().chain(BOSS_STEMS) {
+            backend.add_sound(id, &sound);
+        }
+        let mut music = Music::default();
+        music.add_score(SCORE, score(), &mut backend);
+        music.add_score(OTHER, score(), &mut backend);
+        let frame = |music: &mut Music, backend: &mut MockBackend, score, phase| {
+            let request = Some(MusicRequest { score, phase, instead: None });
+            music.update(request, &FrameParameters::NONE, true, backend);
+            backend.take_calls()
+        };
+        frame(&mut music, &mut backend, SCORE, "waiting");
+        assert_eq!(frame(&mut music, &mut backend, SCORE, "waiting"), [MockCall::PlayMusic]);
+        backend.set_music_beats(Some(5.3));
+        frame(&mut music, &mut backend, SCORE, "furious");
+        // The main segment's stems end on beat 8, and the move back enters at once, for the boss's bar at 10.
+        backend.set_music_beats(Some(8.0));
+        let calls = frame(&mut music, &mut backend, SCORE, "running");
+        assert_eq!(
+            calls,
+            [
+                MockCall::EndLeftSegment,
+                MockCall::ReadySegment,
+                MockCall::EnterSegment { beat: 10, fade: HALF_A_SECOND }
+            ]
+        );
+        assert_eq!(music.rings_coming().collect::<Vec<_>>(), STEMS);
+        backend.set_music_beats(Some(8.1));
+        assert_eq!(frame(&mut music, &mut backend, OTHER, "waiting"), [MockCall::CallOffEntry]);
+        let both: Vec<AssetId> = STEMS.into_iter().chain(STEMS).collect();
+        assert_eq!(music.rings_coming().collect::<Vec<_>>(), both);
+        let calls = frame(&mut music, &mut backend, OTHER, "waiting");
+        assert!(matches!(calls[..], [MockCall::LoadMusic { .. }]), "{calls:?}");
+        assert_eq!(music.rings_coming().collect::<Vec<_>>(), both, "the other score plays");
+        music.heard(0.074);
+        assert_eq!(music.rings_coming().count(), 6);
+        music.heard(0.002);
+        assert_eq!(music.rings_coming().count(), 0, "75 ms heard");
+    }
+
+    /// M6 U9, after its second review: a score asked while the one playing has a transition readied, not yet entered,
+    /// drops it, so nothing of it sounds, and starts the next frame, crossfading from the stems playing. The phase is
+    /// forgotten, so the first score asked again for it before the other starts readies it again.
+    #[test]
+    fn a_new_score_drops_a_transition_readied() {
+        let mut system = playing();
+        system.add_score(OTHER, score());
+        let other = |phase| Some(MusicRequest { score: OTHER, phase, instead: None });
+        system.backend_mut().hold_segment(true);
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::ReadySegment]);
+        assert_eq!(ask(&mut system, other("waiting"), &[]), [MockCall::DropReadiedSegment]);
+        assert_eq!(
+            update(&mut system, Some("furious"), &[]),
+            [MockCall::ReadySegment],
+            "asked again, it moves again"
+        );
+        assert_eq!(ask(&mut system, other("waiting"), &[]), [MockCall::DropReadiedSegment]);
+        assert_eq!(
+            ask(&mut system, other("waiting"), &[]),
+            [MockCall::LoadMusic { tempo_bpm: 120.0, fade: HALF_A_SECOND }],
+            "from the stems that played"
+        );
+        assert_eq!(system.stats().music_transitions, 0);
+    }
+
+    /// M6 U9, after its second review: a score asked while the one playing has entered a transition whose line is
+    /// still more than [`LEAD_SECONDS`] ahead calls it off: the stems it entered end unheard, the ones it left play on
+    /// as they were, its stinger waiting for the line ends, and the new score starts the next frame. Closer to the line
+    /// than that, the transition plays out, and the new score waits for its left stems to end.
+    #[test]
+    fn a_new_score_calls_off_a_transition_before_its_line() {
+        let other = |phase| Some(MusicRequest { score: OTHER, phase, instead: None });
+        let entered = |asked: f64| {
+            let mut system = playing();
+            system.add_score(OTHER, score());
+            system.backend_mut().set_music_beats(Some(5.3));
+            let calls = update(&mut system, Some("furious"), &[]);
+            assert_eq!(
+                calls[..2],
+                [MockCall::ReadySegment, MockCall::EnterSegment { beat: 6, fade: A_SECOND }]
+            );
+            let (stinger, _) = stinger_of(&calls).expect("the stinger waits for beat 6");
+            system.backend_mut().set_music_beats(Some(asked));
+            (system, stinger)
+        };
+        // A quarter of a second ahead.
+        let (mut system, stinger) = entered(5.5);
+        let calls = ask(&mut system, other("waiting"), &[]);
+        assert_eq!(calls, [MockCall::CallOffEntry, MockCall::StopVoice { slot: stinger, fade: STOP_FADE }]);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(
+            gains,
+            [VOLUME_DB, SILENCE_DB, SILENCE_DB],
+            "the main segment's stems, as `waiting` had them"
+        );
+        let calls = ask(&mut system, other("waiting"), &[]);
+        assert_eq!(calls, [MockCall::LoadMusic { tempo_bpm: 120.0, fade: HALF_A_SECOND }]);
+
+        // 40 ms ahead, inside the lead: it plays out.
+        let (mut system, _) = entered(5.92);
+        assert_eq!(ask(&mut system, other("waiting"), &[]), []);
+        system.backend_mut().set_music_beats(Some(8.0));
+        assert_eq!(ask(&mut system, other("waiting"), &[]), [MockCall::EndLeftSegment]);
+        assert!(matches!(ask(&mut system, other("waiting"), &[])[0], MockCall::LoadMusic { .. }));
+    }
+
+    /// M6 U9, after its second review: a stop on the frame after a transition's left stems end keeps their rings'
+    /// 75 ms with the stopped stems, so a score asked at once waits for them, four frames.
+    #[test]
+    fn a_stop_just_after_the_left_stems_end_keeps_their_rings() {
+        let mut system = playing();
+        system.add_score(OTHER, score());
+        system.backend_mut().set_music_beats(Some(5.3));
+        update(&mut system, Some("furious"), &[]);
+        system.backend_mut().set_music_beats(Some(8.0));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::EndLeftSegment]);
+        assert_eq!(update(&mut system, None, &[])[0], MockCall::StopMusic { fade: HALF_A_SECOND });
+        let other = Some(MusicRequest { score: OTHER, phase: "waiting", instead: None });
+        let started = (1..=10).find(|_| !ask(&mut system, other, &[]).is_empty());
+        assert_eq!(started, Some(4));
+    }
+
+    /// M6 U9, after its review: a score added again as it plays, mid-transition, ends as a stop does, so neither its
+    /// segment nor the transition it readied is read from the new version, which may have neither (U12a's hot
+    /// reload); the next request starts the new one.
+    #[test]
+    fn a_score_added_again_as_it_plays_starts_again() {
+        let mut system = playing();
+        system.backend_mut().hold_segment(true);
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::ReadySegment]);
+        let mut one = score();
+        one.segments.truncate(1);
+        one.phases.retain(|phase| phase.segment == "main");
+        one.transitions.clear();
+        system.add_score(SCORE, one);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::StopMusic { fade: HALF_A_SECOND }]);
+        system.backend_mut().hold_segment(false);
+        // Its readied stems' rings come back first.
+        let started = (1..=10).find(|_| !update(&mut system, Some("running"), &[]).is_empty());
+        assert_eq!(started, Some(5));
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [VOLUME_DB; 3]);
+        assert_eq!(update(&mut system, Some("running"), &[]), [MockCall::PlayMusic]);
+    }
+
+    /// M6 U9: the boss's drive follows the frame's intensity as it moves, over a voice's tween while no fade is under
+    /// way; a fade not yet begun keeps its bar and takes the new level, and one part way takes the rest of its time.
+    #[test]
+    fn the_stems_follow_the_intensity_live() {
+        let mut system = playing();
+        system.backend_mut().set_music_beats(Some(1.0));
+        assert!(stinger_of(&ask_at(&mut system, "furious", None)).is_some());
+        let drive =
+            |gain_db: f32, beat: u64, fade: Duration| MockCall::FadeStem { stem: 1, gain_db, beat, fade };
+        assert_eq!(ask_at(&mut system, "furious", Some(0.5)), [drive(VOLUME_DB - 6.0, 0, INTENSITY_TWEEN)]);
+        assert_eq!(ask_at(&mut system, "furious", Some(0.5)), [], "the same intensity moves nothing");
+        assert_eq!(
+            ask_at(&mut system, "furious", Some(2.0)),
+            [drive(VOLUME_DB, 0, INTENSITY_TWEEN)],
+            "held at its end"
+        );
+
+        // Down on the boss's next bar, 6, its bars from beat 2, the main segment's stems ended by now; then back up
+        // on it.
+        system.backend_mut().set_music_beats(Some(4.6));
+        let winded = ask_at(&mut system, "winded", Some(2.0));
+        assert_eq!(winded, [MockCall::EndLeftSegment, drive(SILENCE_DB, 6, HALF_A_SECOND)]);
+        assert_eq!(ask_at(&mut system, "winded", Some(0.0)), [], "a stem that's down moves nothing yet");
+        assert_eq!(ask_at(&mut system, "furious", Some(0.0)), [drive(DRIVE_QUIET_DB, 6, HALF_A_SECOND)]);
+        assert_eq!(ask_at(&mut system, "furious", Some(0.5)), [drive(VOLUME_DB - 6.0, 6, HALF_A_SECOND)]);
+        // A quarter of a beat into the fade: the rest of its half second.
+        system.backend_mut().set_music_beats(Some(6.25));
+        let rest = Duration::from_secs_f64(0.375);
+        assert_eq!(ask_at(&mut system, "furious", Some(1.0)), [drive(VOLUME_DB, 0, rest)]);
+        system.backend_mut().set_music_beats(Some(7.5));
+        assert_eq!(ask_at(&mut system, "furious", Some(0.0)), [drive(DRIVE_QUIET_DB, 0, INTENSITY_TWEEN)]);
+        assert_eq!(system.stats().music_transitions, 1);
+    }
+
+    /// M6 U9: a stinger is a cue, held to its limits: one its limit refuses is counted, and the transition goes on.
+    /// A stinger still waiting for its line ends with the music, whose clock it would never hear.
+    #[test]
+    fn a_stinger_is_held_to_its_cue_and_ends_with_the_music() {
+        let mut system = playing();
+        system.backend_mut().set_music_beats(Some(1.0));
+        let (first, _) = stinger_of(&update(&mut system, Some("furious"), &[])).unwrap();
+        system.backend_mut().set_music_beats(Some(5.0));
+        update(&mut system, Some("running"), &[]);
+        system.backend_mut().set_music_beats(Some(9.0));
+        update(&mut system, Some("running"), &[]);
+        system.backend_mut().set_music_beats(Some(10.5));
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert!(calls.contains(&MockCall::EnterSegment { beat: 11, fade: A_SECOND }), "{calls:?}");
+        assert_eq!(stinger_of(&calls), None, "the first stinger still plays, and its cue allows one");
+        let stats = system.stats();
+        assert_eq!((stats.music_transitions, stats.music_stingers, stats.music_stingers_refused), (3, 1, 1));
+
+        // Played out, the next one starts; and ended with the music before its line.
+        system.backend_mut().finish(first);
+        system.backend_mut().set_music_beats(Some(13.0));
+        update(&mut system, Some("running"), &[]);
+        system.backend_mut().set_music_beats(Some(17.5));
+        update(&mut system, Some("running"), &[]);
+        system.backend_mut().set_music_beats(Some(19.0));
+        let calls = update(&mut system, Some("furious"), &[]);
+        let (waiting, beat) = stinger_of(&calls).expect("a stinger");
+        assert_eq!(beat, Some(20));
+        let calls = update(&mut system, None, &[]);
+        assert!(calls.contains(&MockCall::StopVoice { slot: waiting, fade: STOP_FADE }), "{calls:?}");
     }
 }

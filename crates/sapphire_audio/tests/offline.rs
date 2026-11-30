@@ -440,7 +440,7 @@ fn shipped_sounds(content: &Path) -> Vec<(PathBuf, SoundUse)> {
     }
     for score in files_under(content, ".score.ron") {
         let score = Score::from_document(&read(&score)).expect("a shipped score");
-        users.push((UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect()));
+        users.push((UsedBy::Score, score.sounds().collect()));
     }
     let played: std::collections::BTreeSet<AssetId> =
         users.iter().flat_map(|(_, sounds)| sounds.clone()).collect();
@@ -780,6 +780,7 @@ mod streams {
                     from_seconds,
                     looped,
                     fade_in: Duration::ZERO,
+                    on_beat: None,
                 };
                 let rounds = if looped { 3.5 } else { 1.2 };
                 let frames = (f64::from(RATE) * seconds * rounds / f64::from(pitch)) as usize;

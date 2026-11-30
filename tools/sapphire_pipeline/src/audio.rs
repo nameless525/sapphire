@@ -29,7 +29,7 @@ use sapphire_assets::mix::{Mix, MixError};
 use sapphire_assets::phonemes::{
     PHONEMES_SUFFIX, PhonemeError, PhonemeTimings, VISEMES_SUFFIX, VisemeTable, language_of,
 };
-use sapphire_assets::score::{Score, ScoreError};
+use sapphire_assets::score::{Score, ScoreError, Segment};
 use sapphire_assets::sound::{Sound, SoundError};
 use sapphire_assets::voice::{VoiceLines, VoiceLinesError};
 use sapphire_serialize::cooked::CookedError;
@@ -64,7 +64,7 @@ pub const CUE_COOKER: Stage = Stage { name: "scue", version: 3 };
 /// The score importer as cache keys know it.
 pub const SCORE_IMPORTER: Stage = Stage { name: "score document", version: 1 };
 /// The score cooker. Bump it whenever it changes output for the same document.
-pub const SCORE_COOKER: Stage = Stage { name: "sscore", version: 1 };
+pub const SCORE_COOKER: Stage = Stage { name: "sscore", version: 2 };
 /// The voice-line importer as cache keys know it.
 pub const VOICE_IMPORTER: Stage = Stage { name: "voice lines document", version: 1 };
 /// The voice-line cooker. Bump it whenever it changes output for the same document.
@@ -128,9 +128,16 @@ pub enum AudioCookError {
     Mix(#[from] MixError),
     /// A stem that wouldn't loop in step with its score's bars.
     #[error(
-        "stem `{stem}` is {frames} frames at {sample_rate} Hz, and the loop is {loop_seconds} s: {expected}"
+        "segment `{segment}`'s stem `{stem}` is {frames} frames at {sample_rate} Hz, and the loop is {loop_seconds} s: {expected}"
     )]
-    StemLength { stem: String, frames: u32, sample_rate: u32, loop_seconds: f64, expected: String },
+    StemLength {
+        segment: String,
+        stem: String,
+        frames: u32,
+        sample_rate: u32,
+        loop_seconds: f64,
+        expected: String,
+    },
     /// A voice line whose cue plays somewhere music wouldn't duck for it.
     #[error("line `{key}`'s cue plays on the {bus:?} bus, not Voice")]
     LineBus { key: String, bus: Bus },
@@ -239,19 +246,20 @@ pub fn cook_score(bytes: &[u8]) -> Result<Vec<u8>, AudioCookError> {
     Ok(cooked.into_vec())
 }
 
-/// Holds the stem `stem` of `score`, whose `.ogg` is `vorbis`, to the loop's length: a stem a frame off
-/// drifts from the bars a little more each time round.
-pub fn check_stem(score: &Score, stem: &str, vorbis: &[u8]) -> Result<(), AudioCookError> {
+/// Holds the stem `stem` of `score`'s `segment`, whose `.ogg` is `vorbis`, to the segment's loop: a stem a frame
+/// off drifts from the bars a little more each time round.
+pub fn check_stem(score: &Score, segment: &Segment, stem: &str, vorbis: &[u8]) -> Result<(), AudioCookError> {
     let sound = Sound::from_vorbis(vorbis.to_vec())?;
-    let expected = score.stem_frames(sound.sample_rate);
+    let expected = score.stem_frames(segment, sound.sample_rate);
     if expected == Some(u64::from(sound.frames)) {
         return Ok(());
     }
     Err(AudioCookError::StemLength {
+        segment: segment.name.clone(),
         stem: stem.to_owned(),
         frames: sound.frames,
         sample_rate: sound.sample_rate,
-        loop_seconds: score.loop_seconds(),
+        loop_seconds: score.loop_seconds(segment),
         expected: match expected {
             Some(frames) => format!("it must be {frames}"),
             None => "no stem at that rate can be a whole number of frames that long".to_owned(),
@@ -573,13 +581,29 @@ mod tests {
     /// A score of the one stem `sound`, [`stem_ogg`], one bar of one beat at the tempo that makes it
     /// that bar, looping `bars` bars.
     fn score_document(sound: AssetId, bars: u32) -> String {
+        score_moving(sound, bars, None)
+    }
+
+    /// [`score_document`]'s, with a second segment of the same stem that `stinger` marks the move into (M6 U9), if
+    /// there's one.
+    fn score_moving(sound: AssetId, bars: u32, stinger: Option<AssetId>) -> String {
         let stem = Sound::from_vorbis(stem_ogg()).unwrap();
         let tempo = (60.0 * f64::from(stem.sample_rate) / f64::from(stem.frames)) as f32;
         let beats = 1;
+        let segment = |name: &str| {
+            format!("(name: \"{name}\", bars: {bars}, stems: [(name: \"click\", sound: \"{sound}\")])")
+        };
+        let (segments, transitions) = match stinger {
+            Some(cue) => (
+                format!("{}, {}", segment("calm"), segment("fight")),
+                format!("transitions: [(from: \"calm\", to: \"fight\", stinger: Some(\"{cue}\"))],"),
+            ),
+            None => (segment("calm"), String::new()),
+        };
         format!(
-            "(\n    type: \"sapphire::assets::Score\",\n    version: 2,\n    data: (\n        tempo_bpm: {tempo:?},\n        \
-             beats_per_bar: {beats},\n        bars: {bars},\n        stems: [(name: \"click\", sound: \"{sound}\")],\n        \
-             phases: [(name: \"running\", play: [\"click\"])],\n    ),\n)\n"
+            "(\n    type: \"sapphire::assets::Score\",\n    version: 3,\n    data: (\n        tempo_bpm: {tempo:?},\n        \
+             beats_per_bar: {beats},\n        segments: [{segments}],\n        \
+             phases: [(name: \"running\", segment: \"calm\", play: [\"click\"])],\n        {transitions}\n    ),\n)\n"
         )
     }
 
@@ -953,7 +977,7 @@ mod tests {
         server.mount_now("vo_ja").unwrap();
         let score: Handle<Score> = server.load(score_id).unwrap();
         server.finish(&score, |upload| panic!("{} was sent to the uploader", upload.kind())).unwrap();
-        assert_eq!(server.get(&score).expect("loaded").to_owned_score().stems[0].sound, sound);
+        assert_eq!(server.get(&score).expect("loaded").to_owned_score().segments[0].stems[0].sound, sound);
         let stem: Handle<Sound> = server.load(sound).unwrap();
         assert!(server.get(&stem).is_some(), "the stem came with it");
         let lines: Handle<VoiceLines> = server.load(lines_id).unwrap();
@@ -1013,7 +1037,11 @@ mod tests {
         let (tree, sound, _) = music_tree("audio_stem_length");
         fs::write(tree.content().join("fight.score.ron"), score_document(sound, 2)).unwrap();
         let error = anyhow_chain(&tree.cook().unwrap_err());
-        assert!(error.contains("fight.score.ron") && error.contains("stem `click`"), "{error}");
+        // Its segment too, as two segments may each have a stem of a name (M6 U9).
+        assert!(
+            error.contains("fight.score.ron") && error.contains("segment `calm`'s stem `click`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1031,7 +1059,16 @@ mod tests {
     fn a_score_or_lines_naming_the_wrong_kind_fail_the_cook_by_name() {
         let (tree, sound, cue) = music_tree("audio_wrong_kind");
         fs::write(tree.content().join("fight.score.ron"), score_document(cue, 1)).unwrap();
-        assert!(matches!(tree.cook(), Err(CookError::NotAStem { .. })));
+        let error = tree.cook().err();
+        assert!(
+            matches!(&error, Some(CookError::NotAStem { segment, stem, .. }) if segment == "calm" && stem == "click"),
+            "{error:?}"
+        );
+        // M6 U9: a stinger is a cue.
+        fs::write(tree.content().join("fight.score.ron"), score_moving(sound, 1, Some(sound))).unwrap();
+        assert!(matches!(tree.cook(), Err(CookError::NotAStinger { .. })));
+        fs::write(tree.content().join("fight.score.ron"), score_moving(sound, 1, Some(cue))).unwrap();
+        tree.cook().unwrap();
         fs::write(tree.content().join("fight.score.ron"), score_document(sound, 1)).unwrap();
         fs::write(tree.content().join("ja.voice.ron"), voice_document("perfect-dodge", sound)).unwrap();
         assert!(matches!(tree.cook(), Err(CookError::NotALine { .. })));

@@ -49,7 +49,10 @@ use crate::voice_sound::{LoopRegion, as_heard};
 
 /// The most streams open at once (M6 U8a): the pool's rings, each a voice playing a streamed sound. Two scores'
 /// stems (one fading out as the next comes in, [`MAX_STEMS`](sapphire_assets::score::MAX_STEMS) each) and eight
-/// voice lines. One more is refused as a full mixer is, and waits virtual if its cue lets it.
+/// voice lines. A segment and the one its transition left (M6 U9) are the same two sets: a transition waits for
+/// the last score's fade, a stopped one's too, and for the one before it, and a new score for a transition or a
+/// crossfade under way, so the music never holds a third. One more is refused as a
+/// full mixer is, and waits virtual if its cue lets it.
 pub const MAX_STREAMS: usize = 2 * sapphire_assets::score::MAX_STEMS + 8;
 
 /// Each ring's samples: 64 KiB of `f32`s, 8,192 stereo frames (171 ms at 48 kHz) or 16,384 mono, a quarter of the

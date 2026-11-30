@@ -21,7 +21,7 @@ use std::time::Duration;
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Attenuation, AttenuationCurve, Bus, Cue, CueNode, HitstopResponse, SILENCE_DB};
 use sapphire_assets::mix::Mix;
-use sapphire_assets::score::{Phase, Score, Stem};
+use sapphire_assets::score::{Phase, Score, Segment, Stem};
 use sapphire_assets::sound::{DecodedSound, decode_vorbis};
 use sapphire_audio::{
     AudioFrame, AudioSystem, BusId, CueRequest, CueRng, CueTarget, Emitter, EmitterId, FrameParameters,
@@ -309,19 +309,23 @@ fn music_costs() {
         })
         .collect();
     println!("decode the four stems, 8 s each: {:.1} ms", decoding.as_secs_f64() * 1e3);
+    let stems_of_segment = stems
+        .iter()
+        .zip(names)
+        .map(|((id, _), name)| Stem { name: name.to_owned(), sound: *id, intensity: Vec::new() })
+        .collect();
+    let phase =
+        |name: &str, play: Vec<String>| Phase { name: name.to_owned(), segment: "main".to_owned(), play };
     let score = Score {
         tempo_bpm: 120.0,
         beats_per_bar: 4,
-        bars: 4,
-        stems: stems
-            .iter()
-            .zip(names)
-            .map(|((id, _), name)| Stem { name: name.to_owned(), sound: *id })
-            .collect(),
+        segments: vec![Segment { name: "main".to_owned(), bars: 4, stems: stems_of_segment }],
         phases: vec![
-            Phase { name: "waiting".to_owned(), play: vec!["pad".to_owned()] },
-            Phase { name: "running".to_owned(), play: names.iter().map(|&name| name.to_owned()).collect() },
+            phase("waiting", vec!["pad".to_owned()]),
+            phase("running", names.iter().map(|&name| name.to_owned()).collect()),
         ],
+        transitions: Vec::new(),
+        intensity: None,
         fade_beats: 2.0,
         volume_db: -6.0,
     };

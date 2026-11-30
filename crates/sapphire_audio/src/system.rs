@@ -25,7 +25,7 @@ use crate::events::{
 };
 use crate::master::DynamicRange;
 use crate::mix::MixState;
-use crate::music::{Music, MusicRequest};
+use crate::music::{Music, MusicRequest, MusicStep};
 use crate::rng::CueRandom;
 use crate::rooms::{Rooms, Space};
 use crate::stream::StreamStats;
@@ -339,6 +339,15 @@ pub struct AudioStats {
     pub music_phase_changes: u64,
     /// Changes to a phase the score lacks, which leave the stems as they were.
     pub music_unknown_phases: u64,
+    /// Transitions from one of the score's segments to another entered (M6 U9), all told: of
+    /// [`Self::music_phase_changes`], those that moved to another segment.
+    pub music_transitions: u64,
+    /// Transitions' stingers started on the music's clock (M6 U9), all told: each a start its cue's limits let in. One
+    /// the tier's caps then leave no voice for counts here and in [`Self::dropped_voice_limit`], not as refused.
+    pub music_stingers: u64,
+    /// Stingers their cue's limits, its voice group's or the room for live voices refused, or whose cue isn't loaded
+    /// (M6 U9), all told: the transition goes on without them.
+    pub music_stingers_refused: u64,
     /// Changes of the reverb the listener's room plays (M6 U5), to one or to none, all told.
     pub room_changes: u64,
     /// Rooms entered naming a reverb the mix hasn't, which play none (M6 U5), all told.
@@ -485,6 +494,9 @@ struct Voice {
     playing_out: f32,
     /// Held by its speech's caller ([`SpeechRequest::held`]), whatever hitstop says.
     held: bool,
+    /// The beat of the music's clock it waits for while its playhead is short of its start (M6 U9): a transition's
+    /// stinger, its playhead set back by the wait.
+    beat: Option<u64>,
 }
 
 impl Voice {
@@ -882,9 +894,19 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.streams = self.backend.streams();
     }
 
-    /// Makes a score playable, once its stems' sounds are added. Load-time work.
+    /// The score playing, or loaded to play once its stems are ready (after U9's reviews).
+    #[must_use]
+    pub fn music_playing(&self) -> Option<AssetId> {
+        self.music.playing()
+    }
+
+    /// Makes a score playable, once its stems' sounds are added. Load-time work. One added again as it plays (U12a's
+    /// hot reload) ends over its fade, as a stop does, and the next request starts the new one at its phase once the
+    /// old one's stems allow: a few frames for a readied segment's rings, up to its fade and 75 ms mid-transition.
     pub fn add_score(&mut self, id: AssetId, score: Score) {
-        self.music.add_score(id, score);
+        if self.music.add_score(id, score, &mut self.backend) {
+            self.end_waiting_stingers();
+        }
     }
 
     /// Makes one language's voice lines speakable, once their cues are added. Load-time work.
@@ -1066,9 +1088,9 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// One frame: takes the emitters, moves the mix's snapshots and ducks, starts the frame's cues and lines,
-    /// follows the music's phase, and brings every voice and bus up to date. Picks come from `random`,
-    /// in request order, lines after cues: one number for the sounds, one for the volume, one for the
-    /// pitch, whatever the cue's tree and ranges.
+    /// follows the music's phase, and brings every voice and bus up to date. Picks come from `random`, in request
+    /// order: the cues, then the lines, then the conversation's line, then a transition's stinger (M6 U9), each start
+    /// one number for the sounds, one for the volume and one for the pitch, whatever the cue's tree and ranges.
     pub fn update(&mut self, frame: &AudioFrame<'_>, random: &mut impl CueRandom) {
         profiling::scope!("AudioSystem::update");
         let timer = Stopwatch::start();
@@ -1117,10 +1139,16 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         self.follow_speech(frame.speech, state, &frame.listener, random);
+        if state == DeviceState::Running {
+            self.music.heard(frame.dt);
+        }
         self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
-        self.music.update(frame.music, state.plays() && self.music_rings == 0, &mut self.backend);
+        let may_start = state.plays() && self.music_rings == 0;
+        let step = self.music.update(frame.music, &frame.parameters, may_start, &mut self.backend);
+        self.follow_stingers(step, &frame.listener, random);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
+        self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
             self.place_voices(&frame.listener, &frame.rooms);
         }
@@ -1132,6 +1160,40 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.virtual_voices = (self.voices.len() - real) as u32;
         self.stats.update = timer.elapsed();
         self.stats.update_peak = self.stats.update_peak.max(self.stats.update);
+    }
+
+    /// Starts a transition's stinger on the music's clock (M6 U9), as a cue played flat: each of its start's voices
+    /// waits for the line, its playhead set back by the wait. A music clock stopped or started again ends any stinger
+    /// still waiting on it, which would never sound, or sound on another score's beat, and so does a transition
+    /// called off before its line.
+    fn follow_stingers(&mut self, step: MusicStep, listener: &Listener, random: &mut impl CueRandom) {
+        if step.end_stingers {
+            self.end_waiting_stingers();
+        }
+        let Some(stinger) = step.stinger else { return };
+        let Some((id, _)) =
+            self.start_cue(&CueRequest::new(stinger.cue, CueTarget::Flat), listener, random, None)
+        else {
+            self.stats.music_stingers_refused += 1;
+            return;
+        };
+        self.stats.music_stingers += 1;
+        // A start's voices are pushed together, last.
+        for voice in self.voices.iter_mut().rev().take_while(|voice| voice.start == id) {
+            (voice.beat, voice.seconds) = (Some(stinger.beat), -stinger.wait);
+        }
+    }
+
+    /// Ends the stingers still waiting on the music's clock, stopped or started again: they'd never sound, or sound
+    /// on another score's beat.
+    fn end_waiting_stingers(&mut self) {
+        for index in 0..self.voices.len() {
+            let voice = &self.voices[index];
+            if voice.beat.is_some() && voice.seconds < 0.0 {
+                self.end_voice(index, STOP_FADE);
+            }
+        }
+        self.voices.retain(Voice::live);
     }
 
     /// The cue that speaks `line` by the voice route's fallback, the chosen language's or the base's, counted by
@@ -1519,6 +1581,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             frozen: false,
             playing_out: 0.0,
             held: speech.unwrap_or(false),
+            beat: None,
         };
         let limit = cue.limit;
         if let Place::On(id) = place
@@ -1744,7 +1807,10 @@ impl<B: AudioBackend> AudioSystem<B> {
         // A ring given back but not yet freed is on its way too. The count can be off for a frame, and puts itself
         // right the next: a yielded voice stopped but not yet reaped counts twice, and a voice going virtual by the
         // caps, whose ring comes back after its fade, not at all.
-        let coming = rings.saturating_sub(open) as usize + self.yielded.len();
+        // So is a ring a transition's left stems gave back (after U9's review), whose voices stop on the audio thread
+        // a callback after the frame that ends them; counted until they surely have, even once they have.
+        let leaving = self.music.rings_coming().filter(|sound| self.streamed.contains(sound)).count();
+        let coming = rings.saturating_sub(open) as usize + self.yielded.len() + leaving;
         for _ in coming..wanted {
             let (voices, streamed) = (&self.voices, &self.streamed);
             let lowest = (0..voices.len())
@@ -1832,8 +1898,10 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn start(&mut self, index: usize, frozen: bool, kept: bool) {
         let voice = self.voices[index];
         let revived = voice.mode == Mode::Virtual;
-        let once = VoiceStart { looped: voice.looped, ..VoiceStart::once(voice.params, frozen) };
-        let start = if revived {
+        // A stinger short of its line waits for it on the music's clock (M6 U9), even coming back.
+        let on_beat = voice.beat.filter(|_| voice.seconds < 0.0);
+        let once = VoiceStart { looped: voice.looped, on_beat, ..VoiceStart::once(voice.params, frozen) };
+        let start = if revived && on_beat.is_none() {
             let from_seconds =
                 if voice.looped && voice.length > 0.0 { voice.seconds % voice.length } else { voice.seconds };
             VoiceStart { from_seconds, fade_in: VIRTUAL_FADE, ..once }

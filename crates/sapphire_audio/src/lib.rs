@@ -54,7 +54,11 @@
 //!   freezes the voices attached to it as their cue says. The inputs are plain numbers per frame.
 //! - **Music** (M3 A1): a [`Score`](sapphire_assets::score::Score)'s stems loop together on the
 //!   music bus from one kira clock, and a phase asked for by name ([`MusicRequest`]) fades the stems
-//!   it changes on the clock's next bar line, at least [`LEAD_SECONDS`] ahead, in the mixer's own time.
+//!   it changes on the clock's next bar line, at least [`LEAD_SECONDS`] ahead, in the mixer's own time. A phase
+//!   in another segment (M6 U9) moves by the score's transition: the new segment's stems start on the next bar
+//!   or beat line, the old ones fade from it, and the transition's stinger, a cue on the music bus, lands on the
+//!   same line. The score's intensity, a frame parameter, sets each stem's level along its curve, eased over
+//!   [`INTENSITY_TWEEN`].
 //! - **Voice lines** (M3 A1): [`VoiceRoute`] holds each language's
 //!   [`VoiceLines`](sapphire_assets::voice::VoiceLines) and answers a [`LineKey`] in the voice
 //!   language the player chose, which is not the text's, or where that lacks the line in the base language
@@ -127,7 +131,7 @@ pub use events::{
 pub use kira_backend::KiraBackend;
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
 pub use mock::{MockBackend, MockCall};
-pub use music::{LEAD_SECONDS, MusicRequest};
+pub use music::{INTENSITY_TWEEN, LEAD_SECONDS, MusicRequest};
 pub use output::{CpalOutput, OfflineOutput, Output, device_opens};
 pub use rng::{CueRandom, CueRng};
 pub use rooms::{Room, RoomShape, Rooms, Space};

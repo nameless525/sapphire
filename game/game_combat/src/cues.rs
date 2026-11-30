@@ -596,6 +596,7 @@ impl CueShow {
             boss_phase: self.boss_phase,
             paused: false,
             scenery: None,
+            parameters: sapphire_audio::FrameParameters::NONE,
         }
     }
 

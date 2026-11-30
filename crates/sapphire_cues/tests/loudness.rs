@@ -104,12 +104,12 @@ static SHIPPED: LazyLock<Shipped> = LazyLock::new(|| {
     let users = cues
         .iter()
         .map(|(id, cue)| (UsedBy::of_cue(effect_cues.contains(id)), cue.sounds()))
-        .chain([(UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect())]);
+        .chain([(UsedBy::Score, score.sounds().collect())]);
     let uses = SoundUses::of(users);
     let mut sound_ids: Vec<(AssetId, bool)> = cues
         .iter()
         .flat_map(|(_, cue)| cue.sounds().into_iter().map(move |sound| (sound, cue.bus == Bus::Voice)))
-        .chain(score.stems.iter().map(|stem| (stem.sound, false)))
+        .chain(score.sounds().map(|sound| (sound, false)))
         .collect();
     // A sound a voiced cue says is analyzed for its mouth.
     sound_ids.sort_unstable_by_key(|&(id, voiced)| (id, !voiced));
@@ -316,7 +316,7 @@ fn each_fight_plays_at_its_profiles_loudness() {
 #[test]
 fn streaming_moves_no_reading() {
     let streamed = SHIPPED.sounds.iter().filter(|(_, _, holding, _)| holding.streams()).count();
-    assert!(streamed >= SHIPPED.score.1.stems.len(), "{streamed} sounds stream: the stems at least");
+    assert!(streamed >= SHIPPED.score.1.sounds().count(), "{streamed} sounds stream: the stems at least");
     let heard = Heard::at(OutputProfile::Home, DynamicRange::Wide);
     let replay = REPLAYS[1];
     let as_shipped = render(replay, heard, true);

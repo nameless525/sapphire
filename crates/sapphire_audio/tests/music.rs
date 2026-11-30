@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Bus, Cue, CueNode, HitstopResponse};
 use sapphire_assets::mix::{DuckFollow, DuckRule, DuckTarget, Mix};
-use sapphire_assets::score::{MAX_STEMS, Phase, Score, Stem};
+use sapphire_assets::score::{Boundary, MAX_STEMS, Phase, Score, Segment, Stem, Transition};
 use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::{VoiceLine, VoiceLines};
 use sapphire_audio::{
@@ -45,15 +45,28 @@ fn system(fade_beats: f32) -> AudioSystem<KiraBackend<OfflineOutput>> {
         Score {
             tempo_bpm: 120.0,
             beats_per_bar: 4,
-            bars: 1,
-            stems: vec![
-                Stem { name: "click".to_owned(), sound: CLICK },
-                Stem { name: "layer".to_owned(), sound: LAYER },
-            ],
+            segments: vec![Segment {
+                name: "main".to_owned(),
+                bars: 1,
+                stems: vec![
+                    Stem { name: "click".to_owned(), sound: CLICK, intensity: Vec::new() },
+                    Stem { name: "layer".to_owned(), sound: LAYER, intensity: Vec::new() },
+                ],
+            }],
             phases: vec![
-                Phase { name: "waiting".to_owned(), play: vec!["click".to_owned()] },
-                Phase { name: "running".to_owned(), play: vec!["click".to_owned(), "layer".to_owned()] },
+                Phase {
+                    name: "waiting".to_owned(),
+                    segment: "main".to_owned(),
+                    play: vec!["click".to_owned()],
+                },
+                Phase {
+                    name: "running".to_owned(),
+                    segment: "main".to_owned(),
+                    play: vec!["click".to_owned(), "layer".to_owned()],
+                },
             ],
+            transitions: Vec::new(),
+            intensity: None,
             fade_beats,
             volume_db: 0.0,
         },
@@ -275,12 +288,14 @@ fn the_wards_score_streams_bar_exact_over_thirteen_loops() {
     let folder = "audio/generated/music";
     let text = std::fs::read_to_string(content().join(folder).join("lantern.score.ron")).unwrap();
     let score = Score::from_document(&text).expect("the shipped score");
-    let stems: Vec<(AssetId, Arc<Sound>)> = score
+    // One segment, as version 2's one loop (M6 U9).
+    let [segment] = &score.segments[..] else { panic!("the ward's score is one segment") };
+    let stems: Vec<(AssetId, Arc<Sound>)> = segment
         .stems
         .iter()
         .map(|stem| (stem.sound, cooked(&format!("{folder}/lantern_{}.ogg", stem.name))))
         .collect();
-    let beats = score.bars * score.beats_per_bar;
+    let beats = segment.bars * score.beats_per_bar;
     let looped = f64::from(beats) * 60.0 / f64::from(score.tempo_bpm);
     for (id, stem) in &stems {
         assert_eq!(f64::from(stem.frames) / f64::from(stem.sample_rate), looped, "{id} is the loop's length");
@@ -398,23 +413,11 @@ fn a_line_past_the_rings_two_scores_and_eight_lines_hold_is_counted_and_captione
             .map(|n| {
                 let sound = id(score * MAX_STEMS + n);
                 system.add_streamed_sound(sound, Arc::clone(&stem));
-                Stem { name: format!("s{n}"), sound }
+                Stem { name: format!("s{n}"), sound, intensity: Vec::new() }
             })
             .collect();
-        let play = stems.iter().map(|stem| stem.name.clone()).collect();
         let score_id = id(0x80 + score);
-        system.add_score(
-            score_id,
-            Score {
-                tempo_bpm: 120.0,
-                beats_per_bar: 4,
-                bars: 4,
-                stems,
-                phases: vec![Phase { name: "running".to_owned(), play }],
-                fade_beats: 2.0,
-                volume_db: -12.0,
-            },
-        );
+        system.add_score(score_id, streamed_score(vec![stems]));
         score_id
     });
     // Eight short lines and a ninth, then a long tenth, each its own cue and sound.
@@ -464,10 +467,48 @@ fn a_line_past_the_rings_two_scores_and_eight_lines_hold_is_counted_and_captione
     assert_eq!((stats.streams.underruns, stats.streams.skipped), (0, 0));
 }
 
+/// A score of four-bar segments of `segments`' stems, fading two beats (M6 U8b): the first, `main`, played whole by
+/// `running`, and each after it, `s{k}`, by its own phase, `moved{k}` (M6 U9), moving to it on the bar.
+fn streamed_score(segments: Vec<Vec<Stem>>) -> Score {
+    let name = |k: usize| if k == 0 { "main".to_owned() } else { format!("s{k}") };
+    let phases = segments
+        .iter()
+        .enumerate()
+        .map(|(k, stems)| Phase {
+            name: if k == 0 { "running".to_owned() } else { format!("moved{k}") },
+            segment: name(k),
+            play: stems.iter().map(|stem| stem.name.clone()).collect(),
+        })
+        .collect();
+    Score {
+        tempo_bpm: 120.0,
+        beats_per_bar: 4,
+        segments: segments
+            .into_iter()
+            .enumerate()
+            .map(|(k, stems)| Segment { name: name(k), bars: 4, stems })
+            .collect(),
+        phases,
+        transitions: Vec::new(),
+        intensity: None,
+        fade_beats: 2.0,
+        volume_db: -12.0,
+    }
+}
+
 /// A mixer for the rings' preemption (M6 U8b): `scores` scores of [`MAX_STEMS`] streamed stems each, and a streamed
 /// line `l{n}` for each of `takes`, its own cue and sound, plus a long line `talk` for the conversation.
 fn preempting(
     scores: usize,
+    takes: &[&Arc<Sound>],
+) -> (AudioSystem<KiraBackend<OfflineOutput>>, Vec<AssetId>) {
+    preempting_in(scores, 1, takes)
+}
+
+/// [`preempting`] with `segments` segments of [`MAX_STEMS`] streamed stems in each score (M6 U9).
+fn preempting_in(
+    scores: usize,
+    segments: usize,
     takes: &[&Arc<Sound>],
 ) -> (AudioSystem<KiraBackend<OfflineOutput>>, Vec<AssetId>) {
     let id = |n: usize| -> AssetId { format!("5c0e0000-0000-4000-8000-0000000002{n:02x}").parse().unwrap() };
@@ -475,27 +516,19 @@ fn preempting(
     let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
     let scores = (0..scores)
         .map(|score| {
-            let stems: Vec<Stem> = (0..MAX_STEMS)
-                .map(|n| {
-                    let sound = id(score * MAX_STEMS + n);
-                    system.add_streamed_sound(sound, Arc::clone(&stem));
-                    Stem { name: format!("s{n}"), sound }
+            let stems: Vec<Vec<Stem>> = (0..segments)
+                .map(|segment| {
+                    (0..MAX_STEMS)
+                        .map(|n| {
+                            let sound = id((score * segments + segment) * MAX_STEMS + n);
+                            system.add_streamed_sound(sound, Arc::clone(&stem));
+                            Stem { name: format!("s{n}"), sound, intensity: Vec::new() }
+                        })
+                        .collect()
                 })
                 .collect();
-            let play = stems.iter().map(|stem| stem.name.clone()).collect();
             let score_id = id(0xf0 + score);
-            system.add_score(
-                score_id,
-                Score {
-                    tempo_bpm: 120.0,
-                    beats_per_bar: 4,
-                    bars: 4,
-                    stems,
-                    phases: vec![Phase { name: "running".to_owned(), play }],
-                    fade_beats: 2.0,
-                    volume_db: -12.0,
-                },
-            );
+            system.add_score(score_id, streamed_score(stems));
             score_id
         })
         .collect();
@@ -744,7 +777,7 @@ fn the_ward_stems_first_fill() {
     let mut took = Vec::new();
     for _ in 0..RUNS {
         let mut backend = KiraBackend::<OfflineOutput>::new(RATE).unwrap();
-        let stems: Vec<sapphire_audio::StemStart> = score
+        let stems: Vec<sapphire_audio::StemStart> = score.segments[0]
             .stems
             .iter()
             .map(|stem| {
@@ -763,4 +796,544 @@ fn the_ward_stems_first_fill() {
     }
     took.sort();
     println!("the ward's five stems, opening to every ring's first frames, {RUNS} runs: {took:?}");
+}
+
+const MOVING: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-000000000002");
+const LEVEL: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c0");
+const ENTRY: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c1");
+const STING: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c2");
+const STINGER: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000c3");
+
+/// A cue playing `sound` once on the music bus, flat: a stinger (M6 U9).
+fn stinger_cue(sound: AssetId) -> Cue {
+    Cue {
+        play: CueNode::one_of(vec![sound]),
+        volume_db: [0.0, 0.0],
+        pitch: [1.0, 1.0],
+        attenuation: None,
+        bus: Bus::Music,
+        hitstop: HitstopResponse::Ignore,
+        ..Cue::default()
+    }
+}
+
+/// A score of two one-bar segments (M6 U9): `calm`'s one stem a steady negative level, which shows where its fade
+/// runs, and `boss`'s a click on its first frame, which shows where it begins. `calm` moves to `boss` on `on`,
+/// fading two beats, with the stinger if `stinger`: a beat of a steady positive level.
+fn moving(on: Boundary, stinger: bool) -> AudioSystem<KiraBackend<OfflineOutput>> {
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    let mono = |samples| DecodedSound { sample_rate: RATE, channels: 1, samples };
+    let mut click = vec![0.0; BAR];
+    click[0] = 0.5;
+    system.add_sound(LEVEL, &mono(vec![-0.25; BAR]));
+    system.add_sound(ENTRY, &mono(click));
+    system.add_sound(STING, &mono(vec![0.125; BEAT]));
+    system.add_cue(STINGER, stinger_cue(STING));
+    let segment = |name: &str, sound| Segment {
+        name: name.to_owned(),
+        bars: 1,
+        stems: vec![Stem { name: "stem".to_owned(), sound, intensity: Vec::new() }],
+    };
+    let phase =
+        |name: &str| Phase { name: name.to_owned(), segment: name.to_owned(), play: vec!["stem".to_owned()] };
+    system.add_score(
+        MOVING,
+        Score {
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            segments: vec![segment("calm", LEVEL), segment("boss", ENTRY)],
+            phases: vec![phase("calm"), phase("boss")],
+            transitions: vec![Transition {
+                from: "calm".to_owned(),
+                to: "boss".to_owned(),
+                on,
+                stinger: stinger.then_some(STINGER),
+                fade_beats: Some(2.0),
+            }],
+            intensity: None,
+            fade_beats: 1.0,
+            volume_db: 0.0,
+        },
+    );
+    system
+}
+
+/// Plays `score`'s phases, each asked until its frame, keeping the left channel.
+fn play_phases(
+    system: &mut AudioSystem<KiraBackend<OfflineOutput>>,
+    score: AssetId,
+    phases: &[(&str, usize)],
+) -> Vec<f32> {
+    let mut out = Vec::new();
+    for &(phase, until) in phases {
+        while out.len() < until * 2 {
+            play_frame(system, Some(MusicRequest { score, phase, instead: None }), &[], &mut out);
+        }
+    }
+    out.iter().step_by(2).copied().collect()
+}
+
+/// Where `ours` first departs from `theirs`, bit for bit.
+fn departs(ours: &[f32], theirs: &[f32]) -> Option<usize> {
+    ours.iter().zip(theirs).position(|(ours, theirs)| ours.to_bits() != theirs.to_bits())
+}
+
+/// M6 U9, the row's done-when: a segment asked from another lands on the next line its transition names, a bar or a
+/// beat of the segment playing. The new segment's first frame is on the line within the 128-frame buffer the line falls
+/// in (to the frame here, where every line falls on a buffer's edge: a beat is 30 game frames, and each game frame's
+/// render, 512 frames and then 288, starts a buffer), and its loop keeps its bars from there; the stems left fade from
+/// the line, over the transition's two beats, as a phase's fade does, within the buffer its line falls in; and the
+/// stinger's first frame is within that buffer of the line, measured against the same move with none.
+#[test]
+fn a_transition_lands_its_segment_and_its_stinger_on_its_line() {
+    // Asked a quarter into the second beat: the next bar line is beat 4, the next beat line beat 2.
+    let ask = GAME_FRAME + BEAT + BEAT / 4;
+    let phases = [("calm", ask), ("boss", GAME_FRAME + 4 * BAR)];
+    for (on, line_beats) in [(Boundary::Bar, 4), (Boundary::Beat, 2)] {
+        let mut system = moving(on, true);
+        let out = play_phases(&mut system, MOVING, &phases);
+        let stats = system.stats();
+        let without = play_phases(&mut moving(on, false), MOVING, &phases);
+        let origin = without.iter().position(|&sample| sample < -0.1).expect("calm plays");
+        assert!(origin <= GAME_FRAME + BUFFER, "the music took {origin} frames to start");
+        let line = origin + line_beats * BEAT;
+
+        // The click: the first frame above calm's level, on the line, then each of boss's bars on.
+        let entered = (ask..without.len()).find(|&at| without[at] > 0.1).expect("boss plays");
+        println!("{on:?}: boss's first frame {entered}, the line {line}");
+        assert_eq!(entered, line, "boss began {} frames from its line", entered as i64 - line as i64);
+        for bar in 1..3 {
+            let at = line + bar * BAR;
+            assert!(without[at] > 0.1, "boss's bar {bar} isn't at frame {at}: {}", without[at]);
+        }
+
+        // Calm's level, 1 whole, off the clicks: whole to the buffer before the line, a buffer into its fade
+        // after it, still quiet halfway (linear in decibels), and gone after its two beats.
+        let level = |at: usize| -without[at] / 0.25;
+        assert!(
+            (level(line - BUFFER - 1) - 1.0).abs() < 1e-4,
+            "calm faded early: {}",
+            level(line - BUFFER - 1)
+        );
+        assert!(level(line + 2 * BUFFER) < 0.999, "calm's fade began late: {}", level(line + 2 * BUFFER));
+        let halfway = level(line + BEAT);
+        assert!(halfway > 0.01 && halfway < 0.1, "a beat into its fade, calm is at {halfway}");
+        let gone = level(line + 2 * BEAT + BUFFER);
+        assert!(gone.abs() < 1e-3, "calm is still {gone} after its fade");
+
+        // The stinger: where the two runs first differ, then a steady level over the music.
+        let stung = departs(&out, &without).expect("the stinger sounds");
+        let ms = (stung as f64 - line as f64) * 1e3 / f64::from(RATE);
+        println!("{on:?}: the stinger's first frame {stung}, {ms:.2} ms from the line");
+        assert!(stung.abs_diff(line) <= BUFFER, "the stinger began {stung}, the line being {line}");
+        let over = out[stung + BEAT / 2] - without[stung + BEAT / 2];
+        assert!(over > 0.05, "the stinger plays: {over} over the music");
+        assert_eq!((stats.music_transitions, stats.music_stingers, stats.music_stingers_refused), (1, 1, 0));
+    }
+}
+
+/// The ward's stems (M6 U9) in two segments: `calm`, the pad and the pulse, and `boss`, the drums, the bells and the
+/// toll, or `lesser` without the toll. Calm moves to boss on the bar with a stinger; back on the beat, with none.
+fn ward_moving(streamed: bool) -> AudioSystem<KiraBackend<OfflineOutput>> {
+    let folder = "audio/generated/music";
+    let text = std::fs::read_to_string(content().join(folder).join("lantern.score.ron")).unwrap();
+    let ward = Score::from_document(&text).expect("the shipped score");
+    let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+    for stem in &ward.segments[0].stems {
+        let sound = cooked(&format!("{folder}/lantern_{}.ogg", stem.name));
+        if streamed {
+            system.add_streamed_sound(stem.sound, sound);
+        } else {
+            system.add_sound(stem.sound, &sound.decode().unwrap());
+        }
+    }
+    system.add_sound(STING, &DecodedSound { sample_rate: RATE, channels: 1, samples: vec![0.125; BEAT] });
+    system.add_cue(STINGER, stinger_cue(STING));
+    let stems = |names: &[&str]| -> Vec<Stem> {
+        let main = &ward.segments[0];
+        names.iter().map(|&name| main.stems[main.stem(name).expect("the ward's stem")].clone()).collect()
+    };
+    let segments = vec![
+        Segment { name: "calm".to_owned(), bars: 4, stems: stems(&["pad", "pulse"]) },
+        Segment { name: "boss".to_owned(), bars: 4, stems: stems(&["drums", "bells", "toll"]) },
+    ];
+    let phase = |name: &str, segment: &str, play: &[&str]| Phase {
+        name: name.to_owned(),
+        segment: segment.to_owned(),
+        play: play.iter().map(|&stem| stem.to_owned()).collect(),
+    };
+    let transition = |from: &str, to: &str, on, stinger| Transition {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        on,
+        stinger,
+        fade_beats: None,
+    };
+    system.add_score(
+        MOVING,
+        Score {
+            segments,
+            phases: vec![
+                phase("calm", "calm", &["pad", "pulse"]),
+                phase("boss", "boss", &["drums", "bells", "toll"]),
+                phase("lesser", "boss", &["drums", "bells"]),
+            ],
+            transitions: vec![
+                transition("calm", "boss", Boundary::Bar, Some(STINGER)),
+                transition("boss", "calm", Boundary::Beat, None),
+            ],
+            intensity: None,
+            ..ward
+        },
+    );
+    system
+}
+
+/// The first frame of `sounds` above `floor`, their left channels.
+fn first_above(sounds: &[&str], floor: f32) -> usize {
+    sounds
+        .iter()
+        .map(|name| {
+            let decoded = cooked(&format!("audio/generated/music/lantern_{name}.ogg")).decode().unwrap();
+            let channels = usize::try_from(decoded.channels).unwrap();
+            decoded.samples.iter().step_by(channels).position(|sample| sample.abs() > floor).unwrap()
+        })
+        .min()
+        .unwrap()
+}
+
+/// M6 U9, the row's done-when, on streamed stems: the ward's own, moved from calm to boss on the bar and back on the
+/// beat, play the decoded stems' samples bit for bit, so the lines above hold for streamed stems too. And on them,
+/// what the toll adds, against the same moves into boss without it, begins on the bar line and no earlier.
+#[test]
+fn a_transition_plays_streamed_stems_as_decoded_ones() {
+    // Calm from a beat and a quarter in, boss from the second bar line, calm again from a beat past boss's third
+    // bar, for five bars more.
+    let ask = GAME_FRAME + BEAT + BEAT / 4;
+    let back = GAME_FRAME + 3 * BAR + BEAT;
+    let phases = [("calm", ask), ("boss", back), ("calm", back + 5 * BAR)];
+    let whole = play_phases(&mut ward_moving(false), MOVING, &phases);
+    let mut streaming = ward_moving(true);
+    let streamed = play_phases(&mut streaming, MOVING, &phases);
+    let stats = streaming.stats();
+    assert!(whole.iter().any(|sample| *sample != 0.0), "it plays");
+    assert_eq!(departs(&streamed, &whole), None, "the streamed stems depart from the decoded at a sample");
+    assert_eq!(
+        (stats.music_transitions, stats.music_stingers, stats.streams.underruns, stats.streams.skipped),
+        (2, 1, 0, 0)
+    );
+
+    // Calm's first frame is its clock's first, less where its stems first sound; the bar line is a bar on.
+    let origin = streamed.iter().position(|&sample| sample != 0.0).expect("calm plays")
+        - first_above(&["pad", "pulse"], 0.0);
+    let line = origin + BAR;
+    let lesser = [("calm", ask), ("lesser", back), ("calm", back + 5 * BAR)];
+    let without_toll = play_phases(&mut ward_moving(true), MOVING, &lesser);
+    let tolled = departs(&streamed, &without_toll).expect("the toll sounds");
+    let (first, loud) = (first_above(&["toll"], 0.0), first_above(&["toll"], 1e-3));
+    println!(
+        "the toll heard from frame {tolled}, the bar line {line}; its first sample at {first}, loud at {loud}"
+    );
+    assert!(
+        tolled >= line + first && tolled <= line + loud,
+        "the toll began at {tolled}, its line being {line}"
+    );
+}
+
+/// M6 U9, the row's done-when: a version 2 score plays as version 3's one segment does, sample for sample, the ward's
+/// own read both ways through four phase changes.
+#[test]
+fn a_version_2_score_plays_as_its_one_segment() {
+    let folder = "audio/generated/music";
+    let text = std::fs::read_to_string(content().join(folder).join("lantern.score.ron")).unwrap();
+    let v3 = Score::from_document(&text).expect("the shipped score");
+    let stems: Vec<String> = v3.segments[0]
+        .stems
+        .iter()
+        .map(|stem| format!("(name: \"{}\", sound: \"{}\")", stem.name, stem.sound))
+        .collect();
+    let phases: Vec<String> =
+        v3.phases.iter().map(|phase| format!("(name: \"{}\", play: {:?})", phase.name, phase.play)).collect();
+    let v2 = format!(
+        "(type: \"sapphire::assets::Score\", version: 2, data: (tempo_bpm: {:?}, beats_per_bar: {}, bars: {}, \
+         stems: [{}], phases: [{}], fade_beats: {:?}, volume_db: {:?}))",
+        v3.tempo_bpm,
+        v3.beats_per_bar,
+        v3.segments[0].bars,
+        stems.join(", "),
+        phases.join(", "),
+        v3.fade_beats,
+        v3.volume_db
+    );
+    let v2 = Score::from_document(&v2).expect("version 2 reads");
+    let render = |score: &Score| {
+        let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+        for stem in &score.segments[0].stems {
+            let sound = cooked(&format!("{folder}/lantern_{}.ogg", stem.name));
+            system.add_sound(stem.sound, &sound.decode().unwrap());
+        }
+        system.add_score(MOVING, score.clone());
+        let loop_frames = 4 * BAR;
+        let phases = [
+            ("waiting", GAME_FRAME + BEAT),
+            ("running", loop_frames + BAR / 2),
+            ("tolling", 2 * loop_frames),
+            ("cleared", 2 * loop_frames + 3 * BAR),
+            ("waiting", 3 * loop_frames),
+        ];
+        let out = play_phases(&mut system, MOVING, &phases);
+        (out, system.stats().music_phase_changes)
+    };
+    let (read_2, changes) = render(&v2);
+    let (read_3, _) = render(&v3);
+    assert_eq!(changes, 4);
+    assert!(read_3.iter().any(|sample| *sample != 0.0), "it plays");
+    assert_eq!(departs(&read_2, &read_3), None, "version 2 departs from version 3's one segment at a sample");
+}
+
+/// M6 U9, the row's done-when: a transition holds no more rings than a crossfade, within the pool's 24. Eight lines
+/// play while a score of two streamed segments moves from one to the other: its two segments and the lines hold every
+/// ring until the segment left has faded. Then eight lines again, under a crossfade to a second score asked at once
+/// to move too: its move waits for the first score's fade, so the music never holds three sets. No line gives way
+/// and no ring runs short.
+#[test]
+fn a_transition_under_lines_and_a_crossfade_holds_within_the_rings() {
+    let long = cooked("vo/en/guide_greet.ogg");
+    let lines = MAX_STREAMS - 2 * MAX_STEMS;
+    let takes: Vec<&Arc<Sound>> = (0..lines).map(|_| &long).collect();
+    let (mut system, scores) = preempting_in(2, 2, &takes);
+    let (keys, said) = asking(lines);
+    let mut out = Vec::new();
+    let mut most = 0;
+    let mut frames = |system: &mut AudioSystem<KiraBackend<OfflineOutput>>,
+                      score: AssetId,
+                      phase: &str,
+                      lines: &[LineRequest],
+                      count: usize| {
+        for frame in 0..count {
+            let asked = if frame == 0 { lines } else { &[] };
+            play_frame(system, Some(MusicRequest { score, phase, instead: None }), asked, &mut out);
+            most = most.max(system.stats().streams.open as usize);
+            assert!(most <= MAX_STREAMS, "{most} rings");
+        }
+    };
+    frames(&mut system, scores[0], "running", &[], 30);
+    frames(&mut system, scores[0], "running", &said(&keys), 2);
+    frames(&mut system, scores[0], "moved1", &[], 6);
+    assert_eq!(system.stats().streams.open as usize, MAX_STREAMS, "two segments and eight lines");
+    // The bar line within two seconds, then two beats of fade: the segment left gives its rings back. Then the
+    // lines end, a little over three seconds each.
+    frames(&mut system, scores[0], "moved1", &[], 150);
+    assert_eq!(system.stats().streams.open as usize, MAX_STEMS + lines, "the segment entered and the lines");
+    frames(&mut system, scores[0], "moved1", &[], 90);
+    assert_eq!(system.stats().music_transitions, 1);
+    assert_eq!(system.stats().streams.open as usize, MAX_STEMS, "the segment entered alone");
+
+    // The crossfade under eight lines, the second score asked to move as it starts.
+    frames(&mut system, scores[0], "moved1", &said(&keys), 2);
+    frames(&mut system, scores[1], "running", &[], 6);
+    assert_eq!(system.stats().streams.open as usize, MAX_STREAMS, "two scores and eight lines");
+    frames(&mut system, scores[1], "moved1", &[], 30);
+    assert_eq!(system.stats().music_transitions, 1, "the move waits for the first score's fade");
+    frames(&mut system, scores[1], "moved1", &[], 180);
+    let stats = system.stats();
+    println!(
+        "a transition under eight lines, then under a crossfade: at most {most} rings; {} transitions",
+        stats.music_transitions
+    );
+    assert_eq!(stats.music_transitions, 2, "the second score moved once the first had gone");
+    assert_eq!((stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit), (0, 0, 0));
+    assert_eq!((stats.streams.underruns, stats.streams.skipped), (0, 0));
+    assert_eq!(most, MAX_STREAMS);
+}
+
+/// M6 U9, after its reviews: under eight lines, a crossfade asked once a transition is past its line waits for the
+/// transition's left stems to end. On the frame after the one that ends them, the mixer not yet having stopped them,
+/// as on a device whose callback hasn't come, the second score waiting for their rings takes none from a line: they
+/// count as on their way back. Then, the second score stopped and the first started at once, the first's transition
+/// waits for the stopped one's fade. No line gives way, and the rings stay within 24.
+#[test]
+fn a_crossfade_mid_transition_and_a_move_after_a_stop_hold_within_the_rings() {
+    let long = cooked("vo/en/guide_greet.ogg");
+    let lines = MAX_STREAMS - 2 * MAX_STEMS;
+    let takes: Vec<&Arc<Sound>> = (0..lines).map(|_| &long).collect();
+    let (mut system, scores) = preempting_in(2, 2, &takes);
+    let (keys, said) = asking(lines);
+    let mut out = Vec::new();
+    let mut most = 0;
+    let mut frames = |system: &mut AudioSystem<KiraBackend<OfflineOutput>>,
+                      music: Option<(AssetId, &str)>,
+                      lines: &[LineRequest],
+                      count: usize| {
+        for frame in 0..count {
+            let asked = if frame == 0 { lines } else { &[] };
+            let music = music.map(|(score, phase)| MusicRequest { score, phase, instead: None });
+            play_frame(system, music, asked, &mut out);
+            most = most.max(system.stats().streams.open as usize);
+            assert!(most <= MAX_STREAMS, "{most} rings");
+        }
+    };
+    let gave_way = |system: &mut AudioSystem<KiraBackend<OfflineOutput>>| {
+        let stats = system.stats();
+        (stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit)
+    };
+    frames(&mut system, Some((scores[0], "running")), &[], 30);
+    frames(&mut system, Some((scores[0], "running")), &said(&keys), 2);
+    frames(&mut system, Some((scores[0], "moved1")), &[], 6);
+    assert_eq!(system.stats().streams.open as usize, MAX_STREAMS, "two segments and eight lines");
+    // Past its bar line, beat 4, the second score is asked: the first's move plays out.
+    while system.backend_mut().music_beats().is_none_or(|beats| beats < 4.2) {
+        frames(&mut system, Some((scores[0], "moved1")), &[], 1);
+    }
+    let second = Some(MusicRequest { score: scores[1], phase: "running", instead: None });
+    // Its left stems end on beat 6, two beats on: then two frames before the mixer renders.
+    while system.backend_mut().music_beats().is_some_and(|beats| beats < 6.0) {
+        frames(&mut system, Some((scores[1], "running")), &[], 1);
+        assert_eq!(system.stats().streams.open as usize, MAX_STREAMS);
+    }
+    for _ in 0..2 {
+        let frame = AudioFrame {
+            music: second,
+            ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
+        };
+        system.update(&frame, &mut CueRng::new(1));
+        assert_eq!(system.stats().streams.open as usize, MAX_STREAMS, "the left stems not yet stopped");
+        assert_eq!(gave_way(&mut system), (0, 0, 0), "their rings are on their way back");
+    }
+    let _settled = system.backend_mut().settle_streams();
+    let _rendered = system.backend_mut().output_mut().render(GAME_FRAME);
+    frames(&mut system, Some((scores[1], "running")), &[], 10);
+    let beats = system.backend_mut().music_beats().expect("the second score plays");
+    assert!(beats < 1.0, "the second score's clock: {beats} beats");
+    assert_eq!(system.stats().music_transitions, 1);
+    assert_eq!(gave_way(&mut system), (0, 0, 0), "no line gave way to the crossfade");
+
+    // The lines end and the first score's fade with them; eight more, then a stop, and the first score at once.
+    frames(&mut system, Some((scores[1], "running")), &[], 120);
+    assert_eq!(system.stats().streams.open as usize, MAX_STEMS, "the second score alone");
+    frames(&mut system, Some((scores[1], "running")), &said(&keys), 2);
+    frames(&mut system, None, &[], 1);
+    frames(&mut system, Some((scores[0], "running")), &[], 3);
+    frames(&mut system, Some((scores[0], "moved1")), &[], 40);
+    assert_eq!(system.stats().music_transitions, 1, "the move waits for the stopped score's fade");
+    assert_eq!(gave_way(&mut system), (0, 0, 0));
+    frames(&mut system, Some((scores[0], "moved1")), &[], 150);
+    let stats = system.stats();
+    println!(
+        "a crossfade mid-transition, then a move after a stop, under eight lines: at most {most} rings; {} transitions",
+        stats.music_transitions
+    );
+    assert_eq!(stats.music_transitions, 2, "the move once the stopped score had gone");
+    assert_eq!(gave_way(&mut system), (0, 0, 0), "no line gave way to the move");
+    assert_eq!((stats.streams.underruns, stats.streams.skipped), (0, 0));
+    assert_eq!(most, MAX_STREAMS);
+}
+
+/// A first score of two segments under eight streamed lines, asked to move on its bar line at beat 4 if `moving`, and
+/// at frame 52 (beat 1.6) two updates with no render between, as on a device whose callback hasn't come, asking for
+/// `then` (the second score, or the first's `running` again), then the first's `running` to the end, 300 frames in
+/// all. Its output's left channel, and whether lines gave way at the two updates.
+fn called_off(moving: bool, then: usize) -> (Vec<f32>, (u64, u64, u64), u64) {
+    let long = cooked("vo/en/guide_greet.ogg");
+    let lines = MAX_STREAMS - 2 * MAX_STEMS;
+    let takes: Vec<&Arc<Sound>> = (0..lines).map(|_| &long).collect();
+    let (mut system, scores) = preempting_in(2, 2, &takes);
+    let (keys, said) = asking(lines);
+    let mut out = Vec::new();
+    let ask = |score: AssetId, phase| Some(MusicRequest { score, phase, instead: None });
+    let first = |frame: usize| if moving && frame >= 32 { "moved1" } else { "running" };
+    for frame in 0..52 {
+        let asked = if frame == 30 { said(&keys) } else { Vec::new() };
+        play_frame(&mut system, ask(scores[0], first(frame)), &asked, &mut out);
+        assert!(system.stats().streams.open as usize <= MAX_STREAMS);
+    }
+    let phase = if then == 0 { first(52) } else { "running" };
+    for _ in 0..2 {
+        let frame = AudioFrame {
+            music: ask(scores[then], phase),
+            ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
+        };
+        system.update(&frame, &mut CueRng::new(1));
+    }
+    let stats = system.stats();
+    let gave_way = (stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit);
+    let _settled = system.backend_mut().settle_streams();
+    out.extend(system.backend_mut().output_mut().render(GAME_FRAME));
+    for _ in 53..300 {
+        play_frame(&mut system, ask(scores[0], "running"), &[], &mut out);
+        assert!(system.stats().streams.open as usize <= MAX_STREAMS);
+    }
+    let transitions = system.stats().music_transitions;
+    (out.iter().step_by(2).copied().collect(), gave_way, transitions)
+}
+
+/// M6 U9, after its line review: a transition entered and called off for another score before its line, under eight
+/// streamed lines. The called-off stems' rings, stopped but not yet released by the mixer, count as on their way back,
+/// so on the next frame, before a render, the other score asked again takes none from a line. Nothing of the
+/// transition is heard: the first score asked back, its stems play on past the line, sample for sample as a run that
+/// never moved, and the entered stems never begin.
+#[test]
+fn a_transition_called_off_before_its_line_takes_no_ring_and_is_never_heard() {
+    let (moved, gave_way, transitions) = called_off(true, 1);
+    assert_eq!(transitions, 1, "entered, then called off");
+    assert_eq!(gave_way, (0, 0, 0), "the called-off stems' rings are on their way back");
+    let (stayed, _, _) = called_off(false, 0);
+    // The line, beat 4, is about frame 122 of 300.
+    assert_eq!(moved.len(), stayed.len());
+    assert_eq!(departs(&moved, &stayed), None, "the first score's stems as if it had never moved");
+}
+
+/// M6 U9, after its line review's second round: a second score of decoded stems starts on the frame after it calls
+/// off the first's transition, before a render, and the conversation's line asks for a ring in the same frame, under
+/// eight streamed lines. The called-off stems' rings, stopped but not yet released, still count as on their way back
+/// once the second score plays, so the line waits for one and no other line gives way.
+#[test]
+fn a_ring_called_off_counts_once_the_next_score_plays() {
+    let long = cooked("vo/en/guide_greet.ogg");
+    let lines = MAX_STREAMS - 2 * MAX_STEMS;
+    let takes: Vec<&Arc<Sound>> = (0..lines).map(|_| &long).collect();
+    let (mut system, scores) = preempting_in(1, 2, &takes);
+    let decoded: AssetId = "5c0e0000-0000-4000-8000-0000000003f0".parse().unwrap();
+    system.add_sound(decoded, &DecodedSound { sample_rate: RATE, channels: 1, samples: vec![0.1; 4 * BAR] });
+    let second: AssetId = "5c0e0000-0000-4000-8000-0000000003f1".parse().unwrap();
+    system.add_score(
+        second,
+        streamed_score(vec![vec![Stem { name: "s0".to_owned(), sound: decoded, intensity: Vec::new() }]]),
+    );
+    let (keys, said) = asking(lines);
+    let mut out = Vec::new();
+    let first = |phase| Some(MusicRequest { score: scores[0], phase, instead: None });
+    for frame in 0..38 {
+        let asked = if frame == 30 { said(&keys) } else { Vec::new() };
+        play_frame(&mut system, first(if frame < 32 { "running" } else { "moved1" }), &asked, &mut out);
+    }
+    assert_eq!(system.stats().music_transitions, 1, "entered, its line at beat 4");
+    assert_eq!(system.stats().streams.open as usize, MAX_STREAMS, "two segments and eight lines");
+    let talk = SpeechRequest { line: LineKey::of("talk"), serial: 1, target: CueTarget::Flat, held: false };
+    let music = Some(MusicRequest { score: second, phase: "running", instead: None });
+    for speech in [None, Some(talk)] {
+        let frame = AudioFrame {
+            music,
+            speech,
+            ..AudioFrame::new(GAME_FRAME as f32 / RATE as f32, Listener::default())
+        };
+        system.update(&frame, &mut CueRng::new(1));
+    }
+    assert_eq!(system.music_playing(), Some(second), "the second score started on the second update");
+    let stats = system.stats();
+    assert_eq!(stats.music_transitions, 1);
+    assert_eq!(
+        (stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit),
+        (0, 0, 0),
+        "the called-off rings are on their way back"
+    );
+    let _settled = system.backend_mut().settle_streams();
+    out.extend(system.backend_mut().output_mut().render(GAME_FRAME));
+    for _ in 0..10 {
+        play_frame_speaking(&mut system, music, &[], Some(talk), &mut out);
+    }
+    let stats = system.stats();
+    assert!(system.speaking().is_some_and(|line| line.seconds > 0.0), "the line speaks");
+    assert_eq!((stats.voices_virtualized, stats.voices_stolen, stats.dropped_voice_limit), (0, 0, 0));
+    assert!(stats.streams.open as usize <= MAX_STREAMS);
 }

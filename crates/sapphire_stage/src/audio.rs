@@ -65,8 +65,8 @@ use sapphire_assets::sound::{DecodedSound, Sound};
 use sapphire_assets::voice::VoiceLines;
 use sapphire_audio::{
     AudioBackend, AudioFrame, AudioStats, AudioSystem, CpalOutput, CueRequest, CueRng, CueTarget, Emitter,
-    EmitterId, HeardLine, Holding, KiraBackend, LineRequest, Listener, MusicRequest, OfflineOutput,
-    PAUSE_SNAPSHOT, Room, Rooms, SoundUse, SoundUses, SpeechRequest, UsedBy, VoiceCaps,
+    EmitterId, FrameParameters, HeardLine, Holding, KiraBackend, LineRequest, Listener, MusicRequest,
+    OfflineOutput, PAUSE_SNAPSHOT, Room, Rooms, SoundUse, SoundUses, SpeechRequest, UsedBy, VoiceCaps,
 };
 pub use sapphire_audio::{DynamicRange, Volumes};
 use sapphire_core::Name;
@@ -128,6 +128,9 @@ pub struct CueSounds<'a> {
     /// The fight's collision world (M6 U6), read after the frame's steps: what occlusion's rays meet, its static
     /// scenery alone. None closes nothing by a ray; rooms still do.
     pub scenery: Option<&'a PhysicsWorld>,
+    /// The game's parameters this frame (M6 U4b), passed to the mixer as they are: what voices' curves read, and the
+    /// parameter the score's stems follow (M6 U9, the score's `intensity`). The fight sets none yet.
+    pub parameters: FrameParameters,
 }
 
 impl CueSounds<'_> {
@@ -143,6 +146,7 @@ impl CueSounds<'_> {
         boss_phase: None,
         paused: false,
         scenery: None,
+        parameters: FrameParameters::NONE,
     };
 
     /// The snapshots these ask the mix for by name.
@@ -440,6 +444,7 @@ impl DeviceAudio {
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
+            parameters: fight.parameters,
             ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
@@ -578,6 +583,9 @@ impl DeviceAudio {
             lines_in_base = stats.lines_in_base,
             lines_missing = stats.lines_missing,
             phase_changes = stats.music_phase_changes,
+            transitions = stats.music_transitions,
+            stingers = stats.music_stingers,
+            stingers_refused = stats.music_stingers_refused,
             decoded_bytes = stats.decoded_bytes,
             sound_streams = stats.streams.open,
             stream_underruns = stats.streams.underruns,
@@ -781,7 +789,7 @@ fn read(
     cues.extend(lines.iter().copied());
     cues.sort_unstable();
     cues.dedup();
-    let cues = cues
+    let mut cues = cues
         .iter()
         .map(|&id| {
             let (cue, sounds) = content.load_cue(id, &mut read, renderer, gpu)?;
@@ -794,14 +802,23 @@ fn read(
         }
         None => None,
     };
+    // A score's stingers (M6 U9) are cues it plays as effects, loaded after the rest.
+    let mut stingers: Vec<AssetId> = score.iter().flat_map(|(_, score, _)| score.stingers()).collect();
+    stingers.sort_unstable();
+    stingers.dedup();
+    for &id in &stingers {
+        if !cues.iter().any(|(loaded, _, _)| *loaded == id) {
+            let (cue, sounds) = content.load_cue(id, &mut read, renderer, gpu)?;
+            cues.push((id, cue, sounds));
+        }
+    }
     // A cue the show's table names is an effect's, a line's too, and an effect wins wherever its sound is
-    // also a line's or a stem's: held whole.
+    // also a line's or a stem's: held whole. A stinger is an effect's.
+    let effect = |id: &AssetId| sounds.cues.contains(id) || stingers.contains(id);
     let users = cues
         .iter()
-        .map(|(id, cue, _)| (UsedBy::of_cue(sounds.cues.contains(id)), cue.sounds()))
-        .chain(score.iter().map(|(_, score, _)| {
-            (UsedBy::Score, score.stems.iter().map(|stem| stem.sound).collect::<Vec<_>>())
-        }));
+        .map(|(id, cue, _)| (UsedBy::of_cue(effect(id)), cue.sounds()))
+        .chain(score.iter().map(|(_, score, _)| (UsedBy::Score, score.sounds().collect::<Vec<_>>())));
     let uses = SoundUses::of(users);
     let mut streamed = Vec::new();
     let mut tag = |sounds: Vec<(AssetId, Sound)>| -> Vec<(AssetId, Sound, SoundUse)> {
@@ -1228,6 +1245,7 @@ impl OfflineAudio {
             speech: fight.speech,
             music: music(self.score, &fight),
             rooms: scene.rooms(),
+            parameters: fight.parameters,
             ..AudioFrame::new(dt, scene.listener)
         };
         self.system.set_voice_caps(voice_caps(scene.tier));
@@ -1616,5 +1634,82 @@ mod tests {
         let after = HELD.end + 1;
         let resumed = paused[after].0.unwrap().mouth;
         assert!(near(resumed, (after - HELD.len() - ASKED) as f32 * DT + faded), "{resumed:?}");
+    }
+
+    /// M6 U9: the fight's frame parameters reach the mixer with its music ask, so a score's stems follow its
+    /// intensity. A stem 24 dB down at none and whole at 1, a second at each: the mix is that much louder at 1.
+    #[test]
+    fn the_music_ask_carries_the_frame_parameters() {
+        use sapphire_assets::cue::CurvePoint;
+        use sapphire_assets::score::{Intensity, Phase, Segment, Stem};
+        use sapphire_audio::ParameterValue;
+
+        const DT: f32 = 1.0 / 60.0;
+        let [score_id, stem_id] =
+            ["5c0e0000-0000-4000-8000-0000000000c8", "5c0e0000-0000-4000-8000-0000000000c9"]
+                .map(AssetId::from_text);
+        let follows = vec![CurvePoint { at: 0.0, value: -24.0 }, CurvePoint { at: 1.0, value: 0.0 }];
+        let score = Score {
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            segments: vec![Segment {
+                name: "main".to_owned(),
+                bars: 1,
+                stems: vec![Stem { name: "pulse".to_owned(), sound: stem_id, intensity: follows }],
+            }],
+            phases: vec![Phase {
+                name: RUNNING.to_owned(),
+                segment: "main".to_owned(),
+                play: vec!["pulse".to_owned()],
+            }],
+            transitions: Vec::new(),
+            intensity: Some(Intensity { on: "intensity".to_owned(), default: 0.0 }),
+            fade_beats: 1.0,
+            volume_db: 0.0,
+        };
+        let stem = DecodedSound {
+            sample_rate: OFFLINE_RATE,
+            channels: 1,
+            samples: vec![0.1; 2 * OFFLINE_RATE as usize],
+        };
+        let scene = SceneSound {
+            listener: Listener::default(),
+            world_time_scale: 1.0,
+            character: Vec3::ZERO,
+            hitstop: false,
+            tier: TierId::DesktopHigh,
+            rooms: None,
+            rooms_origin: Vec3::ZERO,
+            weather: WeatherAudio::default(),
+        };
+        let power_at = |intensity: f32| {
+            let loaded = Loaded {
+                cues: Vec::new(),
+                score: Some((score_id, score.clone(), vec![(stem_id, Held::Whole(stem.clone()))])),
+                voices: Vec::new(),
+                mix: None,
+                mouths: HashMap::new(),
+                kept: 0,
+            };
+            let mut audio = OfflineAudio::with_loaded(loaded, Some(score_id)).unwrap();
+            let parameters =
+                FrameParameters::NONE.with(Name::new("intensity"), ParameterValue::Number(intensity));
+            let mut power = 0.0;
+            for frame in 0..60 {
+                let fight = CueSounds { music_phase: Some(RUNNING), parameters, ..CueSounds::NONE };
+                audio.update(DT, scene.clone(), fight);
+                audio.mix(DT);
+                if frame >= 30 {
+                    let samples = (DT * OFFLINE_RATE as f32) as usize * 2;
+                    power +=
+                        audio.block[..samples].iter().map(|&sample| f64::from(sample).powi(2)).sum::<f64>();
+                }
+            }
+            power
+        };
+        let (quiet, whole) = (power_at(0.0), power_at(1.0));
+        let louder_db = 10.0 * (whole / quiet).log10();
+        assert!(quiet > 0.0, "the score plays");
+        assert!((louder_db - 24.0).abs() < 0.5, "{louder_db:.2} dB louder at an intensity of 1");
     }
 }

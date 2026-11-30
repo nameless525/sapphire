@@ -210,6 +210,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::Audio { path, .. }
         | E::NotASound { path, .. }
         | E::NotAStem { path, .. }
+        | E::NotAStinger { path, .. }
         | E::NotALine { path, .. }
         | E::LineWithoutMouth { path, .. }
         | E::Zone { path, .. }

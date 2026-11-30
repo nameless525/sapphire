@@ -34,8 +34,10 @@
 //!   cook holds it to, to the frame. Its `part` is one instrument and what it plays, in MIDI's notes
 //!   ([`Part`]): `Pad` (a chord a bar), `Pulse` (a bass note a bar, plucked `per_beat` times a beat),
 //!   `Drums` (kick, snare and hat beats, and a `fill` in the last bar), `Bells` (a note or a rest each
-//!   beat) or `Toll` (a great bell's strike note a bar). What rings past the loop's end comes round at
-//!   its start, so it loops with no seam but the codec's.
+//!   beat) or `Toll` (a great bell's strike note a bar); for a zone's ambience (M6 U7), `Bed` (noise softened
+//!   below a `corner_hz`, swelling by `swell` once a bar, from a `seed`) or `Chirp` (a bird's quick upward
+//!   sweep from a note or a rest each beat, a scatterer's one-shot). What rings past the loop's end comes round
+//!   at its start, so it loops with no seam but the codec's.
 //! - **A line** ([`Line`]) is a voice's shape with no words: the speaker's pitch in hertz, and
 //!   syllables, each a vowel (`A`, `E`, `I`, `O` or `U`, by its first two formants), how long it's
 //!   held, its pitch over the speaker's, and whether a consonant's burst leads it in. English lines are
@@ -74,8 +76,8 @@ use std::path::{Path, PathBuf};
 use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
 
 pub use spec::{
-    Bells, Drums, Line, Pad, Part, Pulse, SPEC_EXTENSION, Sound, SpecError, Stem, Syllable, Synth, Toll,
-    Vowel,
+    Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, SPEC_EXTENSION, Sound, SpecError, Stem, Syllable,
+    Synth, Toll, Vowel,
 };
 
 /// Every file's sample rate: plenty for placeholders, and a quarter less to decode than 32 kHz.

@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use crate::SAMPLE_RATE;
-use crate::spec::{Bells, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Toll, Vowel};
+use crate::spec::{Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Toll, Vowel};
 
 /// A stem's samples, its loop's length.
 pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
@@ -24,6 +24,8 @@ pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
         Part::Drums(drums) => play_drums(&mut ring, &clock, drums),
         Part::Bells(bells) => play_bells(&mut ring, &clock, bells),
         Part::Toll(toll) => play_toll(&mut ring, &clock, toll),
+        Part::Bed(bed) => play_bed(&mut ring, &clock, bed),
+        Part::Chirp(chirp) => play_chirp(&mut ring, &clock, chirp),
     }
     ring.0
 }
@@ -181,6 +183,59 @@ fn play_toll(ring: &mut Ring, clock: &Clock, toll: &Toll) {
                 .sum();
             tone * (t / 0.003).min(1.0)
         });
+    }
+}
+
+/// Noise through a one-pole low-pass at the bed's corner, swelling once a bar by a raised cosine of `swell`'s
+/// depth. The noise runs a quarter-second past the loop's end, and that tail is crossfaded at equal power into
+/// the start, so the loop has no seam: the filter's state and the noise come round.
+fn play_bed(ring: &mut Ring, clock: &Clock, bed: &Bed) {
+    let rate = f64::from(SAMPLE_RATE);
+    let frames = ring.0.len();
+    // A stem is at least a beat at 300 a minute, 4,800 frames, so the fade is never empty.
+    let fade = ((0.25 * rate) as usize).min(frames / 2);
+    let mut noise = Noise(bed.seed);
+    // The pole for the corner: y += k (x - y), k = 1 - e^(-2 pi f / rate).
+    let k = 1.0 - (-TAU * bed.corner_hz / rate).exp();
+    let mut held = 0.0;
+    // Warm the filter, so the loop's first sample is in its stride.
+    for _ in 0..fade {
+        held += k * (noise.next() - held);
+    }
+    let raw: Vec<f64> = (0..frames + fade)
+        .map(|_| {
+            held += k * (noise.next() - held);
+            held
+        })
+        .collect();
+    let bar = clock.bar * rate;
+    for (frame, slot) in ring.0.iter_mut().enumerate() {
+        let sample = if frame < fade {
+            let w = (frame as f64 + 0.5) / fade as f64;
+            raw[frame] * w.sqrt() + raw[frames + frame] * (1.0 - w).sqrt()
+        } else {
+            raw[frame]
+        };
+        let swell = 1.0 - bed.swell * 0.5 * (1.0 + (TAU * frame as f64 / bar).cos());
+        *slot += (sample * swell) as f32;
+    }
+}
+
+/// A chirp for each note of the tune, a beat apart: a sine sweeping up a fifth and back in 90 ms, struck and
+/// fading, twice in quick succession.
+fn play_chirp(ring: &mut Ring, clock: &Clock, chirp: &Chirp) {
+    const LENGTH: f64 = 0.09;
+    for (beat, note) in chirp.tune.iter().enumerate() {
+        let Some(note) = *note else { continue };
+        let low = hz(note);
+        for (twice, gap) in [(1.0, 0.0), (0.6, 0.13)] {
+            let mut phase = 0.0;
+            ring.add(beat as f64 * clock.beat + gap, LENGTH, |t| {
+                let up = (std::f64::consts::PI * t / LENGTH).sin();
+                phase += low * (1.0 + 0.5 * up) / f64::from(SAMPLE_RATE);
+                (TAU * phase).sin() * up * twice
+            });
+        }
     }
 }
 

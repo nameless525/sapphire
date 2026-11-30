@@ -28,6 +28,8 @@ const MAX_SYLLABLE_SECONDS: f64 = 2.0;
 const PITCH_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 /// The most syllables in a line: a placeholder bark, not a speech.
 const MAX_SYLLABLES: usize = 64;
+/// A bed's softening corner, in hertz: from a low rumble to under the files' Nyquist.
+const CORNER_RANGE: std::ops::RangeInclusive<f64> = 20.0..=10_000.0;
 
 /// One placeholder sound, written to `path`: see the [crate docs](crate).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
@@ -81,6 +83,11 @@ pub enum Part {
     Bells(Bells),
     /// A great bell tolled on each bar's top, ringing on through the next bar.
     Toll(Toll),
+    /// A bed of ambience (M6 U7): noise softened below a corner, swelling once a bar, the loop's end crossfaded
+    /// into its start. Wind, rain, a river's hush.
+    Bed(Bed),
+    /// A bird's chirps (M6 U7) on each beat that has a note: a quick upward sweep from it, a scatterer's one-shot.
+    Chirp(Chirp),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +134,24 @@ pub struct Bells {
 pub struct Toll {
     /// Each bar's strike note: the bell's hum sounds an octave below it.
     pub notes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bed {
+    /// The softening's corner, in hertz: low for a wind's rumble, high for rain's hiss.
+    pub corner_hz: f64,
+    /// How deep each bar's swell is, from 0 (steady) to 1 (from silence).
+    pub swell: f64,
+    /// The noise's seed, not 0.
+    pub seed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chirp {
+    /// A chirp's lowest note or a rest (`None`) for every beat of the loop, in order.
+    pub tune: Vec<Option<u8>>,
 }
 
 /// A line in a voice's shape, with no words: a pulse train at the speaker's pitch, shaped by two
@@ -318,30 +343,46 @@ impl Stem {
                     return problem("sound.part.seed", "0 makes no noise");
                 }
             }
-            Part::Bells(bells) => {
-                let beats = (self.beats_per_bar * self.bars) as usize;
-                if bells.tune.len() != beats {
-                    return problem(
-                        "sound.part.tune",
-                        format!(
-                            "{} notes and rests, not one for each of the loop's {beats} beats",
-                            bells.tune.len()
-                        ),
-                    );
-                }
-                let played: Vec<u8> = bells.tune.iter().flatten().copied().collect();
-                if played.is_empty() {
-                    return problem("sound.part.tune", "every beat is a rest");
-                }
-                for (beat, note) in bells.tune.iter().enumerate() {
-                    if let Some(note) = note {
-                        notes(&format!("sound.part.tune[{beat}]"), &[*note])?;
-                    }
-                }
-            }
+            Part::Bells(bells) => self.tune(&bells.tune)?,
             Part::Toll(toll) => {
                 per_bar("notes", toll.notes.len())?;
                 notes("sound.part.notes", &toll.notes)?;
+            }
+            Part::Bed(bed) => {
+                if !(bed.corner_hz.is_finite() && CORNER_RANGE.contains(&bed.corner_hz)) {
+                    let (least, most) = (CORNER_RANGE.start(), CORNER_RANGE.end());
+                    return problem(
+                        "sound.part.corner_hz",
+                        format!("{} isn't from {least} to {most}", bed.corner_hz),
+                    );
+                }
+                if !(bed.swell.is_finite() && (0.0..=1.0).contains(&bed.swell)) {
+                    return problem("sound.part.swell", format!("{} isn't from 0 to 1", bed.swell));
+                }
+                if bed.seed == 0 {
+                    return problem("sound.part.seed", "0 makes no noise");
+                }
+            }
+            Part::Chirp(chirp) => self.tune(&chirp.tune)?,
+        }
+        Ok(())
+    }
+
+    /// A tune of a note or a rest a beat (`Bells`, `Chirp`): one for every beat, not all rests.
+    fn tune(&self, tune: &[Option<u8>]) -> Result<(), Problem> {
+        let beats = (self.beats_per_bar * self.bars) as usize;
+        if tune.len() != beats {
+            return problem(
+                "sound.part.tune",
+                format!("{} notes and rests, not one for each of the loop's {beats} beats", tune.len()),
+            );
+        }
+        if tune.iter().all(Option::is_none) {
+            return problem("sound.part.tune", "every beat is a rest");
+        }
+        for (beat, note) in tune.iter().enumerate() {
+            if let Some(note) = note {
+                notes(&format!("sound.part.tune[{beat}]"), &[*note])?;
             }
         }
         Ok(())

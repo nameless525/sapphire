@@ -78,6 +78,10 @@ const DODGE: Name = Name::new("dodge");
 const DODGE_BACK: Name = Name::new("dodge_back");
 const DEFEAT: Name = Name::new("defeat");
 const STAGGER: Name = Name::new("stagger");
+const KNOCKDOWN: Name = Name::new("knockdown");
+const RECOVER: Name = Name::new("recover");
+/// The cue a knockdown's body lands on, from which a powered reaction's count runs (M6 A12).
+const BODY_LAND: Name = Name::new("body_land");
 
 /// How far the show's floor reaches each way from the origin, in metres: five minutes' run.
 const FLOOR_REACH: f32 = 2_000.0;
@@ -118,6 +122,10 @@ pub enum GraphScript {
     /// A slow walk at 1 m/s, straight ahead (M6 A7): the slowest stride the fit brings under 2 cm, whose
     /// planted feet slid 84 cm a step before it, the idle's share of the blend shrinking the walk to a shuffle.
     StrideWarp,
+    /// A heavy hit from in front at tick [`HIT_TICK`] (M6 A12): `knockdown` forced as a hit's reaction is,
+    /// landing 28 ticks on and lying, then `recover` forced [`RISE_TICKS`] into it. With `--ragdoll-drop`
+    /// the knockdown is held on a powered ragdoll, as an enemy's is in a fight.
+    Knockdown,
 }
 
 /// When [`GraphScript::HitBehind`] is struck, in steps taken: the stagger it forces starts on that step.
@@ -127,11 +135,18 @@ pub const HIT_TICK: u32 = 20;
 /// ahead): behind and a little to its left.
 const FROM_BEHIND: Vec2 = Vec2::new(0.15, -1.0);
 
+/// How far into [`GraphScript::Knockdown`]'s knockdown `recover` is forced: where the warrior's `rise` first
+/// cancels into it.
+pub const RISE_TICKS: u32 = 58;
+
+/// Where [`GraphScript::Knockdown`]'s blow comes from, in the character's own space: in front.
+const FROM_FRONT: Vec2 = Vec2::new(0.0, 1.0);
+
 /// When [`GraphScript::Turn`] turns, in ticks.
 pub const TURN_TICK: u32 = 40;
 
 impl GraphScript {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Stand,
         Self::Walk,
         Self::Run,
@@ -146,6 +161,7 @@ impl GraphScript {
         Self::Turn,
         Self::HitBehind,
         Self::StrideWarp,
+        Self::Knockdown,
     ];
 
     pub fn name(self) -> &'static str {
@@ -164,6 +180,7 @@ impl GraphScript {
             Self::Turn => "turn",
             Self::HitBehind => "hit-behind",
             Self::StrideWarp => "stride-warp",
+            Self::Knockdown => "knockdown",
         }
     }
 
@@ -224,6 +241,8 @@ impl GraphScript {
             (Self::Hitstop, 34) => Some(DODGE_BACK),
             (Self::Defeat, 20) => Some(DEFEAT),
             (Self::HitBehind, HIT_TICK) => Some(STAGGER),
+            (Self::Knockdown, HIT_TICK) => Some(KNOCKDOWN),
+            (Self::Knockdown, tick) if tick == HIT_TICK + RISE_TICKS => Some(RECOVER),
             _ => None,
         }
     }
@@ -239,6 +258,15 @@ impl GraphScript {
             return 0;
         }
         u32::from(tick >= 10) + u32::from(tick >= 18)
+    }
+
+    /// The move its heavy hit forces, and where the hit comes from (M6 A8, A12).
+    fn struck_by(self) -> Option<(Name, Vec2)> {
+        match self {
+            Self::HitBehind => Some((STAGGER, FROM_BEHIND)),
+            Self::Knockdown => Some((KNOCKDOWN, FROM_FRONT)),
+            _ => None,
+        }
     }
 
     /// Whether it cuts at `tick`.
@@ -999,13 +1027,24 @@ impl GraphShow {
         self.tick += 1;
         // The playing the script's hit forced, from its first tick: what its side chooses a clip for and its
         // impact swings from, as an arena hears a hit's cue (M6 A8).
-        if self.script == GraphScript::HitBehind
+        if let Some((reaction, from)) = self.script.struck_by()
             && self.struck.is_none()
-            && let Some(current) = view.moves.current.filter(|current| current.name == STAGGER)
+            && let Some(current) = view.moves.current.filter(|current| current.name == reaction)
         {
             let at = time_ticks(view.clock_now) - duration_ticks(current.elapsed);
-            self.struck = HitTaken::new(FROM_BEHIND, Some(current.serial), 2, at);
+            self.struck = HitTaken::new(from, Some(current.serial), 2, at);
         }
+    }
+
+    /// The heavy-hit reaction a powered ragdoll may hold (M6 A12): while the move the script's hit forced
+    /// plays, that hit, the move's playing and where in it its body lands (its `body_land` cue), if it does.
+    /// Allocates nothing.
+    pub(crate) fn powered(&self) -> Option<(HitTaken, u32, Option<f64>)> {
+        let hit = self.struck?;
+        let current = self.current.moves.current.filter(|current| Some(current.serial) == hit.serial)?;
+        let cues = &self.simulation.move_library().get(current.at)?.cues;
+        let lands = cues.iter().find(|cue| cue.name() == BODY_LAND).map(|cue| f64::from(cue.at));
+        Some((hit, current.serial, lands))
     }
 
     /// The hits the script landed, latest first, for the player's `set_hits` (M6 A8): presentation's alone,
@@ -1122,6 +1161,33 @@ mod tests {
         let input = show.frame(1.0);
         assert_eq!(hit.tick, input.ticks - input.combat.expect("in the stagger").position);
         assert_eq!(input.reaction.count, 0);
+    }
+
+    /// `knockdown` forces the knockdown as a heavy hit from in front's reaction, which a powered ragdoll may
+    /// hold, landing on its `body_land` cue at 28, then `recover` [`RISE_TICKS`] in (M6 A12); nothing is
+    /// powered before the hit or after its move.
+    #[test]
+    fn the_knockdown_script_is_struck_from_in_front_and_recovers() {
+        let mut show = GraphShow::new(GraphScript::Knockdown);
+        for _ in 0..HIT_TICK {
+            show.step();
+            assert!(show.powered().is_none(), "nothing before the knockdown starts");
+        }
+        show.step();
+        let current = show.view().moves.current.expect("a reaction");
+        assert_eq!(current.name, KNOCKDOWN);
+        let (hit, serial, lands) = show.powered().expect("powered");
+        assert_eq!(
+            (hit.side, hit.serial, serial),
+            (sapphire_assets::graph::v2::Side::Front, Some(serial), current.serial)
+        );
+        assert_eq!(lands, Some(28.0));
+        for _ in 1..=RISE_TICKS {
+            show.step();
+        }
+        let current = show.view().moves.current.expect("risen");
+        assert_eq!(current.name, RECOVER, "recover {RISE_TICKS} ticks into the knockdown");
+        assert!(show.powered().is_none(), "the knockdown is over");
     }
 
     #[test]

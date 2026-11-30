@@ -355,6 +355,7 @@ impl App for SandboxApp {
                 if let Some(fall) = fall {
                     scene.fall_on_defeat(fall);
                 }
+                scene.set_powered_reactions(!options.powered_reactions_off);
                 set_motion_tier(&mut scene, quality.active().id, &options);
             }
             if let Some(meshes) = renderer.enemy {

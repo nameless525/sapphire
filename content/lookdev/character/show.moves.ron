@@ -81,6 +81,34 @@
                 recovery: 20,
             ),
             (
+                // What `--graph knockdown`'s heavy hit forces (M6 A12), as the warrior's: thrown back and
+                // down, landing at tick 28 and lying until `recover` is forced at tick 58, where the
+                // warrior's `rise` first may.
+                name: "knockdown",
+                startup: 0,
+                active: 0,
+                recovery: 78,
+                motion: (
+                    root: [
+                        (at: 16, offset: (0.0, 0.0, -1.1)),
+                        (at: 30, offset: (0.0, 0.0, -1.4)),
+                    ],
+                ),
+                cues: [(name: "body_land", at: 28)],
+            ),
+            (
+                // Back on its feet after the knockdown, as the warrior's.
+                name: "recover",
+                startup: 0,
+                active: 0,
+                recovery: 40,
+                motion: (
+                    root: [
+                        (at: 30, offset: (0.0, 0.0, 0.1)),
+                    ],
+                ),
+            ),
+            (
                 // What a defeat forces, as the combat slice's: 2 s, and the fight's over for this one.
                 name: "defeat",
                 startup: 0,

@@ -101,7 +101,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollWork, SpringQuality, SpringWork};
+use sapphire_anim::{
+    AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollReactions, RagdollWork, SpringQuality, SpringWork,
+};
 use sapphire_assets::mesh::ArchivedMesh;
 use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
@@ -137,7 +139,9 @@ use crate::audio::SceneSound;
 use crate::content::Content;
 use crate::content::GraphKey;
 use crate::cutin::{self, CutInShot, CutInStand};
-use crate::ragdolls::{RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality};
+use crate::ragdolls::{
+    PoweredReaction, RagdollBed, RagdollDriver, RagdollSlots, ragdoll_cap, ragdoll_quality,
+};
 
 /// A cut-in stand's springs, being readied off the frame ([`Scene::prepare_cutin`]).
 enum CutInSprings {
@@ -628,9 +632,13 @@ pub struct Scene {
     /// The ragdolls held against the tier's cap (M6 A10).
     ragdoll_slots: RagdollSlots,
     /// The ragdoll the look-dev character's graph falls as when its defeat lands (`--graph defeat
-    /// --ragdoll-drop`, M6 A11), and whether its defeat has asked for it.
+    /// --ragdoll-drop`, M6 A11), and whether its defeat has asked for it; or holds its heavy hit's reaction on
+    /// powered (`--graph knockdown|hit-behind --ragdoll-drop`, M6 A12), and the playing it last asked for.
     graph_fall: Option<RagdollDriver>,
     graph_fell: bool,
+    graph_powered: Option<u32>,
+    /// `--powered-reactions off` (M6 A12): its heavy hit's reaction plays as the graph has it.
+    powered_off: bool,
     /// Frames animated, which turn the rotation of who steps their springs (M5 C2): a count, never a clock.
     spring_turn: u64,
     /// Whether springs lie on the ground under the feet ([`Self::set_spring_floor`]).
@@ -844,6 +852,8 @@ impl Scene {
             ragdoll_slots: RagdollSlots::new(ragdoll_cap(TierId::DesktopHigh)),
             graph_fall: None,
             graph_fell: false,
+            graph_powered: None,
+            powered_off: false,
             spring_turn: 0,
             spring_floor: true,
             spring_wind: true,
@@ -1735,15 +1745,23 @@ impl Scene {
     }
 
     /// Has the look-dev character's graph fall as `fall` when its defeat lands (M6 A11), thrown as a
-    /// heavy blow from in front throws a fighter ([`DeathFall::throw`]): give it the driver
-    /// [`Self::start_ragdoll_drop`] made, after [`Self::play_graph`].
+    /// heavy blow from in front throws a fighter ([`DeathFall::throw`]), and hold the reaction its script's
+    /// heavy hit forces on it powered (M6 A12, [`RagdollReactions::strike`]), as a fight's enemy does: give
+    /// it the driver [`Self::start_ragdoll_drop`] made, after [`Self::play_graph`].
     pub fn fall_on_defeat(&mut self, fall: RagdollDriver) {
-        // Read now, so the defeat's frame allocates nothing.
-        let _ = DeathFall::shipped();
+        // Read now, so the defeat's and the hit's frames allocate nothing.
+        let _ = (DeathFall::shipped(), RagdollReactions::shipped());
         if let Some(mut old) = self.graph_fall.replace(fall) {
             old.release(&mut self.ragdoll_slots);
         }
         self.graph_fell = false;
+        self.graph_powered = None;
+    }
+
+    /// Holds the look-dev character's heavy-hit reaction on its ragdoll powered (M6 A12, on unless told),
+    /// or, off, plays it as the graph has it (`--powered-reactions`, a dev flag).
+    pub fn set_powered_reactions(&mut self, on: bool) {
+        self.powered_off = !on;
     }
 
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
@@ -1815,6 +1833,7 @@ impl Scene {
             fall.release(&mut self.ragdoll_slots);
         }
         self.graph_fell = false;
+        self.graph_powered = None;
         self.extract_poses();
     }
 
@@ -2011,6 +2030,7 @@ impl Scene {
         let Some(show) = &mut self.graph_show else { return };
         let input = show.frame(alpha);
         let hits = show.hits();
+        let powered = show.powered();
         let place = show.transform(alpha);
         let travel = show.travel(alpha);
         let world = self.ecs.world_mut();
@@ -2045,6 +2065,19 @@ impl Scene {
                     fall.ask(DeathFall::shipped().throw(blow.as_ref(), &transform.0));
                     fall.take_slot(&mut self.ragdoll_slots);
                 }
+                // Its script's heavy hit, held powered (M6 A12), once a playing, as a fight's enemy's is.
+                if let (Some(fall), Some((hit, serial, lands))) = (&mut self.graph_fall, powered)
+                    && !self.powered_off
+                    && self.graph_powered != Some(serial)
+                {
+                    self.graph_powered = Some(serial);
+                    let reactions = RagdollReactions::shipped();
+                    let strike = reactions.strike(&hit, &transform.0);
+                    fall.ask_powered(PoweredReaction { serial, lands, strike, reactions: *reactions });
+                    if !fall.take_slot(&mut self.ragdoll_slots) {
+                        stats.ragdolls_powered_refused = 1;
+                    }
+                }
                 let wind =
                     if springs_run { driver.springs_air(&view, &transform.0, &figure) } else { Vec3::ZERO };
                 let mut job = GraphEvaluation {
@@ -2078,8 +2111,15 @@ impl Scene {
                 stats.count_ragdoll(job.ragdoll_work, job.ragdoll_time);
             }
         }
-        if self.graph_fall.as_mut().is_some_and(RagdollDriver::take_lost) {
-            self.ragdoll_slots.note_lost();
+        if let Some(fall) = &mut self.graph_fall {
+            if fall.take_lost() {
+                self.ragdoll_slots.note_lost();
+            }
+            let events = fall.take_powered();
+            stats.ragdolls_powered = u32::from(fall.is_powered() && fall.is_active());
+            stats.ragdolls_powered_started = u32::from(events.started);
+            stats.ragdolls_powered_late = u32::from(events.late);
+            stats.ragdolls_powered_forced = u32::from(events.forced);
         }
         stats.ragdolls = self.ragdoll_slots.held();
         stats.ragdolls_refused = self.ragdoll_slots.take_refused();

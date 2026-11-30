@@ -625,6 +625,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             if let Some(fall) = fall {
                 scene.fall_on_defeat(fall);
             }
+            scene.set_powered_reactions(!options.powered_reactions_off);
             set_motion_tier(scene, quality.active().id, options);
         }
         if let Some(model) = options.model {

@@ -870,9 +870,10 @@ pub(crate) struct Options {
     /// rest. Each enemy a burst asks is marked fallen, refused or not, so one refused that is defeated later
     /// plays its authored defeat. With `--arena` and a fight. Only `dev` builds have it. Empty for none.
     pub defeat_burst: Vec<u64>,
-    /// `--powered-reactions on|off`: whether a fight's enemies hold their heavy-hit reactions on powered
-    /// ragdolls (M6 A12). On unless a `dev` build says off, which plays them as their graphs have them, A8's
-    /// path to the bit: what the person's side-by-side compares. Only `dev` builds take it.
+    /// `--powered-reactions on|off`: whether a fight's enemies, and the look-dev character's heavy hit under
+    /// `--ragdoll-drop`, hold their heavy-hit reactions on powered ragdolls (M6 A12). On unless a `dev` build
+    /// says off, which plays them as their graphs have them, A8's path to the bit: what the person's
+    /// side-by-side compares. Only `dev` builds take it.
     pub powered_reactions_off: bool,
 }
 
@@ -2564,13 +2565,16 @@ impl Options {
             {
                 return Err(
                     "--ragdoll-drop drops the look-dev character: it needs --look-dev, and --clip or \
-                            --graph (whose defeat falls)"
+                            --graph (whose defeat falls, or whose heavy hit it holds powered)"
                         .to_owned(),
                 );
             }
-            if options.graph.is_some_and(|script| script != GraphScript::Defeat) {
+            let takes = [GraphScript::Defeat, GraphScript::Knockdown, GraphScript::HitBehind];
+            if options.graph.is_some_and(|script| !takes.contains(&script)) {
                 return Err(
-                    "--ragdoll-drop under a graph drops its defeat: it needs --graph defeat".to_owned()
+                    "--ragdoll-drop under a graph drops its defeat or holds its heavy hit powered: it \
+                            needs --graph defeat, knockdown or hit-behind"
+                        .to_owned(),
                 );
             }
             if options.ik.is_some() {
@@ -3570,9 +3574,13 @@ mod tests {
         // A graph's defeat falls (M6 A11).
         let graph = ["--look-dev", "down", "--graph", "defeat", "--ragdoll-drop", "floor"];
         assert_eq!(parse(&graph).unwrap().0.ragdoll_drop, Some(RagdollBed::Floor));
-        // Only the defeat script defeats the character, so another would never drop.
+        // A heavy hit's reaction is held powered on it (M6 A12).
+        let knockdown = ["--look-dev", "down", "--graph", "knockdown", "--ragdoll-drop", "floor"];
+        assert_eq!(parse(&knockdown).unwrap().0.ragdoll_drop, Some(RagdollBed::Floor));
+        // Only the defeat script defeats the character and only the hits' scripts strike it, so another would
+        // never drop.
         let walk = ["--look-dev", "down", "--graph", "walk", "--ragdoll-drop", "floor"];
-        assert!(parse(&walk).unwrap_err().contains("--graph defeat"));
+        assert!(parse(&walk).unwrap_err().contains("--graph defeat, knockdown or hit-behind"));
     }
 
     /// A burst of defeats drops a fight's enemies, in `dev` builds (M6 A11).

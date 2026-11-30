@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "c4341974-45f3-4e3f-b1f5-32f20a0cb969",
+        importer: Cue(()),
+    ),
+)

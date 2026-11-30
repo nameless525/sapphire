@@ -1,0 +1,15 @@
+// A trickle of water (M6 U7): a zone's emitter, looped at its point, heard within its attenuation's reach.
+// Nobody has listened to it: every level here is a guess for someone who can hear it, and a recorded bed replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("efbb8e24-e174-49ac-ad7f-e8fe5950d103"), // generated/ambience/trickle
+        volume_db: (-14.0, -14.0),
+        attenuation: Some((near: 1.5, far: 18.0, curve: Inverse)),
+        bus: Ambience,
+        hitstop: Duck(-6.0),
+        priority: 24,
+        looped: true,
+    ),
+)

@@ -1,0 +1,15 @@
+// The proving ground's rain (M6 U7): a bright, steady hiss, eight seconds round. A zone's bed, heard by the
+// weather's precipitation.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/ambience/rain.ogg",
+        sound: Stem((
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 4,
+            part: Bed((corner_hz: 4200.0, swell: 0.08, seed: 9091)),
+        )),
+    ),
+)

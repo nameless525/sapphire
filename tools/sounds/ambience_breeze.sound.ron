@@ -1,0 +1,15 @@
+// The proving ground's breeze (M6 U7): a low hush of air over the open ground, swelling once a bar, sixteen
+// seconds before it comes round. A zone's bed, its loudness by the wind.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/ambience/breeze.ogg",
+        sound: Stem((
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 8,
+            part: Bed((corner_hz: 320.0, swell: 0.45, seed: 7177)),
+        )),
+    ),
+)

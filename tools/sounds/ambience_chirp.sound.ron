@@ -1,0 +1,16 @@
+// A bird's call (M6 U7): four pairs of quick chirps in a bar, a scatterer's one-shot. Not looped: its cue plays it
+// once. A chirp on every beat: with rests, some lengths decoded a few hundred frames long (the generator's check
+// refused them), so the bar is full.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/ambience/chirp.ogg",
+        sound: Stem((
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 1,
+            part: Chirp((tune: [Some(86), Some(90), Some(88), Some(84)])),
+        )),
+    ),
+)

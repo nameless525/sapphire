@@ -1,0 +1,14 @@
+// A trickle of water (M6 U7): a mid hush with a faint swell, four seconds round, for an emitter at a point.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/ambience/trickle.ogg",
+        sound: Stem((
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 2,
+            part: Bed((corner_hz: 1500.0, swell: 0.2, seed: 3313)),
+        )),
+    ),
+)

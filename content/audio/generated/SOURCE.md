@@ -1,6 +1,6 @@
 # Generated audio
 
-The fight's placeholder score (M3 A1); its voice lines moved to [`content/vo/`](../../vo) as masters
+The fight's placeholder score (M3 A1) and a zone's ambience (M6 U7, `ambience/`); its voice lines moved to [`content/vo/`](../../vo) as masters
 (M6 U11). Not third-party: every sound here is the project's own work, synthesized by
 [`tools/sapphire_soundgen`](../../../tools/sapphire_soundgen) from a spec each in
 [`tools/sounds/`](../../../tools/sounds) (M4 R4), with no recordings, samples, downloads or
@@ -10,7 +10,7 @@ text-to-speech voices. Licensed with the rest of the workspace.
 |---|---|
 | **Author** | The Sapphire project |
 | **Made by** | `cargo run -p sapphire_soundgen`, from the workspace root: `tools/sounds/*.sound.ron` into `content/` |
-| **Made on** | macOS on arm64, 2026-11-09 (UTC) |
+| **Made on** | macOS on arm64, 2026-11-09 (UTC); the ambience 2026-11-30 |
 | **Format** | Ogg Vorbis, mono, 24 kHz, quality 0.3 (`vorbis_rs`, a fixed stream serial for each file) |
 | **License** | The workspace's |
 
@@ -29,9 +29,13 @@ here: the tests check that this table names every file a spec makes.
 | `music/lantern_drums.ogg` | Synthesized kick, snare and hat, the same length | `adaf9706ed47cdedba1c6d8f82c02283c6056a2109f69f1b860ea3899e1fdf3d` |
 | `music/lantern_bells.ogg` | A pentatonic bell tune, the same length | `e22fb1e2c6386c24aa7f421be216c28e4a321f981a7fa8c243d98b3b09c810d5` |
 | `music/lantern_toll.ogg` | A great bell tolled on each bar's root, the same length, for a boss's `tolling` phase (M3 Z5a) | `7670287d921863973dca1c948a3994a3b6fe4e91748d5ab27ef35817828ed2d8` |
+| `ambience/breeze.ogg` | A breeze's low hush of softened noise, swelling once a bar, eight bars of 4/4 at 120 (16 s): a zone's bed (M6 U7) | `8355f78e571ad485e605c3dfb7cc2f28355af5ae0ed0f1accd953cfcb5407356` |
+| `ambience/rain.ogg` | Rain's bright, steady hiss, four bars (8 s): a zone's bed (M6 U7) | `0fbbfe27ec969a641b335a2e4011bc5190f69d48e6c89019a9fe15c25588ff12` |
+| `ambience/trickle.ogg` | A trickle of water's mid hush, two bars (4 s): a zone's emitter (M6 U7) | `8fec42756c326755cec4fab1fed94873ce767a3592cee17ca2ad96e8948fab0f` |
+| `ambience/chirp.ogg` | A bird's call, four pairs of quick upward chirps in one bar (2 s): a scatterer's one-shot (M6 U7) | `63ebd895395be75e5976087bf028991ac8355ff0956ed0d4a318ef1f8ddc668a` |
 
-The score's `.ron` document beside them and every `.meta` sidecar are written by hand or by the cook, not
-by the generator.
+The score's `.ron` document beside them, the ambience's cues (`content/audio/ambience/`) and every `.meta` sidecar
+are written by hand, not by the generator.
 
 Nobody has listened to these. They prove the music path with numbers; every level, note and timbre is a
 guess for someone who can hear them, and a real score replaces them.

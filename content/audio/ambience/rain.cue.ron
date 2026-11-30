@@ -1,0 +1,19 @@
+// The proving ground's rain (M6 U7): a zone's bed, looped, silent until the weather's precipitation rises, and
+// muffled under a roof.
+// Nobody has listened to it: every level here is a guess for someone who can hear it, and a recorded bed replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("4eb0d2df-afd5-4d87-9a2d-bf34eaedef77"), // generated/ambience/rain
+        volume_db: (-16.0, -16.0),
+        bus: Ambience,
+        hitstop: Duck(-6.0),
+        priority: 20,
+        looped: true,
+        curves: [
+            (on: "precipitation", target: Volume, points: [(at: 0.0, value: -60.0), (at: 0.15, value: -14.0), (at: 1.0, value: 0.0)]),
+            (on: "indoors", target: LowPass, points: [(at: 0.0, value: 20000.0), (at: 1.0, value: 1200.0)]),
+        ],
+    ),
+)

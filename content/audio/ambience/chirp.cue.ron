@@ -1,0 +1,19 @@
+// A bird's call (M6 U7): a zone's scatterer's one-shot, at a seeded point and time, by day. Quieter in the wet,
+// and gone in a downpour.
+// Nobody has listened to it: every level here is a guess for someone who can hear it, and a recorded bed replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("f2910d06-726d-4df0-9efc-f7ec42faa57e"), // generated/ambience/chirp
+        volume_db: (-22.0, -16.0),
+        pitch: (0.9, 1.12),
+        attenuation: Some((near: 2.0, far: 35.0, curve: Inverse)),
+        bus: Ambience,
+        priority: 16,
+        limit: Some((max: 3, rule: StopOldest)),
+        curves: [
+            (on: "precipitation", target: Volume, points: [(at: 0.0, value: 0.0), (at: 0.6, value: -60.0)]),
+        ],
+    ),
+)

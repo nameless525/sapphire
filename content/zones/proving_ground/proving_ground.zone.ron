@@ -89,5 +89,19 @@
             (name: "open_ground", position: (8.0, 6.0, 0.0), volume: Box(half_extents: (48.0, 6.0, 48.0)), reverb: "street", outdoor: true),
             (name: "shelter", position: (-24.0, 1.75, 29.85), volume: Box(half_extents: (3.0, 1.75, 2.15)), reverb: "shelter", priority: 2, fade: 0.4),
         ],
+        // Its ambience (M6 U7), every sound a placeholder `sapphire_soundgen` made that nobody has listened to: the
+        // breeze over the whole ground and the rain, each a bed faded over its last 8 m, whose cues follow the wind
+        // and the precipitation; a trickle by the shelter, heard within its cue's 18 m; and birds about the yard by
+        // day, one call about every 7 s of the world's clock.
+        sounds: Some((
+            emitters: [(name: "trickle", position: (-20.5, 0.3, 27.0), cue: "2b7b0b1e-7473-4ae9-acb1-551ae45631da")],
+            beds: [
+                (name: "breeze", position: (8.0, 6.0, 0.0), shape: Box(half_extents: (40.0, 6.0, 40.0)), edge: 8.0, cue: "81cacce7-4f03-4f65-ad44-1d2e82f63e2c"),
+                (name: "rain", position: (8.0, 6.0, 0.0), shape: Box(half_extents: (40.0, 6.0, 40.0)), edge: 8.0, cue: "c4341974-45f3-4e3f-b1f5-32f20a0cb969"),
+            ],
+            scatterers: [
+                (name: "birds", position: (9.0, 7.0, 10.0), shape: Ellipsoid(radii: (18.0, 3.0, 18.0)), every: 7.0, cue: "703ab9a5-3d89-43a6-9886-3de806e14d07", hours: Some((from: 5.5, to: 19.5))),
+            ],
+        )),
     ),
 )

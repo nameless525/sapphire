@@ -1,0 +1,20 @@
+// The proving ground's breeze (M6 U7): a zone's bed, looped, heard wherever its area holds the listener and faded
+// at its edge. Louder the more the wind blows, swelling with a gust, and duller indoors.
+// Nobody has listened to it: every level here is a guess for someone who can hear it, and a recorded bed replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("4c706b11-6e8c-41fb-8ef0-08e64ed4fc75"), // generated/ambience/breeze
+        volume_db: (-20.0, -20.0),
+        bus: Ambience,
+        hitstop: Duck(-6.0),
+        priority: 20,
+        looped: true,
+        curves: [
+            (on: "wind", target: Volume, points: [(at: 0.0, value: -18.0), (at: 1.0, value: 0.0)]),
+            (on: "gust", target: Volume, points: [(at: 0.0, value: 0.0), (at: 1.0, value: 6.0)]),
+            (on: "indoors", target: LowPass, points: [(at: 0.0, value: 20000.0), (at: 1.0, value: 900.0)]),
+        ],
+    ),
+)

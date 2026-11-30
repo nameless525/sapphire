@@ -109,6 +109,7 @@ mod kira_backend;
 mod latency;
 pub mod loudness;
 mod master;
+mod meter;
 mod mix;
 mod mock;
 mod music;
@@ -134,6 +135,7 @@ pub use events::{
 pub use kira_backend::KiraBackend;
 pub use latency::{MAX_DEVICE_LATENCY, MAX_OUTPUT_DELAY, OutputLatency};
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
+pub use meter::{BusMeter, METER_SECONDS, MeterReading};
 pub use mock::{MockBackend, MockCall};
 pub use music::{INTENSITY_TWEEN, LEAD_SECONDS, MusicRequest, ScoreAdded};
 pub use output::{CpalOutput, OfflineOutput, Output, device_opens};
@@ -144,9 +146,10 @@ pub use stream::{
     SoundUse, SoundUses, StreamStats, UsedBy, WholeBecause,
 };
 pub use system::{
-    AmbienceStats, AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine,
-    LineRequest, Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT,
-    SHORTEST_VIRTUAL_SECONDS, SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps, Volumes,
+    AmbienceStats, AudioFrame, AudioStats, AudioSystem, BusLevel, CueRequest, CueTarget, Emitter, EmitterId,
+    HeardLine, LineRequest, Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT,
+    PlayingVoice, SHORTEST_VIRTUAL_SECONDS, SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps,
+    VoiceCounts, Volumes,
 };
 pub use voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 

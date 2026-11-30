@@ -436,8 +436,13 @@ impl Music {
         added
     }
 
+    /// Every score added, by ID (M6 U12b).
+    pub(crate) fn scores(&self) -> impl Iterator<Item = (AssetId, &Score)> + '_ {
+        self.scores.iter().map(|(&id, loaded)| (id, &loaded.score))
+    }
+
     /// Ends the score playing over its fade, keeping what still sounds in [`Self::fading`]. Whether one played.
-    fn stop(&mut self, backend: &mut impl AudioBackend) -> bool {
+    pub(crate) fn stop(&mut self, backend: &mut impl AudioBackend) -> bool {
         let Some(playing) = self.playing.take() else { return false };
         let loaded = self.scores.get(&playing.score);
         // Read before the clock stops with the music.

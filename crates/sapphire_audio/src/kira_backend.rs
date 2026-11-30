@@ -25,6 +25,9 @@
 //! The main track ends in a fold to mono (M4 A2), out of the signal until the player asks for it, and then the
 //! master (M6 U10, `master`): the player's dynamic range and the look-ahead limiter, after everything, the room's
 //! reverb included, which ends in the main track beside the mix's master.
+//!
+//! Each bus's track ends in a meter (M6 U12b, `meter`), which reads its level before the bus's gain and writes
+//! nothing back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,6 +54,7 @@ use crate::backend::{
     VoiceSlot, VoiceStart,
 };
 use crate::master::{DynamicRange, MasterBuilder, MasterControl};
+use crate::meter::{BusMeter, MeterBuilder, MeterReading};
 use crate::output::Output;
 use crate::room_reverb::{RoomHandle, RoomReverbBuilder, RoomTap};
 use crate::stream::{Probe, StreamStats, Streams};
@@ -72,11 +76,12 @@ const MONO_EASE_SECONDS: f32 = 0.03;
 /// How long a change of output profile takes to cross: long enough not to click.
 const PROFILE_EASE_SECONDS: f32 = 0.03;
 
-/// A bus: its track and, where a snapshot can close one, its filter.
+/// A bus: its track, its meter (M6 U12b) and, where a snapshot can close one, its filter.
 struct BusTrack {
     track: TrackHandle,
     filter: Option<FilterHandle>,
     open: bool,
+    meter: Arc<BusMeter>,
 }
 
 /// What a [`Mix`] made: the master, every bus under it, the room's reverb, and which profile each of the master's
@@ -324,12 +329,15 @@ fn build_mix<O: Output>(
         for effect in &bus.effects {
             builder.add_built_effect(build_effect(effect));
         }
+        // Last, so it reads what the bus's effects made of it: it writes nothing back.
+        let meter = Arc::new(BusMeter::default());
+        builder.add_effect(MeterBuilder(Arc::clone(&meter)));
         let parent = match mix.parent(place) {
             Some(parent) => &mut buses[parent].track,
             None => &mut master,
         };
         let track = parent.add_sub_track(builder).ok()?;
-        buses.push(BusTrack { track, filter, open: true });
+        buses.push(BusTrack { track, filter, open: true, meter });
     }
     Some(MixTracks {
         profiles: mix.profiles.iter().map(|profile| (profile.profile, profile.volume_db)).collect(),
@@ -842,6 +850,10 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
             encoded_bytes: self.streamed.values().map(|sound| sound.vorbis.len() as u64).sum(),
             ..self.streams.as_ref().map(Streams::stats).unwrap_or_default()
         }
+    }
+
+    fn meter(&self, bus: BusId) -> Option<MeterReading> {
+        self.mix.buses.get(bus.index()).map(|bus| bus.meter.read())
     }
 }
 

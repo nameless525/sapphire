@@ -530,7 +530,8 @@ fn rooms_cross_with_no_allocation(slots: u8) {
     assert_eq!(crossing.allocations, 0, "a room's change, a send or the reverbs allocated");
 }
 
-/// A frame of the shipped mix: the world's clock at `scale`, paused or not.
+/// A frame of the shipped mix: the world's clock at `scale`, paused or not, and what a mix desk reads of it (M6
+/// U12b): each bus's meter, read by the update, what's playing and its counts.
 fn mix_frame(
     system: &mut AudioSystem<KiraBackend<OfflineOutput>>,
     scale: f32,
@@ -541,11 +542,15 @@ fn mix_frame(
     let snapshots: &[Name] = if paused { &[PAUSE_SNAPSHOT] } else { &[] };
     system.update(&AudioFrame { world_time_scale: scale, snapshots, ..frame(&[], &[]) }, rng);
     system.backend_mut().output_mut().render_into(buffer);
+    let heard = system.playing().filter(|voice| voice.real).count();
+    assert!(heard as u32 <= system.voice_counts().real.iter().sum::<u32>());
+    assert!(system.bus_levels().all(|level| level.is_some()));
 }
 
 /// The mix (M6 U2) with everything it does moving at once, through the real mixer: the shipped mix's slow
 /// motion in and out, its pause on and off, and a voice line ducking the music and the effects by its mouth
-/// curve. Once warmed, its frames and its mixing allocate nothing; starting the line is a cue's own cost.
+/// curve. Once warmed, its frames and its mixing allocate nothing, nor does reading the desk's meters and voices (M6
+/// U12b); starting the line is a cue's own cost.
 fn the_mix_moves_with_no_allocation() {
     let mix = Mix::from_document(include_str!("../../../content/audio/game.mix.ron")).unwrap();
     let line: AssetId = "5c0e0000-0000-4000-8000-0000000000b0".parse().unwrap();

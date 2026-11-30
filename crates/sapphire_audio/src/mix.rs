@@ -177,6 +177,11 @@ impl MixState {
         self.filtered[bus]
     }
 
+    /// How far in the snapshot called `name` is, 0 to 1: none if the mix has none.
+    pub fn depth(&self, name: Name) -> Option<f32> {
+        self.snapshots.iter().find(|snapshot| snapshot.name == name).map(|snapshot| snapshot.depth)
+    }
+
     /// What the bus does now.
     pub fn now(&self, bus: usize) -> BusNow {
         self.now[bus]

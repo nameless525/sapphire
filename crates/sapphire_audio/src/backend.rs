@@ -16,6 +16,7 @@ use sapphire_assets::mix::{Mix, OutputProfile, Reverb};
 use sapphire_assets::sound::{DecodedSound, Sound};
 
 use crate::master::DynamicRange;
+use crate::meter::MeterReading;
 use crate::stream::StreamStats;
 
 /// A voice's place in the backend: an index below twice [`MAX_VOICES`](crate::MAX_VOICES), so the voices a frame
@@ -373,4 +374,11 @@ pub trait AudioBackend {
     /// What the streams have done (M6 U8a): open now, underruns, their rings' bytes (in [`Self::decoded_bytes`] too),
     /// the streamed sounds' Ogg bytes and the worker's time.
     fn streams(&self) -> StreamStats;
+
+    /// What bus `bus`'s meter has measured (M6 U12b), before the bus's own gain: the highest sample since the last
+    /// read, which this empties, and its running RMS. None for a backend with no meters (the mock), or a bus the mix
+    /// hasn't.
+    fn meter(&self, _bus: BusId) -> Option<MeterReading> {
+        None
+    }
 }

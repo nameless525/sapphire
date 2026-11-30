@@ -258,6 +258,53 @@ impl StartedCue {
 /// listed.
 const STARTED_CUES: usize = 32;
 
+/// A voice the mixer keeps, as [`AudioSystem::playing`] lists it (M6 U12b): what an editor's "what's playing" shows,
+/// and a device's over live link.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayingVoice {
+    pub cue: AssetId,
+    pub sound: AssetId,
+    /// Its category, whose bus it plays on.
+    pub bus: Bus,
+    /// Mixed, or kept virtual (M6 U3), waiting to come back.
+    pub real: bool,
+    /// Its cue's priority.
+    pub priority: u8,
+    /// Its gain as it's heard now, its cue's pick, curves, attenuation and occlusion together, before its bus's.
+    pub gain_db: f32,
+    /// The occlusion it's heard through (M6 U6), 0 open to 1 closed: only while the mix occludes, and only for a
+    /// voice on an emitter.
+    pub occlusion: Option<f32>,
+    /// It follows live parameters (M6 U4b), or holds what it sounds like.
+    pub following: bool,
+    pub looped: bool,
+    /// Seconds into its sound.
+    pub seconds: f64,
+}
+
+/// A bus's level as its meter last read it (M6 U12b), in decibels of full scale, its gain included: the highest
+/// sample since the update before, and the running RMS. At [`SILENCE_DB`] for a bus that's silent or paused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BusLevel {
+    pub peak_db: f32,
+    pub rms_db: f32,
+}
+
+impl BusLevel {
+    /// Nothing heard.
+    pub const SILENT: Self = Self { peak_db: SILENCE_DB, rms_db: SILENCE_DB };
+}
+
+/// The voices the mixer keeps, by category (M6 U12b), in [`Bus::ALL`]'s order: as [`AudioSystem::playing`] lists
+/// them, as of the last update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VoiceCounts {
+    pub real: [u32; Bus::ALL.len()],
+    pub virtual_voices: [u32; Bus::ALL.len()],
+    /// Voices ended that keep their slot until they've faded: in [`AudioStats::voices`], in no category.
+    pub ending: u32,
+}
+
 /// What a conversation's line is saying (M5 C6): the sound its voice plays, and how far into it the ear is
 /// (M6 U15): the voice's playhead as it was the output's latency ago, by the system's own count of the real seconds
 /// it has played, never asked of the audio thread.
@@ -783,6 +830,8 @@ pub struct AudioSystem<B: AudioBackend> {
     profile: OutputProfile,
     /// The frame's parameters, as the last update was given them (M6 U4b).
     parameters: FrameParameters,
+    /// Moves on each time a cue or sound is added or removed (M6 U12b): what a pushed pack's reload notes by.
+    generation: u64,
     stats: AudioStats,
     /// A dropped cue's reason has been logged once.
     warned_unknown: bool,
@@ -837,6 +886,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             occlusion: None,
             profile: OutputProfile::Home,
             parameters: FrameParameters::NONE,
+            generation: 0,
             stats: AudioStats::default(),
             warned_unknown: false,
             warned_group: false,
@@ -979,6 +1029,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         self.cues.insert(id, (cue, plan));
+        self.generation += 1;
     }
 
     /// Makes a decoded sound playable.
@@ -986,6 +1037,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let frames = sound.samples.len() / sound.channels.max(1) as usize;
         self.lengths.insert(id, frames as f64 / f64::from(sound.sample_rate.max(1)));
         self.streamed.remove(&id);
+        self.generation += 1;
         self.backend.add_sound(id, sound);
         self.stats.decoded_bytes = self.backend.decoded_bytes();
     }
@@ -996,9 +1048,70 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn add_streamed_sound(&mut self, id: AssetId, sound: Arc<Sound>) {
         self.lengths.insert(id, f64::from(sound.frames) / f64::from(sound.sample_rate.max(1)));
         self.streamed.insert(id);
+        self.generation += 1;
         self.backend.add_streamed_sound(id, sound);
         self.stats.decoded_bytes = self.backend.decoded_bytes();
         self.stats.streams = self.backend.streams();
+    }
+
+    /// Whether [`Self::add_cue`] gave it the cue `id` (M6 U12b: what a pushed pack's reload adds again).
+    #[must_use]
+    pub fn holds_cue(&self, id: AssetId) -> bool {
+        self.cues.contains_key(&id)
+    }
+
+    /// Every cue [`Self::add_cue`] gave it, and every sound added, in no order (M6 U12b: what a pushed pack's reload
+    /// compares).
+    pub fn held(&self) -> (impl Iterator<Item = AssetId> + '_, impl Iterator<Item = AssetId> + '_) {
+        (self.cues.keys().copied(), self.lengths.keys().copied())
+    }
+
+    /// How far in the mix's snapshot called `name` is, 0 to 1, as of the last update (M6 U12b: what the mix desk's
+    /// toggle moves): none if the mix has none.
+    #[must_use]
+    pub fn snapshot_depth(&self, name: Name) -> Option<f32> {
+        self.mix.depth(name)
+    }
+
+    /// The bus at `bus`'s place as the snapshots bend it now (M6 U12b): its low-pass cutoff (infinite when open)
+    /// and its voices' pitch, with every bus above it.
+    #[must_use]
+    pub fn bus_bend(&self, bus: usize) -> (f32, f32) {
+        let now = self.mix.now(bus);
+        (now.low_pass_hz, now.pitch)
+    }
+
+    /// Every cue [`Self::add_cue`] gave it, with the cue (M6 U12b: what a pushed pack's reload weighs each sound's
+    /// use by, as the stage's load does).
+    pub fn held_cues(&self) -> impl Iterator<Item = (AssetId, &Cue)> + '_ {
+        self.cues.iter().map(|(&id, (cue, _))| (id, cue))
+    }
+
+    /// Every score [`Self::add_score`] gave it, with the score (M6 U12b).
+    pub fn held_scores(&self) -> impl Iterator<Item = (AssetId, &Score)> + '_ {
+        self.music.scores()
+    }
+
+    /// Ends the score playing over its fade, as a stop does, and the next request starts it again (M6 U12b): what a
+    /// pushed stem the music holds needs, since a stem's voices hold the sound they started with.
+    pub fn restart_music(&mut self) {
+        if self.music.stop(&mut self.backend) {
+            self.end_waiting_stingers();
+        }
+    }
+
+    /// A count that moves each time a cue or sound is added or removed: a change says [`Self::held`] may list
+    /// something else, even with as many of each as before.
+    #[must_use]
+    pub fn held_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether the sound `id` was added, and streams ([`Self::add_streamed_sound`]) rather than being held whole: none
+    /// if it wasn't added (M6 U12b: a pushed sound is added again as it was held).
+    #[must_use]
+    pub fn streams_sound(&self, id: AssetId) -> Option<bool> {
+        self.lengths.contains_key(&id).then(|| self.streamed.contains(&id))
     }
 
     /// The score playing, or loaded to play once its stems are ready (after U9's reviews).
@@ -1052,6 +1165,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         for cue in &cues {
             if let Some((cue, _)) = self.cues.remove(cue) {
                 sounds.extend(cue.sounds());
+                self.generation += 1;
             }
         }
         sounds.sort_unstable();
@@ -1062,6 +1176,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.lengths.remove(&sound);
             self.streamed.remove(&sound);
             self.mouths.remove(&sound);
+            self.generation += 1;
         }
         self.stats.decoded_bytes = self.backend.decoded_bytes();
         self.stats.streams = self.backend.streams();
@@ -1215,6 +1330,67 @@ impl<B: AudioBackend> AudioSystem<B> {
     #[must_use]
     pub fn started_cues(&self) -> &[StartedCue] {
         &self.started
+    }
+
+    /// Every voice the mixer keeps, real and virtual, oldest first, as of the last [`Self::update`] (M6 U12b): what an
+    /// editor's "what's playing" lists, and a device's over live link. Allocates nothing; voices ending, which keep
+    /// their slots until they've faded, aren't among them ([`VoiceCounts::ending`]).
+    pub fn playing(&self) -> impl Iterator<Item = PlayingVoice> + '_ {
+        self.voices.iter().filter(|voice| voice.playing()).map(|voice| PlayingVoice {
+            cue: voice.cue,
+            sound: voice.sound,
+            bus: voice.bus,
+            real: matches!(voice.mode, Mode::Real(_)),
+            priority: voice.priority,
+            gain_db: voice.params.gain_db,
+            // Read only while the mix occludes (M6 U6): with no curve, an emitter's first value is kept unheard.
+            occlusion: match voice.place {
+                Place::On(id) if self.occludes() => self.heard_occlusion(id),
+                _ => None,
+            },
+            following: voice.follows,
+            looped: voice.looped,
+            seconds: voice.seconds,
+        })
+    }
+
+    /// The voices the mixer keeps by category, real and virtual, and those ending (M6 U12b), as of the last
+    /// [`Self::update`]: [`Self::playing`]'s, counted. Allocates nothing.
+    #[must_use]
+    pub fn voice_counts(&self) -> VoiceCounts {
+        let mut counts = VoiceCounts { ending: self.ending.len() as u32, ..VoiceCounts::default() };
+        for voice in self.playing() {
+            let count = if voice.real { &mut counts.real } else { &mut counts.virtual_voices };
+            count[voice.bus.index()] += 1;
+        }
+        counts
+    }
+
+    /// Each bus's level as its meter reads now (M6 U12b), by place in the mix's buses: none for a backend with no
+    /// meters. See [`Self::bus_level`].
+    pub fn bus_levels(&self) -> impl ExactSizeIterator<Item = Option<BusLevel>> + '_ {
+        (0..self.sent.len()).map(|bus| self.bus_level(bus))
+    }
+
+    /// The bus at `bus`'s place in the mix's buses as its meter reads now (M6 U12b): the peak since the meter was
+    /// last read (which this takes: one reader, the desk as it draws or a device's report as it's asked; with no
+    /// block since, the last read's again) and the RMS over the last tenth of a second, both measured before the bus's
+    /// gain and with the gain last sent the bus added, so it's what the bus plays out. A bus paused, or under one, is
+    /// silent at once, though kira plays it out over the pause's fade, since a paused track's effects don't run and
+    /// its meter would hold its last reading. Allocates nothing.
+    #[must_use]
+    pub fn bus_level(&self, bus: usize) -> Option<BusLevel> {
+        let reading = self.backend.meter(BusId(u16::try_from(bus).ok()?))?;
+        let paused =
+            (0..self.sent.len()).any(|other| self.sent[other].paused && self.mix.is_under(bus, other));
+        if paused {
+            return Some(BusLevel::SILENT);
+        }
+        let gain_db = self.sent.get(bus)?.gain_db;
+        let level = |linear: f32| {
+            if linear > 0.0 { (20.0 * linear.log10() + gain_db).max(SILENCE_DB) } else { SILENCE_DB }
+        };
+        Some(BusLevel { peak_db: level(reading.peak), rms_db: level(reading.rms) })
     }
 
     /// The counters, as of the last [`Self::update`].

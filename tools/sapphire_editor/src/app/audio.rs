@@ -46,6 +46,32 @@ impl Editor {
         self.audio.slot = slot;
     }
 
+    /// The slot beside the audio pane's list, if it's a `T`: the audition a test put in, say.
+    pub fn audio_slot<T: AudioSlot>(&mut self) -> Option<&mut T> {
+        let slot: &mut dyn std::any::Any = self.audio.slot.as_mut();
+        slot.downcast_mut::<T>()
+    }
+
+    /// The audio slot's [`AudioSlot::poll`], every frame (M6 U12a).
+    pub(super) fn audio_poll(&mut self, ctx: &egui::Context) {
+        self.audio.slot.poll(ctx);
+    }
+
+    /// One of the audition's commands (M6 U12a): the list followed first, then the slot's to run.
+    pub(super) fn audition(&mut self, command: &Command) {
+        self.audio_follow_current();
+        self.audio.list.refresh(&self.documents);
+        let landed = self.cooks_landed();
+        let path = self.current.and_then(|id| self.documents.path(id));
+        let AudioPanel { list, bus, slot } = &mut self.audio;
+        let picked = picked(list, bus.as_ref(), self.current, path);
+        let content = self.content.as_deref();
+        let mut cx = AudioSlotContext::new(list, picked, &self.documents, content, landed, &mut self.asked);
+        if let Err(why) = slot.command(command, &mut cx) {
+            self.refuse(why);
+        }
+    }
+
     /// Lets a bus pick go once the current document isn't the one it was picked over: after each command, and as
     /// the pane draws.
     pub(super) fn audio_follow_current(&mut self) {

@@ -1860,6 +1860,7 @@ impl Editor {
         let now = ui.input(|input| input.time);
         self.now = now;
         self.poll(now);
+        self.audio_poll(ui.ctx());
         self.advance_playback(now);
         self.keys(ui);
         if self.playing.is_some() {

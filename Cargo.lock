@@ -4519,6 +4519,7 @@ dependencies = [
  "ron",
  "sapphire_anim",
  "sapphire_assets",
+ "sapphire_audio",
  "sapphire_colliders",
  "sapphire_controls",
  "sapphire_core",

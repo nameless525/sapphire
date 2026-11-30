@@ -154,6 +154,24 @@ impl Cook {
             .map(|entry| entry.id)
     }
 
+    /// Every asset of `kind` in the cook, by ID, in the packs' order.
+    #[must_use]
+    pub fn of_kind(&self, kind: AssetKind) -> Vec<AssetId> {
+        let entries = self.packs.iter().flat_map(|pack| pack.toc.entries().iter());
+        entries.filter(|entry| entry.kind == kind).map(|entry| entry.id).collect()
+    }
+
+    /// Whether an asset of `kind` in the cook depends on `id`: a cooked voice lines table naming a cue, say (M6 U12a).
+    #[must_use]
+    pub fn named_by(&self, id: AssetId, kind: AssetKind) -> bool {
+        self.packs.iter().any(|pack| {
+            pack.toc
+                .entries()
+                .iter()
+                .any(|entry| entry.kind == kind && pack.toc.dependencies(entry).contains(&id))
+        })
+    }
+
     /// The set a cook made of the document at `path`, by its sidecar's ID.
     pub fn move_set_of(&self, path: &Path) -> Result<Option<MoveSet>, String> {
         let Some(id) = sidecar_id(path) else { return Ok(None) };

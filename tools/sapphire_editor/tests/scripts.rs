@@ -26,6 +26,7 @@ use sapphire_moves::MoveSetDocument;
 use sapphire_stage::scene::TownLook;
 use sapphire_time::Stopwatch;
 
+mod audition_cook;
 mod refusing_cook;
 
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
@@ -4336,5 +4337,201 @@ mod sequencer_keys {
         run(&mut editor, &dir, r#"RemoveKey((lane: Faces("hero"), index: 1)), Save"#);
         assert_eq!(value(&editor), TimelineDocument::from_ron(CUTSCENE).expect("it reads"), "gone again");
         assert!(refused(&mut editor, "RemoveKey((lane: Camera, index: 7))").contains("has no key 7"));
+    }
+}
+
+/// The audio pane's audition (M6 U12a): `audition.rs`'s kittests, by commands alone, on the offline mixer and the
+/// test's own cook.
+mod audition {
+    use sapphire_assets::cue::Cue;
+    use sapphire_audio::{OfflineOutput, ScoreAdded};
+    use sapphire_editor::audition::{Audition, FIRE_SEED, Reloaded};
+
+    use super::audition_cook::{
+        Audition as Content, OTHER_TAKE, SOUNDS, StandIn, TAKE, cue_text, level_db, mix, music_level, picks,
+        score, take_level_db,
+    };
+    use super::*;
+
+    /// An editor looking under `content`'s root, its cook `content`'s, with an offline audition in its slot.
+    fn auditioning(content: &Content) -> Editor {
+        let mut editor = Editor::new(Options {
+            file: None,
+            content: Some(content.cook.clone()),
+            link: Some("127.0.0.1:9".parse().expect("an address")),
+            pipeline: None,
+            game: None,
+        });
+        editor.documents_mut().set_roots(vec![content.root.clone()]);
+        editor.documents_mut().rescan().expect("a look");
+        editor.set_audio_slot(Box::new(Audition::offline()));
+        editor
+    }
+
+    fn audition(editor: &mut Editor) -> &mut Audition<OfflineOutput> {
+        editor.audio_slot::<Audition<OfflineOutput>>().expect("the offline audition")
+    }
+
+    /// How loud the audition plays over one time round the take, from a tenth of a second on.
+    fn loop_level(editor: &mut Editor) -> f32 {
+        let take = audition(editor).sound(SOUNDS[0]).expect("held").seconds;
+        let samples = audition(editor).render((48_000.0 * (0.1 + take)) as usize);
+        level_db(&samples, 2 * 4_800)
+    }
+
+    #[test]
+    fn an_edited_cue_auditions_as_cooked_and_fires_twenty_seeded_picks() {
+        let dir = TestDir::new("audition_edited");
+        let content = Content::new(&dir.0);
+        content.cook(&mix(false), &score(-12.0, 120.0), false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionFire"#,
+        );
+        let cue = Cue::from_document(&cue_text(-20.0, -12.0)).expect("the cue");
+        let fired: Vec<Vec<_>> =
+            audition(&mut editor).fired().iter().map(|fired| fired.sounds.clone()).collect();
+        assert_eq!(fired, picks(&cue, FIRE_SEED));
+
+        run(&mut editor, &dir, "AuditionStop, AuditionPlay");
+        let before = loop_level(&mut editor);
+        editor.cook_with(Box::new(StandIn(content.clone())));
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "volume_db[0]", value: "-32.0"), SetProperty(path: "volume_db[1]", value: "-32.0"),
+            Save"#,
+        );
+        editor.finish_cooks();
+        assert_eq!(editor.cooks_landed(), 1);
+        run(&mut editor, &dir, "AuditionStop, AuditionPlay");
+        let after = loop_level(&mut editor);
+        assert!((after - before + 12.0).abs() < 0.5, "{before} dB, then {after} dB");
+
+        run(&mut editor, &dir, r#"AuditionParameter(name: "swell", value: 0.0)"#);
+        let swelled = loop_level(&mut editor);
+        assert!((swelled - after + 12.0).abs() < 0.5, "{after} dB, then {swelled} dB");
+    }
+
+    #[test]
+    fn a_reloaded_cue_follows_or_holds_and_a_broken_mix_keeps_the_last() {
+        let dir = TestDir::new("audition_reloaded");
+        let content = Content::new(&dir.0);
+        let drone = score(-12.0, 120.0);
+        content.cook(&mix(false), &drone, false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionPlay"#,
+        );
+        let id = content.cue_id();
+        // A command looks at the cook at once: this one sets what the curve reads by default.
+        let look = r#"AuditionParameter(name: "swell", value: 1.0)"#;
+
+        fs::write(&content.cue, cue_text(-26.0, -12.0)).expect("someone's save");
+        content.cook(&mix(false), &drone, false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).reloaded(id), Some(Reloaded::Following));
+        assert_eq!(audition(&mut editor).mixer().expect("open").stats().voices_following, 1);
+
+        run(&mut editor, &dir, "AuditionStop");
+        fs::write(&content.cue, cue_text(-26.0, -6.0)).expect("someone's save");
+        content.cook(&mix(false), &drone, false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).reloaded(id), Some(Reloaded::Quiet), "no voice of it plays");
+        run(&mut editor, &dir, "AuditionPlay");
+
+        fs::write(&content.cue, cue_text(-26.0, -12.0)).expect("someone's save");
+        content.cook(&mix(false), &drone, false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).reloaded(id), Some(Reloaded::Holding));
+        assert_eq!(audition(&mut editor).mixer().expect("open").cue_voices(id), (1, 0));
+        run(&mut editor, &dir, "AuditionPlay");
+        assert_eq!(audition(&mut editor).mixer().expect("open").cue_voices(id), (2, 1));
+        assert_eq!(
+            audition(&mut editor).reloaded(id),
+            Some(Reloaded::Holding),
+            "a voice the reload saw plays"
+        );
+        run(&mut editor, &dir, "AuditionFire");
+        assert_eq!(audition(&mut editor).reloaded(id), None, "Fire's own clear");
+        fs::write(&content.cue, cue_text(-26.0, -6.0)).expect("someone's save");
+        content.cook(&mix(false), &drone, false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).reloaded(id), Some(Reloaded::Holding));
+        run(&mut editor, &dir, "AuditionStop");
+        assert_eq!(audition(&mut editor).reloaded(id), None, "Stop's clear");
+        run(&mut editor, &dir, "AuditionPlay");
+
+        content.cook(&mix(true), &drone, false);
+        run(&mut editor, &dir, look);
+        assert!(audition(&mut editor).mix_problem().expect("refused").contains("the last"));
+        assert_eq!(audition(&mut editor).mix(), Some(&mix(false)));
+
+        content.cook(&mix(false), &drone, true);
+        run(&mut editor, &dir, look);
+        let held = audition(&mut editor).sound(SOUNDS[0]).expect("held").holding;
+        assert_eq!(held, sapphire_audio::Holding::Streamed, "a line's take streams");
+    }
+
+    #[test]
+    fn a_score_saved_as_it_plays_swaps_in_place_or_restarts() {
+        let dir = TestDir::new("audition_score");
+        let content = Content::new(&dir.0);
+        content.cook(&mix(false), &score(-12.0, 120.0), false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Bus("music")),
+            AuditionMusic(score: "content/music/drone.score.ron", phase: "running")"#,
+        );
+        let _ = audition(&mut editor).render(9_600);
+        let look = r#"AuditionParameter(name: "swell", value: 1.0)"#;
+        content.cook(&mix(false), &score(-9.0, 120.0), false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).score_added(), Some(ScoreAdded::InPlace));
+        content.cook(&mix(false), &score(-9.0, 90.0), false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).score_added(), Some(ScoreAdded::Restarted));
+        assert!(
+            refused(&mut editor, r#"AuditionMusic(score: "content/music/none.score.ron", phase: "x")"#)
+                .contains("no sidecar")
+        );
+        assert!(refused(&mut editor, "AuditionPlay").contains("pick a cue"), "a bus is picked");
+    }
+
+    #[test]
+    fn a_stem_recooked_as_its_score_plays_restarts_it() {
+        let dir = TestDir::new("audition_stem");
+        let content = Content::new(&dir.0);
+        let drone = score(-12.0, 120.0);
+        content.cook(&mix(false), &drone, false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionStop, SelectAudio(Bus("music")),
+            AuditionMusic(score: "content/music/drone.score.ron", phase: "running")"#,
+        );
+        assert!(audition(&mut editor).sound(SOUNDS[0]).expect("held").waveform.is_empty());
+        let mut clock = 0.0;
+        let before = music_level(audition(&mut editor), &mut clock, 1.0, 4.0);
+        let look = r#"AuditionParameter(name: "swell", value: 1.0)"#;
+        content.cook(&mix(false), &drone, false);
+        run(&mut editor, &dir, look);
+        assert_eq!(audition(&mut editor).score_added(), None);
+        assert!(!audition(&mut editor).stem_recooked());
+        content.cook_with_take(&mix(false), &drone, false, OTHER_TAKE);
+        run(&mut editor, &dir, look);
+        assert!(audition(&mut editor).stem_recooked());
+        assert_eq!(audition(&mut editor).score_added(), Some(ScoreAdded::Restarted));
+        let after = music_level(audition(&mut editor), &mut clock, 2.0, 4.0);
+        let takes = take_level_db(OTHER_TAKE) - take_level_db(TAKE);
+        assert!((after - before - takes).abs() < 0.6, "{before} dB, then {after} dB: {takes} dB apart");
+        assert!(takes.abs() > 1.0 && (after - before).abs() > 1.0, "{before} dB, then {after} dB: heard");
     }
 }

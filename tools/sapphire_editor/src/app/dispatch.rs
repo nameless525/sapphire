@@ -368,6 +368,11 @@ impl Editor {
             Command::WhereUsed(id) => self.show_where_used(*id),
             Command::SelectField(picked) => self.select_field(picked),
             Command::SelectAudio(pick) => self.select_audio(pick),
+            Command::AuditionPlay
+            | Command::AuditionStop
+            | Command::AuditionFire
+            | Command::AuditionParameter { .. }
+            | Command::AuditionMusic { .. } => self.audition(command),
             Command::GraphScope(_)
             | Command::GraphConnect { .. }
             | Command::GraphDisconnect { .. }

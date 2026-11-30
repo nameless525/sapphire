@@ -291,6 +291,17 @@ pub enum Command {
     /// Picks a cue or a bus in the audio pane (M6 T18), whose slot then shows it: a cue's document opens and is the
     /// current one, as the browser's row opens it; a bus stays picked until the current document changes.
     SelectAudio(AudioPick),
+    /// Plays the cue picked in the audio pane once, on the audition's mixer, as the cook has it (M6 U12a).
+    AuditionPlay,
+    /// Ends everything the audition plays, the music too.
+    AuditionStop,
+    /// Starts the cue picked twenty times in one frame, from its tree as loaded and a seed of its own, and lists
+    /// what each start picked. It ends every other voice first (another cue's, a stinger, a line), the music aside.
+    AuditionFire,
+    /// Sets a parameter of the audition's frame, by name, which the cue's curves and blends follow live.
+    AuditionParameter { name: String, value: f32 },
+    /// Plays a score the cook has, by its document's path, at a phase.
+    AuditionMusic { score: PathBuf, phase: String },
     /// Shows a part of the graph pane's graph (M6 T17b): the machines opened to reach it, outermost first, or none
     /// for the layers, as a double-click on a node and the breadcrumb do.
     GraphScope(Vec<String>),
@@ -376,7 +387,7 @@ impl Command {
             Self::Open(path) | Self::Recover(path) | Self::DropRecovered(path) => vec![path],
             Self::SelectObjects(picked) => picked.iter_mut().map(|picked| &mut picked.document).collect(),
             Self::SelectField(picked) => vec![&mut picked.document],
-            Self::SelectAudio(AudioPick::Cue(path)) => vec![path],
+            Self::SelectAudio(AudioPick::Cue(path)) | Self::AuditionMusic { score: path, .. } => vec![path],
             _ => Vec::new(),
         }
     }
@@ -482,6 +493,11 @@ impl Command {
             Self::PlayInGame(_) => "PlayInGame",
             Self::StopGame => "StopGame",
             Self::SelectAudio(_) => "SelectAudio",
+            Self::AuditionPlay => "AuditionPlay",
+            Self::AuditionStop => "AuditionStop",
+            Self::AuditionFire => "AuditionFire",
+            Self::AuditionParameter { .. } => "AuditionParameter",
+            Self::AuditionMusic { .. } => "AuditionMusic",
             Self::GraphScope(_) => "GraphScope",
             Self::GraphConnect { .. } => "GraphConnect",
             Self::GraphDisconnect { .. } => "GraphDisconnect",
@@ -659,6 +675,13 @@ const COMMANDS: &[Registered] = registry! {
     "StopGame", "StopGame", None, "Stops the game";
     "SelectAudio", r#"SelectAudio(Bus("sfx"))"#, None,
         "Picks a cue (opening it) or a bus in the audio pane, as its row does";
+    "AuditionPlay", "AuditionPlay", None, "Plays the cue picked in the audio pane once";
+    "AuditionStop", "AuditionStop", None, "Ends what the audio pane's audition plays";
+    "AuditionFire", "AuditionFire", None, "Ends what plays but the music, starts the cue picked twenty times and lists what each picked";
+    "AuditionParameter", r#"AuditionParameter(name: "rain", value: 0.5)"#, None,
+        "Sets a parameter the audition's cues follow";
+    "AuditionMusic", r#"AuditionMusic(score: "content/audio/lantern.score.ron", phase: "running")"#, None,
+        "Plays a score of the cook's at a phase in the audio pane";
     "GraphScope", r#"GraphScope(["locomotion"])"#, None,
         "Shows the layers of the graph pane's graph, or a machine reached through the machines named";
     "GraphConnect", r#"GraphConnect(machine: "locomotion", from: "ground", to: "air")"#, None,

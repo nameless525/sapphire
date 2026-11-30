@@ -159,6 +159,8 @@ impl EditorApp {
         Self {
             editor: {
                 let mut editor = Editor::new(options);
+                // The audio pane auditions on the default output, which it opens the first time it draws (M6 U12a).
+                editor.set_audio_slot(Box::new(sapphire_editor::audition::Audition::on_device()));
                 if let Some(path) = sapphire_editor::app::layout_path() {
                     editor.keep_layout_at(path);
                 }

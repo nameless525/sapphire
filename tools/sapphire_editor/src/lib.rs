@@ -27,6 +27,7 @@
 
 pub mod app;
 pub mod audio;
+pub mod audition;
 pub mod browse;
 pub mod canvas;
 pub mod capture;

@@ -20,8 +20,10 @@
 //! many cooks have landed, and an outbox of commands the editor runs once the pane has drawn, so what a slot does
 //! is recorded and scripted like any other action. It sees plain documents, `sapphire_assets`' [`Cue`] and
 //! [`Mix`], never a mixer: the editor's mixer, audition, its sliders, the waveform and the attenuation curve are
-//! the slot's own (U12a), and the mix desk too (U12b). Until then [`NoAudition`] says what's picked and that nothing
-//! plays. [`crate::Editor::set_audio_slot`] puts one in.
+//! the slot's own ([`crate::audition`], M6 U12a), and the mix desk too (U12b). The windowed editor puts in an
+//! audition on the default output device; an editor made otherwise has [`NoAudition`], which says what's picked and
+//! that nothing plays. [`crate::Editor::set_audio_slot`] puts one in. The audition's commands reach the slot through
+//! [`AudioSlot::command`], the list followed first.
 //!
 //! A pick is a command ([`crate::commands::Command::SelectAudio`]): a cue's opens its document, as the browser's
 //! row does, so Properties shows it; a bus's lasts until the current document changes.
@@ -455,17 +457,31 @@ impl fmt::Debug for AudioSlotContext<'_> {
     }
 }
 
-/// What draws beside the list (U12a's audition, U12b's mix desk), each frame the pane is drawn.
-pub trait AudioSlot: fmt::Debug {
+/// What draws beside the list (U12a's audition, U12b's mix desk), each frame the pane is drawn, and runs the
+/// commands that are its own (M6 U12a: [`Command::AuditionPlay`] and the rest), given the list as it follows the set
+/// first. A slot is any type, so a test can reach the one it put in ([`crate::Editor::audio_slot`]).
+pub trait AudioSlot: fmt::Debug + std::any::Any {
     fn slot_ui(&mut self, ui: &mut Ui, cx: &mut AudioSlotContext<'_>);
+
+    /// Runs `command`, one of the slot's own, or says why not; a slot with no audition refuses them all.
+    fn command(&mut self, command: &Command, cx: &mut AudioSlotContext<'_>) -> Result<(), String> {
+        let _ = cx;
+        Err(format!("{} needs an audition beside the audio pane, and none is there", command.name()))
+    }
+
+    /// Called once every frame the editor draws, the audio pane shown or not (M6 U12a), before any pane: a slot
+    /// whose mixer plays moves it on here, so a hidden pane's voices end and its ducks release as the game's would.
+    fn poll(&mut self, ctx: &egui::Context) {
+        let _ = ctx;
+    }
 }
 
-/// The slot until U12a fills it: what's picked, and that nothing plays.
+/// The slot of an editor with no audition (a test's, one with no window): what's picked, and that nothing plays.
 #[derive(Debug, Default)]
 pub struct NoAudition;
 
 /// What [`NoAudition`] says of audition.
-pub const NO_AUDITION: &str = "Nothing plays here yet: audition comes with the editor's own mixer.";
+pub const NO_AUDITION: &str = "Nothing plays here: only the windowed editor auditions.";
 
 impl AudioSlot for NoAudition {
     fn slot_ui(&mut self, ui: &mut Ui, cx: &mut AudioSlotContext<'_>) {

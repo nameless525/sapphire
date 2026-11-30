@@ -41,6 +41,7 @@ use sapphire_assets::cue_table::CueTable;
 use sapphire_assets::mix::{Mix, is_mix_document};
 use sapphire_document::identity::Sidecars;
 use sapphire_document::{DocumentSet, Kind};
+use sapphire_livelink::protocol::AudioReport;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::Command;
@@ -409,6 +410,12 @@ pub struct AudioSlotContext<'a> {
     /// new one is new cooked sounds, mouth curves and mix. A sound re-recorded, or a cook run elsewhere, doesn't
     /// move it.
     pub cooks_landed: u64,
+    /// The device's audio, as live link last reported it while followed (M6 U12b), for the mix desk to show beside
+    /// the audition's: none while it isn't followed or hasn't answered.
+    pub device: Option<&'a AudioReport>,
+    /// The device's audio is followed ([`Command::WatchDeviceAudio`]), and why it can't say, if it can't.
+    pub device_watched: bool,
+    pub device_trouble: Option<&'a str>,
     sidecars: &'a Sidecars,
     asked: &'a mut Vec<Command>,
 }
@@ -428,9 +435,21 @@ impl<'a> AudioSlotContext<'a> {
             roots: documents.roots(),
             content,
             cooks_landed,
+            device: None,
+            device_watched: false,
+            device_trouble: None,
             sidecars: documents.sidecars(),
             asked,
         }
+    }
+
+    /// With the device's audio as live link has it (M6 U12b).
+    #[must_use]
+    pub(crate) fn with_device(mut self, link: &'a crate::link::Link) -> Self {
+        self.device = link.device_audio();
+        self.device_watched = link.audio_watched();
+        self.device_trouble = link.audio_trouble();
+        self
     }
 
     /// Where the source with this ID is (a sound a cue names, say), by the set's last look.

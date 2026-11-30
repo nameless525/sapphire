@@ -66,7 +66,8 @@ impl Editor {
         let AudioPanel { list, bus, slot } = &mut self.audio;
         let picked = picked(list, bus.as_ref(), self.current, path);
         let content = self.content.as_deref();
-        let mut cx = AudioSlotContext::new(list, picked, &self.documents, content, landed, &mut self.asked);
+        let mut cx = AudioSlotContext::new(list, picked, &self.documents, content, landed, &mut self.asked)
+            .with_device(&self.link);
         if let Err(why) = slot.command(command, &mut cx) {
             self.refuse(why);
         }
@@ -127,7 +128,8 @@ impl Editor {
             let picked = picked(list, bus.as_ref(), self.current, path);
             let content = self.content.as_deref();
             let mut cx =
-                AudioSlotContext::new(list, picked, &self.documents, content, landed, &mut self.asked);
+                AudioSlotContext::new(list, picked, &self.documents, content, landed, &mut self.asked)
+                    .with_device(&self.link);
             slot.slot_ui(ui, &mut cx);
         });
         if let Some(pick) = pick {

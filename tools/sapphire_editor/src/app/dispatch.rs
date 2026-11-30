@@ -372,7 +372,9 @@ impl Editor {
             | Command::AuditionStop
             | Command::AuditionFire
             | Command::AuditionParameter { .. }
-            | Command::AuditionMusic { .. } => self.audition(command),
+            | Command::AuditionMusic { .. }
+            | Command::AuditionSnapshot { .. }
+            | Command::AuditionStorm { .. } => self.audition(command),
             Command::GraphScope(_)
             | Command::GraphConnect { .. }
             | Command::GraphDisconnect { .. }
@@ -451,6 +453,7 @@ impl Editor {
                 self.link.override_graph(graph, Some((parameter, *value)));
             }
             Command::ClearOverrides(graph) => self.link.override_graph(graph, None),
+            Command::WatchDeviceAudio(watched) => self.link.watch_audio(*watched),
         }
     }
 

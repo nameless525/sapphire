@@ -16,6 +16,9 @@
 //! It also follows one animation graph while asked ([`Link::watch_graph`], M6 A9): what the first character
 //! playing it is doing, a few times a second, which is the trace a graph pane reads, and the parameters set by
 //! hand on it ([`Link::override_graph`]), each the newest of its name, in order with the clears.
+//!
+//! And the device's audio while asked ([`Link::watch_audio`], M6 U12b): its mixer's counters, bus meters and every
+//! voice it keeps, as often as a person reads a meter, for the audio pane's mix desk to show beside the editor's.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -26,7 +29,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use sapphire_livelink::protocol::{CvarStatus, DeviceStatus, GraphTrace, MoveAttempt, PackOutcome};
+use sapphire_livelink::protocol::{
+    AudioReport, CvarStatus, DeviceStatus, GraphTrace, MoveAttempt, PackOutcome,
+};
 use sapphire_livelink::{Client, LinkError};
 use sapphire_time::Stopwatch;
 
@@ -42,6 +47,8 @@ const STATUS_EVERY: Duration = Duration::from_millis(250);
 const CVARS_EVERY: Duration = Duration::from_secs(1);
 /// How often a watched graph is asked what it's doing: as often as a person can follow a state change.
 const TRACE_EVERY: Duration = Duration::from_millis(100);
+/// How often a watched device's audio is asked for: a meter's pace (M6 U12b).
+const AUDIO_EVERY: Duration = Duration::from_millis(100);
 /// How often to try for a device that isn't there.
 const RECONNECT_EVERY: Duration = Duration::from_secs(1);
 /// What a save that never went came to, when a newer save of its file took its place.
@@ -145,6 +152,8 @@ struct Waiting {
     wants_cvars: bool,
     /// The graph, by file name, whose trace is worth asking for.
     graph: Option<String>,
+    /// The device's audio is worth asking for (M6 U12b).
+    audio: bool,
     /// Overrides to send, oldest first: one of each graph and parameter, and a clear in place of what waited
     /// of its graph.
     overrides: Vec<GraphOverride>,
@@ -259,6 +268,11 @@ impl Mailbox {
         self.wake.notify_one();
     }
 
+    fn watch_audio(&self, watched: bool) {
+        self.lock().audio = watched;
+        self.wake.notify_one();
+    }
+
     fn close(&self) {
         self.lock().closed = true;
         self.wake.notify_one();
@@ -328,6 +342,11 @@ enum Report {
         target: u64,
         why: String,
     },
+    /// The device's audio, or why it can't say (M6 U12b).
+    Audio {
+        target: u64,
+        report: Result<Box<AudioReport>, String>,
+    },
 }
 
 /// Only the newest periodic snapshot of each kind survives an unpolled interval. Push and cvar command
@@ -344,6 +363,7 @@ impl Reports {
                 (Report::Connection { .. }, Report::Connection { .. })
                     | (Report::Cvars { .. }, Report::Cvars { .. })
                     | (Report::Trace { .. }, Report::Trace { .. })
+                    | (Report::Audio { .. }, Report::Audio { .. })
                     | (Report::Connected { .. }, Report::Connected { .. })
             )
         };
@@ -404,6 +424,10 @@ pub struct Link {
     trace_trouble: Option<String>,
     /// The last override the device wouldn't take, and why.
     override_refusal: Option<String>,
+    /// The device's audio is followed (M6 U12b), and its last word on it.
+    audio_watched: bool,
+    audio: Option<AudioReport>,
+    audio_trouble: Option<String>,
 }
 
 impl Link {
@@ -444,6 +468,9 @@ impl Link {
             trace: None,
             trace_trouble: None,
             override_refusal: None,
+            audio_watched: false,
+            audio: None,
+            audio_trouble: None,
         }
     }
 
@@ -469,6 +496,8 @@ impl Link {
         self.trace = None;
         self.trace_trouble = None;
         self.override_refusal = None;
+        self.audio = None;
+        self.audio_trouble = None;
         self.clear_push();
         self.answers.clear();
         self.device_from = self.next_push;
@@ -585,6 +614,36 @@ impl Link {
         self.override_refusal.as_deref()
     }
 
+    /// Follows the device's audio, or stops (M6 U12b): its report is asked for ten times a second, only while
+    /// followed.
+    pub fn watch_audio(&mut self, watched: bool) {
+        if self.audio_watched == watched {
+            return;
+        }
+        self.audio_watched = watched;
+        self.audio = None;
+        self.audio_trouble = None;
+        self.mailbox.watch_audio(watched);
+    }
+
+    /// Whether the device's audio is followed.
+    #[must_use]
+    pub const fn audio_watched(&self) -> bool {
+        self.audio_watched
+    }
+
+    /// The device's audio when last asked, while it's followed.
+    #[must_use]
+    pub fn device_audio(&self) -> Option<&AudioReport> {
+        self.audio.as_ref()
+    }
+
+    /// Why the device couldn't say what its audio is doing, if it couldn't.
+    #[must_use]
+    pub fn audio_trouble(&self) -> Option<&str> {
+        self.audio_trouble.as_deref()
+    }
+
     fn never_went(&mut self, origin: String, why: &str) {
         self.earlier_push = Some(EarlierPush { origin, pushed: Pushed::Failed(why.to_owned()) });
     }
@@ -657,13 +716,26 @@ impl Link {
                 Some(Report::OverrideRefused { target, why }) if target == self.target => {
                     self.override_refusal = Some(why);
                 }
+                Some(Report::Audio { target, report }) if target == self.target && self.audio_watched => {
+                    match report {
+                        Ok(report) => {
+                            self.audio = Some(*report);
+                            self.audio_trouble = None;
+                        }
+                        Err(why) => {
+                            self.audio = None;
+                            self.audio_trouble = Some(why);
+                        }
+                    }
+                }
                 Some(
                     Report::Connected { .. }
                     | Report::Connection { .. }
                     | Report::CvarSet { .. }
                     | Report::Cvars { .. }
                     | Report::Trace { .. }
-                    | Report::OverrideRefused { .. },
+                    | Report::OverrideRefused { .. }
+                    | Report::Audio { .. },
                 ) => {}
                 Some(Report::Pushed { id, origin, pushed }) => {
                     self.waiting = self.waiting.saturating_sub(1);
@@ -783,9 +855,17 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
     let mut since_try = Stopwatch::start();
     let mut since_cvars = Stopwatch::start();
     let mut since_trace = Stopwatch::start();
+    let mut since_audio = Stopwatch::start();
     loop {
-        let watched = mailbox.lock().graph.clone();
-        let next = mailbox.next(if watched.is_some() { TRACE_EVERY } else { STATUS_EVERY });
+        let (watched, audio) = {
+            let waiting = mailbox.lock();
+            (waiting.graph.clone(), waiting.audio)
+        };
+        let next = mailbox.next(if watched.is_some() || audio {
+            TRACE_EVERY.min(AUDIO_EVERY)
+        } else {
+            STATUS_EVERY
+        });
         let quiet = matches!(&next, Next::Quiet);
         match next {
             Next::Move { target: next_target, address: next } => {
@@ -831,6 +911,11 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
             since_trace = Stopwatch::start();
             let trace = graph_trace(address, target, &mut client, reports, &graph);
             reports.send(Report::Trace { target, graph, trace });
+        }
+        if audio && client.is_some() && since_audio.elapsed() >= AUDIO_EVERY {
+            since_audio = Stopwatch::start();
+            let report = device_audio(address, target, &mut client, reports);
+            reports.send(Report::Audio { target, report });
         }
         if client.is_none() {
             if !quiet || since_try.elapsed() < RECONNECT_EVERY {
@@ -893,6 +978,24 @@ fn list_cvars(
     let connection = connected(address, target, client, reports)?;
     match connection.cvars() {
         Ok(list) => Ok(list),
+        Err(LinkError::Refused(why)) => Err(why),
+        Err(error) => {
+            *client = None;
+            Err(error_chain(&error))
+        }
+    }
+}
+
+fn device_audio(
+    address: Option<SocketAddr>,
+    target: u64,
+    client: &mut Option<Client>,
+    reports: &Reports,
+) -> Result<Box<AudioReport>, String> {
+    let address = address.ok_or_else(|| "no device address".to_owned())?;
+    let connection = connected(address, target, client, reports)?;
+    match connection.audio() {
+        Ok(report) => Ok(Box::new(report)),
         Err(LinkError::Refused(why)) => Err(why),
         Err(error) => {
             *client = None;

@@ -302,6 +302,12 @@ pub enum Command {
     AuditionParameter { name: String, value: f32 },
     /// Plays a score the cook has, by its document's path, at a phase.
     AuditionMusic { score: PathBuf, phase: String },
+    /// Asks for a snapshot of the audition's mix by name from the next frame on, or stops asking (M6 U12b): the
+    /// mix desk's toggle, as the game asks for `pause`.
+    AuditionSnapshot { name: String, on: bool },
+    /// Starts the cue picked `count` times in one frame under a quality tier's voice caps (M6 U12b), as a storm of
+    /// hits asks: what the mix desk's "what's playing" then lists is what the game's mixer keeps.
+    AuditionStorm { count: u16, tier: String },
     /// Shows a part of the graph pane's graph (M6 T17b): the machines opened to reach it, outermost first, or none
     /// for the layers, as a double-click on a node and the breadcrumb do.
     GraphScope(Vec<String>),
@@ -367,6 +373,9 @@ pub enum Command {
     OverrideGraph { graph: String, parameter: String, value: f32 },
     /// Lets every parameter of the graph of this file name on the device read what it reads again.
     ClearOverrides(String),
+    /// Follows the device's audio, its counters, bus meters and voices, for the mix desk to show beside the
+    /// audition's, or stops (M6 U12b).
+    WatchDeviceAudio(bool),
 }
 
 impl Command {
@@ -498,6 +507,8 @@ impl Command {
             Self::AuditionFire => "AuditionFire",
             Self::AuditionParameter { .. } => "AuditionParameter",
             Self::AuditionMusic { .. } => "AuditionMusic",
+            Self::AuditionSnapshot { .. } => "AuditionSnapshot",
+            Self::AuditionStorm { .. } => "AuditionStorm",
             Self::GraphScope(_) => "GraphScope",
             Self::GraphConnect { .. } => "GraphConnect",
             Self::GraphDisconnect { .. } => "GraphDisconnect",
@@ -524,6 +535,7 @@ impl Command {
             Self::WatchGraph(_) => "WatchGraph",
             Self::OverrideGraph { .. } => "OverrideGraph",
             Self::ClearOverrides(_) => "ClearOverrides",
+            Self::WatchDeviceAudio(_) => "WatchDeviceAudio",
         }
     }
 }
@@ -682,6 +694,10 @@ const COMMANDS: &[Registered] = registry! {
         "Sets a parameter the audition's cues follow";
     "AuditionMusic", r#"AuditionMusic(score: "content/audio/lantern.score.ron", phase: "running")"#, None,
         "Plays a score of the cook's at a phase in the audio pane";
+    "AuditionSnapshot", r#"AuditionSnapshot(name: "pause", on: true)"#, None,
+        "Asks for a snapshot of the audition's mix by name, or stops";
+    "AuditionStorm", r#"AuditionStorm(count: 200, tier: "mobile-low")"#, None,
+        "Starts the cue picked many times at once under a tier's voice caps";
     "GraphScope", r#"GraphScope(["locomotion"])"#, None,
         "Shows the layers of the graph pane's graph, or a machine reached through the machines named";
     "GraphConnect", r#"GraphConnect(machine: "locomotion", from: "ground", to: "air")"#, None,
@@ -720,6 +736,8 @@ const COMMANDS: &[Registered] = registry! {
         "Pins a graph's parameter on the device, presentation only";
     "ClearOverrides", r#"ClearOverrides("character.animgraph.ron")"#, None,
         "Lets a graph's parameters on the device go";
+    "WatchDeviceAudio", "WatchDeviceAudio(true)", None,
+        "Follows the device's audio for the mix desk, or stops";
 };
 
 /// Every command the editor runs: its name, what it's for, its arguments and its key.

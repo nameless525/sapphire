@@ -4412,9 +4412,15 @@ mod audition {
     use sapphire_audio::{OfflineOutput, ScoreAdded};
     use sapphire_editor::audition::{Audition, FIRE_SEED, Reloaded};
 
+    use sapphire_assets::cue::SILENCE_DB;
+    use sapphire_audio::BusLevel;
+    use sapphire_render::quality::TierId;
+    use sapphire_stage::audio::voice_caps;
+
     use super::audition_cook::{
-        Audition as Content, OTHER_TAKE, SOUNDS, StandIn, TAKE, cue_text, level_db, mix, music_level, picks,
-        score, take_level_db,
+        Audition as Content, BRIGHT_TAKE, DESK_SNAPSHOT, Device, OTHER_TAKE, SOUNDS, STEM, StandIn, TAKE,
+        brightness_db, cue_text, desk_mix, kept, level_db, mix, music_level, picks, score, score_on,
+        slow_motion_of, take_level_db,
     };
     use super::*;
 
@@ -4570,6 +4576,22 @@ mod audition {
     }
 
     #[test]
+    fn a_sound_an_effect_and_a_stem_share_is_held_whole() {
+        let dir = TestDir::new("audition_shared");
+        let content = Content::new(&dir.0);
+        content.cook(&mix(false), &score_on(SOUNDS[0], -12.0, 120.0), false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionStop, SelectAudio(Bus("music")),
+            AuditionMusic(score: "content/music/drone.score.ron", phase: "running")"#,
+        );
+        let whole = sapphire_audio::Holding::Whole(sapphire_audio::WholeBecause::Effect);
+        assert_eq!(audition(&mut editor).sound(SOUNDS[0]).expect("held").holding, whole);
+    }
+
+    #[test]
     fn a_stem_recooked_as_its_score_plays_restarts_it() {
         let dir = TestDir::new("audition_stem");
         let content = Content::new(&dir.0);
@@ -4582,7 +4604,8 @@ mod audition {
             r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionStop, SelectAudio(Bus("music")),
             AuditionMusic(score: "content/music/drone.score.ron", phase: "running")"#,
         );
-        assert!(audition(&mut editor).sound(SOUNDS[0]).expect("held").waveform.is_empty());
+        let stem = audition(&mut editor).sound(STEM).expect("held");
+        assert!(stem.holding == sapphire_audio::Holding::Streamed && stem.waveform.is_empty());
         let mut clock = 0.0;
         let before = music_level(audition(&mut editor), &mut clock, 1.0, 4.0);
         let look = r#"AuditionParameter(name: "swell", value: 1.0)"#;
@@ -4598,5 +4621,156 @@ mod audition {
         let takes = take_level_db(OTHER_TAKE) - take_level_db(TAKE);
         assert!((after - before - takes).abs() < 0.6, "{before} dB, then {after} dB: {takes} dB apart");
         assert!(takes.abs() > 1.0 && (after - before).abs() > 1.0, "{before} dB, then {after} dB: heard");
+    }
+
+    /// Moves the audition on a second, a quarter at a time, as the editor's frames do, rendering nothing: what lets a
+    /// snapshot asked for come in.
+    fn settle(editor: &mut Editor, clock: &mut f64) {
+        for _ in 0..4 {
+            *clock += 0.25;
+            audition(editor).tick(*clock);
+        }
+    }
+
+    /// `audition.rs`'s `sfx_level_after`.
+    fn sfx_level_after(editor: &mut Editor, loops: usize) -> (BusLevel, f32) {
+        let take = audition(editor).sound(SOUNDS[0]).expect("held").seconds;
+        let frames = (take * 48_000.0).round() as usize;
+        let mut rendered = Vec::new();
+        for _ in 0..loops {
+            // The meter's peak taken before the last loop, so it's that loop's.
+            let _ = audition(editor).mixer().expect("open").bus_level(Bus::Sfx.index());
+            rendered = audition(editor).render(frames);
+        }
+        let level = audition(editor).mixer().expect("open").bus_level(Bus::Sfx.index()).expect("metered");
+        (level, level_db(&rendered, 0))
+    }
+
+    #[test]
+    fn a_snapshot_toggled_on_the_desk_moves_its_buses_by_its_offsets() {
+        let dir = TestDir::new("desk_snapshot");
+        let content = Content::new(&dir.0);
+        content.cook(&desk_mix(), &score(-12.0, 120.0), false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionPlay"#,
+        );
+        let mut clock = 0.0;
+        settle(&mut editor, &mut clock);
+        let (before, before_heard) = sfx_level_after(&mut editor, 2);
+        assert!(before.rms_db > SILENCE_DB + 10.0, "{before:?}");
+
+        run(&mut editor, &dir, &format!(r#"AuditionSnapshot(name: "{DESK_SNAPSHOT}", on: true)"#));
+        settle(&mut editor, &mut clock);
+        let (down, down_heard) = sfx_level_after(&mut editor, 2);
+        assert!((down.rms_db - before.rms_db + 6.0).abs() < 0.1, "{before:?}, then {down:?}");
+        assert!(
+            (down_heard - before_heard + 6.0).abs() < 0.1,
+            "rendered {before_heard} dB, then {down_heard} dB"
+        );
+
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"AuditionSnapshot(name: "{DESK_SNAPSHOT}", on: false), AuditionSnapshot(name: "pause", on: true)"#
+            ),
+        );
+        settle(&mut editor, &mut clock);
+        assert_eq!(sfx_level_after(&mut editor, 1).0, BusLevel::SILENT);
+
+        run(&mut editor, &dir, r#"AuditionSnapshot(name: "pause", on: false)"#);
+        settle(&mut editor, &mut clock);
+        settle(&mut editor, &mut clock);
+        // The pause held the voice where it was, so the loop's place has moved: its peak over a whole loop is the same.
+        let (back, back_heard) = sfx_level_after(&mut editor, 2);
+        assert!((back.peak_db - before.peak_db).abs() < 0.1, "{before:?}, then {back:?}");
+        assert!((back_heard - before_heard).abs() < 0.1, "rendered {before_heard} dB, then {back_heard} dB");
+        let refused = editor.run(Command::AuditionSnapshot { name: "nope".to_owned(), on: true });
+        assert!(refused.is_err_and(|why| why.contains("no snapshot `nope`")));
+    }
+
+    #[test]
+    fn slow_motion_toggled_on_the_desk_is_heard() {
+        let dir = TestDir::new("desk_slow");
+        let content = Content::new(&dir.0);
+        content.cook_with_take(&mix(false), &score(-12.0, 120.0), false, BRIGHT_TAKE);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionPlay"#,
+        );
+        let mut clock = 0.0;
+        settle(&mut editor, &mut clock);
+        let take = audition(&mut editor).sound(SOUNDS[0]).expect("held").seconds;
+        let frames = (take * 48_000.0) as usize;
+        let before = brightness_db(&audition(&mut editor).render(frames));
+        run(&mut editor, &dir, r#"AuditionSnapshot(name: "slow_motion", on: true)"#);
+        settle(&mut editor, &mut clock);
+        let [depth, low_pass, pitch] = slow_motion_of(audition(&mut editor));
+        assert!(depth > 0.999 && (low_pass - 900.0).abs() < 1.0 && (pitch - 0.75).abs() < 1e-3);
+        let _ = audition(&mut editor).render(24_000);
+        let slowed = brightness_db(&audition(&mut editor).render(frames));
+        assert!(slowed < before - 6.0, "{before} dB, then {slowed} dB");
+        run(&mut editor, &dir, r#"AuditionSnapshot(name: "slow_motion", on: false)"#);
+        settle(&mut editor, &mut clock);
+        settle(&mut editor, &mut clock);
+        let [depth, low_pass, pitch] = slow_motion_of(audition(&mut editor));
+        assert!(depth < 1e-3 && low_pass > 19_000.0 && (pitch - 1.0).abs() < 1e-3);
+        let _ = audition(&mut editor).render(24_000);
+        let back = brightness_db(&audition(&mut editor).render(frames));
+        assert!((back - before).abs() < 0.3, "{before} dB, then {back} dB");
+    }
+
+    #[test]
+    fn whats_playing_lists_a_storms_kept_voices_and_the_counts_are_the_stats() {
+        let dir = TestDir::new("desk_storm");
+        let content = Content::new(&dir.0);
+        content.cook(&mix(false), &score(-12.0, 120.0), false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionStorm(count: 200, tier: "mobile-low")"#,
+        );
+        let caps = voice_caps(TierId::MobileLow);
+        let cue = Cue::from_document(&cue_text(-20.0, -12.0)).expect("the cue");
+        let mixer = audition(&mut editor).mixer().expect("open");
+        let listed: Vec<bool> = mixer.playing().map(|voice| voice.real).collect();
+        assert_eq!(listed, kept(&cue, 200, caps), "as U3 keeps them");
+        let (counts, stats) = (mixer.voice_counts(), mixer.stats());
+        assert_eq!(counts.real.iter().sum::<u32>() + counts.ending, stats.voices);
+        assert_eq!(counts.virtual_voices.iter().sum::<u32>(), stats.virtual_voices);
+        assert_eq!(counts.real[Bus::Sfx.index()], u32::from(caps.real));
+        assert_eq!(counts.virtual_voices[Bus::Sfx.index()], u32::from(caps.virtual_voices));
+    }
+
+    #[test]
+    fn the_desk_shows_a_devices_audio_beside_the_auditions() {
+        let dir = TestDir::new("desk_device");
+        let content = Content::new(&dir.0);
+        content.cook(&mix(false), &score(-12.0, 120.0), false);
+        let device = Device::start(content.cue_id(), -14.0);
+        let mut editor = auditioning(&content);
+        run(&mut editor, &dir, &format!(r#"Link("{}"), WatchDeviceAudio(true)"#, device.address));
+        let started = Stopwatch::start();
+        let report = loop {
+            editor.poll(started.elapsed().as_secs_f64());
+            if let Some(report) = editor.link().device_audio() {
+                break report.clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "{:?}", editor.link().audio_trouble());
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let sfx = report.buses.iter().find(|bus| bus.name == "sfx").expect("its effects bus");
+        assert_eq!((sfx.rms_db, sfx.peak_db), (Some(-14.0), Some(-11.0)));
+        assert_eq!(report.voices.len(), 1);
+        assert_eq!(report.voices[0].cue, content.cue_id());
+        run(&mut editor, &dir, "WatchDeviceAudio(false)");
+        assert!(editor.link().device_audio().is_none(), "its figures go");
+        drop(device);
     }
 }

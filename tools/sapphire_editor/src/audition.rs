@@ -7,10 +7,12 @@
 //!
 //! **What it plays** is the cook's: the mix the list names (by its sidecar's ID), and each cue picked with its sounds,
 //! read from the cook's packs by ID ([`Cook`]), never from the documents, so what's heard is what a device would
-//! play. A cue edited plays as edited once it's saved and cooked. Each sound is held as the game holds it, decided by
-//! the same [`SoundUses`] and [`Holding::of`]: a cue a cooked voice lines table names is a line's, and its long takes
-//! stream; any other is an effect's, held whole (a cue a show's table names is an effect's in the game too). The
-//! pane says which.
+//! play. A cue edited plays as edited once it's saved and cooked. Each sound is held as the game holds it, by the
+//! stage's one rule ([`sapphire_stage::audio::sound_uses_of`]) and [`Holding::of`]: a cue a cooked zone's sounds name
+//! is a zone's, and its long loops stream (M6 U7); one a cooked voice lines table names is a line's, and its long
+//! takes stream; any other is an effect's, held whole. The pane says which. A cue with two roles can be held otherwise
+//! than in the game: a zone's cue a show's table or a voice table names too is a zone's here, an effect's or a line's
+//! in the game (the show loads first). The cook's zones are read whole, and checked, once each cook that lands.
 //!
 //! **Audition** is commands, so a script plays what a person does: [`Command::AuditionPlay`] starts the cue picked
 //! once, [`Command::AuditionStop`] ends everything, [`Command::AuditionFire`] ends every other voice (another cue's,
@@ -31,6 +33,12 @@
 //! mix that doesn't build keeps the last, and the pane says why. A score playing is swapped in place where its stems
 //! allow, or restarted (M6 U9's [`ScoreAdded`]); the pane says which. The row's "presets" are the mix's named
 //! reverbs and output profiles, which reload with the mix: there's no preset document.
+//!
+//! **The mix desk** (M6 U12b, [`desk`]) is under it all: each bus's level as its meter reads it, the mix's snapshots
+//! as toggles ([`Command::AuditionSnapshot`], asked by name as the game asks for `pause`), the voices by category,
+//! real and virtual, and what's playing, voice by voice; with [`Command::WatchDeviceAudio`], a device's beside them,
+//! over live link. [`Command::AuditionStorm`] starts the cue picked many times at once under a tier's voice caps, so
+//! what's playing lists what the game's mixer keeps of a storm.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -39,20 +47,24 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText, Ui, pos2, vec2};
 use sapphire_assets::cue::{Attenuation, Cue, CueNode};
-use sapphire_assets::mix::Mix;
+use sapphire_assets::mix::{Mix, SnapshotDriver};
 use sapphire_assets::score::Score;
 use sapphire_assets::sound::Sound;
 use sapphire_assets::{AssetId, AssetKind};
 use sapphire_audio::{
     AudioFrame, AudioSystem, CpalOutput, CueRequest, CueRng, CueTarget, Emitter, EmitterId, FrameParameters,
     Holding, KiraBackend, Listener, MAX_FRAME_PARAMETERS, MusicRequest, OfflineOutput, Output,
-    ParameterValue, ScoreAdded, SoundUse, SoundUses, UsedBy, WholeBecause,
+    ParameterValue, ScoreAdded, SoundUse, SoundUses, VoiceCaps, WholeBecause,
 };
 use sapphire_core::Name;
 use sapphire_math::Vec3;
+use sapphire_render::quality::TierId;
 pub use sapphire_stage::audio::GAME_PARAMETERS;
+use sapphire_stage::audio::{CueRole, sound_uses_of};
 
 use crate::audio::{AudioSlot, AudioSlotContext, Picked};
+
+pub mod desk;
 use crate::commands::Command;
 use crate::cooked::{Cook, sidecar_id};
 
@@ -79,6 +91,9 @@ const LONGEST_FRAME: f32 = 0.25;
 
 /// How long an output that didn't open waits before the pane tries it again, in seconds.
 const RETRY_EVERY: f64 = 3.0;
+
+/// The most starts an [`Command::AuditionStorm`] asks for in one frame: more than a tier keeps, real and virtual.
+pub const MAX_STORM: u16 = 1_024;
 
 /// What one of [`Command::AuditionFire`]'s starts did: the sounds it picked, or none if it was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +233,9 @@ pub struct Audition<O: Output> {
     stem_recooked: bool,
     /// The cook's scores and their phases, read once a cook.
     scores: Vec<(AssetId, Vec<String>)>,
+    /// The cues the cook's zones' sounds name, sorted, read once a cook: each a zone's (M6 U7) as the audition holds
+    /// its sounds.
+    zone_cues: Vec<AssetId>,
     parameters: BTreeMap<String, f32>,
     random: CueRng,
     fired: Vec<Fired>,
@@ -229,6 +247,12 @@ pub struct Audition<O: Output> {
     /// pick changes.
     picked: Option<AssetId>,
     picked_failed: bool,
+    /// The snapshots the desk asks for by name (M6 U12b), and their names hashed, as each frame asks.
+    snapshots: BTreeMap<String, Name>,
+    asked_snapshots: Vec<Name>,
+    /// The world clock's scale each frame sends: a snapshot the world's clock drives (`slow_motion`), toggled on,
+    /// is in by the clock slowing to its floor, so the desk slows it there; 1 otherwise.
+    world_time_scale: f32,
 }
 
 impl<O: Output> fmt::Debug for Audition<O> {
@@ -298,6 +322,7 @@ impl<O: Output> Audition<O> {
             score_added: None,
             stem_recooked: false,
             scores: Vec::new(),
+            zone_cues: Vec::new(),
             parameters: BTreeMap::new(),
             random: CueRng::new(PLAY_SEED),
             fired: Vec::new(),
@@ -305,7 +330,15 @@ impl<O: Output> Audition<O> {
             problem: None,
             picked: None,
             picked_failed: false,
+            snapshots: BTreeMap::new(),
+            asked_snapshots: Vec::new(),
+            world_time_scale: 1.0,
         }
+    }
+
+    /// The snapshots the mix desk asks for, by name (M6 U12b).
+    pub fn snapshots(&self) -> impl Iterator<Item = &str> {
+        self.snapshots.keys().map(String::as_str)
     }
 
     /// The mixer, once the pane has opened it.
@@ -440,6 +473,7 @@ impl<O: Output> Audition<O> {
                 },
             }
             self.scores = self.cook.as_ref().map_or_else(Vec::new, scores_in);
+            self.zone_cues = self.cook.as_ref().map_or_else(Vec::new, zone_cues_in);
             if self.cook.is_some() && self.mixer().is_some() {
                 self.read_again(cx);
             }
@@ -522,6 +556,29 @@ impl<O: Output> Audition<O> {
         }
     }
 
+    /// One use over every cue the audition holds, `reading` in place of its old version, and the score (`score` in
+    /// place of the one held), by the stage's one rule (M6 U12b, carried N1; one rule since line 29's review): a
+    /// stinger is an effect's, a cue a cooked zone's sounds name a zone's, one a cooked voice lines table names a
+    /// line's, any other an effect's, and an effect wins wherever its sound is a line's, a stem's or a loop's too.
+    fn sound_uses(&self, reading: Option<(AssetId, &Cue)>, score: Option<&Score>) -> SoundUses {
+        let score = score.or(self.score.as_ref().map(|(_, score)| score));
+        let stingers: Vec<AssetId> = score.iter().flat_map(|score| score.stingers()).collect();
+        let role = |id: AssetId| {
+            if stingers.contains(&id) {
+                CueRole::Effect
+            } else if self.zone_cues.binary_search(&id).is_ok() {
+                CueRole::Ambience
+            } else if self.cook.as_ref().is_some_and(|cook| cook.named_by(id, AssetKind::VoiceLines)) {
+                CueRole::Line
+            } else {
+                CueRole::Effect
+            }
+        };
+        let held = self.cues.iter().filter(|&(&id, _)| reading.is_none_or(|(read, _)| read != id));
+        let cues = held.map(|(&id, cue)| (id, cue)).chain(reading).map(|(id, cue)| (role(id), cue));
+        sound_uses_of(cues, score)
+    }
+
     /// The bytes of asset `id` in the cook.
     fn read_asset(&self, id: AssetId, what: &str) -> Result<sapphire_serialize::cooked::AlignedVec, String> {
         let cook = self.cook.as_ref().ok_or_else(|| "no cook".to_owned())?;
@@ -532,9 +589,7 @@ impl<O: Output> Audition<O> {
     fn read_cue(&mut self, id: AssetId) -> Result<(), String> {
         let bytes = self.read_asset(id, "the cue")?;
         let cue = Cue::read(&bytes).map_err(|error| format!("the cue {id}: {error}"))?.to_owned_cue();
-        // A cue a cooked voice lines table names is a line's, as the game holds its sounds; any other an effect's.
-        let line = self.cook.as_ref().is_some_and(|cook| cook.named_by(id, AssetKind::VoiceLines));
-        let uses = SoundUses::of([(UsedBy::of_cue(!line), cue.sounds())]);
+        let uses = self.sound_uses(Some((id, &cue)), None);
         for sound in cue.sounds() {
             self.read_sound(sound, uses.of_sound(sound), true)?;
         }
@@ -611,7 +666,7 @@ impl<O: Output> Audition<O> {
         let bytes = self.read_asset(id, "the score")?;
         let score: Score =
             Score::read(&bytes).map_err(|error| format!("the score {id}: {error}"))?.to_owned_score();
-        let uses = SoundUses::of([(UsedBy::Score, score.sounds().collect::<Vec<_>>())]);
+        let uses = self.sound_uses(None, Some(&score));
         for stem in score.sounds() {
             self.read_sound(stem, uses.of_sound(stem), false)?;
         }
@@ -667,6 +722,8 @@ impl<O: Output> Audition<O> {
             cues,
             music,
             parameters,
+            snapshots: &self.asked_snapshots,
+            world_time_scale: self.world_time_scale,
             ..AudioFrame::new(dt, Listener::default())
         };
         let Some(Ok(mixer)) = &mut self.mixer else { return };
@@ -721,6 +778,8 @@ impl<O: Output> Audition<O> {
                 self.update(0.0, &[], None);
                 if let Some(Ok(mixer)) = &mut self.mixer {
                     mixer.stop_voices();
+                    // A storm's tier's caps go with what it started.
+                    mixer.set_voice_caps(VoiceCaps::MAX);
                 }
             }
             Command::AuditionFire => {
@@ -768,6 +827,48 @@ impl<O: Output> Audition<O> {
                 self.music = Some(Music { id, phase: phase.clone() });
                 (self.score_added, self.stem_recooked) = (None, false);
                 self.update(0.0, &[], None);
+            }
+            Command::AuditionSnapshot { name, on } => {
+                self.open()?;
+                self.read_mix(cx);
+                let known =
+                    self.mix().is_some_and(|mix| mix.snapshots.iter().any(|snapshot| snapshot.name == *name));
+                if *on && !known {
+                    return Err(format!("the mix has no snapshot `{name}`"));
+                }
+                if *on {
+                    self.snapshots.insert(name.clone(), Name::new(name));
+                } else {
+                    self.snapshots.remove(name);
+                }
+                self.asked_snapshots = self.snapshots.values().copied().collect();
+                // Asked by name it does nothing: it's in as the world's clock slows, so the desk slows it.
+                let floors =
+                    self.mix().into_iter().flat_map(|mix| &mix.snapshots).filter_map(
+                        |snapshot| match snapshot.driver {
+                            SnapshotDriver::WorldTimeScale { floor }
+                                if self.snapshots.contains_key(&snapshot.name) =>
+                            {
+                                Some(floor)
+                            }
+                            _ => None,
+                        },
+                    );
+                self.world_time_scale = floors.fold(1.0, f32::min);
+                self.update(0.0, &[], None);
+            }
+            Command::AuditionStorm { count, tier } => {
+                let Some(tier) = TierId::from_key(tier) else {
+                    let keys: Vec<&str> = TierId::ALL.iter().map(|tier| tier.key()).collect();
+                    return Err(format!("no tier `{tier}`: one of {}", keys.join(", ")));
+                };
+                if *count == 0 || *count > MAX_STORM {
+                    return Err(format!("a storm is 1 to {MAX_STORM} starts, not {count}"));
+                }
+                let id = self.picked_cue(cx)?;
+                self.open()?.set_voice_caps(sapphire_stage::audio::voice_caps(tier));
+                let asked = vec![CueRequest::new(id, CueTarget::On(EMITTER)); usize::from(*count)];
+                self.update(0.0, &asked, None);
             }
             _ => return Err(format!("{} isn't the audition's", command.name())),
         }
@@ -827,7 +928,8 @@ impl<O: Output> Audition<O> {
                 stats.voices, stats.voices_following, stats.streams.open
             )));
         }
-        repaint(ui.ctx(), self.playing());
+        self.draw_desk(ui, cx);
+        repaint(ui.ctx(), self.playing() || cx.device_watched);
     }
 
     fn draw_cue(&self, ui: &mut Ui, cx: &mut AudioSlotContext<'_>, id: AssetId, cue: &Cue) {
@@ -886,9 +988,12 @@ impl<O: Output> Audition<O> {
         for sound in cue.sounds().into_iter().take(8) {
             let Some(held) = self.sounds.get(&sound) else { continue };
             let holding = match held.holding {
+                Holding::Streamed if self.zone_cues.binary_search(&id).is_ok() => {
+                    "streamed, a zone's loop".to_owned()
+                }
                 Holding::Streamed => "streamed, a voice line's".to_owned(),
                 Holding::Whole(WholeBecause::Effect) => "held whole, an effect's".to_owned(),
-                Holding::Whole(WholeBecause::Short) => "held whole, a line's too short to stream".to_owned(),
+                Holding::Whole(WholeBecause::Short) => "held whole, too short to stream".to_owned(),
                 Holding::Whole(WholeBecause::LeadIn) => "held whole, its loop's lead-in too long".to_owned(),
             };
             ui.label(format!("{}: {:.2} s, {holding}", name_of(cx, sound), held.seconds));
@@ -980,6 +1085,30 @@ fn scores_in(cook: &Cook) -> Vec<(AssetId, Vec<String>)> {
             Some((id, score.phases.into_iter().map(|phase| phase.name).collect()))
         })
         .collect()
+}
+
+/// The cues the cook's zones' sounds name (M6 U7), sorted: read once a cook, so the audition holds a zone's loop
+/// as the game does. A zone that won't read names none.
+fn zone_cues_in(cook: &Cook) -> Vec<AssetId> {
+    let mut cues: Vec<AssetId> = cook
+        .of_kind(AssetKind::Zone)
+        .into_iter()
+        .filter_map(|id| {
+            // A zone that won't read names no cues, and its loops are held as effects': said, so the pane's
+            // "an effect's" has a reason in the log.
+            let read = cook.read(id).map_err(|error| error.to_string()).and_then(|bytes| {
+                let bytes = bytes.ok_or_else(|| "not in the cook".to_owned())?;
+                let zone = sapphire_zone::Zone::read(&bytes).map_err(|error| error.to_string())?;
+                Ok(zone.presentation.sounds.to_native().cues())
+            });
+            read.map_err(|error| tracing::warn!(zone = %id, %error, "a cooked zone didn't read: its cues held as effects'"))
+                .ok()
+        })
+        .flatten()
+        .collect();
+    cues.sort_unstable();
+    cues.dedup();
+    cues
 }
 
 /// A file's name up to its first dot: a sound's or a score's name.

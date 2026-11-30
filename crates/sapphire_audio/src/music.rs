@@ -25,6 +25,11 @@
 //! over [`INTENSITY_TWEEN`], or, where a stem's fade is under way, by the rest of that fade, so it lands where the
 //! fade would. A stem that's down waits silent at its new level for the next phase that brings it up.
 //!
+//! **Hot reload** (M6 U12a). A score added again as it plays (an editor's save) swaps in place where the mixer's
+//! stems can go on as the new version's ([`ScoreAdded::InPlace`]): the clock runs on and the stems follow the new
+//! levels; only a score whose tempo, beats a bar or playing segment's stems changed restarts
+//! ([`ScoreAdded::Restarted`]).
+//!
 //! A request can name a phase to play in place of the one it asks for, if the score has it (M3 Z5a,
 //! [`MusicRequest::instead`]): a boss's named phase, which the simulation keeps only as a [`Name`], so the
 //! score's phases are matched by their names' hashes. A score without it plays the phase asked for, and
@@ -70,6 +75,20 @@ pub struct MusicRequest<'a> {
     pub instead: Option<Name>,
 }
 
+/// What [`AudioSystem::add_score`](crate::AudioSystem::add_score) did with a score of an ID that plays (M6 U12a): an
+/// editor's hot reload says which, since only a restart is heard as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoreAdded {
+    /// Nothing of its ID plays: the next request starts it.
+    New,
+    /// It plays on as the new version, swapped in place: the clock and the stems it plays kept, the levels and the
+    /// phase asked taken from the new version.
+    InPlace,
+    /// It plays no longer: its segment or a transition's isn't in the new version with the same stems, or its tempo
+    /// changed. It ended over its fade, as a stop ends it, and the next request starts the new version.
+    Restarted,
+}
+
 /// A score, with each phase's segment and stems.
 struct LoadedScore {
     score: Score,
@@ -82,6 +101,38 @@ struct LoadedScore {
 }
 
 impl LoadedScore {
+    /// `score` with each phase's segment and stems, and its names hashed.
+    fn new(score: Score) -> Self {
+        let phases = score
+            .phases
+            .iter()
+            .map(|phase| {
+                // `Score::check` held every name to a segment and each played name to one of its stems.
+                let segment = score.segment(&phase.segment).unwrap_or(0);
+                let stems = &score.segments[segment];
+                let mask = phase
+                    .play
+                    .iter()
+                    .filter_map(|name| stems.stem(name))
+                    .fold(0, |mask, stem| mask | 1 << stem);
+                (segment, mask)
+            })
+            .collect();
+        let names = score.phases.iter().map(|phase| Name::new(&phase.name)).collect();
+        let intensity = score.intensity.as_ref().map(|intensity| Name::new(&intensity.on));
+        Self { score, phases, names, intensity }
+    }
+
+    /// The place in `new` of this score's segment `segment`, if `new` has a segment of its name whose stems are the
+    /// same by name and sound, in the same order: what the mixer's stems of it can go on playing as (U12a).
+    fn same_stems_in(&self, segment: usize, new: &Self) -> Option<usize> {
+        let at = new.score.segment(&self.score.segments[segment].name)?;
+        let (old, new) = (self.stems(segment), new.stems(at));
+        let same = old.len() == new.len()
+            && old.iter().zip(new).all(|(old, new)| old.name == new.name && old.sound == new.sound);
+        same.then_some(at)
+    }
+
     /// The phase `request` plays: its `instead`, if the score has that, or its `phase`.
     fn phase_of(&self, request: MusicRequest<'_>) -> Option<usize> {
         let instead = request.instead.and_then(|name| self.names.iter().position(|&known| known == name));
@@ -336,33 +387,53 @@ pub(crate) struct Music {
 }
 
 impl Music {
-    /// Adds `score` as `id`, replacing any of that ID. One re-added as it plays (U12a's hot reload) ends over its
-    /// fade, as a stop does (after U9's review): its segment and the transition it readied are places in the last
-    /// version, so the next request starts the new one at its phase. Whether it ended one.
-    pub fn add_score(&mut self, id: AssetId, score: Score, backend: &mut impl AudioBackend) -> bool {
-        let ended = self.playing.as_ref().is_some_and(|playing| playing.score == id) && self.stop(backend);
+    /// Whether `sound` is a stem of a segment whose stems the mixer holds for the score playing (M6 U12a): the one
+    /// playing or entered, the one a transition left or readied, and the stems just ended whose rings are on their
+    /// way back ([`Self::rings_coming`]). A stem playing holds the sound it started with, so the editor's audition
+    /// restarts the score for one of these recooked, and swaps in place for any other.
+    pub(crate) fn holds(&self, sound: AssetId) -> bool {
+        let Some(playing) = &self.playing else { return false };
+        let Some(score) = self.scores.get(&playing.score) else { return false };
+        let moving = match playing.moving {
+            Some(Move::Readied { segment, .. }) => Some(segment),
+            Some(Move::Entered { left, .. }) => Some(left),
+            None => None,
+        };
+        [Some(playing.segment), moving]
+            .into_iter()
+            .flatten()
+            .any(|segment| score.stems(segment).iter().any(|stem| stem.sound == sound))
+            || self.rings_coming().any(|ringing| ringing == sound)
+    }
+
+    /// Adds `score` as `id`, replacing any of that ID, and says what became of it if it plays (U12a's hot reload).
+    /// One re-added as it plays is swapped in place where it can be ([`ScoreAdded::InPlace`]): the same tempo and
+    /// beats a bar, and every segment whose stems are the mixer's now (the one playing and the one a transition left) in
+    /// the new version by name, with the same stems by name and sound in the same order. Stems just ended play out
+    /// their own sounds whichever version plays, so they don't stop a swap.
+    /// Then the clock and the stems play on, each stem up moving to its new level (the score's volume, its curve)
+    /// as the intensity moves it, and the phase asked is taken again from the new version at the next request, on
+    /// its bar; a transition readied and not yet entered is dropped, unheard, and readied again from the new version.
+    /// Otherwise it ends over its fade, as a stop does (after U9's review), and the next request starts the new one
+    /// at its phase ([`ScoreAdded::Restarted`]).
+    pub fn add_score(&mut self, id: AssetId, score: Score, backend: &mut impl AudioBackend) -> ScoreAdded {
+        let new = LoadedScore::new(score);
+        let added = match (&mut self.playing, self.scores.get(&id)) {
+            (Some(playing), Some(old)) if playing.score == id => {
+                if playing.swap(old, &new, backend) {
+                    ScoreAdded::InPlace
+                } else {
+                    self.stop(backend);
+                    ScoreAdded::Restarted
+                }
+            }
+            _ => ScoreAdded::New,
+        };
         if self.failed == Some(id) {
             self.failed = None;
         }
-        let phases = score
-            .phases
-            .iter()
-            .map(|phase| {
-                // `Score::check` held every name to a segment and each played name to one of its stems.
-                let segment = score.segment(&phase.segment).unwrap_or(0);
-                let stems = &score.segments[segment];
-                let mask = phase
-                    .play
-                    .iter()
-                    .filter_map(|name| stems.stem(name))
-                    .fold(0, |mask, stem| mask | 1 << stem);
-                (segment, mask)
-            })
-            .collect();
-        let names = score.phases.iter().map(|phase| Name::new(&phase.name)).collect();
-        let intensity = score.intensity.as_ref().map(|intensity| Name::new(&intensity.on));
-        self.scores.insert(id, LoadedScore { score, phases, names, intensity });
-        ended
+        self.scores.insert(id, new);
+        added
     }
 
     /// Ends the score playing over its fade, keeping what still sounds in [`Self::fading`]. Whether one played.
@@ -781,22 +852,77 @@ impl Playing {
             if self.mask & (1 << stem) == 0 {
                 continue;
             }
-            let gain = loaded.gain_of(self.mask, stem, level);
-            match (self.fades[stem], beats) {
-                // Not begun: the same fade, to the new level.
-                (Some(fade), now) if now.is_none_or(|now| now < fade.from as f64) => {
-                    backend.fade_stem(stem, gain, fade.from, loaded.seconds(fade.to - fade.from as f64));
-                }
-                // Part way: the rest of it, from now.
-                (Some(fade), Some(now)) if now < fade.to => {
-                    backend.fade_stem(stem, gain, 0, loaded.seconds(fade.to - now))
-                }
-                _ => {
-                    self.fades[stem] = None;
-                    backend.fade_stem(stem, gain, 0, INTENSITY_TWEEN);
-                }
+            self.move_stem(loaded, stem, loaded.gain_of(self.mask, stem, level), beats, backend);
+        }
+    }
+
+    /// Moves stem `stem` of the segment playing to `gain`: over [`INTENSITY_TWEEN`], or where its fade is under way
+    /// by that fade's rest, so it lands where the fade would.
+    fn move_stem(
+        &mut self,
+        loaded: &LoadedScore,
+        stem: usize,
+        gain: f32,
+        beats: Option<f64>,
+        backend: &mut impl AudioBackend,
+    ) {
+        match (self.fades[stem], beats) {
+            // Not begun: the same fade, to the new level.
+            (Some(fade), now) if now.is_none_or(|now| now < fade.from as f64) => {
+                backend.fade_stem(stem, gain, fade.from, loaded.seconds(fade.to - fade.from as f64));
+            }
+            // Part way: the rest of it, from now.
+            (Some(fade), Some(now)) if now < fade.to => {
+                backend.fade_stem(stem, gain, 0, loaded.seconds(fade.to - now))
+            }
+            _ => {
+                self.fades[stem] = None;
+                backend.fade_stem(stem, gain, 0, INTENSITY_TWEEN);
             }
         }
+    }
+
+    /// Plays on as `new`, the score `old` re-added (M6 U12a), if every segment whose stems the mixer holds for it is
+    /// in `new` with the same stems and the tempo and beats a bar are the same, since bar and beat lines are counted
+    /// by them: see [`Music::add_score`]. Whether it did; if not, nothing changed.
+    fn swap(&mut self, old: &LoadedScore, new: &LoadedScore, backend: &mut impl AudioBackend) -> bool {
+        if old.score.tempo_bpm != new.score.tempo_bpm || old.score.beats_per_bar != new.score.beats_per_bar {
+            return false;
+        }
+        let Some(segment) = old.same_stems_in(self.segment, new) else { return false };
+        let left = match self.moving {
+            Some(Move::Entered { left, .. }) => match old.same_stems_in(left, new) {
+                Some(left) => Some(left),
+                None => return false,
+            },
+            _ => None,
+        };
+        match &mut self.moving {
+            // Not heard yet: readied again from the new version by the next request.
+            Some(Move::Readied { .. }) => {
+                backend.drop_readied_segment();
+                self.moving = None;
+            }
+            Some(Move::Entered { left: at, back, .. }) => {
+                *at = left.unwrap_or(*at);
+                back.levels = new.levels(*at, back.intensity);
+            }
+            None => {}
+        }
+        self.segment = segment;
+        let beats = backend.music_beats();
+        let levels = new.levels(segment, self.intensity);
+        for (stem, &level) in levels.iter().enumerate().take(new.stems(segment).len()) {
+            let (was, now) =
+                (old.gain_of(self.mask, stem, self.levels[stem]), new.gain_of(self.mask, stem, level));
+            if self.mask & (1 << stem) != 0 && was != now {
+                self.move_stem(new, stem, now, beats, backend);
+            }
+        }
+        self.levels = levels;
+        // The phase asked may play other stems in the new version: taken again, on its bar, at the next request.
+        self.asked = FORGOTTEN;
+        true
     }
 }
 
@@ -1509,9 +1635,9 @@ mod tests {
         assert_eq!(started, Some(4));
     }
 
-    /// M6 U9, after its review: a score added again as it plays, mid-transition, ends as a stop does, so neither its
-    /// segment nor the transition it readied is read from the new version, which may have neither (U12a's hot
-    /// reload); the next request starts the new one.
+    /// M6 U9, after its review: a score added again as it plays, mid-transition, that can't be swapped in place (its
+    /// tempo changed: M6 U12a) ends as a stop does, so neither its segment nor the transition it readied is read from
+    /// the new version, which may have neither; the next request starts the new one.
     #[test]
     fn a_score_added_again_as_it_plays_starts_again() {
         let mut system = playing();
@@ -1522,7 +1648,8 @@ mod tests {
         one.segments.truncate(1);
         one.phases.retain(|phase| phase.segment == "main");
         one.transitions.clear();
-        system.add_score(SCORE, one);
+        one.tempo_bpm = 96.0;
+        assert_eq!(system.add_score(SCORE, one), ScoreAdded::Restarted);
         assert_eq!(system.backend_mut().take_calls(), [MockCall::StopMusic { fade: HALF_A_SECOND }]);
         system.backend_mut().hold_segment(false);
         // Its readied stems' rings come back first.
@@ -1531,6 +1658,105 @@ mod tests {
         let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
         assert_eq!(gains, [VOLUME_DB; 3]);
         assert_eq!(update(&mut system, Some("running"), &[]), [MockCall::PlayMusic]);
+    }
+
+    /// M6 U12a: a score added again as it plays with the stems it plays unchanged by name and sound (a save of its
+    /// volume, say) plays on as the new version: nothing stops, the stems up move to their new level over a voice's
+    /// tween, the phase asked is taken again with nothing to move, and a transition after it takes the new version's
+    /// levels. One whose playing segment's stems changed restarts.
+    #[test]
+    fn a_score_added_again_as_it_plays_swaps_in_place_where_its_stems_are_the_same() {
+        let mut system = playing();
+        system.backend_mut().set_music_beats(Some(1.2));
+        let louder = Score { volume_db: VOLUME_DB + 3.0, ..score() };
+        assert_eq!(system.add_score(SCORE, louder.clone()), ScoreAdded::InPlace);
+        let pad = MockCall::FadeStem { stem: 0, gain_db: VOLUME_DB + 3.0, beat: 0, fade: INTENSITY_TWEEN };
+        assert_eq!(system.backend_mut().take_calls(), [pad], "only the stem up moves, and nothing stops");
+        assert_eq!(update(&mut system, Some("waiting"), &[]), [], "the same phase moves nothing");
+        assert_eq!(system.add_score(SCORE, louder), ScoreAdded::InPlace);
+        assert_eq!(system.backend_mut().take_calls(), [], "the same score again moves nothing");
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 2, fade: A_SECOND }]);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(
+            gains,
+            [VOLUME_DB + 3.0, DRIVE_QUIET_DB + 3.0],
+            "the boss's stems at the new version's levels"
+        );
+
+        // Mid-transition, the main segment's stems still fading out: both segments are the same, so it swaps.
+        assert_eq!(system.add_score(SCORE, score()), ScoreAdded::InPlace);
+        assert!(
+            !system.backend_mut().take_calls().iter().any(|call| matches!(call, MockCall::StopMusic { .. }))
+        );
+        // A boss whose drive is another sound restarts.
+        let mut other = score();
+        other.segments[1].stems[1].sound = STEMS[0];
+        assert_eq!(system.add_score(SCORE, other), ScoreAdded::Restarted);
+        let (stinger, _) = stinger_of(&calls).expect("the transition's stinger");
+        let stop = MockCall::StopVoice { slot: stinger, fade: STOP_FADE };
+        assert_eq!(
+            system.backend_mut().take_calls(),
+            [MockCall::StopMusic { fade: HALF_A_SECOND }, stop],
+            "and its stinger, still waiting for its line, with it"
+        );
+        assert_eq!(system.stats().music_transitions, 1);
+    }
+
+    /// M6 U12a: which sounds the mixer holds for the score playing, whose voices keep the sound they started with:
+    /// none while none plays; the playing segment's stems; a readied segment's; once entered, the entered and the
+    /// left one's; the left one's still while its rings are on their way back, and not after; never a sound that's
+    /// no stem.
+    #[test]
+    fn the_music_holds_the_stems_of_the_segments_it_keeps() {
+        let system = system();
+        assert!(!system.music_holds(STEMS[0]), "nothing plays");
+        let mut system = playing();
+        assert!(
+            system.music_holds(STEMS[0]) && system.music_holds(STEMS[2]),
+            "the playing segment's, up or not"
+        );
+        assert!(!system.music_holds(BOSS_STEMS[0]), "another segment's");
+        assert!(!system.music_holds(LINE_EN), "a sound that's no stem");
+
+        system.backend_mut().hold_segment(true);
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::ReadySegment]);
+        assert!(system.music_holds(BOSS_STEMS[1]), "a readied segment's");
+        system.backend_mut().hold_segment(false);
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert!(calls.contains(&MockCall::EnterSegment { beat: 2, fade: A_SECOND }));
+        assert!(system.music_holds(BOSS_STEMS[0]), "the entered segment's");
+        assert!(system.music_holds(STEMS[1]), "the segment it left, its stems fading");
+
+        system.backend_mut().set_music_beats(Some(4.6));
+        assert!(update(&mut system, Some("winded"), &[]).contains(&MockCall::EndLeftSegment));
+        assert!(system.music_holds(STEMS[1]), "the ending segment's, its rings on their way back");
+        for _ in 0..10 {
+            update(&mut system, Some("winded"), &[]);
+        }
+        assert!(!system.music_holds(STEMS[1]), "its rings back, it holds none of them");
+        assert!(system.music_holds(BOSS_STEMS[1]), "the one playing still");
+        assert!(!system.music_holds(LINE_EN));
+    }
+
+    /// M6 U12a: a transition readied and not yet heard when its score is swapped in place is dropped, and readied again
+    /// from the new version, at its levels.
+    #[test]
+    fn a_swap_readies_a_waiting_transition_again_from_the_new_version() {
+        let mut system = playing();
+        system.backend_mut().hold_segment(true);
+        system.backend_mut().set_music_beats(Some(1.2));
+        assert_eq!(update(&mut system, Some("furious"), &[]), [MockCall::ReadySegment]);
+        let mut quieter = score();
+        quieter.segments[1].stems[0].intensity = vec![CurvePoint { at: 0.0, value: -3.0 }];
+        assert_eq!(system.add_score(SCORE, quieter), ScoreAdded::InPlace);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::DropReadiedSegment]);
+        system.backend_mut().hold_segment(false);
+        let calls = update(&mut system, Some("furious"), &[]);
+        assert_eq!(calls[..2], [MockCall::ReadySegment, MockCall::EnterSegment { beat: 2, fade: A_SECOND }]);
+        let gains: Vec<f32> = system.backend().stems().iter().map(|stem| stem.gain_db).collect();
+        assert_eq!(gains, [VOLUME_DB - 3.0, DRIVE_QUIET_DB]);
     }
 
     /// M6 U9: the boss's drive follows the frame's intensity as it moves, over a voice's tween while no fade is under

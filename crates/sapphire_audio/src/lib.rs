@@ -131,7 +131,7 @@ pub use events::{
 pub use kira_backend::KiraBackend;
 pub use master::{DynamicRange, LIMITER_CEILING_DB, LIMITER_LOOK_AHEAD, LIMITER_RELEASE, MAX_RATE, Master};
 pub use mock::{MockBackend, MockCall};
-pub use music::{INTENSITY_TWEEN, LEAD_SECONDS, MusicRequest};
+pub use music::{INTENSITY_TWEEN, LEAD_SECONDS, MusicRequest, ScoreAdded};
 pub use output::{CpalOutput, OfflineOutput, Output, device_opens};
 pub use rng::{CueRandom, CueRng};
 pub use rooms::{Room, RoomShape, Rooms, Space};
@@ -142,7 +142,7 @@ pub use stream::{
 pub use system::{
     AudioFrame, AudioStats, AudioSystem, CueRequest, CueTarget, Emitter, EmitterId, HeardLine, LineRequest,
     Listener, MAX_VIRTUAL_VOICES, MAX_VOICES, OcclusionStats, PAUSE_SNAPSHOT, SHORTEST_VIRTUAL_SECONDS,
-    SetMixError, Speaking, SpeechRequest, VoiceCaps, Volumes,
+    SetMixError, Speaking, SpeechRequest, StartedCue, VoiceCaps, Volumes,
 };
 pub use voice::{LineKey, Spoken, VoiceRoute, VoiceRouteError};
 

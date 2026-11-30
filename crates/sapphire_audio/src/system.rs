@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sapphire_assets::AssetId;
-use sapphire_assets::cue::{Attenuation, Bus, Cue, HitstopResponse, LimitRule, MAX_VOLUME_DB, SILENCE_DB};
+use sapphire_assets::cue::{
+    Attenuation, Bus, Cue, HitstopResponse, LimitRule, MAX_START_SOUNDS, MAX_VOLUME_DB, SILENCE_DB,
+};
 use sapphire_assets::mix::{DuckFollow, Mix, MixError, OcclusionCurve, OutputProfile, Reverb, VoiceGroup};
 use sapphire_assets::mouth::MouthCurve;
 use sapphire_assets::score::Score;
@@ -25,7 +27,7 @@ use crate::events::{
 };
 use crate::master::DynamicRange;
 use crate::mix::MixState;
-use crate::music::{Music, MusicRequest, MusicStep};
+use crate::music::{Music, MusicRequest, MusicStep, ScoreAdded};
 use crate::rng::CueRandom;
 use crate::rooms::{Rooms, Space};
 use crate::stream::StreamStats;
@@ -222,6 +224,29 @@ pub struct HeardLine {
 
 /// The most [`HeardLine`]s an update keeps room for without allocating: far more lines than a frame asks for.
 const HEARD_LINES: usize = 16;
+
+/// A start an update made of one of its frame's [`AudioFrame::cues`] (M6 U12a): which request, by its place there,
+/// and the sounds its tree picked, in the order its walk reached them. What an editor's audition lists of each start;
+/// a request refused (its limit, its group's, the mixer's room, a cue or an emitter nobody added) made none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartedCue {
+    pub request: usize,
+    pub cue: AssetId,
+    sounds: [AssetId; MAX_START_SOUNDS],
+    len: usize,
+}
+
+impl StartedCue {
+    /// The sounds it picked, one a voice: one for a list, several for a layer.
+    #[must_use]
+    pub fn sounds(&self) -> &[AssetId] {
+        &self.sounds[..self.len]
+    }
+}
+
+/// The most [`StartedCue`]s an update keeps room for without allocating (M6 U12a): past it, a start plays and isn't
+/// listed.
+const STARTED_CUES: usize = 32;
 
 /// What a conversation's line is saying (M5 C6): the sound its voice plays, and how far into it the voice
 /// is, by the system's own count of the real seconds it has played, never asked of the audio thread.
@@ -673,6 +698,8 @@ pub struct AudioSystem<B: AudioBackend> {
     speech: Option<Speech>,
     /// The lines the last update started, and their lengths (M6 U14).
     heard: Vec<HeardLine>,
+    /// The frame's cue requests the last update started, and what each picked (M6 U12a).
+    started: Vec<StartedCue>,
     background: bool,
     interrupted: bool,
     /// What the player's volume takes off every voice.
@@ -735,6 +762,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             voice: VoiceRoute::new(),
             speech: None,
             heard: Vec::with_capacity(HEARD_LINES),
+            started: Vec::with_capacity(STARTED_CUES),
             background: false,
             interrupted: false,
             volume_db: 0.0,
@@ -901,12 +929,18 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// Makes a score playable, once its stems' sounds are added. Load-time work. One added again as it plays (U12a's
-    /// hot reload) ends over its fade, as a stop does, and the next request starts the new one at its phase once the
-    /// old one's stems allow: a few frames for a readied segment's rings, up to its fade and 75 ms mid-transition.
-    pub fn add_score(&mut self, id: AssetId, score: Score) {
-        if self.music.add_score(id, score, &mut self.backend) {
+    /// hot reload) plays on as the new version, swapped in place, where its stems can (the same tempo, and the
+    /// segments it holds stems of in the new version with the same stems): its clock kept, its stems moving to their
+    /// new levels, its phase taken again from the new version at the next request. Where they can't, it ends over its
+    /// fade, as a stop does, and the next request starts the new one at its phase once the old one's stems allow: a
+    /// few frames for a readied segment's rings, up to its fade and 75 ms mid-transition. What it did, for a tool to
+    /// say.
+    pub fn add_score(&mut self, id: AssetId, score: Score) -> ScoreAdded {
+        let added = self.music.add_score(id, score, &mut self.backend);
+        if added == ScoreAdded::Restarted {
             self.end_waiting_stingers();
         }
+        added
     }
 
     /// Makes one language's voice lines speakable, once their cues are added. Load-time work.
@@ -1077,6 +1111,31 @@ impl<B: AudioBackend> AudioSystem<B> {
         &self.heard
     }
 
+    /// How many voices of cue `id` play now, and how many of them follow its parameters (M6 U12a): as the voices are
+    /// this moment, a stop or a new mix's ended ones gone, where [`Self::stats`] is as of the last update and counts
+    /// every cue's. The editor's audition says by it whether a cue it reloads has voices following or holding.
+    #[must_use]
+    pub fn cue_voices(&self, id: AssetId) -> (usize, usize) {
+        self.voices
+            .iter()
+            .filter(|voice| voice.cue == id)
+            .fold((0, 0), |(voices, following), voice| (voices + 1, following + usize::from(voice.follows)))
+    }
+
+    /// Whether `sound` is a stem of a segment the mixer holds for the score playing (M6 U12a): the one playing, one
+    /// a transition left or readied, and one ending. Those voices hold the sound they started with.
+    #[must_use]
+    pub fn music_holds(&self, sound: AssetId) -> bool {
+        self.music.holds(sound)
+    }
+
+    /// The frame's cue requests the last [`Self::update`] started, in the order asked, each with the sounds it picked
+    /// (M6 U12a): 32 at most, the rest playing unlisted rather than allocate.
+    #[must_use]
+    pub fn started_cues(&self) -> &[StartedCue] {
+        &self.started
+    }
+
     /// The counters, as of the last [`Self::update`].
     pub fn stats(&self) -> AudioStats {
         self.stats
@@ -1114,9 +1173,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.advance_speech();
         self.step_mix(frame);
         self.follow_room(&frame.rooms, &frame.listener);
-        for request in frame.cues {
+        self.started.clear();
+        for (index, request) in frame.cues.iter().enumerate() {
             if state.plays() {
-                self.start_cue(request, &frame.listener, random, None);
+                if let Some((id, _)) = self.start_cue(request, &frame.listener, random, None) {
+                    self.list_start(index, request.cue, id);
+                }
             } else {
                 self.stats.dropped_no_output += 1;
                 if !self.warned_no_output {
@@ -1207,6 +1269,23 @@ impl<B: AudioBackend> AudioSystem<B> {
         };
         *counter += 1;
         spoken.cue()
+    }
+
+    /// Keeps the start of the frame's cue request `request`, whose first voice `id` just started, among
+    /// [`Self::started_cues`]: its voices are pushed together, last. Past [`STARTED_CUES`] in a frame, the rest go
+    /// unlisted rather than allocate.
+    fn list_start(&mut self, request: usize, cue: AssetId, id: VoiceId) {
+        if self.started.len() >= STARTED_CUES {
+            return;
+        }
+        let mut started = StartedCue { request, cue, sounds: [cue; MAX_START_SOUNDS], len: 0 };
+        let first = self.voices.iter().rposition(|voice| voice.id == id).unwrap_or(self.voices.len());
+        for voice in self.voices[first..].iter().take_while(|voice| voice.start == id).take(MAX_START_SOUNDS)
+        {
+            started.sounds[started.len] = voice.sound;
+            started.len += 1;
+        }
+        self.started.push(started);
     }
 
     /// Keeps the line `line`, whose voice `id` just started, among [`Self::heard_lines`]: its sound's length over

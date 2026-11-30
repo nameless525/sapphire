@@ -266,3 +266,57 @@ fn a_footstep_switches_on_the_surface_with_stone_its_default_and_grass_its_own()
     assert_eq!(grass.len(), 5);
     assert_eq!(played(&step, 5, on("grass")), listed(&grass, 5));
 }
+
+/// M6 U12a: an update lists the starts it made of its frame's cue requests, each by its request's place, with the
+/// sounds its tree picked, as its voices started them: twenty starts of a shipped list in one frame pick as its
+/// version 2 list did, a layer lists each of its sounds, and a request refused (a cue nobody added) lists nothing.
+#[test]
+fn an_update_lists_what_each_start_picked() {
+    const ID: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-000000000002");
+    const LAYER: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-000000000003");
+    const NOBODY: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-000000000004");
+    let (_, ids) =
+        VERSION_2_LISTS.iter().find(|(name, _)| *name == "audio/hit_heavy.cue.ron").expect("pinned");
+    let list: Vec<AssetId> = ids.iter().map(|id| AssetId::from_text(id)).collect();
+    let (_, heavy) =
+        shipped().into_iter().find(|(path, _)| path.ends_with("audio/hit_heavy.cue.ron")).expect("shipped");
+    let mut system = AudioSystem::new(MockBackend::new());
+    let silence = DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.0; 480] };
+    for &sound in &list {
+        system.add_sound(sound, &silence);
+    }
+    system.add_cue(ID, Cue { limit: None, group: None, ..heavy.clone() });
+    let layer = CueNode::Layer(vec![CueNode::one_of(list[..2].to_vec()), CueNode::Sound(list[4])]);
+    system.add_cue(LAYER, Cue { play: layer, limit: None, group: None, ..heavy });
+    let frame = |cues| AudioFrame { cues, ..AudioFrame::new(1.0 / 60.0, Listener::default()) };
+
+    let asked = [CueRequest::new(ID, CueTarget::Flat); 20];
+    system.update(&frame(&asked), &mut CueRng::new(3));
+    let started = system.started_cues();
+    assert_eq!(started.iter().map(|start| start.request).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
+    let picks: Vec<AssetId> = started.iter().flat_map(|start| start.sounds().to_vec()).collect();
+    let mut expected = listed(&list, 3);
+    expected.truncate(20);
+    assert_eq!(picks, expected, "as the version 2 list picked");
+    let voices: Vec<AssetId> = system
+        .backend_mut()
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| if let MockCall::StartVoice { sound, .. } = call { Some(sound) } else { None })
+        .collect();
+    assert_eq!(voices, picks, "as the voices started");
+
+    let asked = [CueRequest::new(LAYER, CueTarget::Flat), CueRequest::new(NOBODY, CueTarget::Flat)];
+    system.update(&frame(&asked), &mut CueRng::new(3));
+    let started = system.started_cues();
+    assert_eq!(started.len(), 1, "the cue nobody added started nothing");
+    assert_eq!((started[0].request, started[0].cue, started[0].sounds().len()), (0, LAYER, 2));
+    assert_eq!(started[0].sounds()[1], list[4]);
+
+    // Each cue's own voices, as they are now (M6 U12a): a stop's are gone before any update.
+    assert_eq!(system.cue_voices(ID).0, 20);
+    assert_eq!(system.cue_voices(LAYER), (2, 0), "a layer of two, with no curves to follow");
+    assert_eq!(system.cue_voices(NOBODY), (0, 0));
+    system.stop_voices();
+    assert_eq!((system.cue_voices(ID), system.cue_voices(LAYER)), ((0, 0), (0, 0)));
+}

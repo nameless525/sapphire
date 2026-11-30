@@ -231,7 +231,7 @@ mod tests {
     #[test]
     #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_panel_finds_these_cvars_by_their_prefix() {
-        for cvar in &game_combat::combat_views::CVARS {
+        for cvar in game_combat::combat_views::CVARS.iter().chain(&game_combat::traversal_views::CVARS) {
             assert!(cvar.name().starts_with(sapphire_debug::COMBAT_VIEW_CVARS), "{}", cvar.name());
         }
     }

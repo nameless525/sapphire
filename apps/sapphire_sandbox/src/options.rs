@@ -185,6 +185,9 @@ pub(crate) enum DebugDraw {
     Demo(DebugDrawDemo),
     /// These views of the fight `--replay` or `--record` runs, which the fight's `draw_views` draws.
     Views(CombatViews),
+    /// The traversal view of that fight (M6 A20, [`game_combat::traversal_views`]): `dev` builds alone have it.
+    #[cfg(feature = "dev")]
+    Traversal,
 }
 
 impl DebugDraw {
@@ -193,11 +196,29 @@ impl DebugDraw {
             "volumes" => Ok(Self::Views(CombatViews::VOLUMES)),
             "colliders" => Ok(Self::Views(CombatViews::COLLIDERS)),
             "combat" => Ok(Self::Views(CombatViews::ALL)),
+            #[cfg(feature = "dev")]
+            "traversal" => Ok(Self::Traversal),
+            #[cfg(not(feature = "dev"))]
+            "traversal" => Err(
+                "--debug-draw traversal draws the traversal probes, which only `dev` builds have (`--features dev`)"
+                    .to_owned(),
+            ),
             _ => DebugDrawDemo::parse(value).map(Self::Demo).ok_or_else(|| {
                 format!(
-                    "--debug-draw expects shapes, lines:<count>, volumes, colliders or combat, got {value:?}"
+                    "--debug-draw expects shapes, lines:<count>, volumes, colliders, combat or traversal (`dev` \
+                     builds), got {value:?}"
                 )
             }),
+        }
+    }
+
+    /// Whether this draws a view of a fight, which needs one.
+    fn needs_a_fight(self) -> bool {
+        match self {
+            Self::Demo(_) => false,
+            Self::Views(_) => true,
+            #[cfg(feature = "dev")]
+            Self::Traversal => true,
         }
     }
 }
@@ -1004,6 +1025,11 @@ impl Options {
             Some(DebugDraw::Views(views)) => {
                 sapphire_core::debug_draw::set_enabled(true);
                 views.turn_on();
+            }
+            #[cfg(feature = "dev")]
+            Some(DebugDraw::Traversal) => {
+                sapphire_core::debug_draw::set_enabled(true);
+                game_combat::traversal_views::turn_on();
             }
             None => {}
         }
@@ -2637,7 +2663,7 @@ impl Options {
         // The arena has colliders to draw with no fight.
         let arena_colliders =
             options.arena.is_some() && options.debug_draw == Some(DebugDraw::Views(CombatViews::COLLIDERS));
-        if matches!(options.debug_draw, Some(DebugDraw::Views(_)))
+        if options.debug_draw.is_some_and(DebugDraw::needs_a_fight)
             && options.combat.is_none()
             && !arena_colliders
         {
@@ -4578,6 +4604,27 @@ mod tests {
             let error = parse(args).expect_err("no fight");
             assert!(error.contains("--replay or --record"), "{args:?}: {error}");
         }
+    }
+
+    /// The traversal view (M6 A20) is a `dev` build's: a shipping build refuses it by name, saying which builds
+    /// have it.
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn a_shipping_build_refuses_the_traversal_view_naming_dev() {
+        let replay = ["--capture", "x", "--replay", "a", "--debug-draw", "traversal"];
+        let error = parse(&replay).expect_err("a shipping build has no traversal view");
+        assert!(error.contains("traversal") && error.contains("`dev`"), "{error}");
+    }
+
+    /// A `dev` build takes the traversal view, which needs a fight as the combat views do.
+    #[cfg(feature = "dev")]
+    #[test]
+    #[ignore = "runs with CI's dev tests, which take --ignored"]
+    fn a_dev_build_takes_the_traversal_view_with_a_fight() {
+        let replay = ["--capture", "x", "--replay", "a", "--debug-draw", "traversal"];
+        assert_eq!(parse(&replay).unwrap().0.debug_draw, Some(DebugDraw::Traversal));
+        let error = parse(&["--debug-draw", "traversal"]).expect_err("no fight");
+        assert!(error.contains("--replay or --record"), "{error}");
     }
 
     #[test]

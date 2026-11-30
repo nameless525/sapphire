@@ -258,6 +258,9 @@
         events: [
             (event: "footstep_left", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
             (event: "footstep_right", sounds: ["c1d7a6f4-3b52-4e0e-9a61-7f2b8d90a1c3"]), // step
+            // A swimmer's stroke (M6 A19), silent on purpose: no water stroke's sound or splash is made yet. W5's
+            // splash on the water and a stroke's sound fill this row; its rings come from the swim events.
+            (event: "swim_stroke"),
         ],
     ),
 )

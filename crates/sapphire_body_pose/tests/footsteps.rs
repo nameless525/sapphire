@@ -294,7 +294,8 @@ impl Heroine {
 fn her_run_fires_each_contact_once_at_full_speed_at_half_and_through_hitstop() {
     let heroine = Heroine::new();
     let names = heroine.graph.events.iter().map(|event| event.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(names, ["footstep_left", "footstep_right"], "her shipped footsteps");
+    // And her swim's stroke (M6 A19), which a run never sends.
+    assert_eq!(names, ["footstep_left", "footstep_right", "swim_stroke"], "her shipped events");
 
     // Counted from rest, the ramp's blend of gaits included.
     let full = heroine.play(&run(1.0, 240, false)).fired;

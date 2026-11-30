@@ -1,0 +1,13 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "b2e94f07-31c6-4d5a-8f2e-6a0d9c7e1b48",
+        importer: KeyPose((
+            rig: "6f8a81b6-29c4-485f-b161-847b001d561f",
+            events: [
+                (tick: 0, name: "stroke"),
+            ],
+        )),
+    ),
+)

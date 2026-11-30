@@ -64,6 +64,16 @@
 //! doesn't, and ends on landing, when a move takes the stick, when its stamina runs out, and on a press, falling
 //! from there. The module `glide`'s docs have the rules.
 //!
+//! # Swimming (M6 A19)
+//!
+//! A character whose feet stand deep enough in a zone's water ([`ControllerInput::water`]: more than its profile's
+//! `swim_depth` of its height, over a floor no shallower) swims, in [`TraversalMode::Swimming`]: its feet hold that
+//! line under the flat surface and the stick swims it along at the profile's `swim_speed`. A dive takes it under, in
+//! [`TraversalMode::Diving`], toward the floor, and back up on a press or at its stamina's end. It never jumps there,
+//! and leaves the water when it's too shallow, when it's out of it, when it's defeated, or when a move owns its
+//! height (a mantle over the side, from a press of jump at the surface, [`crate::traversal`]); a hit's reaction
+//! swims on. The module `swim`'s docs have the rules.
+//!
 //! # Teleports
 //!
 //! [`crate::Simulation::teleport`] puts a character somewhere as a spawn there would: the body, the
@@ -107,13 +117,17 @@ mod climb;
 mod glide;
 mod profile;
 mod step;
+mod swim;
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec2, Vec3};
+use sapphire_moves::MoveSet;
 use sapphire_physics::{BodyId, PhysicsWorld};
 use sapphire_time::{SimDuration, Stopwatch};
+use sapphire_zone::{WaterSample, WaterVolumes};
 
 pub use climb::{face as climbable_face, hand_reach, hands, into_face};
 pub(crate) use climb::{grab, let_go, wants_up};
@@ -122,14 +136,21 @@ pub(crate) use glide::{drop as drop_glide, open as open_glide};
 pub use profile::ResolvedProfile;
 pub use sapphire_moves::{ControllerProfile, ProfileError, TraversalMode};
 pub use step::step_controller;
+pub use swim::{
+    DEEPEST as DIVE_DEEPEST, DIVE_SPEED, FLOOR_CLEARANCE as DIVE_FLOOR_CLEARANCE,
+    FLOOR_ROOM as SWIM_FLOOR_ROOM, PLUNGE_BRAKE, PLUNGE_SPEED, SURFACING_SPEED, enters as enters_water,
+    in_water, stays as stays_in_water, swim_line,
+};
 
 use crate::actions::{Buttons, Controls};
 use crate::actors::{ActorId, ActorTable};
 use crate::checksum::StateHasher;
+use crate::encounter::SimZone;
 use crate::hits::remove_hurtboxes;
 use crate::movement::ActorTransform;
-use crate::moves::{MoveLibrary, MoveRunner};
+use crate::moves::{MoveLibrary, MoveOutput, MoveRunner};
 use crate::party::Party;
+use crate::resolve::Fighter;
 
 pub(crate) const STANDING_JUMP_PREPARATION: SimDuration = SimDuration::from_ticks(5);
 pub(crate) const MOVING_JUMP_PREPARATION: SimDuration = SimDuration::from_ticks(2);
@@ -293,6 +314,9 @@ pub struct ControllerInput {
     /// Jump now, if the character can.
     pub jump: bool,
     pub drive: ControllerDrive,
+    /// The water at its feet as the tick starts, if it's in any (M6 A19): `sapphire_zone`'s `WaterVolumes::at`, which
+    /// `move_characters` asks of the zone's bodies. What it swims in.
+    pub water: Option<WaterSample>,
 }
 
 /// What happened in a character's latest tick, for presentation and the move system. Cleared each
@@ -591,13 +615,25 @@ pub struct CharacterWorld {
     pub(crate) refused: u64,
     /// The casts climbers' ticks have made so far: see [`crate::SimStats::climb_casts`].
     pub(crate) climb_casts: u64,
+    /// The rays the water's samples have cast for the floor so far: see [`crate::SimStats::swim_casts`].
+    pub(crate) swim_casts: u64,
+    /// Characters that went into the water so far: see [`crate::SimStats::swims_started`].
+    pub(crate) swims_started: u64,
     /// Wall time of the latest step's `move_characters`. Performance only: it never reaches state.
     pub(crate) last_time: Duration,
 }
 
 impl CharacterWorld {
     pub(crate) fn new(physics: PhysicsWorld) -> Self {
-        Self { physics, profiles: Vec::new(), refused: 0, climb_casts: 0, last_time: Duration::ZERO }
+        Self {
+            physics,
+            profiles: Vec::new(),
+            refused: 0,
+            climb_casts: 0,
+            swim_casts: 0,
+            swims_started: 0,
+            last_time: Duration::ZERO,
+        }
     }
 
     /// The collision world, for queries: cameras and hit tests read this.
@@ -728,6 +764,19 @@ pub enum PhysicsWorldError {
     TooSmall { capacity: usize, needed: usize },
 }
 
+/// What [`move_characters`] reads and moves of each character: its fighter only to know whether it's defeated, which
+/// asks no water (M6 A19); its moves and their output only to end the move it enters water in (M6 A19), unless that
+/// move is a hit's reaction, and to take back that move's hit volumes and perfect-dodge window for this step.
+type MovedCharacter = (
+    &'static Controls,
+    &'static EntityClock,
+    &'static mut MoveRunner,
+    &'static mut MoveOutput,
+    Option<&'static Fighter>,
+    &'static mut CharacterController,
+    &'static mut ActorTransform,
+);
+
 /// [`crate::CombatSet::Movement`], after whatever writes [`CharacterController::drive`]: every
 /// character in ID order, on its own clock. One moved earlier in the tick is where a later one's casts
 /// find it.
@@ -736,16 +785,16 @@ pub(crate) fn move_characters(
     party: Res<'_, Party>,
     library: Res<'_, MoveLibrary>,
     mut characters: ResMut<'_, CharacterWorld>,
-    mut actors: Query<
-        '_,
-        '_,
-        (&Controls, &EntityClock, &MoveRunner, &mut CharacterController, &mut ActorTransform),
-    >,
+    zone: Option<Res<'_, SimZone>>,
+    mut actors: Query<'_, '_, MovedCharacter>,
 ) {
     let stopwatch = Stopwatch::start();
     let characters = &mut *characters;
+    let water = zone.as_deref().map_or(&[][..], SimZone::water);
     for (id, entity) in table.iter().filter(|&(id, _)| !party.is_off_field(id)) {
-        let Ok((controls, clock, runner, mut controller, mut transform)) = actors.get_mut(entity) else {
+        let Ok((controls, clock, mut runner, mut output, fighter, mut controller, mut transform)) =
+            actors.get_mut(entity)
+        else {
             continue;
         };
         let Some(spawned) = controller.profile.and_then(|id| characters.profiles.get(id.0 as usize)) else {
@@ -755,11 +804,28 @@ pub(crate) fn move_characters(
         let controller = &mut *controller;
         let drive = std::mem::take(&mut controller.drive);
         let pressed_jump = drive.locomotion && controls.pressed().contains(Buttons::JUMP);
+        // The water at the feet (M6 A19): a body's column, and at most one ray for the floor under its surface.
+        // The defeated have none: a defeat ends a swim, and the body sinks.
+        let rays = Cell::new(0_u32);
+        let water = (!water.is_empty() && !fighter.is_some_and(Fighter::is_defeated))
+            .then(|| {
+                let physics = &characters.physics;
+                let floor = |x, from_y, z, reach| {
+                    rays.set(rays.get() + 1);
+                    physics.floor_below(Vec3::new(x, from_y, z), reach)
+                };
+                let Vec3 { x, y, z } = transform.position;
+                WaterVolumes::over(water, floor).at(x, y, z)
+            })
+            .flatten();
+        characters.swim_casts += u64::from(rays.get());
         let input = ControllerInput {
             stick: controls.current.stick.to_vec2(),
             jump: pressed_jump || drive.jump,
             drive,
+            water,
         };
+        let was = controller.state.traversal;
         // A body comes and goes with its actor, and only spheres and capsules move, so this has no
         // way to fail.
         let mut casts = 0;
@@ -774,9 +840,32 @@ pub(crate) fn move_characters(
             &mut casts,
         );
         characters.climb_casts += u64::from(casts);
+        let entered = !in_water(was) && in_water(controller.state.traversal);
+        characters.swims_started += u64::from(entered);
+        // Nobody fights in the water (M6 A19): a move she comes in on, a swing pressed mid-jump or a dash attack
+        // down a bank, ends as she enters, read to this step, and none of its hit volumes or perfect-dodge window
+        // from this step's reading sweeps after it. The rest of what it published for this step stands, as a cut
+        // move's does: its cues (a swing's whoosh) and its defensive windows, hurtboxes and armour. A hit's reaction
+        // plays on, swum. A force made later in this step (a blow's reaction in Resolve, a script's in Commands)
+        // begins on the next and plays on in the water.
+        if entered && !plays_a_reaction(&library, &runner) {
+            runner.running = None;
+            output.volumes = Default::default();
+            output.perfect_window = None;
+        }
         debug_assert!(stepped.is_ok(), "{stepped:?}");
     }
     characters.last_time = stopwatch.elapsed();
+}
+
+/// Whether the move `runner` plays is one of its fighter's reactions: what a hit forces.
+fn plays_a_reaction(library: &MoveLibrary, runner: &MoveRunner) -> bool {
+    let Some(name) = runner.running_name(library) else { return false };
+    runner
+        .set()
+        .and_then(|set| library.current(set))
+        .and_then(MoveSet::fighter)
+        .is_some_and(|fighter| fighter.reactions.contains(name))
 }
 
 #[cfg(test)]

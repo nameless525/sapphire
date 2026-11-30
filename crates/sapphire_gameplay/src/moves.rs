@@ -36,6 +36,9 @@
 //! moves up to this step's reading, including one ending and a neutral start. [`crate::CombatSet::Moves`]
 //! ([`advance_moves`]) reads what's running at this step's reading. Both read other actors'
 //! transforms before anyone has moved this tick, so which actor goes first changes nothing.
+//! [`crate::CombatSet::Movement`] can end a move too (M6 A19): on the step its actor enters water, the move it
+//! came in on ends there, a hit's reaction excepted, with this step's hit volumes and perfect-dodge window taken
+//! back before Hits sweeps them.
 //!
 //! # Replacing a set
 //!
@@ -57,7 +60,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::actors::{ActorId, ActorTable};
 use crate::assist::{TimingAssist, TimingAssistTuning};
 use crate::brain::Brain;
-use crate::controller::ResolvedProfile;
+use crate::controller::{CharacterController, ResolvedProfile, in_water};
 use crate::cues::{CueEvent, CueQueue};
 use crate::intents::{Intent, IntentRing};
 use crate::movement::{ActorTransform, RootDelta};
@@ -816,6 +819,7 @@ pub(crate) fn settle_cancels(
     >,
     transforms: Query<'_, '_, &ActorTransform>,
     brains: Query<'_, '_, &Brain>,
+    controllers: Query<'_, '_, &CharacterController>,
 ) {
     let tick = world_clock.0.ticks();
     for (id, entity) in table.iter() {
@@ -834,7 +838,10 @@ pub(crate) fn settle_cancels(
         }
         let Some(set) = runner.set else { continue };
         // A defeated actor starts nothing more: with nothing in its ring, only a forced start can fire.
-        if fighter.is_defeated() {
+        // Nor does a swimmer (M6 A19): nobody fights in the water, and its presses are the swim's (a dive, a climb
+        // out), which `traversal` read. A forced start, a climb out's mantle or a hit's reaction, still fires.
+        let swimming = controllers.get(entity).is_ok_and(|controller| in_water(controller.state.traversal));
+        if fighter.is_defeated() || (swimming && !ring.is_empty()) {
             ring.reset();
         }
         let Ok(origin) = transforms.get(entity) else { continue };

@@ -96,6 +96,14 @@ pub struct SimStats {
     /// Presses in the air, for a set that grapples in a zone with anchors, that grappled nothing, so far: none in
     /// reach, or the one in reach out of sight. They went on to a glide's press.
     pub grapples_refused: u64,
+    /// Rays the water's samples cast so far (M6 A19, the controller's `swim`): one down from a body's surface for
+    /// its floor, on a tick a character's feet are under the surface of a zone's water, and none anywhere else, nor
+    /// in a zone without water.
+    pub swim_casts: u64,
+    /// Characters that went into the water to swim so far.
+    pub swims_started: u64,
+    /// Dives under the surface so far, from a press of dodge while swimming ([`crate::traversal`]).
+    pub dives_started: u64,
     /// Wall time of the latest step's character controllers, physics included, to hold against
     /// [`PHYSICS_BUDGET_DESKTOP_LOW`] or [`PHYSICS_BUDGET_MOBILE_LOW`].
     pub controllers_last: Duration,

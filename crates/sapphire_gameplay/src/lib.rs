@@ -174,6 +174,11 @@ pub use controller::{
     ControllerInput, ControllerProfile, ControllerState, GLIDE_TURN_RATE, GroundMode, Lip, MovementMode,
     PhysicsWorldError, ProfileError, ProfileId, ResolvedProfile, TraversalMode, actor_body, step_controller,
 };
+/// Swimming's numbers and rules (M6 A19): the controller's module `swim`.
+pub use controller::{
+    DIVE_DEEPEST, DIVE_FLOOR_CLEARANCE, DIVE_SPEED, PLUNGE_BRAKE, PLUNGE_SPEED, SURFACING_SPEED,
+    SWIM_FLOOR_ROOM, enters_water, in_water, stays_in_water, swim_line,
+};
 pub use cues::{
     CUE_QUEUE_LEN, CueEvent, CueQueue, DEFEATED, HitCue, OUTCOME_CUES, PARTY_DEFEATED, PARTY_SWAP,
     PERFECT_DODGE, POISE_BROKEN,

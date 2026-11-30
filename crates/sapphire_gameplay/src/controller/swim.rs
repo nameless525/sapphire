@@ -1,0 +1,158 @@
+//! A tick in water (M6 A19): what the controller does while [`ControllerState::traversal`] is
+//! [`TraversalMode::Swimming`] at the surface or [`TraversalMode::Diving`] under it.
+//!
+//! # In and out
+//!
+//! The water comes in with the tick ([`super::ControllerInput::water`]): what `sapphire_zone`'s
+//! [`WaterVolumes::at`](sapphire_zone::WaterVolumes::at) answers at the feet as the tick starts, the floor's depth
+//! by its one ray down from the surface. The zone's bodies are W2's volumes, flat at rest; the simulation sees no
+//! current and no waves (m6-plan §3, "Water beyond the lake").
+//!
+//! - **In** ([`enters`]): liquid water a character swims in, standing over the feet by at least the profile's
+//!   [`swim_line`] (`swim_depth` of its height), or over them at all on a plunge, a fall faster than
+//!   [`PLUNGE_SPEED`], and deeper than that line over the floor by [`FLOOR_ROOM`], so a character standing in
+//!   shallows wades on. Walking off a deep pool's side, a fall, a glide and a blow's knock come in alike: only a
+//!   move that owns its height (a flight move: a mantle, a vault, an air attack) never enters, as it leaves, and the
+//!   defeated have no water to enter. Any other move it comes in on ends as it enters (`move_characters`), a
+//!   hit's reaction excepted, since nobody fights in the water.
+//! - **Out** ([`stays`]): when the water under it is shallower than that, or it's no longer in water at all
+//!   (only a move carries it out of a pool's walls), or a move owns its height (a flight move: the mantle out), or
+//!   it's defeated (`move_characters` asks no water for the defeated). It's back in [`TraversalMode::None`] in the
+//!   air, and the ground's probe stands it on whatever it reached. Any other move (a hit's reaction) swims on: the
+//!   move's table carries it across, and the water holds it to its line with no gravity.
+//!
+//! # How it swims
+//!
+//! - **At the surface:** the feet hold the line under the flat surface, so the head and shoulders are out of it,
+//!   and the stick swims it along at the profile's `swim_speed`, reached at its `acceleration`, the facing turning
+//!   toward the stick at its `turn_rate` as on foot. It rises or sinks to the line at [`SURFACING_SPEED`], at most,
+//!   landing on it exactly.
+//! - **Under:** a dive ([`crate::traversal`]'s press) swims down toward the floor, [`FLOOR_CLEARANCE`] over it and
+//!   never more than [`DEEPEST`] under the surface, at [`DIVE_SPEED`]; the stick swims it along as at the surface.
+//!   Another press surfaces it, as does its stamina's end: a dive spends [`ControllerState::stamina_spent`] as a
+//!   climb or a glide does, and a swim at the surface spends none, nor gets it back (only the ground does).
+//! - **A plunge:** water takes a fall faster than the line's speed off at [`PLUNGE_BRAKE`], from the surface for
+//!   a fall faster than [`PLUNGE_SPEED`], so a high fall sinks a little way under the line and comes back up.
+//! - It moves as anyone in the air does, one slide along what it meets, so a pool's walls and floor stop it, and
+//!   casts nothing of its own: the water's sample is the caller's, a body's column with at most one ray.
+//!
+//! Nobody jumps in water: a press of jump at the surface is a climb out over the edge in front, by A15's ledge
+//! probe from where it floats ([`crate::traversal`]), and does nothing else.
+
+use sapphire_math::{Vec2, Vec3};
+use sapphire_time::SimDuration;
+use sapphire_zone::{WaterSample, WaterSurface};
+
+use super::profile::ResolvedProfile;
+use super::{ControllerState, GroundMode, TraversalMode};
+
+/// How fast a swimmer rises or sinks to its line under the surface, at most, in m/s.
+pub const SURFACING_SPEED: f32 = 1.5;
+/// How fast a diver sinks toward the floor or rises back toward the line, at most, in m/s.
+pub const DIVE_SPEED: f32 = 2.0;
+/// How fast water takes off a fall or a rise faster than the swim's own, in m/s²: a plunge at the heroine's fall
+/// from 6 m (18 m/s) stops in about 1.4 m.
+pub const PLUNGE_BRAKE: f32 = 120.0;
+/// A fall faster than this, in m/s, is a plunge: the water takes it in as its feet meet the surface, rather than
+/// at the line, so it brakes from there. A glide's sink and a step off a pool's side are slower, and come in at the
+/// line.
+pub const PLUNGE_SPEED: f32 = 4.0;
+/// How far over the floor a diver's feet stop, in metres.
+pub const FLOOR_CLEARANCE: f32 = 0.3;
+/// The deepest a diver's feet go under the surface where the floor is further, in metres.
+pub const DEEPEST: f32 = 8.0;
+/// How far under a swimmer's feet, at its line, the floor must be for it to swim, in metres. Shallower, it stands:
+/// a swim up a sloping bed leaves the water this far over the bed and comes down onto it, rather than its capsule
+/// meeting the slope first, which holds a swimmer (nothing in the air rises by what it meets) a hair short of
+/// shallow enough to leave.
+pub const FLOOR_ROOM: f32 = 0.1;
+
+/// How far under the surface a swimmer's feet hold, and how deep water must be to swim: the profile's `swim_depth`
+/// of its height, in metres.
+#[must_use]
+pub fn swim_line(profile: &ResolvedProfile) -> f32 {
+    let p = profile.authored();
+    p.swim_depth * p.height
+}
+
+/// Whether `water`, sampled at feet at height `feet`, takes a character on `profile` rising at `rising` m/s in: at
+/// its line under the surface, or at the surface on a plunge ([`PLUNGE_SPEED`]).
+#[must_use]
+pub fn enters(water: &WaterSample, feet: f32, rising: f32, profile: &ResolvedProfile) -> bool {
+    let under = water.surface_y - feet;
+    let plunge = rising < -PLUNGE_SPEED && under >= 0.0;
+    (under >= swim_line(profile) || plunge) && stays(water, profile)
+}
+
+/// Whether `water`, sampled at a swimmer's feet, holds it: liquid, swum in, and with its floor at least
+/// [`FLOOR_ROOM`] under where its feet hold, its line (or no floor in reach).
+#[must_use]
+pub fn stays(water: &WaterSample, profile: &ResolvedProfile) -> bool {
+    water.swim
+        && water.surface == WaterSurface::Liquid
+        && water.depth.is_none_or(|depth| depth >= swim_line(profile) + FLOOR_ROOM)
+}
+
+/// Whether the mode is one of the water's.
+#[must_use]
+pub const fn in_water(mode: TraversalMode) -> bool {
+    matches!(mode, TraversalMode::Swimming | TraversalMode::Diving)
+}
+
+/// Takes a character into the water at the surface: whatever it was doing in the air (a fall, a glide) is over,
+/// and its speed is the water's to take off.
+pub(super) fn enter(state: &mut ControllerState) {
+    state.traversal = TraversalMode::Swimming;
+    state.mode = GroundMode::Airborne;
+    state.coyote = SimDuration::ZERO;
+    state.jump_waiting = false;
+}
+
+/// Out of the water, in the air, with the speed it had.
+pub(super) fn leave(state: &mut ControllerState) {
+    state.traversal = TraversalMode::None;
+}
+
+/// Whether a diving tick of `delta` spends the last of the profile's stamina, counting it.
+pub(super) fn tires(state: &mut ControllerState, profile: &ResolvedProfile, delta: SimDuration) -> bool {
+    let Some(stamina) = profile.stamina() else { return false };
+    state.stamina_spent += delta;
+    state.stamina_spent >= stamina
+}
+
+/// A swimming tick's velocity: across toward the stick's at the swim's speed, and up or down toward where its
+/// feet hold, from feet at height `feet` in `water`. `dt` is the tick's, in seconds.
+pub(super) fn velocity(
+    state: &ControllerState,
+    profile: &ResolvedProfile,
+    water: &WaterSample,
+    stick: Vec2,
+    feet: f32,
+    dt: f32,
+) -> Vec3 {
+    let p = profile.authored();
+    let stick = stick.clamp_length_max(1.0) * p.swim_speed;
+    let across = move_towards(Vec2::new(state.velocity.x, state.velocity.z), stick, p.acceleration * dt);
+    let (target, speed) = if state.traversal == TraversalMode::Diving {
+        let floor = water.depth.map_or(f32::NEG_INFINITY, |depth| water.surface_y - depth);
+        ((floor + FLOOR_CLEARANCE).max(water.surface_y - DEEPEST), DIVE_SPEED)
+    } else {
+        (water.surface_y - swim_line(profile), SURFACING_SPEED)
+    };
+    // Exactly onto the target once it's in a tick's reach, so a swimmer holding its line keeps its bits.
+    let reach = ((target - feet) / dt).clamp(-speed, speed);
+    let up = state.velocity.y;
+    let up = if up.abs() > speed {
+        let step = PLUNGE_BRAKE * dt;
+        if (reach - up).abs() <= step { reach } else { up + step.copysign(reach - up) }
+    } else {
+        reach
+    };
+    Vec3::new(across.x, up, across.y)
+}
+
+fn move_towards(from: Vec2, to: Vec2, max_step: f32) -> Vec2 {
+    let between = to - from;
+    let distance = between.length();
+    if distance <= max_step { to } else { from + between * (max_step / distance) }
+}

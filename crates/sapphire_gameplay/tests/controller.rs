@@ -1199,6 +1199,7 @@ fn a_strike_moves_by_its_table_alone() {
             stick: Vec2::new(0.0, 1.0),
             jump: false,
             drive: ControllerDrive::strike(Vec3::new(0.0, 0.05, 0.1)),
+            water: None,
         });
         assert_eq!(rig.state.velocity, Vec3::ZERO);
         assert_eq!(rig.mode(), GroundMode::Grounded);
@@ -1763,7 +1764,8 @@ fn a_zero_delta_changes_nothing() {
     rig.jump(RIGHT);
     let before = (rig.state, rig.transform, rig.world.body_pose(BODY));
     assert!(rig.state.events.jumped);
-    let input = ControllerInput { stick: -RIGHT, jump: true, drive: ControllerDrive::strike(Vec3::X) };
+    let input =
+        ControllerInput { stick: -RIGHT, jump: true, drive: ControllerDrive::strike(Vec3::X), water: None };
     step_controller(
         &mut rig.world,
         BODY,

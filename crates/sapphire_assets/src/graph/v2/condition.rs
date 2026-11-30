@@ -15,7 +15,7 @@
 //! A number parameter compares by `<`, `<=`, `>` and `>=` with a number or another number parameter;
 //! `==` on numbers is refused, since two numbers that ought to agree seldom do. A truth parameter reads
 //! alone or compares by `==` and `!=`. A traversal mode compares by `==` and `!=` with a mode's name
-//! (`None`, `Climbing`, `Gliding`, `Swimming`). `finished` holds once the state's clip has played to its
+//! (`None`, `Climbing`, `Gliding`, `Swimming`, `Diving`). `finished` holds once the state's clip has played to its
 //! end, and `finished_at(p)` too, the next state starting its gait at phase `p`; that one says where
 //! the next state starts, so it stands only at the top, joined by `&&`, and once.
 

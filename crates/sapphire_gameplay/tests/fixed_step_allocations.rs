@@ -290,17 +290,22 @@ fn asking_where_the_water_is_does_not_allocate_from_the_first_tick() {
     assert!(wading.deepest > 0.4 && wading.deepest <= 0.6, "{}", wading.deepest);
 }
 
+/// The modes [`hold_modes`] holds: the ones the controller keeps on dry ground. The water's modes leave on the
+/// next step with no water at the feet, and which one is seen would rest on the order of `hold_modes` and the
+/// controller in the set, which the schedule doesn't fix; `swimming_and_its_rays_in_the_step_do_not_allocate_from_
+/// the_first_tick` holds those through the controller itself (M6 A19).
+const HELD_MODES: [TraversalMode; 3] = [TraversalMode::None, TraversalMode::Climbing, TraversalMode::Gliding];
+
 /// Puts every character in a traversal mode, a different one each half second and each its own, before the
 /// controllers run: what the traversal rows' modes will be, held in the step (M6 A14).
 fn hold_modes(mut ticks: Local<'_, u32>, mut controllers: Query<'_, '_, &mut CharacterController>) {
     *ticks += 1;
     for (index, mut controller) in controllers.iter_mut().enumerate() {
-        let modes = TraversalMode::ALL;
-        controller.state.traversal = modes[(*ticks as usize / 30 + index) % modes.len()];
+        controller.state.traversal = HELD_MODES[(*ticks as usize / 30 + index) % HELD_MODES.len()];
     }
 }
 
-/// Characters walking the mesh arena with every traversal mode held in turn (M6 A14), each step's checksum
+/// Characters walking the mesh arena with each dry-ground traversal mode held in turn (M6 A14), each step's checksum
 /// taken with them: holding a mode and hashing it allocate nothing, from the first step.
 #[test]
 fn traversal_modes_in_the_step_do_not_allocate_from_the_first_tick() {
@@ -310,14 +315,15 @@ fn traversal_modes_in_the_step_do_not_allocate_from_the_first_tick() {
     let (mut sim, actors) = characters(6);
     sim.add_combat_system(CombatSet::Movement, hold_modes);
     let ticks: Vec<TickActions> = (0..1200).map(|tick| mesh_arena::tick_actions(tick, &actors)).collect();
-    let mut held = [0_u32; 4];
+    let mut held = [0_u32; HELD_MODES.len()];
 
     let ((), counts) = alloc::count_in_scope(|| {
         for actions in &ticks {
             sim.step(actions);
             let _ = sim.checksum();
             for view in sim.actors() {
-                held[usize::from(view.controller.state.traversal.code())] += 1;
+                let at = HELD_MODES.iter().position(|&mode| mode == view.controller.state.traversal);
+                held[at.expect("only the held modes")] += 1;
             }
         }
     });
@@ -695,6 +701,105 @@ fn grappling_and_its_rays_in_the_step_do_not_allocate_from_the_first_tick() {
     }
     let first = sim.actor(heroines[0]).expect("alive").position;
     assert!(first.z > 10.0, "past the second anchor: {first}");
+}
+
+/// Two heroines swimming (M6 A19), from the first step, in a zone with a pool of water over a bed with a deck at
+/// its west side. Both fall in: one swims east, dives with a press of dodge, swims under, comes back up with
+/// another and swims west to the deck's side, where a press of jump climbs her out over it; the other treads water
+/// and swims round. The water's samples, the floor's rays, the dive, the surfacing and the climb out's probe and
+/// mantle allocate nothing, and the casts are counted: one ray a tick for each pair of feet under the surface.
+#[test]
+fn swimming_and_its_rays_in_the_step_do_not_allocate_from_the_first_tick() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let block = |id: u32, min: Vec3, max: Vec3| StaticCollider {
+        id: ColliderId(id),
+        shape: StaticShape::Convex(Shape::Box { half_extents: (max - min) * 0.5 }),
+        pose: Pose::at((min + max) * 0.5),
+        memberships: Group::World.mask(),
+    };
+    let statics = vec![
+        block(0, Vec3::new(-60.0, -4.0, -60.0), Vec3::new(60.0, -3.0, 60.0)),
+        block(1, Vec3::new(-60.0, -4.0, -60.0), Vec3::new(-6.0, 0.0, 60.0)),
+    ];
+    let mut sim = Simulation::new(SimConfig::default());
+    sim.set_physics_world(PhysicsWorld::new(statics, sim.body_capacity()).expect("builds")).expect("room");
+    let zone = ZoneDocument::from_ron(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 32.0), water: [
+            (name: "pool", shape: Lake(outline: [(-6.0, -40.0), (50.0, -40.0), (50.0, 40.0), (-6.0, 40.0)], height: -0.25)),
+        ]))"#,
+    )
+    .expect("a good zone");
+    let reflections = Some(sapphire_serialize::AssetId::from_bytes([0x77; 16]));
+    let geometry = ZoneGeometry { reflections, ..ZoneGeometry::default() };
+    let zone = zone.cook(geometry).expect("cooks").to_cooked().expect("archives");
+    let cast = ZoneCast { moves: &[], controller: None };
+    sim.set_zone(Zone::read(&zone).expect("reads"), cast, |_| None).expect("starts");
+    let set = sapphire_gameplay::replay::player_moves().expect("the heroine's moves");
+    let profile = set.movement().copied().unwrap_or_default();
+    let controller = Some(sim.add_controller_profile(&profile).expect("a good one"));
+    let moves = Some(sim.add_move_set(set));
+    let heroines = [0.0, 6.0].map(|x| {
+        let position = Vec3::new(x, 0.5, 0.0);
+        sim.spawn(ActorSpawn { position, moves, controller, ..ActorSpawn::default() }).expect("room")
+    });
+    let stick = sapphire_gameplay::Stick::new;
+    let (still, east, west, round) = (stick(0, 0), stick(127, 0), stick(-127, 0), stick(0, 64));
+    // Each leg: the tick it lasts until, its stick, and the button it presses on its first tick.
+    let none = Buttons::NONE;
+    let swimmer = [
+        (60, still, none),
+        (150, east, none),
+        (260, still, Buttons::DODGE),
+        (330, west, none),
+        (400, still, Buttons::DODGE),
+        (640, west, none),
+        (660, west, Buttons::JUMP),
+        (900, still, none),
+    ];
+    let treader = [(200, still, none), (500, round, none), (900, east, none)];
+    let at = |legs: &[(u32, sapphire_gameplay::Stick, Buttons)], tick: u32| {
+        let index = legs.iter().position(|(until, ..)| tick < *until).expect("a leg");
+        let (_, stick, press) = legs[index];
+        let first = index.checked_sub(1).map_or(0, |before| legs[before].0);
+        let buttons = if tick == first { press } else { Buttons::NONE };
+        ActorActions { buttons, stick }
+    };
+    let ticks: Vec<TickActions> = (0..900)
+        .map(|tick| {
+            let mut actions = TickActions::NEUTRAL;
+            actions.set(heroines[0], at(&swimmer, tick)).expect("room");
+            actions.set(heroines[1], at(&treader, tick)).expect("room");
+            actions
+        })
+        .collect();
+
+    let (mut swum, mut dived) = (0_u32, 0_u32);
+    let ((), counts) = alloc::count_in_scope(|| {
+        for actions in &ticks {
+            sim.step(actions);
+            let _ = sim.checksum();
+            for heroine in heroines {
+                let state = sim.actor(heroine).expect("alive").controller.state;
+                swum += u32::from(state.traversal == TraversalMode::Swimming);
+                dived += u32::from(state.traversal == TraversalMode::Diving);
+            }
+        }
+    });
+
+    assert_eq!(counts.allocations, 0, "900 steps allocated {} times", counts.allocations);
+    assert_eq!(sim.stats().allocations, 0, "and the stat agrees");
+    let stats = sim.stats();
+    assert_eq!((stats.swims_started, stats.dives_started), (2, 1), "{stats:?}");
+    assert!(stats.mantles_started >= 1, "a climb out: {stats:?}");
+    assert!(swum > 1000 && dived > 60, "{swum} ticks swimming, {dived} diving");
+    // A ray a tick for each pair of feet in the water, swimming or not yet: from the fall's first tick under
+    // the surface to the climb out.
+    assert!(stats.swim_casts >= u64::from(swum + dived) && stats.swim_casts <= 1800, "{stats:?}");
+    let out = sim.actor(heroines[0]).expect("alive");
+    assert!(out.position.x < -6.0 && out.position.y.abs() < 1e-3, "out on the deck: {}", out.position);
+    assert_eq!(sim.actor(heroines[1]).expect("alive").controller.state.traversal, TraversalMode::Swimming);
 }
 
 /// `count` different characters on the mesh arena.

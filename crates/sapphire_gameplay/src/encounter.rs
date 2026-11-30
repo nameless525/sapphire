@@ -36,7 +36,8 @@ use sapphire_math::Vec3;
 use sapphire_physics::{PhysicsWorld, WorldError};
 use sapphire_serialize::AssetId;
 use sapphire_zone::{
-    ArchivedEncounter, ArchivedWaveStart, ArchivedZone, CookedVolume, Encounter, MAX_TOKENS, ZoneError,
+    ArchivedCookedWaterVolume, ArchivedEncounter, ArchivedWaveStart, ArchivedZone, CookedVolume,
+    CookedWaterVolume, Encounter, MAX_TOKENS, ZoneError,
 };
 
 use crate::actors::{ActorId, ActorRequests, ActorSpawn, ActorTable};
@@ -426,6 +427,8 @@ pub struct SimZone {
     checkpoints: Checkpoints,
     /// Its grapple anchors (M6 A18), by ID: what a press in the air weighs ([`crate::traversal`]).
     anchors: Box<[Anchor]>,
+    /// Its water's bodies (M6 W2), by ID: what the controller asks at each character's feet (M6 A19).
+    water: Box<[CookedWaterVolume]>,
     stats: ZoneStats,
 }
 
@@ -472,6 +475,7 @@ impl SimZone {
             encounters: encounters.into_boxed_slice(),
             checkpoints: Checkpoints::new(simulation),
             anchors: simulation.anchors.iter().map(Anchor::of).collect(),
+            water: simulation.water.iter().map(ArchivedCookedWaterVolume::to_native).collect(),
             stats: ZoneStats::default(),
         })
     }
@@ -510,6 +514,13 @@ impl SimZone {
     #[must_use]
     pub fn anchors(&self) -> &[Anchor] {
         &self.anchors
+    }
+
+    /// Its water's bodies (M6 A19), in the zone's order, which is by ID: [`sapphire_zone::WaterVolumes::over`] asks
+    /// them, as the controller does at each character's feet.
+    #[must_use]
+    pub fn water(&self) -> &[CookedWaterVolume] {
+        &self.water
     }
 
     /// Its encounters, in the zone's order, which is by ID.

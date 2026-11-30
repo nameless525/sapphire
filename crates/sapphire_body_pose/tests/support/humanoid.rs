@@ -504,7 +504,7 @@ pub fn session(graph: &v2::AnimGraph) -> Vec<Step> {
         script.hold(40, moving_at(1.0, 0.0));
     }
     // Climbing and gliding (M6 A16b), for a graph that reads the controller's mode, so no graph frozen before it
-    // plays a frame more: hanging, up, along both ways, down, let go into a fall, a glide and down.
+    // plays a frame more: hanging, up, along both ways, down, let go into a fall, a glide and down; then a swim.
     let reads_mode = graph
         .parameters
         .iter()
@@ -526,6 +526,20 @@ pub fn session(graph: &v2::AnimGraph) -> Vec<Step> {
         script.hold(60, gliding);
         script.hold(10, LocomotionInput { grounded: false, ..moving_at(5.0, 0.0) });
         script.frame(1.0, LocomotionInput { landed: true, ..moving_at(2.0, 0.0) });
+        script.hold(20, STILL);
+        // Swimming (M6 A19): into the water at a walk, treading, a stroke, a dive, the drift and a stroke under,
+        // back up, and out onto the ground.
+        let swimming = |mode: v2::TraversalMode, speed: f32| LocomotionInput {
+            grounded: false,
+            traversal: mode,
+            ..moving_at(speed, 0.0)
+        };
+        script.hold(30, swimming(v2::TraversalMode::Swimming, 0.0));
+        script.hold(60, swimming(v2::TraversalMode::Swimming, 2.5));
+        script.hold(40, swimming(v2::TraversalMode::Diving, 0.0));
+        script.hold(60, swimming(v2::TraversalMode::Diving, 2.5));
+        script.hold(30, swimming(v2::TraversalMode::Swimming, 1.0));
+        script.hold(20, moving_at(1.0, 0.0));
         script.hold(20, STILL);
     }
     // A replacement under a moving character, and a cut.

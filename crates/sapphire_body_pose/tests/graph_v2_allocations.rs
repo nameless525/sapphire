@@ -126,13 +126,14 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
 }
 
 /// The content heroine's graph, which reads traversal's mode (M6 A16b): the session climbs, still and up, left,
-/// right and down, lets go, glides and lands, on presentation's maths and the fixed step's, with no allocation.
-/// Presentation and the fixed history's own player each play `climb` on every frame that climbs and `glide` on
-/// every one that glides, by their snapshots, so the fixed step's program reads the mode; against the same session
-/// with the mode left at `None`, the history's bytes are the same on every frame before the first that climbs and
-/// differ on every frame that climbs or glides. `graph/canonical.rs` pins the mode's own byte.
+/// right and down, lets go, glides and lands, then swims, dives and comes out (A19), on presentation's maths and
+/// the fixed step's, with no allocation. Presentation and the fixed history's own player each play `climb` on every
+/// frame that climbs, `glide` on every one that glides, `swim` on every one that swims and the dive's start or its
+/// cycle on every one that dives, by their snapshots, so the fixed step's program reads the mode; against the same
+/// session with the mode left at `None`, the history's bytes are the same on every frame before the first that
+/// climbs and differ on every frame in a mode. `graph/canonical.rs` pins the mode's own byte.
 #[test]
-fn the_content_heroine_climbs_and_glides_with_no_allocation_and_the_mode_in_her_history() {
+fn the_content_heroine_climbs_glides_and_swims_with_no_allocation_and_the_mode_in_her_history() {
     let (_, text) = humanoid::shipped()
         .into_iter()
         .find(|(name, _)| name == "lookdev/character/character.animgraph.ron")
@@ -147,7 +148,16 @@ fn the_content_heroine_climbs_and_glides_with_no_allocation_and_the_mode_in_her_
         steps.iter().filter(|step| step.input.locomotion.traversal == TraversalMode::Climbing).count();
     let gliding =
         steps.iter().filter(|step| step.input.locomotion.traversal == TraversalMode::Gliding).count();
-    assert!(climbing >= 100 && gliding >= 60, "the session climbs {climbing} frames and glides {gliding}");
+    let swimming = steps
+        .iter()
+        .filter(|step| {
+            matches!(step.input.locomotion.traversal, TraversalMode::Swimming | TraversalMode::Diving)
+        })
+        .count();
+    assert!(
+        climbing >= 100 && gliding >= 60 && swimming >= 200,
+        "the session climbs {climbing} frames, glides {gliding} and swims {swimming}"
+    );
     let source = fixture.source();
     let clips = source.as_slice();
     let history = || {
@@ -181,15 +191,21 @@ fn the_content_heroine_climbs_and_glides_with_no_allocation_and_the_mode_in_her_
             first.advance(stamp, step.input, step.turn).expect("a step forward");
             second.advance(stamp, modeless, step.turn).expect("a step forward");
             first.current().expect("it has stepped").1.debug_snapshot(&mut fixed);
-            let state = match mode {
-                TraversalMode::Climbing => Some("climb"),
-                TraversalMode::Gliding => Some("glide"),
-                _ => None,
+            let states: &[&str] = match mode {
+                TraversalMode::Climbing => &["climb"],
+                TraversalMode::Gliding => &["glide"],
+                TraversalMode::Swimming => &["swim"],
+                // The dive's start plays to its end, then the dive's cycle.
+                TraversalMode::Diving => &["dive_start", "dive"],
+                TraversalMode::None => &[],
             };
-            if let Some(state) = state {
+            if !states.is_empty() {
                 for (who, snapshot) in [("presentation", &snapshot), ("the fixed step", &fixed)] {
-                    let playing = snapshot.layers().iter().any(|layer| layer.state == Name::new(state));
-                    assert!(playing, "frame {frame}: {who} plays {state}: {snapshot:?}");
+                    let playing = snapshot
+                        .layers()
+                        .iter()
+                        .any(|layer| states.iter().any(|state| layer.state == Name::new(state)));
+                    assert!(playing, "frame {frame}: {who} plays {states:?}: {snapshot:?}");
                 }
             }
             for (history, out) in [&first, &second].into_iter().zip(bytes.iter_mut()) {

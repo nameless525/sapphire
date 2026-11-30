@@ -388,7 +388,10 @@ mod tests {
             ("combat/hero/hero.animgraph.ron", [7, 3, 5, 0]),
             ("combat/lancer/lancer.animgraph.ron", [6, 2, 3, 0]),
             ("combat/wren/wren.animgraph.ron", [7, 3, 5, 0]),
-            ("lookdev/character/character.animgraph.ron", [11, 3, 10, 7]),
+            // A19's swim: a pose op for each of `swim`, `dive_start` and `dive`, and 13 condition ops from
+            // `swim`, the most of any state's transitions: `mode == Diving` (1), `mode != Swimming && mode !=
+            // Diving && grounded` (7) and `mode != Swimming && mode != Diving` (5).
+            ("lookdev/character/character.animgraph.ron", [11, 3, 13, 13]),
         ];
         for (name, expected) in pinned {
             let found = costs.iter().find(|(path, _)| path == name).unwrap_or_else(|| panic!("{name} ships"));
@@ -406,10 +409,30 @@ mod tests {
         let graph = v2::AnimGraph::from_document(std::str::from_utf8(&bytes).expect("UTF-8")).expect("reads");
         let none = v2::TransitionRules::default();
         let rebound = v2::TransitionRules { rebound: true, ..none };
+        // The swim's own rule (M6 A19): each entry into a synced cycle of the water's starts it at phase 0.
+        let cycle = v2::TransitionRules { starts_cycle: true, ..none };
         // Traversal's transitions come first (M6 A16b): each keys on the controller's traversal `mode`,
-        // which v1 had no condition for, so none carries a rule, and the first that holds wins over the
-        // ground's own.
+        // which v1 had no condition for, so none carries a rule but the swim's entries' `starts_cycle`, and
+        // the first that holds wins over the ground's own. The water's lead (M6 A19): `mode` is one value, so
+        // a swim's and a climb's never hold together and their order is free; ahead of the ground's and the
+        // glide's they must be, since a swimmer is off the ground (`ground -> air` on `!grounded`) and out of
+        // a glide (`glide -> air` on `mode != Gliding`), either of which would otherwise take her first. Into
+        // the water from each state she can come in from starts the swim's cycle; the dive's start is one
+        // clip, so entering it starts none; out of the water starts none of the ground's or the air's.
         let expected = [
+            ("ground", "swim", cycle),
+            ("jump_prepare", "swim", cycle),
+            ("air", "swim", cycle),
+            ("land", "swim", cycle),
+            ("glide", "swim", cycle),
+            ("swim", "dive_start", none),
+            ("dive_start", "dive", cycle),
+            ("dive_start", "swim", cycle),
+            ("dive", "swim", cycle),
+            ("swim", "ground", none),
+            ("swim", "air", none),
+            ("dive_start", "air", none),
+            ("dive", "air", none),
             ("ground", "climb", none),
             ("jump_prepare", "climb", none),
             ("air", "climb", none),

@@ -303,7 +303,10 @@ impl Simulation {
         *world.resource_mut::<CurrentActions>() = CurrentActions::default();
         *world.resource_mut::<MoveStats>() = MoveStats::default();
         *world.resource_mut::<TraversalStats>() = TraversalStats::default();
-        world.resource_mut::<CharacterWorld>().climb_casts = 0;
+        let mut characters = world.resource_mut::<CharacterWorld>();
+        characters.climb_casts = 0;
+        characters.swim_casts = 0;
+        characters.swims_started = 0;
         *world.resource_mut::<CueQueue>() = CueQueue::default();
         world.resource_mut::<HitQuery>().reset();
         world.resource_mut::<AppliedHits>().0.clear();
@@ -1090,7 +1093,11 @@ impl Simulation {
         stats.grapple_casts = traversal.grapple_casts;
         stats.grapples_started = traversal.grapples_started;
         stats.grapples_refused = traversal.grapples_refused;
-        stats.climb_casts = traversal.climb_casts + world.resource::<CharacterWorld>().climb_casts;
+        stats.dives_started = traversal.dives_started;
+        let characters = world.resource::<CharacterWorld>();
+        stats.climb_casts = traversal.climb_casts + characters.climb_casts;
+        stats.swim_casts = characters.swim_casts;
+        stats.swims_started = characters.swims_started;
         let cues = world.resource::<CueQueue>();
         stats.cues_published = cues.published();
         stats.cues_dropped = cues.dropped();

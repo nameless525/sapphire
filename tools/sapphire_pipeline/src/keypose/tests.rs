@@ -630,7 +630,7 @@ fn locomotions_documents_stay_inside_the_characters_bounds() {
     tree.sources.retain(|path| path.to_string_lossy().ends_with(".keypose.ron"));
     tree.sidecars.retain(|path| path.to_string_lossy().ends_with(".keypose.ron.meta"));
     let sources = meta::resolve(&tree, true).expect("all keypose sources have unique asset IDs");
-    let mut named = 0;
+    let (mut named, mut over) = (0, Vec::new());
     for clip in LocomotionBounds::clips().iter().filter(|clip| clip.clip.is_none()) {
         let source = sources
             .assets
@@ -641,9 +641,13 @@ fn locomotions_documents_stay_inside_the_characters_bounds() {
         let ticks = Clip::read(&cooked.clip).expect("a valid clip").ticks.to_native();
         let reach =
             (0..=ticks).step_by(2).map(|tick| gate.reach(&cooked.model(tick as f32))).fold(0.0, f32::max);
-        assert!(reach <= gate.radius, "{}: the skin reaches {reach} of {}", clip.name, gate.radius);
+        // Every clip is read before failing: stopping at the first hid that a later one was out too (M6 A19).
+        if reach > gate.radius {
+            over.push(format!("{} reaches {reach}", clip.name));
+        }
         named += 1;
     }
+    assert!(over.is_empty(), "the skin leaves the sphere of {}: {}", gate.radius, over.join(", "));
     assert!(named >= 1, "{named}");
 }
 

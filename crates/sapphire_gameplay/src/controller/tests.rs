@@ -568,7 +568,8 @@ fn every_profile_field_is_in_its_hash() {
 }
 
 /// A character's traversal mode is held from tick to tick and in the checksum (M6 A14), each mode its own,
-/// and a teleport starts it over as a spawn does.
+/// and a teleport starts it over as a spawn does. The water's modes (M6 A19) are held only in water, so with none
+/// here a step takes them out: each is in the checksum as it's set.
 #[test]
 fn the_traversal_mode_is_held_and_in_the_checksum() {
     let checksum_in = |mode: TraversalMode| {
@@ -578,10 +579,12 @@ fn the_traversal_mode_is_held_and_in_the_checksum() {
         sim.step(&TickActions::NEUTRAL);
         let target = entity(&sim, actors[1]);
         sim.ecs_mut().world_mut().get_mut::<CharacterController>(target).unwrap().state.traversal = mode;
+        let set = sim.checksum();
         sim.step(&run_right(actors[0]));
         let held = sim.world().get::<CharacterController>(target).unwrap().state.traversal;
-        assert_eq!(held, mode, "a step keeps it");
-        sim.checksum()
+        let kept = if in_water(mode) { TraversalMode::None } else { mode };
+        assert_eq!(held, kept, "a step keeps it, out of water");
+        set
     };
     let checksums = TraversalMode::ALL.map(checksum_in);
     for (index, checksum) in checksums.iter().enumerate() {

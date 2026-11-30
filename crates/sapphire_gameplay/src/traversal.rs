@@ -2,7 +2,7 @@
 //! starts a mantle onto it or a vault over it, in place of the jump. Climbing's presses (M6 A16a): a climbable
 //! face in front of it grabbed, let go of, and topped out over by a mantle. And gliding's (M6 A17): a glide opened
 //! in the air high enough, and dropped. And grappling's (M6 A18): a zone's anchor in reach grappled, swung from
-//! and let go of.
+//! and let go of. And swimming's (M6 A19): a dive, its return to the surface, and a climb out over a side.
 //!
 //! # What finds a ledge
 //!
@@ -124,6 +124,27 @@
 //! So a press weighs at most [`sapphire_zone::anchors::MAX_ANCHORS`] anchors by arithmetic and costs at most
 //! [`GRAPPLE_RAYS`] rays, or none if none passes: [`crate::SimStats::grapple_casts`] counts them. A zone with no anchors costs nothing.
 //!
+//! # Swimming (M6 A19)
+//!
+//! The controller takes a fighter into the water and out of it ([`crate::TraversalMode::Swimming`], by depth: the
+//! controller's docs). Its presses in the water are read here, for any fighter swimming (a set needs no traversal
+//! moves to dive), and nothing else of `climb_and_glide`'s is:
+//!
+//! - **A climb out:** jump at the surface is `find_ledges`' press, as on the ground, from where it floats: the
+//!   probe's face ray at the lowest ledge's height over its feet, its top within the mantle heights, so a pool's
+//!   side up to `mantle_high`'s height over the feet held under the surface takes a mantle out over it. A press
+//!   with no ledge in front does nothing: nobody jumps in water.
+//! - **A dive:** dodge at the surface, with its stamina not spent, enters [`crate::TraversalMode::Diving`]; the
+//!   controller swims it down toward the floor. Why dodge: no binding is added, and nobody dodges in water (a
+//!   swimmer's intents are dropped by `moves`' `settle_cancels`, so no move starts).
+//!   [`crate::SimStats::dives_started`] counts them.
+//! - **Surfacing:** dodge or jump under the surface: back to `Swimming`, and the controller swims it up to its
+//!   line. Stamina's end surfaces it too (the controller's).
+//!
+//! None of these casts but the climb out, whose probe is the ledge's, counted in `ledge_casts`. A party won't
+//! swap a swimmer out (A16a's rule for any mode), and a defeat in the water ends the swim: `move_characters` asks
+//! no water for the defeated.
+//!
 //! # Drawing the probes (M6 A20)
 //!
 //! What a press would find is presentation's to show, through the same functions the systems call, on the
@@ -151,8 +172,8 @@ use crate::TraversalMode;
 use crate::actions::{Buttons, Controls};
 use crate::actors::ActorTable;
 use crate::controller::{
-    CharacterController, CharacterWorld, GroundMode, Lip, ResolvedProfile, actor_body, drop_glide, grab,
-    let_go, open_glide, wants_up,
+    CharacterController, CharacterWorld, ControllerState, GroundMode, Lip, ResolvedProfile, actor_body,
+    drop_glide, grab, in_water, let_go, open_glide, wants_up,
 };
 pub use crate::controller::{climbable_face, hand_reach, hands, into_face};
 use crate::encounter::SimZone;
@@ -407,6 +428,7 @@ pub(crate) struct TraversalStats {
     pub(crate) grapple_casts: u64,
     pub(crate) grapples_started: u64,
     pub(crate) grapples_refused: u64,
+    pub(crate) dives_started: u64,
 }
 
 /// What a ledge's rays and a glide's opening ray meet: static scenery is a ledge; characters and blockers aren't.
@@ -607,7 +629,8 @@ pub(crate) fn find_ledges(
             || fighter.is_defeated()
             || runner.is_running()
             || runner.forced.is_some()
-            || controller.state.mode != GroundMode::Grounded
+            || !(controller.state.mode == GroundMode::Grounded
+                || controller.state.traversal == TraversalMode::Swimming)
             || clock.0.last_delta() == SimDuration::ZERO
         {
             continue;
@@ -695,6 +718,10 @@ pub(crate) fn climb_and_glide(
             continue;
         }
         let pressed = controls.pressed().contains(Buttons::JUMP);
+        if in_water(controller.state.traversal) {
+            swim_press(controls.pressed(), &characters, &library, &runner, &mut controller, &mut stats);
+            continue;
+        }
         let Some(hold) = controller.state.climb else {
             let free = matches!(controller.state.traversal, TraversalMode::None | TraversalMode::Gliding);
             let anchors = zone.as_deref().map_or(&[][..], SimZone::anchors);
@@ -785,7 +812,7 @@ fn grab_ahead(
     stats: &mut TraversalStats,
 ) -> bool {
     let Some((profile, ..)) = climber(characters, library, runner, controller) else { return false };
-    if spent(profile, controller) {
+    if spent(profile, &controller.state) {
         return false;
     }
     let (from, forward, reach) = grab_ray(profile, transform.position, transform.yaw);
@@ -801,9 +828,9 @@ fn grab_ahead(
     true
 }
 
-/// Whether a fighter's stamina is spent, so it can neither grab a face nor open a glide.
-fn spent(profile: &ResolvedProfile, controller: &CharacterController) -> bool {
-    profile.stamina().is_some_and(|stamina| controller.state.stamina_spent >= stamina)
+/// Whether a fighter's stamina is spent, so it can neither grab a face, open a glide nor dive.
+fn spent(profile: &ResolvedProfile, state: &ControllerState) -> bool {
+    profile.stamina().is_some_and(|stamina| state.stamina_spent >= stamina)
 }
 
 /// A press in the air that grabbed nothing (M6 A18): the best anchor in reach, if one is in sight, starts the set's
@@ -846,6 +873,32 @@ fn grapple_press(
     false
 }
 
+/// A swimmer's press (M6 A19): dodge at the surface dives, unless its stamina is spent; jump or dodge under it
+/// surfaces. Jump at the surface was the ledge probe's ([`find_ledges`]). Casts nothing.
+fn swim_press(
+    pressed: Buttons,
+    characters: &CharacterWorld,
+    library: &MoveLibrary,
+    runner: &MoveRunner,
+    controller: &mut CharacterController,
+    stats: &mut TraversalStats,
+) {
+    match controller.state.traversal {
+        TraversalMode::Swimming if pressed.contains(Buttons::DODGE) => {
+            let spawned = controller.profile().and_then(|profile| characters.profile(profile));
+            let profile = runner.set().and_then(|set| library.movement(set)).or(spawned);
+            if profile.is_some_and(|profile| !spent(profile, &controller.state)) {
+                controller.state.traversal = TraversalMode::Diving;
+                stats.dives_started += 1;
+            }
+        }
+        TraversalMode::Diving if pressed.contains(Buttons::DODGE) || pressed.contains(Buttons::JUMP) => {
+            controller.state.traversal = TraversalMode::Swimming;
+        }
+        _ => {}
+    }
+}
+
 /// A press that grabbed nothing: in a glide it drops it, and in the air high enough, for a set that names
 /// traversal moves, it opens one. Counts the opening's ray.
 fn glide_press(
@@ -870,7 +923,7 @@ fn glide_press(
     }
     let Some(spawned) = controller.profile().and_then(|profile| characters.profile(profile)) else { return };
     let profile = library.movement(set).unwrap_or(spawned);
-    if spent(profile, controller) {
+    if spent(profile, &controller.state) {
         return;
     }
     stats.glide_casts += 1;

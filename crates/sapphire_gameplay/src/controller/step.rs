@@ -5,6 +5,7 @@ use sapphire_physics::{
     BodyId, Group, HitTarget, MoveHit, MoveOptions, PhysicsWorld, Pose, QueryFilter, WorldError,
 };
 use sapphire_time::SimDuration;
+use sapphire_zone::WaterSample;
 
 use super::profile::ResolvedProfile;
 use super::{
@@ -13,7 +14,7 @@ use super::{
     REBOUND_JUMP_PREPARATION, REBOUND_MIN_LANDING_SPEED, STANDING_JUMP_MAX_SPEED, STANDING_JUMP_PREPARATION,
     TraversalMode,
 };
-use super::{climb, glide};
+use super::{climb, glide, swim};
 use crate::movement::ActorTransform;
 
 /// Moves one tick may make, each after turning along what the last one hit.
@@ -58,6 +59,11 @@ fn ground_filter() -> QueryFilter {
 /// **In a glide** ([`TraversalMode::Gliding`] in the air, M6 A17), it sinks steadily and the stick steers it, as
 /// the module `glide`'s docs say, until it lands, a move takes the stick or its stamina runs out. A press of jump
 /// drops it into a fall, which [`crate::traversal`] reads too.
+///
+/// **In water** ([`ControllerInput::water`] at the feet, M6 A19), deep enough, unless a move owns its height (a
+/// flight move), it swims at the surface or under it ([`TraversalMode::Swimming`], [`TraversalMode::Diving`]), as
+/// the module `swim`'s docs say, until the water is too shallow, it's out of it, or a move owns its height (the
+/// mantle out); a hit's reaction swims on. It never jumps there.
 pub fn step_controller(
     world: &mut PhysicsWorld,
     body: BodyId,
@@ -90,7 +96,8 @@ pub(super) fn step_counting(
     state.events = ControllerEvents::default();
     if delta == SimDuration::ZERO {
         // On a face a press is a let-go's, which a frozen clock doesn't take, as it takes no ledge's.
-        state.jump_waiting |= input.jump && input.drive.locomotion && state.climb.is_none();
+        state.jump_waiting |=
+            input.jump && input.drive.locomotion && state.climb.is_none() && !swim::in_water(state.traversal);
         return Ok(());
     }
     if let Some(hold) = state.climb {
@@ -101,6 +108,9 @@ pub(super) fn step_counting(
         }
         // A move has taken the stick, or the climb let go: from here it's in the air.
         climb::let_go(state);
+    }
+    if let Some(water) = in_water(state, profile, world, body, input, delta)? {
+        return swim_tick(world, body, transform, state, profile, input, &water, delta);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
     if gliding && (!input.drive.locomotion || glide::tires(state, profile, delta)) {
@@ -197,6 +207,83 @@ pub(super) fn step_counting(
         // Stamina comes back whole on the ground: there is no rate of recovery (M6 A16a).
         state.stamina_spent = SimDuration::ZERO;
     }
+    Ok(())
+}
+
+/// Settles whether a tick swims (M6 A19), from the water at the feet as it starts: into it, deep enough and not
+/// on a face; out of it, too shallow, out of the water, or with a move that owns the height (the mantle out, a
+/// flight move); and a dive's end with its stamina. Any other move (a hit's reaction) swims on, and comes in alike:
+/// a blow that knocks her into the pool swims her at once. A defeated body has no water (`move_characters` asks
+/// none for it). The water the tick swims in, if it does.
+fn in_water(
+    state: &mut ControllerState,
+    profile: &ResolvedProfile,
+    world: &PhysicsWorld,
+    body: BodyId,
+    input: &ControllerInput,
+    delta: SimDuration,
+) -> Result<Option<WaterSample>, WorldError> {
+    let water = input.water.filter(|_| input.drive.gravity);
+    if swim::in_water(state.traversal) {
+        let Some(water) = water.filter(|water| swim::stays(water, profile)) else {
+            swim::leave(state);
+            return Ok(None);
+        };
+        if state.traversal == TraversalMode::Diving && swim::tires(state, profile, delta) {
+            // Out of breath: it comes back up.
+            state.traversal = TraversalMode::Swimming;
+        }
+        return Ok(Some(water));
+    }
+    if state.climb.is_some() || !matches!(state.traversal, TraversalMode::None | TraversalMode::Gliding) {
+        return Ok(None);
+    }
+    let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
+    let feet = pose.position.y - profile.feet_to_center().y;
+    let rising = state.velocity.y;
+    Ok(water.filter(|water| swim::enters(water, feet, rising, profile)).inspect(|_| swim::enter(state)))
+}
+
+/// A tick in water (M6 A19): the swim's velocity, one slide along what it meets, and the facing toward the stick.
+/// With a move on the stick (a hit's reaction) the move's table carries her across and the stick is dropped, while
+/// the water still holds her to her line: no gravity pulls a swimmer.
+#[allow(clippy::too_many_arguments, reason = "step_controller's, and the water")]
+fn swim_tick(
+    world: &mut PhysicsWorld,
+    body: BodyId,
+    transform: &mut ActorTransform,
+    state: &mut ControllerState,
+    profile: &ResolvedProfile,
+    input: &ControllerInput,
+    water: &WaterSample,
+    delta: SimDuration,
+) -> Result<(), WorldError> {
+    let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
+    let dt = delta.as_secs_f32();
+    let moved = !input.drive.locomotion;
+    let stick = if !moved && input.stick.is_finite() { input.stick } else { Vec2::ZERO };
+    let feet = pose.position.y - profile.feet_to_center().y;
+    state.mode = GroundMode::Airborne;
+    state.velocity = swim::velocity(state, profile, water, stick, feet, dt);
+    let mut motion = state.velocity * dt;
+    if moved {
+        let table = sanitized(&input.drive).root_motion;
+        state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
+        motion = Vec3::new(table.x, motion.y, table.z);
+    }
+    let mut tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
+    tick.slide(state, motion, false)?;
+    if stick != Vec2::ZERO {
+        let want = Vec3::new(stick.x, 0.0, stick.y);
+        transform.yaw =
+            det::turn_towards(transform.yaw, det::yaw_of_direction(want), profile.turn_rate() * dt);
+    }
+    let rotation = det::quat_from_rotation_y(transform.yaw);
+    if rotation != tick.rotation {
+        tick.rotation = rotation;
+        tick.place(tick.center)?;
+    }
+    transform.position = tick.center - profile.feet_to_center();
     Ok(())
 }
 

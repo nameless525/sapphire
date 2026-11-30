@@ -109,7 +109,8 @@ pub struct ControllerProfile {
     pub swim_depth: f32,
     /// Speed through water, in m/s.
     pub swim_speed: f32,
-    /// How long, in seconds, a character climbs, glides or swims before it must rest. `None`, the default,
+    /// How long, in seconds, a character climbs, glides or dives before it must rest (a swim at the surface costs
+    /// none, A19). `None`, the default,
     /// is no stamina at all: traversal never tires.
     pub stamina: Option<f32>,
 }
@@ -127,13 +128,15 @@ pub enum TraversalMode {
     Climbing = 1,
     /// Sinking steadily, from a fall above [`ControllerProfile::glide_min_height`] (A17).
     Gliding = 2,
-    /// In water deeper than [`ControllerProfile::swim_depth`] of its height (A19).
+    /// In water deeper than [`ControllerProfile::swim_depth`] of its height (A19), at the surface.
     Swimming = 3,
+    /// Swimming under the surface, down toward the floor and back up, from a dive (A19).
+    Diving = 4,
 }
 
 impl TraversalMode {
     /// Every mode, in [`Self::code`]'s order.
-    pub const ALL: [Self; 4] = [Self::None, Self::Climbing, Self::Gliding, Self::Swimming];
+    pub const ALL: [Self; 5] = [Self::None, Self::Climbing, Self::Gliding, Self::Swimming, Self::Diving];
 
     /// Its number, as the checksum writes it and a compiled graph compares it.
     #[must_use]
@@ -149,6 +152,7 @@ impl TraversalMode {
             Self::Climbing => "Climbing",
             Self::Gliding => "Gliding",
             Self::Swimming => "Swimming",
+            Self::Diving => "Diving",
         }
     }
 }
@@ -630,8 +634,11 @@ mod tests {
     #[test]
     fn traversal_modes_keep_their_numbers() {
         let codes = TraversalMode::ALL.map(TraversalMode::code);
-        assert_eq!(codes, [0, 1, 2, 3]);
-        assert_eq!(TraversalMode::ALL.map(TraversalMode::name), ["None", "Climbing", "Gliding", "Swimming"]);
+        assert_eq!(codes, [0, 1, 2, 3, 4]);
+        assert_eq!(
+            TraversalMode::ALL.map(TraversalMode::name),
+            ["None", "Climbing", "Gliding", "Swimming", "Diving"]
+        );
         assert_eq!(TraversalMode::default(), TraversalMode::None);
     }
 

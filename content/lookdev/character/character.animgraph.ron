@@ -243,6 +243,28 @@
                 name: "grapple",
                 source: "ce38765e-5650-4de3-b232-4a58af585871",
             ),
+            // Swimming (M6 A19): treading water and the stroke at the surface, the dive, and the drift and the
+            // stroke under it.
+            (
+                name: "swim_tread",
+                source: "7d1c3a52-5f0e-4b8e-9a61-2c4f8e0b6d13",
+            ),
+            (
+                name: "swim_surface",
+                source: "b2e94f07-31c6-4d5a-8f2e-6a0d9c7e1b48",
+            ),
+            (
+                name: "swim_dive",
+                source: "4f6a2c19-8e3b-47d0-b5c1-9e2d7a3f0c65",
+            ),
+            (
+                name: "swim_drift",
+                source: "e8305b7c-1d94-4a6f-a2e8-5c3b9f1d7e20",
+            ),
+            (
+                name: "swim_under",
+                source: "91c7e4d2-6b0a-4f35-8d19-3a5e2c8b4f76",
+            ),
             // Cutscene poses (`content/zones/`, M3 Q3), which a timeline's character track plays.
             (
                 name: "court_guard",
@@ -425,6 +447,59 @@
                             looping: true,
                         ),
                     ),
+                    // Swimming at the surface (M6 A19): treading water still, the stroke keyed at the controller's
+                    // 2.5 m/s and synced by phase, its cycle starting with the swim.
+                    (
+                        name: "swim",
+                        plays: Blend2D((
+                            x: "velocity_x",
+                            y: "velocity_z",
+                            samples: [
+                                (
+                                    clip: "swim_tread",
+                                    at: (0.0, 0.0),
+                                    phase: 0.0,
+                                    sync: false,
+                                ),
+                                (
+                                    clip: "swim_surface",
+                                    at: (0.0, 2.5),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                            ],
+                            rate: (0.5, 1.6),
+                        )),
+                    ),
+                    // The dive, tipping her under, then the drift and the stroke under the surface.
+                    (
+                        name: "dive_start",
+                        plays: Clip(
+                            clip: "swim_dive",
+                        ),
+                    ),
+                    (
+                        name: "dive",
+                        plays: Blend2D((
+                            x: "velocity_x",
+                            y: "velocity_z",
+                            samples: [
+                                (
+                                    clip: "swim_drift",
+                                    at: (0.0, 0.0),
+                                    phase: 0.0,
+                                    sync: false,
+                                ),
+                                (
+                                    clip: "swim_under",
+                                    at: (0.0, 2.5),
+                                    phase: 0.0,
+                                    sync: true,
+                                ),
+                            ],
+                            rate: (0.5, 1.6),
+                        )),
+                    ),
                     (
                         name: "land",
                         plays: Landing((
@@ -450,6 +525,112 @@
                     ),
                 ],
                 transitions: [
+                    // Into the water from wherever she comes in (M6 A19): by a walk, a fall or a glide. Each
+                    // starts the swim's own cycle (`starts_cycle`), whatever the gait before it.
+                    (
+                        from: "ground",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "jump_prepare",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "air",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "land",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "glide",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "swim",
+                        to: "dive_start",
+                        when: "mode == Diving",
+                        decay: 6,
+                    ),
+                    (
+                        from: "dive_start",
+                        to: "dive",
+                        when: "finished",
+                        decay: 6,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "dive_start",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 10,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    (
+                        from: "dive",
+                        to: "swim",
+                        when: "mode == Swimming",
+                        decay: 12,
+                        rules: (
+                            starts_cycle: true,
+                        ),
+                    ),
+                    // Out of the water: onto the ground up a sloping bed, or into the air (a climb out's mantle, a
+                    // defeat).
+                    (
+                        from: "swim",
+                        to: "ground",
+                        when: "mode != Swimming && mode != Diving && grounded",
+                        decay: 8,
+                    ),
+                    (
+                        from: "swim",
+                        to: "air",
+                        when: "mode != Swimming && mode != Diving",
+                        decay: 8,
+                    ),
+                    (
+                        from: "dive_start",
+                        to: "air",
+                        when: "mode != Swimming && mode != Diving",
+                        decay: 8,
+                    ),
+                    (
+                        from: "dive",
+                        to: "air",
+                        when: "mode != Swimming && mode != Diving",
+                        decay: 8,
+                    ),
                     // Onto a face and into a glide from wherever she is: before the air's, since a climber's feet
                     // are off the ground.
                     (
@@ -827,6 +1008,8 @@
         events: [
             (name: "footstep_left", from: Foot((foot: Left, contact: Down))),
             (name: "footstep_right", from: Foot((foot: Right, contact: Down))),
+            // A stroke's sweep, at the surface or under it (M6 A19): what W5 turns into rings.
+            (name: "swim_stroke", from: Clip("stroke")),
         ],
     ),
 )

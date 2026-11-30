@@ -1,5 +1,5 @@
-"""Write the heroine's traversal clips (M6 A16b): the climb's hang and cycles, the glide, the mantles, the vault and
-the grapple (M6 A18).
+"""Write the heroine's traversal clips (M6 A16b): the climb's hang and cycles, the glide, the mantles, the vault,
+the grapple (M6 A18) and the swim's (M6 A19).
 
 usage: traversal.py [--write] [<clip> ...]
 
@@ -13,6 +13,12 @@ are posed in the move's start space against the root the move's own table keys (
 read here, never written), then carried into the model's space, so the hands meet the ledge the table was keyed
 for while the table drives the root. The grapple is posed the same way against its table, keyed for an anchor
 `GRAPPLE_ANCHOR` ahead and over the feet: the pull reaches for it and the swing hangs from it, the hands on it.
+
+The swim's play in place over the feet, which the controller holds a line under the surface (`swim_depth` of her
+height): treading water upright, a breaststroke at the surface with the trunk laid forward so the head stays out,
+and under it a drift and a stroke laid nearly flat, with the dive that tips her from one to the other. A stroke's
+cycle is keyed at the controller's `swim_speed`, and its sidecar places a `stroke` event where the arms start their
+sweep, which the graph's `swim_stroke` sends to presentation.
 
 The face a climber holds is `WALL` ahead of the root in the model's space: the capsule's radius and the hold's gap
 of two skins. Held hands are keyed `WRIST_OFF` off it with the palm flat on it, shoes `TOE_OFF`, and reaching ones
@@ -46,6 +52,16 @@ SOURCES = {
     'mantle_high': '340f12a1-6eef-41a2-b9d3-598718c474b5',
     'vault': '2d0522dd-72a9-4cf2-83d2-dbaf5d94f6f3',
     'grapple': 'ce38765e-5650-4de3-b232-4a58af585871',
+    'swim_tread': '7d1c3a52-5f0e-4b8e-9a61-2c4f8e0b6d13',
+    'swim_surface': 'b2e94f07-31c6-4d5a-8f2e-6a0d9c7e1b48',
+    'swim_dive': '4f6a2c19-8e3b-47d0-b5c1-9e2d7a3f0c65',
+    'swim_drift': 'e8305b7c-1d94-4a6f-a2e8-5c3b9f1d7e20',
+    'swim_under': '91c7e4d2-6b0a-4f35-8d19-3a5e2c8b4f76',
+}
+# The clips whose sidecars place events: (tick, name) each.
+EVENTS = {
+    'swim_surface': [(0, 'stroke')],
+    'swim_under': [(0, 'stroke')],
 }
 SIDECAR = """(
     type: "sapphire::assets::AssetMeta",
@@ -58,6 +74,30 @@ SIDECAR = """(
     ),
 )
 """
+
+SIDECAR_EVENTS = """(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "%s",
+        importer: KeyPose((
+            rig: "%s",
+            events: [
+%s            ],
+        )),
+    ),
+)
+"""
+
+
+def sidecar(name):
+    """A clip's sidecar: its source and rig, and the events it places, if any."""
+    events = EVENTS.get(name)
+    if not events:
+        return SIDECAR % (SOURCES[name], RIG)
+    rows = ''.join(f'                (tick: {tick}, name: "{event}"),\n' for tick, event in events)
+    return SIDECAR_EVENTS % (SOURCES[name], RIG, rows)
+
 
 # The player's moves document, A15's: the profile and the moves' root tables are read from it, never written.
 MOVES = Path(REPO, 'content/combat/player/player.moves.ron')
@@ -432,13 +472,153 @@ def grapple():
     return m
 
 
-BUILDERS = (climb_hang, climb_up, climb_down, climb_left, climb_right, glide, mantle_low, mantle_high, vault, grapple)
+# ---------------------------------------------------------------- swimming
+# A stroke's cycle, in ticks: at the swim's 2.5 m/s it carries her 2 m.
+STROKE = 48
+
+
+def trunk(pitch):
+    """The trunk laid forward by `pitch` degrees about the hips: (along it toward the head, out of the chest)."""
+    a = math.radians(pitch)
+    return (0.0, math.cos(a), math.sin(a)), (0.0, -math.sin(a), math.cos(a))
+
+
+def swim_body(pitch, sway=0.0):
+    """The trunk's turns laid forward by `pitch`: most at the hips, the rest up the spine."""
+    return dict(Hips=(pitch * 0.8, 0, sway), Spine=(pitch * 0.1, 0, -sway * 0.5), Chest=(pitch * 0.1, 0, 0),
+                UpperChest=(0, 0, 0))
+
+
+def eased(path, w):
+    """`path`'s values at `w`, (w, values) keys eased between."""
+    for (w0, a), (w1, b) in zip(path, path[1:]):
+        if w <= w1:
+            t = 0.5 - 0.5 * math.cos(math.pi * (w - w0) / (w1 - w0))
+            return tuple(u + (v - u) * t for u, v in zip(a, b))
+    return path[-1][1]
+
+
+# A breaststroke's wrists from the shoulders, (along the trunk, out of the chest, out to the side) at its keys:
+# reaching ahead, swept out and back, drawn in under the chin, and shot ahead again.
+STROKE_ARMS = ((0.0, (0.40, 0.06, 0.08)), (0.3, (0.26, 0.08, 0.30)), (0.55, (0.10, 0.24, 0.18)),
+               (0.7, (0.08, 0.28, 0.06)), (1.0, (0.40, 0.06, 0.08)))
+# A frog kick's shoes from the hips, (down the legs, out to the side, toe pitch) at its keys: trailing together,
+# drawn up, swept out and round, and together again.
+KICK = ((0.0, (0.86, 0.08, 40.0)), (0.35, (0.80, 0.08, 40.0)), (0.55, (0.50, 0.18, 10.0)),
+        (0.72, (0.78, 0.34, 30.0)), (0.85, (0.86, 0.10, 45.0)), (1.0, (0.86, 0.08, 40.0)))
+
+
+def stroke_wrists(hips, body, pitch, w):
+    """Both wrists' targets at `w` (0 to 1) through a breaststroke laid forward by `pitch`."""
+    up, out = trunk(pitch)
+    along, ahead, side = eased(STROKE_ARMS, w)
+    sl, sr = shoulders(hips, body)
+    reach = tuple(along * u + ahead * o for u, o in zip(up, out))
+    return arms(hips, body, add(add(sl, reach), (side, 0.0, 0.0)), add(add(sr, reach), (-side, 0.0, 0.0)))
+
+
+def kick_shoes(hips, pitch, w):
+    """Both shoes at `w` through a frog kick laid forward by `pitch`."""
+    up, _ = trunk(pitch)
+    down, side, toe = eased(KICK, w)
+    at = add(add(REST['Hips'], hips), tuple(-down * u for u in up))
+    return dict(L=shoe(at[0] + side, at[1], at[2], pitch=toe + pitch * 0.5),
+                R=shoe(at[0] - side, at[1], at[2], pitch=toe + pitch * 0.5))
+
+
+SWIM_LIMBS = dict(elbow_l=(0.6, -0.6, 0.3), elbow_r=(-0.6, -0.6, 0.3), knee_L=(0.6, -0.2, 0.6),
+                  knee_R=(-0.6, -0.2, 0.6))
+# Where the hips sit laid out under the surface: at their standing height and a little back, so the body from the
+# reaching hands to the trailing toes lies across the middle of her bounds' sphere, as locomotion's clips must
+# (`LocomotionBounds` in the pipeline). Raised 0.33 m and set 0.2 m back, the drift and the stroke under reached
+# 1.12 and 1.20 of its 1.08 m.
+UNDER_HIPS = (0.0, 0.0, -0.1)
+
+
+def stroke_cycle(name, pitch, hips, look, note):
+    m = clip(name, STROKE, note)
+    for tick in range(0, STROKE + 1, 4):
+        w = tick / STROKE
+        body = swim_body(pitch, 2.0 * math.sin(2 * math.pi * w))
+        lift = add(hips, (0.0, 0.03 * math.cos(2 * math.pi * w), 0.0))
+        say = ('Reaching ahead; the arms start their sweep.' if tick == 0 else
+               'The legs draw up as the hands come in.' if tick == STROKE // 2 else 'Carried on.')
+        m.key(tick, say, hips=lift, body=body, look=look, **stroke_wrists(lift, body, pitch, w),
+              **kick_shoes(lift, pitch, (w + 0.5) % 1.0), **SWIM_LIMBS, fingers=LEFT_OPEN if tick == 0 else None)
+    return m
+
+
+def swim_tread():
+    m = clip('swim_tread', 60, 'Treading water at the surface: upright, the hands sculling out to the sides and back, '
+             'the legs cycling slowly under her.')
+    for tick in range(0, 61, 10):
+        w = tick / 60.0
+        sweep = math.sin(2 * math.pi * w)
+        hips = (0.0, 0.02 * math.cos(4 * math.pi * w), 0.0)
+        body = swim_body(12.0)
+        sl, sr = shoulders(hips, body)
+        left = add(sl, (0.27 + 0.04 * sweep, -0.25, 0.14 + 0.04 * sweep))
+        right = add(sr, (-0.27 - 0.04 * sweep, -0.25, 0.14 - 0.04 * sweep))
+        legs = {}
+        for name, sign, phase in (('L', 1.0, 0.0), ('R', -1.0, 0.5)):
+            c = math.cos(2 * math.pi * (w + phase))
+            legs[name] = shoe(0.14 * sign, 0.10 + 0.06 * c, 0.05 + 0.08 * c, pitch=20.0)
+        m.key(tick, 'Sculling.' if tick else 'Upright, head and shoulders out, the hands sculling.', hips=hips,
+              body=body, look=(0, -6), **arms(hips, body, left, right), elbow_l=(0.9, -0.3, 0.1),
+              elbow_r=(-0.9, -0.3, 0.1), **legs, knee_L=(0.6, 0.0, 0.8), knee_R=(-0.6, 0.0, 0.8),
+              fingers=LEFT_OPEN if tick == 0 else None)
+    return m
+
+
+def swim_surface():
+    return stroke_cycle('swim_surface', 55.0, (0.0, 0.12, -0.08), (0, -40),
+                        'A breaststroke at the surface at 2.5 m/s, 2 m a cycle: the trunk laid forward so the head '
+                        'stays out, the arms sweeping out and in, the legs kicking as the hands shoot ahead.')
+
+
+def swim_under():
+    return stroke_cycle('swim_under', 85.0, add(UNDER_HIPS, (0.0, 0.02, 0.0)), (0, -70),
+                        'A breaststroke under the surface at 2.5 m/s, laid nearly flat, the head along the body.')
+
+
+def swim_drift():
+    m = clip('swim_drift', 60, 'Drifting under the surface, laid out and nearly flat, the hands sculling slowly.')
+    for tick in range(0, 61, 15):
+        sweep = math.sin(2 * math.pi * tick / 60.0)
+        hips = add(UNDER_HIPS, (0.0, 0.02 * sweep, 0.0))
+        body = swim_body(75.0, 1.5 * sweep)
+        m.key(tick, 'Drifting.' if tick else 'Laid out under the water.', hips=hips, body=body, look=(0, -55),
+              **stroke_wrists(hips, body, 75.0, 0.62 + 0.04 * sweep), **kick_shoes(hips, 75.0, 0.1 + 0.05 * sweep),
+              **SWIM_LIMBS, fingers=LEFT_OPEN if tick == 0 else None)
+    return m
+
+
+def swim_dive():
+    m = clip('swim_dive', 24, 'The dive: from treading water she tips head first, the arms shooting ahead and the legs '
+             'drawn up to kick behind, into the drift under the surface, never longer than she stands.')
+    for tick, pitch, under, say in ((0, 12.0, 0.0, 'Treading, she draws in a breath.'),
+                                    (8, 50.0, 0.3, 'Tipping forward, the hands drawn in under the chin.'),
+                                    (16, 85.0, 1.0, 'Head first, the legs drawn up to kick.'),
+                                    (24, 75.0, 1.0, 'Laid out under the water.')):
+        hips = tuple(v * under for v in UNDER_HIPS)
+        body = swim_body(pitch)
+        # It ends as the drift begins, the head as the drift holds it.
+        look = (0, -55.0) if tick == 24 else (0, -min(pitch, 70.0))
+        m.key(tick, say, hips=hips, body=body, look=look,
+              **stroke_wrists(hips, body, pitch, 0.0 if tick == 16 else 0.62),
+              **kick_shoes(hips, pitch, 0.5 if tick in (8, 16) else 0.1), **SWIM_LIMBS,
+              fingers=LEFT_OPEN if tick == 0 else None)
+    return m
+
+
+BUILDERS = (climb_hang, climb_up, climb_down, climb_left, climb_right, glide, mantle_low, mantle_high, vault, grapple,
+            swim_tread, swim_surface, swim_dive, swim_drift, swim_under)
 
 
 def write(move, folder=OUT):
     path = Path(folder, f'{move.name}.keypose.ron')
     write_changed(path, move.ron())
-    write_changed(Path(str(path) + '.meta'), SIDECAR % (SOURCES[move.name], RIG))
+    write_changed(Path(str(path) + '.meta'), sidecar(move.name))
 
 
 def main():

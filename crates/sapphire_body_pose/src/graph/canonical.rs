@@ -190,7 +190,9 @@ mod tests {
         );
         // After the ticks (8 bytes), speed and direction (8) and the six flags and empty options (6).
         let at = 22;
-        for mode in [TraversalMode::Climbing, TraversalMode::Gliding, TraversalMode::Swimming] {
+        for mode in
+            [TraversalMode::Climbing, TraversalMode::Gliding, TraversalMode::Swimming, TraversalMode::Diving]
+        {
             let mut input = none;
             input.locomotion.traversal = mode;
             let tagged = input_bytes(input);

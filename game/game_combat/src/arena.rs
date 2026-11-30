@@ -846,7 +846,8 @@ fn traversal_rig(mode: TraversalMode) -> Option<Rig> {
     match mode {
         TraversalMode::Climbing => Some(Rig::Climb),
         TraversalMode::Gliding => Some(Rig::Glide),
-        TraversalMode::Swimming => Some(Rig::Swim),
+        // A dive keeps the swim's rig (M6 A19): the water's, at the surface or under it.
+        TraversalMode::Swimming | TraversalMode::Diving => Some(Rig::Swim),
         TraversalMode::None => None,
     }
 }
@@ -1769,6 +1770,7 @@ mod tests {
         let rigs: Vec<Rig> = modes.into_iter().filter_map(traversal_rig).collect();
         assert_eq!(rigs, TRAVERSAL_RIGS, "one rig a mode, in the list the arena sets");
         assert_eq!(traversal_rig(TraversalMode::None), None);
+        assert_eq!(traversal_rig(TraversalMode::Diving), Some(Rig::Swim), "a dive keeps the swim's rig");
     }
 
     #[test]

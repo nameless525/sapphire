@@ -50,11 +50,12 @@ class TraversalClips(unittest.TestCase):
             path = traversal.OUT / f'{move.name}.keypose.ron'
             self.assertEqual(path.read_text(), move.ron(), f'run tools/motion/traversal.py --write ({move.name})')
             meta = Path(str(path) + '.meta').read_text()
-            self.assertEqual(meta, traversal.SIDECAR % (traversal.SOURCES[move.name], traversal.RIG))
+            self.assertEqual(meta, traversal.sidecar(move.name))
 
     def test_a_cycle_ends_where_it_starts(self):
         for build in (traversal.climb_hang, traversal.climb_up, traversal.climb_down, traversal.climb_left,
-                      traversal.climb_right, traversal.glide):
+                      traversal.climb_right, traversal.glide, traversal.swim_tread, traversal.swim_surface,
+                      traversal.swim_drift, traversal.swim_under):
             move = build()
             first, last = move.keys[0], move.keys[-1]
             self.assertEqual(last['tick'], move.ticks, move.name)
@@ -129,6 +130,18 @@ class TraversalClips(unittest.TestCase):
                         tilt = math.degrees(math.acos(max(-1.0, min(1.0, normal[2]))))
                         self.assertAlmostEqual(tilt, traversal.HOLD_TILT, delta=1.0, msg=where)
             self.assertGreater(on, len(move.keys), move.name)
+
+    def test_a_strokes_cycle_places_its_stroke_where_the_arms_reach_ahead(self):
+        # Each stroke's cycle sends `stroke` at its first tick, where the wrists are furthest ahead along the trunk,
+        # and plays in place; the clips without strokes place no event.
+        for build in (traversal.swim_surface, traversal.swim_under):
+            move = build()
+            self.assertEqual(traversal.EVENTS[move.name], [(0, 'stroke')])
+            self.assertEqual(move.ticks, traversal.STROKE)
+            self.assertIn('(tick: 0, name: "stroke")', traversal.sidecar(move.name))
+            self.assertTrue(all(key['root'] == (0.0, 0.0, 0.0) for key in move.keys), move.name)
+        for name in ('swim_tread', 'swim_drift', 'swim_dive', 'glide'):
+            self.assertNotIn('events', traversal.sidecar(name), name)
 
     def test_a_moves_clip_lasts_as_long_as_its_move(self):
         for build in (traversal.mantle_low, traversal.mantle_high, traversal.vault, traversal.grapple):

@@ -83,12 +83,14 @@ use std::time::Duration;
 
 use sapphire_anim::{AuthoredFootMotion, GraphInput, HeldFace, HitTaken, MAX_HITS, ReactionInput};
 use sapphire_assets::AssetId;
+use sapphire_assets::material::shader_time;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
 use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_cues::Underfoot;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
+use sapphire_gameplay::SimZone;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
 use sapphire_gameplay::replay::{ScenarioError, ZoneFight, find_scenario};
 use sapphire_gameplay::zone::zone_statics;
@@ -103,11 +105,12 @@ use sapphire_time::{SimDuration, TICK_HZ};
 use sapphire_ui::{
     BossBar, FighterValues, HudValues, OtherFoes, PartyMember, PartyValues, SkillValues, UltimateValues,
 };
-use sapphire_zone::SurfaceMap;
 use sapphire_zone::terrain::ArchivedCookedTerrainField;
+use sapphire_zone::{SurfaceMap, WaterVolumes};
 
 use crate::combat_views::{self, Canvas};
 use crate::enemy;
+use crate::swim::{self, FlatWater, SwimEvent, SwimEventKind, SwimEvents, WaveHeight};
 use sapphire_stage::RenderTransform;
 use sapphire_stage::anim_graph::{LocomotionSamples, combat_input, duration_ticks, time_ticks};
 use sapphire_stage::orbit::OrbitCamera;
@@ -917,6 +920,8 @@ struct StageFighter {
     kind: FighterKind,
     /// How big a warrior draws. The character draws as it is.
     sizes: enemy::Sizes,
+    /// The water's surface over its feet at the last step followed, if they're in water (M6 A19).
+    surface: Option<f32>,
 }
 
 impl StageFighter {
@@ -929,6 +934,7 @@ impl StageFighter {
             blade: parts.blade,
             kind: FighterKind::Enemy(parts.kind),
             sizes: parts.sizes,
+            surface: None,
         }
     }
 }
@@ -975,6 +981,13 @@ pub struct ArenaActors {
     boss: Option<BossBar>,
     /// The player's party, as of the last step: nothing without one.
     party: Option<PartyValues>,
+    /// The water's waves a swimmer bobs on (M6 A19): flat until H1a's twin lands.
+    waves: Box<dyn WaveHeight + Send + Sync>,
+    /// The swim events since their reader last drained them (M6 A19), for W5's rings.
+    swim_events: SwimEvents,
+    /// The time the waves are sampled at, as the renderer's shaders read it (M6 A19): the scene's presented clock
+    /// at the frame being drawn, in seconds wrapped to `SHADER_TIME_PERIOD`.
+    wave_seconds: f32,
 }
 
 impl ArenaActors {
@@ -988,6 +1001,7 @@ impl ArenaActors {
             blade: None,
             kind: FighterKind::Playable,
             sizes: enemy.sizes,
+            surface: None,
         };
         let warrior = StageFighter { root: Root::at(spawns.enemy), ..StageFighter::of(enemy) };
         Self {
@@ -1005,6 +1019,9 @@ impl ArenaActors {
             fighting: false,
             boss: None,
             party: None,
+            waves: Box::new(FlatWater),
+            swim_events: SwimEvents::default(),
+            wave_seconds: 0.0,
         }
     }
 
@@ -1325,9 +1342,58 @@ impl ArenaActors {
         self.seen.iter().position(|seen| seen.is_some_and(|seen| seen.id == actor))
     }
 
-    /// Where `fighter` draws, `alpha` of the way between its last two steps.
+    /// The swim events kept since they were last drained (M6 A19): enters, leaves, dives and surfacings as the arena
+    /// followed the steps, however many a frame took, and the strokes its fighters' poses passed.
+    #[must_use]
+    pub fn swim_events(&self) -> &SwimEvents {
+        &self.swim_events
+    }
+
+    /// Takes the swim events kept since the last drain (M6 A19), oldest first: what W5 turns into rings, once a
+    /// presented frame. Allocates nothing.
+    pub fn drain_swim_events(&mut self) -> std::vec::Drain<'_, SwimEvent> {
+        self.swim_events.drain()
+    }
+
+    /// Keeps a stroke `fighter`'s pose passed this frame, drawn at `at` (M6 A19), under the surface its body was
+    /// last followed in.
+    pub(crate) fn stroke(&mut self, fighter: usize, at: Vec3) {
+        if let Some(actor) = self.actor_of(fighter) {
+            let surface = self.fighters[fighter].surface;
+            self.swim_events.push(SwimEvent { kind: SwimEventKind::Stroke, actor, at, surface });
+        }
+    }
+
+    /// Reads the renderer's clock for this frame (M6 A19), at its head, before anything poses or presents a
+    /// fighter: the scene's `WorldClock` in `world` presented at the frame's own `alpha` (not the fighters', which a
+    /// timeline holds at 1), which is `FramePacket::time_seconds`, in seconds wrapped to `SHADER_TIME_PERIOD` as the
+    /// shaders read it; 0 with no clock. Every [`Self::drawn`] this frame samples the waves at it.
+    pub(crate) fn read_wave_clock(&mut self, world: &World, alpha: f32) {
+        self.wave_seconds = world
+            .get_resource::<WorldClock>()
+            .map_or(0.0, |clock| shader_time(clock.0.presented_ticks(alpha) / f64::from(TICK_HZ)));
+    }
+
+    /// Sets the waves a swimmer at the surface bobs on (M6 A19): H1a's twin, once it lands.
+    pub fn set_waves(&mut self, waves: Box<dyn WaveHeight + Send + Sync>) {
+        self.waves = waves;
+    }
+
+    /// Where `fighter` draws, `alpha` of the way between its last two steps: a swimmer at the surface on the
+    /// water's waves ([`swim::bob`], M6 A19), which flat water leaves where its body is. The waves are sampled on
+    /// the renderer's own clock, as this frame read it at its head ([`Self::read_wave_clock`]): the scene's
+    /// `WorldClock` presented at `alpha`, which is `FramePacket::time_seconds`, wrapped as the shaders wrap it. So
+    /// H1a's twin runs on the clock its GPU waves do, and slow motion and a cinematic's time scale slow the bob with
+    /// the water, as they slow the wind.
     pub(crate) fn drawn(&self, fighter: usize, alpha: f32) -> Mat4 {
-        let root = self.fighters[fighter].root.transform(alpha);
+        let mut root = self.fighters[fighter].root.transform(alpha);
+        if let Some(view) = &self.seen[fighter] {
+            let at = root.w_axis.truncate();
+            let bob = swim::bob(self.waves.as_ref(), view.controller.state.traversal, at, self.wave_seconds);
+            if bob != 0.0 {
+                root.w_axis.y += bob;
+            }
+        }
         let scale = self.fighters[fighter].sizes.scale;
         if fighter == 0 { root } else { root * Mat4::from_scale(Vec3::splat(scale)) }
     }
@@ -1466,6 +1532,16 @@ impl ArenaActors {
         // The latest step's cues, heard once: following again with no step between hears nothing new.
         let stepped = self.followed_run != Some(run);
         self.followed_run = Some(run);
+        if started_over {
+            // A new run's events start a list of their own: nothing from the last run's water is drawn in this one.
+            self.swim_events.clear();
+        }
+        let water = simulation.zone().map_or(&[][..], SimZone::water);
+        let surface_at = |at: Vec3| {
+            WaterVolumes::over(water, |_: f32, _: f32, _: f32, _: f32| -> Option<f32> { None })
+                .at(at.x, at.y, at.z)
+                .map(|w| w.surface_y)
+        };
         let held = self.held;
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
             // A cast names a party by its first member: the player is whoever's on the field.
@@ -1483,6 +1559,17 @@ impl ArenaActors {
             if place == 0 {
                 came_in[0] = swapped;
                 player_teleported = teleported;
+            }
+            // Into the water, out of it, under it and back up (M6 A19), as the steps between the frames left it.
+            let was = self.seen[place]
+                .filter(|_| !swapped && !started_over)
+                .map(|seen| seen.controller.state.traversal);
+            let surface = actor.and_then(|actor| surface_at(actor.position));
+            fighter.surface = surface;
+            if let (Some(was), Some(actor)) = (was, actor)
+                && let Some(kind) = SwimEventKind::of_change(was, actor.controller.state.traversal)
+            {
+                self.swim_events.push(SwimEvent { kind, actor: actor.id, at: actor.position, surface });
             }
             self.seen[place] = actor;
             let Some(actor) = actor else { continue };
@@ -1771,6 +1858,115 @@ mod tests {
         assert_eq!(rigs, TRAVERSAL_RIGS, "one rig a mode, in the list the arena sets");
         assert_eq!(traversal_rig(TraversalMode::None), None);
         assert_eq!(traversal_rig(TraversalMode::Diving), Some(Rig::Swim), "a dive keeps the swim's rig");
+    }
+
+    /// `course-swim` played headless on the runner's scenarios, the course's zone built by code (M6 A19).
+    fn course_swim() -> sapphire_gameplay::replay::Player {
+        use sapphire_gameplay::replay::{Player, Replay, Scenario};
+        use sapphire_script::scenarios::ALL;
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays/course-swim.sreplay");
+        let bytes = std::fs::read(path).expect("committed");
+        let scenarios: Vec<Scenario> = ALL
+            .iter()
+            .map(|scenario| Scenario { zones: sapphire_synthetic_zone::ZONES, ..*scenario })
+            .collect();
+        Player::new(Replay::decode(&bytes).expect("reads"), &scenarios).expect("starts")
+    }
+
+    /// Swim events last until their reader drains them (M6 A19): over `course-swim`, followed after each step and
+    /// drained every second step (a frame of two steps), each change of the swimmer's mode comes out once and in
+    /// order, under the surface over her; following again with no step between (a frame of none) adds nothing; and
+    /// a run started over (the course again from its first tick) clears what nobody drained.
+    #[test]
+    fn swim_events_last_until_drained_over_frames_of_two_steps_and_of_none() {
+        use SwimEventKind::{Dive, Enter, Leave, Surface};
+        let mut player = course_swim();
+        let cast = player.cast().to_vec();
+        let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+        let (mut seen, mut steps) = (Vec::new(), 0_u32);
+        while player.step() {
+            follow_all(&mut actors, &mut world, player.simulation(), &cast);
+            steps += 1;
+            if steps % 2 == 0 {
+                seen.extend(actors.drain_swim_events());
+                follow_all(&mut actors, &mut world, player.simulation(), &cast);
+                assert!(
+                    actors.swim_events().events().is_empty(),
+                    "step {steps}: a frame of no step adds none"
+                );
+            }
+        }
+        seen.extend(actors.drain_swim_events());
+        let kinds: Vec<SwimEventKind> = seen.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [Enter, Dive, Surface, Leave, Enter], "{seen:?}");
+        for event in seen.iter().filter(|event| event.kind != Leave) {
+            let surface = event.surface.expect("in the water");
+            assert!(surface >= event.at.y, "the surface over her: {event:?}");
+        }
+        // A stroke nobody drains, then the course again from its first tick: the new run starts with none.
+        actors.stroke(0, Vec3::ZERO);
+        assert_eq!(actors.swim_events().events().len(), 1);
+        let mut again = course_swim();
+        assert!(again.step());
+        follow_all(&mut actors, &mut world, again.simulation(), &cast);
+        assert!(actors.swim_events().events().is_empty(), "a run started over clears the last run's events");
+    }
+
+    /// The waves are sampled on the renderer's clock, read once at the frame's head (M6 A19): with waves that rise
+    /// and fall in time, a surface swimmer's drawn root (posing's `place` and her `RenderTransform` alike) is
+    /// raised by the height at `shader_time(packet.time_seconds)`, the scene's `WorldClock` presented at the
+    /// frame's alpha, and presenting the roots at the fighters' alpha (1, under a timeline) samples the same time.
+    #[test]
+    fn a_swimmer_bobs_on_the_waves_at_the_renderers_time_for_the_whole_frame() {
+        struct Swell;
+        impl WaveHeight for Swell {
+            fn height(&self, x: f32, _z: f32, seconds: f32) -> f32 {
+                0.02 + 0.05 * (0.9 * seconds + 0.3 * x).sin()
+            }
+            fn max_amplitude(&self) -> f32 {
+                0.2
+            }
+        }
+        let mut player = course_swim();
+        let cast = player.cast().to_vec();
+        let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+        while player.simulation().tick() < 1400 {
+            assert!(player.step());
+            follow_all(&mut actors, &mut world, player.simulation(), &cast);
+        }
+        let swimmer = player.simulation().actor(cast[0]).expect("on the course");
+        assert_eq!(swimmer.controller.state.traversal, TraversalMode::Swimming);
+        actors.set_waves(Box::new(Swell));
+        world.insert_resource(ArenaShot::Director.camera(swimmer.position));
+        world.insert_resource(WorldClock::default());
+        for _ in 0..1234 {
+            world.resource_mut::<WorldClock>().0.tick();
+        }
+        let alpha = 0.3;
+        // As `Scene::frame_packet` sets `time_seconds`, and as the shaders read it.
+        let time_seconds = world.resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
+        let seconds = shader_time(time_seconds);
+        actors.read_wave_clock(&world, alpha);
+        let bob_at = |actors: &ArenaActors, alpha: f32| {
+            let root = actors.fighters[0].root.transform(alpha);
+            let at = root.w_axis;
+            (actors.drawn(0, alpha).w_axis.y - at.y, Swell.height(at.x, at.z, seconds))
+        };
+        let (posed, wanted) = bob_at(&actors, alpha);
+        assert!(
+            wanted.abs() > 1e-3 && (posed - wanted).abs() < 1e-5,
+            "posing's place: {posed} against {wanted}"
+        );
+        actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+        actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+        let (drawn, wanted) = bob_at(&actors, 1.0);
+        assert!(
+            (drawn - wanted).abs() < 1e-5,
+            "the drawn root, at the fighters' alpha: {drawn} against {wanted}"
+        );
+        let rendered = world.get::<RenderTransform>(actors.fighters[0].entity).expect("drawn").0;
+        assert_eq!(rendered, actors.drawn(0, 1.0), "her RenderTransform is the drawn root");
     }
 
     #[test]

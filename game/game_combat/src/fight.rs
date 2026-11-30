@@ -1960,6 +1960,10 @@ impl FightShow {
         alpha: f32,
         simulation: Option<&Simulation>,
     ) {
+        // The waves' time for the whole frame, before posing or the timeline's focus reads a swimmer's place (M6 A19).
+        if let Some(arena) = self.arena.as_mut() {
+            arena.read_wave_clock(scene.world(), alpha);
+        }
         if self.fighters_posed {
             let alpha = self.alpha_of_fighters(alpha);
             // Each graph a kind of enemy plays, by its slot (M3 B3b): the first kind's always.

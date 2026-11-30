@@ -166,8 +166,9 @@ fn fighter(
         return;
     }
     // A press's precedence, as the systems': a ledge it takes forces a move before anything grabs, a grab before
-    // a grapple starts, and a grapple before a glide opens.
-    if state.mode == GroundMode::Grounded {
+    // a grapple starts, and a grapple before a glide opens. A swimmer's press is the ledge's alone (M6 A19): a
+    // climb out from where it floats.
+    if state.mode == GroundMode::Grounded || state.traversal == TraversalMode::Swimming {
         let apex = moves.vault.and_then(|at| set.move_at(at)).map(traversal::vault_apex);
         if ledge(world, actor, profile, state.velocity, apex, &takes, canvas) {
             return;
@@ -411,6 +412,10 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays")
     }
 
+    /// The course's replays, one a station, A19's swim the last.
+    const COURSE_REPLAYS: [&str; 6] =
+        ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple", "course-swim"];
+
     fn player(name: &str) -> Player {
         let bytes = fs::read(replays().join(format!("{name}.sreplay"))).expect("committed");
         // The course is a zone code builds, as the replay runner holds it.
@@ -422,16 +427,16 @@ mod tests {
     }
 
     /// The property, as the combat views': the view looks at every tick of the course's replays, which mantle, vault,
-    /// climb round both corners, top out, glide and grapple, and every checksum comes out as it does with it off,
-    /// and as the suite recorded where this architecture has one; so does every step's `PhysicsStats`, which its
-    /// casts don't reach. And over them it draws each thing it says it does.
+    /// climb round both corners, top out, glide, grapple and swim, and every checksum comes out as it does with it
+    /// off, and as the suite recorded where this architecture has one; so does every step's `PhysicsStats`, which
+    /// its casts don't reach. And over them it draws each thing it says it does.
     #[test]
     #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_view_on_changes_no_checksum_or_physics_count_of_the_course_replays() {
         let text = fs::read_to_string(replays().join(checksums_file_name(ARCHITECTURE))).ok();
         let recorded = text.map(|text| ChecksumFile::parse(&text).expect("reads"));
         let mut drawn = Sketch::default();
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
+        for name in COURSE_REPLAYS {
             let mut on = player(name);
             let mut off = player(name);
             while on.step() {
@@ -486,7 +491,7 @@ mod tests {
         }
         let mut breaches = Breaches::default();
         let (mut open_glides, mut carries, mut taken, mut attaches, mut grapples) = (0, 0, 0, 0, 0);
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
+        for name in COURSE_REPLAYS {
             let mut player = player(name);
             while player.step() {
                 let sim = player.simulation();
@@ -565,7 +570,7 @@ mod tests {
         assert!(alloc::is_installed());
         let mut counted = Counted::default();
         let mut allocations = 0;
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
+        for name in COURSE_REPLAYS {
             let mut player = player(name);
             while player.step() {
                 let sim = player.simulation();

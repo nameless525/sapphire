@@ -26,7 +26,7 @@ use sapphire_anim::{AnimStats, FootContact, Mouth, SpringWork, evaluate_all, reu
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::Simulation;
-use sapphire_math::Mat4;
+use sapphire_math::{Mat4, Vec3};
 use sapphire_render::CharacterDetail;
 use sapphire_sequencer::CharacterCue;
 use sapphire_stage::RenderPose;
@@ -437,6 +437,10 @@ impl FightShow {
                         // What its pose passed this frame (M6 A6): its footsteps, at its feet.
                         let (player, at) = (&evaluation.driver.player, evaluation.world_from_model());
                         cues.fire_contacts(player, at, arena.actor_of(index), arena.underfoot(), &mut rays);
+                    }
+                    // A stroke her pose passed (M6 A19), at her rendered root, for W5's rings.
+                    if evaluation.evaluated && evaluation.driver.player.sent(crate::swim::SWIM_STROKE) {
+                        arena.stroke(index, Vec3::from(evaluation.world_from_model().translation));
                     }
                     if evaluation.evaluated {
                         stats.evaluated += 1;

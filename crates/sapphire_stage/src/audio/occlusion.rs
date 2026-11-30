@@ -670,6 +670,7 @@ mod tests {
                 mix: Some(shipped()),
                 mouths: std::collections::HashMap::new(),
                 kept: 0,
+                ambience: Vec::new(),
                 ambience_streams: Vec::new(),
             };
             let mut offline = OfflineAudio::with_loaded(loaded, None).unwrap();

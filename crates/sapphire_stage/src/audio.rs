@@ -2,7 +2,8 @@
 //! a fight plays what its table asks (M2 E3, `game_combat`'s `cues`).
 //!
 //! A [`DeviceAudio`] is made only when an app asks. Without one, the app mounts no audio pack, starts no audio
-//! thread and opens no device. The offscreen modes refuse `--cue` and never make one for `--cues`, and
+//! thread and opens no device. The offscreen modes refuse `--cue` (but `--offscreen --offline-audio`, which mixes it
+//! through [`OfflineAudio`] with no device, M6 U12b) and never make one for `--cues`, and
 //! [`stayed_shut`] holds capture and bench to it at the end of every run, golden scenes included: CI's
 //! runners have no sound. A bench of a fight with `--cues` measures the real mixer through
 //! [`OfflineAudio`], which has no device to open.
@@ -13,7 +14,9 @@
 //!
 //! Slow motion (`Space`) bends and darkens what's playing, and hitstop (`H`) freezes `--cue swing`,
 //! both through the scene's own clocks ([`Scene::sound`](crate::scene::Scene::sound)). A sound
-//! recooked while the app runs isn't picked up: the mixer holds what was decoded at startup.
+//! recooked while the app runs isn't picked up by hot reload: the mixer holds what was decoded at startup. In `dev`
+//! builds a pack pushed over live link is (M6 U12b, `live`): each cue, sound and score whose cooked bytes it changed
+//! is added to the mixer again, and live link reads the mixer's figures for a tool's mix desk.
 //!
 //! **What streams** (M6 U8b): a score's stems and the voice lines' sounds are handed to the mixer as their cooked
 //! files, never decoded, and each voice of one streams it through the audio-IO worker's rings; an effect's sound is
@@ -100,6 +103,8 @@ use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency};
 use crate::scene::Scene;
 
 pub mod ambience;
+#[cfg(feature = "dev")]
+pub mod live;
 pub mod occlusion;
 
 pub use ambience::{AMBIENCE_FADE, AMBIENCE_STREAMS, MAX_HEARD};
@@ -347,6 +352,52 @@ struct Repeating {
     next_play: Option<f32>,
 }
 
+impl Repeating {
+    fn new(option: &CueOption) -> Self {
+        Self { cue: option.id, repeat: option.repeat, next_play: Some(0.0) }
+    }
+
+    /// The cue, if it's due `dt` seconds after the last frame.
+    fn due(&mut self, dt: f32) -> Option<AssetId> {
+        let is_due = self.next_play.as_mut().is_some_and(|left| {
+            *left -= dt;
+            *left <= 0.0
+        });
+        is_due.then(|| {
+            self.next_play = self.repeat;
+            self.cue
+        })
+    }
+}
+
+/// What the live link's audio report and a pushed pack's reload need beside the mixer (M6 U12b): the mix's bus
+/// names, the pause asked last, and the cooked hashes noted before a push.
+#[derive(Default)]
+struct Desk {
+    /// The mix's buses' names, in its order.
+    #[cfg_attr(not(feature = "dev"), expect(dead_code, reason = "only live link's audio report reads them"))]
+    buses: Vec<String>,
+    /// The last update asked for the pause snapshot.
+    paused: bool,
+    /// Each held cue's, sound's and the score's cooked hash, as the mounted packs had them when last noted, beside
+    /// what it was of.
+    #[cfg(feature = "dev")]
+    noted: HashMap<AssetId, (live::Noted, [u8; 32])>,
+    /// The mixer's held generation when they were noted: none before the first.
+    #[cfg(feature = "dev")]
+    noted_generation: Option<u64>,
+}
+
+impl Desk {
+    fn of(mix: Option<&Mix>) -> Self {
+        let buses = match mix {
+            Some(mix) => mix.buses.iter().map(|bus| bus.name.clone()).collect(),
+            None => Mix::plain().buses.into_iter().map(|bus| bus.name).collect(),
+        };
+        Self { buses, ..Self::default() }
+    }
+}
+
 /// The audio system on the real device, playing `--cue`'s one cue or a fight's: what a window hears.
 pub struct DeviceAudio {
     system: AudioSystem<KiraBackend<CpalOutput>>,
@@ -369,6 +420,7 @@ pub struct DeviceAudio {
     zone_cues: ZoneCues,
     /// Seconds until the next stats line.
     report_in: f32,
+    desk: Desk,
 }
 
 /// The audio-IO worker's start (M6 J3): the class the platform gives a stream worker (`WorkerKind::Stream`, the
@@ -389,10 +441,7 @@ impl DeviceAudio {
     ) -> Result<Option<Self>, AppInitError> {
         let sounds = ShowSounds { cues: vec![option.id], mix: Some(SHIPPED_MIX), ..ShowSounds::default() };
         let audio = Self::for_show(&sounds, platform, content, renderer, gpu)?;
-        Ok(audio.map(|audio| Self {
-            repeating: Some(Repeating { cue: option.id, repeat: option.repeat, next_play: Some(0.0) }),
-            ..audio
-        }))
+        Ok(audio.map(|audio| Self { repeating: Some(Repeating::new(option)), ..audio }))
     }
 
     /// Loads `sounds` and opens the device, with nothing due to play. `None`, logged, if the OS won't
@@ -432,11 +481,13 @@ impl DeviceAudio {
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
         let ambience_streams = loaded.ambience_streams.clone();
+        let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         system.set_output_profile(output_profile(FormFactor::CURRENT));
         system.set_dynamic_range(DynamicRange::default());
+        let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
         Ok(Self {
             system,
@@ -449,8 +500,9 @@ impl DeviceAudio {
             occlusion: Occlusion::new(),
             ambience: Ambience::new(),
             ambience_streams,
-            zone_cues: ZoneCues::new(),
+            zone_cues,
             report_in: REPORT_EVERY,
+            desk,
         })
     }
 
@@ -497,19 +549,10 @@ impl DeviceAudio {
         if fight.started_over {
             self.system.stop_voices();
         }
-        let mut due = None;
-        if let Some(repeating) = &mut self.repeating {
-            let is_due = repeating.next_play.as_mut().is_some_and(|left| {
-                *left -= dt;
-                *left <= 0.0
-            });
-            if is_due {
-                repeating.next_play = repeating.repeat;
-                due = Some(repeating.cue);
-            }
-        }
+        let due = self.repeating.as_mut().and_then(|repeating| repeating.due(dt));
         let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
         let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
+        self.desk.paused = fight.paused;
         let mut heard = Gathered {
             emitters: &mut self.emitters,
             requests: &mut self.requests,
@@ -1028,10 +1071,18 @@ fn read(
     };
     let cues: Vec<ReadCue> = cues.into_iter().map(|(id, cue, sounds)| (id, cue, tag(sounds))).collect();
     let score = score.map(|(id, score, stems)| (id, score, tag(stems)));
-    // The ambience's cues a sound of which streams, each a ring while it's real: the ambience hands over few.
+    // The ambience's cues a sound of which streams, each a ring while it's real: the ambience hands over few. A cue
+    // counts when any of its sounds streams, even one another cue of the read brought, as a reload counts them. The
+    // ambience's cues are those the load took for a zone's (`cue_role`): one the show's table or a score names too is
+    // an effect's here, so a reload, which holds the seeded cues as a zone's, takes it for an effect's as well.
+    let mut ambience: Vec<AssetId> = (cues.iter())
+        .map(|(id, _, _)| *id)
+        .filter(|id| cue_role(sounds, &stingers, id) == CueRole::Ambience)
+        .collect();
+    ambience.sort_unstable();
     let mut ambience_streams: Vec<AssetId> = (cues.iter())
-        .filter(|(id, _, held)| {
-            sounds.ambience.contains(id) && held.iter().any(|(sound, _, _)| streamed.contains(sound))
+        .filter(|(id, cue, _)| {
+            ambience.binary_search(id).is_ok() && cue.sounds().iter().any(|sound| streamed.contains(sound))
         })
         .map(|(id, _, _)| *id)
         .collect();
@@ -1053,32 +1104,63 @@ fn read(
         );
     }
     let mix = sounds.mix.map(|id| content.load_mix(id, renderer, gpu)).transpose()?;
-    Ok(Read { cues, score, voices, mix, kept, ambience_streams, took: stopwatch.elapsed() })
+    Ok(Read { cues, score, voices, mix, kept, ambience, ambience_streams, took: stopwatch.elapsed() })
 }
 
 /// How each sound of `cues` and `score` is used, over all of them together, `sounds` and `stingers` saying what
-/// each cue is. A cue the show's table names is an effect's, a line's too, and an effect wins wherever its sound is
-/// also a line's, a stem's or a loop's: held whole. A stinger is an effect's, and so is a zone's scatterer's
-/// one-shot; a zone's looped ambience is a loop's (M6 U7). Cues read apart lose this, so a zone's are read together.
+/// each cue is ([`sound_uses_of`]'s rule): a cue the show's table names, or a stinger, an effect's; a zone's ambience
+/// cue a zone's; any other a line's. Cues read apart lose this, so a zone's are read together.
 fn sound_uses<'a>(
     sounds: &ShowSounds,
     stingers: &[AssetId],
     cues: impl Iterator<Item = (AssetId, &'a Cue)>,
     score: Option<&Score>,
 ) -> SoundUses {
-    let effect = |id: &AssetId| sounds.cues.contains(id) || stingers.contains(id);
-    let used_by = |id: &AssetId, cue: &Cue| {
-        if effect(id) || !sounds.ambience.contains(id) {
-            UsedBy::of_cue(effect(id))
-        } else if cue.looped {
-            UsedBy::Ambience
-        } else {
-            UsedBy::Effect
-        }
+    sound_uses_of(cues.map(|(id, cue)| (cue_role(sounds, stingers, &id), cue)), score)
+}
+
+/// What the load takes a cue for, the one rule [`sound_uses`] holds its sounds by and the zone's held cues are seeded
+/// by: a cue the show's table names, or a stinger, an effect's, even when a zone's ambience names it too; a zone's
+/// ambience cue a zone's; any other a line's.
+fn cue_role(sounds: &ShowSounds, stingers: &[AssetId], id: &AssetId) -> CueRole {
+    if sounds.cues.contains(id) || stingers.contains(id) {
+        CueRole::Effect
+    } else if sounds.ambience.contains(id) {
+        CueRole::Ambience
+    } else {
+        CueRole::Line
+    }
+}
+
+/// What a cue is to the mixer, for how its sounds are held ([`sound_uses_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CueRole {
+    /// A show's or a fight's effect, a score's stinger (M6 U9), or any cue neither a line nor a zone's.
+    Effect,
+    /// A voice line's (M5 C6): a cue a voice table speaks by.
+    Line,
+    /// A zone's ambience (M6 U7): a bed's or an emitter's loop, or a scatterer's one-shot.
+    Ambience,
+}
+
+/// The one rule for how a sound is held, over every cue and the score together (M6 U8b, U7; one rule since line 29's
+/// review of M6 U12b): an effect's sounds are an effect's, a line's a line's, a zone's looped ambience a loop's and
+/// its one-shot an effect's, and the score's stems a score's; an effect wins wherever its sound is also a line's, a
+/// stem's or a loop's, so it's held whole. The stage's load, a pushed pack's reload (`live`) and the editor's
+/// audition all hold by it, so a long bed streams in each.
+pub fn sound_uses_of<'a>(
+    cues: impl IntoIterator<Item = (CueRole, &'a Cue)>,
+    scores: impl IntoIterator<Item = &'a Score>,
+) -> SoundUses {
+    let used_by = |role: CueRole, cue: &Cue| match role {
+        CueRole::Effect => UsedBy::Effect,
+        CueRole::Line => UsedBy::Line,
+        CueRole::Ambience if cue.looped => UsedBy::Ambience,
+        CueRole::Ambience => UsedBy::Effect,
     };
-    let users = cues
-        .map(|(id, cue)| (used_by(&id, cue), cue.sounds()))
-        .chain(score.map(|score| (UsedBy::Score, score.sounds().collect::<Vec<_>>())));
+    let users = (cues.into_iter())
+        .map(|(role, cue)| (used_by(role, cue), cue.sounds()))
+        .chain(scores.into_iter().map(|score| (UsedBy::Score, score.sounds().collect::<Vec<_>>())));
     SoundUses::of(users)
 }
 
@@ -1091,6 +1173,8 @@ struct Read {
     /// The streamed sounds whose cooked copies the asset server still holds after the read (M6 U8b): none, the
     /// mixer's copy being the one resident.
     kept: usize,
+    /// The zone ambience's cues among them (M6 U7), sorted.
+    ambience: Vec<AssetId>,
     /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
     ambience_streams: Vec<AssetId>,
     /// How long reading them took.
@@ -1150,6 +1234,7 @@ impl Read {
             mix: self.mix,
             mouths,
             kept: self.kept,
+            ambience: self.ambience,
             ambience_streams: self.ambience_streams,
         };
         let (mut decoded, mut frames, mut streamed, mut streamed_frames) = (0, 0, 0, 0);
@@ -1366,14 +1451,17 @@ fn remove_voice_language<B: AudioBackend>(
 /// after the next failure.
 struct ZoneCues {
     zone: Option<Arc<CookedZoneSounds>>,
+    /// The ambience cues the mixer was given, sorted: what a pushed pack's reload holds as a zone's (M6 U12b).
+    held: Vec<AssetId>,
     decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
     wait: u32,
     backoff: u32,
 }
 
 impl ZoneCues {
-    const fn new() -> Self {
-        Self { zone: None, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
+    /// Following no zone yet, `held` (sorted) the ambience cues the load gave the mixer.
+    const fn holding(held: Vec<AssetId>) -> Self {
+        Self { zone: None, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
     }
 
     /// A load that failed, or left some of the zone's cues out: wait, and wait twice as long after the next.
@@ -1484,6 +1572,9 @@ fn follow_zone<B: AudioBackend>(
                 streams.extend(loaded.ambience_streams.iter().copied());
                 streams.sort_unstable();
                 streams.dedup();
+                follow.held.extend(loaded.cues.iter().map(|(id, _, _)| *id));
+                follow.held.sort_unstable();
+                follow.held.dedup();
                 let cues = loaded.cues.len();
                 add_sounds(system, &mut loaded)?;
                 tracing::info!(target: LOG_TARGET, cues, "a zone's ambience joined the mixer");
@@ -1539,6 +1630,8 @@ struct Loaded {
     mouths: HashMap<AssetId, MouthCurve>,
     /// The streamed sounds the asset server still holds a copy of ([`Read`]'s).
     kept: usize,
+    /// The zone ambience's cues among `cues` (M6 U7), sorted: what a pushed pack's reload holds as a zone's.
+    ambience: Vec<AssetId>,
     /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
     ambience_streams: Vec<AssetId>,
 }
@@ -1550,6 +1643,9 @@ impl Loaded {
         self.cues.extend(other.cues);
         self.mouths.extend(other.mouths);
         self.kept += other.kept;
+        self.ambience.extend(other.ambience);
+        self.ambience.sort_unstable();
+        self.ambience.dedup();
         self.ambience_streams.extend(other.ambience_streams);
         self.ambience_streams.sort_unstable();
         self.ambience_streams.dedup();
@@ -1604,6 +1700,9 @@ pub struct OfflineAudio {
     zone_cues: ZoneCues,
     /// A frame's samples, interleaved, which nothing reads.
     block: Vec<f32>,
+    /// `--offline-audio`'s `--cue` (M6 U12b), as [`DeviceAudio`]'s.
+    repeating: Option<Repeating>,
+    desk: Desk,
 }
 
 impl OfflineAudio {
@@ -1617,11 +1716,26 @@ impl OfflineAudio {
         Self::with_loaded(load(sounds, content, renderer, gpu)?, sounds.score)
     }
 
+    /// `--cue`'s cue through the real mixer and no device (`--offscreen --offline-audio`, M6 U12b), played as
+    /// [`DeviceAudio::new`] plays it, at the character and again every `--cue-repeat`.
+    pub fn for_cue(
+        option: &CueOption,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Self, AppInitError> {
+        let sounds = ShowSounds { cues: vec![option.id], mix: Some(SHIPPED_MIX), ..ShowSounds::default() };
+        let audio = Self::for_show(&sounds, content, renderer, gpu)?;
+        Ok(Self { repeating: Some(Repeating::new(option)), ..audio })
+    }
+
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
         let ambience_streams = loaded.ambience_streams.clone();
+        let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
+        let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
         Ok(Self {
             system,
@@ -1633,8 +1747,10 @@ impl OfflineAudio {
             occlusion: Occlusion::new(),
             ambience: Ambience::new(),
             ambience_streams,
-            zone_cues: ZoneCues::new(),
+            zone_cues,
             block: vec![0.0; OFFLINE_RATE as usize],
+            repeating: None,
+            desk,
         })
     }
 
@@ -1655,6 +1771,10 @@ impl OfflineAudio {
         if fight.started_over {
             self.system.stop_voices();
         }
+        let due = self.repeating.as_mut().and_then(|repeating| repeating.due(dt));
+        let requests = due.map(|cue| [CueRequest::new(cue, CueTarget::On(CHARACTER))]);
+        let cues = requests.as_ref().map_or(fight.requests, |requests| requests.as_slice());
+        self.desk.paused = fight.paused;
         let mut heard = Gathered {
             emitters: &mut self.emitters,
             requests: &mut self.requests,
@@ -1662,7 +1782,7 @@ impl OfflineAudio {
             ambience: &mut self.ambience,
             ambience_streams: &self.ambience_streams,
         };
-        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, fight.requests);
+        let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
         let frame = AudioFrame {
             world_time_scale: scene.world_time_scale.min(fight.world_time_scale),
             snapshots: fight.snapshots(),
@@ -1804,6 +1924,90 @@ mod ambience_tests;
 mod tests {
     use super::*;
 
+    /// A cue the show's table or a score's stingers name is an effect's even when a zone's ambience names it too; a
+    /// cue only the ambience names is a zone's, any other a line's (round 8's review of M6 U12b). This pins the rule
+    /// alone: `read` seeds the zone's held cues by it, a path that needs content and a GPU.
+    #[test]
+    fn a_cue_the_table_and_a_zone_both_name_is_an_effects() {
+        let [both, zone, sting, line] = [
+            "5c0e0000-0000-4000-8000-0000000001b1",
+            "5c0e0000-0000-4000-8000-0000000001b2",
+            "5c0e0000-0000-4000-8000-0000000001b3",
+            "5c0e0000-0000-4000-8000-0000000001b4",
+        ]
+        .map(AssetId::from_text);
+        let sounds =
+            ShowSounds { cues: vec![both], ambience: vec![both, zone, sting], ..ShowSounds::default() };
+        let stingers = [sting];
+        assert_eq!(cue_role(&sounds, &stingers, &both), CueRole::Effect);
+        assert_eq!(cue_role(&sounds, &stingers, &sting), CueRole::Effect);
+        assert_eq!(cue_role(&sounds, &stingers, &zone), CueRole::Ambience);
+        assert_eq!(cue_role(&sounds, &stingers, &line), CueRole::Line);
+    }
+
+    /// The one rule's table (line 29's review of M6 U12b): an effect wins over a zone's loop that shares its sound;
+    /// a looped ambience cue's sound is a loop's and a one-shot's an effect's; a line's a line's; a stem a loop's.
+    #[test]
+    fn the_one_rule_holds_each_sound_by_what_uses_it() {
+        use sapphire_assets::cue::CueNode;
+        use sapphire_assets::score::{Phase, Segment, Stem};
+
+        let [shared, bed, bird, take, stem] = [
+            "5c0e0000-0000-4000-8000-0000000001a1",
+            "5c0e0000-0000-4000-8000-0000000001a2",
+            "5c0e0000-0000-4000-8000-0000000001a3",
+            "5c0e0000-0000-4000-8000-0000000001a4",
+            "5c0e0000-0000-4000-8000-0000000001a5",
+        ]
+        .map(AssetId::from_text);
+        let cue = |sounds: Vec<AssetId>, looped: bool| Cue {
+            play: CueNode::one_of(sounds),
+            looped,
+            ..Cue::default()
+        };
+        let (effect, loop_cue, one_shot, line) = (
+            cue(vec![shared], false),
+            cue(vec![shared, bed], true),
+            cue(vec![bird], false),
+            cue(vec![take], false),
+        );
+        let score = Score {
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            segments: vec![Segment {
+                name: "main".to_owned(),
+                bars: 1,
+                stems: vec![Stem { name: "pulse".to_owned(), sound: stem, intensity: Vec::new() }],
+            }],
+            phases: vec![Phase {
+                name: "running".to_owned(),
+                segment: "main".to_owned(),
+                play: vec!["pulse".to_owned()],
+            }],
+            transitions: Vec::new(),
+            intensity: None,
+            fade_beats: 1.0,
+            volume_db: 0.0,
+        };
+        let cues = [
+            (CueRole::Effect, &effect),
+            (CueRole::Ambience, &loop_cue),
+            (CueRole::Ambience, &one_shot),
+            (CueRole::Line, &line),
+        ];
+        let uses = sound_uses_of(cues, Some(&score));
+        assert_eq!(uses.of_sound(shared), SoundUse::Effect, "an effect wins over a zone's loop");
+        assert!(uses.shared(shared));
+        assert_eq!(uses.of_sound(bed), SoundUse::Loop { lead_in: 0 }, "a looped ambience cue's sound loops");
+        assert_eq!(uses.of_sound(bird), SoundUse::Effect, "a one-shot ambience cue's is an effect's");
+        assert_eq!(uses.of_sound(take), SoundUse::Line);
+        assert_eq!(uses.of_sound(stem), SoundUse::Loop { lead_in: 0 });
+        assert!(!uses.shared(bed) && !uses.shared(take) && !uses.shared(stem));
+        // A zone's loop alone, with no effect sharing it, is a loop's.
+        let alone = sound_uses_of([(CueRole::Ambience, &loop_cue)], None);
+        assert_eq!(alone.of_sound(shared), SoundUse::Loop { lead_in: 0 });
+    }
+
     /// M6 U12a: the names the game sets are the names its code sets, by hash.
     #[test]
     fn the_parameters_the_game_sets_are_named_as_it_sets_them() {
@@ -1941,6 +2145,7 @@ mod tests {
             mix: None,
             mouths: HashMap::new(),
             kept: 0,
+            ambience: Vec::new(),
             ambience_streams: Vec::new(),
         };
         add_loaded(&mut system, fight).unwrap();
@@ -2025,6 +2230,7 @@ mod tests {
                 mix: None,
                 mouths: HashMap::from([(sound_id, curve.clone())]),
                 kept: 0,
+                ambience: Vec::new(),
                 ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
@@ -2227,6 +2433,7 @@ mod tests {
                 mix: None,
                 mouths: HashMap::new(),
                 kept: 0,
+                ambience: Vec::new(),
                 ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, Some(score_id)).unwrap();

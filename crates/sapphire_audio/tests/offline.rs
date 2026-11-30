@@ -403,7 +403,7 @@ fn files_under(folder: &Path, suffix: &str) -> Vec<PathBuf> {
 /// Every sound the shipped cue documents (the game's and each voice language's) and scores play, by its file:
 /// each cue's tree and each score's stems, found by the sounds' sidecars' IDs. The set the M6 U1 note's
 /// numbers are of (fixed after its review: they were of a hand-kept list of 20). Each with how the game uses it
-/// (M6 U8b), by [`SoundUses`] and [`UsedBy::of_cue`], the stage's own mapping: a cue the shipped table names is an
+/// (M6 U8b), by [`SoundUses`] and [`UsedBy::of_cue`], the stage's rule without zones (`sapphire_stage::audio::sound_uses_of`), for tests below the stage: a cue the shipped table names is an
 /// effect's, a voice line's too, and so is one no voice line says.
 fn shipped_sounds(content: &Path) -> Vec<(PathBuf, SoundUse)> {
     let read = |path: &Path| std::fs::read_to_string(path).expect("reads");

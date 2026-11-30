@@ -120,8 +120,9 @@ pub enum UsedBy {
 }
 
 impl UsedBy {
-    /// What a cue is to its sounds, the stage's mapping and every test's that holds sounds as the game does: one a
-    /// show's table names is an effect cue, even if a voice line says it too; one only a voice line says is a line's.
+    /// What a cue is to its sounds, the stage's rule without zones (`sapphire_stage::audio::sound_uses_of`), for
+    /// tests below the stage: one a show's table names is an effect cue, even if a voice line says it too; one only a
+    /// voice line says is a line's.
     #[must_use]
     pub fn of_cue(in_a_table: bool) -> Self {
         if in_a_table { Self::Effect } else { Self::Line }

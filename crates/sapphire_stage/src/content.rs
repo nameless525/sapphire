@@ -3094,6 +3094,28 @@ impl Content {
         sounds.iter().filter(|&&sound| !self.server.is_resident(sound)).count()
     }
 
+    /// The hash of asset `id`'s cooked bytes in the mounted pack that holds it (M6 U12b): what a pushed audio pack's
+    /// reload compares with the hash it noted before the push. None if no mounted pack holds it.
+    #[cfg(feature = "dev")]
+    pub(crate) fn cooked_hash(&self, id: AssetId) -> Option<[u8; 32]> {
+        self.server.cooked_hash(id)
+    }
+
+    /// Mounts the audio pack and reads `sounds` as [`Self::load_cue`] does a cue's, but for those in `read`
+    /// (M6 U12b: a pushed pack's changed sounds, which no changed cue brought).
+    #[cfg(feature = "dev")]
+    pub(crate) fn load_sounds(
+        &mut self,
+        sounds: &[AssetId],
+        read: &mut HashSet<AssetId>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Vec<(AssetId, Sound)>, AppInitError> {
+        self.mount_audio().map_err(|error| AppInitError::msg(format!("the audio pack: {error}")))?;
+        self.read_sounds(sounds, read, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("a sound: {error}")))
+    }
+
     /// Loads the score `id` (M3 A1) as [`Self::load_cue`] does a cue: the score, and a copy of each of its
     /// stems but for those in `read`.
     pub(crate) fn load_score(

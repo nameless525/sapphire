@@ -58,6 +58,7 @@ fn loaded() -> Loaded {
         mix: None,
         mouths: HashMap::new(),
         kept: 0,
+        ambience: Vec::new(),
         ambience_streams: Vec::new(),
     }
 }
@@ -145,7 +146,7 @@ impl Mixer {
             occlusion: Occlusion::new(),
             ambience: Ambience::new(),
             streams: Vec::new(),
-            zone_cues: ZoneCues::new(),
+            zone_cues: ZoneCues::holding(Vec::new()),
             asked: Vec::new(),
             landing: None,
         }

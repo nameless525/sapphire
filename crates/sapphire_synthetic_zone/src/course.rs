@@ -4,8 +4,9 @@
 //! player at its start; [`built`] is what that scenario's simulation stands on.
 //!
 //! Nothing here enters a traversal mode: the course is only the data the modes are proved on. The
-//! simulation's traversal enters them: `course-walk` walks the course, and `course-mantle`, `course-climb`,
-//! `course-glide` and `course-grapple` prove A15's, A16a's, A17's and A18's stations on it.
+//! simulation's traversal enters them: `course-walk` walks the course (and, since A19, swims where it falls into
+//! the pool), and `course-mantle`, `course-climb`, `course-glide`, `course-grapple` and `course-swim` prove A15's,
+//! A16a's, A17's, A18's and A19's stations on it.
 //!
 //! # Where things are
 //!

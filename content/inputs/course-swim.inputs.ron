@@ -1,0 +1,65 @@
+// The traversal course's pool swum (M6 A19): from the start the player climbs the climbing wall and tops out as
+// `course-glide` does, runs north off its top and, falling, presses jump, which opens a glide. She glides north
+// over the pool, turns it east and then south, and comes down into the water, where the glide ends and she swims.
+// She treads water, swims west, dives with a press of dodge, swims on west under the surface by the pool's floor,
+// comes back up with another press, swims north to the pool's north side and climbs out over it with a press of
+// jump. On the ground she turns round and runs back south off the side into the water, and treads there. Legs fitted by running them: the replay's
+// checksums say where it went.
+(
+    type: "sapphire::gameplay::InputsDocument",
+    version: 1,
+    data: (
+        about: "the traversal course's pool: the climbing wall climbed, a glide off its top into the water, a swim, a dive to the floor and back up, a climb out over the pool's side and a run back in (M6 A19)",
+        ticks: 2550,
+        tracks: [
+            (
+                stick: Legs([
+                    // East into the gap between the tallest ledge and the low wall.
+                    (stick: (127, 0), ticks: 68),
+                    // North past the ledges, to just short of the walls.
+                    (stick: (0, -127), ticks: 375),
+                    // West in front of the climbing wall's face.
+                    (stick: (-127, 0), ticks: 100),
+                    // North into the face, and a press there: a grab.
+                    (stick: (0, -127), ticks: 40),
+                    (stick: (0, 0), ticks: 20, jump: 5),
+                    // Up the face to its top, and over it by a mantle.
+                    (stick: (0, -127), ticks: 330),
+                    // Standing on the top.
+                    (stick: (0, 0), ticks: 40),
+                    // North across the top and off its edge, falling.
+                    (stick: (0, -127), ticks: 53),
+                    // A press in the fall opens a glide, north over the pool, turned east, then south, and down
+                    // into the water there: a swim.
+                    (stick: (0, -127), ticks: 90, jump: 0),
+                    (stick: (127, 0), ticks: 84),
+                    (stick: (0, 127), ticks: 96),
+                    // Treading water.
+                    (stick: (0, 0), ticks: 60),
+                    // West along the surface.
+                    (stick: (-127, 0), ticks: 120),
+                    // A press of dodge (in the presses below) dives, down to the floor.
+                    (stick: (0, 0), ticks: 100),
+                    // West under the surface.
+                    (stick: (-127, 0), ticks: 90),
+                    // Another press, and back up to the surface.
+                    (stick: (0, 0), ticks: 60),
+                    // North along the surface to the pool's north side, and into it.
+                    (stick: (0, -127), ticks: 560),
+                    // A press of jump at the side climbs out over it, and she walks on.
+                    (stick: (0, -127), ticks: 80, jump: 5),
+                    // Standing on the ground.
+                    (stick: (0, 0), ticks: 40),
+                    // South at a run, back off the side into the water.
+                    (stick: (0, 127), ticks: 50),
+                    // Treading water.
+                    (stick: (0, 0), ticks: 90),
+                ]),
+                presses: [
+                    // The dive, and the return to the surface.
+                    (at: [(1476, [Dodge]), (1666, [Dodge])]),
+                ],
+            ),
+        ],
+    ),
+)

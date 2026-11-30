@@ -1478,6 +1478,20 @@
                 dev: true,
                 ci_seconds: (lavapipe: 14.6, warp: 62.3),
             ),
+            // Climbing out of the course's pool over its north side by a mantle, after the swim (M6 A19), framed by
+            // the swim rig from behind as it lets go. `--zone-blocks` draws no water, and the town's paving stands
+            // over the pool, so a swimmer at the surface shows only the top of her head: this is the swim's frame
+            // that shows her. Its 32 frames step a tick each, 2287 to 2318: her last strokes against the side, the
+            // press at 2291, and the mantle's rise. Metal only.
+            (
+                name: "traverse-swim",
+                ticks: 2318,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-swim.sreplay",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
+                       "--capture-step", "1"],
+                dev: true,
+                ci_seconds: (lavapipe: 60.2, warp: 147.9),
+            ),
             (
                 name: "materials-day",
                 ticks: 90,

@@ -419,6 +419,7 @@ impl Flags<'_> {
                     .map_err(AppInitError::msg)?;
                 let enemy = fight.enemy_driver(content, world)?;
                 fight.set_defeat_burst(&options.defeat_burst);
+                fight.set_powered_reactions(!options.powered_reactions_off);
                 fight.play_fighters(
                     scene,
                     player.with_springs_on(options.springs != Some(false)).with_ik(solver),

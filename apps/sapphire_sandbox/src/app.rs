@@ -418,6 +418,7 @@ impl App for SandboxApp {
                     .map_err(AppInitError::msg)?;
                 let enemy = show.fight.show.enemy_driver(&content, world)?;
                 show.fight.show.set_defeat_burst(&options.defeat_burst);
+                show.fight.show.set_powered_reactions(!options.powered_reactions_off);
                 show.fight.show.play_fighters(
                     &mut scene,
                     player.with_springs_on(options.springs != Some(false)).with_ik(solver),

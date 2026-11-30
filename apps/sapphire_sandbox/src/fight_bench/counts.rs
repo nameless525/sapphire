@@ -198,6 +198,13 @@ pub(crate) struct Counted {
     pub ragdolls_meeting: u32,
     /// Falls that came to rest and gave their ragdoll back, their fighters lying as they fell (M6 A11).
     pub ragdolls_rested: u32,
+    /// Powered heavy-hit reactions (M6 A12): those held (within `ragdolls`), started, refused past the cap
+    /// (within `ragdolls_refused`), handed back late and handed back forced.
+    pub ragdolls_powered: u32,
+    pub ragdolls_powered_started: u32,
+    pub ragdolls_powered_refused: u32,
+    pub ragdolls_powered_late: u32,
+    pub ragdolls_powered_forced: u32,
 }
 
 impl Counted {
@@ -241,6 +248,11 @@ impl Counted {
             ragdoll_dropped: anim.ragdoll_dropped,
             ragdolls_meeting: anim.ragdolls_meeting,
             ragdolls_rested: anim.ragdolls_rested,
+            ragdolls_powered: anim.ragdolls_powered,
+            ragdolls_powered_started: anim.ragdolls_powered_started,
+            ragdolls_powered_refused: anim.ragdolls_powered_refused,
+            ragdolls_powered_late: anim.ragdolls_powered_late,
+            ragdolls_powered_forced: anim.ragdolls_powered_forced,
             ..self
         }
     }
@@ -442,8 +454,8 @@ const GROUPS: [&str; 16] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
-/// ragdolls' (M6 A10).
-pub(crate) const COUNT_ROWS: [CountRow; 123] = [
+/// ragdolls' (M6 A10), powered reactions' among them (M6 A12).
+pub(crate) const COUNT_ROWS: [CountRow; 128] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -659,6 +671,12 @@ pub(crate) const COUNT_ROWS: [CountRow; 123] = [
     row(RAGDOLLS, "ragdolls meeting", |c| u64::from(c.ragdolls_meeting)),
     // Falls come to rest, their ragdolls given back for the next defeat (M6 A11).
     row(RAGDOLLS, "ragdolls rested", |c| u64::from(c.ragdolls_rested)),
+    // Powered heavy-hit reactions (M6 A12): held within the cap above, and what they did.
+    row(RAGDOLLS, "powered held", |c| u64::from(c.ragdolls_powered)),
+    row(RAGDOLLS, "powered started", |c| u64::from(c.ragdolls_powered_started)),
+    row(RAGDOLLS, "powered refused", |c| u64::from(c.ragdolls_powered_refused)),
+    row(RAGDOLLS, "powered late", |c| u64::from(c.ragdolls_powered_late)),
+    row(RAGDOLLS, "powered forced", |c| u64::from(c.ragdolls_powered_forced)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

@@ -464,6 +464,7 @@ impl FightShow {
         *fighter_jobs = reuse_list(work);
         let slots = scene.ragdoll_slots_mut();
         (stats.ragdolls_meeting, stats.ragdolls_rested) = falls.after_frame(arena, slots);
+        falls.count_powered(&mut stats);
         stats.ragdolls = slots.held();
         stats.ragdolls_refused = slots.take_refused();
         stats.ragdolls_lost = slots.take_lost();

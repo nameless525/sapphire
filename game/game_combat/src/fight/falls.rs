@@ -27,19 +27,30 @@
 //!   holds a fall nor lies for its fall at the first frame on or past each tick, defeated or not, again
 //!   after each restart: what drops ragdolls at a tier's cap in a fight that plays too few defeats to reach
 //!   it, and, by a later tick, what falls once the first have come to rest.
+//! - **Powered reactions (M6 A12).** An enemy playing its kind's `heavy` or `poise_break` reaction asks a
+//!   free fall of its kind for a powered one, once a playing ([`ArenaActors::take_powered`]): struck by the
+//!   blow that started it ([`RagdollReactions::strike`], the shipped numbers), the ragdoll's drives pull the
+//!   body back to what its graph plays, its hips on the graph's, then hand the pose back (see
+//!   `sapphire_stage::ragdolls`). It takes a slot as a fall does, refused and counted past the cap. A
+//!   defeat's fall never waits on one: with the slots full it takes the oldest powered reaction's, counted
+//!   forced, and a powered reaction never takes a fall's. A defeat while powered falls from where the body
+//!   reels. A reaction handed back gives its fall back to the pool on that frame. `--powered-reactions off`
+//!   (a dev flag) asks none, A8's path to the bit.
 //!
 //! [`FightShow::load_kinds`]: super::FightShow::load_kinds
 //! [`ArenaActors::take_fall`]: crate::arena::ArenaActors::take_fall
 //! [`ArenaActors::lie_down`]: crate::arena::ArenaActors::lie_down
 //! [`DeathFall::throw`]: sapphire_anim::DeathFall::throw
+//! [`ArenaActors::take_powered`]: crate::arena::ArenaActors::take_powered
+//! [`RagdollReactions::strike`]: sapphire_anim::RagdollReactions::strike
 
 use std::sync::Arc;
 
-use sapphire_anim::{DeathFall, RagdollThrow};
+use sapphire_anim::{AnimStats, DeathFall, RagdollReactions, RagdollThrow};
 use sapphire_ecs::prelude::Entity;
-use sapphire_math::Mat4;
+use sapphire_math::{Mat4, Vec3};
 use sapphire_physics::PhysicsWorld;
-use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
+use sapphire_stage::ragdolls::{PoweredEvents, PoweredReaction, RagdollDriver, RagdollSlots};
 
 use crate::arena::{ArenaActors, FighterKind};
 
@@ -53,6 +64,26 @@ struct Fall {
     kind: usize,
     fighter: Option<Entity>,
     driver: RagdollDriver,
+    /// The frame a powered reaction it holds was asked for (M6 A12), which the oldest yields its slot by.
+    powered: Option<u64>,
+}
+
+/// What powered reactions did over a frame (M6 A12), for the counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PoweredCounts {
+    started: u32,
+    refused: u32,
+    late: u32,
+    forced: u32,
+}
+
+impl PoweredCounts {
+    /// Counts what a powered reaction did since its events were last taken.
+    fn add(&mut self, events: PoweredEvents) {
+        self.started += u32::from(events.started);
+        self.late += u32::from(events.late);
+        self.forced += u32::from(events.forced);
+    }
 }
 
 /// A fight's falls: see the [module docs](self).
@@ -64,6 +95,12 @@ pub(crate) struct Falls {
     gone: usize,
     /// The last tick seen, which a restart goes back from.
     last_tick: u64,
+    /// Frames asked for, which order the powered reactions held (M6 A12).
+    frames: u64,
+    /// `--powered-reactions off`: no powered reaction is asked for.
+    powered_off: bool,
+    /// What powered reactions did this frame.
+    counts: PoweredCounts,
     /// How many times a kind's falls were stocked.
     #[cfg(all(test, feature = "dev"))]
     stocked: u32,
@@ -83,8 +120,8 @@ impl Falls {
         drivers: Vec<RagdollDriver>,
         slots: Option<&mut RagdollSlots>,
     ) {
-        // Read now, so a defeat's frame allocates nothing.
-        let _ = DeathFall::shipped();
+        // Read now, so neither a defeat's frame nor a heavy hit's (M6 A12) allocates.
+        let _ = (DeathFall::shipped(), RagdollReactions::shipped());
         let mut slots = slots;
         for fall in self.pool.iter_mut().filter(|fall| fall.kind == kind) {
             if let Some(slots) = slots.as_deref_mut() {
@@ -92,7 +129,12 @@ impl Falls {
             }
         }
         self.pool.retain(|fall| fall.kind != kind);
-        self.pool.extend(drivers.into_iter().map(|driver| Fall { kind, fighter: None, driver }));
+        self.pool.extend(drivers.into_iter().map(|driver| Fall {
+            kind,
+            fighter: None,
+            driver,
+            powered: None,
+        }));
         #[cfg(all(test, feature = "dev"))]
         {
             self.stocked += 1;
@@ -120,7 +162,13 @@ impl Falls {
             fall.driver.release(slots);
             fall.driver.set_world(Arc::clone(world));
             fall.fighter = None;
+            fall.powered = None;
         }
+    }
+
+    /// Asks powered heavy-hit reactions (M6 A12) from now on, or, off, none: the graph plays each as A8 had it.
+    pub(crate) fn set_powered(&mut self, on: bool) {
+        self.powered_off = !on;
     }
 
     /// Asks every enemy standing to fall at the first frame on or past each of `ticks` (`--defeat-burst`),
@@ -145,14 +193,46 @@ impl Falls {
         due > 0
     }
 
-    /// Gives back each fall whose fighter `keeps` says has stood anew or left.
-    pub(crate) fn release_unless(&mut self, slots: &mut RagdollSlots, mut keeps: impl FnMut(Entity) -> bool) {
+    /// Gives back each fall whose fighter `keeps` says has stood anew or left; `keeps` is told whether the
+    /// fall holds a powered reaction.
+    pub(crate) fn release_unless(
+        &mut self,
+        slots: &mut RagdollSlots,
+        mut keeps: impl FnMut(Entity, bool) -> bool,
+    ) {
         for fall in &mut self.pool {
-            if fall.fighter.is_some_and(|fighter| !keeps(fighter)) {
-                fall.driver.release(slots);
+            if fall.fighter.is_some_and(|fighter| !keeps(fighter, fall.powered.is_some())) {
+                if fall.powered.is_some() {
+                    fall.driver.yield_powered(slots);
+                    self.counts.add(fall.driver.take_powered());
+                } else {
+                    fall.driver.release(slots);
+                }
                 fall.fighter = None;
+                fall.powered = None;
             }
         }
+    }
+
+    /// The fall holding `fighter`'s powered reaction, if one does.
+    fn powered_of(&mut self, fighter: Entity) -> Option<&mut Fall> {
+        self.pool.iter_mut().find(|fall| fall.fighter == Some(fighter) && fall.powered.is_some())
+    }
+
+    /// Hands back the oldest powered reaction (of `kind` when `kind` has no free fall), its slot to `slots`:
+    /// what a defeat's fall takes when the slots are full.
+    fn yield_oldest(&mut self, kind: usize, slots: &mut RagdollSlots) {
+        let free = self.pool.iter().any(|fall| fall.kind == kind && fall.fighter.is_none());
+        let oldest = self
+            .pool
+            .iter_mut()
+            .filter(|fall| fall.powered.is_some() && (free || fall.kind == kind))
+            .min_by_key(|fall| fall.powered);
+        let Some(fall) = oldest else { return };
+        fall.driver.yield_powered(slots);
+        self.counts.add(fall.driver.take_powered());
+        fall.fighter = None;
+        fall.powered = None;
     }
 
     /// Whether `fighter` has a fall.
@@ -174,6 +254,11 @@ impl Falls {
     ) -> bool {
         if !self.has_kind(kind) {
             return false;
+        }
+        // A defeat's fall never waits on a powered reaction: the oldest gives its slot (M6 A12).
+        let free = self.pool.iter().any(|fall| fall.kind == kind && fall.fighter.is_none());
+        if !free || slots.held() >= slots.cap() {
+            self.yield_oldest(kind, slots);
         }
         let Some(fall) = self.pool.iter_mut().find(|fall| fall.kind == kind && fall.fighter.is_none()) else {
             // The pool holds the highest cap of each kind, so with none free the stage holds its cap at
@@ -203,8 +288,12 @@ impl Falls {
         (burst, alpha, held): (bool, f32, f64),
         slots: &mut RagdollSlots,
     ) {
-        self.release_unless(slots, |entity| {
-            arena.place_of_entity(entity).is_some_and(|index| arena.has_fallen(index))
+        self.frames += 1;
+        // A powered reaction is kept while its fighter stays: its driver hands back as its move ends.
+        self.release_unless(slots, |entity, powered| {
+            arena
+                .place_of_entity(entity)
+                .is_some_and(|index| arena.has_fallen(index) || (powered && !arena.is_cut(index)))
         });
         for index in 1..arena.fighter_count() {
             let FighterKind::Enemy(kind) = arena.kind(index) else { continue };
@@ -212,15 +301,74 @@ impl Falls {
             // A kind with none plays its authored defeat, and reads no document on the frame.
             let skip =
                 fixed.get(index).copied().unwrap_or(false) || !self.has_kind(kind) || arena.lies(index);
-            if skip || self.holds(entity) {
+            let powered = self.powered_of(entity).is_some();
+            if skip || (self.holds(entity) && !powered) {
                 continue;
             }
-            let Some(hit) = arena.take_fall(index, burst) else { continue };
+            if let Some(hit) = arena.take_fall(index, burst) {
+                let throw = DeathFall::shipped().throw(hit.as_ref(), &arena.drawn(index, alpha));
+                if let Some(fall) = self.powered_of(entity) {
+                    // Defeated as it reels: it falls from where its body is, its slot kept.
+                    fall.driver.ask(throw);
+                    fall.powered = None;
+                    continue;
+                }
+                let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
+                let stood = (ticks + held, arena.drawn(index, 0.0));
+                self.ask(kind, entity, (throw, stood), slots);
+                continue;
+            }
+            if self.powered_off {
+                continue;
+            }
+            let Some((reaction, hit)) = arena.take_powered(index) else { continue };
             let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
-            let throw = DeathFall::shipped().throw(hit.as_ref(), &arena.drawn(index, alpha));
+            let reactions = RagdollReactions::shipped();
+            let still = RagdollThrow { velocity: Vec3::ZERO, spin: Vec3::ZERO };
+            let strike = hit.map_or(still, |hit| reactions.strike(&hit, &arena.drawn(index, alpha)));
+            let reaction = PoweredReaction {
+                serial: reaction.serial,
+                lands: reaction.lands.map(f64::from),
+                strike,
+                reactions: *reactions,
+            };
             let stood = (ticks + held, arena.drawn(index, 0.0));
-            self.ask(kind, entity, (throw, stood), slots);
+            self.ask_powered(kind, entity, (reaction, stood), slots);
         }
+    }
+
+    /// Asks a free fall of `kind` to hold `fighter`'s powered reaction (M6 A12), or strikes the one it holds
+    /// again for a new playing, with a slot from `slots`: whether it holds one. Past the cap, or with none
+    /// free, it is refused and counted: a powered reaction never takes a fall's slot. Allocates nothing.
+    fn ask_powered(
+        &mut self,
+        kind: usize,
+        fighter: Entity,
+        (reaction, stood): (PoweredReaction, (f64, Mat4)),
+        slots: &mut RagdollSlots,
+    ) -> bool {
+        let frames = self.frames;
+        if let Some(fall) = self.powered_of(fighter) {
+            fall.driver.ask_powered(reaction);
+            fall.powered = Some(frames);
+            return true;
+        }
+        let Some(fall) = self.pool.iter_mut().find(|fall| fall.kind == kind && fall.fighter.is_none()) else {
+            // None free: the slots hold their cap of this kind, so they refuse it and count it.
+            let refused = slots.take();
+            debug_assert!(refused.is_none(), "a kind's falls hold a tier's cap");
+            self.counts.refused += 1;
+            return false;
+        };
+        fall.driver.ask_powered(reaction);
+        if !fall.driver.take_slot(slots) {
+            self.counts.refused += 1;
+            return false;
+        }
+        fall.driver.note_place(stood.0, &stood.1);
+        fall.fighter = Some(fighter);
+        fall.powered = Some(frames);
+        true
     }
 
     /// Each fall held, with its fighter: what a frame lends its fighters' poses.
@@ -234,9 +382,16 @@ impl Falls {
     pub(crate) fn after_frame(&mut self, arena: &mut ArenaActors, slots: &mut RagdollSlots) -> (u32, u32) {
         let mut rested = 0;
         for fall in &mut self.pool {
+            self.counts.add(fall.driver.take_powered());
             if fall.driver.take_lost() {
                 slots.note_lost();
                 fall.fighter = None;
+                fall.powered = None;
+            }
+            // A powered reaction handed back gives its fall back to the pool.
+            if fall.powered.is_some() && !fall.driver.is_powered() && !fall.driver.is_active() {
+                fall.fighter = None;
+                fall.powered = None;
             }
             let Some(fighter) = fall.fighter else { continue };
             if fall.driver.is_active() && fall.driver.ragdoll().is_asleep() {
@@ -263,6 +418,22 @@ impl Falls {
             }
         }
         (meeting, rested)
+    }
+
+    /// Puts what powered reactions did this frame into `stats`, and how many are held, which starts the
+    /// counts again (M6 A12).
+    pub(crate) fn count_powered(&mut self, stats: &mut AnimStats) {
+        let counts = std::mem::take(&mut self.counts);
+        // Held as the stage's look-dev counts them: started and holding a slot, not asked and waiting.
+        stats.ragdolls_powered = self
+            .pool
+            .iter()
+            .filter(|fall| fall.powered.is_some() && fall.driver.is_powered() && fall.driver.is_active())
+            .count() as u32;
+        stats.ragdolls_powered_started = counts.started;
+        stats.ragdolls_powered_refused = counts.refused;
+        stats.ragdolls_powered_late = counts.late;
+        stats.ragdolls_powered_forced = counts.forced;
     }
 
     /// The world each of its ragdolls gathers its ground from.

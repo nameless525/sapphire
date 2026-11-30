@@ -717,6 +717,12 @@ impl FightShow {
         self.falls.set_burst(ticks);
     }
 
+    /// Holds enemies' heavy-hit reactions on powered ragdolls (M6 A12, on by default), or, off, plays them
+    /// as their graphs have them, A8's path to the bit (`--powered-reactions`, a dev flag).
+    pub fn set_powered_reactions(&mut self, on: bool) {
+        self.falls.set_powered(on);
+    }
+
     /// Loads the kind of enemy `id` and makes what stands its warriors, with a driver on `ground` if there's
     /// one, and returns its place.
     fn stand_by_kind(

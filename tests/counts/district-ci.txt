@@ -87,6 +87,11 @@ desktop-high-dusk | pipelines set | p50 34 p95 34 worst 36 total 17484
 desktop-high-dusk | poses evaluated | p50 8 p95 17 worst 35 total 4566
 desktop-high-dusk | poses held | p50 52 p95 59 worst 60 total 27354
 desktop-high-dusk | post draws | p50 10 p95 10 worst 10 total 5320
+desktop-high-dusk | powered forced | not exercised
+desktop-high-dusk | powered held | not exercised
+desktop-high-dusk | powered late | not exercised
+desktop-high-dusk | powered refused | not exercised
+desktop-high-dusk | powered started | not exercised
 desktop-high-dusk | probe dispatches | not exercised
 desktop-high-dusk | ragdoll contacts | not exercised
 desktop-high-dusk | ragdoll ground dropped | not exercised
@@ -217,6 +222,11 @@ desktop-high-night | pipelines set | p50 32 p95 35 worst 36 total 17350
 desktop-high-night | poses evaluated | p50 8 p95 15 worst 35 total 4169
 desktop-high-night | poses held | p50 52 p95 59 worst 60 total 27751
 desktop-high-night | post draws | p50 10 p95 10 worst 10 total 5320
+desktop-high-night | powered forced | not exercised
+desktop-high-night | powered held | not exercised
+desktop-high-night | powered late | not exercised
+desktop-high-night | powered refused | not exercised
+desktop-high-night | powered started | not exercised
 desktop-high-night | probe dispatches | not exercised
 desktop-high-night | ragdoll contacts | not exercised
 desktop-high-night | ragdoll ground dropped | not exercised
@@ -347,6 +357,11 @@ desktop-low-dusk | pipelines set | p50 32 p95 36 worst 36 total 17522
 desktop-low-dusk | poses evaluated | p50 7 p95 14 worst 33 total 3652
 desktop-low-dusk | poses held | p50 53 p95 59 worst 60 total 28184
 desktop-low-dusk | post draws | p50 10 p95 10 worst 10 total 5320
+desktop-low-dusk | powered forced | not exercised
+desktop-low-dusk | powered held | not exercised
+desktop-low-dusk | powered late | not exercised
+desktop-low-dusk | powered refused | not exercised
+desktop-low-dusk | powered started | not exercised
 desktop-low-dusk | probe dispatches | not exercised
 desktop-low-dusk | ragdoll contacts | not exercised
 desktop-low-dusk | ragdoll ground dropped | not exercised
@@ -477,6 +492,11 @@ desktop-low-night | pipelines set | p50 32 p95 35 worst 36 total 17367
 desktop-low-night | poses evaluated | p50 6 p95 13 worst 33 total 3346
 desktop-low-night | poses held | p50 54 p95 59 worst 60 total 28490
 desktop-low-night | post draws | p50 10 p95 10 worst 10 total 5320
+desktop-low-night | powered forced | not exercised
+desktop-low-night | powered held | not exercised
+desktop-low-night | powered late | not exercised
+desktop-low-night | powered refused | not exercised
+desktop-low-night | powered started | not exercised
 desktop-low-night | probe dispatches | not exercised
 desktop-low-night | ragdoll contacts | not exercised
 desktop-low-night | ragdoll ground dropped | not exercised
@@ -607,6 +627,11 @@ mobile-high-dusk | pipelines set | p50 29 p95 31 worst 31 total 15094
 mobile-high-dusk | poses evaluated | p50 3 p95 8 worst 17 total 1743
 mobile-high-dusk | poses held | p50 27 p95 30 worst 30 total 14217
 mobile-high-dusk | post draws | p50 10 p95 10 worst 10 total 5320
+mobile-high-dusk | powered forced | not exercised
+mobile-high-dusk | powered held | not exercised
+mobile-high-dusk | powered late | not exercised
+mobile-high-dusk | powered refused | not exercised
+mobile-high-dusk | powered started | not exercised
 mobile-high-dusk | probe dispatches | not exercised
 mobile-high-dusk | ragdoll contacts | not exercised
 mobile-high-dusk | ragdoll ground dropped | not exercised
@@ -737,6 +762,11 @@ mobile-high-night | pipelines set | p50 29 p95 31 worst 31 total 15050
 mobile-high-night | poses evaluated | p50 2 p95 7 worst 17 total 1549
 mobile-high-night | poses held | p50 28 p95 30 worst 30 total 14411
 mobile-high-night | post draws | p50 10 p95 10 worst 10 total 5320
+mobile-high-night | powered forced | not exercised
+mobile-high-night | powered held | not exercised
+mobile-high-night | powered late | not exercised
+mobile-high-night | powered refused | not exercised
+mobile-high-night | powered started | not exercised
 mobile-high-night | probe dispatches | not exercised
 mobile-high-night | ragdoll contacts | not exercised
 mobile-high-night | ragdoll ground dropped | not exercised
@@ -867,6 +897,11 @@ mobile-low-dusk | pipelines set | p50 24 p95 26 worst 26 total 12537
 mobile-low-dusk | poses evaluated | p50 3 p95 8 worst 15 total 1754
 mobile-low-dusk | poses held | p50 27 p95 30 worst 30 total 14206
 mobile-low-dusk | post draws | p50 8 p95 8 worst 8 total 4256
+mobile-low-dusk | powered forced | not exercised
+mobile-low-dusk | powered held | not exercised
+mobile-low-dusk | powered late | not exercised
+mobile-low-dusk | powered refused | not exercised
+mobile-low-dusk | powered started | not exercised
 mobile-low-dusk | probe dispatches | not exercised
 mobile-low-dusk | ragdoll contacts | not exercised
 mobile-low-dusk | ragdoll ground dropped | not exercised
@@ -997,6 +1032,11 @@ mobile-low-night | pipelines set | p50 24 p95 26 worst 26 total 12460
 mobile-low-night | poses evaluated | p50 3 p95 7 worst 15 total 1565
 mobile-low-night | poses held | p50 27 p95 30 worst 30 total 14395
 mobile-low-night | post draws | p50 8 p95 8 worst 8 total 4256
+mobile-low-night | powered forced | not exercised
+mobile-low-night | powered held | not exercised
+mobile-low-night | powered late | not exercised
+mobile-low-night | powered refused | not exercised
+mobile-low-night | powered started | not exercised
 mobile-low-night | probe dispatches | not exercised
 mobile-low-night | ragdoll contacts | not exercised
 mobile-low-night | ragdoll ground dropped | not exercised
@@ -1127,6 +1167,11 @@ nature-desktop-high-dusk | pipelines set | p50 31 p95 36 worst 36 total 35842
 nature-desktop-high-dusk | poses evaluated | not exercised
 nature-desktop-high-dusk | poses held | not exercised
 nature-desktop-high-dusk | post draws | p50 10 p95 10 worst 10 total 11400
+nature-desktop-high-dusk | powered forced | not exercised
+nature-desktop-high-dusk | powered held | not exercised
+nature-desktop-high-dusk | powered late | not exercised
+nature-desktop-high-dusk | powered refused | not exercised
+nature-desktop-high-dusk | powered started | not exercised
 nature-desktop-high-dusk | probe dispatches | not exercised
 nature-desktop-high-dusk | ragdoll contacts | not exercised
 nature-desktop-high-dusk | ragdoll ground dropped | not exercised
@@ -1257,6 +1302,11 @@ nature-desktop-low-dusk | pipelines set | p50 32 p95 36 worst 36 total 36026
 nature-desktop-low-dusk | poses evaluated | not exercised
 nature-desktop-low-dusk | poses held | not exercised
 nature-desktop-low-dusk | post draws | p50 10 p95 10 worst 10 total 11400
+nature-desktop-low-dusk | powered forced | not exercised
+nature-desktop-low-dusk | powered held | not exercised
+nature-desktop-low-dusk | powered late | not exercised
+nature-desktop-low-dusk | powered refused | not exercised
+nature-desktop-low-dusk | powered started | not exercised
 nature-desktop-low-dusk | probe dispatches | not exercised
 nature-desktop-low-dusk | ragdoll contacts | not exercised
 nature-desktop-low-dusk | ragdoll ground dropped | not exercised
@@ -1387,6 +1437,11 @@ nature-mobile-high-dusk | pipelines set | p50 26 p95 29 worst 29 total 30249
 nature-mobile-high-dusk | poses evaluated | not exercised
 nature-mobile-high-dusk | poses held | not exercised
 nature-mobile-high-dusk | post draws | p50 10 p95 10 worst 10 total 11400
+nature-mobile-high-dusk | powered forced | not exercised
+nature-mobile-high-dusk | powered held | not exercised
+nature-mobile-high-dusk | powered late | not exercised
+nature-mobile-high-dusk | powered refused | not exercised
+nature-mobile-high-dusk | powered started | not exercised
 nature-mobile-high-dusk | probe dispatches | not exercised
 nature-mobile-high-dusk | ragdoll contacts | not exercised
 nature-mobile-high-dusk | ragdoll ground dropped | not exercised
@@ -1517,6 +1572,11 @@ nature-mobile-low-dusk | pipelines set | p50 21 p95 24 worst 24 total 24690
 nature-mobile-low-dusk | poses evaluated | not exercised
 nature-mobile-low-dusk | poses held | not exercised
 nature-mobile-low-dusk | post draws | p50 8 p95 8 worst 8 total 9120
+nature-mobile-low-dusk | powered forced | not exercised
+nature-mobile-low-dusk | powered held | not exercised
+nature-mobile-low-dusk | powered late | not exercised
+nature-mobile-low-dusk | powered refused | not exercised
+nature-mobile-low-dusk | powered started | not exercised
 nature-mobile-low-dusk | probe dispatches | not exercised
 nature-mobile-low-dusk | ragdoll contacts | not exercised
 nature-mobile-low-dusk | ragdoll ground dropped | not exercised

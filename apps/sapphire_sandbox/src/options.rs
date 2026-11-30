@@ -870,6 +870,10 @@ pub(crate) struct Options {
     /// rest. Each enemy a burst asks is marked fallen, refused or not, so one refused that is defeated later
     /// plays its authored defeat. With `--arena` and a fight. Only `dev` builds have it. Empty for none.
     pub defeat_burst: Vec<u64>,
+    /// `--powered-reactions on|off`: whether a fight's enemies hold their heavy-hit reactions on powered
+    /// ragdolls (M6 A12). On unless a `dev` build says off, which plays them as their graphs have them, A8's
+    /// path to the bit: what the person's side-by-side compares. Only `dev` builds take it.
+    pub powered_reactions_off: bool,
 }
 
 /// How live link takes connections (`--live-link`), in `dev` builds.
@@ -2289,6 +2293,19 @@ impl Options {
                     }
                     options.defeat_burst = ticks;
                 }
+                "--powered-reactions" => {
+                    let on = match value("--powered-reactions")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--powered-reactions expects on or off, got {other:?}")),
+                    };
+                    if cfg!(not(feature = "dev")) {
+                        return Err("--powered-reactions is a dev tool, which only `dev` builds have \
+                                    (`--features dev`)"
+                            .to_owned());
+                    }
+                    options.powered_reactions_off = !on;
+                }
                 _ => {
                     unknown.push(arg.clone());
                     continue;
@@ -3570,6 +3587,22 @@ mod tests {
             assert!(alone.contains("--arena and a fight"), "{alone}");
         } else {
             assert!(parse(&burst).unwrap_err().contains("dev"));
+        }
+    }
+
+    /// Powered reactions are on, and a `dev` build turns them off (M6 A12).
+    #[test]
+    fn powered_reactions_are_on_and_a_dev_build_turns_them_off() {
+        assert!(!parse(&["--bench", "1", "--arena"]).unwrap().0.powered_reactions_off);
+        let off = ["--bench", "1", "--arena", "--powered-reactions", "off"];
+        if cfg!(feature = "dev") {
+            assert!(parse(&off).unwrap().0.powered_reactions_off);
+            let on = ["--bench", "1", "--arena", "--powered-reactions", "on"];
+            assert!(!parse(&on).unwrap().0.powered_reactions_off);
+            let bad = parse(&["--bench", "1", "--powered-reactions", "maybe"]).unwrap_err();
+            assert!(bad.contains("on or off"), "{bad}");
+        } else {
+            assert!(parse(&off).unwrap_err().contains("dev"));
         }
     }
 

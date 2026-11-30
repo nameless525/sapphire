@@ -7,6 +7,7 @@ use sapphire_anim::ragdoll::{BodyShape, JointLimit, RagdollBody, RagdollJoint};
 use sapphire_gameplay::TickActions;
 use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
 use sapphire_math::{Quat, Vec3};
+use sapphire_moves::Weight;
 use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
 
 use super::scene_tests::{GRAPH_CLIP, Staged, clip, fighting};
@@ -246,4 +247,264 @@ fn a_kinds_new_version_stands_its_lying_fighters_up() {
     arena.stand_kind_up(kind);
     assert!(!arena.lies(1) && arena.has_fallen(1));
     assert!(arena.is_cut(1), "it plays its defeat end from a cut");
+}
+
+/// Every enemy `scene` stands made to play its set's `heavy` reaction (M6 A12): how many do.
+pub(super) fn force_heavies(scene: &Staged, sim: &mut Simulation) -> u32 {
+    let arena = scene.show.arena.as_ref().expect("built");
+    (1..arena.fighter_count()).map(|index| u32::from(force_heavy(scene, sim, index))).sum()
+}
+
+/// The enemy at `index` made to play its set's `heavy` reaction (M6 A12): whether it does.
+fn force_heavy(scene: &Staged, sim: &mut Simulation, index: usize) -> bool {
+    let arena = scene.show.arena.as_ref().expect("built");
+    let Some(id) = arena.actor_of(index) else { return false };
+    let Some(set) = sim.actor(id).and_then(|actor| actor.moves.set) else { return false };
+    let library = sim.move_library();
+    let heavy = library.current(set).and_then(|set| set.fighter()?.reactions.flinch(Weight::Heavy));
+    heavy.is_some_and(|heavy| sim.force_move(id, heavy))
+}
+
+/// A frame of `scene` after a step of `sim`.
+fn step(
+    scene: &mut Staged,
+    sim: &mut Simulation,
+    cast: &[sapphire_gameplay::ActorId],
+    table: &ClipTable<'_>,
+) {
+    sim.step(&TickActions::NEUTRAL);
+    scene.follow_simulation(sim, cast);
+    scene.animate_fighters(table, table, 1.0);
+}
+
+/// A heavy-hit reaction on each tier (M6 A12): the warrior's is held powered, once a playing, and hands its
+/// pose and its slot back before its move ends; a later playing starts one again; with no room it is
+/// refused and counted; off, none is asked.
+#[test]
+fn a_heavy_reaction_is_held_powered_and_handed_back() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    for tier in TierId::ALL {
+        let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+        scene.scene.set_motion_tier(tier);
+        let forced = force_heavies(&scene, &mut sim);
+        assert!(forced > 0, "{tier:?}: no heavy");
+        let (mut most, mut started, mut refused, mut held_for) = (0, 0, 0, 0);
+        let (mut late, mut forced_back) = (0, 0);
+        for tick in 0..150 {
+            step(&mut scene, &mut sim, &cast, &table);
+            let stats = scene.anim_stats();
+            let cap = sapphire_stage::ragdolls::ragdoll_cap(tier);
+            assert!(
+                stats.ragdolls <= cap && stats.ragdolls_powered <= stats.ragdolls,
+                "{tier:?} {tick}: {stats:?}"
+            );
+            assert_eq!(stats.ragdolls_lost, 0, "{tier:?} at tick {tick}");
+            most = most.max(stats.ragdolls_powered);
+            held_for += stats.ragdolls_powered;
+            started += stats.ragdolls_powered_started;
+            refused += stats.ragdolls_powered_refused;
+            late += stats.ragdolls_powered_late;
+            forced_back += stats.ragdolls_powered_forced;
+        }
+        assert_eq!((most, started, refused), (forced, forced, 0), "{tier:?}");
+        assert_eq!(scene.anim_stats().ragdolls, 0, "{tier:?}: handed back");
+        assert!(held_for > 8, "{tier:?}: held {held_for} frames");
+        eprintln!("{tier:?}: {started} powered for {held_for} frames, {late} late, {forced_back} forced");
+        // Back on its pose within its count, and handed back before its move ends.
+        assert_eq!((late, forced_back), (0, 0), "{tier:?}: none late, none forced");
+
+        // Another playing asks again.
+        assert_eq!(force_heavies(&scene, &mut sim), forced);
+        let mut again = 0;
+        for _ in 0..4 {
+            step(&mut scene, &mut sim, &cast, &table);
+            again += scene.anim_stats().ragdolls_powered_started;
+        }
+        assert_eq!(again, forced, "{tier:?}: a new playing starts again");
+    }
+
+    // No room: refused and counted, within the ragdolls refused.
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    scene.scene.ragdoll_slots_mut().set_cap(0);
+    let forced = force_heavies(&scene, &mut sim);
+    let (mut refused, mut powered_refused) = (0, 0);
+    for _ in 0..4 {
+        step(&mut scene, &mut sim, &cast, &table);
+        let stats = scene.anim_stats();
+        assert_eq!(stats.ragdolls, 0);
+        refused += stats.ragdolls_refused;
+        powered_refused += stats.ragdolls_powered_refused;
+    }
+    assert_eq!((refused, powered_refused), (forced, forced), "once a playing");
+
+    // Off, the graph plays them alone.
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    scene.show.set_powered_reactions(false);
+    force_heavies(&scene, &mut sim);
+    for _ in 0..30 {
+        step(&mut scene, &mut sim, &cast, &table);
+        let stats = scene.anim_stats();
+        assert_eq!((stats.ragdolls, stats.ragdolls_powered_refused), (0, 0), "{stats:?}");
+    }
+}
+
+/// A defeat while powered falls from where the body reels, its slot kept and the reaction counted forced
+/// (M6 A12). A defeat's fall taking another fighter's powered slot is
+/// `a_defeats_fall_takes_another_fighters_powered_slot`'s.
+#[test]
+fn a_defeat_falls_from_a_powered_reaction_and_takes_its_slot() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut scene, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+    scene.scene.set_motion_tier(TierId::MobileLow);
+    force_heavies(&scene, &mut sim);
+    for _ in 0..3 {
+        step(&mut scene, &mut sim, &cast, &table);
+    }
+    assert_eq!(scene.anim_stats().ragdolls_powered, 1, "the cap of one is powered");
+    scene.show.set_defeat_burst(&[sim.tick() + 1]);
+    let (mut forced, mut falls) = (0, 0);
+    for _ in 0..3 {
+        step(&mut scene, &mut sim, &cast, &table);
+        let stats = scene.anim_stats();
+        forced += stats.ragdolls_powered_forced;
+        falls = falls.max(stats.ragdolls - stats.ragdolls_powered);
+        assert!(stats.ragdolls <= 1, "{stats:?}");
+    }
+    assert_eq!((forced, falls), (1, 1), "the reaction fell");
+}
+
+/// What enemy `index` draws: its pose's locals, to the bit.
+fn pose_bits(scene: &Staged, index: usize) -> Vec<[u32; 10]> {
+    let arena = scene.show.arena.as_ref().expect("built");
+    let driver = scene.world().get::<GraphDriver>(arena.entity(index)).expect("posed");
+    driver
+        .player
+        .pose()
+        .locals()
+        .iter()
+        .map(|local| {
+            let [tx, ty, tz] = local.translation.to_array().map(f32::to_bits);
+            let [rx, ry, rz, rw] = local.rotation.to_array().map(f32::to_bits);
+            let [sx, sy, sz] = local.scale.to_array().map(f32::to_bits);
+            [tx, ty, tz, rx, ry, rz, rw, sx, sy, sz]
+        })
+        .collect()
+}
+
+/// A knockdown's `recover` starts on the simulation's tick (M6 A12): the warrior knocked down with its
+/// reaction powered, and the same fight with powered reactions off (A8's path), step for step. `recover`
+/// forced at 58 (where `rise` first cancels into it), the drives long done, and at 30, two ticks past the
+/// landing with the drives still pulling it back (handed back that frame, counted forced): on the frame its
+/// move starts, the warrior's pose is the off run's to the bit. Left lying, its pose is the off run's from
+/// the frame it is handed back, within the count from its landing.
+#[test]
+fn a_knockdowns_recover_shows_the_graphs_pose_on_its_tick() {
+    use sapphire_core::Name;
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let reactions = sapphire_anim::RagdollReactions::shipped();
+    let knockdown = Name::new("knockdown");
+    for rise in [Some(58), Some(30), None] {
+        let (mut on, mut sim, cast) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+        let (mut off, _, _) = crowd(&table, crate::arena::FIGHT_SCENARIO);
+        off.show.set_powered_reactions(false);
+        let warrior = {
+            let arena = on.show.arena.as_ref().expect("built");
+            (1..arena.fighter_count()).find(|&index| force_heavy(&on, &mut sim, index)).expect("a warrior")
+        };
+        let id = on.show.arena.as_ref().expect("built").actor_of(warrior).expect("an actor");
+        let (mut recovered, mut handed_back, mut forced, mut landing) = (None, None, 0, None);
+        for tick in 0..120 {
+            sim.step(&TickActions::NEUTRAL);
+            for scene in [&mut on, &mut off] {
+                scene.follow_simulation(&sim, &cast);
+                scene.animate_fighters(&table, &table, 1.0);
+            }
+            let stats = on.anim_stats();
+            forced += stats.ragdolls_powered_forced;
+            assert_eq!(stats.ragdolls_powered_late, 0, "{rise:?} at tick {tick}: late");
+            let current = sim.actor(id).and_then(|actor| actor.moves.current);
+            let at =
+                current.map_or(0.0, |current| sapphire_stage::anim_graph::duration_ticks(current.elapsed));
+            let name = current.map(|current| current.name);
+            if handed_back.is_none() && stats.ragdolls_powered == 0 {
+                handed_back = Some((tick, at));
+            }
+            if name == Some(knockdown) {
+                if at >= 28.0 {
+                    landing = landing.or(Some(tick));
+                }
+                if handed_back.is_some() {
+                    let (on, off) = (pose_bits(&on, warrior), pose_bits(&off, warrior));
+                    assert!(on == off, "{rise:?}: handed back, the off run's pose at tick {tick}");
+                }
+                if rise.is_some_and(|rise| at >= f64::from(rise)) {
+                    sim.force_move(id, Name::new("recover"));
+                }
+            } else if recovered.is_none() && rise.is_some() {
+                assert_eq!(name, Some(Name::new("recover")), "{rise:?}");
+                assert_eq!(stats.ragdolls_powered, 0, "{rise:?}: handed back on recover's tick");
+                let (on, off) = (pose_bits(&on, warrior), pose_bits(&off, warrior));
+                assert!(on == off, "{rise:?}: recover's first frame is the graph's pose");
+                recovered = Some(tick);
+            }
+        }
+        let (tick, at) = handed_back.expect("handed back");
+        eprintln!(
+            "recover at {rise:?}: handed back at tick {tick}, {at} into its move; landed at tick {landing:?}"
+        );
+        match rise {
+            Some(30) => assert_eq!(forced, 1, "drives still pulling at 30: handed back forced"),
+            _ => {
+                assert_eq!(forced, 0, "{rise:?}: back on its own");
+                let count = reactions.from_landing.count + reactions.hand_back;
+                assert!(
+                    at <= 28.0 + f64::from(count),
+                    "{rise:?}: handed back at {at}, past the landing's count"
+                );
+            }
+        }
+        assert!(rise.is_none() || recovered.is_some(), "{rise:?}: never recovered");
+    }
+}
+
+/// A defeat's fall takes another fighter's powered reaction's slot when the cap is full (M6 A12): the patrol's
+/// warriors on each tier, all but the first knocked down, as many held powered as the cap allows; then a burst
+/// of defeats. On Mobile-Low (a cap of one) the first's fall takes the reeling second's slot; on every tier
+/// the burst ends with its cap of falls and no powered reaction, every one held counted forced.
+#[test]
+fn a_defeats_fall_takes_another_fighters_powered_slot() {
+    let bytes = clip().to_cooked().expect("cooked");
+    let cooked = Clip::read(&bytes).expect("a valid clip");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    for tier in TierId::ALL {
+        let cap = sapphire_stage::ragdolls::ragdoll_cap(tier);
+        let (mut scene, mut sim, cast) = crowd(&table, "nav-patrol");
+        scene.scene.set_motion_tier(tier);
+        let enemies = scene.show.arena.as_ref().expect("built").fighter_count() - 1;
+        let knocked = (2..=enemies).filter(|&index| force_heavy(&scene, &mut sim, index)).count() as u32;
+        assert!(knocked >= 1 && enemies >= 2, "{tier:?}: {knocked} of {enemies} knocked down");
+        for _ in 0..3 {
+            step(&mut scene, &mut sim, &cast, &table);
+        }
+        let powered = scene.anim_stats().ragdolls_powered;
+        assert_eq!(powered, knocked.min(cap), "{tier:?}: as many powered as the cap holds");
+        scene.show.set_defeat_burst(&[sim.tick() + 1]);
+        let (mut forced, mut falls) = (0, 0);
+        for _ in 0..3 {
+            step(&mut scene, &mut sim, &cast, &table);
+            let stats = scene.anim_stats();
+            assert!(stats.ragdolls <= cap, "{tier:?}: {stats:?}");
+            forced += stats.ragdolls_powered_forced;
+            falls = falls.max(stats.ragdolls - stats.ragdolls_powered);
+        }
+        let falling = (enemies as u32).min(cap);
+        assert_eq!((falls, forced), (falling, powered), "{tier:?}: falls and reactions forced");
+        assert_eq!(scene.anim_stats().ragdolls_powered, 0, "{tier:?}");
+    }
 }

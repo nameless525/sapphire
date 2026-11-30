@@ -621,6 +621,37 @@ struct FighterSignals {
     /// graph held, until it stands anew, as `fell` is cleared. Nothing wakes it: ragdolls don't meet, and a
     /// defeated actor takes no hits.
     lies: bool,
+    /// The heavy-hit reaction it plays, which a ragdoll may power (M6 A12), and the playing of it last asked
+    /// for ([`ArenaActors::take_powered`]).
+    powered: Option<PoweredMove>,
+    powered_asked: Option<u32>,
+}
+
+/// A heavy-hit reaction a fighter plays (M6 A12): its kind's `heavy` or `poise_break` reaction, by the names
+/// its set gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PoweredMove {
+    /// Which playing of the fighter's moves it is.
+    pub(crate) serial: u32,
+    /// The tick of the move its body lands on (a knockdown's `body_land` cue), if it has one.
+    pub(crate) lands: Option<u32>,
+}
+
+/// The cue a knockdown's body lands on, from which a powered reaction's count runs (M6 A12).
+const BODY_LAND: sapphire_core::Name = sapphire_core::Name::new("body_land");
+
+/// The heavy-hit reaction `actor` plays, if it plays one: its set's `heavy` or `poise_break` reaction.
+fn powered_move(simulation: &Simulation, actor: &ActorView) -> Option<PoweredMove> {
+    let current = actor.moves.current?;
+    let library = simulation.move_library();
+    let reactions = &library.current(actor.moves.set?)?.fighter()?.reactions;
+    let named = [reactions.flinch(Weight::Heavy), reactions.poise_break()];
+    if !named.contains(&Some(current.name)) {
+        return None;
+    }
+    let cues = &library.get(current.at)?.cues;
+    let lands = cues.iter().find(|cue| cue.name() == BODY_LAND).map(|cue| cue.at);
+    Some(PoweredMove { serial: current.serial, lands })
 }
 
 /// The reaction an absorbed hit asks a fighter's graph for (M6 A8): an additive over whatever it plays.
@@ -1046,6 +1077,21 @@ impl ArenaActors {
         Some(signals.hits[0])
     }
 
+    /// The heavy-hit reaction `fighter` plays, once a playing (M6 A12): the first time it is asked in each, with
+    /// the hit that started it (the latest it took of that playing, else the latest at all). `None` while it
+    /// plays none, and ever after the first ask of a playing. Allocates nothing.
+    pub(crate) fn take_powered(&mut self, fighter: usize) -> Option<(PoweredMove, Option<HitTaken>)> {
+        let signals = &mut self.fighters[fighter].signals;
+        let powered = signals.powered?;
+        if signals.powered_asked == Some(powered.serial) {
+            return None;
+        }
+        signals.powered_asked = Some(powered.serial);
+        let hits = signals.hits.iter().flatten();
+        let hit = hits.clone().find(|hit| hit.serial == Some(powered.serial)).or_else(|| hits.clone().next());
+        Some((powered, hit.copied()))
+    }
+
     /// The time on `fighter`'s graph's clock `alpha` of the way from the step before the latest to the
     /// latest, in ticks, as [`Self::graph_input`] reads it.
     pub(crate) fn ticks_at(&self, fighter: usize, alpha: f32) -> Option<f64> {
@@ -1445,6 +1491,7 @@ impl ArenaActors {
                 let attacker = |id| simulation.actor(id).map(|attacker| attacker.position);
                 signals.hear_hits(simulation.cues(), &actor, attacker, held);
             }
+            signals.powered = if place == 0 { None } else { powered_move(simulation, &actor) };
             if started_over || teleported {
                 fighter.root = Root::standing(actor.position, actor.yaw);
             } else {

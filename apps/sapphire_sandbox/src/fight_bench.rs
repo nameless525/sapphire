@@ -702,7 +702,7 @@ struct Run<'a> {
     on_the_arena: bool,
     /// Ragdolls refused, lost and come to rest on frames not drawn since the last drawn one (M6 A11), for
     /// the next.
-    ragdoll_events: [u32; 3],
+    ragdoll_events: [u32; 7],
 }
 
 /// The render and compute pipelines the stage's device has: zero where its backend can't say.
@@ -758,7 +758,7 @@ pub(crate) fn run(
         waits: GpuWait::new(options.bench_overlap),
         next_run: None,
         on_the_arena: options.arena.is_some(),
-        ragdoll_events: [0; 3],
+        ragdoll_events: [0; 7],
     };
     if option.is_none() && run.stage.scene.time_of_day().clock().day_length().is_some() {
         run.walk_hour = Some(run.stage.scene.time_of_day().clock().hours(1.0));
@@ -998,10 +998,18 @@ impl Run<'_> {
             ..counts::Counted::of(&stats, &assets, &self.assets, &streaming).with_stage(stage)
         };
         // Ragdolls refused and lost are a frame's events, as loads are: a drawn frame takes those since the
-        // last (M6 A11), so a burst of defeats on a frame not drawn is still counted.
+        // last (M6 A11), so a burst of defeats on a frame not drawn is still counted; powered reactions'
+        // too (M6 A12).
         // An undrawn frame keeps none of its own, so a trace doesn't count them twice.
-        let events =
-            [&mut counted.ragdolls_refused, &mut counted.ragdolls_lost, &mut counted.ragdolls_rested];
+        let events = [
+            &mut counted.ragdolls_refused,
+            &mut counted.ragdolls_lost,
+            &mut counted.ragdolls_rested,
+            &mut counted.ragdolls_powered_started,
+            &mut counted.ragdolls_powered_refused,
+            &mut counted.ragdolls_powered_late,
+            &mut counted.ragdolls_powered_forced,
+        ];
         for (event, carried) in events.into_iter().zip(&mut self.ragdoll_events) {
             *carried += std::mem::take(event);
             if drawn {

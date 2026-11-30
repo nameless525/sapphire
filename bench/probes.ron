@@ -833,7 +833,8 @@
             // fight that ships by its exact arguments, where the cues' effects draw after the resolve, on the two tiers
             // with temporal AA. The kill line reads `inline` against `separate` on Desktop-High: the frame saving under
             // 0.1 ms retires F6 with its arm off. On Apple GPUs a copy takes no timestamps, so the copy's cost shows in
-            // `gpu frame` alone, not in `gpu effects`; the display frame's write is in `gpu taa`.
+            // `gpu frame` alone, not in `gpu effects`; on Vulkan and DX12 the arm's copy is timed as its own pass,
+            // `vfx copy`, outside `gpu effects`. The display frame's write is in `gpu taa`.
             (
                 name: "resolve-outputs",
                 about: "the fight that ships with the resolve's mask inline and effects with no copy against the mask pass and the copy",

@@ -3631,6 +3631,12 @@ impl Renderer {
             Some(draw) => (Some(draw.main), draw.after, draw.decals, draw.distortion),
             None => (None, None, None, None),
         };
+        // Whether anything draws after temporal AA's resolve this frame (M6 F6): the one predicate both the
+        // resolve's display frame and post's `effects` hook below go by, so a frame that draws after the resolve
+        // always has a frame other than the history to draw on. The effects are all of it today; whatever else
+        // draws there (W6's precipitation, N4b's and N8b's particles) joins this predicate, never a test of its
+        // own (`vfx::AfterResolveTargets`).
+        let draws_after_resolve = vfx_after.is_some();
         // A debug view draws through the main view without temporal AA's jitter or the fade's
         // turn, so it holds still (M1 F5), into single-sampled targets. Boxed, so the uploads'
         // pass doesn't grow by a view while none shows.
@@ -4109,7 +4115,7 @@ impl Renderer {
                 };
                 let frame = match targets.responsive {
                     Some(mask) => ResolveFrame::Masked(mask),
-                    None if vfx_after.is_some() && !post.focuses() => {
+                    None if draws_after_resolve && !post.focuses() => {
                         let size = graph.size(temporal_targets.output);
                         ResolveFrame::Display(graph.create_texture("display", temporal::display_desc(size)))
                     }
@@ -4131,22 +4137,39 @@ impl Renderer {
         // post would have read, as before F6. Post hands them its input after depth of field's passes (M5 L8),
         // so an effect is drawn over the blurred frame and is never blurred itself: a slash across a sharp
         // subject's edge isn't half sharp and half soft.
-        let effects = move |graph: &mut FrameGraph<'f>, input: TextureId| match vfx_after {
-            Some(after) => {
-                let (frame, copy_of) = if separate_outputs {
-                    (graph.create_texture("vfx color", vfx::composed_desc(graph.size(input))), Some(input))
-                } else {
-                    (input, None)
-                };
-                let pass = AfterResolveTargets { frame, copy_of, depth: targets.depth };
-                graph.add_pass(vfx::PASS).read(input).read(targets.depth).write(frame).record(move |ctx| {
+        let history = temporal_targets.map(|targets| targets.output);
+        let effects = move |graph: &mut FrameGraph<'f>, input: TextureId| {
+            if !draws_after_resolve {
+                return input;
+            }
+            // The measurement arm copies the frame first, in a pass of its own, whatever draws after it: so a
+            // frame that draws here without effects has a filled frame in both arms.
+            let frame = if separate_outputs {
+                let copy = graph.create_texture("vfx color", vfx::composed_desc(graph.size(input)));
+                graph.add_pass(vfx::COPY_PASS).read(input).write(copy).record(move |ctx| {
+                    let (from, to) = (ctx.texture(input), ctx.texture(copy));
+                    ctx.encoder.copy_texture_to_texture(
+                        from.as_image_copy(),
+                        to.as_image_copy(),
+                        from.size(),
+                    );
+                });
+                copy
+            } else {
+                input
+            };
+            // What draws here is never in the history: the display frame or the focus composite stands in for
+            // it, or the arm's copy does (in the arm, `input` is the history itself without depth of field).
+            debug_assert_ne!(Some(frame), history, "a pass after the resolve would draw into the history");
+            if let Some(after) = vfx_after {
+                let pass = AfterResolveTargets { frame, depth: targets.depth };
+                graph.add_pass(vfx::PASS).read(frame).read(targets.depth).write(frame).record(move |ctx| {
                     let frame = frame_bind_groups.get(FrameGroup::World);
                     let drawn = after.record(ctx, pass, frame, view_bind_group, labels);
                     counts.get(Counted::Temporal).add(&drawn);
                 });
-                frame
             }
-            None => input,
+            frame
         };
         // Depth of field reads the scene prepass's depth, which temporal AA keeps (`DepthOfFieldSettings`).
         let depth = temporal_targets.map(|_| targets.depth);

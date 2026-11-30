@@ -121,6 +121,11 @@ use mesh::{ColorStep, MeshBind, MeshDraws, MeshPipelines, MeshUpload, VfxMeshes,
 /// comparing that pass's time with and without them is the only measure.
 pub const PASS: &str = "vfx";
 
+/// The measurement arm's copy of the frame the effects draw over (M6 F6, `ResolveOutputs::Separate`): a
+/// pass of its own ahead of everything that draws after the resolve, which takes no timestamps on
+/// Apple GPUs.
+pub(crate) const COPY_PASS: &str = "vfx copy";
+
 /// The name of the shader's constant: the pipeline draws over the resolved frame.
 const AFTER_RESOLVE_CONSTANT: &str = "VFX_AFTER_RESOLVE";
 
@@ -1540,20 +1545,28 @@ pub(crate) struct VfxAfterResolve<'a> {
 }
 
 /// The pass's textures.
+///
+/// **Drawing after the resolve (M6 F6), for whatever else joins the effects there** (W6's
+/// precipitation, N4b's and N8b's particles): the renderer's `draws_after_resolve` is the one
+/// predicate that says a frame draws here, and the resolve writes its display frame only on a
+/// frame it holds, so a new kind of draw extends it rather than testing anything of its own;
+/// otherwise a frame with that draw and no effects would have no `frame` but the history, which
+/// must never hold what draws here. Each such pass loads `frame`, draws over it after the effects,
+/// reads the scene prepass's `depth`, and copies nothing: the measurement arm's copy is a pass of its
+/// own (`COPY_PASS`), made whenever the predicate holds, so `frame` is filled in both arms whatever
+/// draws. `frame` is a render attachment while it's drawn into: no pass here samples it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AfterResolveTargets {
     /// Where the effects draw, loading what it holds, which post reads next: temporal AA's display
-    /// frame, or depth of field's composite, neither of which any pass reads after (M6 F6).
+    /// frame, or depth of field's composite, neither of which any pass reads after (M6 F6); with the
+    /// measurement arm's separate outputs, `COPY_PASS`'s copy of either, as before F6.
     pub frame: TextureId,
-    /// With the measurement arm's separate outputs (`ResolveOutputs::Separate`), what `frame` is a
-    /// copy of, as the pass drew before M6 F6: the resolve, or depth of field's composite.
-    pub copy_of: Option<TextureId>,
     /// The scene prepass's depth.
     pub depth: TextureId,
 }
 
 impl VfxAfterResolve<'_> {
-    /// Draws over `targets.frame`, a copy first with the measurement arm. `frame` and `view` are
+    /// Draws over `targets.frame`. `frame` and `view` are
     /// groups 0 and 1. What it drew, a quad of two triangles an instance.
     pub(crate) fn record(
         mut self,
@@ -1563,10 +1576,6 @@ impl VfxAfterResolve<'_> {
         view: &wgpu::BindGroup,
         labels: bool,
     ) -> PassCounts {
-        if let Some(copy_of) = targets.copy_of {
-            let (from, to) = (ctx.texture(copy_of), ctx.texture(targets.frame));
-            ctx.encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
-        }
         let label = labels.then_some("vfx");
         let depth = ctx.view(targets.depth);
         let sprites = self.sprites.as_mut().map(|sprites| {
@@ -1595,7 +1604,7 @@ impl VfxAfterResolve<'_> {
     }
 }
 
-/// The copy the pass draws in with the measurement arm's separate outputs: the resolved frame's
+/// `COPY_PASS`'s copy, which the pass draws in with the measurement arm's separate outputs: the resolved frame's
 /// size and format.
 pub(crate) fn composed_desc(size: (u32, u32)) -> TransientDesc {
     TransientDesc {

@@ -38,6 +38,7 @@ fn patcher(staging: &Path, url: &str, install: &Path) -> ExitCode {
         checking: retries(),
         retries: retries(),
         room: None,
+        group: None,
     };
     let transport = HttpTransport::new(url, Roots::Platform, Timeouts::default()).expect("a host");
     match Download::start(request, transport).expect("starts").join() {

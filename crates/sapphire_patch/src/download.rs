@@ -13,7 +13,7 @@ use std::time::Duration;
 use sapphire_assets::manifest::{self, Manifest, ManifestError, ReleasedPack};
 use sapphire_assets::pack::{HEADER_LEN, PackHeader, Toc};
 
-use crate::install::{DISK_RESERVE, bytes_to_install};
+use crate::install::{DISK_RESERVE, Layout};
 use crate::plan::{Installed, Plan, PlanError, PlannedBlock};
 use crate::staging::{Staging, StagingError};
 use crate::transport::{Body, FetchError, Transport};
@@ -44,6 +44,12 @@ pub struct Request {
     /// The room it asks the disk for once it knows what it moves, before it fetches a block
     /// ([`Installation::room`](crate::Installation::room)): none, and it asks nothing.
     pub room: Option<Room>,
+    /// The optional group of the installed release it fetches (M6 U13b), or none for the host's next release. A
+    /// group's download checks the host's release first, as a patch's does: if it's the installed one, the
+    /// group's packs come, by the hashes the installed manifest names, and nothing else; if it's newer, the
+    /// download stops with [`DownloadError::NewerFirst`] having fetched only the manifest: that release is the
+    /// boot's to install, and the group comes of it after.
+    pub group: Option<String>,
 }
 
 /// The room a download asks the disk for before it fetches a block (M5 Z3): what's left to stage, and what the
@@ -54,8 +60,9 @@ pub struct Request {
 /// [`DownloadError::NoRoom`] having fetched no block, so a release that fits the staging but not its install
 /// never downloads only to be refused.
 pub struct Room {
-    shipped_release: Manifest,
-    root: PathBuf,
+    layout: Layout,
+    /// The optional groups the installation holds, whose packs a release's install writes too.
+    held: Vec<String>,
     free_space: FreeSpace,
 }
 
@@ -64,14 +71,14 @@ type FreeSpace = Box<dyn FnMut(&Path) -> io::Result<u64> + Send>;
 
 impl fmt::Debug for Room {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Room").field("root", &self.root).finish_non_exhaustive()
+        f.debug_struct("Room").field("held", &self.held).finish_non_exhaustive()
     }
 }
 
 impl Room {
-    /// The room for an installation over `shipped_release` under `root`, asking the disk itself.
-    pub(crate) fn new(shipped_release: Manifest, root: PathBuf) -> Self {
-        Self { shipped_release, root, free_space: Box::new(sapphire_platform::free_space) }
+    /// The room for an installation laid out as `layout` holding the optional groups `held`, asking the disk itself.
+    pub(crate) fn new(layout: Layout, held: Vec<String>) -> Self {
+        Self { layout, held, free_space: Box::new(sapphire_platform::free_space) }
     }
 
     /// The same room asking `free_space` for the bytes free on the volume holding a directory, as
@@ -81,9 +88,20 @@ impl Room {
         Self { free_space: Box::new(free_space), ..self }
     }
 
-    /// Whether the disk holding `staging` has room for `to_stage` bytes more and then the install of `next`.
-    fn check(&mut self, staging: &Path, next: &Manifest, to_stage: u64) -> Result<(), DownloadError> {
-        let needed = to_stage.saturating_add(bytes_to_install(&self.shipped_release, &self.root, next));
+    /// Whether the disk holding `staging` has room for `to_stage` bytes more and then the install of `next`, or
+    /// of its optional group `group` if one is named.
+    fn check(
+        &mut self,
+        staging: &Path,
+        next: &Manifest,
+        group: Option<&str>,
+        to_stage: u64,
+    ) -> Result<(), DownloadError> {
+        let to_install = match group {
+            Some(group) => self.layout.group_bytes_to_install(next, group),
+            None => self.layout.bytes_to_install(next, &self.held),
+        };
+        let needed = to_stage.saturating_add(to_install);
         let free = (self.free_space)(staging)
             .map_err(|source| StagingError::Io { path: staging.to_owned(), source })?;
         if needed.saturating_add(DISK_RESERVE) > free {
@@ -169,11 +187,14 @@ pub enum Outcome {
     Staged(Staged),
 }
 
-/// A release staged whole.
+/// A release staged whole, or one optional group of the installed release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Staged {
-    /// The release, as the installed one accepted it.
+    /// The release, as the installed one accepted it: the installed release itself for a group.
     pub manifest: Manifest,
+    /// The optional group staged (M6 U13b), for [`Installation::install_group`](crate::Installation::install_group);
+    /// none for a release, for [`Installation::install`](crate::Installation::install).
+    pub group: Option<String>,
     /// Bytes the download moved in all: [`Progress::total`].
     pub total: u64,
     /// Bytes this run received from the host.
@@ -197,6 +218,12 @@ pub enum DownloadError {
         DISK_RESERVE
     )]
     NoRoom { version: u64, needed: u64, free: u64 },
+    /// A group was asked of a host whose release is newer than the installed one (M6 U13b): the release is the
+    /// boot's to fetch and install, and the group comes of it after the next launch.
+    #[error(
+        "the host has release {offered}, newer than {installed}: it comes first, at the next launch, then {group}"
+    )]
+    NewerFirst { group: String, installed: u64, offered: u64 },
     #[error("the download was cancelled")]
     Cancelled,
     #[error("the patcher's thread panicked")]
@@ -333,17 +360,37 @@ impl<T: Transport> Patcher<T> {
 
         self.shared.set_phase(Phase::Checking);
         let (signed, ()) = self.fetch(MANIFEST_PATH, None, manifest::MAX_LEN, self.checking, |_| Some(()))?;
-        let next = match current.accept_successor(&signed, request.now, request.app_build) {
-            Ok(next) => next,
-            Err(ManifestError::NotNewer { installed, offered }) if offered == installed => {
+        let accepted = current.accept_successor(&signed, request.now, request.app_build);
+        let (plan, group) = match (accepted, request.group.clone()) {
+            // A group is fetched of the release the app runs on only: a newer one is the boot's to install, and a
+            // process keeps the release it opened.
+            (Ok(next), Some(group)) => {
+                staging.clear()?;
+                return Err(DownloadError::NewerFirst {
+                    group,
+                    installed: current.version,
+                    offered: next.version,
+                });
+            }
+            (Ok(next), None) => {
+                let (from, to) = (current.version, next.version);
+                tracing::info!(target: "sapphire::patch", from, to, "fetching a release");
+                (Plan::new(installed, next)?, None)
+            }
+            // The host's release is the installed one: a group of it comes by the hashes the installed manifest
+            // names, which the host's copy was signed as.
+            (Err(ManifestError::NotNewer { installed: version, offered }), Some(group))
+                if offered == version =>
+            {
+                tracing::info!(target: "sapphire::patch", version, group, "fetching an optional group");
+                (Plan::group(installed, &group)?, Some(group))
+            }
+            (Err(ManifestError::NotNewer { installed, offered }), None) if offered == installed => {
                 staging.clear()?;
                 return Ok(Outcome::UpToDate { version: installed });
             }
-            Err(error) => return Err(error.into()),
+            (Err(error), _) => return Err(error.into()),
         };
-        let (from, to) = (current.version, next.version);
-        tracing::info!(target: "sapphire::patch", from, to, "fetching a release");
-        let plan = Plan::new(installed, next)?;
         staging.set_manifest(&signed)?;
         self.shared.found(signed.len() as u64);
 
@@ -400,7 +447,7 @@ impl<T: Transport> Patcher<T> {
         if let Some(room) = &mut request.room {
             let to_stage = missing.iter().map(PlannedBlock::stored_len).sum::<u64>()
                 + missing_files.iter().map(|file| file.size).sum::<u64>();
-            room.check(staging.dir(), plan.manifest(), to_stage)?;
+            room.check(staging.dir(), plan.manifest(), group.as_deref(), to_stage)?;
         }
 
         shared.set_phase(Phase::Fetching);
@@ -433,6 +480,7 @@ impl<T: Transport> Patcher<T> {
             (self.shared.total.load(Ordering::Relaxed), self.shared.received.load(Ordering::Relaxed));
         Ok(Outcome::Staged(Staged {
             manifest: plan.manifest().clone(),
+            group,
             total: progress.0,
             received: progress.1,
         }))

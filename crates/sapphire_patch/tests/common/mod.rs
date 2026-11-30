@@ -59,11 +59,12 @@ fn asset(id: u8, codec: Codec, bytes: &[u8]) -> PackAsset {
 }
 
 /// A release's content: its packs by name and its files outside them by path, with whether a patch may
-/// change each.
+/// change each, and the optional group of each pack that has one (M6 U13b).
 #[derive(Clone, Debug)]
 pub struct Content {
     pub packs: BTreeMap<String, Vec<u8>>,
     pub files: BTreeMap<String, (Vec<u8>, bool)>,
+    pub groups: BTreeMap<String, String>,
 }
 
 /// The texture: compressible halves and noise, ten blocks; the second release's edit changes blocks 4 and 5,
@@ -150,7 +151,41 @@ fn content(generation: u8) -> Content {
             ("documents/game.flow.ron".to_owned(), (b"(start: title)".to_vec(), false)),
             ("documents/ui/menus.ron".to_owned(), (menus.to_vec(), true)),
         ]),
+        groups: BTreeMap::new(),
     }
+}
+
+/// The optional group [`voiced`] adds: a voice language's pack, in two parts.
+pub const GROUP: &str = "vo_ja";
+
+/// Release `generation` ([`first_release`] and on) with a voice language beside it (M6 U13b): `vo_en`, required,
+/// and [`GROUP`], an optional group of two parts (`vo_ja`, `vo_ja.1`), four blocks each. From generation 1 one
+/// block of the group's second part differs, and the English line beside it.
+pub fn voiced(generation: u8) -> Content {
+    let mut content = content(generation);
+    let line = |seed: u64, edited: bool| {
+        let mut bytes = noise(4 * BLOCK, seed);
+        if edited {
+            bytes[2 * BLOCK + 7] ^= 0xff;
+        }
+        bytes
+    };
+    let edited = generation >= 1;
+    content.packs.insert(
+        "vo_en".to_owned(),
+        write_pack(vec![asset(80, Codec::None, &line(80, edited))]).expect("packs"),
+    );
+    let cut = *b"vo_ja.v1";
+    for part in 0..2u32 {
+        let name = sapphire_assets::pack::part_name(GROUP, part);
+        let take = asset(90 + part as u8, Codec::None, &line(90 + u64::from(part), edited && part == 1));
+        content.packs.insert(
+            name.clone(),
+            sapphire_assets::pack::write_part(vec![take], part, 2, cut).expect("packs"),
+        );
+        content.groups.insert(name, GROUP.to_owned());
+    }
+    content
 }
 
 /// A zone's pack of sixteen assets of four blocks each, cut into `parts` parts (M6 K2) as `zone_district`,
@@ -173,7 +208,7 @@ pub fn district(parts: u32, edited: bool) -> Content {
             (name, sapphire_assets::pack::write_part(assets, part, parts, cut).expect("packs"))
         })
         .collect();
-    Content { packs, files: first_release().files }
+    Content { packs, files: first_release().files, groups: BTreeMap::new() }
 }
 
 impl Content {
@@ -191,7 +226,7 @@ impl Content {
                     name: name.clone(),
                     size: bytes.len() as u64,
                     header_hash: header(bytes).hash(),
-                    group: None,
+                    group: self.groups.get(name).cloned(),
                 })
                 .collect(),
             files: self
@@ -230,9 +265,10 @@ impl Content {
         files
     }
 
-    /// It installed as `version`, its packs read from memory.
+    /// It installed as `version`, every optional group held, its packs read from memory.
     pub fn installed(&self, version: u64) -> Installed {
-        Installed::read(self.manifest(version, EXPIRES), |pack, offset, len| {
+        let groups = self.groups.values().cloned().collect::<std::collections::BTreeSet<_>>();
+        Installed::read(self.manifest(version, EXPIRES), groups.into_iter().collect(), |pack, offset, len| {
             Ok(self.packs[&pack.name][offset as usize..offset as usize + len].to_vec())
         })
         .expect("installs")
@@ -241,8 +277,17 @@ impl Content {
     /// Writes it as an install of `version` under `dir`, as an app ships it: `<name>.spack` and the files
     /// outside the packs beside `release.smanifest`.
     pub fn write_install(&self, dir: &Path, version: u64) {
+        self.write_install_without(dir, version, &[]);
+    }
+
+    /// [`Self::write_install`], leaving out the packs of the optional groups `left_out` (M6 U13b): a package
+    /// that ships its base language alone.
+    pub fn write_install_without(&self, dir: &Path, version: u64, left_out: &[&str]) {
         fs::create_dir_all(dir).expect("makes the install");
         for (name, bytes) in &self.packs {
+            if self.groups.get(name).is_some_and(|group| left_out.contains(&group.as_str())) {
+                continue;
+            }
             fs::write(dir.join(sapphire_assets::pack::file_name(name)), bytes).expect("writes a pack");
         }
         for (path, (bytes, _)) in &self.files {
@@ -293,8 +338,32 @@ pub fn stage(staging_dir: &Path, from: &Content, to: &Content, version: u64) {
     fs::write(staging.manifest_path(), to.signed(version, EXPIRES, TRUSTED)).expect("stages the manifest");
 }
 
+/// Stages the optional group `group` of `content`, signed as `version`, in `staging_dir` as a group's download
+/// over an install of it that doesn't hold the group leaves it: the manifest, and every one of the group's
+/// tables and blocks.
+pub fn stage_group(staging_dir: &Path, content: &Content, version: u64, group: &str) {
+    let staging = Staging::open(staging_dir).expect("opens the staging");
+    for (name, pack) in
+        content.packs.iter().filter(|(name, _)| content.groups.get(*name).is_some_and(|g| g == group))
+    {
+        let head = header(pack);
+        fs::write(staging.table_path(&head.hash()), &pack[..head.data_offset as usize])
+            .unwrap_or_else(|_| panic!("stages {name}'s tables"));
+        let toc = toc(pack);
+        for entry in toc.entries() {
+            for block in toc.blocks(entry) {
+                let bytes = &pack[block.offset as usize..block.range().end as usize];
+                fs::write(staging.block_path(&block.hash), bytes).expect("stages a block");
+            }
+        }
+    }
+    fs::write(staging.manifest_path(), content.signed(version, EXPIRES, TRUSTED))
+        .expect("stages the manifest");
+}
+
 /// Checks `installation` starts on `content` as `version`: every pack and file of it, wherever it's kept,
-/// byte for byte; packs the app shipped (under `shipped`) as they are, the rest by their hashes.
+/// byte for byte; packs the app shipped (under `shipped`) as they are, the rest by their hashes. Of an optional
+/// group, only one the installation holds (M6 U13b): whether it holds one is each test's to say.
 pub fn assert_starts_on<S: Shipped>(
     installation: &Installation<S>,
     shipped: &Path,
@@ -307,7 +376,8 @@ pub fn assert_starts_on<S: Shipped>(
         Location::Shipped => fs::read(shipped.join(shipped_path)),
         Location::Patched(path) => fs::read(path),
     };
-    for (name, bytes) in &content.packs {
+    let held = |name: &String| content.groups.get(name).is_none_or(|group| installation.holds(group));
+    for (name, bytes) in content.packs.iter().filter(|(name, _)| held(name)) {
         let location = installation.pack(name).expect("the release has it");
         let file_name = sapphire_assets::pack::file_name(name);
         assert!(read(location, &file_name).is_ok_and(|read| read == *bytes), "pack {name} of {version}");
@@ -341,7 +411,7 @@ pub fn listing(dir: &Path) -> Vec<String> {
 /// An install written by [`Content::write_install`], read back.
 pub fn read_install(dir: &Path) -> Installed {
     let manifest = Manifest::read(&fs::read(dir.join(MANIFEST_PATH)).expect("reads")).expect("a manifest");
-    Installed::read(manifest, |pack, offset, len| {
+    Installed::read(manifest, Vec::new(), |pack, offset, len| {
         let bytes = fs::read(dir.join(sapphire_assets::pack::file_name(&pack.name)))?;
         Ok(bytes[offset as usize..offset as usize + len].to_vec())
     })

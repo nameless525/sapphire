@@ -165,6 +165,7 @@ impl Patches {
                 checking: Retries::ONCE,
                 retries: Retries::default(),
                 room: Some(installation.room()),
+                group: None,
             };
             let download = Download::start(request, transport).map_err(|error| error.to_string())?;
             let root = self.setup.dir.join(INSTALLED);

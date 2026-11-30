@@ -7,10 +7,13 @@ use std::ops::Range;
 use sapphire_assets::manifest::{Manifest, ReleasedFile, ReleasedPack};
 use sapphire_assets::pack::{Block, HEADER_LEN, PackError, PackHeader, Toc};
 
-/// An install as a plan sees it: its manifest, and where each block of its packs lies.
+/// An install as a plan sees it: its manifest, the optional groups it holds (M6 U13b), and where each block of
+/// its packs lies.
 #[derive(Debug)]
 pub struct Installed {
     manifest: Manifest,
+    /// The optional groups of [`Self::manifest`] it holds.
+    held: Vec<String>,
     /// Each block's stored bytes by their hash: the first place they lie.
     blocks: HashMap<[u8; 32], InstalledBlock>,
 }
@@ -44,15 +47,17 @@ pub enum InstalledError {
 }
 
 impl Installed {
-    /// Reads the tables of every pack `manifest` names, through `read_at(pack, offset, len)`, which reads
-    /// `len` bytes of that pack's file from `offset` wherever the install keeps it (a directory, an APK's
-    /// assets). Each must be the pack the manifest names, by size and header hash.
+    /// Reads the tables of every required pack `manifest` names, and of each pack of the optional groups `held`
+    /// (M6 U13b), through `read_at(pack, offset, len)`, which reads `len` bytes of that pack's file from `offset`
+    /// wherever the install keeps it (a directory, an APK's assets). Each must be the pack the manifest names, by
+    /// size and header hash.
     pub fn read(
         manifest: Manifest,
+        held: Vec<String>,
         mut read_at: impl FnMut(&ReleasedPack, u64, usize) -> io::Result<Vec<u8>>,
     ) -> Result<Self, InstalledError> {
         let mut blocks = HashMap::new();
-        for pack in &manifest.packs {
+        for pack in manifest.packs.iter().filter(|pack| holds(&held, pack)) {
             let read_error = |source| InstalledError::Read { pack: pack.name.clone(), source };
             let pack_error = |source| InstalledError::Pack { pack: pack.name.clone(), source };
             let mut read = |offset, len| {
@@ -77,11 +82,21 @@ impl Installed {
                     .or_insert_with(|| InstalledBlock { pack: pack.name.clone(), range: block.range() });
             }
         }
-        Ok(Self { manifest, blocks })
+        Ok(Self { manifest, held, blocks })
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// Whether it holds the optional group `name`.
+    pub fn holds(&self, name: &str) -> bool {
+        self.held.iter().any(|held| held == name)
+    }
+
+    /// Whether it holds `pack`: a required one, or one of a group it holds.
+    fn holds_pack(&self, pack: &ReleasedPack) -> bool {
+        holds(&self.held, pack)
     }
 
     /// Where the install holds a block whose stored bytes hash to `hash`, if it does.
@@ -105,23 +120,56 @@ pub enum PlanError {
         "release {version} changes {path}, which the simulation reads, so only an app build may change it"
     )]
     NotPatchable { version: u64, path: String },
+    #[error("release {version} has no optional group {group}")]
+    NoSuchGroup { version: u64, group: String },
 }
 
 impl Plan {
     /// Plans `next` over `installed`. Every file a patch may not change (m4-plan §3 "What a patch may
     /// carry") must be in both releases, the same, and marked so in both: a patch can't add, change, drop
-    /// or unmark one ([`Manifest::unpatchable_change`]).
+    /// or unmark one ([`Manifest::unpatchable_change`]). Of `next`'s optional groups, only those the install
+    /// holds come (M6 U13b): one it doesn't is fetched whole when it's chosen.
     pub fn new(installed: &Installed, next: Manifest) -> Result<Self, PlanError> {
         let current = &installed.manifest;
         if let Some(path) = current.unpatchable_change(&next) {
             return Err(PlanError::NotPatchable { version: next.version, path: path.to_owned() });
         }
-        let held_packs: HashSet<[u8; 32]> = current.packs.iter().map(|pack| pack.header_hash).collect();
+        let held_packs: HashSet<[u8; 32]> = current
+            .packs
+            .iter()
+            .filter(|pack| installed.holds_pack(pack))
+            .map(|pack| pack.header_hash)
+            .collect();
         let held_files: HashSet<[u8; 32]> = current.files.iter().map(|file| file.hash).collect();
-        let packs =
-            next.packs.iter().filter(|pack| !held_packs.contains(&pack.header_hash)).cloned().collect();
+        let packs = next
+            .packs
+            .iter()
+            .filter(|pack| installed.holds_pack(pack) && !held_packs.contains(&pack.header_hash))
+            .cloned()
+            .collect();
         let files = next.files.iter().filter(|file| !held_files.contains(&file.hash)).cloned().collect();
         Ok(Self { next, packs, files })
+    }
+
+    /// Plans the installed release's optional group `name` (M6 U13b): its packs whose header hash the install
+    /// holds no pack of, and no file.
+    pub fn group(installed: &Installed, name: &str) -> Result<Self, PlanError> {
+        let current = &installed.manifest;
+        if current.group(name).is_none() {
+            return Err(PlanError::NoSuchGroup { version: current.version, group: name.to_owned() });
+        }
+        let held_packs: HashSet<[u8; 32]> = current
+            .packs
+            .iter()
+            .filter(|pack| installed.holds_pack(pack))
+            .map(|pack| pack.header_hash)
+            .collect();
+        let packs = current
+            .group_packs(name)
+            .filter(|pack| !held_packs.contains(&pack.header_hash))
+            .cloned()
+            .collect();
+        Ok(Self { next: current.clone(), packs, files: Vec::new() })
     }
 
     /// The release being fetched.
@@ -178,6 +226,11 @@ impl PlannedBlock {
     pub fn stored_len(&self) -> u64 {
         self.range.end - self.range.start
     }
+}
+
+/// Whether an install holding the optional groups `held` holds `pack`: a required one, or one of those groups'.
+fn holds(held: &[String], pack: &ReleasedPack) -> bool {
+    pack.group.as_ref().is_none_or(|group| held.contains(group))
 }
 
 /// Every block of a pack, in file order: blocks lie in entry order.
@@ -243,7 +296,7 @@ mod tests {
     }
 
     fn installed(manifest: Manifest, packs: &[(&str, &[u8])]) -> Result<Installed, InstalledError> {
-        Installed::read(manifest, |pack, offset, len| {
+        Installed::read(manifest, Vec::new(), |pack, offset, len| {
             let (_, bytes) = packs.iter().find(|(name, _)| *name == pack.name).expect("a pack it names");
             let start = offset as usize;
             Ok(bytes.get(start..(start + len).min(bytes.len())).unwrap_or_default().to_vec())

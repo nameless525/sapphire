@@ -7,6 +7,9 @@
 //! it. It's the process that dies, not the OS, so the page cache survives every kill; a power cut is
 //! `durable_replace`'s flushes, whose docs say where each OS's guarantee stops.
 //!
+//! An optional group's install (M6 U13b) is killed the same way: after every kill the group is held whole or not
+//! at all, and the next round's install finishes it.
+//!
 //! Its own `main` (`harness = false`), because the test binary is also the helper.
 
 #![allow(clippy::print_stdout, reason = "with no harness, this says how the kills landed")]
@@ -20,7 +23,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{
-    APP_BUILD, NOW, ShippedDir, TestDir, assert_starts_on, first_release, listing, second_release, stage,
+    APP_BUILD, GROUP, NOW, ShippedDir, TestDir, assert_starts_on, first_release, listing, second_release,
+    stage, stage_group, voiced,
 };
 use sapphire_patch::{InstallOutcome, Installation};
 
@@ -37,6 +41,83 @@ fn installer(shipped: &Path, root: &Path, staging: &Path) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The group's helper: installs the group staged in `staging` beside the release the app shipped.
+fn group_installer(shipped: &Path, root: &Path, staging: &Path) -> ExitCode {
+    let mut installation = Installation::open(ShippedDir(shipped.to_owned()), root, &[]).expect("opens");
+    match installation.install_group(staging, GROUP) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("the helper's group install: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Kills a group's install at a moment that changes each round: held whole or not at all after each.
+fn group_kill_loop(dir: &TestDir) {
+    let content = voiced(0);
+    let (shipped, root, staging) =
+        (dir.join("group-shipped"), dir.join("group-root"), dir.join("group-staging"));
+    content.write_install_without(&shipped, 1, &[GROUP]);
+    let exe = std::env::current_exe().expect("this test's path");
+    let spawn = || {
+        Command::new(&exe)
+            .arg("--group-installer")
+            .arg(&shipped)
+            .arg(&root)
+            .arg(&staging)
+            .spawn()
+            .expect("starts")
+    };
+    let afresh = || {
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&staging);
+        stage_group(&staging, &content, 1, GROUP);
+    };
+    afresh();
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "spreads the kills over an install's length; nothing here ships"
+    )]
+    let started = Instant::now();
+    assert!(spawn().wait().expect("waits").success(), "a group install that isn't killed finishes");
+    let whole = started.elapsed();
+    afresh();
+
+    let mut random = 0x0047_726f_7570_7321;
+    let (mut held, mut not, mut half) = (0, 0, 0);
+    for round in 0..ROUNDS / 2 {
+        let mut helper = spawn();
+        let wait = whole.mul_f64(1.2).as_micros() as u64;
+        thread::sleep(Duration::from_micros(next_random(&mut random) % wait.max(1)));
+        let killed = helper.try_wait().expect("polls").is_none();
+        if killed {
+            helper.kill().expect("kills the helper");
+        }
+        let status = helper.wait().expect("reaps the helper");
+        assert!(killed || status.success(), "round {round}: the helper failed: {status}");
+        let installation = Installation::open(ShippedDir(shipped.clone()), &root, &[]).expect("opens");
+        assert_starts_on(&installation, &shipped, &content, 1);
+        if installation.holds(GROUP) {
+            held += 1;
+            afresh();
+        } else {
+            assert!(killed, "round {round}: the group's install finished and it isn't held");
+            not += 1;
+            if listing(&root).iter().any(|name| name.starts_with("packs/")) {
+                half += 1;
+            }
+        }
+    }
+    println!(
+        "{} rounds over a {whole:?} group install: {not} killed before it was held ({half} with a part in \
+         place or half made), {held} held",
+        ROUNDS / 2
+    );
+    assert!(half >= 3, "too few kills landed mid-install to prove anything");
+    assert!(held >= 3, "too few group installs finished");
 }
 
 /// xorshift64: the kills only need to spread out, and to be the same each run.
@@ -119,11 +200,15 @@ fn main() -> ExitCode {
         Some("--installer") => {
             return installer(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]));
         }
+        Some("--group-installer") => {
+            return group_installer(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]));
+        }
         // Libtest's own questions: this has no ignored tests to run or list.
         Some("--ignored" | "--list") => return ExitCode::SUCCESS,
         _ => {}
     }
     let dir = TestDir::new("install_kill");
     kill_loop(&dir);
+    group_kill_loop(&dir);
     ExitCode::SUCCESS
 }

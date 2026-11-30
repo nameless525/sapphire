@@ -33,6 +33,7 @@ fn download(host: &Host, staging: &TestDir) -> Download {
         checking: retries(),
         retries: retries(),
         room: None,
+        group: None,
     };
     let transport = HttpTransport::new(&host.url(), Roots::Platform, timeouts()).expect("a host");
     Download::start(request, transport).expect("starts")

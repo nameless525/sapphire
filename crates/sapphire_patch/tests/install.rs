@@ -16,14 +16,14 @@ use std::sync::{Arc, Mutex};
 
 use common::server::{Host, Served};
 use common::{
-    APP_BUILD, Content, EXPIRES, Expected, NOW, ShippedDir, TRUSTED, TestDir, UNTRUSTED, assert_staged_whole,
-    assert_starts_on, district, first_release, is_table_request, listing, retries, second_release, stage,
-    staged_hashes, third_release,
+    APP_BUILD, Content, EXPIRES, Expected, GROUP, NOW, ShippedDir, TRUSTED, TestDir, UNTRUSTED,
+    assert_staged_whole, assert_starts_on, district, first_release, header, is_table_request, listing,
+    retries, second_release, stage, stage_group, staged_hashes, third_release, toc, voiced,
 };
 use sapphire_assets::manifest::ManifestError;
 use sapphire_patch::{
-    DISK_RESERVE, Download, DownloadError, HttpTransport, InstallError, InstallOutcome, InstallSteps,
-    Installation, Location, Outcome, Request, Roots, Shipped, ShippedFile, Timeouts,
+    DISK_RESERVE, Download, DownloadError, Group, GroupOutcome, HttpTransport, InstallError, InstallOutcome,
+    InstallSteps, Installation, Location, Outcome, Request, Roots, Shipped, ShippedFile, Timeouts, pack_path,
 };
 use sapphire_platform::{OsSteps, ReplaceSteps};
 
@@ -217,6 +217,7 @@ fn what_a_download_stages_installs() {
             checking: retries(),
             retries: retries(),
             room: None,
+            group: None,
         };
         let transport =
             HttpTransport::new(&host.url(), Roots::Platform, Timeouts::default()).expect("a host");
@@ -266,6 +267,7 @@ fn a_patch_to_one_part_installs_that_part_alone() {
             checking: retries(),
             retries: retries(),
             room: Some(installation.room()),
+            group: None,
         };
         let transport =
             HttpTransport::new(&host.url(), Roots::Platform, Timeouts::default()).expect("a host");
@@ -335,6 +337,7 @@ fn a_patch_whose_install_cant_fit_is_refused_before_it_is_fetched() {
             checking: retries(),
             retries: retries(),
             room: Some(installation.room().with_free_space(move |_| Ok(free))),
+            group: None,
         };
         let transport =
             HttpTransport::new(&host.url(), Roots::Platform, Timeouts::default()).expect("a host");
@@ -387,18 +390,26 @@ enum Fault {
 struct Died;
 
 /// The real steps, counted from 1, with a fault at the `at`-th: a write it hits writes half its bytes first.
-/// Notes which step renamed the manifest into place.
+/// Notes which step renamed the manifest into place, and which renamed anything.
 struct Faulty {
     at: usize,
     fault: Fault,
     count: usize,
     pointer: PathBuf,
     commit: Option<usize>,
+    renames: Vec<usize>,
 }
 
 impl Faulty {
     fn new(at: usize, fault: Fault, root: &Path) -> Self {
-        Self { at, fault, count: 0, pointer: root.join("release.smanifest"), commit: None }
+        Self {
+            at,
+            fault,
+            count: 0,
+            pointer: root.join("release.smanifest"),
+            commit: None,
+            renames: Vec::new(),
+        }
     }
 
     fn hit(&mut self) -> io::Result<()> {
@@ -430,6 +441,7 @@ impl ReplaceSteps for Faulty {
         if target == self.pointer {
             self.commit = Some(self.count);
         }
+        self.renames.push(self.count);
         OsSteps.rename(temp, target)
     }
 
@@ -648,4 +660,407 @@ fn an_app_starts_on_what_it_shipped_when_the_patch_is_stale_or_broken() {
     rebuilt.write_install(&app.shipped, 1);
     let installation = app.open();
     assert_starts_on(&installation, &app.shipped, &rebuilt, 1);
+}
+
+// Optional groups (M6 U13b): a voice language fetched, installed beside the release, patched and deleted.
+
+impl App {
+    /// An app that shipped `shipped` as release 1 without the packs of the optional groups `left_out`.
+    fn without(dir: &TestDir, shipped: &Content, left_out: &[&str]) -> Self {
+        let app = Self { shipped: dir.join("shipped"), root: dir.join("root"), staging: dir.join("staging") };
+        shipped.write_install_without(&app.shipped, 1, left_out);
+        app
+    }
+
+    /// A download from `host` over the install as it is, of `group` if one is named, asking `free` of the disk
+    /// if given.
+    fn download(
+        &self,
+        host: &Host,
+        group: Option<&str>,
+        free: Option<u64>,
+    ) -> Result<Outcome, DownloadError> {
+        let installation = self.open();
+        let room = free.map(|free| installation.room().with_free_space(move |_| Ok(free)));
+        let request = Request {
+            installed: installation.installed().expect("reads the install"),
+            staging: self.staging.clone(),
+            now: NOW,
+            app_build: APP_BUILD,
+            checking: retries(),
+            retries: retries(),
+            room,
+            group: group.map(str::to_owned),
+        };
+        let transport =
+            HttpTransport::new(&host.url(), Roots::Platform, Timeouts::default()).expect("a host");
+        Download::start(request, transport).expect("starts").join()
+    }
+}
+
+/// The packs of `content`'s group [`GROUP`], by name.
+fn group_packs(content: &Content) -> Vec<(&String, &Vec<u8>)> {
+    content.packs.iter().filter(|(name, _)| content.groups.contains_key(*name)).collect()
+}
+
+/// The bytes of `content`'s group: its packs whole.
+fn group_size(content: &Content) -> u64 {
+    group_packs(content).iter().map(|(_, bytes)| bytes.len() as u64).sum()
+}
+
+/// A package that ships its base language alone: the group isn't held and fails nothing, its size shows from the
+/// manifest, a download of it fetches its packs and nothing else, its install holds it beside the shipped release
+/// and places it over the content, a confirmed launch keeps it, and a delete leaves the root as it was.
+#[test]
+fn a_group_comes_alone_from_the_host_and_installs_beside_the_release() {
+    let dir = TestDir::new("group_fetch");
+    let voiced = voiced(0);
+    let app = App::without(&dir, &voiced, &[GROUP]);
+    let size = group_size(&voiced);
+    let installation = app.open();
+    assert_eq!(installation.version(), 1, "a group the app didn't ship fails no release");
+    let bare = Group { name: GROUP.to_owned(), size, held: false, shipped: false };
+    assert_eq!(installation.groups(), std::slice::from_ref(&bare));
+    assert_eq!(installation.group_bytes_to_install(GROUP), Some(size));
+    assert_eq!(installation.group_bytes_to_install("vo_en"), None, "the base language is no group");
+    assert!(installation.files_over().is_empty());
+
+    let host = Host::start(voiced.host(&voiced.signed(1, EXPIRES, TRUSTED)));
+    let Outcome::Staged(staged) = app.download(&host, Some(GROUP), Some(u64::MAX)).expect("downloads") else {
+        panic!("the group is staged");
+    };
+    assert_eq!((staged.group.as_deref(), staged.manifest.version), (Some(GROUP), 1));
+    // The check's manifest, then the group's tables and blocks: nothing else.
+    let log = host.log();
+    assert_eq!(log[0].asked.path, "release.smanifest");
+    let paths: Vec<String> =
+        group_packs(&voiced).iter().map(|(_, bytes)| pack_path(&header(bytes).hash())).collect();
+    assert!(log[1..].iter().all(|served| paths.contains(&served.asked.path)), "{log:?}");
+    let sent: u64 = log[1..].iter().map(|served| served.sent).sum();
+    let least: u64 = group_packs(&voiced)
+        .iter()
+        .map(|(_, bytes)| {
+            let toc = toc(bytes);
+            let blocks: u64 = toc
+                .entries()
+                .iter()
+                .flat_map(|entry| toc.blocks(entry))
+                .map(|block| u64::from(block.stored_len))
+                .sum();
+            header(bytes).data_offset + blocks
+        })
+        .sum();
+    assert!(
+        (least..=size).contains(&sent),
+        "{sent} bytes for a group of {size}, its tables and blocks {least}"
+    );
+
+    let mut installation = app.open();
+    assert_eq!(
+        installation.install_group(&app.staging, GROUP).expect("installs"),
+        GroupOutcome::Installed { group: GROUP.to_owned(), written: size }
+    );
+    let installed = app.open();
+    assert!(installed.holds(GROUP));
+    assert_eq!(installed.groups(), [Group { held: true, ..bare.clone() }]);
+    assert_starts_on(&installed, &app.shipped, &voiced, 1);
+    let mut over: Vec<String> = installed.files_over().into_iter().map(|(path, _)| path).collect();
+    over.sort();
+    assert_eq!(over, ["vo_ja.1.spack", "vo_ja.spack"], "the group over the shipped release, no manifest");
+    app.open().confirm_launch().expect("confirms");
+    assert_eq!(listing(&app.root).iter().filter(|name| name.starts_with("packs/")).count(), 2, "it stays");
+    assert!(listing(&app.staging).iter().all(|name| name == "lock"), "the staging is cleared");
+
+    let mut installation = app.open();
+    assert_eq!(
+        installation.delete_group(GROUP).expect("deletes"),
+        GroupOutcome::Deleted { group: GROUP.to_owned(), removed: 2 }
+    );
+    assert_eq!(app.open().groups(), [bare]);
+    assert_eq!(listing(&app.root), ["lock"]);
+    assert!(matches!(app.open().delete_group("vo_en"), Err(InstallError::NoSuchGroup { .. })));
+
+    // A group the app shipped is held, and can't be deleted.
+    let shipped_dir = TestDir::new("group_shipped");
+    let whole = App::new(&shipped_dir, &voiced);
+    assert_eq!(whole.open().groups(), [Group { name: GROUP.to_owned(), size, held: true, shipped: true }]);
+    assert!(matches!(whole.open().delete_group(GROUP), Err(InstallError::GroupShipped { .. })));
+}
+
+/// Open item 2: a group asked of a host whose release is newer is refused, with nothing but the manifest
+/// fetched; the boot's check installs that release, and the group comes of it after.
+#[test]
+fn a_group_asked_of_a_newer_host_is_refused_until_the_release_is_installed() {
+    let dir = TestDir::new("group_newer");
+    let (first, second) = (voiced(0), voiced(1));
+    let app = App::without(&dir, &first, &[GROUP]);
+    let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+    let refused = app.download(&host, Some(GROUP), None);
+    assert!(
+        matches!(refused, Err(DownloadError::NewerFirst { installed: 1, offered: 2, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(host.log().len(), 1, "the manifest alone");
+    // The boot's check fetches and installs it, and the group comes of it after.
+    let Outcome::Staged(staged) = app.download(&host, None, None).expect("downloads") else {
+        panic!("the patch is staged");
+    };
+    assert_eq!((staged.group, staged.manifest.version), (None, 2));
+    assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+    assert!(!app.open().holds(GROUP));
+
+    let Outcome::Staged(staged) = app.download(&host, Some(GROUP), None).expect("downloads") else {
+        panic!("the group is staged");
+    };
+    assert_eq!((staged.group.as_deref(), staged.manifest.version), (Some(GROUP), 2));
+    app.open().install_group(&app.staging, GROUP).expect("installs");
+    let installed = app.open();
+    assert!(installed.holds(GROUP));
+    assert_starts_on(&installed, &app.shipped, &second, 2);
+}
+
+/// A patch updates the groups an install holds and skips one it doesn't, which the release's install never
+/// asks room for, fetches or fails for.
+#[test]
+fn a_patch_updates_a_held_group_and_skips_one_not_held() {
+    let (first, second) = (voiced(0), voiced(1));
+    let changed = &second.packs["vo_ja.1"];
+    assert_ne!(changed, &first.packs["vo_ja.1"], "the patch touches the group's second part");
+    for held in [true, false] {
+        let dir = TestDir::new(&format!("group_patch_{held}"));
+        let app = if held { App::new(&dir, &first) } else { App::without(&dir, &first, &[GROUP]) };
+        let host = Host::start(second.host(&second.signed(2, EXPIRES, TRUSTED)));
+        let to_install = app.open().bytes_to_install(&second.manifest(2, EXPIRES));
+        let part = changed.len() as u64;
+        let without_group = Expected::between(&first, &second);
+        assert!(matches!(app.download(&host, None, Some(u64::MAX)), Ok(Outcome::Staged(_))));
+        let asked_group =
+            host.log().iter().any(|served| served.asked.path == pack_path(&header(changed).hash()));
+        assert_eq!(asked_group, held, "held {held}: the group's changed part fetched only if held");
+        assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
+        let installed = app.open();
+        assert_eq!(installed.holds(GROUP), held);
+        assert_starts_on(&installed, &app.shipped, &second, 2);
+        let others = without_group.tables.len();
+        assert!(others > 1, "the patch changes packs besides the group");
+        if held {
+            assert!(to_install > part, "the part is counted with the rest: {to_install}");
+            // The app shipped it: patched, it's still the app's, so its older copy in the app never shows through.
+            assert!(installed.groups().iter().all(|group| group.shipped), "{:?}", installed.groups());
+            let refused = app.open().delete_group(GROUP);
+            assert!(matches!(refused, Err(InstallError::GroupShipped { .. })), "{refused:?}");
+            // Its patched part lost: shipped, and not held, so the app's stale copy is never taken for it.
+            fs::remove_file(app.root.join(pack_path(&header(changed).hash()))).expect("loses the part");
+            let lost = app.open();
+            assert_eq!(lost.version(), 2, "a lost group file fails no release");
+            assert!(lost.groups().iter().all(|group| group.shipped && !group.held), "{:?}", lost.groups());
+        } else {
+            let counted = TestDir::new("group_patch_count");
+            let with_part = App::new(&counted, &first);
+            let held_count = with_part.open().bytes_to_install(&second.manifest(2, EXPIRES));
+            assert_eq!(held_count - to_install, part, "the group not held isn't counted");
+        }
+    }
+}
+
+/// An app update past a patch, and a patch that lost a group's file, each start on what they should, with the
+/// group's absence never failing a release: held by hash across releases, it stays through an update that
+/// leaves it as it was.
+#[test]
+fn an_app_update_past_a_patch_and_a_lost_group_file_start_on_what_they_should() {
+    let dir = TestDir::new("group_stale");
+    let (first, second, third) = (voiced(0), voiced(1), voiced(2));
+    let app = App::without(&dir, &first, &[GROUP]);
+    stage_group(&app.staging, &first, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).expect("installs the group");
+    stage(&app.staging, &first, &second, 2);
+    app.install().expect("installs the patch");
+    let patched = app.open();
+    assert!(patched.holds(GROUP) && patched.version() == 2);
+
+    // A group's file lost: the patch still starts, without the group.
+    let Some(Location::Patched(part)) = patched.pack("vo_ja.1") else { panic!("a patched part") };
+    let kept = fs::read(&part).unwrap();
+    fs::remove_file(&part).unwrap();
+    let lost = app.open();
+    assert_eq!((lost.version(), lost.holds(GROUP)), (2, false));
+    assert_starts_on(&lost, &app.shipped, &second, 2);
+    fs::write(&part, &kept).unwrap();
+    assert!(app.open().holds(GROUP));
+
+    // An app update to release 3, its group unchanged since 2 and not shipped: it starts on its own release and
+    // still holds the group, whose files its first good launch keeps.
+    let _ = fs::remove_dir_all(&app.shipped);
+    third.write_install_without(&app.shipped, 3, &[GROUP]);
+    let mut updated = app.open();
+    assert!(!updated.is_patched());
+    assert!(updated.holds(GROUP));
+    assert_starts_on(&updated, &app.shipped, &third, 3);
+    updated.confirm_launch().expect("confirms");
+    let packs: Vec<String> =
+        listing(&app.root).into_iter().filter(|name| name.starts_with("packs/")).collect();
+    assert_eq!(packs.len(), 2, "the group's two parts, and nothing of release 2's patch: {packs:?}");
+    assert!(app.open().holds(GROUP));
+}
+
+/// A group that won't fit is refused before a block of it is fetched, and an install that finds the room gone
+/// keeps the staging until there is room.
+#[test]
+fn the_room_check_refuses_a_group_that_wont_fit() {
+    let dir = TestDir::new("group_no_room");
+    let voiced = voiced(0);
+    let app = App::without(&dir, &voiced, &[GROUP]);
+    let size = group_size(&voiced);
+    let host = Host::start(voiced.host(&voiced.signed(1, EXPIRES, TRUSTED)));
+    let free = size + DISK_RESERVE - 1;
+    match app.download(&host, Some(GROUP), Some(free)) {
+        Err(DownloadError::NoRoom { version: 1, needed, free: found }) => {
+            assert!(needed > size && found == free, "{needed} {found}");
+        }
+        other => panic!("refused for room before a block is fetched: {other:?}"),
+    }
+    assert!(fetches(&host.log()).is_empty(), "the manifest and the tables only: {:?}", host.log());
+    assert!(staged_hashes(&app.staging).0.is_empty(), "no block staged");
+
+    assert!(matches!(app.download(&host, Some(GROUP), None), Ok(Outcome::Staged(_))));
+    let error = app
+        .open()
+        .install_group_with(&app.staging, GROUP, &mut Cramped(DISK_RESERVE + size - 1))
+        .unwrap_err();
+    assert!(matches!(error, InstallError::NoRoomForGroup { needed, .. } if needed == size), "{error}");
+    assert!(!app.open().holds(GROUP));
+    app.open().install_group(&app.staging, GROUP).expect("installs once there's room");
+    assert!(app.open().holds(GROUP));
+}
+
+/// A group's install failed or killed at every step: the group is held or not, never half, it's held from its
+/// last part's rename on, and another install finishes it from what was left.
+#[test]
+fn a_fault_at_every_step_of_a_group_install_leaves_it_held_or_not() {
+    let dir = TestDir::new("group_faults");
+    let voiced = voiced(0);
+    let template = App::without(&dir, &voiced, &[GROUP]);
+    stage_group(&template.staging, &voiced, 1, GROUP);
+    let run = |at: usize, fault: Fault| {
+        let app = App {
+            shipped: template.shipped.clone(),
+            root: dir.join(&format!("root-{at}-{fault:?}")),
+            staging: dir.join(&format!("staging-{at}-{fault:?}")),
+        };
+        copy_dir(&template.staging, &app.staging);
+        let mut steps = Faulty::new(at, fault, &app.root);
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            app.open().install_group_with(&app.staging, GROUP, &mut steps)
+        }));
+        (app, result, steps)
+    };
+    let (clean, result, steps) = run(0, Fault::Fail);
+    assert!(matches!(result, Ok(Ok(GroupOutcome::Installed { .. }))));
+    let total = steps.count;
+    let last_rename = *steps.renames.last().expect("each part is renamed into place");
+    assert_eq!(steps.renames.len(), 2, "one rename a part");
+    assert!(clean.open().holds(GROUP));
+    for at in 1..=total {
+        for fault in [Fault::Fail, Fault::Die] {
+            let (app, result, _) = run(at, fault);
+            let context =
+                format!("{fault:?} at step {at} of {total} (the last part's rename is {last_rename})");
+            if let Err(payload) = &result {
+                assert!(payload.is::<Died>(), "{context}: another panic");
+            }
+            let opened = app.open();
+            assert_eq!(opened.holds(GROUP), at > last_rename, "{context}");
+            assert_starts_on(&opened, &app.shipped, &voiced, 1);
+            app.open()
+                .install_group(&app.staging, GROUP)
+                .unwrap_or_else(|error| panic!("{context}: {error}"));
+            let mut resumed = app.open();
+            assert!(resumed.holds(GROUP), "{context}: the next install finishes it");
+            assert_starts_on(&resumed, &app.shipped, &voiced, 1);
+            resumed.confirm_launch().expect("confirms");
+            assert_eq!(
+                listing(&app.root).into_iter().filter(|name| name.starts_with("packs/")).count(),
+                2,
+                "{context}: the two parts, and nothing half made"
+            );
+            let _ = fs::remove_dir_all(&app.root);
+            let _ = fs::remove_dir_all(&app.staging);
+        }
+    }
+    println!("installing a group of two parts: {total} steps, each failed and died at");
+}
+
+/// A delete failed or killed at every step: the group is held until its first part is removed and gone from then
+/// on, and the next delete or confirmed launch removes what's left.
+#[test]
+fn a_fault_at_every_step_of_a_delete_leaves_the_group_held_or_gone() {
+    let dir = TestDir::new("group_delete_faults");
+    let voiced = voiced(0);
+    let template = App::without(&dir, &voiced, &[GROUP]);
+    stage_group(&template.staging, &voiced, 1, GROUP);
+    template.open().install_group(&template.staging, GROUP).expect("installs");
+    let run = |at: usize, fault: Fault| {
+        let app = App {
+            shipped: template.shipped.clone(),
+            root: dir.join(&format!("root-{at}-{fault:?}")),
+            staging: dir.join(&format!("staging-{at}-{fault:?}")),
+        };
+        copy_dir(&template.root, &app.root);
+        let mut steps = Faulty::new(at, fault, &app.root);
+        let result =
+            panic::catch_unwind(AssertUnwindSafe(|| app.open().delete_group_with(GROUP, &mut steps)));
+        (app, result, steps)
+    };
+    let (_, result, steps) = run(0, Fault::Fail);
+    assert!(matches!(result, Ok(Ok(GroupOutcome::Deleted { removed: 2, .. }))));
+    let total = steps.count;
+    for at in 1..=total {
+        for (fault, next) in [(Fault::Fail, true), (Fault::Die, true), (Fault::Die, false)] {
+            let (app, result, _) = run(at, fault);
+            let context = format!("{fault:?} at step {at} of {total}");
+            if let Err(payload) = &result {
+                assert!(payload.is::<Died>(), "{context}: another panic");
+            }
+            // The first step removes the first part, or fails to: only then is the group still held.
+            assert_eq!(app.open().holds(GROUP), at == 1, "{context}");
+            if next {
+                app.open().delete_group(GROUP).unwrap_or_else(|error| panic!("{context}: {error}"));
+            } else {
+                app.open().confirm_launch().expect("confirms");
+            }
+            if at > 1 || next {
+                assert_eq!(listing(&app.root), ["lock"], "{context}: nothing of the group is left");
+            }
+            let _ = fs::remove_dir_all(&app.root);
+        }
+    }
+    println!("deleting a group of two parts: {total} steps, each failed and died at");
+}
+
+/// Two packs of one header hash are one file (M6 U13b): a delete of one group leaves the file another held
+/// group's pack is, so that group stays whole.
+#[test]
+fn a_delete_leaves_a_file_a_kept_pack_shares() {
+    let dir = TestDir::new("group_delete_shared");
+    let mut voiced = voiced(0);
+    for part in 0..2u32 {
+        let ja = sapphire_assets::pack::part_name(GROUP, part);
+        let ko = sapphire_assets::pack::part_name("vo_ko", part);
+        let bytes = voiced.packs[&ja].clone();
+        voiced.packs.insert(ko.clone(), bytes);
+        voiced.groups.insert(ko, "vo_ko".to_owned());
+    }
+    let app = App::without(&dir, &voiced, &[GROUP, "vo_ko"]);
+    stage_group(&app.staging, &voiced, 1, GROUP);
+    app.open().install_group(&app.staging, GROUP).expect("installs");
+    let installation = app.open();
+    assert!(installation.holds(GROUP) && installation.holds("vo_ko"), "one file each, so both are held");
+    let before = listing(&app.root);
+    assert_eq!(
+        app.open().delete_group(GROUP).expect("deletes"),
+        GroupOutcome::Deleted { group: GROUP.to_owned(), removed: 0 },
+        "every file of the group is one a kept pack is too"
+    );
+    assert_eq!(listing(&app.root), before);
+    assert!(app.open().holds("vo_ko"), "the kept group is whole");
 }

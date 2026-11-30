@@ -137,8 +137,8 @@ mod transport;
 pub use download::{Download, DownloadError, Outcome, Phase, Progress, Request, Retries, Room, Staged};
 pub use http::{HttpError, HttpTransport, Roots, Timeouts};
 pub use install::{
-    Cleaned, DISK_RESERVE, InstallError, InstallOutcome, InstallSteps, Installation, Location, Shipped,
-    ShippedFile,
+    Cleaned, DISK_RESERVE, Group, GroupOutcome, InstallError, InstallOutcome, InstallSteps, Installation,
+    Location, Shipped, ShippedFile,
 };
 pub use keys::TEST_KEY;
 pub use plan::{Installed, InstalledBlock, InstalledError, Plan, PlanError, PlannedBlock};

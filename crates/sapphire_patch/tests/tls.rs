@@ -42,6 +42,7 @@ fn download(host: &Host, roots: Roots, dir: &TestDir) -> Result<Outcome, Downloa
         checking: retries(),
         retries: retries(),
         room: None,
+        group: None,
     };
     let quick = Duration::from_secs(5);
     let timeouts = Timeouts { connect: quick, response: quick, read: quick, ..Timeouts::default() };

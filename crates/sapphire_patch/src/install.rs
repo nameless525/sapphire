@@ -1,7 +1,7 @@
 //! Installing a staged release, and which release an app starts on (see the [crate docs](crate)).
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -90,6 +90,28 @@ pub trait InstallSteps: ReplaceSteps {
 
 impl InstallSteps for OsSteps {}
 
+/// An optional group of the current release (M6 U13b), as [`Installation::groups`] lists them: what a settings
+/// screen shows with no network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    /// Its packs' bytes in all, from the manifest: what fetching it moves at most, and what it holds on the disk.
+    pub size: u64,
+    /// Whether the install holds it whole: every pack of it in place at its size.
+    pub held: bool,
+    /// Whether the app shipped it, so it can't be deleted.
+    pub shipped: bool,
+}
+
+/// An optional group fetched and installed beside the current release, or deleted (M6 U13b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupOutcome {
+    /// Every pack of the group is in place: `written` bytes were assembled, none if it was held already.
+    Installed { group: String, written: u64 },
+    /// Every pack of the group installed under the root is removed: `removed` files.
+    Deleted { group: String, removed: usize },
+}
+
 /// An install that went well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallOutcome {
@@ -120,6 +142,12 @@ pub enum InstallError {
     Staging(#[from] StagingError),
     #[error("nothing is staged to install")]
     NothingStaged,
+    #[error("the current release has no optional group {group}")]
+    NoSuchGroup { group: String },
+    #[error("the staged group {group} is of release {staged}, and the current release is {current}")]
+    GroupOfAnotherRelease { group: String, staged: u64, current: u64 },
+    #[error("the group {group} came with the app, so it can't be deleted")]
+    GroupShipped { group: String },
     #[error("the staged release is refused: {0}")]
     Refused(ManifestError),
     #[error(
@@ -137,6 +165,11 @@ pub enum InstallError {
         DISK_RESERVE
     )]
     NoRoom { version: u64, needed: u64, free: u64 },
+    #[error(
+        "the group {group} needs {needed} bytes more on the disk, and {free} are free with {} kept for the device",
+        DISK_RESERVE
+    )]
+    NoRoomForGroup { group: String, needed: u64, free: u64 },
     #[error("{}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -168,11 +201,10 @@ const FILES: &str = "files";
 #[derive(Debug)]
 pub struct Installation<S> {
     shipped: S,
-    root: PathBuf,
     /// The keys this build trusts, compiled into it (m4-plan §3 "What's signed").
     root_keys: Vec<PublicKey>,
-    /// The release the app shipped with, taking `root_keys` as its successors' if it names none.
-    shipped_release: Manifest,
+    /// What the app shipped and where the root keeps the rest.
+    layout: Layout,
     /// The installed patch's release, if it's the current one.
     patch: Option<Manifest>,
     /// The patch's release the app opened, if any: what this process may have mounted, which a release it
@@ -199,14 +231,16 @@ impl<S: Shipped> Installation<S> {
         if shipped_release.successor_keys.is_empty() {
             shipped_release.successor_keys = root_keys.to_vec();
         }
-        let mut installation = Self {
-            shipped,
-            root: root.to_owned(),
-            root_keys: root_keys.to_vec(),
-            shipped_release,
-            patch: None,
-            opened: None,
-        };
+        // An optional group the app may or may not carry (M6 U13b): only one it does is where it shipped.
+        let shipped_optional = shipped_release
+            .packs
+            .iter()
+            .filter(|pack| pack.is_optional() && shipped.open(&pack::file_name(&pack.name)).is_ok())
+            .map(|pack| pack.name.clone())
+            .collect();
+        let layout = Layout { shipped_release, shipped_optional, root: root.to_owned() };
+        let mut installation =
+            Self { shipped, root_keys: root_keys.to_vec(), layout, patch: None, opened: None };
         installation.reload();
         installation.opened = installation.patch.clone();
         Ok(installation)
@@ -214,15 +248,42 @@ impl<S: Shipped> Installation<S> {
 
     /// The directory patches install into.
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.layout.root
     }
 
     /// The current release: the installed patch's if it's newer than the shipped release, of the same cook,
-    /// leaves what the simulation reads as the app shipped it, and has every pack and file it installed at its
-    /// size; else the shipped release. So an app updated past a patch starts on its own release, and a patch
-    /// that lost a file starts nothing of its own.
+    /// leaves what the simulation reads as the app shipped it, and has every required pack and file it installed
+    /// at its size; else the shipped release. So an app updated past a patch starts on its own release, and a
+    /// patch that lost a file starts nothing of its own. An optional group the install doesn't hold never fails a
+    /// release (M6 U13b).
     pub fn current(&self) -> &Manifest {
-        self.patch.as_ref().unwrap_or(&self.shipped_release)
+        self.patch.as_ref().unwrap_or(&self.layout.shipped_release)
+    }
+
+    /// The current release's optional groups (M6 U13b), in name order: each one's size from the manifest, so they
+    /// show with no network, whether the install holds it, and whether the app shipped it.
+    pub fn groups(&self) -> Vec<Group> {
+        let current = self.current();
+        current
+            .groups()
+            .into_iter()
+            .map(|group| {
+                let shipped = self.layout.ships_group(current, &group.name);
+                let held = self.layout.holds(current, &group.name);
+                Group { name: group.name, size: group.size, held, shipped }
+            })
+            .collect()
+    }
+
+    /// Whether the install holds the current release's optional group `name` whole: false for one the release
+    /// hasn't.
+    pub fn holds(&self, name: &str) -> bool {
+        self.layout.holds(self.current(), name)
+    }
+
+    /// The optional groups of the current release the install holds.
+    fn held_groups(&self) -> Vec<String> {
+        self.layout.held_groups(self.current())
     }
 
     /// The current release's version.
@@ -246,13 +307,19 @@ impl<S: Shipped> Installation<S> {
     }
 
     /// What the current release placed over the shipped content, by content path: each pack installed under
-    /// the root (`<name>.spack`), each file (its path), and the root's manifest (`release.smanifest`). None
-    /// when the current release is the shipped one. What `ContentFs::with_files_over` takes, so the patch's
-    /// packs mount over the shipped ones.
+    /// the root (`<name>.spack`), each file (its path), and the root's manifest (`release.smanifest`) if the
+    /// current release is a patch's; of an optional group, only one the install holds (M6 U13b), so a group
+    /// fetched over the shipped release is placed over it too. What `ContentFs::with_files_over` takes, so the
+    /// patch's packs mount over the shipped ones.
     pub fn files_over(&self) -> Vec<(String, PathBuf)> {
-        let Some(patch) = &self.patch else { return Vec::new() };
-        let packs = patch.packs.iter().map(|pack| (pack::file_name(&pack.name), self.pack_location(pack)));
-        let files = patch.files.iter().map(|file| (file.path.clone(), self.file_location(file)));
+        let current = self.current();
+        let held = self.held_groups();
+        let packs = current
+            .packs
+            .iter()
+            .filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
+            .map(|pack| (pack::file_name(&pack.name), self.pack_location(pack)));
+        let files = current.files.iter().map(|file| (file.path.clone(), self.file_location(file)));
         let mut over: Vec<(String, PathBuf)> = packs
             .chain(files)
             .filter_map(|(path, location)| match location {
@@ -260,28 +327,39 @@ impl<S: Shipped> Installation<S> {
                 Location::Shipped => None,
             })
             .collect();
-        over.push((manifest::FILE_NAME.to_owned(), self.root.join(manifest::FILE_NAME)));
+        if self.patch.is_some() {
+            over.push((manifest::FILE_NAME.to_owned(), self.root().join(manifest::FILE_NAME)));
+        }
         over
     }
 
-    /// Bytes an install of `next` would write beside the current release: each of its packs and files not
-    /// shipped and not under the root already.
+    /// Bytes an install of `next` would write beside the current release: each of its required packs and files,
+    /// and each pack of an optional group the install holds now, not shipped and not under the root already.
     pub fn bytes_to_install(&self, next: &Manifest) -> u64 {
-        bytes_to_install(&self.shipped_release, &self.root, next)
+        self.layout.bytes_to_install(next, &self.held_groups())
+    }
+
+    /// Bytes fetching the current release's optional group `name` would write (M6 U13b): each of its packs not in
+    /// place already. None for a group the release hasn't.
+    pub fn group_bytes_to_install(&self, name: &str) -> Option<u64> {
+        let current = self.current();
+        current.group(name)?;
+        Some(self.layout.group_bytes_to_install(current, name))
     }
 
     /// The room a download over this installation asks the disk for before it fetches a block
     /// ([`Request::room`](crate::Request::room)): what's left to stage and what the install of the release
-    /// it accepted will write ([`Self::bytes_to_install`]), with [`DISK_RESERVE`] over, as the install asks.
+    /// it accepted will write ([`Self::bytes_to_install`]), or of the group it fetches
+    /// ([`Self::group_bytes_to_install`]), with [`DISK_RESERVE`] over, as the install asks.
     pub fn room(&self) -> Room {
-        Room::new(self.shipped_release.clone(), self.root.clone())
+        Room::new(self.layout.clone(), self.held_groups())
     }
 
-    /// The current release as a download plans over it (`Request::installed`): every pack's tables, read
-    /// where it is.
+    /// The current release as a download plans over it (`Request::installed`): the tables of every required pack
+    /// and of each pack of an optional group the install holds, read where it is.
     pub fn installed(&self) -> Result<Installed, InstalledError> {
         let mut readers = PackReaders::default();
-        Installed::read(self.current().clone(), |pack, offset, len| {
+        Installed::read(self.current().clone(), self.held_groups(), |pack, offset, len| {
             readers.read_at(self, &self.pack_location(pack), pack, offset, len)
         })
     }
@@ -323,32 +401,37 @@ impl<S: Shipped> Installation<S> {
         let installed = self.installed()?;
         // The packs dir exists: the lock made it.
         let needed = self.bytes_to_install(&next);
-        let packs = self.root.join(PACKS);
+        let packs = self.root().join(PACKS);
         let free = steps.free_space(&packs).map_err(|source| InstallError::Io { path: packs, source })?;
         if needed.saturating_add(DISK_RESERVE) > free {
             return Err(InstallError::NoRoom { version: next.version, needed, free });
         }
         tracing::info!(target: "sapphire::patch", from, to = next.version, needed, "installing a release");
 
+        // An optional group goes along only if the install holds it (M6 U13b): one it doesn't is fetched whole when
+        // it's chosen, from whatever release is current then.
+        let held = self.held_groups();
         let mut assembler = Assembler {
             installation: self,
             installed: &installed,
             staging: &staging,
             readers: PackReaders::default(),
         };
-        for pack in &next.packs {
+        for pack in
+            next.packs.iter().filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
+        {
             assembler.pack(pack, steps)?;
         }
         for file in &next.files {
             assembler.file(file, steps)?;
         }
         for sub in [PACKS, FILES] {
-            let dir = self.root.join(sub);
+            let dir = self.root().join(sub);
             steps.sync_dir(&dir).map_err(|source| InstallError::Io { path: dir, source })?;
         }
 
         // The one step that switches releases: everything it names is in place, whole and flushed.
-        let pointer = self.root.join(manifest::FILE_NAME);
+        let pointer = self.root().join(manifest::FILE_NAME);
         let committed = durable_replace_with(&pointer, &signed, steps);
         // The rename may have happened even if a step after it failed: read back what's current.
         self.reload();
@@ -358,13 +441,149 @@ impl<S: Shipped> Installation<S> {
         Ok(InstallOutcome::Installed { from, to: self.version() })
     }
 
+    /// Installs the optional group a group's download staged in `staging` beside the current release (M6 U13b).
+    pub fn install_group(&mut self, staging: &Path, group: &str) -> Result<GroupOutcome, InstallError> {
+        self.install_group_with(staging, group, &mut OsSteps)
+    }
+
+    /// [`Self::install_group`], through `steps`. The staged manifest must be the current release, signed as it
+    /// was installed: a group's packs are the current release's, named by their header hashes in it. Each pack is
+    /// assembled as a release's is (beside its place, checked block by block, verified whole and renamed), after
+    /// a room check of the whole group, so a kill leaves the group held or not: it's held once its last pack is
+    /// in place, and a pack in place before that is checked whole and kept by the next try. The staging is
+    /// cleared after.
+    pub fn install_group_with(
+        &mut self,
+        staging: &Path,
+        group: &str,
+        steps: &mut impl InstallSteps,
+    ) -> Result<GroupOutcome, InstallError> {
+        let staging = Staging::open(staging)?;
+        let _lock = self.lock()?;
+        let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
+        // Only what it was staged for: the packs come from the current release's own manifest, by its hashes.
+        let staged = Manifest::read(&signed).map_err(InstallError::Refused)?;
+        let current = self.current();
+        if staged.version != current.version || !staged.group_packs(group).eq(current.group_packs(group)) {
+            return Err(InstallError::GroupOfAnotherRelease {
+                group: group.to_owned(),
+                staged: staged.version,
+                current: current.version,
+            });
+        }
+        if current.group(group).is_none() {
+            return Err(InstallError::NoSuchGroup { group: group.to_owned() });
+        }
+        if self.holds(group) {
+            clear(&staging, steps);
+            return Ok(GroupOutcome::Installed { group: group.to_owned(), written: 0 });
+        }
+        let needed = self.layout.group_bytes_to_install(current, group);
+        let packs = self.root().join(PACKS);
+        let free =
+            steps.free_space(&packs).map_err(|source| InstallError::Io { path: packs.clone(), source })?;
+        if needed.saturating_add(DISK_RESERVE) > free {
+            return Err(InstallError::NoRoomForGroup { group: group.to_owned(), needed, free });
+        }
+        tracing::info!(target: "sapphire::patch", group, version = current.version, needed, "installing a group");
+        let installed = self.installed()?;
+        let mut assembler = Assembler {
+            installation: self,
+            installed: &installed,
+            staging: &staging,
+            readers: PackReaders::default(),
+        };
+        for pack in current.group_packs(group) {
+            assembler.pack(pack, steps)?;
+        }
+        steps.sync_dir(&packs).map_err(|source| InstallError::Io { path: packs, source })?;
+        tracing::info!(target: "sapphire::patch", group, "group installed");
+        clear(&staging, steps);
+        Ok(GroupOutcome::Installed { group: group.to_owned(), written: needed })
+    }
+
+    /// Deletes the current release's optional group `name` (M6 U13b): each of its packs installed under the root
+    /// is removed, in name order, and the directory flushed after the first, from when the group isn't held, and
+    /// again at the end; so a kill mid-delete leaves it held or gone, and what's left is removed by the next delete
+    /// or confirmed launch. The caller unmounts its packs first: a mounted pack is an open file, which Windows
+    /// won't remove. A group the app shipped can't be deleted, and a required pack is no group's.
+    pub fn delete_group(&mut self, name: &str) -> Result<GroupOutcome, InstallError> {
+        self.delete_group_with(name, &mut OsSteps)
+    }
+
+    /// [`Self::delete_group`], through `steps`.
+    pub fn delete_group_with(
+        &mut self,
+        name: &str,
+        steps: &mut impl InstallSteps,
+    ) -> Result<GroupOutcome, InstallError> {
+        let _lock = self.lock()?;
+        self.reload();
+        let current = self.current();
+        if current.group(name).is_none() {
+            return Err(InstallError::NoSuchGroup { group: name.to_owned() });
+        }
+        if self.layout.ships_group(current, name) {
+            return Err(InstallError::GroupShipped { group: name.to_owned() });
+        }
+        let mut paths = Vec::new();
+        for pack in current.group_packs(name) {
+            if let Location::Patched(path) = self.layout.pack_location(pack) {
+                paths.push(path);
+            }
+        }
+        // A file another pack the install keeps names too stays: two packs of one header hash are one file.
+        let kept: HashSet<PathBuf> = self.kept_paths_but(Some(name)).into_iter().collect();
+        let packs = self.root().join(PACKS);
+        let mut removed = 0;
+        for path in paths.iter().filter(|path| !kept.contains(*path)) {
+            match steps.remove(path) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(InstallError::Io { path: path.clone(), source }),
+            }
+            if removed == 1 {
+                steps.sync_dir(&packs).map_err(|source| InstallError::Io { path: packs.clone(), source })?;
+            }
+        }
+        steps.sync_dir(&packs).map_err(|source| InstallError::Io { path: packs, source })?;
+        tracing::info!(target: "sapphire::patch", group = name, removed, "group deleted");
+        Ok(GroupOutcome::Deleted { group: name.to_owned(), removed })
+    }
+
+    /// The files under the root the install keeps: every required pack and file, and each pack of a group it
+    /// holds, of the current release and of the one the app opened.
+    fn kept_paths(&self) -> Vec<PathBuf> {
+        self.kept_paths_but(None)
+    }
+
+    /// [`Self::kept_paths`], but for the packs of the group `but` names: what a delete of it must leave.
+    fn kept_paths_but(&self, but: Option<&str>) -> Vec<PathBuf> {
+        let mut keep = Vec::new();
+        for release in [Some(self.current()), self.opened.as_ref()].into_iter().flatten() {
+            let held = self.layout.held_groups(release);
+            let packs = release
+                .packs
+                .iter()
+                .filter(|pack| pack.group.as_deref() != but || but.is_none())
+                .filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
+                .map(|pack| self.pack_location(pack));
+            let files = release.files.iter().map(|file| self.file_location(file));
+            keep.extend(packs.chain(files).filter_map(|location| match location {
+                Location::Patched(path) => Some(path),
+                Location::Shipped => None,
+            }));
+        }
+        keep
+    }
+
     /// Says the app launched well on the release it opened: removes what belongs neither to that release nor
     /// to the current one (which is another if this process has installed one since), so the release before
     /// them and whatever a killed install left half made go, and an installed patch the app no longer starts
     /// on. Until then the release before stays whole, since a process that started on it may still mount its
     /// packs; a process that installs a release keeps the one it opened until the next launch confirms.
     pub fn confirm_launch(&mut self) -> Result<Cleaned, InstallError> {
-        if !self.root.exists() {
+        if !self.root().exists() {
             return Ok(Cleaned::default());
         }
         let _lock = self.lock()?;
@@ -380,22 +599,16 @@ impl<S: Shipped> Installation<S> {
                 cleaned.left += 1;
             }
         };
-        let pointer = self.root.join(manifest::FILE_NAME);
+        let pointer = self.root().join(manifest::FILE_NAME);
         if self.patch.is_none() {
             remove(&pointer);
         }
         remove(&pointer.with_added_extension("tmp"));
-        let mut keep: Vec<PathBuf> = Vec::new();
-        for patch in [&self.patch, &self.opened].into_iter().flatten() {
-            let packs = patch.packs.iter().map(|pack| self.pack_location(pack));
-            let files = patch.files.iter().map(|file| self.file_location(file));
-            keep.extend(packs.chain(files).filter_map(|location| match location {
-                Location::Patched(path) => Some(path),
-                Location::Shipped => None,
-            }));
-        }
+        // A group the install holds stays with its release, over the shipped one too (M6 U13b); one only part
+        // fetched or deleted goes.
+        let keep = self.kept_paths();
         for sub in [PACKS, FILES] {
-            let dir = self.root.join(sub);
+            let dir = self.root().join(sub);
             let entries = match fs::read_dir(&dir) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -417,7 +630,7 @@ impl<S: Shipped> Installation<S> {
         self.patch = match self.read_patch() {
             Ok(patch) => patch,
             Err(why) => {
-                let root = self.root.display();
+                let root = self.root().display();
                 tracing::warn!(target: "sapphire::patch", root = %root, why, "the installed patch isn't used");
                 None
             }
@@ -426,13 +639,13 @@ impl<S: Shipped> Installation<S> {
 
     /// The installed patch's release, if there is one and it's usable (see [`Self::current`]).
     fn read_patch(&self) -> Result<Option<Manifest>, String> {
-        let path = self.root.join(manifest::FILE_NAME);
+        let path = self.root().join(manifest::FILE_NAME);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("its manifest can't be read: {error}")),
         };
-        let shipped = &self.shipped_release;
+        let shipped = &self.layout.shipped_release;
         let trusted: Vec<PublicKey> = self.root_keys.iter().chain(&shipped.successor_keys).copied().collect();
         let patch = Manifest::verify(&bytes, &trusted)
             .map_err(|error| format!("its manifest isn't one this build takes: {error}"))?;
@@ -445,9 +658,11 @@ impl<S: Shipped> Installation<S> {
         if let Some(path) = shipped.unpatchable_change(&patch) {
             return Err(format!("{path} isn't what the app shipped, and the simulation reads it"));
         }
+        // An optional group the install doesn't hold, or lost a file of, is only not held (M6 U13b).
         let sizes = patch
             .packs
             .iter()
+            .filter(|pack| !pack.is_optional())
             .map(|pack| (self.pack_location(pack), pack.size))
             .chain(patch.files.iter().map(|file| (self.file_location(file), file.size)));
         for (location, size) in sizes {
@@ -460,15 +675,14 @@ impl<S: Shipped> Installation<S> {
         Ok(Some(patch))
     }
 
-    /// Where any release keeps `pack`: in the shipped content if the app shipped the same pack under the same
-    /// name, else under the root by its header hash.
+    /// Where any release keeps `pack` ([`Layout::pack_location`]).
     fn pack_location(&self, pack: &ReleasedPack) -> Location {
-        pack_location(&self.shipped_release, &self.root, pack)
+        self.layout.pack_location(pack)
     }
 
-    /// Where any release keeps `file`: as [`Self::pack_location`], by path and blake3.
+    /// Where any release keeps `file` ([`Layout::file_location`]).
     fn file_location(&self, file: &ReleasedFile) -> Location {
-        file_location(&self.shipped_release, &self.root, file)
+        self.layout.file_location(file)
     }
 
     /// Holds the root against another installer or a confirmed launch's cleaning, making it if it isn't there.
@@ -478,10 +692,10 @@ impl<S: Shipped> Installation<S> {
             move |source| InstallError::Io { path, source }
         };
         for sub in [PACKS, FILES] {
-            let dir = self.root.join(sub);
+            let dir = self.root().join(sub);
             fs::create_dir_all(&dir).map_err(io_error(&dir))?;
         }
-        let path = self.root.join(LOCK);
+        let path = self.root().join(LOCK);
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -490,37 +704,100 @@ impl<S: Shipped> Installation<S> {
             .map_err(io_error(&path))?;
         match lock.try_lock() {
             Ok(()) => Ok(lock),
-            Err(TryLockError::WouldBlock) => Err(InstallError::Busy { dir: self.root.clone() }),
+            Err(TryLockError::WouldBlock) => Err(InstallError::Busy { dir: self.root().to_owned() }),
             Err(TryLockError::Error(source)) => Err(InstallError::Io { path, source }),
         }
     }
 }
 
-/// Where any release over `shipped_release`, its patches installed under `root`, keeps `pack`: in the shipped
-/// content if the app shipped the same pack under the same name, else under the root by its header hash.
-fn pack_location(shipped_release: &Manifest, root: &Path, pack: &ReleasedPack) -> Location {
-    if shipped_release.pack(&pack.name) == Some(pack) {
-        Location::Shipped
-    } else {
-        Location::Patched(root.join(pack_path(&pack.header_hash)))
+/// What the app shipped and where an installation's root keeps the rest: where any release over it keeps each pack
+/// and file, and what it holds.
+#[derive(Clone, Debug)]
+pub(crate) struct Layout {
+    /// The release the app shipped with.
+    shipped_release: Manifest,
+    /// The packs of its optional groups the app carries (M6 U13b): a package may leave a group out.
+    shipped_optional: HashSet<String>,
+    root: PathBuf,
+}
+
+impl Layout {
+    /// Where any release keeps `pack`: in the shipped content if the app shipped the same pack under the same
+    /// name, else under the root by its header hash.
+    pub(crate) fn pack_location(&self, pack: &ReleasedPack) -> Location {
+        let shipped = self.shipped_release.pack(&pack.name) == Some(pack)
+            && (!pack.is_optional() || self.shipped_optional.contains(&pack.name));
+        if shipped {
+            Location::Shipped
+        } else {
+            Location::Patched(self.root.join(pack_path(&pack.header_hash)))
+        }
+    }
+
+    /// Where any release keeps `file`: as [`Self::pack_location`], by path and blake3.
+    fn file_location(&self, file: &ReleasedFile) -> Location {
+        if self.shipped_release.file(&file.path) == Some(file) {
+            Location::Shipped
+        } else {
+            Location::Patched(self.root.join(file_path(&file.hash)))
+        }
+    }
+
+    /// Whether the app shipped `release`'s optional group `name`: it carries a pack of each of its packs' names,
+    /// of this release or one before. A patch that changes such a pack places it under the root, and the group is
+    /// still the app's: never deleted, so the older copy the app carries never shows through.
+    fn ships_group(&self, release: &Manifest, name: &str) -> bool {
+        let mut packs = release.group_packs(name).peekable();
+        packs.peek().is_some()
+            && packs.all(|pack| {
+                self.shipped_optional.contains(&pack.name) && self.shipped_release.pack(&pack.name).is_some()
+            })
+    }
+
+    /// Whether `release`'s optional group `name` is held: it has one, and every pack of it is where the app
+    /// shipped it or under the root at its size, as a launch checks a release's required packs.
+    fn holds(&self, release: &Manifest, name: &str) -> bool {
+        let mut packs = release.group_packs(name).peekable();
+        packs.peek().is_some()
+            && packs.all(|pack| match self.pack_location(pack) {
+                Location::Shipped => true,
+                Location::Patched(path) => {
+                    fs::metadata(path).is_ok_and(|metadata| metadata.len() == pack.size)
+                }
+            })
+    }
+
+    /// The optional groups of `release` that are held.
+    fn held_groups(&self, release: &Manifest) -> Vec<String> {
+        release
+            .groups()
+            .into_iter()
+            .map(|group| group.name)
+            .filter(|name| self.holds(release, name))
+            .collect()
+    }
+
+    /// [`Installation::bytes_to_install`]: `next`'s required packs and files, and the packs of `groups`, not in
+    /// place.
+    pub(crate) fn bytes_to_install(&self, next: &Manifest, groups: &[String]) -> u64 {
+        let packs = next
+            .packs
+            .iter()
+            .filter(|pack| pack.group.as_ref().is_none_or(|group| groups.contains(group)))
+            .map(|pack| (self.pack_location(pack), pack.size));
+        let files = next.files.iter().map(|file| (self.file_location(file), file.size));
+        not_in_place(packs.chain(files))
+    }
+
+    /// [`Installation::group_bytes_to_install`]: the packs of `release`'s group `name` not in place.
+    pub(crate) fn group_bytes_to_install(&self, release: &Manifest, name: &str) -> u64 {
+        not_in_place(release.group_packs(name).map(|pack| (self.pack_location(pack), pack.size)))
     }
 }
 
-/// Where any release keeps `file`: as [`pack_location`], by path and blake3.
-fn file_location(shipped_release: &Manifest, root: &Path, file: &ReleasedFile) -> Location {
-    if shipped_release.file(&file.path) == Some(file) {
-        Location::Shipped
-    } else {
-        Location::Patched(root.join(file_path(&file.hash)))
-    }
-}
-
-/// [`Installation::bytes_to_install`], for an installation over `shipped_release` under `root`.
-pub(crate) fn bytes_to_install(shipped_release: &Manifest, root: &Path, next: &Manifest) -> u64 {
-    let packs = next.packs.iter().map(|pack| (pack_location(shipped_release, root, pack), pack.size));
-    let files = next.files.iter().map(|file| (file_location(shipped_release, root, file), file.size));
-    packs
-        .chain(files)
+/// The bytes of those of `placed` not in place under the root.
+fn not_in_place(placed: impl Iterator<Item = (Location, u64)>) -> u64 {
+    placed
         .filter_map(|(location, size)| match location {
             Location::Patched(path) if !path.exists() => Some(size),
             _ => None,
@@ -602,11 +879,15 @@ impl<S: Shipped> Assembler<'_, S> {
     fn pack(&mut self, pack: &ReleasedPack, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
         let installation = self.installation;
         let Location::Patched(target) = installation.pack_location(pack) else { return Ok(()) };
-        // The current release's, named by the same header hash, and checked whole when it was installed.
+        // The current release's, named by the same header hash, and checked whole when it was installed: a
+        // required one, or one of a group the install holds.
         let current = installation.current();
-        let held =
-            |held: &ReleasedPack| installation.pack_location(held) == Location::Patched(target.clone());
-        if current.packs.iter().any(held) {
+        let held = installation.held_groups();
+        let in_place = |kept: &ReleasedPack| {
+            kept.group.as_ref().is_none_or(|group| held.contains(group))
+                && installation.pack_location(kept) == Location::Patched(target.clone())
+        };
+        if current.packs.iter().any(in_place) {
             return Ok(());
         }
         let io_error = |path: &Path| {

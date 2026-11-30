@@ -31,6 +31,7 @@ use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
+use crate::sounds::CookedZoneSounds;
 use crate::surfaces::CookedSurfaces;
 use crate::terrain::{
     ArchivedCookedTerrainField, ArchivedCookedZoneTerrain, CookedTerrainField, CookedZoneTerrain,
@@ -51,6 +52,7 @@ mod v15;
 mod v16;
 mod v17;
 mod v18;
+mod v19;
 mod v8;
 mod v9;
 
@@ -76,8 +78,8 @@ impl Versioned for Zone {
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
-    /// Versions 8 to 18 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 19;
+    /// 20: sounds, in the presentation's (M6 U7). Versions 8 to 19 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 20;
 }
 
 impl Versioned for ZoneSimulation {
@@ -277,6 +279,8 @@ pub struct ZonePresentation {
     pub wind_volumes: Vec<CookedWindVolume>,
     /// What its ground is made of, for footsteps and their prints (M6 A6): the [`surfaces`](crate::surfaces) module.
     pub surfaces: Option<CookedSurfaces>,
+    /// Its ambience (M6 U7), each list by ascending ID: the [`sounds`](crate::sounds) module.
+    pub sounds: CookedZoneSounds,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -397,10 +401,11 @@ impl Zone {
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
-    /// one with no wind volumes, version 17 as one with no surfaces and version 18 as one with no anchors, each with
-    /// the digest it had (cooker rule 2, for one release); none of them has anchors, none before 18 surfaces, none
-    /// before 17 wind volumes, none before 16 terrain, none before 15 a river's reading, none before 14 a water
-    /// surface's mesh, and none before 13 atmosphere volumes. Any other version is
+    /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors and version
+    /// 19 as one with no sounds, each with the digest it had (cooker rule 2, for one release); none of them has
+    /// sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none before 16
+    /// terrain, none before 15 a river's reading, none before 14 a water surface's mesh, and none before 13
+    /// atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -419,6 +424,7 @@ impl Zone {
             v16::VERSION => v16::read(bytes)?,
             v17::VERSION => v17::read(bytes)?,
             v18::VERSION => v18::read(bytes)?,
+            v19::VERSION => v19::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -950,6 +956,7 @@ impl ArchivedZone {
         crate::atmosphere::validate(presentation)?;
         crate::wind_volumes::validate(presentation)?;
         crate::surfaces::validate(presentation)?;
+        crate::sounds::validate(presentation)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -2922,6 +2929,7 @@ mod tests {
         };
         assert_eq!(digest(&dropped), digest(&grounded.to_cooked().expect("write")), "the digest it had");
     }
+
     /// [`zone`] with two grapple anchors (M6 A18), one with a facing.
     fn anchor_zone() -> Zone {
         let mut zone = zone();
@@ -2988,9 +2996,83 @@ mod tests {
         }
     }
 
+    fn sound_zone() -> Zone {
+        let mut document = document();
+        let cue = AssetId::from_text("4a1c2f0e-0b6d-4d43-9a57-3c41e6a8b201");
+        let hours = Some(crate::sounds::Hours { from: 5.0, to: 19.5 });
+        document.sounds = Some(crate::sounds::ZoneSounds {
+            emitters: vec![crate::sounds::SoundEmitter {
+                name: "fountain".to_owned(),
+                position: [2.0, 0.6, -4.0],
+                cue,
+                hours: None,
+            }],
+            beds: vec![crate::sounds::SoundBed {
+                name: "square".to_owned(),
+                position: [0.0, 4.0, 0.0],
+                shape: ZoneShape::Box { half_extents: [30.0, 4.0, 30.0], yaw: 0.0 },
+                edge: 8.0,
+                cue,
+                hours,
+            }],
+            scatterers: vec![crate::sounds::SoundScatterer {
+                name: "birds".to_owned(),
+                position: [0.0, 6.0, 0.0],
+                shape: ZoneShape::Sphere { radius: 20.0 },
+                every: 6.0,
+                jitter: 0.5,
+                seed: 0,
+                cue,
+                hours,
+            }],
+        });
+        cook(&document)
+    }
+
+    /// Sounds are presentation: they read back as written, name no asset the zone loads, and the digest is
+    /// [`digest_pins`'] for the same zone without them.
+    #[test]
+    fn sounds_read_back_and_leave_the_digest_alone() {
+        let zone = sound_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("read");
+        assert_eq!(read.presentation.sounds.to_native(), zone.presentation.sounds);
+        let colliders = colliders();
+        let digest = read.simulation_digest(|_| Some(&colliders[..])).expect("digests");
+        assert_eq!(digest, 0x15dc_b5da_8e03_1351, "digest_pins's: a zone's ambience isn't the simulation's");
+        let plain = zone_bytes();
+        let plain = Zone::read(&plain).expect("read");
+        assert!(plain.presentation.sounds.emitters.is_empty(), "a zone naming none cooks none");
+        assert_eq!(read.presentation_references(), plain.presentation_references(), "sounds name no asset");
+        assert_eq!(read.references(), plain.references());
+    }
+
+    #[test]
+    fn cooked_sounds_the_document_would_refuse_are_refused() {
+        type Tamper = fn(&mut CookedZoneSounds);
+        let cases: [(&str, &str, Tamper); 5] = [
+            ("an edge", "isn't from 0 to 100 m", |sounds| sounds.beds[0].edge = -1.0),
+            ("an interval", "s isn't from", |sounds| sounds.scatterers[0].every = 0.0),
+            ("a shape", "extents", |sounds| {
+                sounds.scatterers[0].shape = ZoneShape::Sphere { radius: f32::NAN }
+            }),
+            ("hours", "aren't each from 0", |sounds| {
+                sounds.emitters[0].hours = Some(crate::sounds::Hours { from: 3.0, to: 30.0 })
+            }),
+            ("an ID", "sounds.emitters", |sounds| sounds.emitters[0].id ^= 1),
+        ];
+        for (what, expected, tamper) in cases {
+            let mut tampered = sound_zone();
+            tamper(&mut tampered.presentation.sounds);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(what).to_string();
+            assert!(message.contains("sounds") && message.contains(expected), "{what}: {message}");
+        }
+    }
+
     /// Version 18 bytes, as M6 A6 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
-    /// version's, a zone with no anchors whose bytes are those it had at this version, its surfaces and terrain
-    /// kept, and whose digest is the one it had.
+    /// version's, a zone with no anchors and no sounds whose bytes are those it had at this version, its surfaces
+    /// and terrain kept, and whose digest is the one it had.
     #[test]
     fn a_version_18_zone_upgrades_to_one_without_anchors() {
         let current = surface_zone();
@@ -3004,6 +3086,8 @@ mod tests {
         assert_eq!(upgraded.as_slice(), kept.to_cooked().expect("write").as_slice(), "terrain comes through");
         let dropped = Zone::upgrade(&v18::write(&anchor_zone())).expect("reads").expect("rewritten");
         assert!(Zone::read(&dropped).expect("read").simulation.anchors.is_empty(), "no anchors");
+        let quiet = Zone::upgrade(&v18::write(&sound_zone())).expect("reads").expect("rewritten");
+        assert!(Zone::read(&quiet).expect("read").presentation.sounds.emitters.is_empty(), "no sounds");
         let colliders = colliders();
         let digest = |bytes: &[u8]| {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
@@ -3013,5 +3097,29 @@ mod tests {
             digest(&zone().to_cooked().expect("write")),
             "the digest it had, with none"
         );
+    }
+
+    /// Version 19 bytes, as M6 A18 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no sounds whose bytes are those it had at this version, its surfaces and anchors
+    /// kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_19_zone_upgrades_to_one_without_sounds() {
+        let current = surface_zone();
+        let old = v19::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 19") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 19 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let kept = anchor_zone();
+        let upgraded = Zone::upgrade(&v19::write(&kept)).expect("reads").expect("rewritten");
+        assert_eq!(upgraded.as_slice(), kept.to_cooked().expect("write").as_slice(), "anchors come through");
+        let sounding = sound_zone();
+        let dropped = Zone::upgrade(&v19::write(&sounding)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.sounds.emitters.is_empty(), "no sounds");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&sounding.to_cooked().expect("write")), "the digest it had");
     }
 }

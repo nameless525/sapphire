@@ -1,14 +1,15 @@
 //! Version 18 of the cooked zone (M6 A6), frozen, read for one release after version 19 (cooker rule 2): the
-//! same halves with no grapple anchors. Its presentation's half is today's, and its simulation's the layout
-//! versions 16 to 18 all wrote, so those readers share [`SimulationV18`].
+//! same halves with no grapple anchors and no sounds. Its simulation's half is the layout versions 16 to 18 all
+//! wrote, so those readers share [`SimulationV18`], and its presentation's is version 19's
+//! ([`PresentationV19`]).
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v19::PresentationV19;
 use super::{
-    CookedCheckpoint, CookedExit, CookedPatrol, CookedSpawner, CookedTrigger, Zone, ZoneError,
-    ZonePresentation, ZoneSimulation,
+    CookedCheckpoint, CookedExit, CookedPatrol, CookedSpawner, CookedTrigger, Zone, ZoneError, ZoneSimulation,
 };
 use crate::terrain::CookedTerrainField;
 use crate::water::CookedWaterVolume;
@@ -22,7 +23,7 @@ pub(super) const VERSION: u32 = 18;
 #[type_name = "Zone"]
 pub(super) struct ZoneV18 {
     pub simulation: SimulationV18,
-    pub presentation: ZonePresentation,
+    pub presentation: PresentationV19,
 }
 
 impl Versioned for ZoneV18 {
@@ -112,12 +113,13 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
     let archived = sapphire_serialize::access::<ZoneV18>(bytes)?;
     let old = rkyv::deserialize::<ZoneV18, rkyv::rancor::Error>(archived)
         .map_err(|error| ZoneError::Cooked(error.into()))?;
-    Ok(Zone { simulation: old.simulation.into(), presentation: old.presentation })
+    Ok(Zone { simulation: old.simulation.into(), presentation: old.presentation.into() })
 }
 
-/// `zone` written as version 18 would have, for tests: its anchors dropped.
+/// `zone` written as version 18 would have, for tests: its anchors and sounds dropped.
 #[cfg(test)]
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();
-    sapphire_serialize::to_cooked(&ZoneV18 { simulation: simulation.into(), presentation }).expect("writes")
+    let old = ZoneV18 { simulation: simulation.into(), presentation: presentation.into() };
+    sapphire_serialize::to_cooked(&old).expect("writes")
 }

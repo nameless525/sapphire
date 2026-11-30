@@ -114,6 +114,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             terrain,
             wind_volumes,
             surfaces: None,
+            sounds: crate::sounds::CookedZoneSounds::default(),
         },
     })
 }

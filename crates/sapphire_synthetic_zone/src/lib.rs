@@ -300,6 +300,7 @@ impl SyntheticZone {
                 terrain: None,
                 wind_volumes: Vec::new(),
                 surfaces: None,
+                sounds: Default::default(),
             },
         };
         dress(&mut zone.presentation);

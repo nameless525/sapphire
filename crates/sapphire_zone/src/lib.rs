@@ -43,6 +43,9 @@
 //!   print each may leave, which a footstep's cue switches on and V7's footprints read, in [`ZonePresentation`] alone.
 //! - **Grapple anchors** ([`anchors`], M6 A18): points a fighter in the air grapples to, each with a reach and
 //!   an optional cone it's grappled from, in [`ZoneSimulation`], the digest taking them only where a zone has some.
+//! - **Sounds** ([`sounds`], M6 U7): a zone's ambience, looped emitters at points, looped beds over a
+//!   [`ZoneShape`] and scatterers of seeded one-shots, each by a cue and an optional window of hours, in
+//!   [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -97,6 +100,7 @@ pub mod prefab;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
+pub mod sounds;
 pub mod surfaces;
 pub mod terrain;
 pub mod water;
@@ -141,6 +145,11 @@ pub use prefab::Assembly;
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};
+pub use sounds::{
+    ArchivedCookedSoundBed, ArchivedCookedSoundEmitter, ArchivedCookedSoundScatterer,
+    ArchivedCookedZoneSounds, ArchivedHours, CookedSoundBed, CookedSoundEmitter, CookedSoundScatterer,
+    CookedZoneSounds, Hours, SoundBed, SoundEmitter, SoundScatterer, ZoneSounds,
+};
 pub use surfaces::{
     ArchivedCookedSurfaces, ArchivedPrint, ArchivedRefill, ColliderSurface, CookedColliderSurface,
     CookedSurfaceKind, CookedSurfaces, Ground, MAX_PRINT_LIFETIME, MAX_SURFACE_KINDS, PRINT_SHAPES, Print,

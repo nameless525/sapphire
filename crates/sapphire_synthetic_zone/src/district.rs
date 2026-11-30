@@ -387,6 +387,7 @@ fn document(cells: u32, kinds: &[&str]) -> ZoneDocument {
         wind_volumes: Vec::new(),
         surfaces: None,
         anchors: Vec::new(),
+        sounds: None,
     }
 }
 

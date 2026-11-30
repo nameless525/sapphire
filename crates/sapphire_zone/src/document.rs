@@ -68,6 +68,8 @@
 //!         wind_volumes: [(id: "c2a90e14", name: "gate_draught", position: (3.2, 2.0, -24.0), shape: Sphere(radius: 6.0), kind: Directional(velocity: (0.0, 0.0, -1.5)))],
 //!         // What the ground is made of (the `surfaces` module): what a footstep's cue switches on, and how a foot marks it.
 //!         surfaces: Some((kinds: [(name: "stone"), (name: "grass", print: Some((shape: 1, shade: (0.85, 0.9, 0.8), lifetime: 20.0)))], colliders: [(collider: "crate_0", surface: "stone")])),
+//!         // What its places sound like on their own (the `sounds` module): looped emitters, beds over places and scatterers of one-shots.
+//!         sounds: Some((beds: [(name: "gate_wind", position: (3.2, 4.0, -20.0), shape: Sphere(radius: 12.0), edge: 6.0, cue: "4a1c2f0e-0b6d-4d43-9a57-3c41e6a8b201")])),
 //!     ),
 //! )
 //! ```
@@ -119,6 +121,7 @@ use crate::ids;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
+use crate::sounds::{self, ZoneSounds};
 use crate::surfaces::{self, ZoneSurfaces};
 use crate::terrain::{CookedTerrainField, CookedZoneTerrain};
 use crate::water::{CookedRiver, CookedWaterSurface, CookedWaterVolume, MAX_BODIES, WaterBody, WaterKind};
@@ -238,6 +241,10 @@ pub struct ZoneDocument {
     /// half: the [`anchors`] module. At most [`anchors::MAX_ANCHORS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<GrappleAnchor>,
+    /// What its places sound like on their own (M6 U7): looped emitters at points, looped beds over places and
+    /// scatterers of one-shots, each by one of the content's cues, as presentation alone: the [`sounds`] module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sounds: Option<ZoneSounds>,
 }
 
 impl Versioned for ZoneDocument {
@@ -792,6 +799,9 @@ impl ZoneDocument {
             surfaces::check(table, self.colliders.is_some(), self.terrain.is_some())?;
         }
         anchors::check(&self.anchors)?;
+        if let Some(sounds) = &self.sounds {
+            sounds::check(sounds)?;
+        }
         if self.foliage.is_some() && self.colliders.is_none() {
             let problem = "plants stand on the zone's colliders, and it names no `colliders`";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1167,6 +1177,7 @@ impl ZoneDocument {
             surfaces: (self.surfaces.as_ref())
                 .map(|table| surfaces::cook(table, self.colliders.is_some(), self.terrain.is_some()))
                 .transpose()?,
+            sounds: sounds::cook(self.sounds.as_ref())?,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for place in places {

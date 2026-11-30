@@ -1,0 +1,190 @@
+//! Version 19 of the cooked zone (M6 A18), frozen, read for one release after version 20 (cooker rule 2): the
+//! same halves with no sounds. Its simulation's half is today's, and its presentation's the layout versions 18
+//! and 19 both wrote, so those readers share [`PresentationV19`].
+
+use bevy_reflect::TypePath;
+use sapphire_reflect::Versioned;
+use sapphire_serialize::AssetId;
+
+use super::{
+    CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
+    ZonePresentation, ZoneSimulation,
+};
+use crate::atmosphere::CookedAtmosphere;
+use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
+use crate::rooms::CookedRoom;
+use crate::sounds::CookedZoneSounds;
+use crate::surfaces::CookedSurfaces;
+use crate::terrain::CookedZoneTerrain;
+use crate::water::CookedWaterSurface;
+use crate::weather::CookedWeatherPlan;
+use crate::wind_volumes::CookedWindVolume;
+
+/// The version this reads.
+pub(super) const VERSION: u32 = 19;
+
+/// [`Zone`] as version 19 wrote it, under its name.
+#[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[type_path = "sapphire::zone"]
+#[type_name = "Zone"]
+pub(super) struct ZoneV19 {
+    pub simulation: ZoneSimulation,
+    pub presentation: PresentationV19,
+}
+
+impl Versioned for ZoneV19 {
+    const VERSION: u32 = VERSION;
+}
+
+/// [`ZonePresentation`] as versions 18 and 19 wrote it: no sounds.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct PresentationV19 {
+    pub cell_size: f32,
+    pub backdrop: Option<PlaceContents>,
+    pub cells: Vec<ZoneCell>,
+    pub instances: Vec<CookedInstance>,
+    pub lights: Vec<CookedLight>,
+    pub probes: Option<AssetId>,
+    pub reflections: Option<AssetId>,
+    pub day: Option<String>,
+    pub rigs: Option<String>,
+    pub splines: Vec<CookedSpline>,
+    pub sky: Option<AssetId>,
+    pub wind: Option<ZoneWind>,
+    pub weather: Option<ZoneWeather>,
+    pub fog: Option<ZoneFog>,
+    pub water: Vec<CookedWaterSurface>,
+    pub rooms: Vec<CookedRoom>,
+    pub weather_plan: Option<CookedWeatherPlan>,
+    pub foliage: Option<CookedZoneFoliage>,
+    pub atmosphere: CookedAtmosphere,
+    pub terrain: Option<CookedZoneTerrain>,
+    pub wind_volumes: Vec<CookedWindVolume>,
+    pub surfaces: Option<CookedSurfaces>,
+}
+
+impl From<PresentationV19> for ZonePresentation {
+    fn from(old: PresentationV19) -> Self {
+        let PresentationV19 {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+        } = old;
+        Self {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds: CookedZoneSounds::default(),
+        }
+    }
+}
+
+/// `presentation` as versions 18 and 19 wrote it, for tests: its sounds dropped.
+#[cfg(test)]
+impl From<ZonePresentation> for PresentationV19 {
+    fn from(presentation: ZonePresentation) -> Self {
+        let ZonePresentation {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds: _,
+        } = presentation;
+        Self {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+        }
+    }
+}
+
+/// Version 19 bytes as a zone of today's version, unchecked past the archive: the caller writes and reads it
+/// back.
+pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
+    let archived = sapphire_serialize::access::<ZoneV19>(bytes)?;
+    let old = rkyv::deserialize::<ZoneV19, rkyv::rancor::Error>(archived)
+        .map_err(|error| ZoneError::Cooked(error.into()))?;
+    Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
+}
+
+/// `zone` written as version 19 would have, for tests: its sounds dropped.
+#[cfg(test)]
+pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
+    let Zone { simulation, presentation } = zone.clone();
+    sapphire_serialize::to_cooked(&ZoneV19 { simulation, presentation: presentation.into() }).expect("writes")
+}

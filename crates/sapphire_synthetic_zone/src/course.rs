@@ -264,6 +264,7 @@ pub fn document() -> ZoneDocument {
         wind_volumes: Vec::new(),
         surfaces: None,
         anchors: anchors(),
+        sounds: None,
     }
 }
 

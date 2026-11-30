@@ -1148,6 +1148,7 @@ fn archive(
             terrain,
             wind_volumes: Vec::new(),
             surfaces: None,
+            sounds: Default::default(),
         },
     };
     Ok(zone.to_cooked()?)

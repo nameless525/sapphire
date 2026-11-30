@@ -602,6 +602,11 @@
 //!   draw keep passes of their own rather than drawing in `upscale sharpen`'s (M6 F1), so the bench's
 //!   `gpu_ui_us`, the fight bench's `gpu ui` row and the upscaler's own time read apart, for §3.3's rows. The
 //!   frame is the same to the byte; the folded frame is the cost a phone pays.
+//! - `--resolve-outputs inline|separate`: how temporal AA's resolve lays out its frame on the desktops (F6's arm):
+//!   `inline`, the default and the shipping frame, works the responsive mask out inside the resolve and draws the
+//!   effects after it over a display frame the resolve writes beside the history, or over depth of field's
+//!   composite, with no copy; `separate` the frame before F6, the `responsive mask` pass and the effects over a
+//!   whole copy of the frame. The frame is the same to the byte, so a timed pair prices the pass and the copy.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

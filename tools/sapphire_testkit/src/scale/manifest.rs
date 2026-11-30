@@ -1109,6 +1109,21 @@ mod tests {
         assert!(ScaleBench::parse(&PROBES.replacen("settles: [\"P1\"", "settles: [\"p1\"", 1)).is_err());
     }
 
+    /// M6 F6's probe is B5's fight that ships by its exact arguments, whose cues draw effects after the resolve, on
+    /// the two tiers with temporal AA, the shipping frame against the frame before F6.
+    #[test]
+    fn the_resolve_outputs_probe_is_the_fight_that_ships() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, ships) = (probes.run("resolve-outputs").unwrap(), batch.run("fight-ships").unwrap());
+        assert_eq!((&probe.args, probe.frames), (&ships.args, ships.frames));
+        assert_eq!(probe.tiers, ["desktop-high", "desktop-low"]);
+        let arms: Vec<(&str, &[String])> =
+            probe.variants.iter().map(|variant| (variant.name.as_str(), variant.args.as_slice())).collect();
+        let separate = ["--resolve-outputs".to_owned(), "separate".to_owned()];
+        assert_eq!(arms, [("inline", &[][..]), ("separate", &separate[..])]);
+    }
+
     /// Each probe of the party fight or the district's stands on the batch's unit by its exact arguments, so its
     /// base arm is the batch's row: `party-kinds` and `district-fight`, at night with the probes pinned off.
     #[test]

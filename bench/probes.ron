@@ -827,6 +827,31 @@
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P3"],
             ),
+            // F6: temporal AA's responsive mask worked out inside the resolve, and the effects after the resolve drawn
+            // over a display frame it writes (or over depth of field's composite) with no whole-frame copy (`inline`),
+            // against the frame before F6 (`separate`: the `responsive mask` pass and the effects over a copy), on B5's
+            // fight that ships by its exact arguments, where the cues' effects draw after the resolve, on the two tiers
+            // with temporal AA. The kill line reads `inline` against `separate` on Desktop-High: the frame saving under
+            // 0.1 ms retires F6 with its arm off. On Apple GPUs a copy takes no timestamps, so the copy's cost shows in
+            // `gpu frame` alone, not in `gpu effects`; the display frame's write is in `gpu taa`.
+            (
+                name: "resolve-outputs",
+                about: "the fight that ships with the resolve's mask inline and effects with no copy against the mask pass and the copy",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "inline", args: []),
+                    (name: "separate", args: ["--resolve-outputs", "separate"]),
+                ],
+                rows: ["gpu frame", "gpu taa", "gpu effects"],
+                settles: ["F6"],
+            ),
         ],
     ),
 )

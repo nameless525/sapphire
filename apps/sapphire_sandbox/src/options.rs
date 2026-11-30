@@ -13,7 +13,8 @@ use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
     CullingThresholds, DebugView, DrawRuns, EffectScale, FoliageSettings, HullShadow, InsetSettings,
     LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
-    MaterialRead, Msaa, PostVariants, RenderSettings, ShadowSettings, Upscaler, Weather, Wind,
+    MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs, ShadowSettings, Upscaler, Weather,
+    Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -93,6 +94,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-control-unbound      Control maps never read
   --measure-pixels               Count character, hull and flat upscale pixels
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
+  --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
 
 The sapphire_sandbox crate's Arguments documentation lists all scene, capture,
 benchmark, animation, HUD and development options (cargo doc -p sapphire_sandbox).";
@@ -675,6 +677,10 @@ pub(crate) struct Options {
     /// `RenderSettings::measure_unfolded_overlays`), so a timed run reads the phones' `gpu ui` row and the upscaler
     /// without them.
     pub measure_unfolded_overlays: bool,
+    /// `--resolve-outputs inline|separate` (`dev` builds): how temporal AA's resolve lays out its frame (M6 F6,
+    /// `RenderSettings::resolve_outputs`): `separate` keeps the responsive mask's pass and the effects' copy of the
+    /// frame from before F6, so a timed run prices them; the default is the shipping frame.
+    pub resolve_outputs: ResolveOutputs,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1197,6 +1203,7 @@ impl Options {
             character_switches: self.character_switches,
             measure_pixels: self.measure_pixels,
             measure_unfolded_overlays: self.measure_unfolded_overlays,
+            resolve_outputs: self.resolve_outputs,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -2043,6 +2050,19 @@ impl Options {
                         ));
                     }
                     options.measure_unfolded_overlays = true;
+                }
+                "--resolve-outputs" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices temporal AA's mask pass and the effects' copy, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.resolve_outputs = match value(name)?.as_str() {
+                        "inline" => ResolveOutputs::Inline,
+                        "separate" => ResolveOutputs::Separate,
+                        other => return Err(format!("{name} expects inline or separate, got {other:?}")),
+                    };
                 }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
@@ -5417,11 +5437,12 @@ mod tests {
         );
     }
 
-    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow` and P3's `--character-cleanups`) sets its one
-    /// switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups` and F6's
+    /// `--resolve-outputs`) sets its one switch in a dev build, the default is the shipping pixel, and a build
+    /// without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 12] = [
+        let flags: [&[&str]; 13] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5434,12 +5455,14 @@ mod tests {
             &["--measure-control-unbound"],
             &["--measure-pixels"],
             &["--measure-unfolded-overlays"],
+            &["--resolve-outputs", "separate"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
             plain.character_switches.is_shipping()
                 && !plain.measure_pixels
                 && !plain.measure_unfolded_overlays
+                && plain.resolve_outputs == ResolveOutputs::Inline
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5452,7 +5475,8 @@ mod tests {
             assert!(unknown.is_empty(), "{flag:?}");
             let on = usize::from(!options.character_switches.is_shipping())
                 + usize::from(options.measure_pixels)
-                + usize::from(options.measure_unfolded_overlays);
+                + usize::from(options.measure_unfolded_overlays)
+                + usize::from(options.resolve_outputs != ResolveOutputs::Inline);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5475,6 +5499,14 @@ mod tests {
             assert!(switches(&["--character-cleanups", "on"]).is_shipping(), "on is the shipping pixel");
             assert_eq!(switches(&["--character-cleanups=off"]).cleanups, CharacterCleanups::Off);
             assert!(parse(&["--character-cleanups", "some"]).unwrap_err().contains("on or off"));
+            let outputs = |args: &[&str]| parse(args).expect("good arguments").0.resolve_outputs;
+            assert_eq!(
+                outputs(&["--resolve-outputs", "inline"]),
+                ResolveOutputs::Inline,
+                "the shipping frame"
+            );
+            assert_eq!(outputs(&["--resolve-outputs=separate"]), ResolveOutputs::Separate);
+            assert!(parse(&["--resolve-outputs", "copied"]).unwrap_err().contains("inline or separate"));
         }
     }
 }

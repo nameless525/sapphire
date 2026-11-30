@@ -649,6 +649,151 @@ fn the_swim_rig_follows_a_swimmer_from_behind_with_strokes_kept_out_of_the_view(
     assert!(high - low < 0.05, "the eye bobs {} m against the swimmer's 0.1", high - low);
 }
 
+/// The heroine's swim on the traversal course (M6 A19): every fourth tick of `course-swim` from just before her
+/// glide meets the pool's water to her climb out, as `tools/sapphire_replay/tests/course_swim.rs` writes it down
+/// and holds it to the replay: the tick, her feet's place, her yaw and her mode.
+const COURSE_SWIM: &str = include_str!("data/course_swim.frames");
+
+/// The course's pool floor, which the swim's eye looks down at and must stay over.
+const POOL_FLOOR: f32 = -3.0;
+
+#[derive(Clone, Copy, Debug)]
+struct SwimFrame {
+    tick: f32,
+    feet: Vec3,
+    yaw: f32,
+    in_water: bool,
+    diving: bool,
+}
+
+fn course_swim() -> Vec<SwimFrame> {
+    COURSE_SWIM
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let number = |at: usize| fields[at].parse::<f32>().expect("a number");
+            SwimFrame {
+                tick: number(0),
+                feet: Vec3::new(number(1), number(2), number(3)),
+                yaw: number(4),
+                in_water: matches!(fields[5], "swim" | "dive"),
+                diving: fields[5] == "dive",
+            }
+        })
+        .collect()
+}
+
+/// The swim's rig in play (M6 A19, A20's rig on a real swimmer): on the frames of `course-swim`, on while she's
+/// in the water as the arena sets it, from a second after each time she comes in, the rig keeps her in the safe
+/// frame at the surface and comes round behind her once she has swum one way a while, keeps its eye over the
+/// pool's floor, and lets go when she climbs out. Under the surface it keeps her only near the frame, a looser
+/// line this test measures and holds rather than the safe frame: the dive drops her 1.25 m in 0.6 s, and the rig's
+/// height follows at `swim`'s `pivot_height_half_life` (0.6 s), slow on purpose so a stroke's bob stays out of the
+/// view, so her feet pass the frame's foot on the way down (1.23 of the half height at tick 1512, the dive's end;
+/// still 1.0 at 1542, half a second after it) and the rig sits 0.134 rad off her back at the floor (tick 1544).
+/// Owed: a rig that follows a dive's drop faster than a stroke's bob.
+#[test]
+fn the_swim_rig_frames_the_course_swimmer_at_the_surface_and_under() {
+    // The looser line under the surface: the share of the screen's half width and height her body may use, and
+    // how far off her back the rig may sit.
+    const UNDER: Vec2 = Vec2::new(0.9, 1.3);
+    const UNDER_OFF: f32 = 0.2;
+    let frames = course_swim();
+    assert!(frames.len() > 150, "{} frames", frames.len());
+    let (first, last) = (frames[0].tick, frames[frames.len() - 1].tick);
+    // Her place `t` seconds in, between the written frames.
+    let at = |t: f32| {
+        let tick = (first + t * 60.0).clamp(first, last);
+        let after = frames.iter().position(|frame| frame.tick >= tick).unwrap_or(frames.len() - 1).max(1);
+        let (a, b) = (frames[after - 1], frames[after]);
+        let s = ((tick - a.tick) / (b.tick - a.tick)).clamp(0.0, 1.0);
+        let yaw = a.yaw + wrapped(b.yaw - a.yaw) * s;
+        SwimFrame { feet: a.feet.lerp(b.feet, s), yaw, ..a }
+    };
+    let world = common::ground_with_at(&[], POOL_FLOOR);
+    let mut camera = director();
+    camera.look_from(frames[0].yaw, 0.0);
+    let dt = 1.0 / 60.0;
+    // At the surface ([0]) and under it ([1]): the most of the frame she used and its tick, the frames seen, the
+    // frames of a straight swim, and the most the rig sat off her back on them and its tick.
+    let mut worst = [(Vec2::ZERO, 0.0); 2];
+    let (mut seen, mut settled, mut off_behind) = ([0_u32; 2], [0_u32; 2], [(0.0_f32, 0.0); 2]);
+    let (mut since_in, mut was_in, mut out_again): (Option<f32>, bool, bool) = (None, false, false);
+    for step in 1..=((last - first) as u32) {
+        let t = step as f32 * dt;
+        let frame = at(t);
+        let tick = first + t * 60.0;
+        // The arena's rule: the water's modes turn the swim's rig on.
+        camera.set_rig(Rig::Swim, frame.in_water);
+        let moment = Moment { player_yaw: frame.yaw, ..Moment::alone(frame.feet) };
+        let pose = camera.update(&moment.frame(dt), &world);
+        common::assert_finite_pose(&pose);
+        // Each time she comes into the water.
+        if frame.in_water && !was_in {
+            since_in = Some(t);
+        }
+        was_in = frame.in_water;
+        out_again |= since_in.is_some() && !frame.in_water;
+        // Past the rig's blend in.
+        if !(frame.in_water && since_in.is_some_and(|since| t - since > 1.0)) {
+            continue;
+        }
+        let depth = usize::from(frame.diving);
+        let used = common::frame_use(&pose, &moment.player);
+        if used.y > worst[depth].0.y || used.x > worst[depth].0.x {
+            worst[depth].1 = tick;
+        }
+        worst[depth].0 = worst[depth].0.max(used);
+        assert!(pose.eye.y > POOL_FLOOR + 0.3, "{t} s: the eye at {} over the floor", pose.eye.y);
+        seen[depth] += 1;
+        // Behind her once she has swum one way for three seconds, at least 2 m of it: a follow rig comes round
+        // behind a swimmer who moves, not one who treads water facing a new way.
+        let held = (1..=12).all(|back| {
+            let earlier = at(t - back as f32 * 0.25);
+            earlier.in_water && wrapped(earlier.yaw - frame.yaw).abs() < 1e-3
+        });
+        let before = at(t - 3.0).feet;
+        let swept = Vec2::new(frame.feet.x, frame.feet.z).distance(Vec2::new(before.x, before.z));
+        if held && swept > 2.0 {
+            let off = wrapped(yaw_of(&pose) - frame.yaw).abs();
+            if off > off_behind[depth].0 {
+                off_behind[depth] = (off, tick);
+            }
+            settled[depth] += 1;
+        }
+    }
+    for (depth, name) in ["at the surface", "under it"].iter().enumerate() {
+        println!(
+            "the swim rig on course-swim {name}: {} frames, the subject used {} (tick {}); behind her on {} frames \
+             of a straight swim, at most {} rad off (tick {})",
+            seen[depth],
+            worst[depth].0,
+            worst[depth].1,
+            settled[depth],
+            off_behind[depth].0,
+            off_behind[depth].1
+        );
+    }
+    assert!(
+        seen[0] > 300 && seen[1] > 60 && settled[0] > 60 && settled[1] > 60,
+        "{seen:?} seen, {settled:?} straight"
+    );
+    assert!(
+        worst[0].0.x <= SAFE.x && worst[0].0.y <= SAFE.y,
+        "reached {:?} at the surface, outside {SAFE}",
+        worst[0]
+    );
+    assert!(off_behind[0].0 < 0.1, "{:?} rad off behind a straight swim at the surface", off_behind[0]);
+    assert!(
+        worst[1].0.x <= UNDER.x && worst[1].0.y <= UNDER.y,
+        "reached {:?} under, outside {UNDER}",
+        worst[1]
+    );
+    assert!(off_behind[1].0 < UNDER_OFF, "{:?} rad off behind her under", off_behind[1]);
+    assert!(out_again, "the frames end with her out of the water");
+    assert!(camera.weight(Rig::Swim) < 1.0, "it lets go as she climbs out");
+}
+
 /// The whole run with a shake fired against the same run without.
 fn with_shake(setting: f32, fire: bool) -> Vec<CameraPose> {
     let world = open_ground();

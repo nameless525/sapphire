@@ -108,6 +108,24 @@
 //! and its manifest, by content path, for `sapphire_platform::ContentFs::with_files_over` to place over what
 //! the app shipped.
 //!
+//! # Optional groups (M6 U13b)
+//!
+//! A release manifest may name packs an install can be without: an optional group, a voice language's pack
+//! (`sapphire_assets::manifest::ReleasedPack::group`). An install **holds** a group when every pack of it is shipped or
+//! in place under the root at its size ([`Installation::groups`], [`Installation::holds`]); nothing else records it, so
+//! the disk is the one truth. A group the app carries a pack of each name of is the app's (`Group::shipped`), so it's
+//! never deleted, even once a patch changes it, while its part count stays; it's built in only while held, so the app's
+//! older copy never stands in for a lost patched one. What a patch fetches, its room and [`Installation::files_over`]
+//! go by what's held: a held group is patched with the release, and one not held is skipped.
+//!
+//! [`Request::group`] asks a download for one group of the installed release: its packs alone, staged and resumed as a
+//! release's are; a host with a newer release is refused ([`DownloadError::NewerFirst`], nothing but its manifest
+//! fetched), since that release is the boot's to install and a process keeps the release it opened.
+//! [`Installation::install_group`] assembles the staged group beside the release, the room asked first; its switch is
+//! the last part's rename, the directory synced after. [`Installation::delete_group`] removes a group's packs, but for
+//! any a kept pack shares, its switch the first removal, synced; a group the app shipped can't be. A kill at any step
+//! of either leaves the group held or not.
+//!
 //! # Keys (M4 P4, m4-plan §3 "What's signed")
 //!
 //! A build trusts keys compiled in, its root keys, which [`Installation::open`] takes. The launch checks the

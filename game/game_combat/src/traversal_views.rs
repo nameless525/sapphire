@@ -14,8 +14,15 @@
 //!   point** a press would grab, with its normal, when it's climbable and within the approach. In the air, not
 //!   gliding and past the coyote time, **the glide's opening ray** ([`traversal::glide_ray`]) down from the feet,
 //!   green when nothing meets it (a press opens a glide) and red when the ground's that near.
+//! - **The zone's grapple anchors** (M6 A18), always, each an orange ball, with an arrow toward the side it's
+//!   grappled from if it has a cone. In the air past the coyote time, for a set with a grapple, **the grapple's
+//!   rays** ([`traversal::grapple_ray`]) from the hands toward the anchors a press would try, nearest first
+//!   ([`traversal::nearest_anchors`], at most [`traversal::GRAPPLE_RAYS`]): red to what's in the way of each
+//!   hidden one, and green to the first in sight, with an orange cross at the hang the pull brings the feet to,
+//!   where the press stops trying.
 //! - **A press's precedence,** as the systems': a ledge a press would take forces its move, so over one nothing
-//!   else is drawn; an attach point a press would grab wins over a glide, so with one no glide ray is drawn.
+//!   else is drawn; an attach point a press would grab wins over a grapple and a glide, so with one neither ray is
+//!   drawn; and a grapple a press would start wins over a glide, so with one no glide ray is drawn.
 //! - **On a face: the hold's ray** from the hands into it, as the controller's next tick casts it, and the attach
 //!   point the hands hold. A corner's carry draws its path round its pivot instead, since all but a turn's last
 //!   tick cast only their sweep (the last also casts the hold where it ends, and a settle); at the lip, the
@@ -41,13 +48,14 @@
 use sapphire_core::cvar::Cvar;
 use sapphire_core::debug_draw::{Shape as Draw, Style};
 use sapphire_gameplay::traversal::{
-    self, APPROACH_COS, HEIGHT_SLACK, Ledge, LedgeKind, ProbeCast, Refused, climbable_face, hand_reach,
-    hands, into_face, ledge_filter,
+    self, APPROACH_COS, Anchor, HEIGHT_SLACK, Ledge, LedgeKind, ProbeCast, Refused, climbable_face,
+    hand_reach, hands, into_face, ledge_filter,
 };
 use sapphire_gameplay::{
-    ActorView, ClimbHold, GroundMode, Lip, ResolvedProfile, Simulation, TraversalMode, actor_body,
+    ActorView, ClimbHold, GroundMode, Lip, ResolvedProfile, SimZone, Simulation, TraversalMode, actor_body,
 };
 use sapphire_math::Vec3;
+use sapphire_math::det;
 use sapphire_physics::{PhysicsWorld, Pose};
 use sapphire_time::SimDuration;
 
@@ -71,13 +79,15 @@ pub mod palette {
     pub const ATTACH: Color = Color::MAGENTA;
     /// A corner's carry.
     pub const TURN: Color = Color::CYAN;
+    /// A zone's grapple anchor, and the hang a grapple would pull to (M6 A18).
+    pub const ANCHOR: Color = Color::ORANGE;
 }
 
 static TRAVERSAL: Cvar<bool> = Cvar::new(
     "combat.view_traversal",
     false,
-    "The traversal view: ledge probes and candidates, climbing holds and glide rays (M6 A20). Needs a fight: \
-     `--record` or `--replay`.",
+    "The traversal view: ledge probes and candidates, climbing holds, grapple anchors and rays, and glide rays \
+     (M6 A20, A18). Needs a fight: `--record` or `--replay`.",
 );
 
 /// The view's cvar, for the app's registry, beside [`crate::combat_views::CVARS`].
@@ -100,15 +110,35 @@ const MARK: f32 = 0.25;
 
 /// Draws the view on `canvas`. Allocates nothing.
 pub(crate) fn draw(sim: &Simulation, canvas: &mut impl Canvas) {
+    let anchors = sim.zone().map_or(&[][..], SimZone::anchors);
+    for anchor in anchors {
+        let style = Style::new(palette::ANCHOR).on_top();
+        canvas.shape(Draw::Sphere { center: anchor.position, radius: ANCHOR_BALL }, style);
+        if let Some((heading, _)) = anchor.facing {
+            canvas.shape(
+                Draw::Arrow { from: anchor.position, to: anchor.position + heading * MARK * 2.0 },
+                style,
+            );
+        }
+    }
     sim.physics().uncounted_for_presentation(|world| {
         for actor in sim.actors().filter(|actor| !actor.off_field && !actor.fighter.is_defeated()) {
-            fighter(sim, world, &actor, canvas);
+            fighter(sim, world, &actor, anchors, canvas);
         }
     });
 }
 
+/// Metres of an anchor's ball's radius.
+const ANCHOR_BALL: f32 = 0.12;
+
 /// One fighter's probes, if its set names traversal moves.
-fn fighter(sim: &Simulation, world: &PhysicsWorld, actor: &ActorView, canvas: &mut impl Canvas) {
+fn fighter(
+    sim: &Simulation,
+    world: &PhysicsWorld,
+    actor: &ActorView,
+    anchors: &[Anchor],
+    canvas: &mut impl Canvas,
+) {
     let Some(set) = actor.moves.set.and_then(|set| sim.move_library().current(set)) else { return };
     let Some(moves) = set.traversal() else { return };
     let Some(profile) = sim.movement_of(actor.id) else { return };
@@ -135,27 +165,26 @@ fn fighter(sim: &Simulation, world: &PhysicsWorld, actor: &ActorView, canvas: &m
         held(world, actor, profile, &hold, center, &takes, canvas);
         return;
     }
-    // A press's precedence, as the systems': a ledge it takes forces a move before anything grabs, and a grab
-    // before a glide opens.
+    // A press's precedence, as the systems': a ledge it takes forces a move before anything grabs, a grab before
+    // a grapple starts, and a grapple before a glide opens.
     if state.mode == GroundMode::Grounded {
         let apex = moves.vault.and_then(|at| set.move_at(at)).map(traversal::vault_apex);
         if ledge(world, actor, profile, state.velocity, apex, &takes, canvas) {
             return;
         }
     }
-    if spent {
+    let free = matches!(state.traversal, TraversalMode::None | TraversalMode::Gliding);
+    if !spent && climbs && free && grab(world, actor, profile, canvas) {
         return;
     }
-    if climbs
-        && matches!(state.traversal, TraversalMode::None | TraversalMode::Gliding)
-        && grab(world, actor, profile, canvas)
-    {
+    // A grapple asks no stamina.
+    let aloft = state.mode == GroundMode::Airborne && state.coyote == SimDuration::ZERO;
+    let grapples = moves.grapple.and_then(|at| set.move_at(at)).is_some();
+    let hang = moves.grapple_hang;
+    if aloft && grapples && free && grapple(world, actor, profile, anchors, hang, canvas) {
         return;
     }
-    if state.mode == GroundMode::Airborne
-        && state.traversal == TraversalMode::None
-        && state.coyote == SimDuration::ZERO
-    {
+    if !spent && aloft && state.traversal == TraversalMode::None {
         let (from, down, reach) = traversal::glide_ray(profile, actor.position);
         let ground = world.cast_ray(from, down, reach, &ledge_filter());
         let color = if ground.is_some() { palette::NO_ROOM } else { palette::ROOM };
@@ -246,6 +275,36 @@ fn grab(
         attach(face.point, face.normal, canvas);
     }
     grabbed.is_some()
+}
+
+/// The grapple's rays from the hands toward the anchors a press would try, in its order, and the hang the first
+/// in sight would pull to, `hang` under it. Whether a press would start it.
+fn grapple(
+    world: &PhysicsWorld,
+    actor: &ActorView,
+    profile: &ResolvedProfile,
+    anchors: &[Anchor],
+    hang: f32,
+    canvas: &mut impl Canvas,
+) -> bool {
+    let hands = traversal::grapple_hands(profile, actor.position);
+    let forward = det::direction_from_yaw(actor.yaw);
+    for anchor in traversal::nearest_anchors(anchors, hands, forward).take(traversal::GRAPPLE_RAYS) {
+        let (from, toward, length) = traversal::grapple_ray(hands, anchor);
+        match world.cast_ray(from, toward, length, &ledge_filter()) {
+            Some(hit) => {
+                canvas.shape(Draw::Line { from, to: hit.point }, Style::new(palette::NO_ROOM).on_top());
+            }
+            None => {
+                canvas.shape(Draw::Line { from, to: anchor.position }, Style::new(palette::ROOM).on_top());
+                let style = Style::new(palette::ANCHOR).on_top();
+                cross(anchor.hang(hang), style, canvas);
+                canvas.label(anchor.hang(hang) + Vec3::Y * MARK, style, format_args!("grapple"));
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A climber's hold: the ray its next tick casts from the hands into the face and where they hold, or a corner's
@@ -363,16 +422,16 @@ mod tests {
     }
 
     /// The property, as the combat views': the view looks at every tick of the course's replays, which mantle, vault,
-    /// climb round both corners, top out and glide, and every checksum comes out as it does with it off, and as the
-    /// suite recorded where this architecture has one; so does every step's `PhysicsStats`, which its casts don't
-    /// reach. And over them it draws each thing it says it does.
+    /// climb round both corners, top out, glide and grapple, and every checksum comes out as it does with it off,
+    /// and as the suite recorded where this architecture has one; so does every step's `PhysicsStats`, which its
+    /// casts don't reach. And over them it draws each thing it says it does.
     #[test]
     #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn the_view_on_changes_no_checksum_or_physics_count_of_the_course_replays() {
         let text = fs::read_to_string(replays().join(checksums_file_name(ARCHITECTURE))).ok();
         let recorded = text.map(|text| ChecksumFile::parse(&text).expect("reads"));
         let mut drawn = Sketch::default();
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide"] {
+        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
             let mut on = player(name);
             let mut off = player(name);
             while on.step() {
@@ -394,19 +453,21 @@ mod tests {
             (palette::LEDGE, "a ledge candidate"),
             (palette::ATTACH, "an attach point"),
             (palette::TURN, "a corner's carry"),
+            (palette::ANCHOR, "a grapple's anchor and hang"),
         ] {
             assert!(drawn.count(color) > 0, "nothing drew {what}");
         }
-        for kind in ["mantle", "vault"] {
+        for kind in ["mantle", "vault", "grapple"] {
             assert!(drawn.labels.iter().any(|label| label.starts_with(kind)), "no {kind} labelled");
         }
     }
 
-    /// Each tick, each fighter's drawing apart, over the four course replays: a press's precedence and a carry hold
+    /// Each tick, each fighter's drawing apart, over the five course replays: a press's precedence and a carry hold
     /// as the systems' do. Off a face, a ledge a press would take comes with no attach point and no glide ray (the
-    /// only line drawn from the feet), and an attach point with no glide ray; a carry draws no ray (its path alone);
-    /// a stopped clock draws nothing. And a glide ray meeting nothing is drawn somewhere, so the checks aren't
-    /// empty. Each rule's breaches are counted, so a run with the precedence's code removed names every rule it
+    /// only line drawn from the feet), an attach point with no glide ray and no grapple, and a grapple a press
+    /// would start (its hang's cross) with no glide ray; a carry draws no ray (its path alone);
+    /// a stopped clock draws nothing. And a glide ray meeting nothing and a grapple are drawn somewhere, so the
+    /// checks aren't empty. Each rule's breaches are counted, so a run with the precedence's code removed names every rule it
     /// breaks: with the grab's and the carry's returns removed, an attach point came with a glide ray on 21 ticks and
     /// a carry with a ray on 37. The courses never stand a ledge a press would take beside a climbable face or a
     /// fall, and stop no clock (they hold no fight), so those rules hold there with nothing to break them.
@@ -418,20 +479,23 @@ mod tests {
             ledge_with_attach: u32,
             ledge_with_glide: u32,
             attach_with_glide: u32,
+            attach_with_grapple: u32,
+            grapple_with_glide: u32,
             carry_with_ray: u32,
             stopped_with_any: u32,
         }
         let mut breaches = Breaches::default();
-        let (mut open_glides, mut carries, mut taken, mut attaches) = (0, 0, 0, 0);
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide"] {
+        let (mut open_glides, mut carries, mut taken, mut attaches, mut grapples) = (0, 0, 0, 0, 0);
+        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
             let mut player = player(name);
             while player.step() {
                 let sim = player.simulation();
+                let anchors = sim.zone().map_or(&[][..], SimZone::anchors);
                 sim.physics().uncounted_for_presentation(|world| {
                     for actor in sim.actors().filter(|actor| !actor.off_field && !actor.fighter.is_defeated())
                     {
                         let mut sketch = Sketch::default();
-                        fighter(sim, world, &actor, &mut sketch);
+                        fighter(sim, world, &actor, anchors, &mut sketch);
                         let state = &actor.controller.state;
                         let glide = |color: Color| {
                             sketch.shapes.iter().any(|(shape, drawn)| {
@@ -454,11 +518,18 @@ mod tests {
                             None => {
                                 let (ledge, attach) =
                                     (sketch.count(palette::LEDGE) > 0, sketch.count(palette::ATTACH) > 0);
+                                // The hang's cross: two lines of the anchor's colour (its ball is a sphere).
+                                let grapple = sketch.shapes.iter().any(|(shape, drawn)| {
+                                    matches!(shape, Draw::Line { .. }) && *drawn == palette::ANCHOR
+                                });
                                 taken += u32::from(ledge);
                                 attaches += u32::from(attach);
+                                grapples += u32::from(grapple);
                                 breaches.ledge_with_attach += u32::from(ledge && attach);
                                 breaches.ledge_with_glide += u32::from(ledge && glide_ray);
                                 breaches.attach_with_glide += u32::from(attach && glide_ray);
+                                breaches.attach_with_grapple += u32::from(attach && grapple);
+                                breaches.grapple_with_glide += u32::from(grapple && glide_ray);
                             }
                         }
                     }
@@ -467,13 +538,14 @@ mod tests {
         }
         assert_eq!(breaches, Breaches::default());
         assert!(
-            open_glides > 0 && carries > 0 && taken > 0 && attaches > 0,
-            "{open_glides} open glide rays, {carries} carries, {taken} ledges taken, {attaches} attach points"
+            open_glides > 0 && carries > 0 && taken > 0 && attaches > 0 && grapples > 0,
+            "{open_glides} open glide rays, {carries} carries, {taken} ledges taken, {attaches} attach points, \
+             {grapples} grapples"
         );
     }
 
     /// The whole of what a frame's view does but the facade's write, which `sapphire_core` holds to the same, over
-    /// every tick of the four course replays: ledges, holds, corners, grabs and glides.
+    /// every tick of the five course replays: ledges, holds, corners, grabs, grapples and glides.
     #[test]
     #[ignore = "runs with CI's dev tests, which take --ignored"]
     fn drawing_allocates_nothing() {
@@ -493,7 +565,7 @@ mod tests {
         assert!(alloc::is_installed());
         let mut counted = Counted::default();
         let mut allocations = 0;
-        for name in ["course-walk", "course-mantle", "course-climb", "course-glide"] {
+        for name in ["course-walk", "course-mantle", "course-climb", "course-glide", "course-grapple"] {
             let mut player = player(name);
             while player.step() {
                 let sim = player.simulation();

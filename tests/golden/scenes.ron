@@ -127,8 +127,9 @@
 // the director. `arena-boss` plays a boss (M3 B3), just past the phase where it enrages, with its bar and
 // phase marks. `arena-captain` draws two kinds of enemy at once, each as itself (M3 B3b). `traverse-*` (M6 A16b)
 // stand the traversal course in the square as stone blocks (`--zone-blocks`), the only scenes that do, on the
-// director, whose climbing rig frames the climb and the mantle and whose glide rig the glide (`Rig::Glide`,
-// M6 A20). The course is a zone code builds, so they play in the development sandbox (`dev: true`).
+// director, whose climbing rig frames the climb and the mantle, whose glide rig the glide (`Rig::Glide`,
+// M6 A20) and whose stock rig the grapple (M6 A18), a move with no mode of its own. The course is a zone code
+// builds, so they play in the development sandbox (`dev: true`).
 // `color-vision-telegraph` alone shows the colour-vision view (`--color-vision`, M4 A5; off, every other
 // scene's, builds and draws nothing): an enemy's wind-up and its mark as a deuteranope sees them.
 //
@@ -1463,6 +1464,19 @@
                        "--capture-step", "1"],
                 dev: true,
                 ci_seconds: (lavapipe: 42.8, warp: 109.9),
+            ),
+            // Mid-swing under the course's grapple beam, past the hang the pull brought her to, her hands on
+            // their grips under the anchor by the move's reach (M6 A18). The grapple runs from tick 321; its 32
+            // frames step a tick each, 318 to 349 (the swing's 11th tick), so the graph plays into the move and
+            // the hands' reach, which eases on over its own clock, has eased on. Metal only.
+            (
+                name: "traverse-grapple",
+                ticks: 349,
+                args: ["--lods", "off", "--arena", "--zone-blocks", "--replay", "tests/replays/course-grapple.sreplay",
+                       "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off", "--capture-frames", "32",
+                       "--capture-step", "1"],
+                dev: true,
+                ci_seconds: (lavapipe: 14.6, warp: 62.3),
             ),
             (
                 name: "materials-day",

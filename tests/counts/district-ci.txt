@@ -47,8 +47,8 @@ desktop-high-dusk | culled by distance | not exercised
 desktop-high-dusk | culled by size | not exercised
 desktop-high-dusk | culled by view | p50 923 p95 1202 worst 1337 total 484153
 desktop-high-dusk | culled past outline cutoff | p50 0 p95 6 worst 12 total 548
-desktop-high-dusk | draw calls | p50 827 p95 1129 worst 1412 total 435959
-desktop-high-dusk | draw instances | p50 923 p95 1340 worst 1837 total 491369
+desktop-high-dusk | draw calls | p50 826 p95 1128 worst 1411 total 435427
+desktop-high-dusk | draw instances | p50 922 p95 1339 worst 1836 total 490837
 desktop-high-dusk | effect pixels | not exercised
 desktop-high-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
 desktop-high-dusk | entities placed | p50 244 p95 244 worst 244 total 244
@@ -132,7 +132,7 @@ desktop-high-dusk | spring rigs in wind | not exercised
 desktop-high-dusk | spring rigs stepped | not exercised
 desktop-high-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-dusk | streamed texture pool | not exercised
-desktop-high-dusk | temporal draws | p50 1 p95 1 worst 1 total 532
+desktop-high-dusk | temporal draws | not exercised
 desktop-high-dusk | texture bytes raised | not exercised
 desktop-high-dusk | texture bytes wanted | not exercised
 desktop-high-dusk | texture levels lowered | not exercised
@@ -141,7 +141,7 @@ desktop-high-dusk | texture lowers waiting | not exercised
 desktop-high-dusk | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
 desktop-high-dusk | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
 desktop-high-dusk | textures in debt | not exercised
-desktop-high-dusk | triangles | p50 1870546 p95 2567436 worst 3428135 total 995072171
+desktop-high-dusk | triangles | p50 1870545 p95 2567435 worst 3428134 total 995071639
 desktop-high-dusk | ui draws | not exercised
 desktop-high-dusk | upscale draws | not exercised
 desktop-high-dusk | upscale groups | not exercised
@@ -183,8 +183,8 @@ desktop-high-night | culled by distance | not exercised
 desktop-high-night | culled by size | not exercised
 desktop-high-night | culled by view | p50 923 p95 1202 worst 1337 total 484153
 desktop-high-night | culled past outline cutoff | p50 0 p95 6 worst 12 total 548
-desktop-high-night | draw calls | p50 757 p95 1151 worst 1461 total 408984
-desktop-high-night | draw instances | p50 828 p95 1370 worst 1901 total 459339
+desktop-high-night | draw calls | p50 756 p95 1150 worst 1460 total 408452
+desktop-high-night | draw instances | p50 827 p95 1369 worst 1900 total 458807
 desktop-high-night | effect pixels | not exercised
 desktop-high-night | entities in the zone | p50 244 p95 244 worst 244 total 244
 desktop-high-night | entities placed | p50 244 p95 244 worst 244 total 244
@@ -268,7 +268,7 @@ desktop-high-night | spring rigs in wind | not exercised
 desktop-high-night | spring rigs stepped | not exercised
 desktop-high-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-high-night | streamed texture pool | not exercised
-desktop-high-night | temporal draws | p50 1 p95 1 worst 1 total 532
+desktop-high-night | temporal draws | not exercised
 desktop-high-night | texture bytes raised | not exercised
 desktop-high-night | texture bytes wanted | not exercised
 desktop-high-night | texture levels lowered | not exercised
@@ -277,7 +277,7 @@ desktop-high-night | texture lowers waiting | not exercised
 desktop-high-night | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
 desktop-high-night | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
 desktop-high-night | textures in debt | not exercised
-desktop-high-night | triangles | p50 1704170 p95 2699768 worst 3507476 total 931103132
+desktop-high-night | triangles | p50 1704169 p95 2699767 worst 3507475 total 931102600
 desktop-high-night | ui draws | not exercised
 desktop-high-night | upscale draws | not exercised
 desktop-high-night | upscale groups | not exercised
@@ -319,8 +319,8 @@ desktop-low-dusk | culled by distance | not exercised
 desktop-low-dusk | culled by size | not exercised
 desktop-low-dusk | culled by view | p50 923 p95 1202 worst 1337 total 481315
 desktop-low-dusk | culled past outline cutoff | p50 0 p95 8 worst 18 total 666
-desktop-low-dusk | draw calls | p50 794 p95 1178 worst 1382 total 428106
-desktop-low-dusk | draw instances | p50 872 p95 1530 worst 1777 total 480211
+desktop-low-dusk | draw calls | p50 793 p95 1177 worst 1381 total 427574
+desktop-low-dusk | draw instances | p50 871 p95 1529 worst 1776 total 479679
 desktop-low-dusk | effect pixels | not exercised
 desktop-low-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
 desktop-low-dusk | entities placed | p50 244 p95 244 worst 244 total 244
@@ -404,7 +404,7 @@ desktop-low-dusk | spring rigs in wind | not exercised
 desktop-low-dusk | spring rigs stepped | not exercised
 desktop-low-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-dusk | streamed texture pool | not exercised
-desktop-low-dusk | temporal draws | p50 1 p95 1 worst 1 total 532
+desktop-low-dusk | temporal draws | not exercised
 desktop-low-dusk | texture bytes raised | not exercised
 desktop-low-dusk | texture bytes wanted | not exercised
 desktop-low-dusk | texture levels lowered | not exercised
@@ -413,7 +413,7 @@ desktop-low-dusk | texture lowers waiting | not exercised
 desktop-low-dusk | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
 desktop-low-dusk | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
 desktop-low-dusk | textures in debt | not exercised
-desktop-low-dusk | triangles | p50 1719067 p95 2888583 worst 3240769 total 946527125
+desktop-low-dusk | triangles | p50 1719066 p95 2888582 worst 3240768 total 946526593
 desktop-low-dusk | ui draws | not exercised
 desktop-low-dusk | upscale draws | not exercised
 desktop-low-dusk | upscale groups | not exercised
@@ -455,8 +455,8 @@ desktop-low-night | culled by distance | not exercised
 desktop-low-night | culled by size | not exercised
 desktop-low-night | culled by view | p50 923 p95 1202 worst 1337 total 481315
 desktop-low-night | culled past outline cutoff | p50 0 p95 8 worst 18 total 666
-desktop-low-night | draw calls | p50 728 p95 1109 worst 1373 total 395528
-desktop-low-night | draw instances | p50 797 p95 1321 worst 1793 total 442058
+desktop-low-night | draw calls | p50 727 p95 1108 worst 1372 total 394996
+desktop-low-night | draw instances | p50 796 p95 1320 worst 1792 total 441526
 desktop-low-night | effect pixels | not exercised
 desktop-low-night | entities in the zone | p50 244 p95 244 worst 244 total 244
 desktop-low-night | entities placed | p50 244 p95 244 worst 244 total 244
@@ -540,7 +540,7 @@ desktop-low-night | spring rigs in wind | not exercised
 desktop-low-night | spring rigs stepped | not exercised
 desktop-low-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
 desktop-low-night | streamed texture pool | not exercised
-desktop-low-night | temporal draws | p50 1 p95 1 worst 1 total 532
+desktop-low-night | temporal draws | not exercised
 desktop-low-night | texture bytes raised | not exercised
 desktop-low-night | texture bytes wanted | not exercised
 desktop-low-night | texture levels lowered | not exercised
@@ -549,7 +549,7 @@ desktop-low-night | texture lowers waiting | not exercised
 desktop-low-night | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
 desktop-low-night | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
 desktop-low-night | textures in debt | not exercised
-desktop-low-night | triangles | p50 1607798 p95 2497919 worst 3320527 total 870006623
+desktop-low-night | triangles | p50 1607797 p95 2497918 worst 3320526 total 870006091
 desktop-low-night | ui draws | not exercised
 desktop-low-night | upscale draws | not exercised
 desktop-low-night | upscale groups | not exercised
@@ -1135,8 +1135,8 @@ nature-desktop-high-dusk | culled by distance | not exercised
 nature-desktop-high-dusk | culled by size | not exercised
 nature-desktop-high-dusk | culled by view | p50 1736 p95 1914 worst 1980 total 1752200
 nature-desktop-high-dusk | culled past outline cutoff | not exercised
-nature-desktop-high-dusk | draw calls | p50 945 p95 1065 worst 1151 total 975279
-nature-desktop-high-dusk | draw instances | p50 1073 p95 1670 worst 1896 total 1197385
+nature-desktop-high-dusk | draw calls | p50 944 p95 1064 worst 1150 total 974139
+nature-desktop-high-dusk | draw instances | p50 1072 p95 1669 worst 1895 total 1196245
 nature-desktop-high-dusk | effect pixels | not exercised
 nature-desktop-high-dusk | entities in the zone | p50 839 p95 839 worst 839 total 839
 nature-desktop-high-dusk | entities placed | p50 1607 p95 1607 worst 1607 total 1607
@@ -1220,7 +1220,7 @@ nature-desktop-high-dusk | spring rigs in wind | not exercised
 nature-desktop-high-dusk | spring rigs stepped | not exercised
 nature-desktop-high-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-high-dusk | streamed texture pool | not exercised
-nature-desktop-high-dusk | temporal draws | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | temporal draws | not exercised
 nature-desktop-high-dusk | texture bytes raised | not exercised
 nature-desktop-high-dusk | texture bytes wanted | not exercised
 nature-desktop-high-dusk | texture levels lowered | not exercised
@@ -1229,7 +1229,7 @@ nature-desktop-high-dusk | texture lowers waiting | not exercised
 nature-desktop-high-dusk | texture pool bytes | p50 46926936 p95 46926936 worst 46926936 total 53496707040
 nature-desktop-high-dusk | texture tail bytes | p50 3891546 p95 3891546 worst 3891546 total 4436362440
 nature-desktop-high-dusk | textures in debt | not exercised
-nature-desktop-high-dusk | triangles | p50 530810 p95 730736 worst 841803 total 627350944
+nature-desktop-high-dusk | triangles | p50 530809 p95 730735 worst 841802 total 627349804
 nature-desktop-high-dusk | ui draws | not exercised
 nature-desktop-high-dusk | upscale draws | not exercised
 nature-desktop-high-dusk | upscale groups | not exercised
@@ -1271,8 +1271,8 @@ nature-desktop-low-dusk | culled by distance | not exercised
 nature-desktop-low-dusk | culled by size | not exercised
 nature-desktop-low-dusk | culled by view | p50 1736 p95 1914 worst 1980 total 1752200
 nature-desktop-low-dusk | culled past outline cutoff | not exercised
-nature-desktop-low-dusk | draw calls | p50 943 p95 1064 worst 1158 total 974024
-nature-desktop-low-dusk | draw instances | p50 1069 p95 1610 worst 1806 total 1180885
+nature-desktop-low-dusk | draw calls | p50 942 p95 1063 worst 1157 total 972884
+nature-desktop-low-dusk | draw instances | p50 1068 p95 1609 worst 1805 total 1179745
 nature-desktop-low-dusk | effect pixels | not exercised
 nature-desktop-low-dusk | entities in the zone | p50 839 p95 839 worst 839 total 839
 nature-desktop-low-dusk | entities placed | p50 1607 p95 1607 worst 1607 total 1607
@@ -1356,7 +1356,7 @@ nature-desktop-low-dusk | spring rigs in wind | not exercised
 nature-desktop-low-dusk | spring rigs stepped | not exercised
 nature-desktop-low-dusk | streamed texture bytes | p50 46903642 p95 46903642 worst 46903642 total 53470151880
 nature-desktop-low-dusk | streamed texture pool | not exercised
-nature-desktop-low-dusk | temporal draws | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | temporal draws | not exercised
 nature-desktop-low-dusk | texture bytes raised | not exercised
 nature-desktop-low-dusk | texture bytes wanted | not exercised
 nature-desktop-low-dusk | texture levels lowered | not exercised
@@ -1365,7 +1365,7 @@ nature-desktop-low-dusk | texture lowers waiting | not exercised
 nature-desktop-low-dusk | texture pool bytes | p50 46926936 p95 46926936 worst 46926936 total 53496707040
 nature-desktop-low-dusk | texture tail bytes | p50 3891546 p95 3891546 worst 3891546 total 4436362440
 nature-desktop-low-dusk | textures in debt | not exercised
-nature-desktop-low-dusk | triangles | p50 529664 p95 703069 worst 793449 total 619954766
+nature-desktop-low-dusk | triangles | p50 529663 p95 703068 worst 793448 total 619953626
 nature-desktop-low-dusk | ui draws | not exercised
 nature-desktop-low-dusk | upscale draws | not exercised
 nature-desktop-low-dusk | upscale groups | not exercised

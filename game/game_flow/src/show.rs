@@ -134,6 +134,12 @@ pub struct GameShow {
     mark_asked: bool,
     /// The look the wardrobe last asked for since [`Self::take_wear`] last asked (M6 W19).
     wear_asked: Option<u8>,
+    /// Whether the settings' delete of the voice language's pack was confirmed since [`Self::take_delete_voices`]
+    /// last asked (M6 U13b).
+    delete_voices_asked: bool,
+    /// Whether the settings' fetch of the voice language's pack was pressed since [`Self::take_fetch_voices`]
+    /// last asked (M6 U13b).
+    fetch_voices_asked: bool,
     /// The runs that ended since [`Self::take_ended_runs`] last asked, once [`Self::keep_ended_runs`] has
     /// asked for them.
     ended_runs: Option<Vec<RunSoFar>>,
@@ -214,6 +220,8 @@ impl GameShow {
             offscreen: OffscreenDisplay::default(),
             mark_asked: false,
             wear_asked: None,
+            delete_voices_asked: false,
+            fetch_voices_asked: false,
             ended_runs: None,
             run_standing: None,
             play_waits: false,
@@ -368,6 +376,26 @@ impl GameShow {
     /// ([`sapphire_stage::Stage::wear`]) and the game to keep ([`Game::wear`]).
     pub fn take_wear(&mut self) -> Option<u8> {
         self.wear_asked.take()
+    }
+
+    /// Whether the player confirmed the settings' delete of the voice language's pack since this last asked (M6
+    /// U13b): for whoever holds the install to delete, the stage letting go of it first.
+    pub fn take_delete_voices(&mut self) -> bool {
+        std::mem::take(&mut self.delete_voices_asked)
+    }
+
+    /// Whether the player pressed the settings' fetch of the voice language's pack since this last asked (M6
+    /// U13b): the confirm, or the retry after a fetch failed, for whoever holds the install.
+    pub fn take_fetch_voices(&mut self) -> bool {
+        std::mem::take(&mut self.fetch_voices_asked)
+    }
+
+    /// What the install has of the voice language's pack (M6 U13b), for the settings to show beside its row. It
+    /// allocates nothing, so a frame can say it.
+    pub fn set_voice_pack(&mut self, pack: game_ui::menus::VoicePack) {
+        if let Some(menus) = &mut self.menus {
+            menus.set_voice_pack(pack);
+        }
     }
 
     /// Keeps each run's file and checksums as it ends, from now on, for [`Self::take_ended_runs`]: a run
@@ -860,6 +888,9 @@ impl GameShow {
                 MenuCommand::Pause => self.controls.set_paused(true),
                 MenuCommand::SettingsChanged => self.follow_settings(),
                 MenuCommand::Wear(place) => self.wear_asked = Some(place),
+                MenuCommand::DeleteVoices => self.delete_voices_asked = true,
+                MenuCommand::FetchVoices => self.fetch_voices_asked = true,
+                MenuCommand::VoicePack => {}
                 command @ (MenuCommand::DialogueNext | MenuCommand::DialogueChose(_)) => {
                     let fight = &mut self.shown.fight;
                     if let Some(combat) = &mut fight.combat {
@@ -1619,8 +1650,9 @@ mod tests {
         let menus = show.menus.as_mut().unwrap();
         menus.open(MenuScreen::named("settings"));
         frame(&mut show, &mut clock);
-        // The hub's first rows are the language and the voices' (M6 U13a), the next opens the display's page,
-        // whose first is the size.
+        // The hub's first rows are the language, the voices' (M6 U13a) and their pack (M6 U13b), the next opens
+        // the display's page, whose first is the size.
+        press(&mut show, &mut clock, Scancode::DOWN);
         press(&mut show, &mut clock, Scancode::DOWN);
         press(&mut show, &mut clock, Scancode::DOWN);
         press(&mut show, &mut clock, Scancode::RETURN);
@@ -1647,6 +1679,33 @@ mod tests {
             motion: 1.0,
         };
         assert_eq!(show.shown.fight.show.effect_scale(), reduced);
+    }
+
+    /// The Voice pack row's presses reach the app once each (M6 U13b): to download, one press fetches; installed,
+    /// the second deletes; built in, neither.
+    #[test]
+    fn the_voice_packs_fetch_and_delete_reach_the_app_once() {
+        use game_ui::menus::VoicePack;
+        let (mut show, mut clock) = fight();
+        show.controls.set_paused(true);
+        frame(&mut show, &mut clock);
+        show.menus.as_mut().unwrap().open(MenuScreen::named("settings"));
+        frame(&mut show, &mut clock);
+        // The language, the voices', then their pack.
+        press(&mut show, &mut clock, Scancode::DOWN);
+        press(&mut show, &mut clock, Scancode::DOWN);
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(!show.take_fetch_voices() && !show.take_delete_voices(), "built in");
+        show.set_voice_pack(VoicePack::Download { megabytes: 48 });
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(show.take_fetch_voices(), "the press is the confirm");
+        assert!(!show.take_fetch_voices(), "once");
+        show.set_voice_pack(VoicePack::Held { megabytes: 48 });
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(!show.take_delete_voices(), "the first press asks again");
+        press(&mut show, &mut clock, Scancode::RETURN);
+        assert!(show.take_delete_voices(), "the second deletes");
+        assert!(!show.take_delete_voices() && !show.take_fetch_voices(), "once");
     }
 
     #[test]

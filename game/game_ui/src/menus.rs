@@ -243,6 +243,13 @@ pub struct MenuModel {
     pub language: String,
     /// The key of the voice language's name (M6 U13a), a language's as [`Self::language`]'s is.
     pub voice_language: String,
+    /// The key of what the install has of the voice language's pack (M6 U13b, [`VoicePack`]): built in, installed,
+    /// to download or on its way, or, once its delete is pressed, the ask to press again.
+    pub voice_pack: String,
+    /// Its size on the disk or to fetch, in whole megabytes.
+    pub voice_pack_megabytes: i32,
+    /// How much of it is fetched, in percent.
+    pub voice_pack_percent: i32,
     /// The key of the interface's size's name.
     pub size: String,
     pub text_size: String,
@@ -310,6 +317,25 @@ impl MenuModel {
     /// The glyph of each remappable binding in `bindings`, a pad's as `family` labels them.
     pub fn show_bindings(&mut self, bindings: &InputBindings, family: GamepadFamily) {
         self.remap.show(bindings, family);
+    }
+
+    /// What the install has of the voice language's pack (M6 U13b), and whether the delete waits on a second press.
+    fn show_voice_pack(&mut self, pack: VoicePack, delete_armed: bool) {
+        let key = |into: &mut String, key: &str| {
+            if into != key {
+                into.clear();
+                into.push_str(key);
+            }
+        };
+        let asking = delete_armed && matches!(pack, VoicePack::Held { .. });
+        key(&mut self.voice_pack, if asking { "settings-voice-pack-confirm" } else { pack.key() });
+        let (megabytes, percent) = match pack {
+            VoicePack::BuiltIn | VoicePack::UpdateFirst => (0, 0),
+            VoicePack::Held { megabytes } | VoicePack::Download { megabytes } => (megabytes, 0),
+            VoicePack::Fetching { percent } => (0, percent),
+        };
+        self.voice_pack_megabytes = i32::try_from(megabytes).unwrap_or(i32::MAX);
+        self.voice_pack_percent = i32::try_from(percent).unwrap_or(100);
     }
 
     fn show_settings(&mut self, settings: &PlayerSettings) {
@@ -707,6 +733,54 @@ pub enum MenuCommand {
     /// The wardrobe's row (M6 W19): the character's kind wears its look at this place in its document's list
     /// of looks, from 1, or its own for 0. Whoever holds the stage wears it, and a game keeps it in the save.
     Wear(u8),
+    /// The settings' Voice pack row pressed (M6 U13b): the menus keep it themselves, saying
+    /// [`Self::FetchVoices`] or [`Self::DeleteVoices`] by what the install has of the pack. A document names it.
+    VoicePack,
+    /// The settings' fetch of the voice language's pack (M6 U13b), its Voice pack row pressed while it's to
+    /// download: the press is the confirm, and the retry after a fetch failed. Whoever holds the install fetches it.
+    FetchVoices,
+    /// The settings' delete of the voice language's pack (M6 U13b), its Voice pack row pressed twice while it's
+    /// installed: the menus keep the first press themselves, the row asking again, and say this on the second.
+    /// Whoever holds the install deletes it.
+    DeleteVoices,
+}
+
+/// What the install has of the chosen voice language's pack (M6 U13b), as the settings show it beside the Voice
+/// language row: the app's to say ([`GameMenus::set_voice_pack`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoicePack {
+    /// Part of every install: the base language's, one the app shipped, or a content that isn't a release.
+    #[default]
+    BuiltIn,
+    /// Installed, `megabytes` on the disk: the player may delete it.
+    Held { megabytes: u32 },
+    /// Not installed: `megabytes` to download, which pressing its row starts where there's a host.
+    Download { megabytes: u32 },
+    /// On its way, `percent` of it fetched.
+    Fetching { percent: u32 },
+    /// The host has a newer release: it comes first, at the next launch, and the pack after it.
+    UpdateFirst,
+}
+
+impl VoicePack {
+    /// Its text's key.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "settings-voice-pack-built-in",
+            Self::Held { .. } => "settings-voice-pack-held",
+            Self::Download { .. } => "settings-voice-pack-download",
+            Self::Fetching { .. } => "settings-voice-pack-fetching",
+            Self::UpdateFirst => "settings-voice-pack-update-first",
+        }
+    }
+
+    /// `bytes` in whole megabytes, rounded up: what the settings say a pack's size is.
+    #[must_use]
+    pub const fn megabytes(bytes: u64) -> u32 {
+        let megabytes = bytes.div_ceil(1_000_000);
+        if megabytes > u32::MAX as u64 { u32::MAX } else { megabytes as u32 }
+    }
 }
 
 /// What a row does, with the screen it opens found: what [`GameMenus`] acts on with nothing to allocate but a
@@ -759,6 +833,10 @@ pub struct GameMenus {
     can_leave: bool,
     can_mark: bool,
     can_continue: bool,
+    /// What the install has of the voice language's pack (M6 U13b): [`Self::set_voice_pack`].
+    voice_pack: VoicePack,
+    /// Whether the delete's first press is in, its row asking again.
+    voice_delete_armed: bool,
     /// The title's label of the build's version: [`MenuModel::version`].
     version: String,
     commands: Vec<MenuCommand>,
@@ -809,6 +887,8 @@ impl GameMenus {
             can_leave,
             can_mark,
             can_continue: false,
+            voice_pack: VoicePack::BuiltIn,
+            voice_delete_armed: false,
             version,
             commands: Vec::with_capacity(8),
             events: Vec::with_capacity(8),
@@ -853,6 +933,7 @@ impl GameMenus {
                     ..MenuModel::default()
                 };
                 model.show_settings(&self.settings);
+                model.show_voice_pack(self.voice_pack, self.voice_delete_armed);
                 Box::new(model)
             }
             ScreenModel::Hud => Box::new(HudModel { touch: true, ..HudModel::default() }),
@@ -973,6 +1054,23 @@ impl GameMenus {
     pub fn set_can_continue(&mut self, can_continue: bool) {
         self.can_continue = can_continue;
         self.visit_models(|model: &mut MenuModel| model.can_continue = can_continue);
+    }
+
+    /// What the install has of the chosen voice language's pack (M6 U13b), which the settings show from now on. A
+    /// change of it takes back a delete's first press. It allocates nothing, so a frame can say it.
+    pub fn set_voice_pack(&mut self, pack: VoicePack) {
+        if pack == self.voice_pack {
+            return;
+        }
+        self.voice_pack = pack;
+        self.voice_delete_armed = false;
+        self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, false));
+    }
+
+    /// What the settings show of the voice language's pack.
+    #[must_use]
+    pub const fn voice_pack(&self) -> VoicePack {
+        self.voice_pack
     }
 
     /// The tree of `screen`, if it's showing.
@@ -1240,6 +1338,23 @@ impl GameMenus {
                     self.commands.push(MenuCommand::SettingsChanged);
                 }
             }
+            // To download, once; installed, twice: the first press asks again on its row.
+            Chosen::Command(MenuCommand::VoicePack) => {
+                if matches!(self.voice_pack, VoicePack::Download { .. }) {
+                    self.commands.push(MenuCommand::FetchVoices);
+                    return;
+                }
+                if !matches!(self.voice_pack, VoicePack::Held { .. }) {
+                    return;
+                }
+                if self.voice_delete_armed {
+                    self.commands.push(MenuCommand::DeleteVoices);
+                }
+                let armed = !self.voice_delete_armed;
+                self.voice_delete_armed = armed;
+                let pack = self.voice_pack;
+                self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, armed));
+            }
             Chosen::Command(command) => self.commands.push(command),
             Chosen::Open(place) => self.place(place, self.shown.len()),
             Chosen::Switch(place) => {
@@ -1264,6 +1379,9 @@ impl GameMenus {
         let tree = self.stack.tree(top);
         self.timeline.clear();
         let name = tree.name(node);
+        // Focus off the Voice pack row takes a delete's first press back (M6 U13b): leaving the screen too, as a
+        // screen opened again focuses its first row.
+        let off_voice_pack = name != "voice-pack";
         let _ = write!(self.timeline, "focus-{name}");
         if character && let Some(skill) = name.strip_prefix("skill-") {
             let detail = format!("character-detail-{skill}");
@@ -1272,6 +1390,11 @@ impl GameMenus {
             }
         }
         self.stack.tree_mut(top).play(&self.timeline, self.now);
+        if self.voice_delete_armed && off_voice_pack {
+            self.voice_delete_armed = false;
+            let pack = self.voice_pack;
+            self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, false));
+        }
     }
 
     /// Steps a setting on, shows it on every menu, and says it's time to keep them.
@@ -1287,7 +1410,13 @@ impl GameMenus {
         self.stack.set_text_scale(settings.text_size.scale());
         self.controls.set_player_scale(scale);
         let settings = self.settings.clone();
-        self.visit_models(|model: &mut MenuModel| model.show_settings(&settings));
+        // Another voice language takes back a delete's first press.
+        self.voice_delete_armed = false;
+        let pack = self.voice_pack;
+        self.visit_models(|model: &mut MenuModel| {
+            model.show_settings(&settings);
+            model.show_voice_pack(pack, false);
+        });
         self.commands.push(MenuCommand::SettingsChanged);
     }
 

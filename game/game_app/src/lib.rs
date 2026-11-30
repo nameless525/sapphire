@@ -86,6 +86,7 @@ mod options;
 #[cfg(feature = "playtest")]
 mod playtest;
 pub mod tiers;
+mod voice;
 
 /// What this build of the game is, compiled in by the build script: the bundle ID from
 /// `platform/identity.toml`, and the build number and ID `cargo xtask package` gave it. The patch manifest

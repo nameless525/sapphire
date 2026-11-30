@@ -411,8 +411,8 @@ mod tests {
             assert_eq!(top.state(), Some("open"));
             assert_eq!(
                 top.focus_name(),
-                Some("graphics"),
-                "down three from the language: the voices', the display's, the graphics'"
+                Some("display"),
+                "down three from the language: the voices', their pack's, the display's"
             );
             assert_eq!(top.unreachable(), Vec::<&str>::new());
         }

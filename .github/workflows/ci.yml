@@ -808,6 +808,7 @@ jobs:
           tests --package game_app --features dev --test draws_a_marked_tick
           tests --package game_app --features dev --test zero_hitches
           tests --package game_app --features dev --test flashes_in_the_ward
+          tests --package game_app --test voice_packs
           tests --package sapphire_sandbox --features dev --test replays
           tests --package sapphire_sandbox --features dev --test live_tuning
           tests --package sapphire_sandbox --features dev --test flashes
@@ -939,6 +940,12 @@ jobs:
       - name: The game from its title to a fight
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run reaches_the_fight -- --ignored
+      # A voice language fetched from a host on the runner, heard, deleted and the base heard after (M6 U13b):
+      # a few seconds over the desktop cook. Built without `dev`, unlike its neighbours: a shipping build holds
+      # its mounts to the release, which is what proves the fetched pack is the one released.
+      - name: A voice language fetched and deleted
+        if: matrix.lane == 'the-rest'
+        run: python3 .github/scripts/app_tests_bundle.py run voice_packs -- --ignored
       # A zone trip under the game's wipe: every frame it covers is the same picture, and the zone changes
       # only under it (M3 W4).
       - name: A zone trip in the game

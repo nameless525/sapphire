@@ -41,6 +41,8 @@
                 rows: [
                     (node: "language", does: Step(Language)),
                     (node: "voice-language", does: Step(VoiceLanguage)),
+                    // Its pack (M6 U13b): pressed twice while installed, deleted.
+                    (node: "voice-pack", does: Command(VoicePack)),
                     (node: "display", does: Open("display")),
                     (node: "graphics", does: Open("graphics")),
                     (node: "sound", does: Open("sound")),

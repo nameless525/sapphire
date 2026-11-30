@@ -46,6 +46,7 @@ use sapphire_time::{FixedStepConfig, FixedStepDriver, RealClock};
 
 use crate::options::Options;
 use crate::tiers::{Pacing, TierFollower};
+use crate::voice::VoiceFollow;
 use crate::{LOG_TARGET, build_info};
 
 /// Loop period while nothing can be presented (occluded, minimized, backgrounded).
@@ -83,6 +84,8 @@ pub struct GameApp {
     patches: Option<Patches>,
     /// Whether a stood game has presented a frame on its release, so the launch is confirmed.
     launched: bool,
+    /// The voice language the player chose as the install has it (M6 U13b): fetched, added and deleted.
+    voice: VoiceFollow,
     /// What the player had chosen as the app started: what a boot stands the first show with.
     chosen: PlayerSettings,
     settings: Kept<SettingsFile<PlayerSettings>>,
@@ -166,6 +169,7 @@ impl App for GameApp {
             ceiling: None,
             audio: None,
             sounds: None,
+            voice: VoiceFollow::default(),
             audio_prepared,
             heard: false,
             patches,
@@ -324,6 +328,7 @@ impl App for GameApp {
             }
         }
         if let Some(audio) = &mut self.audio {
+            self.voice.follow(self.patches.as_mut(), audio, stage);
             audio.update(dt, platform, stage.scene.sound(), stage.show.cue_sounds());
         }
         // The voice's mouth, read where the mixer has the voice (M5 C6), and the lines it started, which the
@@ -434,6 +439,11 @@ impl GameApp {
         // The boot paced its own frames: the game's first tells the platform again.
         self.tiers.stood();
         let Stage { show, content, renderer, gpu, .. } = &mut **stage;
+        // The base language's pack mounts, and the chosen one's if the install holds it (M6 U13b): one it lacks,
+        // deleted before, is fetched only once its row is pressed.
+        let voice = self.chosen.locale().voice;
+        self.voice.stood(&voice, self.patches.as_ref());
+        content.set_voice_language(self.voice.mounted());
         if !self.heard {
             self.heard = true;
             self.sounds = match (show.shown.fight.show.cue_show(), self.audio_prepared) {
@@ -477,7 +487,10 @@ impl GameApp {
             audio.set_volumes(volumes_of(chosen));
             audio.set_mono(chosen.mono);
             audio.set_dynamic_range(chosen.dynamic_range.heard());
-            speak_in(audio, &chosen.locale().voice);
+            let voice = chosen.locale().voice;
+            speak_in(audio, &voice);
+            // A language the mixer has no lines in is added, its pack fetched first if the install lacks it.
+            self.voice.choose(&voice, self.patches.as_ref(), Some(audio));
         }
         if self.rumble && !chosen.rumble {
             self.stop_rumble(platform);

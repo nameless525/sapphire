@@ -9,7 +9,7 @@ use std::path::Path;
 
 use game_ui::menus::{
     CharacterModel, DialogueChoice, DialogueModel, Flashes, GameMenus, HudModel, MenuCommand, MenuModel,
-    MenuScreen, MenuSetup, OPENED_BY_CODE, PlayerSettings, RowAction, ScreenModel,
+    MenuScreen, MenuSetup, OPENED_BY_CODE, PlayerSettings, RowAction, ScreenModel, VoicePack,
 };
 use sapphire_assets::ui::UiModel;
 use sapphire_gameplay::assist::TimingAssist;
@@ -62,6 +62,18 @@ const SETTINGS_PAGES: [(&str, MenuScreen, &[&str]); 6] = [
 /// The settings' hub, each of its pages and each of their rows, and back out of each.
 fn walk_the_settings(walk: &mut Walk, pseudo: bool) {
     walk.check(SETTINGS, pseudo);
+    // The Voice pack row's every value laid out (M6 U13b), the longest the update's.
+    for pack in [
+        VoicePack::Held { megabytes: 240 },
+        VoicePack::Download { megabytes: 240 },
+        VoicePack::Fetching { percent: 100 },
+        VoicePack::UpdateFirst,
+        VoicePack::BuiltIn,
+    ] {
+        walk.menus.set_voice_pack(pack);
+        walk.settle();
+        walk.check(SETTINGS, pseudo);
+    }
     assert!(walk.menus.is_open(SETTINGS));
     for row in ["language", "language"] {
         walk.choose(SETTINGS, row);
@@ -300,6 +312,47 @@ fn the_settings_show_what_they_are_and_the_language_moves_every_screen() {
     assert!(walk.commands.contains(&MenuCommand::SettingsChanged), "and the app is told to keep it");
     walk.choose(SETTINGS, "voice-language");
     assert_eq!(walk.menus.settings().voice_language, "ja");
+
+    // Its pack (M6 U13b): built in until the app says otherwise, and an installed one deleted on a second press.
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "標準");
+    walk.commands.clear();
+    walk.choose(SETTINGS, "voice-pack");
+    assert!(walk.commands.is_empty(), "a built-in pack isn't deleted");
+    walk.menus.set_voice_pack(VoicePack::Held { megabytes: VoicePack::megabytes(47_300_001) });
+    walk.settle();
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "48 MB · 削除");
+    walk.choose(SETTINGS, "voice-pack");
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "もう一度押すと削除", "it asks again");
+    assert!(walk.commands.is_empty(), "the first press deletes nothing");
+    // Focus off the row takes the first press back.
+    walk.focus(SETTINGS, "voice-language");
+    walk.settle();
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "48 MB · 削除", "focus left: asked no more");
+    walk.choose(SETTINGS, "voice-pack");
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "もう一度押すと削除", "a press asks again");
+    assert!(walk.commands.is_empty(), "and deletes nothing");
+    walk.choose(SETTINGS, "voice-pack");
+    assert_eq!(walk.commands, [MenuCommand::DeleteVoices], "the second does");
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "48 MB · 削除");
+    walk.menus.set_voice_pack(VoicePack::Fetching { percent: 40 });
+    walk.settle();
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "ダウンロード中 · 40%");
+    walk.commands.clear();
+    walk.choose(SETTINGS, "voice-pack");
+    assert!(walk.commands.is_empty(), "nor is one on its way");
+    // One to download is fetched on a press of its row, the confirm, and again on the next, the retry.
+    walk.menus.set_voice_pack(VoicePack::Download { megabytes: 48 });
+    walk.settle();
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "ダウンロード · 48 MB");
+    walk.choose(SETTINGS, "voice-pack");
+    walk.choose(SETTINGS, "voice-pack");
+    assert_eq!(walk.commands, [MenuCommand::FetchVoices, MenuCommand::FetchVoices]);
+    walk.commands.clear();
+    walk.menus.set_voice_pack(VoicePack::UpdateFirst);
+    walk.settle();
+    assert_eq!(string_of(&walk, SETTINGS, "voice-pack-value"), "アップデート後にダウンロード");
+    walk.choose(SETTINGS, "voice-pack");
+    assert!(walk.commands.is_empty(), "nor is one a newer release comes before");
 
     assert_eq!(string_of(&walk, SETTINGS, "sound-value"), "›", "a page's row says it goes on");
     walk.choose(SETTINGS, "language");

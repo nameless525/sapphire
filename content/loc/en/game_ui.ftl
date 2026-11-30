@@ -42,6 +42,14 @@ settings-language = Language
 settings-language-en = English
 settings-language-ja = 日本語
 settings-voice-language = Voice language
+# The voice language's pack (M6 U13b): what the install has of it, and its delete, which a second press does.
+settings-voice-pack = Voice pack
+settings-voice-pack-built-in = Built in
+settings-voice-pack-held = Delete { $megabytes } MB
+settings-voice-pack-download = Get { $megabytes } MB
+settings-voice-pack-fetching = Getting { $percent }%
+settings-voice-pack-confirm = Press again
+settings-voice-pack-update-first = After update
 settings-display = Display
 settings-graphics = Graphics
 settings-sound = Sound

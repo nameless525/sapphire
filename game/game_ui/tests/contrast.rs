@@ -44,6 +44,7 @@ const KNOWN_SHORT: &[(&str, &str, f32)] = &[
     ("title", "tagline", 3.20),
     ("settings", "language-value", 3.78),
     ("settings", "voice-language-value", 3.78),
+    ("settings", "voice-pack-value", 3.78),
     ("settings", "display-value", 3.87),
     ("settings", "graphics-value", 3.87),
     ("settings", "sound-value", 3.87),

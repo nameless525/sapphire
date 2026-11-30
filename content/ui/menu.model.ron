@@ -67,6 +67,9 @@
             (path: "version", kind: Text),
             (path: "voice", kind: Number),
             (path: "voice_language", kind: Text),
+            (path: "voice_pack", kind: Text),
+            (path: "voice_pack_megabytes", kind: Number),
+            (path: "voice_pack_percent", kind: Number),
         ],
     ),
 )

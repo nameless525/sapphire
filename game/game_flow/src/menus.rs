@@ -24,7 +24,10 @@ pub const fn flow_command(command: MenuCommand) -> Option<FlowCommand> {
         | MenuCommand::DialogueChose(_)
         | MenuCommand::Mark
         | MenuCommand::FlashNoticeRead
-        | MenuCommand::Wear(_) => {
+        | MenuCommand::Wear(_)
+        | MenuCommand::VoicePack
+        | MenuCommand::FetchVoices
+        | MenuCommand::DeleteVoices => {
             return None;
         }
     })
@@ -96,6 +99,9 @@ mod tests {
             MenuCommand::DialogueChose(1),
             MenuCommand::Mark,
             MenuCommand::Wear(1),
+            MenuCommand::VoicePack,
+            MenuCommand::FetchVoices,
+            MenuCommand::DeleteVoices,
         ] {
             assert_eq!(flow_command(command), None, "{command:?}");
         }

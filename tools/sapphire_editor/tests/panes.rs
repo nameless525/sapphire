@@ -1202,6 +1202,127 @@ fn a_key_is_added_at_the_playhead_and_removed() {
     assert_eq!(text_of(&harness), SQUARE_LOOK, "and gone again");
 }
 
+const FACE_LANE: &str = include_str!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
+
+/// The face lane's test timeline in the sequencer, and where on its tracks a time of a lane is: the hero's places,
+/// plays, faces, face curves, `happy`, `blinkLeft`, face clips and looks, then the cues' and the subtitles'.
+fn on_the_face_lane(dir: &TestDir) -> (Harness<'static, Editor>, impl Fn(usize, f32) -> egui::Pos2) {
+    let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let tracks = harness.get_by_label("Tracks").rect();
+    let names = 120.0;
+    let at = move |row: usize, seconds: f32| {
+        egui::pos2(
+            tracks.min.x + names + (tracks.width() - names) * seconds / 4.0,
+            tracks.min.y + 18.0 * (row as f32 + 0.5),
+        )
+    };
+    (harness, at)
+}
+
+/// Types `name` in the name field beside the picked lane's `label`, over whatever it held.
+fn name_it(harness: &mut Harness<'static, Editor>, label: &str, name: &str) {
+    beside(harness, label, Role::TextInput).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    beside(harness, label, Role::TextInput).type_text(name);
+    harness.run_steps(2);
+}
+
+/// A press on the name of the lane whose row is at `row`.
+fn pick_lane(harness: &mut Harness<'static, Editor>, row: egui::Pos2) {
+    let name = egui::pos2(row.x - 60.0, row.y);
+    harness.drag_at(name);
+    harness.step();
+    harness.drop_at(name);
+    harness.run_steps(2);
+}
+
+/// The smile's curve with a key at 2.0 s between its two of 0.8, holding 0.8, at `at` and arrived at by `ease`.
+fn smile_keyed(at: &str, ease: &str) -> String {
+    FACE_LANE.replacen(
+        "(at: 1.0, value: 0.8, ease: Smooth), ",
+        &format!("(at: 1.0, value: 0.8, ease: Smooth), (at: {at}, value: 0.8, ease: {ease}), "),
+        1,
+    )
+}
+
+/// M6 A23: a face curve's key added at the playhead holds the curve's weight, dragged writes its time alone, and its
+/// ease picked beside Remove key writes its ease alone, each one step of undo.
+#[test]
+fn a_face_curve_key_is_added_dragged_and_eased() {
+    let dir = TestDir::new("face_curve");
+    let (mut harness, at) = on_the_face_lane(&dir);
+    harness.state_mut().scrub_to(120);
+    pick_lane(&mut harness, at(4, 0.0));
+    harness.get_by_label("Add key").click();
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), smile_keyed("2.0", "Linear"), "the 0.8 the smile holds at 2 s");
+
+    let (from, to) = (at(4, 2.0), at(4, 2.5));
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for part in 1..=4 {
+        harness.hover_at(from.lerp(to, part as f32 / 4.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), smile_keyed("2.5", "Linear"), "dragged to frame 150");
+
+    harness.get_by_value("Linear").click();
+    harness.run_steps(2);
+    harness.get_by_label("Smooth").click();
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), smile_keyed("2.5", "Smooth"), "its ease alone");
+
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), smile_keyed("2.5", "Linear"), "one undo for the ease");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), smile_keyed("2.0", "Linear"), "one for the drag");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), FACE_LANE, "and one for the key");
+}
+
+/// M6 A23: a preset typed on the face curves' lane starts its curve at the playhead at full weight, two keys a span
+/// apart, and a face clip's name on the face clips' lane places its span there, up to the next one's start; each
+/// one step of undo.
+#[test]
+fn a_face_curve_is_started_and_a_face_clip_placed() {
+    let dir = TestDir::new("face_clip");
+    let (mut harness, at) = on_the_face_lane(&dir);
+    harness.state_mut().scrub_to(30);
+    pick_lane(&mut harness, at(3, 0.0));
+    name_it(&mut harness, "hero: face curves", "sad");
+    harness.get_by_label("Add key").click();
+    harness.run_steps(2);
+    let sad = FACE_LANE.replacen(
+        "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]),",
+        "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]),\n                    (\n                        expression: \"sad\",\n                        keys: [\n                            (\n                                at: 0.5,\n                                value: 1.0,\n                                ease: Linear,\n                            ),\n                            (\n                                at: 2.5,\n                                value: 1.0,\n                                ease: Linear,\n                            ),\n                        ],\n                    ),",
+        1,
+    );
+    assert_eq!(text_of(&harness), sad, "a curve of two keys, at full weight");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), FACE_LANE, "one undo");
+
+    pick_lane(&mut harness, at(6, 0.0));
+    name_it(&mut harness, "hero: face clips", "smirk");
+    harness.get_by_label("Add key").click();
+    harness.run_steps(2);
+    let placed = FACE_LANE.replacen(
+        "face_clips: [(clip: \"wince\"",
+        "face_clips: [(clip: \"smirk\", from: 0.5, to: 1.5), (clip: \"wince\"",
+        1,
+    );
+    assert_eq!(text_of(&harness), placed, "up to the wince at 1.5 s");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), FACE_LANE, "one undo");
+}
+
 /// M6 T16a: an undo or a save with a key still held ends the drag's gesture, and the rest of the drag is one step
 /// more, not a step a frame.
 #[test]

@@ -3,9 +3,9 @@
 //! its text moves.
 //!
 //! A lane is one list of the document's keys: the camera's, its focus, a post parameter's, a character's places,
-//! plays, faces and looks, the cues and the subtitles. A key is dragged to whole frames of
-//! [`RATE`], as the playhead goes, and the drag writes its time alone (a span's two ends, moved
-//! together). A key keeps its place in its lane: a drag onto or past a neighbour is refused, so the list stays in
+//! plays, faces, face curves (one lane a preset's curve), face clips and looks, the cues and the subtitles. A key is
+//! dragged to whole frames of [`RATE`], as the playhead goes, and the drag writes its time alone (a span's two ends,
+//! moved together). A key keeps its place in its lane: a drag onto or past a neighbour is refused, so the list stays in
 //! the order the document reads it in, and the key stays where it last could go. Cues may share a time, so one may
 //! land on its neighbour's, but not past it; a span may touch its neighbour, never overlap it.
 //!
@@ -17,8 +17,13 @@
 //! aims at a role, or two kinds of aim, give the nearer's aim, which is the one approximation. Lanes of named things take the name and their defaults: a face its VRM 1.0 preset at
 //! full weight and [`DEFAULT_FACE_BLEND`], a cue its row of the cue table at the timeline's origin, a play its row
 //! of the graph and a subtitle its Fluent key, each of the two last for up to [`DEFAULT_SPAN`] seconds and no
-//! further than the next one's start or the timeline's end. Focus where the shot has none is the lane's default
-//! ([`default_focus`]), since sharp everywhere is no focus to hold, and a place where a character has none is the
+//! further than the next one's start or the timeline's end, and a face clip its clip block of the character's graph
+//! the same way. A face curve's lane adds the weight it holds, as a post track's does; a character's "face curves"
+//! lane takes a preset, and adds to that preset's curve as its lane does, or starts the curve with two keys at
+//! full weight, at the playhead and up to [`DEFAULT_SPAN`] on, since a curve drives its preset only from its first
+//! key to its last (M6 A23). Removing one of a curve's last two keys removes the curve. A key that says how it's arrived at (the
+//! camera's, post's, places', looks' and face curves') changes its ease by [`ease_path`], a property's set. Focus
+//! where the shot has none is the lane's default ([`default_focus`]), since sharp everywhere is no focus to hold, and a place where a character has none is the
 //! timeline's origin.
 //!
 //! Every edit is checked as the document's own [`TimelineDocument::check`] checks it, and refused with what it says,
@@ -30,8 +35,8 @@ use bevy_reflect::PartialReflect;
 use sapphire_assets::rig::ExpressionPreset;
 use sapphire_timeline::document::MAX_COORDINATE;
 use sapphire_timeline::{
-    CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceKey, FocusKey, FocusOn, LookKey, MAX_FOCUS_RANGE,
-    PlaceKey, PlayRange, PostParameter, ScalarKey, SubtitleKey, TimelineDocument,
+    CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn,
+    LookKey, MAX_FOCUS_RANGE, PlaceKey, PlayRange, PostParameter, ScalarKey, SubtitleKey, TimelineDocument,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +61,12 @@ pub enum Lane {
     Plays(String),
     /// The expressions its face shows.
     Faces(String),
+    /// Where to start a face curve (M6 A23): no keys of its own, and a preset's name adds to that preset's.
+    Curves(String),
+    /// One preset's face curve, by the character's role and the preset's name (M6 A23).
+    Curve(String, String),
+    /// Its face clips, as spans (M6 A23).
+    FaceClips(String),
     /// Where it looks.
     Looks(String),
     Cues,
@@ -102,7 +113,7 @@ pub fn frame_of(seconds: f32) -> u32 {
 
 impl Lane {
     /// Every lane `document` has, in the order the sequencer shows them: the camera's and its focus if it has a
-    /// camera, each post track, each character's four, then the cues and the subtitles, which are there to add to
+    /// camera, each post track, each character's places, plays, faces, face curves and clips and looks, then the cues and the subtitles, which are there to add to
     /// even while they're empty.
     #[must_use]
     pub fn of(document: &TimelineDocument) -> Vec<Self> {
@@ -113,12 +124,11 @@ impl Lane {
         lanes.extend(document.post.iter().map(|track| Self::Post(track.parameter)));
         for track in &document.characters {
             let role = &track.role;
-            lanes.extend([
-                Self::Places(role.clone()),
-                Self::Plays(role.clone()),
-                Self::Faces(role.clone()),
-                Self::Looks(role.clone()),
-            ]);
+            lanes.extend([Self::Places(role.clone()), Self::Plays(role.clone()), Self::Faces(role.clone())]);
+            lanes.push(Self::Curves(role.clone()));
+            lanes
+                .extend(track.curves.iter().map(|curve| Self::Curve(role.clone(), curve.expression.clone())));
+            lanes.extend([Self::FaceClips(role.clone()), Self::Looks(role.clone())]);
         }
         lanes.extend([Self::Cues, Self::Subtitles]);
         lanes
@@ -134,6 +144,9 @@ impl Lane {
             Self::Places(role) => format!("{role}: places"),
             Self::Plays(role) => format!("{role}: plays"),
             Self::Faces(role) => format!("{role}: faces"),
+            Self::Curves(role) => format!("{role}: face curves"),
+            Self::Curve(role, expression) => format!("{role}: {expression}"),
+            Self::FaceClips(role) => format!("{role}: face clips"),
             Self::Looks(role) => format!("{role}: looks"),
             Self::Cues => "Cues".to_owned(),
             Self::Subtitles => "Subtitles".to_owned(),
@@ -145,7 +158,8 @@ impl Lane {
     #[must_use]
     pub const fn takes(&self) -> Option<&'static str> {
         match self {
-            Self::Faces(_) => Some("a VRM 1.0 expression preset"),
+            Self::Faces(_) | Self::Curves(_) => Some("a VRM 1.0 expression preset"),
+            Self::FaceClips(_) => Some("a face clip of the character's graph"),
             Self::Cues => Some("a row of the cue table"),
             Self::Plays(_) => Some("a row of the character's graph"),
             Self::Subtitles => Some("a Fluent key"),
@@ -155,7 +169,7 @@ impl Lane {
 
     /// Whether its keys are spans.
     const fn spans(&self) -> bool {
-        matches!(self, Self::Plays(_) | Self::Subtitles)
+        matches!(self, Self::Plays(_) | Self::FaceClips(_) | Self::Subtitles)
     }
 
     /// Whether two of its keys may share a time.
@@ -170,6 +184,11 @@ impl Lane {
             .iter()
             .position(|track| track.role == role)
             .ok_or_else(|| format!("the timeline has no character `{role}`"))
+    }
+
+    /// The place of the curve of `expression` in character track `track`'s curves.
+    fn curve(document: &TimelineDocument, track: usize, expression: &str) -> Option<usize> {
+        document.characters[track].curves.iter().position(|curve| curve.expression == expression)
     }
 
     /// The property path of its list.
@@ -190,6 +209,15 @@ impl Lane {
             Self::Places(role) => format!("characters[{}].places", Self::character(document, role)?),
             Self::Plays(role) => format!("characters[{}].plays", Self::character(document, role)?),
             Self::Faces(role) => format!("characters[{}].faces", Self::character(document, role)?),
+            Self::Curves(role) => format!("characters[{}].curves", Self::character(document, role)?),
+            Self::Curve(role, expression) => {
+                let track = Self::character(document, role)?;
+                let Some(curve) = Self::curve(document, track, expression) else {
+                    return Err(format!("`{role}` has no curve of `{expression}`"));
+                };
+                format!("characters[{track}].curves[{curve}].keys")
+            }
+            Self::FaceClips(role) => format!("characters[{}].face_clips", Self::character(document, role)?),
             Self::Looks(role) => format!("characters[{}].looks", Self::character(document, role)?),
             Self::Cues => "cues".to_owned(),
             Self::Subtitles => "subtitles".to_owned(),
@@ -229,6 +257,19 @@ impl Lane {
             Self::Faces(name) => {
                 role(name).iter().flat_map(|track| &track.faces).map(|key| at(key.at)).collect()
             }
+            Self::Curves(_) => Vec::new(),
+            Self::Curve(name, expression) => role(name)
+                .iter()
+                .flat_map(|track| &track.curves)
+                .filter(|curve| curve.expression == *expression)
+                .flat_map(|curve| &curve.keys)
+                .map(|key| at(key.at))
+                .collect(),
+            Self::FaceClips(name) => role(name)
+                .iter()
+                .flat_map(|track| &track.face_clips)
+                .map(|span| (When::Span(span.from, span.to), true))
+                .collect(),
             Self::Looks(name) => {
                 role(name).iter().flat_map(|track| &track.looks).map(|key| at(key.at)).collect()
             }
@@ -303,6 +344,13 @@ fn ready(document: &TimelineDocument) -> Result<(), String> {
 /// The place of `role`'s character track, which [`Lane::list`] found.
 fn role_at(document: &TimelineDocument, role: &str) -> usize {
     document.characters.iter().position(|track| track.role == role).expect("its lane's list was found")
+}
+
+/// `role`'s curve of `expression`, which [`Lane::list`] found.
+fn curve_at<'a>(document: &'a mut TimelineDocument, role: &str, expression: &str) -> &'a mut FaceCurve {
+    let track = role_at(document, role);
+    let curves = &mut document.characters[track].curves;
+    curves.iter_mut().find(|curve| curve.expression == expression).expect("its lane's list was found")
 }
 
 /// Moves `key` to start at `frame`: its time, or a span's two ends by the same frames. Refused onto or past a
@@ -398,6 +446,13 @@ fn set_time(document: &mut TimelineDocument, lane: &Lane, index: usize, when: Wh
             let track = role_at(document, role);
             document.characters[track].faces[index].at = at;
         }
+        Lane::Curves(_) => unreachable!("it has no keys to move"),
+        Lane::Curve(role, expression) => curve_at(document, role, expression).keys[index].at = at,
+        Lane::FaceClips(role) => {
+            let track = role_at(document, role);
+            let span = &mut document.characters[track].face_clips[index];
+            (span.from, span.to) = (at, end);
+        }
         Lane::Looks(role) => {
             let track = role_at(document, role);
             document.characters[track].looks[index].at = at;
@@ -421,6 +476,15 @@ pub fn removed(document: &TimelineDocument, key: &KeyRef) -> Result<Planned, Str
     }
     let mut value = document.clone();
     let path = format!("{list}[{}]", key.index);
+    if let Lane::Curve(role, expression) = &key.lane
+        && key.lane.all(document).len() <= 2
+    {
+        // One of the curve's last two: the curve goes with it, since a curve has two keys at least.
+        let track = role_at(document, role);
+        let curve = Lane::curve(document, track, expression).expect("its lane's list was found");
+        value.characters[track].curves.remove(curve);
+        return checked(vec![Write::Remove { path: format!("characters[{track}].curves[{curve}]") }], value);
+    }
     let write = if key.lane == Lane::Focus {
         value.camera.as_mut().expect("its lane's list was found").keys[key.index].focus = None;
         Write::Set { path: format!("{path}.focus"), value: Box::new(None::<FocusKey>) }
@@ -452,6 +516,14 @@ fn remove_key(document: &mut TimelineDocument, lane: &Lane, index: usize) {
             let track = role_at(document, role);
             document.characters[track].faces.remove(index);
         }
+        Lane::Curves(_) => unreachable!("it has no keys to remove"),
+        Lane::Curve(role, expression) => {
+            curve_at(document, role, expression).keys.remove(index);
+        }
+        Lane::FaceClips(role) => {
+            let track = role_at(document, role);
+            document.characters[track].face_clips.remove(index);
+        }
         Lane::Looks(role) => {
             let track = role_at(document, role);
             document.characters[track].looks.remove(index);
@@ -482,6 +554,9 @@ pub fn added(
 ) -> Result<Planned, String> {
     ready(document)?;
     let list = lane.list(document)?;
+    if let (Lane::Curves(role), Some(expression)) = (lane, name) {
+        return add_to_curve(document, role, expression, frame);
+    }
     let name = match (lane.takes(), name) {
         (Some(what), None) => return Err(format!("{} takes {what}", lane.label())),
         (None, Some(_)) => return Err(format!("{} takes no name: it adds the value it holds", lane.label())),
@@ -556,14 +631,22 @@ pub fn added(
             track.looks.insert(place, key);
             Box::new(key)
         }
+        Lane::Curve(role, expression) => {
+            let curve = curve_at(&mut value, role, expression);
+            let (from, to, share) = between(&curve.keys, at, |key| key.at, |key| key.ease);
+            let (from, to) = (&curve.keys[from], &curve.keys[to]);
+            let key = ScalarKey {
+                at,
+                value: lerp(from.value, to.value, share),
+                ease: arriving(&curve.keys, place),
+            };
+            curve.keys.insert(place, key);
+            Box::new(key)
+        }
+        Lane::Curves(_) => unreachable!("a preset's name adds to its curve, above"),
         Lane::Faces(role) => {
             let expression = name.expect("named above");
-            if ExpressionPreset::from_name(&expression).is_none() {
-                return Err(format!(
-                    "{expression:?} is no VRM 1.0 expression preset: {}",
-                    ExpressionPreset::ALL.iter().map(|preset| preset.name()).collect::<Vec<_>>().join(", ")
-                ));
-            }
+            preset(&expression)?;
             let key = FaceKey { at, expression, weight: 1.0, blend: DEFAULT_FACE_BLEND };
             let track = &mut value.characters[role_at(document, role)];
             track.faces.insert(place, key.clone());
@@ -574,7 +657,7 @@ pub fn added(
             value.cues.insert(place, key.clone());
             Box::new(key)
         }
-        Lane::Plays(_) | Lane::Subtitles => {
+        Lane::Plays(_) | Lane::FaceClips(_) | Lane::Subtitles => {
             let before_ends =
                 place.checked_sub(1).and_then(|index| all.get(index)).map(|(when, _)| match when {
                     When::Span(_, end) => *end,
@@ -598,6 +681,10 @@ pub fn added(
                 let play = PlayRange { row: name, from: at, to: end };
                 value.characters[role_at(document, role)].plays.insert(place, play.clone());
                 Box::new(play)
+            } else if let Lane::FaceClips(role) = lane {
+                let span = FaceClipSpan { clip: name, from: at, to: end };
+                value.characters[role_at(document, role)].face_clips.insert(place, span.clone());
+                Box::new(span)
             } else {
                 let line = SubtitleKey { from: at, to: end, key: name, speaker: None };
                 value.subtitles.insert(place, line.clone());
@@ -606,6 +693,97 @@ pub fn added(
         }
     };
     checked(vec![Write::Insert { list, at: place, value: entry }], value)
+}
+
+/// That `expression` is a VRM 1.0 preset's name, or why not.
+fn preset(expression: &str) -> Result<(), String> {
+    if ExpressionPreset::from_name(expression).is_some() {
+        return Ok(());
+    }
+    let presets = ExpressionPreset::ALL.iter().map(|preset| preset.name()).collect::<Vec<_>>().join(", ");
+    Err(format!("{expression:?} is no VRM 1.0 expression preset: {presets}"))
+}
+
+/// A key at `frame` on `role`'s curve of `expression` (M6 A23): the weight the curve holds there, as its own lane
+/// adds, or, for a preset with no curve, a new curve of two keys at full weight, at the playhead and up to
+/// [`DEFAULT_SPAN`] on.
+fn add_to_curve(
+    document: &TimelineDocument,
+    role: &str,
+    expression: &str,
+    frame: u32,
+) -> Result<Planned, String> {
+    preset(expression)?;
+    let track = Lane::character(document, role)?;
+    if Lane::curve(document, track, expression).is_some() {
+        return added(document, &Lane::Curve(role.to_owned(), expression.to_owned()), frame, None);
+    }
+    let at = seconds_of(frame);
+    if at > document.length {
+        return Err(format!("frame {frame} is past the timeline's end, frame {}", frame_of(document.length)));
+    }
+    // Its end up to a span on, on a whole frame at or before the timeline's end, as a span's is.
+    let mut whole = frame_of((at + DEFAULT_SPAN).min(document.length));
+    if seconds_of(whole) > document.length {
+        whole -= 1;
+    }
+    let end = seconds_of(whole);
+    if end <= at {
+        return Err(format!("no room at frame {frame}: a curve has two keys, and the timeline ends there"));
+    }
+    let key = |at| ScalarKey { at, value: 1.0, ease: Ease::Linear };
+    let curve = FaceCurve { expression: expression.to_owned(), keys: vec![key(at), key(end)] };
+    let mut value = document.clone();
+    let place = value.characters[track].curves.len();
+    value.characters[track].curves.push(curve.clone());
+    checked(
+        vec![Write::Insert {
+            list: format!("characters[{track}].curves"),
+            at: place,
+            value: Box::new(curve),
+        }],
+        value,
+    )
+}
+
+/// The path of `key`'s ease, for a property's set, if its lane's keys say how they're arrived at: the camera's, its
+/// focus's (its camera key's), post's, places', looks' and face curves' (M6 A23).
+pub fn ease_path(document: &TimelineDocument, key: &KeyRef) -> Result<String, String> {
+    let eased = matches!(
+        key.lane,
+        Lane::Camera | Lane::Focus | Lane::Post(_) | Lane::Places(_) | Lane::Looks(_) | Lane::Curve(..)
+    );
+    if !eased {
+        return Err(format!("{}'s keys have no ease", key.lane.label()));
+    }
+    let list = key.lane.list(document)?;
+    if key.index >= key.lane.all(document).len() {
+        return Err(format!("{} has no key {}", key.lane.label(), key.index));
+    }
+    Ok(format!("{list}[{}].ease", key.index))
+}
+
+/// The ease of `key`, if its lane's keys have one: what [`ease_path`] sets.
+#[must_use]
+pub fn ease_of(document: &TimelineDocument, key: &KeyRef) -> Option<Ease> {
+    let track = |role: &str| document.characters.iter().find(|track| track.role == role);
+    match &key.lane {
+        Lane::Camera | Lane::Focus => document.camera.as_ref()?.keys.get(key.index).map(|key| key.ease),
+        Lane::Post(parameter) => document
+            .post
+            .iter()
+            .find(|track| track.parameter == *parameter)?
+            .keys
+            .get(key.index)
+            .map(|key| key.ease),
+        Lane::Places(role) => track(role)?.places.get(key.index).map(|key| key.ease),
+        Lane::Looks(role) => track(role)?.looks.get(key.index).map(|key| key.ease),
+        Lane::Curve(role, expression) => {
+            let curve = track(role)?.curves.iter().find(|curve| curve.expression == *expression)?;
+            curve.keys.get(key.index).map(|key| key.ease)
+        }
+        _ => None,
+    }
 }
 
 /// Focus for the camera key at `index`, which has none yet: the lane's default.
@@ -1404,6 +1582,95 @@ mod tests {
         assert!(text.contains("no localization key"), "{text}");
         let cue = added(&document, &Lane::Cues, 60, Some("bell")).expect("a cue on another's time");
         assert_eq!(cue.after.cues[1], CueKey { at: 1.0, cue: "bell".to_owned(), place: None });
+    }
+
+    /// M6 A23: a character's face lanes: a row to start a curve by its preset, a row a curve, and the face clips as
+    /// spans. A preset starts its curve as two keys at full weight, a span apart; another key holds the weight the
+    /// curve has there, as the player samples it; a drag writes the key's time; one of a curve's last two keys
+    /// removed takes the curve; and a face clip is placed as a play is.
+    #[test]
+    fn a_face_curve_is_started_keyed_dragged_and_eased_and_a_face_clip_placed() {
+        let document = cutscene();
+        let (curves, happy) =
+            (Lane::Curves("hero".to_owned()), Lane::Curve("hero".to_owned(), "happy".to_owned()));
+        let lanes = Lane::of(&document);
+        assert!(lanes.contains(&curves) && !lanes.contains(&happy), "no curve yet");
+        assert!(curves.keys(&document).is_empty());
+        let grin = added(&document, &curves, 60, Some("grin")).unwrap_err();
+        assert!(grin.contains("no VRM 1.0 expression preset"), "{grin}");
+
+        let started = added(&document, &curves, 60, Some("happy")).expect("a curve");
+        assert!(
+            matches!(&started.writes[..], [Write::Insert { list, at: 0, .. }] if list == "characters[0].curves")
+        );
+        let curve = &started.after.characters[0].curves[0];
+        let full = |at| ScalarKey { at, value: 1.0, ease: Ease::Linear };
+        assert_eq!((curve.expression.as_str(), &curve.keys[..]), ("happy", &[full(1.0), full(3.0)][..]));
+        let near_the_end =
+            added(&document, &curves, frame_of(document.length) - 30, Some("sad")).expect("a curve");
+        let sad = &near_the_end.after.characters[0].curves[0].keys;
+        assert_eq!(sad[1].at, document.length, "up to the timeline's end");
+        assert!(
+            added(&document, &curves, frame_of(document.length), Some("sad"))
+                .unwrap_err()
+                .contains("no room")
+        );
+        let mut document = started.after;
+        assert!(Lane::of(&document).contains(&happy));
+        document.characters[0].curves[0].keys[1].value = 0.0;
+        let held = added(&document, &happy, 120, None).expect("a key that holds");
+        let by_preset = added(&document, &curves, 120, Some("happy")).expect("a key, by the preset");
+        assert_eq!(
+            format!("{:?}", by_preset.writes),
+            format!("{:?}", held.writes),
+            "as on the curve's own lane"
+        );
+        assert!(
+            matches!(&held.writes[..], [Write::Insert { list, at: 1, .. }] if list == "characters[0].curves[0].keys")
+        );
+        let key = held.after.characters[0].curves[0].keys[1];
+        let mut player = TimelinePlayer::new(Arc::new(document.cook().unwrap()), Origin::default());
+        player.advance(2.0, None);
+        let sampled = player.character(Name::new("hero")).unwrap().curves[0].unwrap().weight;
+        assert_eq!(
+            (key.at, key.value.to_bits()),
+            (2.0, sampled.to_bits()),
+            "the weight it holds, to the bit"
+        );
+
+        let dragged = moved(&document, &KeyRef { lane: happy.clone(), index: 1 }, 150).expect("a drag");
+        assert!(
+            matches!(&dragged.writes[..], [Write::Literal { path, literal }] if path == "characters[0].curves[0].keys[1].at" && literal == "2.5")
+        );
+        assert!(
+            moved(&document, &KeyRef { lane: happy.clone(), index: 1 }, 60)
+                .unwrap_err()
+                .contains("keeps its place")
+        );
+        let key = KeyRef { lane: happy.clone(), index: 1 };
+        assert_eq!(ease_path(&document, &key).as_deref(), Ok("characters[0].curves[0].keys[1].ease"));
+        assert_eq!(ease_of(&document, &key), Some(Ease::Linear));
+        assert!(ease_path(&document, &KeyRef { lane: Lane::Faces("hero".to_owned()), index: 0 }).is_err());
+
+        let one_of_three =
+            removed(&held.after, &KeyRef { lane: happy.clone(), index: 1 }).expect("one of three");
+        assert!(
+            matches!(&one_of_three.writes[..], [Write::Remove { path }] if path == "characters[0].curves[0].keys[1]")
+        );
+        let last =
+            removed(&document, &KeyRef { lane: happy.clone(), index: 0 }).expect("one of the last two");
+        assert!(matches!(&last.writes[..], [Write::Remove { path }] if path == "characters[0].curves[0]"));
+        assert!(last.after.characters[0].curves.is_empty());
+
+        let clips = Lane::FaceClips("hero".to_owned());
+        assert!(
+            added(&document, &clips, 90, None).unwrap_err().contains("a face clip of the character's graph")
+        );
+        let placed = added(&document, &clips, 90, Some("wince")).expect("a span");
+        let span = &placed.after.characters[0].face_clips[0];
+        assert_eq!((span.clip.as_str(), span.from, span.to), ("wince", 1.5, 3.5));
+        let spanned = moved(&placed.after, &KeyRef { lane: clips, index: 0 }, 96).expect("both ends");
+        assert_eq!(spanned.after.characters[0].face_clips[0].from, 1.6);
     }
 
     /// Removing a key is refused where the document's own check would be (a post track's last key, which must end

@@ -37,6 +37,7 @@ const CUE: &str = include_str!("../../../content/audio/hit_heavy.cue.ron");
 const PROVING_GROUND: &str = include_str!("../../../content/zones/proving_ground/proving_ground.zone.ron");
 const SQUARE_LOOK: &str = include_str!("../../../content/sequences/square_look.timeline.ron");
 const COURT_GATE: &str = include_str!("../../../content/zones/lantern_ward/court_gate.timeline.ron");
+const FACE_LANE: &str = include_str!("../../../crates/sapphire_timeline/test_content/face_lane.timeline.ron");
 const CHARACTER_SCREEN: &str = include_str!("../../../content/ui/character.ui.ron");
 const CHARACTER_SCREEN_META: &str = include_str!("../../../content/ui/character.ui.ron.meta");
 const CHARACTER_MODEL: &str = include_str!("../../../content/ui/character.model.ron");
@@ -1569,6 +1570,70 @@ mod panes {
         assert_same(&text_of(&editor), &added, "the exposure it holds at 2.5 s");
         run(&mut editor, &dir, "RemoveKey((lane: Post(Exposure), index: 2))");
         assert_same(&text_of(&editor), SQUARE_LOOK, "and gone again");
+    }
+
+    /// The smile's curve with a key at 2.0 s between its two of 0.8, holding 0.8, at `at` and arrived at by `ease`.
+    fn smile_keyed(at: &str, ease: &str) -> String {
+        FACE_LANE.replacen(
+            "(at: 1.0, value: 0.8, ease: Smooth), ",
+            &format!("(at: 1.0, value: 0.8, ease: Smooth), (at: {at}, value: 0.8, ease: {ease}), "),
+            1,
+        )
+    }
+
+    #[test]
+    fn a_face_curve_key_is_added_dragged_and_eased() {
+        let dir = TestDir::new("face_curve");
+        let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
+        let mut editor = editor(&dir, Some(&path));
+        let key = r#"(lane: Curve("hero", "happy"), index: 2)"#;
+        run(&mut editor, &dir, r#"Scrub(120), AddKey(lane: Curve("hero", "happy"), name: None, at: 120)"#);
+        assert_same(&text_of(&editor), &smile_keyed("2.0", "Linear"), "the 0.8 the smile holds at 2 s");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a key"), MoveKey(key: {key}, to: 140), MoveKey(key: {key}, to: 150), End"#
+            ),
+        );
+        assert_same(&text_of(&editor), &smile_keyed("2.5", "Linear"), "dragged to frame 150");
+        run(
+            &mut editor,
+            &dir,
+            r#"SetProperty(path: "characters[0].curves[0].keys[2].ease", value: "Smooth")"#,
+        );
+        assert_same(&text_of(&editor), &smile_keyed("2.5", "Smooth"), "its ease alone");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &smile_keyed("2.5", "Linear"), "one undo for the ease");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &smile_keyed("2.0", "Linear"), "one for the drag");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), FACE_LANE, "and one for the key");
+    }
+
+    #[test]
+    fn a_face_curve_is_started_and_a_face_clip_placed() {
+        let dir = TestDir::new("face_clip");
+        let path = dir.write("s/face_lane.timeline.ron", FACE_LANE);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"Scrub(30), AddKey(lane: Curves("hero"), name: Some("sad"), at: 30)"#);
+        let sad = FACE_LANE.replacen(
+            "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]),",
+            "keys: [(at: 2.0, value: 0.0), (at: 2.25, value: 1.0), (at: 2.5, value: 0.0)]),\n                    (\n                        expression: \"sad\",\n                        keys: [\n                            (\n                                at: 0.5,\n                                value: 1.0,\n                                ease: Linear,\n                            ),\n                            (\n                                at: 2.5,\n                                value: 1.0,\n                                ease: Linear,\n                            ),\n                        ],\n                    ),",
+            1,
+        );
+        assert_same(&text_of(&editor), &sad, "a curve of two keys, at full weight");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), FACE_LANE, "one undo");
+        run(&mut editor, &dir, r#"AddKey(lane: FaceClips("hero"), name: Some("smirk"), at: 30)"#);
+        let placed = FACE_LANE.replacen(
+            "face_clips: [(clip: \"wince\"",
+            "face_clips: [(clip: \"smirk\", from: 0.5, to: 1.5), (clip: \"wince\"",
+            1,
+        );
+        assert_same(&text_of(&editor), &placed, "up to the wince at 1.5 s");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), FACE_LANE, "one undo");
     }
 
     #[test]

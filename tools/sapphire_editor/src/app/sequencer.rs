@@ -8,8 +8,10 @@
 //!
 //! A press on a key selects it and its lane, and a drag moves it to whole frames: one gesture, a `Begin`, a
 //! [`Command::MoveKey`] each frame it moves and an `End`, so one undo. A press on a lane's name picks the lane;
-//! Add key adds to the lane picked at the playhead, and Remove key takes the selected key away. What's worked
-//! out, and refused, is [`crate::sequence`]'s. Everything else about a key's values is the Properties pane's.
+//! Add key adds to the lane picked at the playhead, and Remove key takes the selected key away. A selected key that
+//! says how it's arrived at has its ease picked beside them, a [`Command::SetProperty`] of its `ease` (M6 A23's face
+//! curves, and the camera's, post's, places' and looks' keys). What's worked out, and refused, is
+//! [`crate::sequence`]'s. Everything else about a key's values is the Properties pane's.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use egui::{Color32, RichText, Sense, Ui};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, DocumentSet, Refused};
 use sapphire_math::Vec3;
-use sapphire_timeline::{CameraKey, FocusOn, Timeline, TimelineDocument};
+use sapphire_timeline::{CameraKey, Ease, FocusOn, Timeline, TimelineDocument};
 
 use super::{Editor, Notice};
 use crate::commands::Command;
@@ -718,8 +720,13 @@ impl Editor {
         }
     }
 
-    /// Add key, for the lane picked, with a name if its keys are named, and Remove key, for the key selected.
+    /// Add key, for the lane picked, with a name if its keys are named, and Remove key and its ease, for the key
+    /// selected.
     fn key_buttons(&mut self, ui: &mut Ui, frame: u32, asked: &mut Vec<Command>) {
+        let eased = self.sequencer.selected.as_ref().and_then(|key| {
+            let document = self.documents.get::<TimelineDocument>(self.current_timeline()?)?.value()?;
+            Some((sequence::ease_path(document, key).ok()?, sequence::ease_of(document, key)?))
+        });
         let panel = &mut self.sequencer;
         ui.horizontal(|ui| {
             let Some(lane) = panel.lane.clone() else {
@@ -739,6 +746,24 @@ impl Editor {
                 && let Some(key) = panel.selected.clone()
             {
                 asked.push(Command::RemoveKey(key));
+            }
+            if let Some((path, ease)) = eased {
+                ui.label("Ease");
+                egui::ComboBox::from_id_salt("key ease").selected_text(format!("{ease:?}")).show_ui(
+                    ui,
+                    |ui| {
+                        for other in [Ease::Linear, Ease::Smooth, Ease::Cut] {
+                            if ui.selectable_label(other == ease, format!("{other:?}")).clicked()
+                                && other != ease
+                            {
+                                asked.push(Command::SetProperty {
+                                    path: path.clone(),
+                                    value: format!("{other:?}"),
+                                });
+                            }
+                        }
+                    },
+                );
             }
         });
     }

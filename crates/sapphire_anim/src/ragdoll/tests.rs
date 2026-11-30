@@ -1,7 +1,7 @@
 //! The solver's core on a chain of capsules (M6 A10's spike): cone-twist and hinge joints, at 2 and 4
 //! sub-steps, against a floor, a step and a wall. `tests/ragdoll.rs` drops the humanoid.
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use sapphire_assets::skeleton::{Joint as SkeletonJoint, JointTransform, Skeleton};
 use sapphire_math::det::{quat_conjugate, quat_from_axis_angle, quat_from_rotation_arc, quat_rotate};
@@ -331,4 +331,26 @@ fn a_frame_takes_more_sub_steps_as_its_fastest_probe_travels_further() {
         body.spin = Vec3::new(0.0, 0.0, 21.5);
     }
     assert_eq!(ragdoll.substeps_for(1.0 / 30.0, tier), 3);
+}
+
+/// A driven body's speed and spin, less its target's, decay by e^(−2ζω) a second whatever the sub-steps cut
+/// it into (M6 A12): over a phone's 30 Hz frame and a desktop's 60 Hz one, in one sub-step or eight, each
+/// shipped drive keeps what the continuous decay keeps, within 1%. (An explicit 2ζωh share kept a phone's
+/// torso a seventh of that over its frame of two sub-steps, and its legs nothing.)
+#[test]
+fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
+    let reactions = RagdollReactions::shipped();
+    for (group, drive) in reactions.drives().into_iter().enumerate() {
+        for frame in [1.0 / 30.0, 1.0 / 60.0_f32] {
+            let continuous = exp(-2.0 * drive.damping * TAU * drive.frequency * frame);
+            for substeps in [1_u8, 2, 4, 8] {
+                let step = frame / f32::from(substeps);
+                let kept = (0..substeps).fold(1.0_f32, |kept, _| kept * (1.0 - damping_share(drive, step)));
+                assert!(
+                    (kept - continuous).abs() <= 0.01 * continuous,
+                    "group {group}, a {frame} s frame in {substeps}: kept {kept}, not {continuous}"
+                );
+            }
+        }
+    }
 }

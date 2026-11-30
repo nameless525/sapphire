@@ -3,7 +3,8 @@
 //! says `boss`, so no boss is named here: `sapphire_gameplay`'s `bosses_are_content`), the look-dev character's
 //! and the playable hero's and wren's cooks one, each source alone in a scratch tree with its materials unbound so no texture cooks;
 //! its bytes are pinned, so every architecture's cook holds them; each drops on A10's floor, step and wall and
-//! sleeps within 3 s, through nothing, allocating nothing after `Ragdoll::new`; an override document changes
+//! sleeps within 3 s, through nothing, allocating nothing after `Ragdoll::new`; powered (M6 A12), each comes back
+//! to a moving pose within the shipped count after a heavy blow from any side; an override document changes
 //! what it names and is refused by its field. Installs `CountingAllocator` as this test binary's global
 //! allocator.
 
@@ -19,13 +20,15 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
 
-use sapphire_anim::ragdoll::{BodyShape, CookedRagdoll, RagdollProfile};
-use sapphire_anim::{CharacterPose, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, Transform};
+use sapphire_anim::ragdoll::{BodyGroup, BodyShape, CookedRagdoll, RagdollProfile, RagdollReactions};
+use sapphire_anim::{
+    CharacterPose, HitTaken, Ragdoll, RagdollGround, RagdollQuality, RagdollShape, Transform,
+};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::skeleton::Skeleton;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
-use sapphire_math::det::quat_from_axis_angle;
-use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_math::det::{mat4_inverse, quat_from_axis_angle, quat_mul, sin};
+use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_pipeline::cook::{self, Cook, CookOptions};
 use sapphire_pipeline::meta::{self, ImportSettings, sidecar_path};
 use sapphire_pipeline::refusal::Refusal;
@@ -365,6 +368,181 @@ fn every_shipped_kind_cooks_a_profile_that_drops_and_sleeps_within_three_seconds
                 }
             }
         }
+    }
+}
+
+/// The target a powered ragdoll of `profile` drives toward at `ticks` (M6 A12), turned a quarter about up: still,
+/// the rest pose; moving, as `sapphire_anim`'s `ragdoll_drives` moves its humanoid (as a reaction's clip moves
+/// under its drives), its first torso body's joint above the root (the spine) swaying forward and back, its
+/// arms' first bodies (hung from the torso) lifting, and walked at 1 m/s along +Z and turning about up.
+fn target_of(
+    (profile, groups): (&RagdollProfile, &[BodyGroup]),
+    rest: &[Transform],
+    (ticks, moving): (f32, bool),
+    locals: &mut [Transform],
+) -> Mat4 {
+    locals.copy_from_slice(rest);
+    let seconds = if moving { ticks / 60.0 } else { 0.0 };
+    let sway = 0.35 * sin(std::f32::consts::TAU * 0.8 * seconds);
+    let mut turn = |body: usize, axis: Vec3, angle: f32| {
+        let joint = usize::from(profile.bodies[body].joint);
+        locals[joint].rotation = quat_mul(rest[joint].rotation, quat_from_axis_angle(axis, angle));
+    };
+    if let Some(spine) = (1..groups.len()).find(|&body| groups[body] == BodyGroup::Torso) {
+        turn(spine, Vec3::X, sway);
+    }
+    for joint in &profile.joints {
+        let (parent, child) = (usize::from(joint.parent), usize::from(joint.child));
+        if groups[child] == BodyGroup::Arms && groups[parent] == BodyGroup::Torso {
+            turn(child, Vec3::Z, 0.5 * sway);
+        }
+    }
+    let quarter = std::f32::consts::FRAC_PI_2;
+    Mat4::from_rotation_translation(
+        quat_from_axis_angle(Vec3::Y, quarter + 0.4 * seconds),
+        Vec3::new(0.0, 0.0, seconds),
+    )
+}
+
+/// How a powered ragdoll struck by [`every_shipped_kinds_profile_powered_comes_back_to_its_pose`]
+/// went: the tick from which every body stayed within `near` of the target, if one did by three counts on;
+/// the farthest and most turned any body was from the count on; and the farthest the root went from its seat.
+struct Struck {
+    back: Option<f32>,
+    after: (f32, f32),
+    root: f32,
+}
+
+/// Each shipped kind's slowest return to a moving pose (ticks after the blow: the count for those back
+/// by it, a few ticks' room past 42 for the warrior's and the bosses' skeletons, handed back late) and its
+/// bodies by group (torso, arms, legs), by the start of its name: a body whose groups a rest-pose rule
+/// misreads (feet wide enough to read as arms, forearms in close enough to read as torso) changes the latter.
+const PINNED_POWERED: [(&str, f32, [usize; 3]); 6] = [
+    ("warrior", 46.0, [4, 4, 6]),
+    ("lancer", 20.0, [4, 4, 6]),
+    ("boss", 46.0, [4, 4, 6]),
+    ("look-dev character", 20.0, [4, 4, 6]),
+    ("hero", 20.0, [4, 4, 6]),
+    ("wren", 20.0, [4, 4, 6]),
+];
+
+/// Every shipped kind's cooked profile, powered (M6 A12, the row's own on A13's route): struck by the shipped
+/// heavy blow from each side, at each tier's quality and 30 and 60 frames a second, driven toward its rest
+/// pose standing still, every body comes back within the shipped reactions' `near` (5 cm) and `near_degrees`
+/// (8°) of the pose within their count from the blow, and stays; driven toward a moving pose, every body
+/// follows it within twice those from the count on; the root body rides the target's hips within a
+/// millimetre; and nothing allocates from the start through each frame's drive, step and pose written. Five
+/// centimetres and eight degrees are what the hand-back's six-tick blend closes unseen at a fight's distance.
+/// Each kind's figures are printed: a moving target can hold a body a little past `near` after the count, and
+/// that reaction is handed back late, counted.
+#[test]
+fn every_shipped_kinds_profile_powered_comes_back_to_its_pose() {
+    let reactions = RagdollReactions::shipped();
+    let count = reactions.from_blow.count as f32;
+    let (near, turned) = (reactions.near, reactions.near_degrees.to_radians());
+    let sides = [Vec2::new(0.0, 1.0), Vec2::new(0.0, -1.0), Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)];
+    let qualities = [
+        RagdollQuality::DESKTOP_HIGH,
+        RagdollQuality::DESKTOP_LOW,
+        RagdollQuality::MOBILE_HIGH,
+        RagdollQuality::MOBILE_LOW,
+    ];
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: -5.0 });
+    for cooked in shipped() {
+        let profile = cooked.profile();
+        let pose = cooked.pose();
+        let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+        let groups = ragdoll.groups().to_vec();
+        let figure = (&profile, &groups[..]);
+        let rest = pose.rest().to_vec();
+        let (mut now, mut before) = (rest.clone(), rest.clone());
+        let (mut slowest, mut slowest_moving, mut following) = (0.0_f32, 0.0_f32, (0.0_f32, 0.0_f32));
+        for moving in [false, true] {
+            for frames in [30.0, 60.0] {
+                let tick = 60.0 / frames;
+                for quality in qualities {
+                    for from in sides {
+                        let case = format!(
+                            "{} from {from} at {frames} a second, {quality:?}, {}",
+                            cooked.name,
+                            if moving { "moving" } else { "still" }
+                        );
+                        let (struck, counts) = alloc::count_in_scope(|| {
+                            let placed_before = target_of(figure, &rest, (-tick, moving), &mut before);
+                            let placed = target_of(figure, &rest, (0.0, moving), &mut now);
+                            let start = (&now[..], &before[..], 1.0 / frames);
+                            ragdoll.start_powered(start, &placed, &placed_before, reactions.drives());
+                            let hit = HitTaken::new(from, None, 2, 0.0).expect("a hit");
+                            let blow = reactions.strike(&hit, &placed);
+                            ragdoll.strike(blow.velocity, blow.spin);
+                            let root_of = |ragdoll: &Ragdoll| ragdoll.bodies().next().expect("a root").0;
+                            let seat = mat4_inverse(&placed).transform_point3(root_of(&ragdoll));
+                            let mut struck = Struck { back: None, after: (0.0, 0.0), root: 0.0 };
+                            let mut ticks = 0.0;
+                            while ticks < 3.0 * count {
+                                ticks += tick;
+                                let place = target_of(figure, &rest, (ticks, moving), &mut now);
+                                ragdoll.drive_toward(&now, &place);
+                                ragdoll.update(1.0 / frames, &ground, quality);
+                                let (far, angle) = ragdoll.off_target();
+                                let root = (root_of(&ragdoll) - place.transform_point3(seat)).length();
+                                struck.root = struck.root.max(root);
+                                let is_back = far <= near && angle <= turned;
+                                struck.back = if is_back { struck.back.or(Some(ticks)) } else { None };
+                                if ticks >= count {
+                                    struck.after = (struck.after.0.max(far), struck.after.1.max(angle));
+                                }
+                            }
+                            struck
+                        });
+                        if PER_THREAD_COUNTS {
+                            assert_eq!(counts.allocations, 0, "{case}: {counts:?}");
+                        }
+                        assert!(struck.root < 1e-3, "{case}: the root went {} m from its seat", struck.root);
+                        if moving {
+                            let (far, angle) = struck.after;
+                            assert!(
+                                far <= 2.0 * near && angle <= 2.0 * turned,
+                                "{case}: {far} m, {angle} rad"
+                            );
+                            let back = struck
+                                .back
+                                .unwrap_or_else(|| panic!("{case}: never back on its moving pose"));
+                            slowest_moving = slowest_moving.max(back);
+                            following = (following.0.max(far), following.1.max(angle));
+                        } else {
+                            let back =
+                                struck.back.unwrap_or_else(|| panic!("{case}: never back on its pose"));
+                            assert!(back <= count, "{case}: back {back} ticks after the blow, past {count}");
+                            slowest = slowest.max(back);
+                        }
+                    }
+                }
+            }
+        }
+        let grouped = |group| groups.iter().filter(|&&each| each == group).count();
+        let grouped = [grouped(BodyGroup::Torso), grouped(BodyGroup::Arms), grouped(BodyGroup::Legs)];
+        eprintln!(
+            "{} powered: back on a still pose {slowest} ticks after a heavy blow at worst, of {count}; on a moving \
+             one {slowest_moving}, following it from the count within {:.1} cm and {:.1} degrees; bodies by \
+             group {grouped:?}",
+            cooked.name,
+            following.0 * 100.0,
+            following.1.to_degrees(),
+        );
+        // Each kind's worst on a moving pose, pinned with a few ticks' room, and its bodies' groups.
+        let (moving_at_most, groups_pinned) = PINNED_POWERED
+            .iter()
+            .find(|(name, ..)| cooked.name.starts_with(name))
+            .map(|&(_, ticks, groups)| (ticks, groups))
+            .unwrap_or_else(|| panic!("{}: no pinned figures", cooked.name));
+        assert!(
+            slowest_moving <= moving_at_most,
+            "{}: back {slowest_moving} ticks on a moving pose",
+            cooked.name
+        );
+        assert_eq!(grouped, groups_pinned, "{}'s bodies by group (torso, arms, legs)", cooked.name);
     }
 }
 

@@ -99,21 +99,28 @@ impl DeathFall {
             Some(hit) => (Vec3::new(hit.push.x, 0.0, hit.push.y), usize::from(hit.weight.min(2)), hit.side),
             None => (Vec3::NEG_Z, 0, Side::Front),
         };
-        let turn = frame_of(world_from_model).rotation;
-        let across = quat_rotate(turn, push);
-        let across = Vec3::new(across.x, 0.0, across.z);
-        let length = across.length();
-        let along = if length > 1e-6 { across / length } else { Vec3::ZERO };
-        let twist = match side {
-            Side::Left => -self.twist,
-            Side::Right => self.twist,
-            Side::Front | Side::Behind => 0.0,
-        };
+        let (along, twist) = blow_in_world(push, side, world_from_model, self.twist);
         RagdollThrow {
             velocity: along * self.push[weight] + Vec3::Y * self.lift[weight],
             spin: Vec3::Y.cross(along) * self.tip[weight] + Vec3::Y * twist,
         }
     }
+}
+
+/// A blow's push (in the model's space, facing its +Z, its left +X) turned into the world at
+/// `world_from_model` and laid flat, as a unit direction (zero for no push), and `twist` turning away from a
+/// blow from either side (rad/s about up): what a death fall's throw and a powered reaction's strike share.
+pub(super) fn blow_in_world(push: Vec3, side: Side, world_from_model: &Mat4, twist: f32) -> (Vec3, f32) {
+    let across = quat_rotate(frame_of(world_from_model).rotation, push);
+    let across = Vec3::new(across.x, 0.0, across.z);
+    let length = across.length();
+    let along = if length > 1e-6 { across / length } else { Vec3::ZERO };
+    let twist = match side {
+        Side::Left => -twist,
+        Side::Right => twist,
+        Side::Front | Side::Behind => 0.0,
+    };
+    (along, twist)
 }
 
 #[cfg(test)]

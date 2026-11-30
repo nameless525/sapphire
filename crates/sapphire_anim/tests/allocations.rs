@@ -606,8 +606,57 @@ fn a_ragdoll_allocates_nothing_once_it_is_made() {
     }
 }
 
+/// A powered reaction's start, its drives fed a moving target each frame, a second blow, its pose written,
+/// and its letting loose into a fall, over reactions started again and again (M6 A12).
+#[test]
+fn a_powered_ragdoll_allocates_nothing_once_it_is_made() {
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let mut pose = CharacterPose::new(cooked, &[], &[], Vec::new());
+    let profile = RagdollProfile::humanoid(cooked, &bones).expect("a humanoid's ragdoll");
+    let mut ragdoll = Ragdoll::new(&profile, &pose).expect("a valid profile");
+    let mut ground = RagdollGround::new();
+    ground.push(RagdollShape::Plane { normal: Vec3::Y, offset: 0.0 });
+    let rest = pose.rest().to_vec();
+    let mut target = rest.clone();
+    let reactions = sapphire_anim::ragdoll::RagdollReactions::shipped();
+    let (sum, counts) = alloc::count_in_scope(|| {
+        let mut sum = 0.0;
+        for frame in 0..1_200_u32 {
+            let place = Mat4::from_translation(Vec3::new(0.0, 0.05, frame as f32 * 0.01));
+            if frame % 120 == 0 {
+                ragdoll.start_powered((&rest, &rest, 1.0 / 60.0), &place, &place, reactions.drives());
+                ragdoll.strike(Vec3::new(0.0, 0.0, -3.0), Vec3::Y);
+            }
+            if frame % 120 == 40 {
+                ragdoll.strike(Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO);
+            }
+            if frame % 240 == 100 {
+                ragdoll.throw(Vec3::new(0.5, 0.0, -1.0), Vec3::X * -1.5);
+            }
+            target[1].rotation = Quat::from_rotation_x(0.01 * (frame % 30) as f32);
+            if ragdoll.is_powered() {
+                ragdoll.drive_toward(&target, &place);
+            }
+            let quality =
+                if frame % 2 == 0 { RagdollQuality::DESKTOP_HIGH } else { RagdollQuality::MOBILE_LOW };
+            let work = ragdoll.update(1.0 / 60.0, &ground, quality);
+            ragdoll.write_pose(pose.locals_mut());
+            pose.finish();
+            sum += pose.model()[0].translation.y + ragdoll.off_target().0 + work.contacts as f32 * 1e-6;
+        }
+        sum
+    });
+    assert!(sum.is_finite());
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "{counts:?}");
+    }
+}
+
 /// What making a humanoid's ragdoll and its ground costs (M6 A11): a fight keeps four a kind of enemy, not
-/// one a fighter, by these bytes: 25,062 in 12 blocks and 9,728 on aarch64, held under 40 KiB together.
+/// one a fighter, by these bytes: 27,084 in 19 blocks (25,062 in 12 before M6 A12's drives) and 9,728 on
+/// aarch64, held under 40 KiB together.
 #[test]
 fn a_humanoid_ragdoll_and_its_ground_cost_what_they_say() {
     let (skeleton, bones) = humanoid::humanoid(0);

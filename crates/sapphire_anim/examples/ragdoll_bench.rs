@@ -13,7 +13,10 @@
 //! it hard (6 m/s and 8 rad/s) in 1/15 s frames, a hitch's, at Desktop-High's and a phone's, to price
 //! what a long frame takes. Reports each case's lowest median across rounds, the median round's 99th
 //! percentile and the worst frame of any round, and, by count, which no timing moves: bodies a ragdoll,
-//! sub-steps a frame (on average and at most), and contacts and joint solves a sub-step. It leaves out
+//! sub-steps a frame (on average and at most), and contacts and joint solves a sub-step. Then the powered
+//! arm (M6 A12): the humanoid standing on the floor, struck by the shipped heavy blow from in front and driven
+//! back to its rest pose for [`POWERED_FRAMES`] frames (a reaction's count and hand-back), at the same
+//! qualities and rates, each frame's drive, step and pose written timed. It leaves out
 //! what the stage adds: gathering the ground from the physics world (on a start and whenever a frame's
 //! reach leaves what it gathered) and finishing the pose; and its ground is planes and boxes, no mesh's
 //! triangles.
@@ -22,10 +25,12 @@
 
 use std::time::Duration;
 
+use sapphire_anim::ragdoll::RagdollReactions;
 use sapphire_anim::{
-    CharacterPose, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape, Skeleton, Transform,
+    CharacterPose, HitTaken, Ragdoll, RagdollGround, RagdollProfile, RagdollQuality, RagdollShape, Skeleton,
+    Transform,
 };
-use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_math::{Mat4, Quat, Vec2, Vec3};
 use sapphire_time::Stopwatch;
 
 #[path = "../tests/humanoid/mod.rs"]
@@ -48,6 +53,43 @@ const CASES: [Case; 6] = [
     ("desktop-high, 1/15 s frames, thrown hard", RagdollQuality::DESKTOP_HIGH, 1.0 / 15.0, HARD, HARD_SPIN),
     ("mobile, 1/15 s frames, thrown hard", RagdollQuality::MOBILE_LOW, 1.0 / 15.0, HARD, HARD_SPIN),
 ];
+
+/// How many frames a powered reaction is timed for: the shipped count from the blow and the hand-back, at
+/// 60 Hz.
+const POWERED_FRAMES: usize = 26;
+
+/// A powered case: its name, its quality and its frame's length.
+const POWERED: [(&str, RagdollQuality, f32); 4] = [
+    ("powered, desktop-high, 60 Hz", RagdollQuality::DESKTOP_HIGH, 1.0 / 60.0),
+    ("powered, desktop-low, 60 Hz", RagdollQuality::DESKTOP_LOW, 1.0 / 60.0),
+    ("powered, mobile, 60 Hz", RagdollQuality::MOBILE_HIGH, 1.0 / 60.0),
+    ("powered, mobile, 30 Hz", RagdollQuality::MOBILE_LOW, 1.0 / 30.0),
+];
+
+/// One powered reaction at `quality` in `frame`-long frames: every frame's time, pushed onto `times`.
+fn reel(
+    ragdoll: &mut Ragdoll,
+    rest: &[Transform],
+    ground: &RagdollGround,
+    (quality, frame): (RagdollQuality, f32),
+    times: &mut Vec<Duration>,
+    locals: &mut [Transform],
+) {
+    let reactions = RagdollReactions::shipped();
+    let place = Mat4::from_translation(Vec3::new(0.0, 0.05, 0.0));
+    ragdoll.start_powered((rest, rest, frame), &place, &place, reactions.drives());
+    let hit = HitTaken::new(Vec2::new(0.0, 1.0), None, 2, 0.0).expect("a hit");
+    let blow = reactions.strike(&hit, &place);
+    ragdoll.strike(blow.velocity, blow.spin);
+    let frames = (POWERED_FRAMES as f32 / (frame * 60.0)).round() as usize;
+    for _ in 0..frames {
+        let stopwatch = Stopwatch::start();
+        ragdoll.drive_toward(rest, &place);
+        ragdoll.update(frame, ground, quality);
+        ragdoll.write_pose(locals);
+        times.push(stopwatch.elapsed());
+    }
+}
 
 /// What one quality's drops counted, over every frame that moved.
 #[derive(Default)]
@@ -165,6 +207,30 @@ fn main() {
             counted.most_contacts,
             counted.joint_solves as f64 / substeps,
             counted.contact_solves as f64 / substeps,
+        );
+    }
+    let _ = RagdollReactions::shipped();
+    for (name, quality, frame) in POWERED {
+        let (mut median, mut worst) = (Duration::MAX, Duration::ZERO);
+        highs.clear();
+        for _ in 0..rounds {
+            times.clear();
+            reel(&mut ragdoll, &rest, &ground, (quality, frame), &mut times, &mut locals);
+            times.sort_unstable();
+            let at = |share: usize| times[(times.len() - 1) * share / 100];
+            median = median.min(at(50));
+            highs.push(at(99));
+            worst = worst.max(at(100));
+        }
+        highs.sort_unstable();
+        let micros = |time: Duration| time.as_secs_f64() * 1e6;
+        println!(
+            "  {name} (at least {} iterations): median {:.2} µs (lowest round), p99 {:.2} µs (median round), worst {:.2} µs (any round), {} frames",
+            quality.iterations.max(2),
+            micros(median),
+            micros(highs[highs.len() / 2]),
+            micros(worst),
+            times.len(),
         );
     }
 }

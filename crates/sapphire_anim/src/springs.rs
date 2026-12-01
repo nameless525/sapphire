@@ -273,6 +273,26 @@ pub enum SpringEntry {
     Settle,
 }
 
+/// How the clothes' clearance spreads a solve over the ticks of its interval (M6 J1b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClearanceSchedule {
+    /// Each part weighed by what it was measured to cost, the strands taken apart from their neighbours,
+    /// and an interval begun after a cut spread at a cut's costs, over as many ticks as hold each to the
+    /// interval's own heaviest and one strand more; on the phones the chain on the entry's tick, the
+    /// residual and the face's locks on the next. Every tier's.
+    #[default]
+    Even,
+    /// J1's, to the bit: H5's weights, the strands in order, a cut's strands all on the interval's
+    /// second tick, and the phones' chain on the entry's frame beside the interval's own first tick, whose
+    /// strands' tick follows on the next frame. Only the probe's arm (`--spring-schedule j1`).
+    J1,
+    /// [`Self::Even`] with the phones' chain spread over the entry's tick and the next: about half the
+    /// entry's frame on Mobile-Low, but a strand on the second tick lies as the animation put it on the
+    /// cut's drawn frame. A look trade for the maintainer, priced by `fight-springs-chain`'s arm
+    /// (`--spring-schedule split`); the same as [`Self::Even`] on a seeded tier.
+    SplitChain,
+}
+
 /// How a quality tier runs springs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringQuality {
@@ -449,12 +469,15 @@ pub struct ClearanceQuality {
     pub near: f32,
     /// Beyond this it holds what it last solved, at the cost of writing it.
     pub far: f32,
+    /// How a solve spreads over its interval.
+    pub schedule: ClearanceSchedule,
 }
 
 impl ClearanceQuality {
     /// Every frame out to 12 m and every other tick out to 24 m: Desktop-High's until M6 J1, and what
     /// `--spring-interval 1` gives a fight.
-    pub const FULL: Self = Self { close: 0.0, interval: 1, near: 12.0, far: 24.0 };
+    pub const FULL: Self =
+        Self { close: 0.0, interval: 1, near: 12.0, far: 24.0, schedule: ClearanceSchedule::Even };
     /// Desktop-High's candidate (M6 J1), the arm `fight-springs-interval` prices against [`Self::FULL`],
     /// which Desktop-High ships until it passes its kill line: every frame in a close-up, out to 4 m (the look-dev shots of the body
     /// and nearer, and a cut-in's stand), every second tick out to 12 m, where a fight's camera stands,
@@ -1009,6 +1032,8 @@ pub struct SpringBones {
     /// Ticks between the clearance's solves, `None` to hold what it last solved
     /// ([`Self::set_clearance_interval`]).
     clearance_interval: Option<u32>,
+    /// How the clearance spreads a solve ([`Self::set_clearance_schedule`]).
+    clearance_schedule: ClearanceSchedule,
     /// Sheets of its chains worn as cloth ([`Self::set_cloth`]).
     cloth: Option<Box<cloth::Cloth>>,
 
@@ -1292,6 +1317,7 @@ impl SpringBones {
             resting: false,
             clearance: None,
             clearance_interval: Some(1),
+            clearance_schedule: ClearanceSchedule::Even,
             cloth: None,
             pace: SpringPace::Lead,
             entry: SpringEntry::Seed,
@@ -1326,6 +1352,7 @@ impl SpringBones {
     #[must_use]
     pub fn with_clearance(mut self, clearance: Option<HeroineClearance>) -> Self {
         self.clearance = clearance.map(|clearance| clearance.0);
+        self.set_clearance_schedule(self.clearance_schedule);
         self
     }
 
@@ -1396,6 +1423,21 @@ impl SpringBones {
     /// ([`ClearanceQuality::interval_at`]). A character with no clearance ignores it.
     pub fn set_clearance_interval(&mut self, interval: Option<u32>) {
         self.clearance_interval = interval;
+    }
+
+    /// Spreads the clearance's solves as `schedule` says from its next interval ([`ClearanceSchedule`],
+    /// M6 J1b).
+    pub fn set_clearance_schedule(&mut self, schedule: ClearanceSchedule) {
+        self.clearance_schedule = schedule;
+        if let Some(clearance) = &mut self.clearance {
+            clearance.set_schedule(schedule);
+        }
+    }
+
+    /// How the clearance spreads its solves.
+    #[must_use]
+    pub fn clearance_schedule(&self) -> ClearanceSchedule {
+        self.clearance_schedule
     }
 
     /// Enters as `entry` says from now on ([`SpringEntry`]): seeded, as the desktops do; seeded with the
@@ -1500,6 +1542,7 @@ impl SpringBones {
         }
         self.substeps = other.substeps;
         self.clearance_interval = other.clearance_interval;
+        self.set_clearance_schedule(other.clearance_schedule);
         for (rate, swing) in self.rates.iter_mut().zip(&self.swings) {
             *rate = Rate::new(swing.drag, self.substeps);
         }

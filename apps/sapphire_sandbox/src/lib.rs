@@ -298,6 +298,10 @@
 //!   `SpringEntry`): seeded, as the desktops do; seeded but solving the garment, its axes and the strands on
 //!   a reset's frame, as the phones do; or settled by solving the clothes' clearance whole on the entry's
 //!   frame and again on the first tick of its interval, as before J1. A cut-in's stand always settles.
+//! - `--spring-schedule shipped|j1|split` (with `--arena`, `dev` builds): how a fight's clothes' clearance
+//!   spreads a solve over its interval (M6 J1b, `ClearanceSchedule`): as every tier ships, by measured costs
+//!   with a cut's interval spread at a cut's costs; as J1 did, to the bit, for `fight-springs-worst`'s
+//!   control; or with the phones' chain over the entry's tick and the next, for `fight-springs-chain`.
 //! - `--anim-levels on|off` and `--anim-jobs on|off` (with `--arena`): whether a fight's crowd is posed less
 //!   often far off and not at all out of sight, and whether it's posed in jobs, both on by default (M5 C1).
 //!   Neither moves anything the simulation reads; the fight bench's animation rows compare them.

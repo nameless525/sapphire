@@ -1675,6 +1675,7 @@ mod tests {
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"
+                                || arg == "--spring-schedule"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

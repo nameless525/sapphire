@@ -30,7 +30,7 @@ use game_ui::hud::{HudMode, HudOptions};
 use sapphire_render::RaiseStaging;
 use sapphire_stage::StreamerWalk;
 use sapphire_stage::anim_graph::GraphScript;
-use sapphire_stage::animate::SpringEntry;
+use sapphire_stage::animate::{ClearanceSchedule, SpringEntry};
 use sapphire_stage::audio::CueOption;
 use sapphire_stage::debug_shapes::DebugDrawDemo;
 use sapphire_stage::faces::{FaceLayout, MaterialOverrides};
@@ -68,6 +68,7 @@ Common options:
   --spring-interval <ticks> Ticks between the clothes' clearance solves, not the tier's
   --spring-close <meters>   Out to where the clothes' clearance solves every frame
   --spring-entry seed|chain|settle How springs enter: seeded, the chain solved, or settled
+  --spring-schedule shipped|j1|split The clearance's spread: shipped, J1's, or the chain over two ticks (dev)
   --spring-wind on|off      Whether hair and cloth lean into the wind field's air
   --light-latch off|<frames> The shadows' latch on the key light's steps, not the tier's
   --look-dev <scene>        Select a look-development scene
@@ -562,6 +563,11 @@ pub(crate) struct Options {
     /// settled by solving the clothes' clearance whole, as before J1, for J1's probe of the entry's frame.
     /// Presentation only. The tier's unless it says. Needs `--arena`.
     pub spring_entry: Option<SpringEntry>,
+    /// `--spring-schedule shipped|j1|split` (`dev` builds): how a fight's clothes' clearance spreads a solve
+    /// over its interval (`ClearanceSchedule`, M6 J1b): as every tier ships; as J1 did, to the bit, for
+    /// `fight-springs-worst`'s control; or with the phones' chain over the entry's tick and the next, for
+    /// `fight-springs-chain`'s look trade. Presentation only. Shipped unless it says. Needs `--arena`.
+    pub spring_schedule: Option<ClearanceSchedule>,
     /// `--anim-levels on|off`: whether a fight's crowd is posed less often far off and not at all out of
     /// sight (M5 C1). On unless it says off. Needs `--arena`.
     pub anim_levels: Option<bool>,
@@ -1740,6 +1746,19 @@ impl Options {
                         }
                     });
                 }
+                "--spring-schedule" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the clearance's schedule, which only `dev` builds change (`--features dev`)"
+                        ));
+                    }
+                    options.spring_schedule = Some(match value(name)?.as_str() {
+                        "shipped" => ClearanceSchedule::Even,
+                        "j1" => ClearanceSchedule::J1,
+                        "split" => ClearanceSchedule::SplitChain,
+                        other => return Err(format!("{name} expects shipped, j1 or split, got {other:?}")),
+                    });
+                }
                 "--spring-floor" => {
                     options.spring_floor = Some(match value("--spring-floor")?.as_str() {
                         "on" => true,
@@ -2647,6 +2666,9 @@ impl Options {
         }
         if options.spring_entry.is_some() && options.arena.is_none() {
             return Err("--spring-entry sets how a fight's springs enter: it needs --arena".to_owned());
+        }
+        if options.spring_schedule.is_some() && options.arena.is_none() {
+            return Err("--spring-schedule spreads a fight's clothes' solves: it needs --arena".to_owned());
         }
         if options.spring_floor.is_some()
             && options.clip.is_none()

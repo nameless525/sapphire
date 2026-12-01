@@ -10,7 +10,7 @@ use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Affine3A, Quat, Vec3};
 use underarm::Underarm;
 
-use super::{CharacterPose, Frame, Placed, SpringEntry};
+use super::{CharacterPose, ClearanceSchedule, Frame, Placed, SpringEntry};
 use crate::Bind;
 
 const CELL: f32 = 0.01;
@@ -20,6 +20,21 @@ const GARMENT_MARGIN: f32 = 0.012;
 const RELEASE_HALF_LIFE: f32 = 4.0; // Presentation ticks.
 const CLEAR: f32 = 0.0008;
 const MAX_TURN_PER_TICK: f32 = 4.5;
+/// The most a strand turns from what it held in one solve across a cut, and in one in an entry's window
+/// ([`Since::Window`]), in degrees.
+const CUT_TURN: f32 = 28.0;
+
+/// What a strand's solve takes as having passed since it last solved ([`choose`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Since {
+    /// A cut: no time, and a search of every turn up to [`CUT_TURN`].
+    Cut,
+    /// Its ticks, turning at most [`MAX_TURN_PER_TICK`] a tick.
+    Ticks(f32),
+    /// Its ticks since an entry, in the entry's window ([`Clearance::lying_in`]): a steady solve's search, at a
+    /// cut's reach.
+    Window(f32),
+}
 const LOOKAHEAD_TICKS: f32 = 2.0;
 /// A solve's parts, in the order a frame takes them ([`Clearance::parts`]): the garment posed, its
 /// envelope's three axes, the forecast envelope's three, then each strand, the residual and the face's
@@ -28,18 +43,49 @@ const POSE: usize = 0;
 const AXES: usize = 1;
 const AHEAD_AXES: usize = 4;
 const STRANDS: usize = 7;
-/// What each part of a solve costs, in µs (H5's probe of the walk on Desktop-Low, release, on the M5):
-/// what [`Spread`] balances, by their ratios. Posing the garment is mostly the underarm's relief; a face
-/// lock's includes its share of the face's field. M4 H7 made most parts cheaper (posing about 74, an
-/// axis 62 to 100, a strand 20, the residual 174, a face lock 84) but left these as they are: which
-/// tick a part falls on decides what it reads, so weighing them again would move the poses of every
-/// tier with an interval.
-const POSE_COST: u32 = 212;
-const AXIS_COST: u32 = 111;
-const AHEAD_AXIS_COST: u32 = 105;
-const STRAND_COST: u32 = 6;
-const RESIDUAL_COST: u32 = 303;
-const FACE_LOCK_COST: u32 = 131;
+/// The ticks a reset entry's chain takes on the phones ([`SpringEntry::Chain`], M6 J1b): the entry's own,
+/// so no strand lies through the shirt on the entry's frame. Two would halve the entry's frame on
+/// Mobile-Low, but a strand on the second tick lies as the animation put it on the drawn frame of the cut
+/// (`cutin-phone`: 65,991 pixels, the hair through the shirt down the heroine's back), a look trade left
+/// to the maintainer.
+const CHAIN_TICKS: u32 = 1;
+/// The ticks [`ClearanceSchedule::SplitChain`]'s chain takes: the entry's and the next.
+const SPLIT_CHAIN_TICKS: u32 = 2;
+
+/// What each part of a solve costs, in µs: what [`Spread`] balances, by their ratios.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Costs {
+    /// Posing the garment, mostly the underarm's relief.
+    pose: u32,
+    axis: u32,
+    /// An axis of the forecast envelope, which forecasts only under 4 ticks.
+    ahead_axis: u32,
+    strand: u32,
+    residual: u32,
+    /// A face lock, with its share of the face's field.
+    lock: u32,
+}
+
+impl Costs {
+    /// H5's probe of the walk on Desktop-Low (release, on the M5), which J1 spread by
+    /// ([`ClearanceSchedule::J1`]): M4 H7 made most parts cheaper but left these as they were, since which
+    /// tick a part falls on decides what it reads.
+    const H5: Self = Self { pose: 212, axis: 111, ahead_axis: 105, strand: 6, residual: 303, lock: 131 };
+    /// The district fight's walk on Desktop-Low traced part by part (M6 J1b, release, on the M5 at a load
+    /// of about 6): posing 87, an axis 87 where the strands read it in the same update and 143 rastered
+    /// whole, a strand 24 on average (2 to 71: most of it the strands lying on the shirt), the residual
+    /// 196 and a face lock 160. H5's had the strands at a quarter of this and the locks at less than
+    /// their share, so a tick with every strand on it, or every lock, read 0.45 to 0.49 ms against
+    /// Desktop-Low's 0.5.
+    const MEASURED: Self =
+        Self { pose: 87, axis: 110, ahead_axis: 110, strand: 24, residual: 196, lock: 160 };
+    /// The same walk's parts in their first solve after a cut (M6 J1b): a strand searches every turn it
+    /// may take, so one lying on the shirt costs 300 to 520 and the twelve 196 each on average; the
+    /// residual (73) and the face's locks (2) have no history to carry, and the forecast envelope isn't
+    /// posed, so its axes cost nothing.
+    const ACROSS_A_CUT: Self =
+        Self { pose: 87, axis: 110, ahead_axis: 0, strand: 196, residual: 73, lock: 2 };
+}
 /// A part's pending ticks start here at a cut ([`Clearance::enter`]): from here on it has not solved since
 /// one, so its next solve takes no time as having passed, as across a cut, while the ticks it has waited
 /// still count past it (M6 J1).
@@ -478,6 +524,16 @@ pub(super) struct Clearance {
     phase: u32,
     /// The tick of its interval each part solves on.
     spread: Spread,
+    /// What [`Self::spread`] was fitted for: its interval and schedule.
+    fitted: Option<(u32, ClearanceSchedule)>,
+    /// How it spreads a solve ([`Self::set_schedule`]).
+    schedule: ClearanceSchedule,
+    /// The spread of an interval begun with strands that haven't solved since a cut, at a cut's costs,
+    /// which runs instead of [`Self::spread`] while `entering` (M6 J1b, [`Self::begin`]).
+    entry_spread: Spread,
+    entering: bool,
+    /// An entry's spread not yet ordered by what its strands need ([`Self::deepest_first`]).
+    ranking: bool,
 }
 
 /// Where a solve's parts fall in its interval, each on one tick, so that no tick carries much more than
@@ -496,17 +552,17 @@ struct Spread {
 
 impl Spread {
     fn new(parts: usize) -> Self {
-        // Room for the longest interval a tier runs (the phones' 16 past `near`, M6 J1), so fitting any
-        // allocates nothing once the fit is made.
-        let mut loads = Vec::with_capacity(16);
+        // Room for the longest interval a tier runs (the phones' 16 past `near`, M6 J1), and twice it for
+        // an entry's ([`Clearance::begin`]), so fitting any allocates nothing once the fit is made.
+        let mut loads = Vec::with_capacity(32);
         loads.push(0);
         Self { interval: 1, ticks: vec![0; parts], loads }
     }
 
-    /// Spreads the parts over `interval` ticks by `cost`, those not `free` in order: the least load a
-    /// tick must take for them all to fit, filling the ticks in turn with the ordered parts, then each
-    /// free part on the lightest tick.
-    fn fit(&mut self, interval: u32, cost: impl Fn(usize) -> u32, free: impl Fn(usize) -> bool) {
+    /// Spreads the parts over `interval` ticks by `cost`: the least load a tick must take for them all to
+    /// fit, filling the ticks in turn with the `ordered` parts in their order, then each `free` part on
+    /// the lightest tick. Every part is in one of the two.
+    fn fit(&mut self, interval: u32, ordered: &[usize], free: &[usize], cost: impl Fn(usize) -> u32) {
         let interval = interval.max(1);
         self.interval = interval;
         self.loads.clear();
@@ -514,7 +570,7 @@ impl Spread {
         let fits = |capacity: u32, ticks: &mut [u32], loads: &mut [u32]| {
             loads.fill(0);
             let mut tick = 0;
-            for part in (0..ticks.len()).filter(|&part| !free(part)) {
+            for &part in ordered {
                 let cost = cost(part);
                 if loads[tick] > 0 && loads[tick] + cost > capacity {
                     tick += 1;
@@ -525,7 +581,7 @@ impl Spread {
                 loads[tick] += cost;
                 ticks[part] = tick as u32;
             }
-            for part in (0..ticks.len()).filter(|&part| free(part)) {
+            for &part in free {
                 let (tick, &load) =
                     loads.iter().enumerate().min_by_key(|&(_, &load)| load).expect("an interval has a tick");
                 if load + cost(part) > capacity {
@@ -552,6 +608,60 @@ impl Spread {
         let fitted = fits(least, &mut self.ticks, &mut self.loads);
         debug_assert!(fitted, "a solve's parts fit {least} a tick");
     }
+
+    /// Spreads `ordered` over `ticks` ticks by `cost`, as [`Self::fit`] does, and `rest` on the tick after
+    /// them: an interval one tick longer.
+    fn fit_then(&mut self, ticks: u32, ordered: &[usize], rest: &[usize], cost: impl Fn(usize) -> u32) {
+        let ticks = ticks.max(1);
+        self.fit(ticks, ordered, &[], |part| if rest.contains(&part) { 0 } else { cost(part) });
+        self.interval = ticks + 1;
+        self.loads.push(rest.iter().map(|&part| cost(part)).sum());
+        for &part in rest {
+            self.ticks[part] = ticks;
+        }
+    }
+
+    /// Spreads `ordered` then `rest` as [`Self::fit_then`] does, over the fewest ticks up to `2 × interval
+    /// − 1` that keep each of `ordered`'s ticks to `most`. Best effort: where no length does, it keeps the
+    /// longest. Says whether it kept to `most`.
+    fn fit_within(
+        &mut self,
+        interval: u32,
+        ordered: &[usize],
+        rest: &[usize],
+        cost: impl Fn(usize) -> u32,
+        most: u32,
+    ) -> bool {
+        let longest = (2 * interval).saturating_sub(1).max(1);
+        for ticks in 1..=longest {
+            self.fit_then(ticks, ordered, rest, &cost);
+            if self.loads[..ticks as usize].iter().all(|&load| load <= most) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What the heaviest tick of its interval carries.
+    fn heaviest(&self) -> u32 {
+        self.loads.iter().copied().max().unwrap_or_default()
+    }
+}
+
+/// `count` strands' parts as a schedule packs them: in order for [`ClearanceSchedule::J1`]; for
+/// [`ClearanceSchedule::Even`] in bit-reversed order (0, 8, 4, 2, 10, 6, 1, 9, … of twelve), so that
+/// neighbouring strands, which lie on the shirt together and cost most together, fall on different
+/// ticks wherever a spread puts more than one tick's worth of strands (M6 J1b).
+fn strand_order(count: usize, schedule: ClearanceSchedule) -> impl Iterator<Item = usize> {
+    let width = count.next_power_of_two();
+    let bits = width.trailing_zeros();
+    (0..width)
+        .map(move |rank| match schedule {
+            ClearanceSchedule::J1 => rank,
+            _ if bits == 0 => rank,
+            _ => rank.reverse_bits() >> (usize::BITS - bits),
+        })
+        .filter(move |&strand| strand < count)
 }
 
 impl Clearance {
@@ -762,6 +872,11 @@ impl Clearance {
             last: None,
             phase: 0,
             spread: Spread::new(parts),
+            fitted: None,
+            schedule: ClearanceSchedule::Even,
+            entry_spread: Spread::new(parts),
+            entering: false,
+            ranking: false,
         })
     }
 
@@ -794,23 +909,101 @@ impl Clearance {
         (1 << self.residual_part()) - 1
     }
 
-    /// What a part of the solve costs at `interval`, for [`Spread`] to balance. The forecast envelope's
-    /// axes cost nothing where the interval is too long for a forecast, and a part absent nothing.
-    fn cost(&self, part: usize, interval: u32) -> u32 {
+    /// What a part of the solve costs at `interval` by `costs`, for [`Spread`] to balance. The forecast
+    /// envelope's axes cost nothing where the interval is too long for a forecast, and a part absent
+    /// nothing.
+    fn cost(&self, part: usize, interval: u32, costs: &Costs) -> u32 {
         match part {
-            POSE => POSE_COST,
-            AXES..AHEAD_AXES => AXIS_COST,
+            POSE => costs.pose,
+            AXES..AHEAD_AXES => costs.axis,
             AHEAD_AXES..STRANDS => {
                 if interval < 4 {
-                    AHEAD_AXIS_COST
+                    costs.ahead_axis
                 } else {
                     0
                 }
             }
-            _ if part < self.residual_part() => STRAND_COST,
-            _ if part == self.residual_part() => self.residual.as_ref().map_or(0, |_| RESIDUAL_COST),
-            _ => self.short_face.as_ref().map_or(0, |_| FACE_LOCK_COST),
+            _ if part < self.residual_part() => costs.strand,
+            _ if part == self.residual_part() => self.residual.as_ref().map_or(0, |_| costs.residual),
+            _ => self.short_face.as_ref().map_or(0, |_| costs.lock),
         }
+    }
+
+    /// Every part's cost at `interval` by `costs`.
+    fn costs(&self, interval: u32, costs: &Costs) -> [u32; 32] {
+        let mut each = [0; 32];
+        for (part, cost) in each.iter_mut().enumerate().take(self.pending.len()) {
+            *cost = self.cost(part, interval, costs);
+        }
+        each
+    }
+
+    /// The parts that read what parts before them solve, in the order a spread packs them: the garment
+    /// posed, its envelopes' axes, the strands in the schedule's order ([`strand_order`]) and the residual.
+    /// How many there are, and the face's locks after them, which read only the strands and go anywhere
+    /// after them.
+    fn order(&self) -> ([usize; 32], usize) {
+        let mut order = [0; 32];
+        let parts = (POSE..STRANDS)
+            .chain(strand_order(self.strands.len(), self.schedule).map(Self::strand_part))
+            .chain(std::iter::once(self.residual_part()))
+            .chain(self.face_part(0)..self.pending.len());
+        let mut count = 0;
+        for (slot, part) in order.iter_mut().zip(parts) {
+            *slot = part;
+            count += 1;
+        }
+        (order, count - (self.pending.len() - self.face_part(0)))
+    }
+
+    /// Spreads its solve over `interval` as its schedule weighs the parts ([`Spread::fit`]).
+    fn fit(&mut self, interval: u32) {
+        let costs = match self.schedule {
+            ClearanceSchedule::Even | ClearanceSchedule::SplitChain => Costs::MEASURED,
+            ClearanceSchedule::J1 => Costs::H5,
+        };
+        let costs = self.costs(interval, &costs);
+        let (order, ordered) = self.order();
+        let parts = self.pending.len();
+        self.spread.fit(interval, &order[..ordered], &order[ordered..parts], |part| costs[part]);
+        self.fitted = Some((interval, self.schedule));
+    }
+
+    /// Begins an interval at `interval`: on [`ClearanceSchedule::Even`], one begun with strands that haven't
+    /// solved since a cut takes [`Self::entry_spread`] until it ends (M6 J1b). It spreads the parts the
+    /// strands read and the strands at a cut's costs, as evenly as their order allows, over the fewest
+    /// ticks that keep each to the interval's own heaviest tick and one strand more (at most twice the
+    /// interval, less a tick), then the residual and the face's locks on the tick after. A strand's first
+    /// solve after a cut searches every turn it may take, several times a steady one, so the twelve on
+    /// one tick, as the interval's own spread puts them, were Desktop-Low's worst frame. A chained entry
+    /// ([`SpringEntry::Chain`]) puts them on [`CHAIN_TICKS`] instead, the entry's own tick, and the rest on
+    /// the tick after: J1's chain, without the interval's own strands' tick due again on the next frame.
+    fn begin(&mut self, interval: u32, entry: SpringEntry) {
+        self.phase = 0;
+        self.ranking = false;
+        let cut = (0..self.strands.len()).any(|strand| self.pending[Self::strand_part(strand)] >= CUT);
+        self.entering = self.schedule != ClearanceSchedule::J1 && cut;
+        if !self.entering {
+            return;
+        }
+        let costs = self.costs(interval, &Costs::ACROSS_A_CUT);
+        let (order, ordered) = self.order();
+        let (chain, rest) = order[..self.pending.len()].split_at(ordered - 1);
+        let cost = |part: usize| costs[part];
+        if entry == SpringEntry::Chain {
+            let ticks =
+                if self.schedule == ClearanceSchedule::SplitChain { SPLIT_CHAIN_TICKS } else { CHAIN_TICKS };
+            self.entry_spread.fit_then(ticks, chain, rest, cost);
+            return;
+        }
+        let most = self.spread.heaviest() + Costs::ACROSS_A_CUT.strand;
+        self.entry_spread.fit_within(interval, chain, rest, cost, most);
+        self.ranking = true;
+    }
+
+    /// Spreads its solve as `schedule` says from the next interval it fits ([`ClearanceSchedule`]).
+    pub(super) fn set_schedule(&mut self, schedule: ClearanceSchedule) {
+        self.schedule = schedule;
     }
 
     pub(super) fn reset(&mut self) {
@@ -865,8 +1058,9 @@ impl Clearance {
     /// Each part's first solve takes the time slept after a wake, as a settled entry's would, or no time
     /// across a cut, so it goes where a cut's solve puts it at once. A part too far away to solve before
     /// then eases in when it does. With `chain` ([`SpringEntry::Chain`]) an entry that holds nothing, a reset
-    /// rather than a wake, also solves the garment, its axes and the strands on its frame, so no strand lies
-    /// as the animation put it. Says what it solved, as [`Self::update`].
+    /// rather than a wake, also solves the garment, its axes and the strands on its frame ([`Self::begin`];
+    /// beside the interval's first tick on [`ClearanceSchedule::J1`]), so no strand lies as the animation
+    /// put it. Says what it solved, as [`Self::update`].
     pub(super) fn enter(
         &mut self,
         pose: &mut CharacterPose,
@@ -884,15 +1078,19 @@ impl Clearance {
         }
         self.held.fill(0.0);
         self.last = None;
-        let chain = if chain && reset { self.chain_parts() } else { 0 };
-        self.solve(pose, ticks, 0.0, interval, SpringEntry::Seed, chain)
+        // J1's chain solves beside the interval's first tick. The shipped schedule's entry spread puts the
+        // whole chain on the entry's tick and the rest on the next ([`Self::begin`]); `SplitChain` the chain
+        // over the entry's tick and the next.
+        let also =
+            if chain && reset && self.schedule == ClearanceSchedule::J1 { self.chain_parts() } else { 0 };
+        let entry = if chain { SpringEntry::Chain } else { SpringEntry::Seed };
+        self.solve(pose, ticks, 0.0, interval, entry, also)
     }
 
     /// Solves every part over `elapsed`, `None` across a cut.
     fn solve_all(&mut self, pose: &mut CharacterPose, elapsed: Option<f32>) -> (u32, bool) {
         self.pending.fill(0.0);
-        let due = self.every_part();
-        self.run(pose, due, |_| elapsed);
+        let due = self.run(pose, self.every_part(), |_| elapsed);
         self.solved(due);
         (due.count_ones(), true)
     }
@@ -952,7 +1150,7 @@ impl Clearance {
             }
             Some(interval) => self.due(ticks.floor() as i64, interval, entry) | also,
         };
-        self.run(pose, due, |pending| (pending < CUT).then_some(pending as f32));
+        let due = self.run(pose, due, |pending| (pending < CUT).then_some(pending as f32));
         self.solved(due);
         (due.count_ones(), due != 0 && due == self.every_part())
     }
@@ -960,19 +1158,20 @@ impl Clearance {
     /// The parts due at `tick`, a bit each: those on the ticks of `interval` this update reaches from
     /// where the last left off. An interval runs to its end before the next begins, so its parts solve
     /// in their order even where a frame draws more than one tick, and its last frame leaves any ticks
-    /// over. One a whole interval late solves every part and begins the next. The first update at an
+    /// over. One a whole interval late solves every part and begins the next (an entry's spread, which
+    /// runs longer, ends at its own end like any). The first update at an
     /// interval (after an entry, a return to the lead or a new fit) begins one on `tick`, solving that
     /// tick's parts, or, for an entry settled by solving, solves every part and begins the next at the
     /// tick after.
     fn due(&mut self, tick: i64, interval: u32, entry: SpringEntry) -> u32 {
-        if self.spread.interval != interval {
-            let mut costs = [0; 32];
-            for (part, cost) in costs.iter_mut().enumerate().take(self.pending.len()) {
-                *cost = self.cost(part, interval);
+        if self.fitted != Some((interval, self.schedule)) {
+            self.fit(interval);
+            // An interval already begun begins again at its first tick. An entry's spread runs on to its end
+            // instead: begun again by a lead straddling a band's edge, its later ticks' strands never came
+            // round until starved, and then all on one tick, the swap back's spike again (M6 J1b).
+            if self.last.is_some() && !self.entering {
+                self.begin(interval, entry);
             }
-            let residual = self.residual_part();
-            self.spread.fit(interval, |part| costs[part], |part| part > residual);
-            self.phase = 0;
         }
         let ticks = match self.last {
             None if entry == SpringEntry::Settle => {
@@ -982,7 +1181,7 @@ impl Clearance {
             }
             // The interval's first tick, as if the last update had ended the one before on the tick before.
             None => {
-                self.phase = 0;
+                self.begin(interval, entry);
                 1
             }
             Some(last) => tick - last,
@@ -991,23 +1190,36 @@ impl Clearance {
             return 0;
         }
         self.last = Some(tick);
+        let spread = if self.entering { &self.entry_spread } else { &self.spread };
+        let length = spread.interval;
+        // Late by the interval, not an entry spread's length: a phone's two ticks a frame over the chain's
+        // two would otherwise solve the whole on the frame after a cut.
         if ticks >= i64::from(interval) {
             self.phase = 0;
+            self.entering = false;
             return self.every_part();
         }
         let from = self.phase;
-        let to = (from + ticks as u32).min(interval);
-        self.phase = if to == interval { 0 } else { to };
+        let to = (from + ticks as u32).min(length);
         let mut due = 0;
-        for (part, &at) in self.spread.ticks.iter().enumerate() {
+        for (part, &at) in spread.ticks.iter().enumerate() {
             if (from..to).contains(&at) {
                 due |= 1 << part;
             }
         }
+        // The end of an entry's interval begins the interval's own at the tick after.
+        self.phase = if to == length { 0 } else { to };
+        let entering = self.entering;
+        self.entering &= to < length;
         // A part held two whole intervals is due whatever its tick: an interval begun again every frame or
         // two (a lead straddling a band's edge, leaving and coming back, waking at a frustum's edge) would
-        // otherwise never reach the parts on its later ticks (M6 J1).
-        let starved = 2.0 * f64::from(interval);
+        // otherwise never reach the parts on its later ticks (M6 J1). An entry's spread, kept as the interval
+        // shortens, starves by its own length instead: at the shorter interval's it would bring every strand
+        // left on its later ticks due at once (M6 J1b).
+        let mut starved = 2.0 * f64::from(interval);
+        if entering {
+            starved = starved.max(f64::from(length));
+        }
         for (part, &held) in self.held.iter().enumerate() {
             if held >= starved {
                 due |= 1 << part;
@@ -1083,7 +1295,7 @@ impl Clearance {
     /// drawn since it last solved, and writes what the others last solved, as offsets on the pose as it
     /// is now. Parts go in order, so a strand solved here sees this frame's envelopes if they solved,
     /// and the residual and the face this frame's strands.
-    fn run(&mut self, pose: &mut CharacterPose, due: u32, elapsed: impl Fn(f64) -> Option<f32>) {
+    fn run(&mut self, pose: &mut CharacterPose, mut due: u32, elapsed: impl Fn(f64) -> Option<f32>) -> u32 {
         // Posing the garment moves no joint, so the chest's frame stands through it.
         let chest_from_model = pose.model()[self.chest].inverse();
         match take(&mut self.pending, due, POSE, &elapsed) {
@@ -1106,6 +1318,23 @@ impl Clearance {
                 self.ahead_garment.refit_axis(axis, whole);
             }
         }
+        // An entry's strands take the spread's ticks deepest in first, once the garment and its three axes
+        // have posed since the entry: at interval 8 the spread puts the last axis on its second tick, and a
+        // tile from before the cut would rank by where the shirt was.
+        let ranked = self.ranking && self.entering && (POSE..AHEAD_AXES).all(|part| self.pending[part] < CUT);
+        if ranked {
+            self.ranking = false;
+            due = self.deepest_first(pose, chest_from_model, due);
+        }
+        // The entry's window: on each later tick of an entry's spread, a strand not solved since the entry
+        // that lies in as it holds solves now, as a steady solve over the ticks since the entry at a cut's
+        // reach ([`Self::lying_in`]).
+        let window = if self.entering && !ranked { self.lying_in(pose, chest_from_model, due) } else { 0 };
+        for index in (0..self.strands.len()).filter(|&index| window & 1 << index != 0) {
+            let part = Self::strand_part(index);
+            self.pending[part] -= CUT;
+            due |= 1 << part;
+        }
         let chest = Frame::of(&pose.model()[self.chest]);
         let forecast = self.forecast;
         let predict = |now: Vec3, before: Vec3| now + ((now - before) * forecast).clamp_length_max(0.07);
@@ -1113,30 +1342,10 @@ impl Clearance {
         for (index, strand) in self.strands.iter_mut().enumerate() {
             let joint = strand.joints[0];
             if let Some(elapsed) = take(&mut self.pending, due, Self::strand_part(index), &elapsed) {
-                let pivot =
-                    |joint: usize| chest_from_model.transform_point3(pose.model()[joint].translation.into());
-                let last = *strand.joints.last().expect("has a joint");
-                // Its pivots, root to tail: the joints, then a cut tail's point.
-                let tip = strand
-                    .tip
-                    .map(|tip| chest_from_model.transform_point3(pose.model()[last].transform_point3(tip)));
-                let pivots = || strand.joints.iter().map(|&joint| pivot(joint)).chain(tip);
-                let root = pivot(joint);
-                let end = tip.unwrap_or_else(|| pivot(last));
-                let Some(along) = (end - root).try_normalize() else { continue };
-                self.probes.clear();
-                self.probes.extend(
-                    strand
-                        .samples
-                        .iter()
-                        .map(|p| p.split(pose.model(), chest_from_model, root, &strand.joints)),
-                );
-                for (a, b) in pivots().zip(pivots().skip(1)) {
-                    for sample in 1..=6 {
-                        let at = a.lerp(b, sample as f32 / 6.0);
-                        self.probes.push(Probe { fixed: root, rotating: at - root, radius: 0.002 });
-                    }
-                }
+                let Some(along) = strand_probes(strand, pose.model(), chest_from_model, &mut self.probes)
+                else {
+                    continue;
+                };
                 self.ahead_probes.clear();
                 if forecast > 0.0 {
                     self.ahead_probes.extend(self.probes.iter().zip(&strand.previous_probes).map(
@@ -1149,7 +1358,15 @@ impl Clearance {
                 }
                 strand.previous_probes.clear();
                 strand.previous_probes.extend_from_slice(&self.probes);
-                let excursion = elapsed.map_or(0.55, |dt| (dt.min(2.0) * MAX_TURN_PER_TICK).to_radians());
+                let since = match elapsed {
+                    None => Since::Cut,
+                    Some(dt) if window & 1 << index != 0 => Since::Window(dt),
+                    Some(dt) => Since::Ticks(dt),
+                };
+                let excursion = match since {
+                    Since::Ticks(dt) => (dt.min(2.0) * MAX_TURN_PER_TICK).to_radians(),
+                    Since::Cut | Since::Window(_) => 0.55,
+                };
                 let filter = |probe: &Probe, garment: &Garment, limbs: &[Placed]| {
                     let point = probe.fixed + strand.relief.rotation * probe.rotating;
                     let margin = excursion * probe.rotating.length() + probe.radius + GARMENT_MARGIN;
@@ -1162,6 +1379,9 @@ impl Clearance {
                 self.ahead_probes.retain(|probe| filter(probe, &self.ahead_garment, &self.ahead_limbs));
                 // Take the outer locks around the sleeve as it moves from back to front.
                 // The forward edge of the upper arm is about 4 cm ahead of its pivot.
+                let pivot =
+                    |joint: usize| chest_from_model.transform_point3(pose.model()[joint].translation.into());
+                let pivots = || strand_pivots(strand, pose.model(), chest_from_model);
                 let route = strand.shoulder_route.map(|arm| {
                     let middle = pivots()
                         .nth((strand.joints.len() + usize::from(strand.tip.is_some())) / 2 - 1)
@@ -1170,7 +1390,7 @@ impl Clearance {
                     Vec3::new(strand.side, 0.3, fore)
                 });
                 strand.relief =
-                    choose(strand.relief, elapsed, along, strand.side, strand.front, route, |rotation| {
+                    choose(strand.relief, since, along, strand.side, strand.front, route, |rotation| {
                         let current =
                             penetration(rotation, &mut self.garment, &self.posed_limbs, &self.probes);
                         let ahead = penetration(
@@ -1208,6 +1428,57 @@ impl Clearance {
             });
             face.apply(pose, &self.strands, elapsed);
         }
+        due
+    }
+
+    /// Orders an entry's spread by what its strands need: each strand not solved since the cut, by how
+    /// deep it lies in the garment just posed and the arms as the animation put it (the solver's own
+    /// measure, [`penetration`]), takes the spread's strand ticks deepest first, so a strand through the
+    /// shirt solves on the entry's first ticks and one lying clear waits. The ticks are the same, so the
+    /// loads are. Says what is due now, as `due` with its strands so ordered.
+    fn deepest_first(&mut self, pose: &CharacterPose, chest_from_model: Affine3A, due: u32) -> u32 {
+        let count = self.strands.len();
+        let mut depths = [0.0; 32];
+        let mut cut = 0;
+        for (index, strand) in self.strands.iter().enumerate() {
+            if self.pending[Self::strand_part(index)] < CUT {
+                continue;
+            }
+            cut |= 1 << index;
+            if strand_probes(strand, pose.model(), chest_from_model, &mut self.probes).is_some() {
+                depths[index] =
+                    penetration(strand.relief.rotation, &mut self.garment, &self.posed_limbs, &self.probes);
+            }
+        }
+        let strands = (1 << count) - 1;
+        let ticks = &mut self.entry_spread.ticks[STRANDS..STRANDS + count];
+        let ordered = deepest_first(ticks, &depths[..count], cut, due >> STRANDS & strands);
+        due & !(strands << STRANDS) | ordered << STRANDS
+    }
+
+    /// The entry's window (M6 J1b): the strands not solved since the entry, nor due now, that lie in the
+    /// shirt or an arm as they hold, by the solver's own measure ([`penetration`]) at all, a bit each. Where
+    /// the entry's own tick solves a strand at all (Desktop-High's band, interval 2), [`Self::deepest_first`]
+    /// puts each such strand on it; where it solves none (intervals 4 and 8: Desktop-Low, and Desktop-High
+    /// past 12 m), such a strand is drawn as the animation put it on the entry's frame, as under J1, and this
+    /// takes it on the next. On each later tick of the entry's spread this takes any the animation moves
+    /// into the shirt, so none waits for its own tick. Any span past the entry's frame counts (the entry's
+    /// own frame holds exactly [`CUT`]), and nothing is measured past the window.
+    fn lying_in(&mut self, pose: &CharacterPose, chest_from_model: Affine3A, due: u32) -> u32 {
+        let mut lying = 0;
+        for (index, strand) in self.strands.iter().enumerate() {
+            let part = Self::strand_part(index);
+            if due & 1 << part != 0 || self.pending[part] <= CUT {
+                continue;
+            }
+            if strand_probes(strand, pose.model(), chest_from_model, &mut self.probes).is_some()
+                && penetration(strand.relief.rotation, &mut self.garment, &self.posed_limbs, &self.probes)
+                    > 0.0
+            {
+                lying |= 1 << index;
+            }
+        }
+        lying
     }
 
     /// Poses the garment over `elapsed` ticks, in the chest's frame: the underarm's relief, the shirt
@@ -1274,6 +1545,74 @@ impl Clearance {
         }
         self.has_history = true;
     }
+}
+
+/// A strand's pivots in the chest's frame, root to tail: its joints, then a cut tail's point.
+fn strand_pivots(
+    strand: &Strand,
+    model: &[Affine3A],
+    chest_from_model: Affine3A,
+) -> impl Iterator<Item = Vec3> {
+    let last = *strand.joints.last().expect("has a joint");
+    let tip = strand.tip.map(|tip| chest_from_model.transform_point3(model[last].transform_point3(tip)));
+    strand
+        .joints
+        .iter()
+        .map(move |&joint| chest_from_model.transform_point3(model[joint].translation.into()))
+        .chain(tip)
+}
+
+/// Fills `probes` with a strand's, in the chest's frame: its samples, and six along each link between
+/// its pivots. Says which way it runs, root to tail, or `None` where it has no length.
+fn strand_probes(
+    strand: &Strand,
+    model: &[Affine3A],
+    chest_from_model: Affine3A,
+    probes: &mut Vec<Probe>,
+) -> Option<Vec3> {
+    let root = strand_pivots(strand, model, chest_from_model).next().expect("a strand has a joint");
+    let end = strand_pivots(strand, model, chest_from_model).last().expect("a strand has a joint");
+    let along = (end - root).try_normalize()?;
+    probes.clear();
+    probes.extend(strand.samples.iter().map(|p| p.split(model, chest_from_model, root, &strand.joints)));
+    let pivots = || strand_pivots(strand, model, chest_from_model);
+    for (a, b) in pivots().zip(pivots().skip(1)) {
+        for sample in 1..=6 {
+            let at = a.lerp(b, sample as f32 / 6.0);
+            probes.push(Probe { fixed: root, rotating: at - root, radius: 0.002 });
+        }
+    }
+    Some(along)
+}
+
+/// Gives the strands in `cut` (a bit each) the ticks they hold among them, by `depths` deepest first,
+/// and in their ticks' order where as deep, as [`Clearance::deepest_first`] orders an entry. Of `due`,
+/// the strands due now, as many as were stay due: the deepest, on the ticks they were due on. Every
+/// strand in `cut` lying in at all is due now besides, on the first of them, past the spread's bound, where
+/// any is due now: a strand through the shirt at the cut waits no frame where the entry's tick solves a strand
+/// at all, and the entry's window takes it on the next tick where it doesn't (M6 J1b).
+fn deepest_first(ticks: &mut [u32], depths: &[f32], cut: u32, due: u32) -> u32 {
+    let mut members = [0; 32];
+    let mut slots = [0; 32];
+    let mut count = 0;
+    for (strand, &tick) in ticks.iter().enumerate().filter(|&(strand, _)| cut & 1 << strand != 0) {
+        members[count] = strand;
+        slots[count] = tick;
+        count += 1;
+    }
+    let (members, slots) = (&mut members[..count], &mut slots[..count]);
+    slots.sort_unstable();
+    members.sort_by(|&a, &b| depths[b].total_cmp(&depths[a]).then(ticks[a].cmp(&ticks[b])));
+    let mut after = due & !cut;
+    let now = slots.first().copied().unwrap_or_default();
+    for (rank, (&strand, &slot)) in members.iter().zip(slots.iter()).enumerate() {
+        let through = due & cut != 0 && depths[strand] > 0.0;
+        ticks[strand] = if through { now } else { slot };
+        if through || rank < (due & cut).count_ones() as usize {
+            after |= 1 << strand;
+        }
+    }
+    after
 }
 
 /// A part's elapsed time if it's in `due`, taking its ticks pending: `None` if it holds.
@@ -1359,17 +1698,25 @@ fn limited_turn(from: Quat, to: Quat, degrees: f32) -> Quat {
 
 fn choose(
     previous: Relief,
-    elapsed: Option<f32>,
+    since: Since,
     along: Vec3,
     side: f32,
     front: f32,
     route: Option<Vec3>,
     mut depth: impl FnMut(Quat) -> (f32, f32),
 ) -> Relief {
+    let elapsed = match since {
+        Since::Cut => None,
+        Since::Ticks(dt) | Since::Window(dt) => Some(dt),
+    };
+    let reach = matches!(since, Since::Window(_));
     if elapsed == Some(0.0) {
         return previous;
     }
-    let limit = elapsed.map_or(28.0, |dt| dt.min(2.0) * MAX_TURN_PER_TICK);
+    let limit = match elapsed {
+        Some(dt) if !reach => dt.min(2.0) * MAX_TURN_PER_TICK,
+        _ => CUT_TURN,
+    };
     let fade = elapsed.map_or(0.0, |dt| (-dt / RELEASE_HALF_LIFE).exp2());
     let decayed = Quat::IDENTITY.slerp(previous.rotation, fade).normalize();
     let release = if degrees_between(decayed, Quat::IDENTITY) < 0.02 { Quat::IDENTITY } else { decayed };
@@ -1417,7 +1764,7 @@ fn choose(
         best_cost = hold_cost;
     }
     let previous_angle = degrees_between(previous.rotation, Quat::IDENTITY);
-    let wanted = (previous_angle + (present + ahead * 0.6) * 600.0 + 7.0).clamp(8.0, 28.0);
+    let wanted = (previous_angle + (present + ahead * 0.6) * 600.0 + 7.0).clamp(8.0, CUT_TURN);
     let heading = if previous.direction == Vec3::ZERO { preferred } else { previous.direction };
     let opposite = Vec3::new(side, 0.0, -front);
     let directions = [heading, preferred, Vec3::Z * front, Vec3::X * side, opposite, Vec3::NEG_Z * front];
@@ -1435,7 +1782,7 @@ fn choose(
         if elapsed.is_none() {
             // A cut can start with the strand already on the wrong side. Check intermediate
             // turns too, since the furthest turn may hit the other side of the sleeve.
-            for degrees in [4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0] {
+            for degrees in [4.0, 8.0, 12.0, 16.0, 20.0, 24.0, CUT_TURN] {
                 try_turn(direction, Relief::rotation(along, direction, degrees));
             }
         } else {
@@ -1602,18 +1949,18 @@ mod tests {
         let tip = Vec3::NEG_Y * 0.35;
         let forward = |q: Quat| ((0.060 - (q * tip).z).max(0.0), 0.0);
         let backward = |q: Quat| ((0.060 + (q * tip).z).max(0.0), 0.0);
-        let mut relief = choose(Relief::default(), None, Vec3::NEG_Y, 1.0, 1.0, None, forward);
+        let mut relief = choose(Relief::default(), Since::Cut, Vec3::NEG_Y, 1.0, 1.0, None, forward);
         assert!(forward(relief.rotation).0 < 0.004);
-        assert_eq!(choose(relief, Some(0.0), Vec3::NEG_Y, 1.0, 1.0, None, backward), relief);
+        assert_eq!(choose(relief, Since::Ticks(0.0), Vec3::NEG_Y, 1.0, 1.0, None, backward), relief);
         for tick in 0..25 {
             let old = relief.rotation;
-            relief = choose(relief, Some(0.25), Vec3::NEG_Y, 1.0, 1.0, None, backward);
+            relief = choose(relief, Since::Ticks(0.25), Vec3::NEG_Y, 1.0, 1.0, None, backward);
             assert!(degrees_between(old, relief.rotation) < 1.14, "tick {tick}");
         }
         assert!(backward(relief.rotation).0 < 0.004);
         for _ in 0..48 {
             let before = degrees_between(relief.rotation, Quat::IDENTITY);
-            relief = choose(relief, Some(1.0), Vec3::NEG_Y, 1.0, 1.0, None, |_| (0.0, 0.0));
+            relief = choose(relief, Since::Ticks(1.0), Vec3::NEG_Y, 1.0, 1.0, None, |_| (0.0, 0.0));
             assert!(degrees_between(relief.rotation, Quat::IDENTITY) <= before);
         }
         assert_eq!(relief.rotation, Quat::IDENTITY);
@@ -1625,7 +1972,7 @@ mod tests {
         let previous =
             Relief { direction: Vec3::NEG_Z, rotation: Relief::rotation(along, Vec3::NEG_Z, 18.0) };
         let route = Vec3::new(-1.0, 0.0, -0.5);
-        let next = choose(previous, Some(1.0), along, -1.0, -1.0, Some(route), |_| (0.0, 0.0));
+        let next = choose(previous, Since::Ticks(1.0), along, -1.0, -1.0, Some(route), |_| (0.0, 0.0));
         assert!((next.rotation * along).x < -0.02);
         assert!(degrees_between(previous.rotation, next.rotation) <= 4.501);
         assert!(degrees_between(Quat::IDENTITY, next.rotation) < 18.0);
@@ -1633,21 +1980,29 @@ mod tests {
 
     /// A solve's parts spread over the interval: those that read what others solve in order, so a strand
     /// never solves before the envelope it reads in the same interval, and the face's locks wherever is
-    /// lightest, no tick taking more than an even share and a part.
+    /// lightest, no tick taking more than an even share and a part. J1's weights spread as they did; the
+    /// measured ones take the strands apart from their neighbours (M6 J1b).
     #[test]
     fn a_solves_parts_spread_over_the_interval_in_order_as_evenly_as_order_allows() {
-        let heroine = |ahead: u32| -> Vec<u32> {
-            [POSE_COST]
+        let heroine = |costs: &Costs, interval: u32| -> Vec<u32> {
+            let ahead = if interval < 4 { costs.ahead_axis } else { 0 };
+            [costs.pose]
                 .into_iter()
-                .chain([AXIS_COST; 3])
+                .chain([costs.axis; 3])
                 .chain([ahead; 3])
-                .chain([STRAND_COST; 12])
-                .chain([RESIDUAL_COST])
-                .chain([FACE_LOCK_COST; LOCKS])
+                .chain([costs.strand; 12])
+                .chain([costs.residual])
+                .chain([costs.lock; LOCKS])
                 .collect()
         };
-        let ordered = Clearance::parts(12) - LOCKS;
-        let free = |part: usize| part >= ordered;
+        let parts = Clearance::parts(12);
+        let ordered = parts - LOCKS;
+        let order = |schedule| -> Vec<usize> {
+            (POSE..STRANDS)
+                .chain(strand_order(12, schedule).map(Clearance::strand_part))
+                .chain(ordered - 1..parts)
+                .collect()
+        };
         let loads = |spread: &Spread, costs: &[u32]| {
             let mut loads = vec![0; spread.interval as usize];
             for (&tick, &cost) in spread.ticks.iter().zip(costs) {
@@ -1655,24 +2010,80 @@ mod tests {
             }
             loads
         };
-        let mut spread = Spread::new(Clearance::parts(12));
-        let costs = heroine(AHEAD_AXIS_COST);
-        spread.fit(3, |part| costs[part], free);
+        let mut spread = Spread::new(parts);
+        let j1 = order(ClearanceSchedule::J1);
+        assert_eq!(j1, (0..parts).collect::<Vec<_>>());
+        let costs = heroine(&Costs::H5, 3);
+        spread.fit(3, &j1[..ordered], &j1[ordered..], |part| costs[part]);
         // The garment posed and its envelope; the forecast envelope, the strands and a face lock; the
         // residual and the other two.
         assert_eq!(loads(&spread, &costs), [545, 518, 565]);
         assert_eq!(spread.ticks[ordered..], [2, 1, 2]);
-        for interval in 1..=8 {
-            let costs = heroine(if interval < 4 { AHEAD_AXIS_COST } else { 0 });
-            spread.fit(interval, |part| costs[part], free);
-            assert!(spread.ticks[..ordered].is_sorted(), "{interval}: {:?}", spread.ticks);
-            let loads = loads(&spread, &costs);
-            let even = costs.iter().sum::<u32>().div_ceil(interval);
-            let most = *loads.iter().max().unwrap();
-            assert!(most < even.max(RESIDUAL_COST) + RESIDUAL_COST, "{interval}: {loads:?}");
+        let even = order(ClearanceSchedule::Even);
+        assert_eq!(
+            even[STRANDS..STRANDS + 12].iter().map(|&part| part - STRANDS).collect::<Vec<_>>(),
+            [0, 8, 4, 2, 10, 6, 1, 9, 5, 3, 11, 7]
+        );
+        for (weights, order) in [(Costs::H5, &j1), (Costs::MEASURED, &even)] {
+            for interval in 1..=8 {
+                let costs = heroine(&weights, interval);
+                spread.fit(interval, &order[..ordered], &order[ordered..], |part| costs[part]);
+                let packed: Vec<_> = order[..ordered].iter().map(|&part| spread.ticks[part]).collect();
+                assert!(packed.is_sorted(), "{interval}: {:?}", spread.ticks);
+                let loads = loads(&spread, &costs);
+                let share = costs.iter().sum::<u32>().div_ceil(interval);
+                let most = *loads.iter().max().unwrap();
+                let part = *costs.iter().max().unwrap();
+                assert!(most < share.max(part) + part, "{interval}: {loads:?}");
+            }
         }
-        spread.fit(1, |part| heroine(AHEAD_AXIS_COST)[part], free);
+        let costs = heroine(&Costs::MEASURED, 1);
+        spread.fit(1, &even[..ordered], &even[ordered..], |part| costs[part]);
         assert!(spread.ticks.iter().all(|&tick| tick == 0));
+        // Desktop-Low's interval by what the parts cost: no tick over 380 of the 1,381 a solve costs,
+        // where J1's spread put every strand on one tick and every lock on another.
+        let costs = heroine(&Costs::MEASURED, 4);
+        spread.fit(4, &even[..ordered], &even[ordered..], |part| costs[part]);
+        assert_eq!(loads(&spread, &costs), [307, 374, 380, 320]);
+        spread.fit(4, &j1[..ordered], &j1[ordered..], |part| heroine(&Costs::H5, 4)[part]);
+        assert_eq!(loads(&spread, &costs), [197, 508, 196, 480]);
+        // A swap back's entry, as `Clearance::begin` spreads it with the heroine's parts at each interval a
+        // Low or High tier runs her at: the chain at a cut's costs over the fewest ticks keeping each to the
+        // interval's heaviest tick and one cut strand, then the residual and the locks.
+        let mut entries = Vec::new();
+        for interval in [2, 4, 8] {
+            let steady = heroine(&Costs::MEASURED, interval);
+            spread.fit(interval, &even[..ordered], &even[ordered..], |part| steady[part]);
+            let most = spread.heaviest() + Costs::ACROSS_A_CUT.strand;
+            let costs = heroine(&Costs::ACROSS_A_CUT, interval);
+            let mut entry = Spread::new(parts);
+            let (chain, rest) = (&even[..ordered - 1], &even[ordered - 1..]);
+            let kept = entry.fit_within(interval, chain, rest, |part| costs[part], most);
+            let ticks = entry.interval as usize - 1;
+            let heaviest = entry.loads[..ticks].iter().copied().max().unwrap();
+            assert!(kept && heaviest <= most, "{interval}: {:?} over {most}", entry.loads);
+            entries.push((interval, ticks, heaviest, most));
+        }
+        // (The interval, the entry's ticks before the residual's and the locks', the heaviest, the bound.)
+        assert_eq!(entries, [(2, 3, 980, 1063), (4, 7, 417, 576), (8, 8, 392, 393)]);
+    }
+
+    /// An entry's strands take its ticks deepest first, and every strand lying in at all solves on the
+    /// entry's tick, past the bound; the clear ones keep the spread's ticks in their order, and a strand
+    /// solved since the cut keeps its tick (M6 J1b).
+    #[test]
+    fn an_entrys_strands_solve_deepest_first() {
+        let mut ticks = [0, 0, 1, 1, 2, 2, 3];
+        let depths = [0.0, 0.5, 0.0, 0.2, 0.9, 0.0, 1.0];
+        let due = deepest_first(&mut ticks, &depths, 0b011_1111, 0b000_0011);
+        assert_eq!(ticks, [1, 0, 2, 0, 0, 2, 3], "the seventh solved since the cut");
+        assert_eq!(due, 0b001_1010, "the three lying in, on the first tick");
+        let mut ticks = [0, 0, 1, 1];
+        assert_eq!(deepest_first(&mut ticks, &[0.0, 0.0, 0.0, 0.3], 0b1111, 0), 0, "none due, none now");
+        assert_eq!(ticks, [0, 1, 1, 0]);
+        let mut ticks = [0, 0, 1, 1];
+        assert_eq!(deepest_first(&mut ticks, &[0.0; 4], 0b1111, 0b0011), 0b0011);
+        assert_eq!(ticks, [0, 0, 1, 1], "none through: the spread's own order");
     }
 
     /// A chest, and a strand hanging from it with a clearance turning it 24° off its pose and no
@@ -1757,8 +2168,237 @@ mod tests {
             last: None,
             phase: 0,
             spread: Spread::new(Clearance::parts(1)),
+            fitted: None,
+            schedule: ClearanceSchedule::Even,
+            entry_spread: Spread::new(Clearance::parts(1)),
+            entering: false,
+            ranking: false,
         };
         (pose, springs, frame, clearance)
+    }
+
+    /// [`turned_strand`]'s clearance with twelve strands, as the heroine has, each turned alike.
+    fn twelve_strands() -> (CharacterPose, Clearance) {
+        let (mut pose, _, _, mut clearance) = turned_strand();
+        let strand = clearance.strands[0].clone();
+        clearance.strands.resize(12, strand);
+        let parts = Clearance::parts(12);
+        clearance.pending = vec![0.0; parts];
+        clearance.held = vec![0.0; parts];
+        clearance.spread = Spread::new(parts);
+        clearance.entry_spread = Spread::new(parts);
+        let rest = turned_strand().0.locals()[1].rotation;
+        pose.locals_mut()[1].rotation = rest;
+        pose.finish();
+        (pose, clearance)
+    }
+
+    /// A swap back on the Low tiers (M6 J1b): an entry after a cut spreads its strands at a cut's costs,
+    /// so that, by the weights, no tick of the entry's interval carries more than the interval's own
+    /// heaviest tick and one strand's first solve; the phones' chain solves every strand on the entry's
+    /// tick. Each strand's first solve lands where a cut's whole solve would, and the interval's
+    /// own spread takes over after. J1's schedule put the twelve on one tick.
+    #[test]
+    fn a_swap_back_spreads_a_cuts_strands_and_lands_each_as_a_whole_solve_would() {
+        let parts = Clearance::parts(12);
+        let strands = || (0..12).map(Clearance::strand_part);
+        for (interval, entry, schedule) in [
+            (4, SpringEntry::Seed, ClearanceSchedule::Even),
+            (8, SpringEntry::Chain, ClearanceSchedule::Even),
+            (8, SpringEntry::Chain, ClearanceSchedule::SplitChain),
+            (4, SpringEntry::Seed, ClearanceSchedule::J1),
+        ] {
+            let what = format!("{entry:?} at {interval}, {schedule:?}");
+            let (pose, mut clearance) = twelve_strands();
+            let mut reference = twelve_strands().1;
+            reference.reset();
+            reference.solve_all(&mut pose.clone(), None);
+            clearance.set_schedule(schedule);
+            clearance.reset();
+            // The tick of the entry each part first solved on, and what each tick's solves weigh.
+            let mut first: Vec<Option<u32>> = vec![None; parts];
+            let mut loads = Vec::new();
+            for tick in 0..2 * interval {
+                let mut pose = pose.clone();
+                if tick == 0 {
+                    clearance.enter(&mut pose, 100.0, Some(interval), 0.0, entry == SpringEntry::Chain);
+                } else {
+                    clearance.update(&mut pose, f64::from(100 + tick), 1.0, Some(interval), entry);
+                }
+                let mut load = 0;
+                for part in (0..parts).filter(|&part| clearance.pending[part] == 0.0) {
+                    let costs = if first[part].is_none() { &Costs::ACROSS_A_CUT } else { &Costs::MEASURED };
+                    load += clearance.cost(part, interval, costs);
+                    first[part].get_or_insert(tick);
+                }
+                loads.push(load);
+            }
+            let on: Vec<_> = strands().map(|part| first[part].expect("every strand solves")).collect();
+            for (strand, whole) in clearance.strands.iter().zip(&reference.strands) {
+                assert_eq!(strand.relief, whole.relief, "{what}: as across the cut");
+            }
+            match (schedule, entry) {
+                (ClearanceSchedule::J1, _) => assert!(on.iter().all(|&tick| tick == on[0]), "{what}: {on:?}"),
+                (ClearanceSchedule::SplitChain, _) => {
+                    assert!(on.iter().all(|&tick| tick <= 1) && on.contains(&1), "{what}: {on:?}");
+                }
+                (_, SpringEntry::Chain) => assert!(on.iter().all(|&tick| tick == 0), "{what}: {on:?}"),
+                _ => {
+                    // This rig has no residual or face, so its interval's heaviest tick is lighter than the
+                    // heroine's (380): the entry runs to its longest, and the garment and its axes alone weigh
+                    // more than that and a strand.
+                    let garment =
+                        (POSE..AHEAD_AXES).map(|part| clearance.cost(part, 4, &Costs::ACROSS_A_CUT));
+                    let most = (clearance.spread.heaviest() + Costs::ACROSS_A_CUT.strand).max(garment.sum());
+                    assert!(loads.iter().all(|&load| load <= most), "{what}: {loads:?} over {most}");
+                    for tick in 0..2 * interval {
+                        assert!(on.iter().filter(|&&on| on == tick).count() <= 2, "{what}: {on:?}");
+                    }
+                    assert!(on.iter().max() < Some(&(2 * interval - 1)), "{what}: {on:?}");
+                    assert!(on.iter().filter(|&&tick| tick == on[0]).count() < 12, "{what}: {on:?}");
+                }
+            }
+            assert!(!clearance.entering, "{what}: the interval's own spread takes over");
+            // At two ticks a frame, as the phones draw, no frame after the entry solves the whole: the entry's
+            // spread ends at its own end, never late by its length.
+            let mut paced = twelve_strands().1;
+            paced.set_schedule(schedule);
+            paced.reset();
+            paced.enter(&mut pose.clone(), 100.0, Some(interval), 0.0, entry == SpringEntry::Chain);
+            for frame in 1..=interval {
+                let ticks = f64::from(100 + 2 * frame);
+                let (_, whole) = paced.update(&mut pose.clone(), ticks, 2.0, Some(interval), entry);
+                assert!(!whole, "{what}: frame {frame} solved the whole");
+            }
+        }
+    }
+
+    /// The entry's window (M6 J1b): after an entry's own tick, a strand not yet solved since the entry that
+    /// lies in as it holds (here an arm swung through the twelve) solves on the next tick, off its own,
+    /// turning out of it at a cut's reach; past the window the same arm moves no strand off its tick.
+    #[test]
+    fn an_entrys_window_solves_a_held_strand_lying_in_and_nothing_after() {
+        let arm = Placed { start: Vec3::new(-0.2, -0.2, 0.0), axis: Vec3::new(0.4, 0.0, 0.0), radius: 0.05 };
+        let solved = |clearance: &Clearance| -> Vec<bool> {
+            (0..12).map(|strand| clearance.pending[Clearance::strand_part(strand)] < CUT).collect()
+        };
+        let (pose, mut clearance) = twelve_strands();
+        clearance.reset();
+        clearance.enter(&mut pose.clone(), 100.0, Some(4), 0.0, false);
+        assert!(solved(&clearance).contains(&false), "the entry's spread holds strands past its tick");
+        let mut unarmed = twelve_strands().1;
+        unarmed.reset();
+        unarmed.enter(&mut pose.clone(), 100.0, Some(4), 0.0, false);
+        unarmed.update(&mut pose.clone(), 101.0, 1.0, Some(4), SpringEntry::Seed);
+        assert!(solved(&unarmed).contains(&false), "without the arm, strands wait for their ticks");
+        clearance.posed_limbs = vec![arm];
+        clearance.update(&mut pose.clone(), 101.0, 1.0, Some(4), SpringEntry::Seed);
+        assert!(clearance.entering, "still in the entry's spread");
+        assert!(
+            solved(&clearance).iter().all(|&solved| solved),
+            "each strand lying in solved on the tick after"
+        );
+        for strand in &clearance.strands {
+            assert!(
+                degrees_between(strand.relief.rotation, Quat::IDENTITY) > MAX_TURN_PER_TICK,
+                "turned out"
+            );
+        }
+
+        // Past the window, the same arm solves no strand off its tick.
+        let steady = |armed: bool| {
+            let (pose, mut clearance) = twelve_strands();
+            clearance.reset();
+            clearance.enter(&mut pose.clone(), 100.0, Some(4), 0.0, false);
+            for tick in 1..12 {
+                clearance.update(&mut pose.clone(), f64::from(100 + tick), 1.0, Some(4), SpringEntry::Seed);
+            }
+            assert!(!clearance.entering, "the window is over");
+            if armed {
+                clearance.posed_limbs = vec![arm];
+            }
+            clearance.update(&mut pose.clone(), 112.0, 1.0, Some(4), SpringEntry::Seed);
+            clearance.pending.iter().map(|&pending| pending == 0.0).collect::<Vec<_>>()
+        };
+        let parts = steady(true);
+        assert_eq!(parts, steady(false));
+        assert!(parts[STRANDS..STRANDS + 12].contains(&false), "some strand holds this tick");
+    }
+
+    /// The entry's window on a fractional tick (M6 J1b review 3): an entry drawn at 100.6 and a frame at
+    /// 101.4 (a span of 0.8) reach the interval's next tick, and the window takes every strand lying in on
+    /// that frame, not only on a whole tick past the entry.
+    #[test]
+    fn an_entrys_window_takes_a_fractional_first_tick() {
+        let arm = Placed { start: Vec3::new(-0.2, -0.2, 0.0), axis: Vec3::new(0.4, 0.0, 0.0), radius: 0.05 };
+        let (pose, mut clearance) = twelve_strands();
+        clearance.reset();
+        clearance.enter(&mut pose.clone(), 100.6, Some(4), 0.0, false);
+        let held = (0..12).filter(|&strand| clearance.pending[Clearance::strand_part(strand)] >= CUT).count();
+        assert!(held > 2, "the entry's spread holds strands past its tick");
+        for strand in 0..12 {
+            let pending = clearance.pending[Clearance::strand_part(strand)];
+            assert!(
+                pending == 0.0 || pending == CUT,
+                "the entry's own frame holds exactly the cut: {pending}"
+            );
+        }
+        clearance.posed_limbs = vec![arm];
+        clearance.update(&mut pose.clone(), 101.4, 0.8, Some(4), SpringEntry::Seed);
+        for strand in 0..12 {
+            assert!(clearance.pending[Clearance::strand_part(strand)] < CUT, "strand {strand} waited");
+        }
+    }
+
+    /// A window solve whose one turn a direction meets an arm on the far side (M6 J1b review 4): three
+    /// arms across the twelve strands, one through them and one each side of where a turn of `wanted` puts
+    /// them. The window's solves still end clear, by the halving between the release and the best turn,
+    /// where the tick's own two cut searches leave theirs a hair in.
+    #[test]
+    fn a_window_solve_against_an_arm_where_its_turn_lands() {
+        let (pose, mut clearance) = twelve_strands();
+        let chest_from_model = pose.model()[clearance.chest].inverse();
+        let strand = clearance.strands[0].clone();
+        let along =
+            strand_probes(&strand, pose.model(), chest_from_model, &mut clearance.probes).expect("a strand");
+        let root = clearance.probes[0].fixed;
+        let across = (Vec3::X - along * along.x).normalize();
+        let aside = along.cross(across);
+        let arm = |at: Vec3, radius| Placed { start: at - across * 0.2, axis: across * 0.4, radius };
+        // The strand's probes lie a sixth of its 35 cm apart: one arm through the third, and one each side
+        // where a turn of 28°, `wanted` for a strand this deep, puts the fifth.
+        let (sin, cos) = 28.0_f32.to_radians().sin_cos();
+        let fifth = 0.35 * 5.0 / 6.0;
+        let arms = [
+            arm(root + along * 0.175, 0.02),
+            arm(root + along * fifth * cos + aside * fifth * sin, 0.03),
+            arm(root + along * fifth * cos - aside * fifth * sin, 0.03),
+        ];
+        clearance.reset();
+        clearance.enter(&mut pose.clone(), 100.0, Some(4), 0.0, false);
+        let held: Vec<usize> =
+            (0..12).filter(|&strand| clearance.pending[Clearance::strand_part(strand)] >= CUT).collect();
+        let depth = |clearance: &mut Clearance, strand: usize| {
+            let held = clearance.strands[strand].clone();
+            strand_probes(&held, pose.model(), chest_from_model, &mut clearance.probes).expect("a strand");
+            penetration(
+                held.relief.rotation,
+                &mut clearance.garment,
+                &clearance.posed_limbs,
+                &clearance.probes,
+            )
+        };
+        clearance.posed_limbs = arms.to_vec();
+        assert!(depth(&mut clearance, held[0]) > CLEAR, "lying in as it holds");
+        clearance.update(&mut pose.clone(), 101.0, 1.0, Some(4), SpringEntry::Seed);
+        let windowed = |strand: &&usize| clearance.entry_spread.ticks[Clearance::strand_part(**strand)] > 1;
+        let by_window: Vec<usize> = held.iter().filter(windowed).copied().collect();
+        assert_eq!(by_window.len(), 10, "two on the tick's own, ten by the window");
+        for strand in by_window {
+            assert!(clearance.pending[Clearance::strand_part(strand)] < CUT, "strand {strand} solved");
+            let deep = depth(&mut clearance, strand);
+            assert!(deep < CLEAR, "strand {strand} left {deep} deep by the window");
+        }
     }
 
     #[test]
@@ -1822,10 +2462,11 @@ mod tests {
         assert_eq!(clearance.spread.ticks[..=strand], [0, 1, 2, 3, 3, 3, 3, 3]);
         assert_eq!(pending(&clearance), (0.0, 2.0));
         // Two ticks a frame: the axes on the first, then the last axis and the strand, the interval's
-        // tick left over; the next frame begins the next interval.
+        // tick left over; the next frame begins the next interval. (The last axis last solved at 11, with
+        // the others on the first tick of the interval of two.)
         update(&mut clearance, 14.0, 2.0, Some(4));
         assert_eq!(pending(&clearance), (2.0, 4.0));
-        assert_eq!(clearance.pending[AXES + 2], 4.0);
+        assert_eq!(clearance.pending[AXES + 2], 3.0);
         update(&mut clearance, 16.0, 2.0, Some(4));
         assert_eq!(pending(&clearance), (4.0, 0.0));
         update(&mut clearance, 18.0, 2.0, Some(4));
@@ -1852,9 +2493,10 @@ mod tests {
 
     /// A seeded entry (M6 J1) solves only its interval's first tick, the garment posed, with the strand
     /// holding what it held: nothing turns on the entry's frame but what a tick's share of the solve
-    /// does. The strand solves on its own tick, and its first solve after a cut goes where a cut's whole
-    /// solve would, and after a wake where one over the time slept would. An entry settled by solving
-    /// solves every part on its frame, and again on the first update at the interval.
+    /// does. The strand solves on its own tick (after a cut, its tick of the entry's spread, M6 J1b), and
+    /// its first solve after a cut goes where a cut's whole solve would, and after a wake where one over
+    /// the time slept would. An entry settled by solving solves every part on its frame, and again on the
+    /// first update at the interval.
     #[test]
     fn a_seeded_entry_solves_its_intervals_first_tick_and_each_part_on_its_own() {
         let strand = Clearance::strand_part(0);
@@ -1874,7 +2516,9 @@ mod tests {
             clearance.update(&mut pose, ticks, 1.0, Some(4), SpringEntry::Seed)
         };
         let relief = |clearance: &Clearance| clearance.strands[0].relief;
-        for (wake, elapsed) in [(None, None), (Some(6.0), Some(9.0))] {
+        // After a cut the entry's spread puts the strand on its second tick; after a wake, the interval's
+        // own puts it on its last.
+        for (wake, elapsed, on) in [(None, None, 1), (Some(6.0), Some(9.0), 3)] {
             let mut entering = turned_strand().3;
             if wake.is_some() {
                 entering.sleep();
@@ -1886,11 +2530,12 @@ mod tests {
             assert!(parts > 0 && parts < Clearance::parts(1) as u32 && !whole, "{parts} parts");
             assert_eq!((entering.spread.ticks[POSE], entering.spread.ticks[strand]), (0, 3));
             assert_eq!(relief(&entering), held, "the strand holds what it held");
-            for ticks in [9.0, 10.0] {
+            assert_eq!(entering.entering, wake.is_none(), "a cut's entry takes its own spread");
+            for ticks in (1..on).map(|tick| 8.0 + f64::from(tick)) {
                 assert!(!update(&mut entering, ticks).1);
                 assert_eq!(relief(&entering), held);
             }
-            update(&mut entering, 11.0);
+            update(&mut entering, 8.0 + f64::from(on));
             assert_ne!(relief(&entering), held, "{wake:?}");
             assert_eq!(
                 relief(&entering),
@@ -1900,13 +2545,20 @@ mod tests {
             assert_eq!(entering.pending[strand], 0.0);
         }
         // Solving the chain: a reset's entry turns the strand out on its frame, where a cut's whole solve
-        // puts it; a wake's holds what it held, seeded.
+        // puts it, on either schedule; a wake's holds what it held, seeded.
         let mut reference = turned_strand().3;
         reference.solve_all(&mut posed(), None);
-        let mut chained = turned_strand().3;
-        let (parts, _) = chained.enter(&mut posed(), 8.0, Some(4), 0.0, true);
-        assert!(parts >= chained.chain_parts().count_ones(), "{parts}");
-        assert_eq!(relief(&chained), relief(&reference), "the chain lands as across the cut");
+        for schedule in [ClearanceSchedule::Even, ClearanceSchedule::J1] {
+            let mut chained = turned_strand().3;
+            chained.set_schedule(schedule);
+            let (parts, _) = chained.enter(&mut posed(), 8.0, Some(4), 0.0, true);
+            assert!(parts >= chained.chain_parts().count_ones(), "{schedule:?}: {parts}");
+            assert_eq!(
+                relief(&chained),
+                relief(&reference),
+                "{schedule:?}: the chain lands as across the cut"
+            );
+        }
         let mut woken = turned_strand().3;
         woken.sleep();
         let held = relief(&woken);
@@ -1998,5 +2650,56 @@ mod tests {
         }
         assert!(!solved.is_empty() && solved.windows(2).all(|pair| pair[1] - pair[0] <= 8), "{solved:?}");
         assert!(solved[0] <= 8, "{solved:?}");
+    }
+
+    /// A swap back with the lead straddling Desktop-Low's band edge, 4 and 8 by turns every tick (M6 J1b):
+    /// the entry's spread runs on to its end across the changes, so its strands still solve two a tick at
+    /// most, each once, rather than starving and then landing together as the swap back's spike.
+    #[test]
+    fn an_entry_across_interval_changes_keeps_its_spread() {
+        let parts = Clearance::parts(12);
+        let (pose, mut clearance) = twelve_strands();
+        clearance.reset();
+        let mut first: Vec<Option<u32>> = vec![None; parts];
+        for tick in 0..16 {
+            let interval = if tick % 2 == 0 { 4 } else { 8 };
+            let mut pose = pose.clone();
+            if tick == 0 {
+                clearance.enter(&mut pose, 100.0, Some(interval), 0.0, false);
+            } else {
+                clearance.update(&mut pose, f64::from(100 + tick), 1.0, Some(interval), SpringEntry::Seed);
+            }
+            for part in (0..parts).filter(|&part| clearance.pending[part] == 0.0) {
+                first[part].get_or_insert(tick);
+            }
+        }
+        let on: Vec<_> = (0..12).map(|strand| first[Clearance::strand_part(strand)]).collect();
+        assert!(on.iter().all(Option::is_some), "{on:?}");
+        for tick in 0..16 {
+            assert!(on.iter().filter(|&&on| on == Some(tick)).count() <= 2, "{on:?}");
+        }
+
+        // An entry begun at 4 kept as the interval shortens to 2 (Desktop-High's band, the camera closing
+        // inside 12 m, M6 J1b review 8): it starves by its own length, so the strands on its later ticks
+        // still come on them, never all at once on the fourth.
+        let (pose, mut clearance) = twelve_strands();
+        clearance.reset();
+        let mut first: Vec<Option<u32>> = vec![None; parts];
+        for tick in 0..16 {
+            let mut pose = pose.clone();
+            if tick == 0 {
+                clearance.enter(&mut pose, 100.0, Some(4), 0.0, false);
+            } else {
+                clearance.update(&mut pose, f64::from(100 + tick), 1.0, Some(2), SpringEntry::Seed);
+            }
+            for part in (0..parts).filter(|&part| clearance.pending[part] == 0.0) {
+                first[part].get_or_insert(tick);
+            }
+        }
+        let on: Vec<_> = (0..12).map(|strand| first[Clearance::strand_part(strand)]).collect();
+        assert!(on.iter().all(Option::is_some), "{on:?}");
+        for tick in 0..16 {
+            assert!(on.iter().filter(|&&on| on == Some(tick)).count() <= 2, "4 then 2: {on:?}");
+        }
     }
 }

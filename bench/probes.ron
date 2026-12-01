@@ -1029,6 +1029,53 @@
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
                 settles: ["F5"],
             ),
+            // J1b: the Low tiers' worst secondary-motion frame, `fight-springs-entry`'s fight with the clothes'
+            // clearance spread as every tier ships it (`shipped`: by measured costs, a cut's interval at a cut's
+            // costs, the phones' chain whole on the entry's frame) against J1's to the bit (`j1`: H5's weights and the
+            // twelve strands' first solves after the swap back on one tick, the control, B9's 1.37 to 1.77 ms).
+            // The done when reads `shipped`'s worst secondary-motion frame in the CPU phase, on a frame whose
+            // CSV row says `core` = `p`: under 0.5 ms on Desktop-Low and 1.0 on Mobile-Low.
+            (
+                name: "fight-springs-worst",
+                about: "the district's fight on the Low tiers with the clothes' clearance spread as shipped against as J1 spread it",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "j1", args: ["--spring-schedule", "j1"]),
+                    (name: "shipped", args: ["--spring-schedule", "shipped"]),
+                ],
+                rows: ["secondary motion", "cpu frame", "animation and ik"],
+                settles: ["J1b"],
+            ),
+            // The phones' chain on the entry's tick (shipped) against over it and the next (`split`): the
+            // look trade J1b left the maintainer, `split` halving the entry's frame by the weights while the
+            // cut's drawn frame shows a strand through the shirt (`cutin-phone`).
+            (
+                name: "fight-springs-chain",
+                about: "the district's fight on Mobile-Low with the phones' chain solved on the entry's tick against over it and the next",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["mobile-low"],
+                frames: Count(1600),
+                read: [Cpu],
+                trace: true,
+                variants: [
+                    (name: "shipped", args: ["--spring-schedule", "shipped"]),
+                    (name: "split", args: ["--spring-schedule", "split"]),
+                ],
+                rows: ["secondary motion", "cpu frame", "animation and ik"],
+                settles: ["J1b"],
+            ),
         ],
     ),
 )

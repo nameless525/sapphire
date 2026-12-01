@@ -799,9 +799,14 @@ pub(crate) fn set_motion_tier(scene: &mut Scene, tier: TierId, options: &Options
 
 /// `tier`'s springs as the options change them, or `None` where they don't: the clothes' clearance solved
 /// every `--spring-interval` ticks near the camera, close-ups too unless `--spring-close` gives a band to
-/// solve every frame in (M6 B9, J1), and springs entering as `--spring-entry` says (M6 J1).
+/// solve every frame in (M6 B9, J1), springs entering as `--spring-entry` says (M6 J1), and the clearance
+/// spreading a solve as `--spring-schedule` says (M6 J1b).
 fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::animate::SpringQuality> {
-    if options.spring_interval.is_none() && options.spring_close.is_none() && options.spring_entry.is_none() {
+    if options.spring_interval.is_none()
+        && options.spring_close.is_none()
+        && options.spring_entry.is_none()
+        && options.spring_schedule.is_none()
+    {
         return None;
     }
     let mut quality = sapphire_stage::animate::spring_quality(tier);
@@ -814,6 +819,9 @@ fn motion_quality(tier: TierId, options: &Options) -> Option<sapphire_stage::ani
     }
     if let Some(entry) = options.spring_entry {
         quality.entry = entry;
+    }
+    if let Some(schedule) = options.spring_schedule {
+        quality.clearance.schedule = schedule;
     }
     Some(quality)
 }
@@ -854,7 +862,7 @@ mod tests {
     /// `--spring-close` puts one back: the interval arms of J1's probe (M6 J1).
     #[test]
     fn the_spring_options_pace_the_tiers_clearance() {
-        use sapphire_stage::animate::{SpringEntry, spring_quality};
+        use sapphire_stage::animate::{ClearanceSchedule, SpringEntry, spring_quality};
         let fight = ["--bench", "1", "--arena", "--replay", "a"];
         let quality = |tier, args: &[&str]| motion_quality(tier, &options(&[&fight[..], args].concat()));
         assert!(quality(TierId::DesktopHigh, &[]).is_none(), "the tier's own");
@@ -868,6 +876,27 @@ mod tests {
         let entered = quality(TierId::MobileLow, &["--spring-entry", "settle"]).unwrap();
         assert_eq!((entered.clearance, entered.entry), (low.clearance, SpringEntry::Settle));
         assert_eq!(low.entry, SpringEntry::Chain, "the phones solve the chain on a reset");
+        // J1's schedule, the control of `fight-springs-worst` (M6 J1b), in `dev` builds alone.
+        if cfg!(feature = "dev") {
+            let shipped = quality(TierId::DesktopLow, &["--spring-schedule", "shipped"]).unwrap();
+            let j1 = quality(TierId::DesktopLow, &["--spring-schedule", "j1"]).unwrap();
+            assert_eq!(shipped, spring_quality(TierId::DesktopLow), "the tier's own");
+            assert_eq!(j1.clearance.schedule, ClearanceSchedule::J1);
+            let mut back = j1;
+            back.clearance.schedule = ClearanceSchedule::Even;
+            assert_eq!(back, shipped, "and nothing else");
+            let split = quality(TierId::MobileLow, &["--spring-schedule", "split"]).unwrap();
+            assert_eq!(split.clearance.schedule, ClearanceSchedule::SplitChain, "the chain over two ticks");
+        } else {
+            let args: Vec<String> = ["sandbox"]
+                .iter()
+                .chain(&fight)
+                .chain(&["--spring-schedule", "j1"])
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            let refused = Options::parse(&args).expect_err("a shipped build refuses the schedule's arms");
+            assert!(refused.contains("`dev`"), "refused for the build, not the fight: {refused}");
+        }
     }
 
     #[test]

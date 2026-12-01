@@ -28,6 +28,8 @@
 *.otf binary
 # Terrain tiles (M6 W12a): heights, control maps, tint and cover, flat little-endian channels.
 *.tile binary
+# Tiles of foliage strokes (M6 G7): a byte a kind a square, a binary document never merged.
+*.foliagetile binary
 # Cooked or GPU-ready formats.
 *.ktx2 binary
 *.smoves binary

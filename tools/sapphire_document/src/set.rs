@@ -612,7 +612,7 @@ impl DocumentSet {
     }
 
     /// Where the file with this ID is, by the last look at the sidecars, or by a new one if that can't say.
-    pub(crate) fn find(&mut self, id: AssetId) -> Option<PathBuf> {
+    pub fn find(&mut self, id: AssetId) -> Option<PathBuf> {
         if let Some(path) = self.sidecars.source_of(id) {
             return Some(path);
         }

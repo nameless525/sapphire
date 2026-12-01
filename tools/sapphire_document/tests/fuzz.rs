@@ -83,8 +83,9 @@ where
     document.last_step().expect("a step").records.last().expect("a record")
 }
 
-/// Each property, with each of its values, then undone: what the design's whole claim comes to.
-fn every_property<T>(mut document: Document<T>, may_refuse: bool) -> Tally
+/// Each property, with each of its values, then undone: what the design's whole claim comes to. With `under`, every
+/// property whose path starts so, none skipped.
+fn every_property<T>(mut document: Document<T>, may_refuse: bool, under: Option<&str>) -> Tally
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
@@ -94,7 +95,13 @@ where
     let mut tally = Tally::default();
     let properties = document.properties();
     assert!(!properties.is_empty());
-    for property in properties.iter().step_by(stride(properties.len())) {
+    let prefix = under.unwrap_or("");
+    let properties: Vec<_> =
+        properties.iter().filter(|property| property.path.to_string().starts_with(prefix)).collect();
+    assert!(!properties.is_empty(), "no property under {prefix}");
+    // Under a prefix, every one; over the whole file, #572's stride, so no long file is walked whole.
+    let step = if under.is_some() { 1 } else { stride(properties.len()) };
+    for property in properties.into_iter().step_by(step) {
         for choice in 0..CHOICES_PER_PROPERTY {
             let value = value_of(&document, property);
             let Some(new) = another_value(value, property.kind, document.registry(), choice) else {
@@ -130,8 +137,9 @@ where
     tally
 }
 
-/// Lists: an entry copied onto each end and into the middle, each entry taken out, each moved.
-fn every_list<T>(mut document: Document<T>, may_refuse: bool) -> Tally
+/// Lists: an entry copied onto each end and into the middle, each entry taken out, each moved. With `under`, every
+/// list whose path starts so, none skipped.
+fn every_list<T>(mut document: Document<T>, may_refuse: bool, under: Option<&str>) -> Tally
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
@@ -153,7 +161,10 @@ where
             }
             Err(refused) => panic!("{path}: {refused}"),
         };
-    for list in lists.iter().step_by(stride(lists.len())) {
+    let prefix = under.unwrap_or("");
+    let lists: Vec<_> = lists.iter().filter(|list| list.path.to_string().starts_with(prefix)).collect();
+    let step = if under.is_some() { 1 } else { stride(lists.len()) };
+    for list in lists.into_iter().step_by(step) {
         let length = list_length(value_of(&document, list));
         for at in 0..length {
             let entry = document.entry_path(&list.path, at).expect("an entry");
@@ -281,8 +292,8 @@ where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
     let clock = Stopwatch::start();
-    let each = every_property(open(relative, schema), may_refuse);
-    let lists = every_list(open(relative, schema), may_refuse);
+    let each = every_property(open(relative, schema), may_refuse, None);
+    let lists = every_list(open(relative, schema), may_refuse, None);
     let mut random = Tally::default();
     for seed in 1..=3 {
         let run = a_random_run(open(relative, schema), seed, may_refuse);
@@ -385,6 +396,20 @@ fn every_property_of_a_zone_layer_undoes_or_is_refused() {
         kinds::zone_layer(),
         true,
     );
+}
+
+/// A foliage document's `strokes` (M6 G7), on a grove of its own with two: every leaf of each entry (its cell, its
+/// tile) set, and each entry removed, moved and copied, undoes to the same bytes, at every stride. A copy names a
+/// cell and a tile twice: the parse lands it, and the document's checks show it as an issue.
+#[test]
+fn every_stroke_entry_of_a_foliage_document_undoes_to_the_same_bytes() {
+    let path = "crates/sapphire_zone/testdata/stroked_grove.foliage.ron";
+    let each = every_property(open(path, kinds::foliage()), false, Some("strokes"));
+    assert!(each.edits >= 6, "each entry's cell and tile set: {}", each.edits);
+    let lists = every_list(open(path, kinds::foliage()), false, Some("strokes"));
+    // Two taken out, two moved and three copied, each landed and undone.
+    assert!(lists.edits >= 7, "every list edit of the entries: {}", lists.edits);
+    run("stroked_grove.foliage.ron", path, kinds::foliage(), true);
 }
 
 /// No shipped zone stands on terrain yet (M6 W12a), so the fuzz runs on the editor's test hills. A terrain document

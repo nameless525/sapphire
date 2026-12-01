@@ -83,6 +83,14 @@ fn the_kinds_say_the_importer_a_cook_would_give_them() {
         let cooker = to_ron(&AssetMeta::new(id, settings)).expect("writes");
         assert_eq!(identity::sidecar_text(id, importer), cooker, "{name}");
     }
+    // The binary kinds (M6 T13a): a foliage tile (G7).
+    for kind in kinds::binary() {
+        let name = format!("a{}", kind.suffix);
+        let id = meta::new_id().expect("an ID");
+        let settings = ImportSettings::for_new_sidecar(Path::new(&name)).expect("a source");
+        let cooker = to_ron(&AssetMeta::new(id, settings)).expect("writes");
+        assert_eq!(identity::sidecar_text(id, kind.importer), cooker, "{name}");
+    }
     // A day, a library of light rigs, a weather library and a zone's layer (M6 T8b) are read by what names them or
     // compiles them in, never cooked alone.
     for (name, importer) in [

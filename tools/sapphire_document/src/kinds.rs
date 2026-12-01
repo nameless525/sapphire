@@ -34,6 +34,7 @@ use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_tod::weather::WeatherDocument;
 use sapphire_vfx::EffectLibrary;
 use sapphire_zone::encounter::EncounterDocument;
+use sapphire_zone::foliage::{StrokeTile, edit as foliage_edit};
 use sapphire_zone::prefab::Assembly;
 use sapphire_zone::{FoliageDocument, TerrainDocument, ZoneDocument, ZoneLayer};
 
@@ -379,12 +380,35 @@ pub enum Kind {
     Weather,
 }
 
-/// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): none ships yet. W14
-/// registers terrain's tiles here and G7 its own; the lib's own tests register a test tile.
+/// A tile of foliage strokes (`.foliagetile`, M6 G7): a byte a kind for each 2 m square of a zone's cell, which
+/// `sapphire_zone::foliage::edit` reads and paints. Its header, the cell and the size, is never written; its slots'
+/// kinds and their bytes are.
+pub const FOLIAGE_TILE: BinaryKind = BinaryKind {
+    name: "foliage tile",
+    suffix: foliage_edit::TILE_SUFFIX,
+    layout: &FoliageTileLayout,
+    importer: Some("FoliageTile(())"),
+};
+
+/// [`FOLIAGE_TILE`]'s layout: what `sapphire_zone`'s reader checks.
+struct FoliageTileLayout;
+
+impl crate::binary::Layout for FoliageTileLayout {
+    fn check(&self, bytes: &[u8]) -> Result<(), String> {
+        StrokeTile::read(bytes).map(|_| ())
+    }
+
+    fn writable(&self, bytes: &[u8]) -> std::ops::Range<usize> {
+        foliage_edit::HEADER..bytes.len()
+    }
+}
+
+/// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): foliage's tiles of
+/// strokes (G7). W14 registers terrain's tiles here; the lib's own tests register a test tile.
 #[cfg(not(test))]
-const BINARY: &[BinaryKind] = &[];
+const BINARY: &[BinaryKind] = &[FOLIAGE_TILE];
 #[cfg(test)]
-const BINARY: &[BinaryKind] = &[crate::binary::test_kind::KIND];
+const BINARY: &[BinaryKind] = &[crate::binary::test_kind::KIND, FOLIAGE_TILE];
 
 /// The binary kinds registered: what [`BinaryKind::of`] looks a file's name up in.
 #[must_use]

@@ -24,10 +24,9 @@
 //   against 1, the bound; E2 adds the fractional field, and its 1.5 arm, in its own pull request.
 // - E4's trip unit with 20 or more reflection probes: no zone a trip reaches has probes, and the district's first
 //   show of its set lands in the cold phase alone (M6 B4), which no timed row reads. E4 adds the unit.
-// - J4's streamer split, with its count of textures skipped: the counter is J4's own, so J4 adds the counted
-//   streaming arm beside the batch's `counted-streaming` units. P7, X3 and Z1 wait on B9 but read their own
-//   spike, the phone session and the exit run. F4's `character-prepass` probes joined at the end in F4's pull
-//   request.
+// - P7, X3 and Z1 wait on B9 but read their own spike, the phone session and the exit run. F4's
+//   `character-prepass` probes and J4's counted streaming arm, `counted-streaming-cpu`, joined at the end in their
+//   own pull requests.
 // - Each later package's own arms (W1's nature units, the G, H, Y, V and N probes) join here in that package's pull
 //   request, after every run above. That keeps every earlier run's units in their order, not its sittings' numbers:
 //   units run by round, then tier, then run, so a run added at the end lands inside its tiers' blocks and moves
@@ -922,6 +921,37 @@
                 ],
                 rows: ["gpu frame", "gpu prepasses"],
                 settles: ["F4"],
+            ),
+            // J4: the streamer's CPU, its walk skipping idle textures and its raises staged on an IO worker
+            // (`new`, the defaults) against the walk over every texture and the staging on the frame's thread
+            // (`old`, the paths before J4; `--streamer-walk` and `--raise-staging`, `dev` builds alone). The batch's
+            // `counted-streaming` by its exact arguments and pools, paced at the tier's frame rate, on the two
+            // desktops; its `texture streaming cpu` line has the walk's counts (textures walked and skipped) and the
+            // raises staged and landed. The kill line is J4's own count, the share skipped; this run prices it.
+            (
+                name: "counted-streaming-cpu",
+                about: "the tour's streamer CPU, a frame in seven drawn, its J4 walk and staging against the paths before",
+                args: [
+                    "--draw-every", "7", "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--texture-streaming", "on", "--no-hot-reload",
+                    "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-low", "desktop-high"],
+                tier_args: {
+                    "desktop-high": ["--texture-pool", "1303", "--bench-pace", "60"],
+                    "desktop-low": ["--texture-pool", "1303", "--bench-pace", "60"],
+                },
+                frames: Lap,
+                phases: 1,
+                read: [Counts, Streaming],
+                timed: false,
+                variants: [
+                    (name: "new", args: []),
+                    (name: "old", args: ["--streamer-walk", "all", "--raise-staging", "frame"]),
+                ],
+                rows: ["texture streaming", "texture coverage", "texture raising", "record"],
+                settles: ["J4"],
             ),
         ],
     ),

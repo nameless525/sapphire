@@ -670,9 +670,10 @@ pub(crate) struct Options {
     /// a list, for comparisons.
     pub capsule_bins: Option<bool>,
     /// `--main-depth own|prepass`: where the main pass takes its depth from (M5 D10,
-    /// `RenderSettings::main_depth`): its own, as before and the tiers', or the scene prepass's, testing
-    /// `Equal`. `prepass` holds only with temporal AA and one sample (the desktop tiers); elsewhere it is
-    /// `own`, and the log says so once.
+    /// `RenderSettings::main_depth`), in place of the tier's and its GPU's: its own, or the scene prepass's,
+    /// testing `Equal` with the stencil's tie bit (M6 F5), which composes with `--draw-runs`. `prepass` holds
+    /// only with temporal AA and one sample (the desktop tiers); elsewhere it is `own`, and the log says so
+    /// once, as the renderer's does on a device without 32-bit depth and a stencil.
     pub main_depth: Option<MainDepth>,
     /// The anime character pixel's measurement switches (M6 B6, `RenderSettings::character_switches`), one
     /// `--measure-*` flag each, in `dev` builds alone: see the crate docs' "Measuring the character pixel".

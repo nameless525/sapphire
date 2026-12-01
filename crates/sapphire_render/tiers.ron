@@ -76,6 +76,16 @@
 //   561 and 412 / 526 / 551, under 700. On Metal an instanced call's texture gradients differ at
 //   triangle edges from a call an instance's, which moves a few pixels by a code value or two
 //   (m5-plan's D2 row); the desktop tiers, within their 2,500, stay byte-identical to runs off.
+// - `main_depth` (M5 D10, M6 F5): `Own`, the main pass clearing its own depth, or `FromPrepass`, the main pass
+//   loading the scene prepass's and testing `Equal`, a stencil bit keeping exact ties for the first fragment drawn
+//   (the goldens still move with it: the crate docs' "What still moves"). The table refuses it on a tier without
+//   temporal AA and one sample (the desktops have both); on a device without 32-bit depth and a stencil the main
+//   pass keeps its own, with a warning. It composes with `opaque_runs`. Left out,
+//   every tier is `Own` until the timed sitting reads `bench/probes.ron`'s `main-depth-stencil-*` runs.
+// - `by_gpu` (M6 F5): a GPU family's main pass within a tier, `(when: <a select_when rule>, main_depth: ...,
+//   opaque_runs: ...)`, the first whose rule the device meets in place of the tier's `main_depth` and
+//   `opaque_runs` (Apple silicon is an integrated GPU on Metal, whose hidden-surface removal already takes opaque
+//   overdraw). None yet.
 // - `upscaler` (M5 L14, `sapphire_render::post`'s `upscale` module): how a frame below render scale 1
 //   reaches the output where no temporal AA upsamples it. The phones take `Edge`: post's fused pass writes
 //   the scene's size, then an edge-adaptive upscale and a sharpen (after FSR 1's two passes) take it to the

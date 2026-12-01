@@ -327,6 +327,17 @@ pub struct QualityTier {
     /// without it leaves it off.
     #[serde(default)]
     pub opaque_runs: bool,
+    /// Where the main pass takes its depth (M6 F5, [`RenderSettings::main_depth`]): its own, or the scene
+    /// prepass's, testing `Equal` with a stencil bit that keeps exact ties as its own depth kept them, which
+    /// composes with [`Self::opaque_runs`]. Taken only with temporal AA and one sample, and on a device with
+    /// 32-bit depth and a stencil. A table without it keeps its own.
+    #[serde(default)]
+    pub main_depth: MainDepth,
+    /// The main pass's choices for particular GPUs (M6 F5): the first entry whose rule the device meets
+    /// sets [`Self::main_depth`] and [`Self::opaque_runs`] in place of the tier's own, so Apple's GPUs and
+    /// the others can differ within one tier. A table without it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_gpu: Vec<GpuMainPass>,
     /// Light shafts from a low sun (M5 L13, [`RenderSettings::shafts`]). A table without it draws none.
     #[serde(default)]
     pub shafts: bool,
@@ -334,6 +345,21 @@ pub struct QualityTier {
     /// neither heat nor dynamic resolution's pressure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ladder: Vec<Rung>,
+}
+
+/// A tier's main pass on the GPUs a rule names (M6 F5, [`QualityTier::by_gpu`]): Apple silicon, say,
+/// whose hidden-surface removal already takes the opaque overdraw a depth-equal pass saves elsewhere.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[serde(deny_unknown_fields)]
+#[type_path = "sapphire::render"]
+pub struct GpuMainPass {
+    /// The GPUs it is for, matched as a tier's `select_when` rules match a device: by kind and graphics
+    /// API (an integrated GPU on Metal is Apple silicon), never by OS.
+    pub when: TierRule,
+    /// In place of the tier's [`QualityTier::main_depth`].
+    pub main_depth: MainDepth,
+    /// In place of the tier's [`QualityTier::opaque_runs`].
+    pub opaque_runs: bool,
 }
 
 /// The scene's size relative to the output.
@@ -491,8 +517,28 @@ impl DeviceProfile {
     }
 }
 
+/// Which views form runs: every view's but the main view's opaque surfaces, or those too (`opaque_runs`).
+fn draw_runs(opaque_runs: bool) -> DrawRuns {
+    if opaque_runs { DrawRuns::EveryViewOpaque } else { DrawRuns::EveryView }
+}
+
 impl QualityTier {
-    /// What a renderer for this tier is created with.
+    /// What a renderer for this tier is created with on `device`: [`Self::render_settings`], with the main pass
+    /// the first of [`Self::by_gpu`] whose rule `device` meets chooses (M6 F5).
+    pub fn render_settings_on(&self, device: &DeviceProfile) -> RenderSettings {
+        let settings = self.render_settings();
+        match self.by_gpu.iter().find(|choice| choice.when.matches(device)) {
+            Some(choice) => RenderSettings {
+                main_depth: choice.main_depth,
+                draw_runs: draw_runs(choice.opaque_runs),
+                ..settings
+            },
+            None => settings,
+        }
+    }
+
+    /// What a renderer for this tier is created with, with the tier's own main pass whatever the GPU
+    /// ([`Self::render_settings_on`] takes a GPU's).
     pub fn render_settings(&self) -> RenderSettings {
         RenderSettings {
             msaa: self.antialiasing.msaa,
@@ -518,11 +564,9 @@ impl QualityTier {
             view_culling: CullingMode::On,
             culling: self.culling,
             levels: LevelSettings { mode: LevelsMode::On, bias: self.lod_bias },
-            draw_runs: if self.opaque_runs { DrawRuns::EveryViewOpaque } else { DrawRuns::EveryView },
+            draw_runs: draw_runs(self.opaque_runs),
             capsule_bins: true,
-            // Its own: an `Equal` test against the prepass's flips ties between triangles of one draw,
-            // which shipped content has (M5 D10, the crate docs' "A depth-equal main pass").
-            main_depth: MainDepth::Own,
+            main_depth: self.main_depth,
             // A dev sandbox's alone (M6 B6).
             character_switches: CharacterSwitches::SHIPPING,
             measure_pixels: false,
@@ -630,6 +674,15 @@ impl QualityTier {
         }
         if let Err(problem) = ladder::validate(self) {
             return invalid("ladder", problem);
+        }
+        // The depth-equal main pass, the tier's or a GPU family's, only where it can be taken (M6 F5): temporal AA
+        // and one sample, so the prepass's depth is temporal AA's. Elsewhere the choice would do nothing.
+        let asks = |depth: MainDepth| depth == MainDepth::FromPrepass;
+        let taken = RenderSettings { main_depth: MainDepth::FromPrepass, ..self.render_settings() };
+        if (asks(self.main_depth) || self.by_gpu.iter().any(|choice| asks(choice.main_depth)))
+            && !taken.main_depth_from_prepass()
+        {
+            return invalid("main_depth", "takes the prepass's depth only with temporal AA and one sample");
         }
         Ok(())
     }
@@ -1158,6 +1211,8 @@ pub fn choose_tier(cvar: TierChoice, setting: Option<TierId>, device: TierId) ->
 pub struct Quality {
     table: TierTable,
     device: TierId,
+    /// The device, whose GPU a tier's [`QualityTier::by_gpu`] may give a main pass of its own (M6 F5).
+    profile: Box<DeviceProfile>,
     /// Which rule chose the device's tier, for the log.
     selected_by: SelectedBy,
     settings: QualitySettings,
@@ -1210,6 +1265,7 @@ impl Quality {
         Self {
             table,
             device: device_tier,
+            profile: Box::new(device.clone()),
             selected_by,
             settings,
             active,
@@ -1409,7 +1465,7 @@ impl Quality {
 
     /// What a renderer for `tier` is made with, under the player's settings.
     fn settings_for(&self, tier: &QualityTier) -> RenderSettings {
-        let tier = tier.render_settings();
+        let tier = tier.render_settings_on(&self.profile);
         self.settings.shed.shed(RenderSettings {
             shadows: tier.shadows.filter(|_| self.settings.shadows.resolve(true)),
             ambient_occlusion: self.settings.ambient_occlusion.resolve(tier.ambient_occlusion),
@@ -1573,6 +1629,52 @@ mod tests {
         for tier in TierTable::shipped().tiers() {
             assert!(tier.shadows.check_limit(4096).is_ok(), "{}", tier.id);
         }
+    }
+
+    /// M6 F5: every shipped tier keeps the main pass's own depth and names no GPU of its own until the timed
+    /// sitting chooses; a tier's `by_gpu` gives the first matching GPU its main pass, and a table may say so.
+    #[test]
+    fn a_gpu_family_may_choose_its_main_pass() {
+        let table = TierTable::shipped();
+        for tier in table.tiers() {
+            assert_eq!(tier.main_depth, MainDepth::Own, "{}", tier.id);
+            assert!(tier.by_gpu.is_empty(), "{}", tier.id);
+        }
+        let apple =
+            TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
+        let tiers = edited(TierId::DesktopHigh, |tier| {
+            tier.by_gpu =
+                vec![GpuMainPass { when: apple, main_depth: MainDepth::FromPrepass, opaque_runs: true }];
+        });
+        let text = TierTable::new(tiers).expect("valid").to_ron().expect("write");
+        let read_back = TierTable::from_ron(&text).expect("read back");
+        let tier = read_back.get(TierId::DesktopHigh);
+        let mac = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Metal, 16);
+        let pc = device(FormFactor::Desktop, GpuKind::Discrete, GpuBackend::Vulkan, 16);
+        let on_mac = tier.render_settings_on(&mac);
+        assert_eq!(
+            (on_mac.main_depth, on_mac.draw_runs),
+            (MainDepth::FromPrepass, DrawRuns::EveryViewOpaque)
+        );
+        assert!(on_mac.main_depth_from_prepass());
+        assert_eq!(tier.render_settings_on(&pc), tier.render_settings(), "another GPU takes the tier's own");
+        assert_eq!(tier.render_settings().main_depth, MainDepth::Own);
+        // The quality a device makes takes its GPU's choice for every tier it makes settings for.
+        let quality = Quality::new(read_back.clone(), &GpuTable::shipped(), &mac, QualitySettings::default());
+        assert_eq!(quality.render_settings_of(TierId::DesktopHigh).main_depth, MainDepth::FromPrepass);
+        let quality = Quality::new(read_back, &GpuTable::shipped(), &pc, QualitySettings::default());
+        assert_eq!(quality.render_settings_of(TierId::DesktopHigh).main_depth, MainDepth::Own);
+        // A phone tier, without temporal AA, can't take it: the table refuses the choice rather than ignore it.
+        let phone = |edit: fn(&mut QualityTier)| invalid_field(edited(TierId::MobileHigh, edit));
+        assert_eq!(phone(|tier| tier.main_depth = MainDepth::FromPrepass), "main_depth");
+        assert_eq!(
+            phone(|tier| {
+                let when = TierRule { gpus: vec![GpuKind::Integrated], backends: vec![], min_ram_mib: 0 };
+                tier.by_gpu =
+                    vec![GpuMainPass { when, main_depth: MainDepth::FromPrepass, opaque_runs: true }];
+            }),
+            "main_depth"
+        );
     }
 
     #[test]

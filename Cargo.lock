@@ -4523,6 +4523,7 @@ dependencies = [
  "sapphire_controls",
  "sapphire_core",
  "sapphire_document",
+ "sapphire_editor_script",
  "sapphire_gameplay",
  "sapphire_input",
  "sapphire_jobs",
@@ -4549,6 +4550,15 @@ dependencies = [
  "sapphire_zone",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "sapphire_editor_script"
+version = "0.2.0"
+dependencies = [
+ "mlua",
  "thiserror 2.0.21",
  "tracing",
 ]

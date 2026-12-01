@@ -39,6 +39,8 @@ sapphire_controls.workspace = true
 sapphire_core.workspace = true
 # Where each value of a document sits in its text.
 sapphire_document.workspace = true
+# Its scripts' Luau VM, which `--run` runs a `.edit.luau` on (M6 T20).
+sapphire_editor_script.workspace = true
 # The preview is a real run of the simulation.
 sapphire_gameplay.workspace = true
 # A run's bindings, as the game's documents name them.

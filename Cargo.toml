@@ -72,6 +72,7 @@ members = [
     # Tools (never shipped)
     "tools/sapphire_document",
     "tools/sapphire_editor",
+    "tools/sapphire_editor_script",
     "tools/sapphire_pipeline",
     "tools/sapphire_replay",
     "tools/sapphire_soundgen",
@@ -349,6 +350,8 @@ egui_tiles = "0.18.0"
 
 # --- Tools only (never in a runtime crate's dependency tree) ---
 sapphire_document = { path = "tools/sapphire_document" }
+# The editor's Luau VM and the API its scripts see (M6 T20): `mlua` as the simulation's VM has it, no more.
+sapphire_editor_script = { path = "tools/sapphire_editor_script" }
 sapphire_testkit = { path = "tools/sapphire_testkit" }
 sapphire_pipeline = { path = "tools/sapphire_pipeline" }
 # FLIP image comparison for golden images (NVIDIA's FLIP via C++), as wgpu's own tests use.

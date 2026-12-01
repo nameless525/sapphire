@@ -1,0 +1,17 @@
+[package]
+name = "sapphire_editor_script"
+description = "The editor's Luau VM (M6 T20): a sandbox for bulk edits and checks whose API is the editor's commands and read access to documents. Desktop only, never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# Luau, as the simulation's VM has it (`luau`, `send`), and no feature more.
+mlua.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1621,6 +1621,184 @@ fn a_save_mid_drag_leaves_the_rest_of_the_drag_one_step() {
     assert_eq!(text_of(&harness), LOOKDEV_DAY, "and the drag before the save another");
 }
 
+const CHARACTER_RAMP: &str = include_str!("../../../content/lookdev/character/character.ramp.ron");
+const HERO_SKIN: &str = include_str!("../../../content/combat/hero/hero_skin.material.ron");
+/// The skin's daylight ramp in [`CHARACTER_RAMP`]: stops at 0, 0.7 and 1.
+const SKIN_DAY: &str = r#"materials["skin"].day[0].stops"#;
+/// The skin's daylight stops once "Add a stop" puts one at 0.35, as the widget writes them and its twin in
+/// `tests/scripts.rs` sets them.
+const SKIN_DAY_ADDED: &str = r##"[(at: 0.0, color: "#c0b8bc", interpolation: None), (at: 0.35, color: "#c4bcbe", interpolation: None), (at: 0.7, color: "#c8c0c0", interpolation: None), (at: 1.0, color: "#d0c6c4", interpolation: None)]"##;
+
+/// The skin's daylight stops in the document as it reads now.
+fn skin_day(harness: &Harness<'static, Editor>) -> Vec<sapphire_assets::ramp::ColorStop> {
+    let ramp = (sapphire_document::kinds::ramp().parse)(&text_of(harness)).expect("a ramp");
+    match &ramp.materials[0].day {
+        sapphire_assets::ramp::Ramp::Stops(stops) => stops.stops.clone(),
+        sapphire_assets::ramp::Ramp::Image(_) => panic!("the skin's day is stops"),
+    }
+}
+
+/// A ramp opens with its rows drawn: "Add a stop" on the skin's daylight row puts one halfway into its widest gap,
+/// one step of undo (M6 T15b).
+#[test]
+fn a_ramps_stop_added_on_its_row_is_one_step_of_undo() {
+    let dir = TestDir::new("ramp_add");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    // The skin's daylight row is the document's first.
+    harness.get_all_by_label("Add a stop").next().expect("a row").scroll_to_me();
+    harness.run_steps(4);
+    harness.get_all_by_label("Add a stop").next().expect("a row").click();
+    harness.run_steps(2);
+    let stops = skin_day(&harness);
+    let places: Vec<f32> = stops.iter().map(|stop| stop.at).collect();
+    assert_eq!(places, [0.0, 0.35, 0.7, 1.0], "halfway into the widest gap");
+    assert_eq!(stops[1].color, "#c4bcbe".parse().expect("a color"), "the row's colour there");
+    assert!(text_of(&harness).contains(SKIN_DAY_ADDED), "the list its twin writes:\n{}", text_of(&harness));
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+}
+
+/// The picked stop removed is one step of undo, and leaves the others as they were (M6 T15b).
+#[test]
+fn a_ramps_stop_removed_is_one_step_of_undo() {
+    let dir = TestDir::new("ramp_remove");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let before = skin_day(&harness);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove the stop").click();
+    harness.run_steps(2);
+    assert_eq!(skin_day(&harness), [before[0], before[2]], "the others as they were");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+}
+
+/// A stop's handle dragged along its row moves the stop alone, held between its neighbours, one step of undo
+/// however many frames it moves (M6 T15b).
+#[test]
+fn a_ramps_stop_dragged_along_its_row_is_one_step_of_undo() {
+    let dir = TestDir::new("ramp_drag");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    let from = harness.get_by_label(&handle).rect().center();
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    for step in 1..=4 {
+        harness.hover_at(from - egui::vec2(10.0 * step as f32, 0.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(from - egui::vec2(40.0, 0.0));
+    harness.run_steps(2);
+    let stops = skin_day(&harness);
+    assert!((0.0..0.69).contains(&stops[1].at), "dragged toward the shadow: {}", stops[1].at);
+    assert_eq!((stops[0].at, stops[2].at), (0.0, 1.0), "its neighbours stay");
+    assert_eq!(stops[1].color, "#c8c0c0".parse().expect("a color"), "only its place moved");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+}
+
+/// The picked stop's colour typed as hex is one step of undo, and changes that stop alone (M6 T15b).
+#[test]
+fn a_ramps_stop_recolored_is_one_step_of_undo() {
+    let dir = TestDir::new("ramp_recolor");
+    let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    let handle = format!("Stop 1 of {SKIN_DAY}");
+    harness.get_by_label(&handle).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(&handle).click();
+    harness.run_steps(2);
+    type_hex(&mut harness, &format!("{SKIN_DAY}[1].color as hex"), "#a0b0c0");
+    let stops = skin_day(&harness);
+    assert_eq!(stops[1].color, "#a0b0c0".parse().expect("a color"));
+    assert_eq!(stops[1].at, 0.7, "only its colour changed");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), CHARACTER_RAMP, "one step");
+}
+
+/// [`CHARACTER_RAMP`] with the skin's daylight stop at 0.7 split into two a thousandth apart, whose handles
+/// overlap on the row.
+fn near_stops() -> String {
+    let near = CHARACTER_RAMP.replacen(
+        r##"(at: 0.7, color: "#c8c0c0"),"##,
+        r##"(at: 0.4, color: "#c8c0c0"), (at: 0.401, color: "#c8c0c0"),"##,
+        1,
+    );
+    assert_ne!(near, CHARACTER_RAMP, "the skin's stop at 0.7 is in the file");
+    near
+}
+
+/// Two stops a thousandth apart, whose handles overlap, stack them: each is picked by its own handle and
+/// recoloured alone, a step of undo each (M6 T15b).
+#[test]
+fn near_stops_are_each_picked_and_recolored() {
+    let dir = TestDir::new("ramp_near");
+    let near = near_stops();
+    let path = dir.write("l/character.ramp.ron", &near);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    for (index, hex) in [(1, "#a0b0c0"), (2, "#405060")] {
+        let handle = format!("Stop {index} of {SKIN_DAY}");
+        harness.get_by_label(&handle).scroll_to_me();
+        harness.run_steps(4);
+        harness.get_by_label(&handle).click();
+        harness.run_steps(2);
+        type_hex(&mut harness, &format!("{SKIN_DAY}[{index}].color as hex"), hex);
+    }
+    let stops = skin_day(&harness);
+    assert_eq!((stops[1].at, stops[2].at), (0.4, 0.401), "only their colours changed");
+    assert_eq!(stops[1].color, "#a0b0c0".parse().expect("a color"), "the first picked by its handle");
+    assert_eq!(stops[2].color, "#405060".parse().expect("a color"), "the second by its own");
+    undo(&mut harness);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), near, "a step each");
+}
+
+/// A region's colour in a character's material, typed as sRGB hex beside its numbers, sets its three channels in
+/// linear light, one step of undo (M6 T15b).
+#[test]
+fn a_regions_colour_changed_is_one_step_of_undo() {
+    let dir = TestDir::new("region_colour");
+    let path = dir.write("l/hero_skin.material.ron", HERO_SKIN);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    type_hex(&mut harness, "regions[0].shade_color as hex", "#808080");
+    let material = (sapphire_document::kinds::material().parse)(&text_of(&harness)).expect("a material");
+    let shade = material.regions[0].shade_color;
+    // sRGB 0x80 is 0.21586053 in linear light by the exact curve, exactly what its twin writes.
+    assert_eq!(shade, [0.215_860_53; 3]);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), HERO_SKIN, "one step");
+}
+
+/// Types `hex` into the colour field called `name` and lets it go with Enter.
+fn type_hex(harness: &mut Harness<'static, Editor>, name: &str, hex: &str) {
+    harness.get_by_label(name).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_label(name).click();
+    harness.run_steps(1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run_steps(1);
+    harness.get_by_label(name).type_text(hex);
+    harness.run_steps(1);
+    harness.key_press(Key::Enter);
+    harness.run_steps(2);
+}
+
 /// The repository's `content/`.
 fn shipped_content() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("the workspace").join("content")

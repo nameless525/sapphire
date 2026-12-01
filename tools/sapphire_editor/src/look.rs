@@ -14,8 +14,11 @@
 //! - **The hour** is the day's own evaluation at it, as the game's clock gives it ([`sapphire_tod::TodTimeline`]):
 //!   the stage stands still there, the same frame a sandbox capture at `--time-of-day <hour>` draws.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use sapphire_assets::AssetId;
+use sapphire_document::DocumentSet;
 use sapphire_platform::Host;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
@@ -25,6 +28,8 @@ use sapphire_stage::vfx::EffectAt;
 use sapphire_tod::light_rig::LightRigLibrary;
 use sapphire_tod::{DAY_HOURS, TodLook, TodTimeline};
 use serde::{Deserialize, Serialize};
+
+use crate::browse::CookIndex;
 
 /// The look-dev shots the pane offers: the character's three-quarter view, its face, and across the square.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,11 +103,13 @@ impl Default for LookView {
 impl LookView {
     /// The look-dev stage's description of it on `gpu` with `host`'s content, its town running on `look`: what
     /// `sapphire_sandbox --look-dev <shot> --tier <tier> --time-of-day <hour>` with `--day` and `--light-rigs` files
-    /// holding `look` stands (a partial day's `--day` lies over the town's, as here), the heroine standing in it.
+    /// holding `look` stands (a partial day's `--day` lies over the town's, as here), `character` standing in it: the
+    /// heroine ([`game_combat::playable::KIND`]), or the playable kind wearing a ramp or a material the pane shows (M6
+    /// T15b).
     #[must_use]
-    pub fn desc(&self, host: &Host, gpu: &GpuContext, look: TownLook) -> LookDevDesc {
+    pub fn desc(&self, host: &Host, gpu: &GpuContext, look: TownLook, character: AssetId) -> LookDevDesc {
         let view = (self.shot.shot(), self.tier, self.hour);
-        LookDevDesc::new(host, gpu, view, look, game_combat::playable::KIND)
+        LookDevDesc::new(host, gpu, view, look, character)
     }
 }
 
@@ -147,6 +154,8 @@ pub struct LookShown {
     pub note: Option<String>,
     /// The effect playing in front of the character, still at its playhead: the effects pane's (M6 T14).
     pub effect: Option<EffectAt>,
+    /// The playable kind standing in it: the heroine, or the kind wearing the ramp or material shown (M6 T15b).
+    pub character: AssetId,
 }
 
 /// One curve the pane draws through a day: a number of the day's look.
@@ -190,6 +199,53 @@ pub fn dragged_time(hours: f32, before: Option<f32>, after: Option<f32>) -> f32 
     let high = after.map_or(DAY_HOURS - MINUTE, |time| time - MINUTE);
     let minutes = (hours.clamp(low, high.max(low)) * 60.0).round();
     (minutes / 60.0).clamp(low, high.max(low))
+}
+
+/// The meshes that wear `id`, a ramp or a character material, by the cook's `index`: what uses it, and what uses
+/// that, as far as a mesh (a ramp's materials, then their meshes). By ID, each once.
+#[must_use]
+pub fn meshes_wearing(id: AssetId, index: &CookIndex) -> BTreeSet<AssetId> {
+    let mut meshes = BTreeSet::new();
+    let mut reached = BTreeSet::from([id]);
+    let mut at = vec![id];
+    // A ramp is a material's texture, and a material a mesh's: two steps up reach the mesh.
+    for _ in 0..2 {
+        let users: Vec<AssetId> = at
+            .iter()
+            .filter_map(|id| index.assets.get(id))
+            .flat_map(|entry| entry.used_by.iter().copied())
+            .filter(|user| reached.insert(*user))
+            .collect();
+        for user in &users {
+            if index.assets.get(user).is_some_and(|entry| entry.kind == "mesh") {
+                meshes.insert(*user);
+            }
+        }
+        at = users;
+    }
+    meshes
+}
+
+/// The playable kind that wears `id`, a ramp or a character material (M6 T15b): one whose document names a mesh
+/// [`meshes_wearing`] it, by the kind's sidecar ID; the heroine if she's among them, else the first by path. `None`
+/// if no playable kind does, or the cook has no index. A playable kind isn't a document the editor opens, so its
+/// file is read for the mesh's ID as where-used reads a document's (an ID in a comment counts).
+#[must_use]
+pub fn wearer(id: AssetId, documents: &DocumentSet, index: Option<&CookIndex>) -> Option<AssetId> {
+    let meshes: Vec<String> = meshes_wearing(id, index?).iter().map(AssetId::to_string).collect();
+    if meshes.is_empty() {
+        return None;
+    }
+    let kinds: BTreeSet<(bool, std::path::PathBuf, AssetId)> = documents
+        .sidecars()
+        .assets()
+        .filter(|(path, _)| path.to_string_lossy().ends_with(".playable.ron"))
+        .filter(|(path, _)| {
+            std::fs::read_to_string(path).is_ok_and(|text| meshes.iter().any(|mesh| text.contains(mesh)))
+        })
+        .map(|(path, kind)| (kind != game_combat::playable::KIND, path, kind))
+        .collect();
+    kinds.into_iter().next().map(|(_, _, kind)| kind)
 }
 
 #[cfg(test)]

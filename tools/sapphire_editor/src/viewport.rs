@@ -194,6 +194,8 @@ enum Stood {
 struct LookState {
     stage: Stage,
     shot: LookShot,
+    /// The playable kind standing in it: the heroine, or the one wearing the ramp or material shown (M6 T15b).
+    character: AssetId,
     look: Arc<TownLook>,
     hour: f32,
     /// The tier asked for and building off the frame, and since when.
@@ -1827,15 +1829,16 @@ impl StageView {
         pane.camera = None;
         // The view is the shot's: nothing turns it.
         (pane.dragged, pane.scrolled, pane.back_to_game) = (egui::Vec2::ZERO, 0.0, false);
-        let LookShown { view, look, note, effect } = shown;
-        // A cook landed under the town, or another shot: it stands again.
-        if self.cooked != cooked || self.look.as_ref().is_some_and(|state| state.shot != view.shot) {
+        let LookShown { view, look, note, effect, character } = shown;
+        // A cook landed under the town, or another shot or character: it stands again.
+        let moved = |state: &LookState| state.shot != view.shot || state.character != character;
+        if self.cooked != cooked || self.look.as_ref().is_some_and(moved) {
             self.look = None;
             self.failed &= self.cooked == cooked;
             self.cooked = cooked;
         }
         let stood = self.look.is_none();
-        if stood && !self.stand_look(gpu, content, &view, &look, effect.clone(), pane) {
+        if stood && !self.stand_look(gpu, content, (&view, character), &look, effect.clone(), pane) {
             return;
         }
         let Some(state) = &mut self.look else { return };
@@ -2028,7 +2031,7 @@ impl StageView {
         &mut self,
         gpu: &Arc<GpuContext>,
         content: Option<&Path>,
-        view: &LookView,
+        (view, character): (&LookView, AssetId),
         look: &Arc<TownLook>,
         effect: Option<EffectAt>,
         pane: &mut ViewportPane,
@@ -2041,7 +2044,7 @@ impl StageView {
             return false;
         };
         let host = Host::with_content_at(content);
-        let mut desc = view.desc(&host, gpu, TownLook::clone(look));
+        let mut desc = view.desc(&host, gpu, TownLook::clone(look), character);
         desc.effect = effect.clone();
         let budget = sapphire_stage::vfx::budget(view.tier);
         match lookdev::stand(&host, Arc::clone(gpu), desc) {
@@ -2049,6 +2052,7 @@ impl StageView {
                 self.look = Some(LookState {
                     stage,
                     shot: view.shot,
+                    character,
                     look: Arc::clone(look),
                     hour: view.hour,
                     tier: None,

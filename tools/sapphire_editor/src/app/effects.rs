@@ -94,7 +94,8 @@ impl Editor {
         let view = &panel.view;
         let look = Arc::clone(panel.town.get_or_insert_with(|| Arc::new(TownLook::default())));
         let shown = LookView { shot: view.shot, tier: view.tier, hour: HOUR, side: Side::Edited };
-        Some(LookShown { view: shown, look, note: None, effect: Some(view.effect_at(library)) })
+        let (effect, character) = (Some(view.effect_at(library)), game_combat::playable::KIND);
+        Some(LookShown { view: shown, look, note: None, effect, character })
     }
 
     /// What [`Command::PickEffect`] does.

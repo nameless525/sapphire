@@ -6,13 +6,19 @@
 //! and is written the first time it's changed. An enum picks its variant, an `Option` turns on and off, a list
 //! grows by a new entry made from its type and an entry can go. What the document's parser refuses stays
 //! refused, and says so. All of it is one document's history, so undo needs nothing from here.
+//!
+//! Some values get a widget of their own, picked by their type rather than by the document (M6 T15b, `materials`):
+//! a ramp's row and its stops, and a colour marked [`LinearRgb`], with a picker beside its numbers.
 
+use bevy_reflect::{PartialReflect, TypeInfo};
 use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
+use sapphire_assets::ramp::Ramp;
 use sapphire_document::{
     AnyDocument, Document, DocumentSet, Outcome, PropertyKind, PropertyPath, Refused, Step, ZoneEditError,
     edit_with_colliders, walk, write, zone,
 };
+use sapphire_reflect::LinearRgb;
 use sapphire_zone::{IdList, ZoneDocument};
 
 use super::{Editor, Notice, Typed, TypedAt};
@@ -39,6 +45,13 @@ struct Node {
     list: bool,
     /// A value: as the file writes it, or its default, if it doesn't.
     leaf: Option<Leaf>,
+    /// It's a ramp, which draws its row and its stops' handles (M6 T15b).
+    ramp: bool,
+    /// It's a colour of three numbers in linear light ([`LinearRgb`]), which gets a picker (M6 T15b).
+    rgb: bool,
+    /// It's a ramp, or it holds a ramp or a colour, so it starts open: what's shown by its own widget shows
+    /// without a click.
+    starts_open: bool,
     children: Vec<Node>,
 }
 
@@ -93,6 +106,7 @@ impl Asked {
 
 impl Editor {
     pub(super) fn properties_panel(&mut self, ui: &mut Ui) {
+        self.end_coloring(ui);
         let Some(id) = self.current else {
             ui.label("Open a document.");
             return;
@@ -161,7 +175,7 @@ impl Editor {
         }
         let key = ui.make_persistent_id(("property", id, node.path.to_string()));
         let mut state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), key, false);
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), key, node.starts_open);
         let above_field = self.field.as_ref().is_some_and(|field| {
             field.document == id
                 && field.path.steps().len() > node.path.steps().len()
@@ -171,6 +185,9 @@ impl Editor {
             state.set_open(true);
         }
         state.show_header(ui, |ui| self.node_header(ui, id, node, in_list, asked)).body(|ui| {
+            if node.ramp {
+                self.ramp_widget(ui, id, &node.path);
+            }
             for child in &node.children {
                 self.property_node(ui, id, child, node.list, asked);
             }
@@ -222,6 +239,11 @@ impl Editor {
         if let Some(leaf) = &node.leaf {
             self.leaf_widget(ui, id, node, leaf);
         }
+        if node.rgb
+            && let Some(values) = self.rgb_of(id, &node.path)
+        {
+            self.rgb_widget(ui, id, &node.path, values);
+        }
         if node.list && ui.small_button("+").on_hover_text("Add an entry").clicked() {
             asked.push(Asked::Add(node.path.clone()));
         }
@@ -252,6 +274,12 @@ impl Editor {
         let field = egui::Id::unique(("property value", id, node.path.to_string()));
         let at = TypedAt::Property { document: id, path: node.path.clone(), label: node.label.clone() };
         self.text_field(ui, field, at, &leaf.literal);
+    }
+
+    /// The colour of three numbers at `path` in the document `id`, as it reads now.
+    fn rgb_of(&self, id: AssetId, path: &PropertyPath) -> Option<[f32; 3]> {
+        let root = self.documents.any(id)?.value_reflect()?;
+        walk::get(root, path).ok()?.try_downcast_ref::<[f32; 3]>().copied()
     }
 
     pub(super) fn set_property(&mut self, id: AssetId, label: &str, path: &PropertyPath, literal: &str) {
@@ -329,7 +357,7 @@ pub(super) enum NumberKind {
     Float,
 }
 
-pub(super) fn number_kind(value: &dyn bevy_reflect::PartialReflect) -> Option<NumberKind> {
+pub(super) fn number_kind(value: &dyn PartialReflect) -> Option<NumberKind> {
     match value.reflect_type_path() {
         "u8" | "u16" | "u32" | "i8" | "i16" | "i32" => Some(NumberKind::Integer),
         "f32" | "f64" => Some(NumberKind::Float),
@@ -430,9 +458,10 @@ fn tree_of(document: &dyn AnyDocument) -> Vec<Node> {
             }
             PropertyKind::List => node.list = true,
             PropertyKind::Enum => {
+                node.ramp = found.is_some_and(|value| value.try_downcast_ref::<Ramp>().is_some());
                 let info = found.and_then(|value| value.get_represented_type_info());
                 let names = match info {
-                    Some(bevy_reflect::TypeInfo::Enum(info)) => {
+                    Some(TypeInfo::Enum(info)) => {
                         info.iter().map(|variant| variant.name().to_owned()).collect()
                     }
                     _ => Vec::new(),
@@ -456,23 +485,49 @@ fn tree_of(document: &dyn AnyDocument) -> Vec<Node> {
             }
         }
     }
+    for node in &mut root {
+        mark_open(node);
+    }
     root
+}
+
+/// Marks the rows that start open: a ramp, and what holds a ramp or a colour, so their widgets show without a click
+/// (a colour's own row stays shut, its numbers under it). Whether `node` is or holds one.
+fn mark_open(node: &mut Node) -> bool {
+    let mut holds = false;
+    for child in &mut node.children {
+        holds |= mark_open(child);
+    }
+    node.starts_open = holds || node.ramp;
+    holds || node.ramp || node.rgb
+}
+
+/// Whether the field `name` of `holder` is a colour in linear light ([`LinearRgb`]).
+fn is_linear_rgb(holder: &dyn PartialReflect, name: &str) -> bool {
+    match holder.get_represented_type_info() {
+        Some(TypeInfo::Struct(info)) => {
+            info.field(name).is_some_and(|field| field.has_attribute::<LinearRgb>())
+        }
+        _ => false,
+    }
 }
 
 /// The node for `steps`, made if it isn't there. A `Some` is no place of its own: what's inside an `Option`
 /// shows at the `Option`.
 fn place_of<'t>(
     nodes: &'t mut Vec<Node>,
-    document: &dyn bevy_reflect::PartialReflect,
+    document: &dyn PartialReflect,
     above: &PropertyPath,
     steps: &[Step],
 ) -> Option<&'t mut Node> {
     let (first, rest) = steps.split_first()?;
+    let holder = walk::get(document, above).ok();
+    let rgb = matches!(first, Step::Field(name) if holder.is_some_and(|holder| is_linear_rgb(holder, name)));
     let label = match first {
         // As the file calls it.
-        Step::Field(name) => walk::get(document, above)
-            .map_or(name.as_str(), |holder| walk::written_name(holder, name))
-            .to_owned(),
+        Step::Field(name) => {
+            holder.map_or(name.as_str(), |holder| walk::written_name(holder, name)).to_owned()
+        }
         Step::Key(name) => name.clone(),
         Step::Index(at) => at.to_string(),
         Step::Some => return None,
@@ -488,6 +543,9 @@ fn place_of<'t>(
                 variant: None,
                 list: false,
                 leaf: None,
+                ramp: false,
+                rgb,
+                starts_open: false,
                 children: Vec::new(),
             });
             nodes.len() - 1

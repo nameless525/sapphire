@@ -26,6 +26,7 @@ mod graph;
 mod in_game;
 mod inspector;
 mod look;
+mod materials;
 mod palette;
 mod place;
 mod problems;
@@ -244,6 +245,8 @@ pub struct Editor {
     screen: screen::ScreenPanel,
     /// How the look pane shows the look-dev stage (M6 T15a).
     look: look::LookPanel,
+    /// A ramp's and a region colour's widgets, and who wears the ramp or material the look pane shows (M6 T15b).
+    materials: materials::MaterialsPanel,
     /// How the effects pane plays an effect on the look-dev stage, and what it has hold of (M6 T14).
     effects: effects::EffectsPanel,
     /// The audio pane's list and its slot (M6 T18).
@@ -424,6 +427,7 @@ impl Editor {
             sequencer: sequencer::SequencerPanel::default(),
             screen: screen::ScreenPanel::default(),
             look: look::LookPanel::default(),
+            materials: materials::MaterialsPanel::default(),
             effects: effects::EffectsPanel::default(),
             audio: audio::AudioPanel::default(),
             graph: graph::GraphPanel::default(),
@@ -622,7 +626,14 @@ impl Editor {
         }
         if matches!(
             kind,
-            Kind::Zone | Kind::Timeline | Kind::Ui | Kind::Day | Kind::LightRigs | Kind::Effects
+            Kind::Zone
+                | Kind::Timeline
+                | Kind::Ui
+                | Kind::Day
+                | Kind::LightRigs
+                | Kind::Effects
+                | Kind::Ramp
+                | Kind::Material
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
@@ -632,6 +643,12 @@ impl Editor {
             Kind::Timeline => self.shell.open(Pane::Sequencer),
             Kind::Ui => self.shell.open(Pane::Screen),
             Kind::Day | Kind::LightRigs => self.shell.open(Pane::Look),
+            // Edited in Properties, and shown on the playable kind that wears it as the last cook has it (M6 T15b).
+            Kind::Ramp => {
+                self.shell.open(Pane::Look);
+                self.shell.open(Pane::Properties);
+            }
+            Kind::Material => self.shell.open(Pane::Properties),
             Kind::Graph => self.show_graph(id, path),
             Kind::Effects => self.shell.open(Pane::Effects),
             _ => {}

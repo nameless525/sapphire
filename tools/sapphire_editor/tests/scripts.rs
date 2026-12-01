@@ -48,6 +48,13 @@ const CAVE_DAY: &str = include_str!("../../../content/looks/biomes/cave_day.ron"
 const MIX: &str = include_str!("../../../content/audio/game.mix.ron");
 const MIX_META: &str = include_str!("../../../content/audio/game.mix.ron.meta");
 const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
+const CHARACTER_RAMP: &str = include_str!("../../../content/lookdev/character/character.ramp.ron");
+const HERO_SKIN: &str = include_str!("../../../content/combat/hero/hero_skin.material.ron");
+/// The skin's daylight ramp in [`CHARACTER_RAMP`]: stops at 0, 0.7 and 1.
+const SKIN_DAY: &str = r#"materials["skin"].day[0].stops"#;
+/// The skin's daylight stops once "Add a stop" puts one at 0.35, as the widget writes them (its kittest in
+/// `tests/panes.rs` holds the file to this).
+const SKIN_DAY_ADDED: &str = r##"[(at: 0.0, color: "#c0b8bc", interpolation: None), (at: 0.35, color: "#c4bcbe", interpolation: None), (at: 0.7, color: "#c8c0c0", interpolation: None), (at: 1.0, color: "#d0c6c4", interpolation: None)]"##;
 
 /// The first move's first hit volume and first cue, as a script names them.
 const HIT: &str = "(mv: 0, track: Hitboxes, index: 0)";
@@ -1959,6 +1966,129 @@ mod panes {
         assert_same(&text_of(&editor), &saved, "the rest of the drag is one step");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), LOOKDEV_DAY, "and the drag before the save another");
+    }
+
+    /// The skin's daylight stops in `editor`'s current ramp as it reads now.
+    fn skin_day(editor: &Editor) -> Vec<sapphire_assets::ramp::ColorStop> {
+        let ramp = (sapphire_document::kinds::ramp().parse)(&text_of(editor)).expect("a ramp");
+        match &ramp.materials[0].day {
+            sapphire_assets::ramp::Ramp::Stops(stops) => stops.stops.clone(),
+            sapphire_assets::ramp::Ramp::Image(_) => panic!("the skin's day is stops"),
+        }
+    }
+
+    /// The document's side of the kittest of this name: the widget writes the whole list of stops, one step (M6
+    /// T15b).
+    #[test]
+    fn a_ramps_stop_added_on_its_row_is_one_step_of_undo() {
+        let dir = TestDir::new("ramp_add");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let command = Command::SetProperty { path: SKIN_DAY.to_owned(), value: SKIN_DAY_ADDED.to_owned() };
+        run(&mut editor, &dir, &command.to_text());
+        let places: Vec<f32> = skin_day(&editor).iter().map(|stop| stop.at).collect();
+        assert_eq!(places, [0.0, 0.35, 0.7, 1.0]);
+        assert!(text_of(&editor).contains(SKIN_DAY_ADDED), "spelled as set");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
+    }
+
+    /// The document's side of the kittest of this name: the picked stop's entry removed, one step (M6 T15b).
+    #[test]
+    fn a_ramps_stop_removed_is_one_step_of_undo() {
+        let dir = TestDir::new("ramp_remove");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let before = skin_day(&editor);
+        run(&mut editor, &dir, &Command::RemoveEntry(format!("{SKIN_DAY}[1]")).to_text());
+        assert_eq!(skin_day(&editor), [before[0], before[2]]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
+    }
+
+    /// The document's side of the kittest of this name: a drag is its stop's `at` each frame it moves, in one gesture
+    /// (M6 T15b).
+    #[test]
+    fn a_ramps_stop_dragged_along_its_row_is_one_step_of_undo() {
+        let dir = TestDir::new("ramp_drag");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let at = format!("{SKIN_DAY}[1].at");
+        let commands = [
+            Command::Begin("move a ramp's stop".to_owned()),
+            Command::SetProperty { path: at.clone(), value: "0.65".to_owned() },
+            Command::SetProperty { path: at.clone(), value: "0.6".to_owned() },
+            Command::SetProperty { path: at, value: "0.55".to_owned() },
+            Command::End,
+        ];
+        let script: Vec<String> = commands.iter().map(Command::to_text).collect();
+        run(&mut editor, &dir, &script.join(", "));
+        let stops = skin_day(&editor);
+        assert_eq!((stops[0].at, stops[1].at, stops[2].at), (0.0, 0.55, 1.0));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
+    }
+
+    /// The document's side of the kittest of this name: a stop's colour is its hex, one step (M6 T15b).
+    #[test]
+    fn a_ramps_stop_recolored_is_one_step_of_undo() {
+        let dir = TestDir::new("ramp_recolor");
+        let path = dir.write("l/character.ramp.ron", CHARACTER_RAMP);
+        let mut editor = editor(&dir, Some(&path));
+        let path = format!("{SKIN_DAY}[1].color");
+        let command = Command::SetProperty { path, value: "\"#a0b0c0\"".to_owned() };
+        run(&mut editor, &dir, &command.to_text());
+        assert_eq!(skin_day(&editor)[1].color, "#a0b0c0".parse().expect("a color"));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), CHARACTER_RAMP, "one step of undo");
+    }
+
+    /// The document's side of the kittest of this name: two stops a thousandth apart are each recoloured alone, a
+    /// step each (M6 T15b).
+    #[test]
+    fn near_stops_are_each_picked_and_recolored() {
+        let dir = TestDir::new("ramp_near");
+        let near = CHARACTER_RAMP.replacen(
+            r##"(at: 0.7, color: "#c8c0c0"),"##,
+            r##"(at: 0.4, color: "#c8c0c0"), (at: 0.401, color: "#c8c0c0"),"##,
+            1,
+        );
+        assert_ne!(near, CHARACTER_RAMP, "the skin's stop at 0.7 is in the file");
+        let path = dir.write("l/character.ramp.ron", &near);
+        let mut editor = editor(&dir, Some(&path));
+        for (index, hex) in [(1, "#a0b0c0"), (2, "#405060")] {
+            let path = format!("{SKIN_DAY}[{index}].color");
+            let command = Command::SetProperty { path, value: format!("\"{hex}\"") };
+            run(&mut editor, &dir, &command.to_text());
+        }
+        let stops = skin_day(&editor);
+        assert_eq!((stops[1].at, stops[2].at), (0.4, 0.401));
+        assert_eq!(stops[1].color, "#a0b0c0".parse().expect("a color"));
+        assert_eq!(stops[2].color, "#405060".parse().expect("a color"));
+        run(&mut editor, &dir, "Undo");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &near, "a step each");
+    }
+
+    /// The document's side of the kittest of this name: a colour's three channels in one gesture, since a whole array
+    /// can't be set (M6 T15b).
+    #[test]
+    fn a_regions_colour_changed_is_one_step_of_undo() {
+        let dir = TestDir::new("region_colour");
+        let path = dir.write("l/hero_skin.material.ron", HERO_SKIN);
+        let mut editor = editor(&dir, Some(&path));
+        let mut commands = vec![Command::Begin("recolor".to_owned())];
+        for channel in 0..3 {
+            let path = format!("regions[0].shade_color[{channel}]");
+            commands.push(Command::SetProperty { path, value: "0.21586053".to_owned() });
+        }
+        commands.push(Command::End);
+        let script: Vec<String> = commands.iter().map(Command::to_text).collect();
+        run(&mut editor, &dir, &script.join(", "));
+        let material = (sapphire_document::kinds::material().parse)(&text_of(&editor)).expect("a material");
+        assert_eq!(material.regions[0].shade_color, [0.215_860_53; 3]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), HERO_SKIN, "one step of undo");
     }
 
     /// An editor looking under `root` alone, as `--run` starts one there.

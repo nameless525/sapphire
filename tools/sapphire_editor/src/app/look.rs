@@ -103,8 +103,9 @@ impl Editor {
             (Some(day), _, Side::Saved) => day.disk(),
             (None, Some(rigs), Side::Edited) => rigs.text().as_bytes(),
             (None, Some(rigs), Side::Saved) => rigs.disk(),
-            (None, None, _) => return None,
+            (None, None, _) => return self.worn_shown(),
         };
+        let character = game_combat::playable::KIND;
         let panel = &mut self.look;
         let fresh = panel
             .shown
@@ -140,7 +141,7 @@ impl Editor {
         // A side that doesn't read leaves the stage up on the last look that did, or the town's own, so the other
         // side shows at once again rather than standing the stage from cold.
         match &panel.shown.as_ref()?.look {
-            Ok(look) => Some(LookShown { view, look: Arc::clone(look), note: None, effect: None }),
+            Ok(look) => Some(LookShown { view, look: Arc::clone(look), note: None, effect: None, character }),
             Err(why) => {
                 let town = panel.town.get_or_insert_with(TownLook::default);
                 let look = panel.last_read.get_or_insert_with(|| Arc::new(town.clone()));
@@ -149,31 +150,24 @@ impl Editor {
                     Side::Saved => "A",
                 };
                 let note = format!("{what} doesn't read, so the stage shows the last look that did: {why}");
-                Some(LookShown { view, look: Arc::clone(look), note: Some(note), effect: None })
+                Some(LookShown { view, look: Arc::clone(look), note: Some(note), effect: None, character })
             }
         }
     }
 
     pub(super) fn look_panel(&mut self, ui: &mut Ui) {
         let Some((id, read)) = self.current_look() else {
-            ui.label("Open a day (_day.ron) or light rigs (_rigs.ron) to see it on the look-dev stage.");
+            if !self.worn_panel(ui) {
+                ui.label(
+                    "Open a day (_day.ron), light rigs (_rigs.ron), or a character's ramp (.ramp.ron) or material \
+                     to see it on the look-dev stage.",
+                );
+            }
             return;
         };
         let mut asked = Vec::new();
         let view = self.look.view;
-        ui.horizontal_wrapped(|ui| {
-            for shot in LookShot::ALL {
-                if ui.selectable_label(view.shot == shot, shot.name()).clicked() {
-                    asked.push(Command::LookShot(shot));
-                }
-            }
-            ui.separator();
-            for tier in TierId::ALL {
-                if ui.selectable_label(view.tier == tier, tier.name()).clicked() {
-                    asked.push(Command::LookTier(tier));
-                }
-            }
-        });
+        shots_and_tiers(ui, view, &mut asked);
         ui.horizontal_wrapped(|ui| {
             for side in [Side::Saved, Side::Edited] {
                 if ui.selectable_label(view.side == side, side.name()).clicked() {
@@ -188,12 +182,7 @@ impl Editor {
             };
             ui.label(RichText::new(says).weak());
         });
-        let mut hour = view.hour;
-        let slider =
-            egui::Slider::new(&mut hour, 0.0..=DAY_HOURS - 1.0 / 60.0).text("hour").fixed_decimals(2);
-        if ui.add(slider).changed() {
-            asked.push(Command::LookHour(hour));
-        }
+        hour_slider(ui, view, &mut asked);
         if let Some(shown) =
             self.look.shown.as_ref().filter(|shown| (shown.id, shown.side) == (id, Side::Saved))
             && let Err(why) = &shown.look
@@ -436,6 +425,32 @@ const COLORS: [Color32; 5] = [
     Color32::from_rgb(230, 230, 230),
     Color32::from_rgb(140, 220, 190),
 ];
+
+/// The shots and the tiers to pick from, as [`Command::LookShot`] and [`Command::LookTier`].
+pub(super) fn shots_and_tiers(ui: &mut Ui, view: LookView, asked: &mut Vec<Command>) {
+    ui.horizontal_wrapped(|ui| {
+        for shot in LookShot::ALL {
+            if ui.selectable_label(view.shot == shot, shot.name()).clicked() {
+                asked.push(Command::LookShot(shot));
+            }
+        }
+        ui.separator();
+        for tier in TierId::ALL {
+            if ui.selectable_label(view.tier == tier, tier.name()).clicked() {
+                asked.push(Command::LookTier(tier));
+            }
+        }
+    });
+}
+
+/// The hour the stage stands still at, as [`Command::LookHour`].
+pub(super) fn hour_slider(ui: &mut Ui, view: LookView, asked: &mut Vec<Command>) {
+    let mut hour = view.hour;
+    let slider = egui::Slider::new(&mut hour, 0.0..=DAY_HOURS - 1.0 / 60.0).text("hour").fixed_decimals(2);
+    if ui.add(slider).changed() {
+        asked.push(Command::LookHour(hour));
+    }
+}
 
 /// Whether `key` keys the channel called `name`: a partial day's curves are of what it keys.
 fn keyed(name: &str, key: &TodKey) -> bool {

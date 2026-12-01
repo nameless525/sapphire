@@ -1067,11 +1067,16 @@ fn is(pixel: [u8; 4], rgb: [bool; 3]) -> bool {
 const RED: [bool; 3] = [true, false, false];
 const GREEN: [bool; 3] = [false, true, false];
 
+/// Also the renderer's bookkeeping spans (M6 J6): the draw list's reads a frame that rebuilt it and is zero on one
+/// that kept it, and the graph's compile reads every frame.
 #[test]
 #[ignore = "needs a GPU"]
 fn instances_persist_and_update_from_deltas() {
+    use std::time::Duration;
+
     let gpu = gpu();
     let mut frames = Frames::new(&gpu, FORMAT, Msaa::default()).expect("renderer");
+    assert_eq!(frames.graph.compile_time(), Duration::ZERO, "nothing compiled before the first frame");
     let red = upload(&mut frames.renderer, &sphere(colored([1.0, 0.0, 0.0])));
     let green = upload(&mut frames.renderer, &sphere(colored([0.0, 1.0, 0.0])));
     let size = (64, 64);
@@ -1085,9 +1090,18 @@ fn instances_persist_and_update_from_deltas() {
     };
     let (left, right, up_left) = ((18, 32), (46, 32), (18, 18));
     let mut frame = |changed: &[MeshInstance], removed: &[u64]| {
+        let builds = frames.renderer.stats().draw_list_builds;
         assert!(frames.render(&gpu, &view, camera, changed, removed).is_none());
         let pixels = read_back(&gpu, &texture);
         let stats = frames.renderer.stats();
+        let timings = frames.renderer.timings(&frames.graph);
+        let rebuilt = stats.draw_list_builds > builds;
+        assert_eq!(
+            timings.draw_list > Duration::ZERO,
+            rebuilt,
+            "the draw list's span reads its rebuild alone"
+        );
+        assert!(timings.graph_compile > Duration::ZERO, "a graph is compiled every frame");
         (move |(x, y): (usize, usize)| pixels[y * 64 + x], stats)
     };
 

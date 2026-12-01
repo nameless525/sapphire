@@ -114,6 +114,7 @@ pub(super) struct Plan {
 
 impl Plan {
     pub fn compile(&mut self, shape: &Shape) -> Result<(), GraphError> {
+        profiling::scope!("Plan::compile");
         self.cull(shape);
         self.check_reads(shape)?;
         self.assign_slots(shape);

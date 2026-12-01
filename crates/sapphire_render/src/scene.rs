@@ -46,6 +46,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
+use std::time::Duration;
 
 use bytemuck::Zeroable;
 use glam::Mat4;
@@ -83,6 +84,8 @@ pub(crate) struct GpuScene {
     changed: u32,
     /// Draw list rebuilds since creation.
     builds: u32,
+    /// What the last `build_draws` took on the CPU (M6 J6): zero when it didn't rebuild.
+    build_time: Duration,
     /// Live instances in slots past the instance buffer's limit, which don't draw.
     instances_over_limit: u32,
     /// An instance or a draw past its buffer's limit was logged: each is logged once.
@@ -114,6 +117,7 @@ impl GpuScene {
             last_frame: None,
             changed: 0,
             builds: 0,
+            build_time: Duration::ZERO,
             instances_over_limit: 0,
             warned: [false; 2],
         }
@@ -167,7 +171,9 @@ impl GpuScene {
 
     /// Rebuilds the draw list if the drawn set changed since it was built, and makes room for
     /// its records. `material` gives a material's family, flags and eye layer
-    /// (`DrawList::build`'s `material_kind` and `layer`). Returns whether it was rebuilt.
+    /// (`DrawList::build`'s `material_kind` and `layer`). Returns whether it was rebuilt. A rebuild is timed
+    /// whole, the list and its records' room ([`Self::build_time`], M6 J6); a frame that keeps the list reads no
+    /// clock.
     pub(crate) fn build_draws(
         &mut self,
         device: &wgpu::Device,
@@ -176,8 +182,11 @@ impl GpuScene {
         material: impl Fn(MaterialHandle) -> (MaterialFamily, MaterialFlags, u32),
     ) -> bool {
         if !self.draws_stale {
+            self.build_time = Duration::ZERO;
             return false;
         }
+        profiling::scope!("GpuScene::build_draws");
+        let stopwatch = sapphire_time::Stopwatch::start();
         let material_kind = |handle| {
             let (family, flags, _) = material(handle);
             (family, flags)
@@ -199,7 +208,14 @@ impl GpuScene {
         self.draws_stale = false;
         self.draws_unsent = true;
         self.builds += 1;
+        self.build_time = stopwatch.elapsed();
         true
+    }
+
+    /// What the last [`Self::build_draws`] took on the CPU: the rebuilt list and room for its records, whose
+    /// bytes the frame's uploads pass writes as it records; zero on a frame that kept the list.
+    pub(crate) fn build_time(&self) -> Duration {
+        self.build_time
     }
 
     /// Meshes were uploaded or moved, a material changed its surface variant, or an instance

@@ -43,7 +43,7 @@ use crate::environment::EnvironmentSettings;
 use crate::fog::{FogAdmission, FogCards, FogStats, GpuFog};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
-use crate::graph::{FrameGraph, PassContext, TextureId};
+use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
 use crate::inset::{
     INSET_CHARACTER_PASS, INSET_MAIN_PASS, InsetBindings, InsetDraw, InsetFrame, InsetSettings, InsetStats,
     Insets, MAX_INSETS,
@@ -555,11 +555,20 @@ const SCENE_PREPASS_READ: &str =
 pub const MAIN_PASS: &str = "main";
 
 /// What the renderer's own CPU work took last frame, by span: readings for the bench's CPU table, kept apart from
-/// [`RenderStats`]' counters, which compare exactly (M6 E1; J6 gathers the renderer's other spans here).
+/// [`RenderStats`]' counters, which compare exactly (M6 E1, J6). Each is two clock reads around its work, and
+/// changes nothing drawn or recorded: the view test and the graph's compile every frame, the draw list only on a
+/// frame that rebuilds it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderTimings {
     /// The effects' view test (`Vfx::test_view`), the copy of what it kept included.
     pub effects_view_test: std::time::Duration,
+    /// The scene's draw list rebuilt in `prepare` and room made for its records (`GpuScene::build_draws`, M6 J6):
+    /// zero on a frame that kept the list, as most do ([`RenderStats::draw_list_builds`] counts the rebuilds).
+    pub draw_list: std::time::Duration,
+    /// The frame graph's compile in [`GraphExecutor::execute`] (`Plan::compile`, M6 J6): its passes culled, their
+    /// reads checked and its transients packed into slots, every frame. Its size is the executor's
+    /// [`GraphStats`](crate::graph::GraphStats): passes run and culled, transients and slots.
+    pub graph_compile: std::time::Duration,
 }
 
 /// Renderer counters for the stats overlay and Tracy (rule R9).
@@ -4552,9 +4561,14 @@ impl Renderer {
         self.counts.pipelines_by_pass()
     }
 
-    /// What the last [`Self::prepare`]'s timed spans took on the CPU (M6 E1).
-    pub fn timings(&self) -> RenderTimings {
-        RenderTimings { effects_view_test: self.vfx.view_test_time() }
+    /// What the last frame's timed spans took on the CPU: [`Self::prepare`]'s (M6 E1, J6), and the compile of the
+    /// last graph `graph` executed, the executor this renderer's frames run on (M6 J6).
+    pub fn timings(&self, graph: &GraphExecutor) -> RenderTimings {
+        RenderTimings {
+            effects_view_test: self.vfx.view_test_time(),
+            draw_list: self.scene.build_time(),
+            graph_compile: graph.compile_time(),
+        }
     }
 
     /// Counters from the last [`Self::prepare`] plus pool totals, and the last recorded scene

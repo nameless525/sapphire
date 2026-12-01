@@ -368,7 +368,7 @@ impl Timed {
             streaming: streaming.time,
             raising: streaming.raising,
             coverage: streaming.coverage_time,
-            effects_view_test: stage.renderer.timings().effects_view_test,
+            effects_view_test: stage.renderer.timings(&stage.graph).effects_view_test,
         }
     }
 

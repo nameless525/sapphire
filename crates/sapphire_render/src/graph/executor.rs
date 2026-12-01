@@ -1,6 +1,9 @@
 //! Running a compiled frame graph: pooled textures, recording and the frame's one submit.
 
+use std::time::Duration;
+
 use sapphire_rhi::{GpuContext, TransientPool, TransientTexture, wgpu};
+use sapphire_time::Stopwatch;
 
 use super::plan::{Access, PassNode, Plan, run_length};
 use super::report::GraphReport;
@@ -41,6 +44,9 @@ pub struct GraphExecutor {
     /// The pooled texture behind each of the plan's slots.
     slot_textures: Vec<TransientTexture>,
     stats: GraphStats,
+    /// What the last graph's [`Plan::compile`] took on the CPU (M6 J6): a reading, kept apart from
+    /// [`Self::stats`]' counters, which compare exactly.
+    compile_time: Duration,
     /// Graphs executed so far.
     frames: u64,
     /// Filled each frame while on ([`Self::set_report`]).
@@ -62,6 +68,7 @@ impl Default for GraphExecutor {
             pool: TransientPool::default(),
             slot_textures: Vec::new(),
             stats: GraphStats::default(),
+            compile_time: Duration::ZERO,
             frames: 0,
             report: None,
             timer: None,
@@ -99,7 +106,12 @@ impl GraphExecutor {
     pub fn execute(&mut self, gpu: &GpuContext, graph: FrameGraph<'_>) -> Result<(), GraphError> {
         profiling::scope!("FrameGraph::execute");
         let FrameGraph { shape, imports, mut records } = graph;
-        self.plan.compile(&shape)?;
+        // The compile's span (M6 J6): culling, the reads' check and the slots, every frame, read before an error
+        // returns so a graph that can't run still says what checking it took.
+        let stopwatch = Stopwatch::start();
+        let compiled = self.plan.compile(&shape);
+        self.compile_time = stopwatch.elapsed();
+        compiled?;
         if gpu.is_lost() {
             return Ok(());
         }
@@ -311,6 +323,14 @@ impl GraphExecutor {
     /// Counters from the last [`Self::execute`].
     pub fn stats(&self) -> GraphStats {
         self.stats
+    }
+
+    /// What compiling the last [`Self::execute`]'s graph took on the CPU (M6 J6): culling its passes, checking
+    /// their reads and packing its transients into slots, two clock reads around it. Zero before the first.
+    /// [`Renderer::timings`](crate::Renderer::timings) gathers it with the renderer's own spans.
+    #[must_use]
+    pub fn compile_time(&self) -> Duration {
+        self.compile_time
     }
 
     /// Turns the [`GraphReport`] of each executed graph on or off (it is off by default).

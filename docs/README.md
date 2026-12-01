@@ -66,6 +66,7 @@ Each milestone has a plan (work packages and their "As built" notes), an exit ru
 | [m5-exit-run.md](m5-exit-run.md) | M5's exit-test runbook: for each test, what is run (counted, timed or in CI), the line read and the rule that passes it on each tier, and what only a device proves |
 | [m6-handoff.md](m6-handoff.md) | What the next milestone inherits from M5 (also under "Working in the code") |
 | [m6-plan.md](m6-plan.md) | M6, performance and production, under way (spec §10 says where it stands): where the frame goes at 0.2.0, what a one-genre engine may assume and what the production tracks add (§1), exit tests (§1), decisions, what not to do and what waits on a trigger (§3), work packages by track, the performance tracks and the editor, pipeline, world's look, animation, audio, foliage, water, weather, environment effects and particles tracks, each with its measured row or proof and its kill criterion (§4), the order, critical paths and minimal slices, which are the landing order (§5), what's needed from the maintainer (§7) |
+| [m6-exit-run.md](m6-exit-run.md) | M6's exit-test runbook, Z1's to complete: for each test, what is run, the line read and the rule that passes it on each tier, and what only a device proves; exit test 13's, audio's, written and rehearsed (U16) |
 
 `docs/media/` holds screenshots the older docs show.
 

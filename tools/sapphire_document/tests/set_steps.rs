@@ -62,6 +62,36 @@ fn text(set: &DocumentSet, id: AssetId) -> String {
     set.any(id).expect("open").text().to_owned()
 }
 
+/// The set's gesture count (M6 T20) moves when a set gesture begins, ends or is cancelled, when `together` makes
+/// one of its own and when a save ends one; an end with none under way leaves it as it was.
+#[test]
+fn the_gesture_count_moves_on_every_set_gesture_begun_or_ended() {
+    let dir = TestDir::new("gestures");
+    let mut set = dir.set();
+    let moves = open(&mut set, &dir.write("a.moves.ron", &read(PLAYER)));
+    let start = set.gestures();
+    set.end_gesture();
+    assert_eq!(set.gestures(), start, "an end with none under way");
+    set.begin_gesture("one");
+    assert_eq!(set.gestures(), start + 1, "a begin");
+    set.end_gesture();
+    assert_eq!(set.gestures(), start + 2, "an end");
+    set.begin_gesture("two");
+    set.edit(moves).expect("open").set_ron("two", &path("moves[0].startup"), "9").expect("an edit");
+    assert!(set.cancel_gesture(), "taken back");
+    assert_eq!(set.gestures(), start + 4, "a cancel");
+    set.together("three", |set| {
+        set.edit(moves).expect("open").set_ron("three", &path("moves[0].startup"), "8")
+    })
+    .expect("lands");
+    assert_eq!(set.gestures(), start + 6, "together's own begin and end");
+    set.begin_gesture("four");
+    set.save(moves).expect("saves");
+    assert_eq!(set.gestures(), start + 8, "a save ends the gesture under way");
+    set.end_gesture();
+    assert_eq!(set.gestures(), start + 8, "nothing under way after the save");
+}
+
 /// A moves file and a cue, each with one edit made as one set step.
 fn two_with_a_set_step(dir: &TestDir) -> (DocumentSet, AssetId, AssetId) {
     let mut set = dir.set();

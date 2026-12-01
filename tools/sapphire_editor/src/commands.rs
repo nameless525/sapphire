@@ -421,6 +421,15 @@ impl Command {
         ron::to_string(self).expect("a command is plain data")
     }
 
+    /// Makes the relative paths it names start from `folder`: a script's, of commands or of Luau (M6 T20).
+    pub fn name_from(&mut self, folder: &Path) {
+        for named in self.paths_mut() {
+            if named.is_relative() {
+                *named = folder.join(&*named);
+            }
+        }
+    }
+
     /// The documents it names by their paths: what a script's folder is the start of.
     fn paths_mut(&mut self) -> Vec<&mut PathBuf> {
         match self {
@@ -865,11 +874,7 @@ impl Script {
         let mut script = Self::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
         let folder = path.parent().unwrap_or(Path::new(""));
         for command in &mut script.commands {
-            for named in command.paths_mut() {
-                if named.is_relative() {
-                    *named = folder.join(&*named);
-                }
-            }
+            command.name_from(folder);
         }
         Ok(script)
     }

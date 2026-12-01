@@ -21,7 +21,7 @@
 //!
 //! Everything but the binary's `window` module runs with no window: tests drive [`app::Editor::ui`] through
 //! `egui_kittest`, [`cli::run_capture`] and [`capture`] draw a frame to a PNG on the CPU, [`cli::run_script`] runs a
-//! script of commands, and a viewport's tests
+//! script of commands or an editor script in Luau ([`app::Editor::run_luau`], M6 T20), and a viewport's tests
 //! draw on a device with no surface. Only a person at the machine opens the window: `cargo xtask editor <file>`
 //! (`docs/development-iteration.md`).
 

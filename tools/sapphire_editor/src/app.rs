@@ -26,6 +26,7 @@ mod graph;
 mod in_game;
 mod inspector;
 mod look;
+mod luau;
 mod materials;
 mod measure;
 mod palette;

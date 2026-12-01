@@ -95,6 +95,7 @@ impl DocumentSet {
     /// document's own.
     pub fn begin_gesture(&mut self, label: &str) {
         self.end_gesture();
+        self.gestures += 1;
         self.gesture = Some(SetGesture { label: label.to_owned(), joined: Vec::new(), bound: false });
     }
 
@@ -102,6 +103,16 @@ impl DocumentSet {
     #[must_use]
     pub const fn in_gesture(&self) -> bool {
         self.gesture.is_some()
+    }
+
+    /// A count of the set's gestures begun and ended (M6 T20), which changes whenever one ends, however it ends,
+    /// and whenever one begins: a caller that holds a gesture open across commands it didn't write (an editor
+    /// script's step) compares it to see that none of them ended the gesture and began another, which
+    /// [`Self::in_gesture`] alone can't tell. Only the set's gesture is counted: a document's own (a rebase on a
+    /// change from disk, [`Self::move_to`], a save's mark) begins and ends without moving it.
+    #[must_use]
+    pub const fn gestures(&self) -> u64 {
+        self.gestures
     }
 
     /// A document to edit, which joins the set's gesture if one is under way: how an edit of several documents
@@ -141,6 +152,9 @@ impl DocumentSet {
     /// one [`SetStep`].
     pub fn end_gesture(&mut self) {
         let gesture = self.gesture.take();
+        if gesture.is_some() {
+            self.gestures += 1;
+        }
         for file in self.files.values_mut() {
             file.document.end_gesture();
         }
@@ -173,7 +187,9 @@ impl DocumentSet {
 
     /// Takes back the set's gesture, and every document's own, to where each began.
     pub fn cancel_gesture(&mut self) -> bool {
-        self.gesture = None;
+        if self.gesture.take().is_some() {
+            self.gestures += 1;
+        }
         let mut taken = false;
         for file in self.files.values_mut() {
             if file.document.in_gesture() {

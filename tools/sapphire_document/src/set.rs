@@ -554,6 +554,8 @@ pub struct DocumentSet {
     steps: Vec<SetStep>,
     /// The set's gesture under way.
     gesture: Option<steps::SetGesture>,
+    /// How many times the set's gesture has begun or ended: see [`Self::gestures`].
+    gestures: u64,
 }
 
 impl DocumentSet {
@@ -567,6 +569,7 @@ impl DocumentSet {
             files: BTreeMap::new(),
             steps: Vec::new(),
             gesture: None,
+            gestures: 0,
         }
     }
 

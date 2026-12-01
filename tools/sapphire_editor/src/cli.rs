@@ -1,5 +1,6 @@
 //! The editor's arguments, and its ways of running with no window: `--capture` draws a frame, and `--run` runs a
-//! script of commands ([`crate::commands`]) and may draw one after it.
+//! script of commands ([`crate::commands`]) or an editor script in Luau (`sapphire_editor_script`, M6 T20) and may
+//! draw one after it.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,8 @@ usage: sapphire_editor [<document>] [--link <address:port>] [--content <cook fol
                        [--pipeline <cooker>] [--game <dev sandbox>]
 
 --capture draws one frame to a PNG with no window and no GPU. --run runs a script of commands
-(a .commands.ron) with no window, then draws its last frame if --capture asks. --record keeps
+(a .commands.ron) or an editor script in Luau (a .edit.luau) with no window, then draws its last
+frame if --capture asks; a refused command or a script's error ends it, failing. --record keeps
 every command a window's session runs in a script, which --run plays back. --journal keeps what's
 unsaved in a folder after each command and offers what an editor that stopped there kept: a
 window keeps one in its repository's target/editor_journal unless told where, and a script only
@@ -103,8 +105,8 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
                 let parsed = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
                 size = parsed.ok_or_else(|| format!("`{text}` isn't a size like 1400x900"))?;
             }
-            "--run" => script = Some(script_path(value("--run")?)?),
-            "--record" => record = Some(script_path(value("--record")?)?),
+            "--run" => script = Some(script_path(value("--run")?, true)?),
+            "--record" => record = Some(script_path(value("--record")?, false)?),
             "--journal" => journal = Some(PathBuf::from(value("--journal")?)),
             "--help" | "-h" => return Err(USAGE.to_owned()),
             flag if flag.starts_with('-') => return Err(format!("unknown argument `{flag}`\n\n{USAGE}")),
@@ -134,23 +136,35 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
     }
 }
 
-/// A script's path, which says what it is by its suffix.
-fn script_path(text: String) -> Result<PathBuf, String> {
-    if text.ends_with(SCRIPT_SUFFIX) {
+/// A script's path, which says what it is by its suffix: a script of commands, or, if `luau` allows it, an editor
+/// script in Luau (M6 T20). A session records only commands.
+fn script_path(text: String, luau: bool) -> Result<PathBuf, String> {
+    if text.ends_with(SCRIPT_SUFFIX) || (luau && is_luau(Path::new(&text))) {
         Ok(PathBuf::from(text))
+    } else if luau {
+        Err(format!(
+            "`{text}` isn't a script: its name ends with {SCRIPT_SUFFIX} or {}",
+            sapphire_editor_script::SUFFIX
+        ))
     } else {
         Err(format!("`{text}` isn't a script: its name ends with {SCRIPT_SUFFIX}"))
     }
 }
 
-/// Runs a script of commands on an editor started as `options`, with no window, then draws what it left if it's
-/// asked to. A refused command stops it, naming the command and why. A journal, if it keeps one, closes when the
-/// script ends, either way: a script's end loses nothing a person typed.
+/// Whether a script is an editor script in Luau, by its name, in any case: the cook passes over the same names.
+fn is_luau(path: &Path) -> bool {
+    path.to_str().is_some_and(|name| name.to_ascii_lowercase().ends_with(sapphire_editor_script::SUFFIX))
+}
+
+/// Runs a script on an editor started as `options`, with no window, then draws what it left if it's asked to: a
+/// script of commands, which a refused command stops, naming the command and why; or an editor script in Luau,
+/// which an error stops, naming the script's line. A journal, if it keeps one, closes when the script ends, either
+/// way: a script's end loses nothing a person typed.
 pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     if let Some(capture) = &args.capture {
         capture::validate_size(capture.width, capture.height)?;
     }
-    let script = Script::read(&args.script)?;
+    let script = if is_luau(&args.script) { None } else { Some(Script::read(&args.script)?) };
     let mut editor = Editor::new(options);
     if let Some(notice) = editor.notice().filter(|notice| notice.trouble) {
         return Err(notice.text.clone());
@@ -163,7 +177,12 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
                 .map_or_else(|| "no journal".to_owned(), |notice| notice.text.clone()));
         }
     }
-    let ran = editor.run_script(&script).map_err(|error| format!("{}: {error}", args.script.display()));
+    let ran = match &script {
+        Some(script) => {
+            editor.run_script(script).map_err(|error| format!("{}: {error}", args.script.display()))
+        }
+        None => editor.run_luau(&args.script),
+    };
     // What its saves asked to cook lands before anything's drawn, whether or not the script went to its end.
     editor.finish_cooks();
     let journal = editor.journal().map(|journal| journal.stats().counters());
@@ -336,9 +355,21 @@ mod tests {
             panic!("a window that keeps a journal elsewhere")
         };
         assert_eq!(journal, Some(PathBuf::from("kept")));
+        // An editor script in Luau runs as a script of commands does (M6 T20), but a session records only commands.
+        let Ok(Launch::Run(_, run)) = parse(&args("a.zone.ron --run rename.edit.luau --capture out.png"))
+        else {
+            panic!("a Luau run")
+        };
+        assert_eq!(run.script, PathBuf::from("rename.edit.luau"));
+        let Ok(Launch::Run(_, run)) = parse(&args("--run Check.EDIT.LUAU")) else {
+            panic!("a Luau run, whatever the suffix's case")
+        };
+        assert_eq!(run.script, PathBuf::from("Check.EDIT.LUAU"));
         for bad in [
             "--run a.ron",
             "--record a.ron",
+            "--run a.luau",
+            "a.moves.ron --record s.edit.luau",
             "--run a.commands.ron --record b.commands.ron",
             "a.moves.ron --capture x.png --record b.commands.ron",
             "--run a.commands.ron --tick 3",

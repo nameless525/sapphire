@@ -973,6 +973,7 @@ mod mesh_pool;
 mod mip_streaming;
 mod outlines;
 mod overlays;
+mod raise_staging;
 // The GPU tests' panic counter, for the lib's tests that lose a device on purpose.
 #[cfg(test)]
 #[path = "../tests/gpu/panics.rs"]
@@ -1043,6 +1044,7 @@ pub use wind::WindSettings;
 // its own, beneath the renderer and time of day, so tools that light by it link neither.
 pub use levels::{LevelSettings, LevelStats, LevelsMode};
 pub use mip_streaming::{DEFAULT_MIP_BUDGET, MipStreamingStats};
+pub use raise_staging::{RaiseLanding, RaiseStaging, gate as staging_gate};
 pub use renderer::{
     CHARACTER_PREPASS, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa, PREPASSES, PrepassTargets, RenderError,
     RenderSettings, RenderStats, Renderer, SCENE_PREPASS, ShaderUpdate, TierBuild, TierRefused, scaled_size,

@@ -16,8 +16,8 @@ use sapphire_assets::mesh::{ArchivedMesh, ArchivedSlotMaterial, MeshError, Posit
 use sapphire_assets::probes::ArchivedProbeGrid;
 use sapphire_assets::reflections::ArchivedReflectionProbes;
 use sapphire_assets::texture::TextureTail;
-use sapphire_assets::texture_level::ArchivedTextureLevel;
-use sapphire_assets::{AssetId, PipelineKey};
+use sapphire_assets::texture_level::{ArchivedTextureLevel, TextureLevel};
+use sapphire_assets::{AssetId, CpuResident, PipelineKey};
 use sapphire_core::debug_draw::DebugLine;
 use sapphire_rhi::{GpuContext, TransientDesc, wgpu};
 use serde::{Deserialize, Serialize};
@@ -56,7 +56,7 @@ use crate::measure::{CharacterSwitches, MeasuredPixels, PixelCounter};
 use crate::mesh_pool::{
     MeshPool, MeshPoolStats, MeshRecord, PoolMoves, SlotChoice, SubmeshMaterial, VariantSlot,
 };
-use crate::mip_streaming::{MipStreaming, MipStreamingStats};
+use crate::mip_streaming::{MipStreaming, MipStreamingStats, Replaced};
 use crate::outlines::OutlineCull;
 use crate::overlays::Overlays;
 use crate::pipeline_builds::{
@@ -72,6 +72,7 @@ use crate::post::{
     SunOnScreen, Upscaler,
 };
 use crate::quality::{OptionalPass, OptionalPasses};
+use crate::raise_staging::{RaiseLanding, Taken};
 use crate::retire::FrameFence;
 use crate::scene::GpuScene;
 use crate::shader_builds::{
@@ -501,6 +502,10 @@ pub enum RenderError {
     /// ([`Renderer::raise_texture`]).
     #[error("texture: {0}")]
     Texture(#[from] TextureError),
+    /// A raise staged off the frame's thread didn't land ([`Renderer::land_raise`]): none was staged for the
+    /// texture, its staging outlasted a capture's wait, or the texture's top moved since it was staged.
+    #[error("texture {0}'s staged raise was dropped")]
+    RaiseDropped(AssetId),
     #[error("the probe grid's {bricks} bricks don't fit this device's atlas, buffers or dispatches")]
     ProbeGridTooLarge { bricks: u32 },
     #[error(
@@ -1683,8 +1688,94 @@ impl Renderer {
         let raised = texture.raised(&self.device, staging, encoder, levels, label)?;
         let written = levels.iter().map(|level| level.data().len() as u64).sum();
         let staged = levels.iter().map(|level| raised.staged_bytes(level.level())).sum();
-        self.replace_texture(id, texture, raised, Some((written, staged)));
+        self.replace_texture(id, texture, raised, written, Replaced::Raised { written, staged });
         Ok(())
+    }
+
+    /// Starts raising `texture`, asset `id`, by `levels`, the levels just above its top from the new top down, off
+    /// the frame's thread (M6 J4, the `raise_staging` module): an IO worker writes them into staging over the next
+    /// frame or few, and [`Self::land_raise`] raises the texture on the first update that finds them written, as
+    /// [`Self::raise_texture`] does at once. Their bytes count against this frame's budget now
+    /// ([`Self::may_raise`]), but for `charged` of them, which an earlier frame's counted: a raise staged again, its
+    /// first staging dropped (by a lower under it) or overtaken (by levels come since). One raise of a texture at a
+    /// time: a second cancels the first. Fails, changing nothing, if `levels` aren't the texture's levels just above
+    /// its top, or on a lost device.
+    pub fn stage_raise(
+        &mut self,
+        id: AssetId,
+        texture: &GpuTexture,
+        levels: &[CpuResident<TextureLevel>],
+        charged: u64,
+    ) -> Result<(), RenderError> {
+        profiling::scope!("Renderer::stage_raise");
+        if self.mip_streaming.lost() {
+            return Err(RenderError::DeviceLost);
+        }
+        let views: Vec<&ArchivedTextureLevel> = levels.iter().map(CpuResident::view).collect();
+        let top = texture.raise_top(&views)?;
+        let (staged, _) = texture.staged_layout(top);
+        let frame = self.fence.frame();
+        self.mip_streaming.stage(id, texture.top(), staged, levels.to_vec(), charged, frame);
+        Ok(())
+    }
+
+    /// Raises `texture`, asset `id`, by the raise [`Self::stage_raise`] staged for it once its worker has written its
+    /// levels, or reports that it's still writing; with `wait` (a capture's finishing), it waits for the worker
+    /// first. Landed, the texture is raised as [`Self::raise_texture`] raises one. A raise dropped since it was
+    /// staged (its device lost, or the texture's top no longer the one it was staged from) fails with the texture
+    /// as it was; so does a texture with none staged.
+    pub fn land_raise(
+        &mut self,
+        id: AssetId,
+        texture: &mut GpuTexture,
+        wait: bool,
+    ) -> Result<RaiseLanding, RenderError> {
+        profiling::scope!("Renderer::land_raise");
+        let (raise, buffer) = match self.mip_streaming.take_staged(id, wait) {
+            Taken::Writing => return Ok(RaiseLanding::Writing),
+            Taken::Written(raise, buffer) => (raise, buffer),
+            // Its worker wrote nothing: on a lost device, or a staging that failed (a map refused, a panic caught).
+            Taken::Dropped if self.mip_streaming.lost() => return Err(RenderError::DeviceLost),
+            Taken::Dropped => return Err(RenderError::RaiseDropped(id)),
+            Taken::Nothing => return Err(RenderError::RaiseDropped(id)),
+        };
+        // The live flag: nothing unmaps or copies from a buffer once the device is lost; the raise goes whole.
+        if self.mip_streaming.lost() {
+            return Err(RenderError::DeviceLost);
+        }
+        if texture.top() != raise.from_top {
+            self.mip_streaming.give_back(buffer);
+            return Err(RenderError::RaiseDropped(id));
+        }
+        buffer.unmap();
+        let label = self.labels.then_some("raised texture");
+        let encoder = self.mip_streaming.encoder(&self.device);
+        let raised = texture.raised_from(&self.device, encoder, &buffer, &raise.levels, label);
+        self.mip_streaming.copies_from(buffer);
+        let frames = self.fence.frame().saturating_sub(raise.frame);
+        let how = Replaced::Landed { frames };
+        self.replace_texture(id, texture, raised, raise.written, how);
+        Ok(RaiseLanding::Landed)
+    }
+
+    /// Drops the raise [`Self::stage_raise`] staged for texture `id`, if any: its levels are never written to the
+    /// texture.
+    pub fn cancel_raise(&mut self, id: AssetId) {
+        self.mip_streaming.cancel_staged(id);
+    }
+
+    /// The staging buffers raises staged off the frame's thread have made since the renderer was: a raise that
+    /// reuses a free one makes none (M6 J4's tests).
+    #[doc(hidden)]
+    pub fn staging_buffers_made(&self) -> u64 {
+        self.mip_streaming.staging_made()
+    }
+
+    /// The raises staged off the frame's thread and not yet landed, a cancelled one whose worker hasn't answered
+    /// among them (M6 J4's tests).
+    #[doc(hidden)]
+    pub fn staging_in_flight(&mut self) -> u32 {
+        self.mip_streaming.staging_in_flight()
     }
 
     /// Lowers `texture`, asset `id`, to level `top`, under its top and no deeper than its tail's: a new
@@ -1700,20 +1791,22 @@ impl Renderer {
         let label = self.labels.then_some("lowered texture");
         let encoder = self.mip_streaming.encoder(&self.device);
         let lowered = texture.lowered(&self.device, encoder, top, label)?;
-        self.replace_texture(id, texture, lowered, None);
+        self.replace_texture(id, texture, lowered, 0, Replaced::Lowered);
         Ok(())
     }
 
     /// Swaps `new` in for `texture`, rebinds the materials binding `id` to it and retires the old one
-    /// until the frame that submits the copies out of it is finished.
+    /// until the frame that submits the copies out of it is finished. `written` are the bytes of levels
+    /// written into `new` rather than copied from `texture`.
     fn replace_texture(
         &mut self,
         id: AssetId,
         texture: &mut GpuTexture,
         new: GpuTexture,
-        written: Option<(u64, u64)>,
+        written: u64,
+        how: Replaced,
     ) {
-        let copied = new.bytes() - written.map_or(0, |(written, _)| written);
+        let copied = new.bytes() - written;
         let old = std::mem::replace(texture, new);
         // A caster reading it casts through other levels now (M5 D8): the cascades and spot tiles
         // it's in are drawn again.
@@ -1724,7 +1817,7 @@ impl Renderer {
         // Frames up to the one being prepared or recorded may draw the old texture, and the copies out of
         // it are submitted by the next at the latest.
         let last_read = self.fence.frame() + 1;
-        self.mip_streaming.replaced(old, last_read, written, copied, rebinds);
+        self.mip_streaming.replaced(old, last_read, how, copied, rebinds);
     }
 
     /// Notes that texture `id` changed in place (hot reload): the shadows of what casts reading it.

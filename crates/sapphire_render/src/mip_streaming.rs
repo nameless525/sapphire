@@ -19,17 +19,25 @@
 //!   panics on that, and a shipped build aborts), so the live flag (`GpuContext::lost_flag`), not the one
 //!   `prepare` read, refuses a raise, and the copies and staging of raises made before the loss are dropped
 //!   unsubmitted: nothing draws again, as with the mesh pool's uploads.
+//! - **Off the frame's thread** (M6 J4, the `raise_staging` module). A raise may instead be staged: its new levels
+//!   written into staging by an IO worker over one or more frames, and the texture raised on the frame that finds
+//!   them written, with the same copies a raise on the frame records. The frame's budget counts its bytes when it's
+//!   staged.
 //! - **Counters** (rule R9, [`MipStreamingStats`]): raises, lowers and bytes since the last frame was
-//!   prepared, and what waits to be let go of: the old textures, and the new levels' staging, which the GPU
-//!   reads by the same frame (M6 X2, the memory ledger's rows).
+//!   prepared, the raises staged off the thread and the frames those that landed took, and what waits to be let
+//!   go of: the old textures, and the new levels' staging, which the GPU reads by the same frame, with what the
+//!   workers are writing (M6 X2, the memory ledger's rows).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sapphire_assets::texture_level::TextureLevel;
+use sapphire_assets::{AssetId, CpuResident};
 use sapphire_rhi::wgpu;
 
+use crate::raise_staging::{RaiseStager, Taken};
 use crate::retire::Retiring;
-use crate::texture::GpuTexture;
+use crate::texture::{GpuTexture, StagedLevel};
 
 /// Bytes a frame may write by raising textures until [`crate::Renderer::set_mip_budget`] sets another: the
 /// asset server's desktop upload budget, so a level it hands over in a frame is written in that frame.
@@ -43,8 +51,23 @@ const STAGING_CHUNK: u64 = 4 << 20;
 /// frames, and the budget (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MipStreamingStats {
-    /// Textures raised: each a new texture, of one level more or several.
+    /// Textures raised: each a new texture, of one level more or several. Raises staged off the frame's thread
+    /// count here on the frame they land.
     pub raises: u32,
+    /// Raises handed to an IO worker to stage (M6 J4), and of the raises, those that landed after it: with the
+    /// frames each took from its staging to its landing, summed and the most.
+    pub staged: u32,
+    pub landed: u32,
+    pub landed_frames: u32,
+    pub landed_frames_worst: u32,
+    /// Raises staged and not yet landed.
+    pub in_flight: u32,
+    /// Staging buffers the workers made this frame, none of them free to reuse (M6 J4).
+    pub staging_made: u32,
+    /// Of [`Self::staged`], raises staged again over one still in flight that was cancelled this frame: more levels
+    /// come while it wrote, what's left of one a lower dropped, or one unstaged by a new version of a staged level or
+    /// its unload (M6 J4). Each redoes its worker's copy.
+    pub staging_restaged: u32,
     /// Textures lowered.
     pub lowers: u32,
     /// Bytes of levels written by the raises: what [`Self::budget`] holds.
@@ -63,10 +86,27 @@ pub struct MipStreamingStats {
     /// level's rows spaced to a buffer copy's alignment (`GpuTexture::staged_bytes`), read by the frame the
     /// old texture waits for. The belt keeps its buffers for the next raises, in 4 MiB chunks or a level's
     /// own, so what it holds is at least the most this has read, rounded up to its chunks; wgpu 30 doesn't
-    /// say more.
+    /// say more. With them, every buffer the workers' raises hold (M6 J4), at its real size: those being written
+    /// or not yet landed, those being copied from or mapped again, and the free ones kept for the next raises.
     pub staging_bytes: u64,
     /// The bytes a frame may write by raising.
     pub budget: u64,
+}
+
+/// How a texture was replaced, for [`MipStreaming::replaced`]'s counters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Replaced {
+    /// Raised on the frame's thread, writing `written` bytes of levels through `staged` bytes of the belt.
+    Raised {
+        written: u64,
+        staged: u64,
+    },
+    /// Raised from a staging buffer a worker wrote, `frames` frames after it was staged; its bytes counted then,
+    /// and its buffer by the stager until it comes back ([`RaiseStager`]), so nothing more here.
+    Landed {
+        frames: u64,
+    },
+    Lowered,
 }
 
 /// What raises and lowers leave for the renderer: their copies to submit, the textures they replaced, and
@@ -75,8 +115,15 @@ pub struct MipStreamingStats {
 pub(crate) struct MipStreaming {
     /// Copies recorded since the last submission.
     encoder: Option<wgpu::CommandEncoder>,
-    /// The raises' new levels, on their way to the copies `encoder` records (`GpuTexture::raised`).
+    /// The raises' new levels, on their way to the copies `encoder` records (`GpuTexture::raised`), and the frames
+    /// since the frame's raise last wrote through it: after `QUIET_FRAMES` of them its chunks are let go, so the
+    /// worker's arm, which never writes through it, holds none.
     staging: wgpu::util::StagingBelt,
+    belt_quiet: u32,
+    device: wgpu::Device,
+    /// The raises staged off the frame's thread (M6 J4), and the buffers it had made at the last frame's count.
+    stager: RaiseStager,
+    made_counted: u64,
     /// Textures replaced, until no frame can be reading them, with the bytes the raise that replaced each
     /// staged, which the same frame reads.
     retired: Retiring<(GpuTexture, u64)>,
@@ -94,6 +141,10 @@ impl MipStreaming {
         Self {
             encoder: None,
             staging: wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK),
+            belt_quiet: 0,
+            device: device.clone(),
+            stager: RaiseStager::new(device, Arc::clone(&lost)),
+            made_counted: 0,
             retired: Retiring::default(),
             retired_bytes: 0,
             staged_bytes: 0,
@@ -121,6 +172,7 @@ impl MipStreaming {
         device: &wgpu::Device,
     ) -> (&mut wgpu::util::StagingBelt, &mut wgpu::CommandEncoder) {
         self.encoder(device);
+        self.belt_quiet = 0;
         let encoder = self.encoder.as_mut().expect("just made");
         (&mut self.staging, encoder)
     }
@@ -128,6 +180,9 @@ impl MipStreaming {
     /// Submits the copies recorded since the last submission, if any, and readies their staging to be
     /// reused once the GPU has read it. On a lost device it drops them instead.
     pub(crate) fn submit(&mut self, queue: &wgpu::Queue) {
+        if self.lost() {
+            self.stager.let_go();
+        }
         let Some(encoder) = self.encoder.take() else {
             return;
         };
@@ -137,26 +192,74 @@ impl MipStreaming {
         self.staging.finish();
         queue.submit([encoder.finish()]);
         self.staging.recall();
+        self.stager.submitted();
     }
 
-    /// Counts a raise, whose `written` are the bytes of the levels it wrote and of the belt it staged them
-    /// in, that copied `copied`, or a lower (`written` none) that copied `copied`, and rebound `rebinds`
-    /// materials; and keeps `old`, which it replaced, and the staging until frame `last_read` is finished.
+    /// Hands a raise of texture `id`, whose top is `from_top`, to an IO worker to stage (M6 J4): `data`, its new
+    /// levels, which `levels` places in a buffer, on frame `frame`. Its bytes count against this frame's budget, but
+    /// for `charged` of them, counted by an earlier frame's (a raise staged again).
+    pub(crate) fn stage(
+        &mut self,
+        id: AssetId,
+        from_top: u32,
+        levels: Vec<StagedLevel>,
+        data: Vec<CpuResident<TextureLevel>>,
+        charged: u64,
+        frame: u64,
+    ) {
+        self.frame.staged += 1;
+        let bytes = data.iter().map(|level| level.view().data().len() as u64).sum::<u64>();
+        self.frame.bytes_written += bytes.saturating_sub(charged);
+        if self.stager.stage(id, from_top, levels, data, frame) {
+            self.frame.staging_restaged += 1;
+        }
+    }
+
+    /// The raise staged for `id` ([`RaiseStager::take`]).
+    pub(crate) fn take_staged(&mut self, id: AssetId, wait: bool) -> Taken {
+        self.stager.take(id, wait)
+    }
+
+    /// Drops the raise staged for `id`, if any.
+    pub(crate) fn cancel_staged(&mut self, id: AssetId) {
+        self.stager.cancel(id);
+    }
+
+    /// Notes that the open encoder copies a landed raise's levels out of `buffer`, unmapped.
+    pub(crate) fn copies_from(&mut self, buffer: wgpu::Buffer) {
+        self.stager.recorded(buffer);
+    }
+
+    /// Gives back a staged raise's buffer, mapped still, that nothing will copy from.
+    pub(crate) fn give_back(&mut self, buffer: wgpu::Buffer) {
+        self.stager.give_back(buffer);
+    }
+
+    /// Counts a raise or a lower (`how`) that copied `copied` and rebound `rebinds` materials, and keeps `old`,
+    /// which it replaced, and the raise's staging until frame `last_read` is finished.
     pub(crate) fn replaced(
         &mut self,
         old: GpuTexture,
         last_read: u64,
-        written: Option<(u64, u64)>,
+        how: Replaced,
         copied: u64,
         rebinds: u32,
     ) {
-        let staged = match written {
-            Some((written, staged)) => {
+        let staged = match how {
+            Replaced::Raised { written, staged } => {
                 self.frame.raises += 1;
                 self.frame.bytes_written += written;
                 staged
             }
-            None => {
+            Replaced::Landed { frames } => {
+                let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+                self.frame.raises += 1;
+                self.frame.landed += 1;
+                self.frame.landed_frames = self.frame.landed_frames.saturating_add(frames);
+                self.frame.landed_frames_worst = self.frame.landed_frames_worst.max(frames);
+                0
+            }
+            Replaced::Lowered => {
                 self.frame.lowers += 1;
                 0
             }
@@ -189,14 +292,39 @@ impl MipStreaming {
 
     pub(crate) fn set_budget(&mut self, bytes: u64) {
         self.budget = bytes;
+        self.stager.set_budget(bytes);
+    }
+
+    /// The staging buffers the workers' raises made since the renderer was (M6 J4's tests of their reuse).
+    pub(crate) fn staging_made(&self) -> u64 {
+        self.stager.made()
+    }
+
+    /// The raises staged and not yet landed, cancelled ones still writing among them, once the workers' answers are
+    /// taken in (M6 J4's tests).
+    pub(crate) fn staging_in_flight(&mut self) -> u32 {
+        self.stager.take_written();
+        self.stager.in_flight().0
     }
 
     /// The counters since the last prepared frame, which start again from here.
     pub(crate) fn take_stats(&mut self) -> MipStreamingStats {
+        // A frame: staging nobody wrote through for a while is let go (M6 J4).
+        self.stager.tick();
+        self.belt_quiet = self.belt_quiet.saturating_add(1);
+        if self.belt_quiet == crate::raise_staging::QUIET_FRAMES && self.encoder.is_none() {
+            self.staging = wgpu::util::StagingBelt::new(self.device.clone(), STAGING_CHUNK);
+        }
+        let (in_flight, writing) = self.stager.in_flight();
+        let made = self.stager.made();
+        let staging_made = u32::try_from(made.saturating_sub(self.made_counted)).unwrap_or(u32::MAX);
+        self.made_counted = made;
         let stats = MipStreamingStats {
+            in_flight,
+            staging_made,
             retiring: self.retired.len() as u32,
             retiring_bytes: self.retired_bytes,
-            staging_bytes: self.staged_bytes,
+            staging_bytes: self.staged_bytes + writing,
             budget: self.budget,
             ..self.frame
         };

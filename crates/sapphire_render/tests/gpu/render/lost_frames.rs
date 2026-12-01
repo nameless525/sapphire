@@ -195,6 +195,83 @@ fn a_device_lost_after_prepare_refuses_a_raise() {
     assert_eq!(panics.so_far(), 0, "a panic on some thread around the lost device");
 }
 
+/// M6 J4: a raise staged off the frame's thread whose device is lost while its worker writes its staging is
+/// dropped whole: it never lands, nothing maps a buffer once the loss is seen (a raise staged after it is refused,
+/// and the staging held for reuse is let go), and the texture stays whole at its old top. Nothing panics on any
+/// thread, the worker's included. A latch (`sapphire_render::staging_gate`) holds the worker with its buffer mapped
+/// until the loss is in, so the loss lands mid-write every run.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_device_lost_while_a_raise_stages_drops_it_whole() {
+    use sapphire_assets::texture::{Texture, TextureDesc, TextureFormat, TextureTail};
+    use sapphire_assets::texture_level::TextureLevel;
+    use sapphire_assets::{AssetId, CpuResident};
+    use sapphire_render::texture::GpuTexture;
+
+    let panics = crate::panics::Panics::count();
+    let gpu = gpu();
+    let texture = target(&gpu, FORMAT, SIZE);
+    let view = texture.create_view(&Default::default());
+    let camera = framing_camera(38.0, SIZE, 0.6);
+    let mut frames = Frames::new(&gpu, FORMAT, Msaa::default()).expect("renderer");
+    let plain = upload(&mut frames.renderer, &sphere(white(1.0)));
+    assert!(draw_frame(&mut frames, &gpu, &view, camera, &[instance(0, plain, Mat4::IDENTITY)]));
+    // A 256×256 texture streamed in as its tail from 64×64 down: its levels above take a worker a while.
+    let id = AssetId::from_bytes([6; 16]);
+    let desc = TextureDesc {
+        format: TextureFormat::Rgba8UnormSrgb,
+        width: 64,
+        height: 64,
+        mip_level_count: 7,
+        swizzle: Swizzle::IDENTITY,
+    };
+    let red: Vec<Vec<u8>> =
+        (0..7).map(|level| [255, 0, 0, 255].repeat((64 >> level) * (64 >> level))).collect();
+    let tail =
+        TextureTail { texture: Texture { desc, levels: red.iter().map(Vec::as_slice).collect() }, above: 2 };
+    let mut streamed = GpuTexture::upload_tail(&gpu, &tail, "streamed").expect("upload the tail");
+    let level = |level: u32| {
+        let side = 256 >> level;
+        let level = TextureLevel {
+            texture: id,
+            level,
+            format: desc.format.vk_format(),
+            width: side,
+            height: side,
+            data: [0, 0, 255, 255].repeat((side * side) as usize),
+        };
+        CpuResident::from_cooked(level.to_cooked().expect("cook")).expect("a valid level")
+    };
+    let levels = [level(0), level(1)];
+    // One raise staged and landed on a live device, so a buffer comes back to be reused.
+    frames.renderer.stage_raise(id, &streamed, &levels[1..], 0).expect("stage on a live device");
+    assert!(draw_frame(&mut frames, &gpu, &view, camera, &[]));
+    let landed = frames.renderer.land_raise(id, &mut streamed, true).expect("land on a live device");
+    assert_eq!(landed, sapphire_render::RaiseLanding::Landed);
+    assert!(draw_frame(&mut frames, &gpu, &view, camera, &[]));
+    let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+    assert_eq!(streamed.top(), 1);
+    let before = streamed.texture().clone();
+
+    // Staged, and the device lost while the worker writes: held at the latch, mapped, until the loss is in.
+    let gate = sapphire_render::staging_gate::close();
+    frames.renderer.stage_raise(id, &streamed, &levels[..1], 0).expect("stage on a live device");
+    gate.wait_reached();
+    gpu.device().destroy();
+    let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+    assert!(gpu.is_lost());
+    gate.open();
+    let lost = frames.renderer.land_raise(id, &mut streamed, true).unwrap_err();
+    assert!(matches!(lost, RenderError::DeviceLost), "{lost}");
+    assert_eq!(streamed.top(), 1, "nothing raised");
+    assert!(*streamed.texture() == before, "the texture is the one it was, whole at its old top");
+    // Staged after the loss: refused, and nothing is handed to a worker to map.
+    let refused = frames.renderer.stage_raise(id, &streamed, &levels[..1], 0).unwrap_err();
+    assert!(matches!(refused, RenderError::DeviceLost), "{refused}");
+    assert!(!draw_frame(&mut frames, &gpu, &view, camera, &[]));
+    assert_eq!(panics.so_far(), 0, "a panic on some thread around the lost device");
+}
+
 /// RC-2: an invalid graph is still an error on a lost device, and none of its passes run.
 #[test]
 #[ignore = "needs a GPU"]

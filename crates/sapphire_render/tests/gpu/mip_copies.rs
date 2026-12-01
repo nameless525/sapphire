@@ -673,3 +673,177 @@ fn a_tail_raised_level_by_level_is_the_whole_texture() {
         assert!(!skipped.iter().any(|skip| skip.starts_with("BC7")), "{skipped:?}");
     }
 }
+
+/// M6 J4: a raise staged off the frame's thread (`Renderer::stage_raise`, an IO worker writing its levels into
+/// staging, `Renderer::land_raise` raising the texture a frame or more later) lands the blocks the frame's own raise
+/// (`Renderer::raise_texture`) writes, byte for byte, for every case's rows, strided or not, a level at a time and
+/// all at once; a later raise reuses an earlier one's buffer once it comes back mapped. A raise cancelled, or staged
+/// from a top the texture no longer has, lands nothing and leaves the texture as it was.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_raise_staged_off_the_frames_thread_lands_the_frames_blocks() {
+    use sapphire_assets::CpuResident;
+    use sapphire_render::{RaiseLanding, RenderError, RenderSettings, Renderer};
+
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, RenderSettings::default())
+        .expect("renderer");
+    let id = AssetId::from_bytes([9; 16]);
+    let mut skipped = Vec::new();
+    let done = |renderer: &mut Renderer| {
+        renderer.submit_texture_copies();
+        gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    };
+    for case in cases() {
+        let settings =
+            TextureSettings::from(TextureClass::Color(ColorSettings { mips: true, astc_block: case.block }));
+        let cooked = texture::cook(&image(case.size.0, case.size.1), &settings, case.cook).expect("cook");
+        if let Err(error @ TextureError::Unsupported { .. }) = check_format(&gpu, cooked.desc.format) {
+            skipped.push(format!("{}: {error}", case.name));
+            continue;
+        }
+        let above = cooked.levels_above(&settings);
+        let levels: Vec<CpuResident<TextureLevel>> = (0..above)
+            .map(|level| CpuResident::from_cooked(cooked.level(id, level).expect("a level")).expect("valid"))
+            .collect();
+        let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let tail_file = cooked.tail(above);
+        let tail = TextureTail::from_ktx2(&tail_file).expect("a tail");
+        let upload = || GpuTexture::upload_tail(&gpu, &tail, case.name).expect("upload the tail");
+
+        // A level at a time, the frame's raise beside the staged one.
+        let (mut framed, mut staged) = (upload(), upload());
+        for top in (0..above).rev() {
+            let level = &levels[top as usize..=top as usize];
+            renderer.raise_texture(id, &mut framed, &[level[0].view()]).expect("raise on the frame");
+            renderer.stage_raise(id, &staged, level, 0).expect("stage");
+            let landed = renderer.land_raise(id, &mut staged, true).expect("land");
+            assert_eq!(landed, RaiseLanding::Landed, "{}", case.name);
+            done(&mut renderer);
+            let desc = from_level(&cooked.desc, top);
+            assert_eq!((staged.top(), staged.desc()), (top, desc), "{}", case.name);
+            assert!(
+                read_levels(&gpu, staged.texture(), &desc) == read_levels(&gpu, framed.texture(), &desc),
+                "{}: top {top}, the staged raise's blocks differ from the frame's",
+                case.name
+            );
+        }
+
+        // Every level at once, through a buffer the raises above gave back: none is made.
+        let made = renderer.staging_buffers_made();
+        assert!(made >= 1, "{}: the first raise made its buffer", case.name);
+        let mut staged = upload();
+        renderer.stage_raise(id, &staged, &levels, 0).expect("stage every level");
+        assert_eq!(renderer.land_raise(id, &mut staged, true).expect("land"), RaiseLanding::Landed);
+        assert_eq!(renderer.staging_buffers_made(), made, "{}: the free buffer is reused", case.name);
+        done(&mut renderer);
+        assert!(
+            read_levels(&gpu, staged.texture(), &cooked.desc)
+                == read_levels(&gpu, framed.texture(), &cooked.desc),
+            "{}: every level at once",
+            case.name
+        );
+
+        // Cancelled, or the texture raised another way since: nothing lands.
+        let next = above as usize - 1;
+        let mut tailed = upload();
+        renderer.stage_raise(id, &tailed, &levels[next..=next], 0).expect("stage");
+        renderer.cancel_raise(id);
+        let dropped = renderer.land_raise(id, &mut tailed, true);
+        assert!(matches!(dropped, Err(RenderError::RaiseDropped(_))), "{}: {dropped:?}", case.name);
+        renderer.stage_raise(id, &tailed, &levels[next..=next], 0).expect("stage");
+        renderer.raise_texture(id, &mut tailed, &[levels[next].view()]).expect("raise on the frame");
+        let stale = renderer.land_raise(id, &mut tailed, true);
+        assert!(matches!(stale, Err(RenderError::RaiseDropped(_))), "{}: {stale:?}", case.name);
+        assert_eq!(tailed.top(), above - 1, "{}: raised once, by the frame", case.name);
+        done(&mut renderer);
+        assert!(pollster::block_on(scope.pop()).is_none(), "{}: validation error", case.name);
+    }
+    for skip in &skipped {
+        eprintln!("skipped {skip}");
+    }
+}
+
+/// M6 J4: a raise staged again while its worker writes, as the streamer stages one when more levels come above it,
+/// charges the frame's budget only for the new levels (`charged`, the first raise's bytes, counted when it was
+/// staged), lands once, at the new top, with the frame's blocks, and its cancelled raise's buffer goes back to the
+/// free ones, where the next raise takes it. The first worker is held at the test latch, mapped, while the second is
+/// staged.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_raise_staged_again_while_it_writes_is_charged_once_and_lands_once() {
+    use sapphire_assets::CpuResident;
+    use sapphire_render::{RaiseLanding, RenderError, RenderSettings, Renderer, staging_gate};
+
+    let gpu = gpu();
+    let mut renderer = Renderer::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb, RenderSettings::default())
+        .expect("renderer");
+    let id = AssetId::from_bytes([10; 16]);
+    // Large enough for two levels above its tail.
+    let [Case { name: case, cook, block, .. }, ..] = cases();
+    let size = (512, 512);
+    let settings =
+        TextureSettings::from(TextureClass::Color(ColorSettings { mips: true, astc_block: block }));
+    let cooked = texture::cook(&image(size.0, size.1), &settings, cook).expect("cook");
+    if let Err(error @ TextureError::Unsupported { .. }) = check_format(&gpu, cooked.desc.format) {
+        eprintln!("skipped {case}: {error}");
+        return;
+    }
+    let above = cooked.levels_above(&settings);
+    assert!(above >= 2, "{case}: two levels above the tail");
+    let levels: Vec<CpuResident<TextureLevel>> = (0..above)
+        .map(|level| CpuResident::from_cooked(cooked.level(id, level).expect("a level")).expect("valid"))
+        .collect();
+    let bytes = |range: std::ops::RangeInclusive<usize>| {
+        levels[range].iter().map(|level| level.view().data().len() as u64).sum::<u64>()
+    };
+    let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+    let tail_file = cooked.tail(above);
+    let tail = TextureTail::from_ktx2(&tail_file).expect("a tail");
+    let upload = || GpuTexture::upload_tail(&gpu, &tail, case).expect("upload the tail");
+    let done = |renderer: &mut Renderer| {
+        renderer.submit_texture_copies();
+        gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    };
+    let k = above as usize - 1;
+    // The frame's budget is the two levels' bytes, once each.
+    renderer.set_mip_budget(bytes(k - 1..=k));
+    let mut staged = upload();
+    let gate = staging_gate::close();
+    renderer.stage_raise(id, &staged, &levels[k..=k], 0).expect("stage the first level");
+    gate.wait_reached();
+    renderer.stage_raise(id, &staged, &levels[k - 1..=k], bytes(k..=k)).expect("stage again with the next");
+    assert!(renderer.may_raise(0), "{case}: charged no more than the two levels' bytes");
+    assert!(!renderer.may_raise(1), "{case}: charged the new level's bytes");
+    assert_eq!(renderer.staging_in_flight(), 2, "{case}: the cancelled raise waits for its worker");
+    gate.open();
+    assert_eq!(renderer.land_raise(id, &mut staged, true).expect("land"), RaiseLanding::Landed, "{case}");
+    assert_eq!(staged.top(), k as u32 - 1, "{case}: raised by both levels");
+    let again = renderer.land_raise(id, &mut staged, true);
+    assert!(matches!(again, Err(RenderError::RaiseDropped(_))), "{case}: landed once, not {again:?}");
+
+    // The cancelled worker answers, and its buffer is the next raise's: none is made.
+    let mut tries = 0;
+    while renderer.staging_in_flight() > 0 {
+        tries += 1;
+        assert!(tries < 30_000, "{case}: the cancelled worker answers within 30 seconds");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let made = renderer.staging_buffers_made();
+    let mut next = upload();
+    renderer.stage_raise(id, &next, &levels[k..=k], 0).expect("stage");
+    assert_eq!(renderer.land_raise(id, &mut next, true).expect("land"), RaiseLanding::Landed, "{case}");
+    assert_eq!(renderer.staging_buffers_made(), made, "{case}: the cancelled raise's buffer is reused");
+    done(&mut renderer);
+
+    let mut framed = upload();
+    renderer.raise_texture(id, &mut framed, &[levels[k].view()]).expect("raise on the frame");
+    renderer.raise_texture(id, &mut framed, &[levels[k - 1].view()]).expect("raise on the frame");
+    done(&mut renderer);
+    let desc = from_level(&cooked.desc, k as u32 - 1);
+    assert!(
+        read_levels(&gpu, staged.texture(), &desc) == read_levels(&gpu, framed.texture(), &desc),
+        "{case}: the restaged raise's blocks differ from the frame's"
+    );
+    assert!(pollster::block_on(scope.pop()).is_none(), "{case}: validation error");
+}

@@ -171,6 +171,18 @@ impl GpuTexture {
         label: Option<&str>,
     ) -> Result<Self, TextureError> {
         profiling::scope!("GpuTexture::raised");
+        let top = self.raise_top(levels)?;
+        let raised = Self::create(device, self.whole, top, self.above, label);
+        copy_levels(encoder, self, &raised, self.top..self.whole.mip_level_count);
+        for (index, level) in (top..).zip(levels) {
+            raised.stage(staging, encoder, index, level.data());
+        }
+        Ok(raised)
+    }
+
+    /// The top this texture rises to by `levels`, if they are its levels just above its top, from the new top
+    /// down, each of its size and format.
+    pub fn raise_top(&self, levels: &[&ArchivedTextureLevel]) -> Result<u32, TextureError> {
         let count = u32::try_from(levels.len()).unwrap_or(u32::MAX);
         let Some(top) = self.top.checked_sub(count).filter(|_| count > 0) else {
             let level = levels.first().map_or(self.top, |level| level.level());
@@ -181,12 +193,45 @@ impl GpuTexture {
         for (index, level) in (top..).zip(levels) {
             self.check_level(level, index)?;
         }
+        Ok(top)
+    }
+
+    /// Where a raise to `top` writes its new levels, those from `top` to this texture's top, in one staging buffer
+    /// (M6 J4): each level's rows spaced as a buffer copy wants them, one level after another from offset 0.
+    /// Returns the levels' places and the bytes they take.
+    pub fn staged_layout(&self, top: u32) -> (Vec<StagedLevel>, u64) {
+        let mut offset = 0;
+        let levels = (top..self.top)
+            .map(|level| {
+                let (row, spaced, rows) = self.staged_rows(level);
+                let staged = StagedLevel { level, offset, row, spaced, rows };
+                offset += staged.bytes();
+                staged
+            })
+            .collect();
+        (levels, offset)
+    }
+
+    /// This texture raised by the levels `staged` places in `buffer` (M6 J4: written off the frame's thread, and
+    /// unmapped since): a new texture with them copied in from `buffer` and the kept levels copied from this one,
+    /// both by copies `encoder` records. As with [`Self::raised`], submit `encoder` before anything reads the new
+    /// texture, and keep this one and `buffer` until then. `staged` is [`Self::staged_layout`]'s for this texture.
+    pub fn raised_from(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        staged: &[StagedLevel],
+        label: Option<&str>,
+    ) -> Self {
+        profiling::scope!("GpuTexture::raised_from");
+        let top = staged.first().map_or(self.top, |level| level.level);
         let raised = Self::create(device, self.whole, top, self.above, label);
         copy_levels(encoder, self, &raised, self.top..self.whole.mip_level_count);
-        for (index, level) in (top..).zip(levels) {
-            raised.stage(staging, encoder, index, level.data());
+        for level in staged {
+            raised.copy_staged(encoder, buffer, level.offset, level.level, level.spaced, level.rows);
         }
-        Ok(raised)
+        raised
     }
 
     /// The bytes [`Self::raised`] takes of its staging for the whole texture's level `level` (M6 X2): its rows,
@@ -225,22 +270,27 @@ impl GpuTexture {
             let Ok(mut mapped) = slice.get_mapped_range_mut() else {
                 return;
             };
-            // A level's bytes are its rows' (`TextureLevel::validate`), so they fit.
-            let data = &data[..data.len().min(mapped.len())];
-            if spaced == row {
-                mapped.slice(..data.len()).copy_from_slice(data);
-            } else {
-                for (index, from) in data.chunks(row as usize).enumerate() {
-                    let start = index * spaced as usize;
-                    mapped.slice(start..start + from.len()).copy_from_slice(from);
-                }
-            }
+            write_rows(&mut mapped, 0, data, row, spaced);
         }
+        self.copy_staged(encoder, slice.buffer(), slice.offset(), level, spaced, rows);
+    }
+
+    /// Records the copy of the whole texture's level `level`, `rows` rows spaced `spaced` bytes apart from `offset`
+    /// in `buffer`, into its level here.
+    fn copy_staged(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+        level: u32,
+        spaced: u32,
+        rows: u32,
+    ) {
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
-                buffer: slice.buffer(),
+                buffer,
                 layout: wgpu::TexelCopyBufferLayout {
-                    offset: slice.offset(),
+                    offset,
                     bytes_per_row: Some(spaced),
                     rows_per_image: Some(rows),
                 },
@@ -345,6 +395,42 @@ impl GpuTexture {
     /// How shaders read the texture's logical channels from what sampling it returns.
     pub fn swizzle(&self) -> Swizzle {
         self.whole.swizzle
+    }
+}
+
+/// Where one of a raise's new levels lies in its staging buffer (M6 J4, [`GpuTexture::staged_layout`]): the whole
+/// texture's level, the offset of its first row, and its rows' bytes, their spacing and their count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagedLevel {
+    pub level: u32,
+    pub offset: u64,
+    pub row: u32,
+    pub spaced: u32,
+    pub rows: u32,
+}
+
+impl StagedLevel {
+    /// The bytes it takes of the buffer.
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.spaced) * u64::from(self.rows)
+    }
+}
+
+/// Writes `data`, a level's rows of `row` bytes each, into `mapped` from `start`, its rows `spaced` bytes apart as a
+/// buffer copy wants them: in one copy where they're spaced so already. A level's bytes are its rows'
+/// (`TextureLevel::validate`), so they fit; any past `mapped`'s end are left.
+pub(crate) fn write_rows(mapped: &mut wgpu::BufferViewMut, start: usize, data: &[u8], row: u32, spaced: u32) {
+    let data = &data[..data.len().min(mapped.len().saturating_sub(start))];
+    if spaced == row {
+        mapped.slice(start..start + data.len()).copy_from_slice(data);
+    } else {
+        for (index, from) in data.chunks(row as usize).enumerate() {
+            let at = start + index * spaced as usize;
+            if at + from.len() > mapped.len() {
+                break;
+            }
+            mapped.slice(at..at + from.len()).copy_from_slice(from);
+        }
     }
 }
 

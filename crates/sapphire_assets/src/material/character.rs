@@ -16,7 +16,7 @@
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use sapphire_reflect::{Decoder, VersionError, Versioned, decode_versioned};
+use sapphire_reflect::{Decoder, LinearRgb, VersionError, Versioned, decode_versioned};
 use sapphire_serialize::ReflectDocument;
 use serde::{Deserialize, Serialize};
 
@@ -699,8 +699,10 @@ impl RampDiffuse {
 #[serde(default)]
 pub struct CharacterRegion {
     /// Band mode: the shadow side's color, as a multiplier on albedo.
+    #[reflect(@LinearRgb)]
     pub shade_color: [f32; 3],
     /// Band mode with a deep threshold: the third band's color, a multiplier on albedo.
+    #[reflect(@LinearRgb)]
     pub deep_shade_color: [f32; 3],
     /// Ramp mode: the daylight row, one of the ramp's [`ramp::ROWS`] (A7's layout); by default
     /// this region's own, `ramp::row(id, Day)` for its material ID.
@@ -709,13 +711,16 @@ pub struct CharacterRegion {
     /// two.
     pub night_ramp_row: Option<u16>,
     /// Ramp mode: the tint the row mixes with (WuWa skin: a warm peach).
+    #[reflect(@LinearRgb)]
     pub subsurface_color: [f32; 3],
     /// The stylized highlight's color × intensity (M1 C7), gated by the control map's specular
     /// mask (R) and sized by its threshold (B); black turns it off.
+    #[reflect(@LinearRgb)]
     pub specular_color: [f32; 3],
     /// Highlight size: the Blinn exponent (at least 1), or the GGX roughness (0 to 1).
     pub specular_size: f32,
     /// Tints the rim light.
+    #[reflect(@LinearRgb)]
     pub rim_color: [f32; 3],
     /// Scales the rim's strength: 0 masks the rim off the region (M1 C5).
     pub rim_strength: f32,
@@ -725,6 +730,7 @@ pub struct CharacterRegion {
     /// torso) rather than where it ends against something else: 0 none, 1 full.
     pub rim_overlap: f32,
     /// The inverted-hull outline's color.
+    #[reflect(@LinearRgb)]
     pub outline_color: [f32; 3],
     /// Scales the material's outline width.
     pub outline_width: f32,
@@ -745,6 +751,7 @@ pub struct CharacterRegion {
     pub stocking: f32,
     /// The region's glow, linear RGB × intensity, × the layer mask's B (M1 C7): unlit, breathing
     /// as the material's [`Emission`] says. Black for none.
+    #[reflect(@LinearRgb)]
     pub emission: [f32; 3],
     /// How much of the region draws (M5 L11), 0 to 1: below 1 it is see-through, keeping that
     /// share of its pixels through the proximity fade's dither in every pass that draws it (a
@@ -972,6 +979,7 @@ pub struct RegionMatcap {
     pub channel: MatcapChannel,
     pub blend: MatcapBlend,
     /// Multiplies the matcap: linear RGB, above 1 to brighten.
+    #[reflect(@LinearRgb)]
     pub color: [f32; 3],
 }
 

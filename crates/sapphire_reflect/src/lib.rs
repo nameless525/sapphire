@@ -79,6 +79,12 @@ pub struct Transparent;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct Untagged;
 
+/// Says a field of three numbers is a color in linear light (red, green, blue), for what edits a value by its
+/// reflection: the editor's inspector gives it a color picker beside its numbers (M6 T15b). It changes nothing a
+/// file says. `#[reflect(@LinearRgb)]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub struct LinearRgb;
+
 /// A serialized type's schema version, and how data from earlier versions loads.
 pub trait Versioned: Sized {
     /// The version written with new data. Starts at 1 and goes up by one whenever the

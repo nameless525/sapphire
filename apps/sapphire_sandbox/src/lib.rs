@@ -289,11 +289,13 @@
 //!   `lookdev-idle-gust` shows it, and `fight-springs-wind`'s calm arm prices it.
 //! - `--spring-interval <ticks>` (with `--arena`): solves a fight's characters' clothes' clearance every `ticks`
 //!   ticks near the camera, close-ups too, in place of the tier's (M6 B9, `ClearanceQuality::interval`:
-//!   Desktop-High's 1, Desktop-Low's 4 and the phones' 8 since M6 J1), for J1's probe of a coarser interval.
-//!   Presentation only, as the springs are.
+//!   Desktop-High's 2 past its close-ups since M6 J1b, Desktop-Low's 4 and the phones' 8 since M6 J1), for
+//!   J1's probe of a coarser interval: `--spring-interval 1` is `ClearanceQuality::FULL`, Desktop-High's
+//!   before J1b. Presentation only, as the springs are.
 //! - `--spring-close <meters>` (with `--arena`): out to where that clearance solves every frame, after
 //!   `--spring-interval` (M6 J1, `ClearanceQuality::close`): `--spring-interval 2 --spring-close 4` is
-//!   `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe prices against every tick.
+//!   `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe priced against every tick and Desktop-High's
+//!   own since M6 J1b.
 //! - `--spring-entry seed|chain|settle` (with `--arena`): how a fight's characters' springs enter (M6 J1,
 //!   `SpringEntry`): seeded, as the desktops do; seeded but solving the garment, its axes and the strands on
 //!   a reset's frame, as the phones do; or settled by solving the clothes' clearance whole on the entry's

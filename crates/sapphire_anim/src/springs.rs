@@ -312,12 +312,13 @@ pub struct SpringQuality {
 }
 
 impl SpringQuality {
-    /// Desktop-High's: 120 Hz out to 40 m, clearance solved on every frame near the camera, and cloth at
-    /// 4 iterations out to 20 m. [`ClearanceQuality::DESKTOP_HIGH`]'s band waits on its timed probe.
+    /// Desktop-High's: 120 Hz out to 40 m, clearance solved on every frame in a close-up and every second
+    /// tick out to 12 m ([`ClearanceQuality::DESKTOP_HIGH`], since M6 J1b), and cloth at 4 iterations out to
+    /// 20 m.
     pub const DESKTOP_HIGH: Self = Self {
         substeps: Substeps::Two,
         distance: 40.0,
-        clearance: ClearanceQuality::FULL,
+        clearance: ClearanceQuality::DESKTOP_HIGH,
         stagger: StaggerQuality::DESKTOP_HIGH,
         cloth: ClothQuality::DESKTOP_HIGH,
         entry: SpringEntry::Seed,
@@ -474,17 +475,19 @@ pub struct ClearanceQuality {
 }
 
 impl ClearanceQuality {
-    /// Every frame out to 12 m and every other tick out to 24 m: Desktop-High's until M6 J1, and what
+    /// Every frame out to 12 m and every other tick out to 24 m: Desktop-High's until M6 J1b, and what
     /// `--spring-interval 1` gives a fight.
     pub const FULL: Self =
         Self { close: 0.0, interval: 1, near: 12.0, far: 24.0, schedule: ClearanceSchedule::Even };
-    /// Desktop-High's candidate (M6 J1), the arm `fight-springs-interval` prices against [`Self::FULL`],
-    /// which Desktop-High ships until it passes its kill line: every frame in a close-up, out to 4 m (the look-dev shots of the body
-    /// and nearer, and a cut-in's stand), every second tick out to 12 m, where a fight's camera stands,
-    /// and every fourth out to 24 m. Through the heroine's strike, her farthest vertex runs 40 mm
-    /// from where solving every tick puts it at p95 (two runs' paths apart, first counted with seeded entries) (111 mm at worst): about 10
-    /// pixels of a 1080-row frame at the fight's 5 m, against 16 for Desktop-Low's every fourth tick, and
-    /// 25 to 108 in the close-ups this keeps every frame for (`what_a_held_clearance_strays_from_a_solve_every_tick`).
+    /// Desktop-High's since M6 J1b (built by M6 J1, whose probe `fight-springs-interval` priced it against
+    /// [`Self::FULL`]: the CPU frame's p95 0.30 to 0.33 ms lower, past J1's kill line): every frame in a
+    /// close-up, out to 4 m (the look-dev shots of the body and nearer, and a cut-in's stand), every
+    /// second tick out to 12 m, where a fight's camera stands, and every fourth out to 24 m. Through the
+    /// heroine's strike, her farthest vertex runs 46 mm from where solving every tick puts it at p95 (two
+    /// runs' paths apart, both entering settled, at M6 J1b's spread; 71 mm at worst): about 11 pixels of
+    /// a 1080-row frame at the fight's 5 m (Desktop-Low's every fourth tick 9.5, which carries no forecast
+    /// to differ by; the phones' every eighth 16), and 29 to 123 in the close-ups this keeps every frame
+    /// for (`what_a_held_clearance_strays_from_a_solve_every_tick`).
     pub const DESKTOP_HIGH: Self = Self { close: CLOSE_UP, interval: 2, ..Self::FULL };
     /// Every fourth tick, as the phones were: 15 solves a second, near, each spread over four frames at
     /// 60 frames a second, with no forecast ahead (it runs only under 4 ticks). Every third tick until

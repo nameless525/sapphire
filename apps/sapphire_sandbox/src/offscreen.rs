@@ -870,6 +870,7 @@ mod tests {
         assert_eq!((every.clearance.interval, every.clearance.close), (1, 0.0));
         let band = quality(TierId::DesktopHigh, &["--spring-interval", "2", "--spring-close", "4"]).unwrap();
         assert_eq!((band.clearance.interval, band.clearance.close), (2, 4.0));
+        assert_eq!(band, spring_quality(TierId::DesktopHigh), "Desktop-High's own band since M6 J1b");
         let low_band = quality(TierId::DesktopLow, &["--spring-interval", "4"]).unwrap();
         assert_eq!((low_band.clearance.interval, low_band.clearance.close), (4, 0.0));
         let low = spring_quality(TierId::MobileLow);

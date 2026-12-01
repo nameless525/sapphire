@@ -970,15 +970,15 @@ fn a_strand_by_a_grounded_torsos_middle_keeps_its_side() {
     assert_eq!(torso_side(-1.0, 0.019, hold), -1.0);
 }
 
-/// Clearance solves every frame in a close-up and every second tick out to `near` on Desktop-High, every
-/// fourth tick on Desktop-Low and every eighth on the phones (M6 J1; Desktop-High every frame and the
-/// phones every fourth before), half as often again past `near` on every tier, and holds past `far`.
-/// `FULL` is Desktop-High's before, every frame near, which `--spring-interval 1` gives a fight.
+/// Clearance solves every frame in a close-up and every second tick out to `near` on Desktop-High (since
+/// M6 J1b), every fourth tick on Desktop-Low and every eighth on the phones (M6 J1; Desktop-High every
+/// frame and the phones every fourth before), half as often again past `near` on every tier, and holds
+/// past `far`. `FULL` is Desktop-High's before, every frame near, which `--spring-interval 1` gives a fight.
 #[test]
 fn clearance_solves_less_often_on_lighter_tiers_and_further_away() {
     let [shipped_high, low, mobile, mobile_low] = SpringQuality::SHIPPED.map(|quality| quality.clearance);
-    assert_eq!(shipped_high, ClearanceQuality::FULL, "until the band passes its probe");
-    let high = ClearanceQuality::DESKTOP_HIGH;
+    assert_eq!(shipped_high, ClearanceQuality::DESKTOP_HIGH, "the band, since it passed its probe");
+    let high = shipped_high;
     assert_eq!(high.interval_at(0.8), Some(1), "the look-dev face's shot");
     assert_eq!(high.interval_at(3.0), Some(1), "the look-dev hero's shot");
     assert_eq!(high.interval_at(high.close), Some(1));

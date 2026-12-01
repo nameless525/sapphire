@@ -551,12 +551,13 @@ pub(crate) struct Options {
     pub spring_wind: Option<bool>,
     /// `--spring-interval <ticks>`: the ticks between solves of a character's clothes' clearance near the
     /// camera, close-ups too, in place of the tier's (`ClearanceQuality::interval` and `close`, M6 B9: J1's
-    /// probe prices Desktop-High's at 2 against 1, which is every tick). Presentation only, as the springs
-    /// are. The tier's unless it says. Needs `--arena`.
+    /// probe priced Desktop-High's at 2 against 1, which is every tick and Desktop-High's before M6 J1b).
+    /// Presentation only, as the springs are. The tier's unless it says. Needs `--arena`.
     pub spring_interval: Option<u32>,
     /// `--spring-close <meters>`: out to where a fight's clothes' clearance solves every frame, after
     /// `--spring-interval` (`ClearanceQuality::close`, M6 J1): `--spring-interval 2 --spring-close 4` is
-    /// `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe prices against every tick. Needs `--arena`.
+    /// `ClearanceQuality::DESKTOP_HIGH`, the band J1's probe priced against every tick and Desktop-High's own
+    /// since M6 J1b. Needs `--arena`.
     pub spring_close: Option<f32>,
     /// `--spring-entry seed|chain|settle`: how a fight's characters' springs enter (`SpringEntry`, M6 J1):
     /// seeded, as the desktops do; seeded with the chain solved on a reset's frame, as the phones do; or

@@ -1,0 +1,769 @@
+//! A zone's layers in the editor (M6 T8b), driven as a script drives them and, for the pane's toggle and its "Move
+//! to" menu, as a hand does, with no window and no GPU: a zone opens with its layers and saves to their bytes; a
+//! hidden layer's objects are neither marked nor picked; a move to a layer keeps an entry's ID and its colliders'
+//! names, as one step of both documents that one undo takes back to both files' bytes; an entry added or copied in
+//! a layer takes an ID none of the zone's documents has, and a drag of a layer's placement lands in the layer and
+//! takes the zone's colliders with it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use egui::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, Queryable};
+use sapphire_assets::AssetId;
+use sapphire_colliders::ColliderDocument;
+use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
+use sapphire_editor::{Editor, Options};
+use sapphire_math::Vec3;
+use sapphire_zone::{ZoneDocument, ZoneLayer};
+
+const ZONE: &str = r#"// A zone of the layers' tests: a post of its own, and two layers.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        placements: [
+            (id: "post", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (0.0, 3.0, 0.0), colliders: ["post"]),
+        ],
+        lights: [(id: "lamp", position: (0.0, 2.0, 6.0), color: (1.0, 1.0, 1.0), intensity: 4.0, range: 3.0)],
+        colliders: Some("6a1f2e3d-4c5b-4a69-8778-9f0e1d2c3b4a"),
+        spawners: [(name: "player_start", position: (12.0, 0.0, 0.0), spawns: "player")],
+        layers: ["dressing.zonelayer.ron", "lights/night.zonelayer.ron"],
+    ),
+)
+"#;
+
+/// The first layer: a gate and a crate, far from the post.
+const DRESSING: &str = r#"// The square's dressing.
+(
+    type: "sapphire::zone::ZoneLayer",
+    version: 1,
+    data: (
+        placements: [
+            (id: "gate", prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", at: (6.0, 0.0, 0.0), colliders: ["gate"]),
+        ],
+        instances: [(id: "crate", mesh: "f6dcae8b-5937-4299-ba5e-e2f026fc2762", at: (-6.0, 0.0, 6.0))],
+    ),
+)
+"#;
+
+/// The second layer: a light alone.
+const NIGHT: &str = r#"(
+    type: "sapphire::zone::ZoneLayer",
+    version: 1,
+    data: (
+        lights: [(id: "beam", position: (6.0, 4.0, 12.0), color: (1.0, 1.0, 1.0), intensity: 4.0, range: 5.0)],
+    ),
+)
+"#;
+
+const COLLIDERS: &str = r#"(
+    type: "sapphire::colliders::ColliderDocument",
+    version: 1,
+    data: (
+        colliders: [
+            (name: "post", shape: Box(half_extents: (0.5, 2.0, 0.5)), position: (0.0, 5.0, 0.0)),
+            (name: "gate", shape: Box(half_extents: (1.0, 1.0, 0.25)), position: (8.0, 1.0, 0.0)),
+        ],
+    ),
+)
+"#;
+
+const COLLIDERS_META: &str = r#"(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "6a1f2e3d-4c5b-4a69-8778-9f0e1d2c3b4a",
+        importer: Colliders(()),
+    ),
+)
+"#;
+
+/// Where every ray of these tests starts: above and aside of all of it.
+const EYE: Vec3 = Vec3::new(3.0, 25.0, -10.0);
+
+/// A directory of this test's own, gone when it ends.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("sapphire_editor_layers_{name}_{}_{unique}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a temp dir");
+        Self(dir)
+    }
+
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
+        fs::write(&path, text).expect("a test file");
+        path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The zone, its layers and its colliders in a folder of their own.
+struct Files {
+    dir: TestDir,
+    zone: PathBuf,
+    dressing: PathBuf,
+    night: PathBuf,
+    colliders: PathBuf,
+}
+
+impl Files {
+    fn new(name: &str) -> Self {
+        let dir = TestDir::new(name);
+        let zone = dir.write("z/square.zone.ron", ZONE);
+        let dressing = dir.write("z/dressing.zonelayer.ron", DRESSING);
+        let night = dir.write("z/lights/night.zonelayer.ron", NIGHT);
+        let colliders = dir.write("z/square.colliders.ron", COLLIDERS);
+        dir.write("z/square.colliders.ron.meta", COLLIDERS_META);
+        Self { dir, zone, dressing, night, colliders }
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            file: Some(self.zone.clone()),
+            content: Some(self.dir.0.join("no cook here")),
+            link: Some("127.0.0.1:9".parse().expect("an address")),
+            pipeline: None,
+            game: None,
+        }
+    }
+
+    /// An editor on the zone, as `--run` starts one.
+    fn editor(&self) -> Editor {
+        Editor::new(self.options())
+    }
+
+    /// An editor on the zone in a harness, as a person has one.
+    fn harness(&self) -> Harness<'static, Editor> {
+        let options = self.options();
+        Harness::builder()
+            .with_size((1400.0, 900.0))
+            .with_accessibility_check(false)
+            .with_step_dt(0.5)
+            .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), Editor::new(options))
+    }
+
+    /// Runs `commands` on `editor` from a script in the folder, as `--run` does.
+    #[track_caller]
+    fn run(&self, editor: &mut Editor, commands: &str) {
+        let path = self.dir.0.join(format!("twin{SCRIPT_SUFFIX}"));
+        fs::write(&path, format!("(version: 1, commands: [{commands}])")).expect("a script");
+        let script = Script::read(&path).unwrap_or_else(|error| panic!("{error}"));
+        if let Err(error) = editor.run_script(&script) {
+            panic!("{error}");
+        }
+    }
+
+    /// What's on disk of each of the zone's files: the zone, its layers and its colliders.
+    fn disk(&self) -> [String; 4] {
+        [&self.zone, &self.dressing, &self.night, &self.colliders]
+            .map(|path| fs::read_to_string(path).expect("a file"))
+    }
+
+    fn layer(&self, path: &Path) -> ZoneLayer {
+        ZoneLayer::from_ron(&fs::read_to_string(path).expect("a layer")).expect("it reads")
+    }
+
+    fn zone(&self) -> ZoneDocument {
+        ZoneDocument::from_ron(&fs::read_to_string(&self.zone).expect("the zone")).expect("it reads")
+    }
+
+    fn colliders(&self) -> ColliderDocument {
+        ColliderDocument::from_ron(&fs::read_to_string(&self.colliders).expect("saved")).expect("reads")
+    }
+
+    /// The ID the editor knows a file by: its sidecar's.
+    fn id_of(&self, path: &Path) -> AssetId {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(".meta");
+        let text = fs::read_to_string(sidecar).expect("opening it wrote its sidecar");
+        let id = text.split("id: \"").nth(1).and_then(|rest| rest.split('"').next()).expect("an ID");
+        id.parse().expect("an asset ID")
+    }
+}
+
+/// The ray from the eye through `point`, as a command spells it.
+fn ray_through(point: Vec3) -> String {
+    let [x, y, z] = EYE.to_array();
+    let [dx, dy, dz] = (point - EYE).normalize().to_array();
+    format!("from: ({x:?}, {y:?}, {z:?}), toward: ({dx:?}, {dy:?}, {dz:?})")
+}
+
+/// A pick through `point`, as a click on it does.
+fn pick_at(point: Vec3) -> String {
+    format!("PickInZone({}, reach: 0.01, adding: false)", ray_through(point))
+}
+
+/// What's selected, by its document and keyed path.
+fn selected(editor: &Editor) -> Vec<(AssetId, String)> {
+    editor.selection().iter().map(|object| (object.document, object.path.to_string())).collect()
+}
+
+/// The zone opens with both its layers, lists their objects after its own and draws them all; saved, every file
+/// is its bytes.
+#[test]
+fn a_zone_opens_with_its_layers_and_saves_to_their_bytes() {
+    let files = Files::new("open");
+    let mut editor = files.editor();
+    let objects = editor.zone_objects().expect("a zone");
+    let keys: Vec<&str> = objects.objects.iter().map(|object| object.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["post", "gate", "crate", "lamp", "beam", "player_start"],
+        "by kind, the zone's own first"
+    );
+    // The zone's heading, its three kinds and their objects (7); the dressing's heading, its two kinds and their
+    // objects (5); the night's heading, its kind and its light (3).
+    assert_eq!(editor.zone_rows(), Some(7 + 5 + 3));
+    // Each file written after an edit, then again after its undo: the bytes they started as.
+    files.run(
+        &mut editor,
+        &format!(
+            r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End, SaveAll"#,
+            ray_through(Vec3::new(6.5, 0.0, 0.0)),
+            ray_through(Vec3::new(8.5, 0.0, 0.0))
+        ),
+    );
+    assert_ne!(files.disk()[1], DRESSING, "the drag was written");
+    files.run(&mut editor, "Undo, SaveAll");
+    assert_eq!(
+        files.disk(),
+        [ZONE, DRESSING, NIGHT, COLLIDERS].map(str::to_owned),
+        "and undone, to its bytes"
+    );
+    // Each opened as a document of its own, with a sidecar the cook doesn't read.
+    let (dressing, night) = (files.id_of(&files.dressing), files.id_of(&files.night));
+    assert_ne!(dressing, night);
+    files.run(&mut editor, &pick_at(Vec3::new(6.0, 4.0, 12.0)));
+    assert_eq!(selected(&editor), [(night, r#"lights["beam"]"#.to_owned())], "a pick selects in the layer");
+}
+
+/// A hidden layer's objects are neither marked nor picked, and shown again they are: by the script's command and
+/// by the toggle on the layer's heading, which runs it.
+#[test]
+fn a_hidden_layer_is_neither_marked_nor_picked() {
+    let files = Files::new("hidden");
+    let mut editor = files.editor();
+    let gate = Vec3::new(6.0, 0.0, 0.0);
+    let dressing = files.id_of(&files.dressing);
+    files.run(&mut editor, &pick_at(gate));
+    assert_eq!(selected(&editor), [(dressing, r#"placements["gate"]"#.to_owned())]);
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#);
+    let marked = editor.zone_objects().expect("a zone");
+    assert!(marked.objects.iter().all(|object| object.key != "gate" && object.key != "crate"), "not marked");
+    assert_eq!(marked.objects.len(), 4);
+    files.run(&mut editor, &pick_at(gate));
+    assert!(editor.selection().is_empty(), "nor picked: {:?}", selected(&editor));
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: true)"#);
+    files.run(&mut editor, &pick_at(gate));
+    assert_eq!(selected(&editor), [(dressing, r#"placements["gate"]"#.to_owned())], "shown again");
+    let refused = editor.run(
+        Command::parse(r#"ShowLayer(layer: "elsewhere.zonelayer.ron", shown: false)"#).expect("a command"),
+    );
+    assert!(refused.is_err(), "a layer the zone doesn't name: {refused:?}");
+
+    // The hand's twin: the layer's heading is its toggle.
+    let mut harness = files.harness();
+    harness.run_steps(2);
+    harness.get(By::new().label_contains("dressing.zonelayer.ron  2")).click();
+    harness.run_steps(2);
+    let marked = harness.state_mut().zone_objects().expect("a zone");
+    assert_eq!(marked.objects.len(), 4, "the toggle hid it");
+    harness.get(By::new().label_contains("dressing.zonelayer.ron  2")).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state_mut().zone_objects().expect("a zone").objects.len(), 6, "and showed it");
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS].map(str::to_owned), "the cook doesn't care");
+}
+
+/// A move of the post to the dressing keeps its ID and its collider's name, the selection following it, as one step
+/// of both documents: one undo puts both files back to their bytes. A drag of it then lands in the layer and takes
+/// its collider with it. The pane's "Move to" menu does what the script does.
+#[test]
+fn a_move_to_a_layer_is_one_step_of_both_documents() {
+    let files = Files::new("move");
+    let mut editor = files.editor();
+    let dressing = files.id_of(&files.dressing);
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/square.zone.ron", path: "placements[\"post\"]")])"#,
+    );
+    files.run(&mut editor, r#"MoveToLayer(Some("dressing.zonelayer.ron")), SaveAll"#);
+    assert!(files.zone().placements.is_empty(), "out of the zone's own");
+    let layer = files.layer(&files.dressing);
+    let ids: Vec<&str> = layer.placements.iter().map(|placement| placement.id.as_str()).collect();
+    assert_eq!(ids, ["gate", "post"], "at the end of the layer's");
+    assert_eq!(layer.placements[1].colliders, ["post"], "its colliders' names kept");
+    assert_eq!(files.disk()[3], COLLIDERS, "and the colliders as they were");
+    assert_eq!(
+        selected(&editor),
+        [(dressing, r#"placements["post"]"#.to_owned())],
+        "the selection follows it"
+    );
+    files.run(&mut editor, "Undo, SaveAll");
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS].map(str::to_owned), "one undo is both files");
+    files.run(&mut editor, "Redo");
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"post\"]")])"#,
+    );
+    files.run(
+        &mut editor,
+        &format!(
+            "Grab(handle: Move(X), {}), DragTo({}), End, SaveAll",
+            ray_through(Vec3::new(0.5, 3.0, 0.0)),
+            ray_through(Vec3::new(2.5, 3.0, 0.0))
+        ),
+    );
+    let post = files.layer(&files.dressing).placements[1].clone();
+    assert_eq!(post.at, [2.0, 3.0, 0.0], "the drag lands in the layer");
+    let colliders = files.colliders();
+    let collider = colliders.colliders.iter().find(|entry| entry.name == "post").expect("the post's");
+    assert_eq!(collider.position, [2.0, 5.0, 0.0], "and takes the zone's collider with it");
+    // The zone is still the current document, and an undo from it takes back the layer's drag, its collider too.
+    files.run(&mut editor, "Undo, SaveAll");
+    assert_eq!(files.layer(&files.dressing).placements[1].at, [0.0, 3.0, 0.0], "the drag taken back");
+    assert_eq!(files.disk()[3], COLLIDERS, "with its collider");
+    let refused =
+        editor.run(Command::parse(r#"MoveToLayer(Some("elsewhere.zonelayer.ron"))"#).expect("a command"));
+    assert!(refused.is_err(), "{refused:?}");
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/square.zone.ron", path: "spawners[\"player_start\"]")])"#,
+    );
+    let refused =
+        editor.run(Command::parse(r#"MoveToLayer(Some("dressing.zonelayer.ron"))"#).expect("a command"));
+    assert!(refused.is_err_and(|why| why.contains("a layer holds")), "a layer has no spawners");
+
+    // The hand's twin, back to the zone's own: the bar's menu.
+    let files = Files::new("move_by_hand");
+    let mut harness = files.harness();
+    harness.run_steps(2);
+    // The post's row selects it.
+    harness.get(By::new().label_contains("(0.00, 3.00, 0.00)")).click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().selection().len(), 1, "the row selected the post");
+    harness.get(By::new().label("Move to")).click();
+    harness.run_steps(2);
+    // The menu's own button, drawn over the pane.
+    let buttons: Vec<_> =
+        harness.query_all(By::new().role(Role::Button).label("dressing.zonelayer.ron")).collect();
+    buttons.last().expect("the menu's button").click();
+    harness.run_steps(2);
+    let script = Script::parse("(version: 1, commands: [SaveAll])").expect("a script");
+    harness.state_mut().run_script(&script).expect("it runs");
+    let ids: Vec<String> =
+        files.layer(&files.dressing).placements.iter().map(|placement| placement.id.clone()).collect();
+    assert_eq!(ids, ["gate", "post"], "the menu moved it as the script did");
+}
+
+/// An entry added in a layer, or copied there, takes an ID none of the zone's documents has: one the zone has is
+/// refused, as one another layer has is.
+#[test]
+fn an_entry_added_in_a_layer_keeps_ids_unique_across_the_zone() {
+    let files = Files::new("add");
+    let mut editor = files.editor();
+    files.run(&mut editor, &format!("Open({:?})", files.dressing));
+    for taken in ["post", "beam", "gate"] {
+        let asked = format!(r#"AddEntryAs(path: "placements", id: "{taken}")"#);
+        let refused = editor.run(Command::parse(&asked).expect("a command"));
+        assert!(refused.is_err(), "{taken} is taken: {refused:?}");
+    }
+    files.run(&mut editor, r#"AddEntry("lights"), SaveAll"#);
+    let lights = files.layer(&files.dressing).lights;
+    assert_eq!(lights.len(), 1);
+    let fresh = &lights[0].id;
+    assert!(!["post", "lamp", "gate", "crate", "beam"].contains(&fresh.as_str()), "{fresh}");
+    let refused = editor.run(Command::parse(r#"AddEntry("volumes")"#).expect("a command"));
+    assert!(refused.is_err(), "a layer has no volumes: {refused:?}");
+    // A copy in the layer of its gate: in the layer, with a fresh ID and a copy of its collider.
+    files.run(&mut editor, &format!("Open({:?})", files.zone));
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")])"#,
+    );
+    let refused = editor.run(Command::parse(r#"DuplicateAs(["lamp"])"#).expect("a command"));
+    assert!(refused.is_err(), "the zone's light has it: {refused:?}");
+    files.run(&mut editor, r#"DuplicateAs(["gate-copy"]), SaveAll"#);
+    let layer = files.layer(&files.dressing);
+    let copy = layer.placements.last().expect("the copy");
+    assert_eq!((copy.id.as_str(), &copy.colliders[..]), ("gate-copy", &["gate-2".to_owned()][..]));
+    assert!(files.colliders().colliders.iter().any(|entry| entry.name == "gate-2"), "its collider copied");
+    assert_eq!(files.disk()[0], ZONE, "the zone's own as they were");
+}
+
+/// Save from the zone's pane saves what was edited in its open layers, and what that moved in the colliders, as
+/// Save All does: a drag of the dressing's gate is on disk without Save All.
+#[test]
+fn save_from_the_zone_saves_its_layers() {
+    let files = Files::new("save");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")])"#,
+    );
+    files.run(
+        &mut editor,
+        &format!(
+            "Grab(handle: Move(X), {}), DragTo({}), End, Save",
+            ray_through(Vec3::new(6.5, 0.0, 0.0)),
+            ray_through(Vec3::new(8.5, 0.0, 0.0))
+        ),
+    );
+    assert_eq!(files.layer(&files.dressing).placements[0].at, [8.0, 0.0, 0.0], "the layer saved");
+    let colliders = files.colliders();
+    let collider = colliders.colliders.iter().find(|entry| entry.name == "gate").expect("the gate's");
+    assert_eq!(collider.position, [10.0, 1.0, 0.0], "with the collider it moved");
+    assert_eq!(files.disk()[0], ZONE, "the zone as it was");
+}
+
+/// The zone and its layers keep one history: an undo mid-drag of a layer's object takes the drag back, not the
+/// zone's step before it; and a redo a later edit of the zone made stale is gone from the layer too.
+#[test]
+fn a_zone_and_its_layers_keep_one_history() {
+    let files = Files::new("history");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"SelectObjects([(document: "z/square.zone.ron", path: "placements[\"post\"]")]),
+           MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+    );
+    files.run(
+        &mut editor,
+        &format!(
+            "Grab(handle: Move(X), {}), DragTo({}), Undo, End, SaveAll",
+            ray_through(Vec3::new(0.5, 3.0, 0.0)),
+            ray_through(Vec3::new(2.5, 3.0, 0.0))
+        ),
+    );
+    let layer = files.layer(&files.dressing);
+    assert_eq!(layer.placements.len(), 2, "the move stays");
+    assert_eq!(layer.placements[1].at, [0.0, 3.0, 0.0], "the drag went");
+    assert_eq!(files.disk()[3], COLLIDERS, "with its collider");
+
+    // Undo the move, edit the zone, undo that: the redo is the zone's edit, and the move's is gone from both.
+    files.run(
+        &mut editor,
+        &format!(
+            r#"Undo, SelectObjects([(document: "z/square.zone.ron", path: "placements[\"post\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End, Undo, Redo, Redo, SaveAll"#,
+            ray_through(Vec3::new(0.5, 3.0, 0.0)),
+            ray_through(Vec3::new(2.5, 3.0, 0.0))
+        ),
+    );
+    let zone = files.zone();
+    assert_eq!(zone.placements.len(), 1, "the post the zone's own again");
+    assert_eq!(zone.placements[0].at, [2.0, 3.0, 0.0], "its drag in the zone redone");
+    assert_eq!(files.disk()[1], DRESSING, "and the layer as it was");
+}
+
+/// A new step in the zone lets go of a layer's redo at once, whichever document is current at the redo: an ID
+/// renamed in the layer and undone, then the zone's post renamed to it, leaves the layer nothing to redo (M6 T8b).
+#[test]
+fn a_new_step_in_the_zone_lets_go_of_a_layers_redo() {
+    let files = Files::new("redo_gone");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"Open("z/dressing.zonelayer.ron"), SetProperty(path: "placements[\"gate\"].id", value: "\"north\""), Undo,
+           Open("z/square.zone.ron"), SetProperty(path: "placements[\"post\"].id", value: "\"north\""),
+           Open("z/dressing.zonelayer.ron"), Redo, SaveAll"#,
+    );
+    assert_eq!(files.disk()[1], DRESSING, "the layer's rename isn't redone");
+    assert_eq!(files.zone().placements[0].id, "north", "the zone's stays");
+}
+
+/// Undo and Redo go by the zone's and its layers' one history from any of them (M6 T8b): three steps across a
+/// layer and the zone, all undone from the layer and all redone from the zone, each comes back.
+#[test]
+fn undo_and_redo_go_by_one_history_from_the_zone_or_a_layer() {
+    let files = Files::new("one_history");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"Open("z/dressing.zonelayer.ron"), SetProperty(path: "instances[\"crate\"].at[2]", value: "7.0"),
+           Open("z/square.zone.ron"), SetProperty(path: "lights[\"lamp\"].intensity", value: "5.0"),
+           Open("z/dressing.zonelayer.ron"), SetProperty(path: "instances[\"crate\"].at[2]", value: "8.0"),
+           Undo, Undo, Undo, SaveAll"#,
+    );
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS].map(str::to_owned), "all three undone");
+    files.run(&mut editor, r#"Open("z/square.zone.ron"), Redo, Redo, Redo, SaveAll"#);
+    assert_eq!(files.layer(&files.dressing).instances[0].at, [-6.0, 0.0, 8.0], "the crate's both redone");
+    assert_eq!(files.zone().lights[0].intensity, 5.0, "and the lamp's");
+}
+
+/// A drag of the zone's own lets go of a layer's drag undone, though the step is undone and redone from the
+/// colliders and the zone after (M6 T8b): nothing of the layer's comes back, and nothing is refused.
+#[test]
+fn a_zone_drag_lets_go_of_a_layer_drag_undone() {
+    let files = Files::new("drags");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        &format!(
+            r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End, Undo,
+               SelectObjects([(document: "z/square.zone.ron", path: "placements[\"post\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End,
+               Open("z/square.colliders.ron"), Undo, Open("z/square.zone.ron"), Redo, Redo, SaveAll"#,
+            ray_through(Vec3::new(6.5, 0.0, 0.0)),
+            ray_through(Vec3::new(8.5, 0.0, 0.0)),
+            ray_through(Vec3::new(0.5, 3.0, 0.0)),
+            ray_through(Vec3::new(2.5, 3.0, 0.0))
+        ),
+    );
+    assert_eq!(files.zone().placements[0].at, [2.0, 3.0, 0.0], "the post's drag redone");
+    assert_eq!(files.disk()[1], DRESSING, "the gate's not");
+}
+
+/// Two documents of a zone sharing an ID, as a clean merge of two moves of one entry leaves them, don't hold back
+/// an edit that brings in no ID of another's (M6 T8b): a rename and a removal elsewhere go; a new ID another
+/// document has is refused.
+#[test]
+fn an_id_two_documents_share_holds_back_only_an_edit_bringing_one_in() {
+    let files = Files::new("shared_id");
+    let lamp = r#"lights: [(id: "lamp", position: (6.0, 2.0, 0.0), color: (1.0, 1.0, 1.0), intensity: 4.0, range: 3.0)],
+        instances:"#;
+    fs::write(&files.dressing, DRESSING.replace("instances:", lamp)).expect("written");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"Open("z/dressing.zonelayer.ron"), SetProperty(path: "instances[\"crate\"].id", value: "\"barrel\""),
+           RemoveEntry("instances[\"barrel\"]"), SaveAll"#,
+    );
+    let layer = files.layer(&files.dressing);
+    assert!(layer.instances.is_empty(), "the rename and the removal both went");
+    assert_eq!(layer.lights[0].id, "lamp", "the shared ID stays");
+    let refused = editor.run(
+        Command::parse(r#"SetProperty(path: "placements[\"gate\"].id", value: "\"post\"")"#)
+            .expect("a command"),
+    );
+    assert!(refused.as_ref().is_err_and(|why| why.contains("`post`")), "the zone's: {refused:?}");
+}
+
+/// A problem's row on a layer's entry, its zone open, goes to the zone and selects the entry in the layer; one on
+/// a field of the layer outside its entries opens the layer itself at the field (M6 T8b).
+#[test]
+fn a_problem_row_on_a_layer_goes_to_its_zone_only_for_an_entry() {
+    let files = Files::new("problem_row");
+    let mut editor = files.editor();
+    files
+        .run(&mut editor, r#"SelectField((document: "z/dressing.zonelayer.ron", path: "placements[0].at"))"#);
+    let current = editor.current().map(|file| file.file_name());
+    assert_eq!(current.as_deref(), Some("square.zone.ron"), "shown in the zone");
+    let dressing = files.id_of(&files.dressing);
+    assert_eq!(selected(&editor), [(dressing, r#"placements["gate"]"#.to_owned())], "selected in the layer");
+    files.run(&mut editor, r#"SelectField((document: "z/dressing.zonelayer.ron", path: "placements"))"#);
+    let current = editor.current().map(|file| file.file_name());
+    assert_eq!(current.as_deref(), Some("dressing.zonelayer.ron"), "the layer itself");
+    let field = editor.selected_field().map(|field| (field.document, field.path.to_string()));
+    assert_eq!(field, Some((dressing, "placements".to_owned())), "at its field");
+}
+
+/// Save and close of a zone saves what Save does, a layer's drag's collider too, and closes the zone with its
+/// layers (M6 T8b).
+#[test]
+fn save_and_close_saves_a_layers_drag_and_its_collider() {
+    let files = Files::new("save_and_close");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        &format!(
+            r#"SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End, Open("z/square.zone.ron"), Close, SaveAndClose"#,
+            ray_through(Vec3::new(6.5, 0.0, 0.0)),
+            ray_through(Vec3::new(8.5, 0.0, 0.0))
+        ),
+    );
+    assert_eq!(files.layer(&files.dressing).placements[0].at, [8.0, 0.0, 0.0], "the drag saved");
+    let colliders = files.colliders();
+    let collider = colliders.colliders.iter().find(|entry| entry.name == "gate").expect("the gate's");
+    assert_eq!(collider.position, [10.0, 1.0, 0.0], "with its collider, carried as far");
+    assert_eq!(editor.documents().ids().count(), 0, "the zone, its layers and its colliders all closed");
+}
+
+/// Save of a zone writes all of what saves with it or none (M6 T8b): a layer changed on disk under its edits
+/// refuses the save by the layer's name, and the zone and the colliders its drag moved stay as they were on disk.
+#[test]
+fn a_save_one_document_of_would_refuse_writes_none() {
+    let files = Files::new("all_or_none");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        &format!(
+            r#"Open("z/dressing.zonelayer.ron"), SetProperty(path: "instances[\"crate\"].at[2]", value: "7.0"),
+               Open("z/square.zone.ron"), SelectObjects([(document: "z/square.zone.ron", path: "placements[\"post\"]")]),
+               Grab(handle: Move(X), {}), DragTo({}), End"#,
+            ray_through(Vec3::new(0.5, 3.0, 0.0)),
+            ray_through(Vec3::new(2.5, 3.0, 0.0))
+        ),
+    );
+    fs::write(&files.dressing, DRESSING.replace("dressing", "dressing, a teammate's"))
+        .expect("changed on disk");
+    let refused = editor.run(Command::parse("Save").expect("a command"));
+    assert!(refused.as_ref().is_err_and(|why| why.contains("dressing.zonelayer.ron")), "{refused:?}");
+    assert_eq!(files.disk()[0], ZONE, "the zone not written");
+    assert_eq!(files.disk()[3], COLLIDERS, "nor its colliders");
+}
+
+/// An edit that lets a claimed collider go asks every layer open, since another may still claim it; one that
+/// lets none go doesn't (M6 T8b).
+#[test]
+fn letting_a_collider_go_asks_every_layer_open() {
+    let files = Files::new("release");
+    fs::remove_file(&files.night).expect("removed");
+    let mut editor = files.editor();
+    let refused = editor.run(Command::parse(r#"RemoveEntry("placements[\"post\"]")"#).expect("a command"));
+    assert!(refused.as_ref().is_err_and(|why| why.contains("night.zonelayer.ron")), "{refused:?}");
+    files.run(&mut editor, r#"RemoveEntry("lights[\"lamp\"]"), SaveAll"#);
+    assert!(files.zone().lights.is_empty(), "a light claims nothing");
+    assert_eq!(files.zone().placements.len(), 1, "the post stays");
+}
+
+/// A problem's row on a layer that doesn't read opens the layer itself at the field, as the text has it (M6 T8b).
+#[test]
+fn a_problem_row_on_a_layer_that_doesnt_read_opens_the_layer() {
+    let files = Files::new("unread_row");
+    fs::write(&files.dressing, DRESSING.replace("placements: [", "placements: [[")).expect("written");
+    let mut editor = files.editor();
+    files
+        .run(&mut editor, r#"SelectField((document: "z/dressing.zonelayer.ron", path: "placements[0].at"))"#);
+    let current = editor.current().map(|file| file.file_name());
+    assert_eq!(current.as_deref(), Some("dressing.zonelayer.ron"), "the layer itself");
+    let field = editor.selected_field().map(|field| (field.document, field.path.to_string()));
+    assert_eq!(field, Some((files.id_of(&files.dressing), "placements[0].at".to_owned())), "at the field");
+}
+
+/// Closing a zone leaves open a layer another open zone names (M6 T8b).
+#[test]
+fn closing_a_zone_keeps_a_layer_another_names() {
+    let files = Files::new("two_zones");
+    files.dir.write("z/other.zone.ron", &ZONE.replace(r#", "lights/night.zonelayer.ron""#, ""));
+    let mut editor = files.editor();
+    files.run(&mut editor, r#"Open("z/other.zone.ron"), Open("z/square.zone.ron"), Close"#);
+    let open: Vec<AssetId> = editor.documents().ids().collect();
+    assert!(open.contains(&files.id_of(&files.dressing)), "the other zone's layer stays");
+    assert!(!open.contains(&files.id_of(&files.night)), "its own goes");
+}
+
+/// A zone opened again tries again a layer that wouldn't open (M6 T8b).
+#[test]
+fn a_zone_opened_again_retries_its_layers() {
+    let files = Files::new("retry");
+    fs::remove_file(&files.night).expect("removed");
+    let mut editor = files.editor();
+    let has_beam = |editor: &mut Editor| {
+        editor.zone_objects().is_some_and(|objects| objects.objects.iter().any(|object| object.key == "beam"))
+    };
+    assert!(!has_beam(&mut editor), "the layer isn't there");
+    files.dir.write("z/lights/night.zonelayer.ron", NIGHT);
+    files.run(&mut editor, r#"Close, Open("z/square.zone.ron")"#);
+    assert!(has_beam(&mut editor), "opened again, it opened the layer");
+}
+
+/// The top bar's Undo and Redo name the family's steps from a layer, and mid-drag Undo names the drag and Redo
+/// nothing (M6 T8b).
+#[test]
+fn the_top_bar_names_the_familys_steps() {
+    let files = Files::new("labels");
+    let mut editor = files.editor();
+    files.run(
+        &mut editor,
+        r#"SetProperty(path: "lights[\"lamp\"].intensity", value: "5.0"), Open("z/dressing.zonelayer.ron")"#,
+    );
+    let (undo, redo) = editor.history_labels();
+    assert!(undo.is_some(), "the zone's step, from the layer");
+    assert_eq!(redo, None);
+    files.run(&mut editor, "Undo");
+    assert_eq!(editor.history_labels(), (None, undo.clone()), "undone, it's the redo");
+    files.run(
+        &mut editor,
+        &format!(
+            r#"Open("z/square.zone.ron"), SelectObjects([(document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")]),
+               Grab(handle: Move(X), {}), DragTo({})"#,
+            ray_through(Vec3::new(6.5, 0.0, 0.0)),
+            ray_through(Vec3::new(8.5, 0.0, 0.0))
+        ),
+    );
+    let (dragging, redo) = editor.history_labels();
+    assert!(dragging.is_some() && dragging != undo, "the drag: {dragging:?}");
+    assert_eq!(redo, None, "which lets go of the redo");
+    files.run(&mut editor, "End");
+    assert_eq!(editor.history_labels(), (dragging, None), "the drag's step, ended");
+}
+
+/// An ID typed that an entry of a layer has is refused, since an ID names one thing in the zone. A layer the zone
+/// starts naming opens; one that can't is said, the rest open, and while it isn't open an edit that must know every
+/// ID of the zone is refused by its name.
+#[test]
+fn a_named_layer_opens_and_one_that_cant_holds_back_new_ids() {
+    let files = Files::new("unopened");
+    let mut editor = files.editor();
+    let set_id = |id: &str| format!(r#"SetProperty(path: "placements[\"post\"].id", value: "\"{id}\"")"#);
+    let refused = editor.run(Command::parse(&set_id("gate")).expect("a command"));
+    assert!(refused.as_ref().is_err_and(|why| why.contains("`gate`")), "the dressing's: {refused:?}");
+    files.dir.write("z/late.zonelayer.ron", &NIGHT.replace("beam", "late"));
+    files.run(
+        &mut editor,
+        r#"SetProperty(path: "layers", value: "[\"dressing.zonelayer.ron\", \"lights/night.zonelayer.ron\", \"late.zonelayer.ron\", \"gone.zonelayer.ron\"]")"#,
+    );
+    let objects = editor.zone_objects().expect("a zone");
+    assert!(objects.objects.iter().any(|object| object.key == "late"), "the layer it started naming opened");
+    let refused = editor.run(Command::parse(&set_id("fresh")).expect("a command"));
+    assert!(
+        refused.as_ref().is_err_and(|why| why.contains("gone.zonelayer.ron")),
+        "a layer not open holds back a new ID: {refused:?}"
+    );
+}
+
+/// Closing a zone closes what a step joined to it only if the author didn't open it (M6 T8b): a step across the
+/// zone, a colliders file the author opened and one a step opened leaves the first open with its edits, named by
+/// the close's question, and closes the second with the zone.
+#[test]
+fn closing_a_zone_keeps_what_a_step_joined_that_the_author_opened() {
+    let files = Files::new("joined_by_hand");
+    let kept = files.dir.write("z/kept.colliders.ron", COLLIDERS);
+    let loose = files.dir.write("z/loose.colliders.ron", COLLIDERS);
+    let mut editor = files.editor();
+    files.run(&mut editor, r#"Open("z/kept.colliders.ron"), Open("z/square.zone.ron")"#);
+    let zone = files.id_of(&files.zone);
+    let kept_id = files.id_of(&kept);
+    let set = editor.documents_mut();
+    let loose_id = sapphire_document::Kind::Colliders.open(set, &loose).expect("a step opens it");
+    set.begin_gesture("tie them");
+    let paths = [
+        (zone, "lights[0].intensity", "5.0"),
+        (kept_id, "colliders[0].position[0]", "1.0"),
+        (loose_id, "colliders[0].position[0]", "2.0"),
+    ];
+    for (id, path, value) in paths {
+        let path = path.parse().expect("a path");
+        set.edit(id).expect("open").set_ron("tie them", &path, value).expect("set");
+    }
+    set.end_gesture();
+    files.run(&mut editor, "Close");
+    let note = editor.closing_note().expect("it names what stays");
+    assert!(note.contains("kept.colliders.ron") && !note.contains("loose"), "{note}");
+    files.run(&mut editor, "CloseWithoutSaving");
+    let open: Vec<AssetId> = editor.documents().ids().collect();
+    assert!(open.contains(&kept_id), "opened by hand, it stays");
+    assert!(editor.documents().is_dirty(kept_id), "with its edits");
+    assert!(!open.contains(&loose_id), "opened by the step, it closes with the zone");
+    assert!(!open.contains(&zone), "the zone closed");
+    assert_eq!(fs::read_to_string(&files.zone).expect("the zone"), ZONE, "nothing saved");
+}

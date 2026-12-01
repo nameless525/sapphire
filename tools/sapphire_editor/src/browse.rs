@@ -204,6 +204,14 @@ impl Thumbnailing {
             else {
                 continue;
             };
+            // With its layers (M6 T8b), whose placements the cook made shapes of as it did the zone's own. One that
+            // won't read leaves the zone's own, which is what's known.
+            let directory = path.parent().unwrap_or(Path::new(""));
+            let read = |named: &str| {
+                std::fs::read_to_string(directory.join(named)).map_err(|error| error.to_string())
+            };
+            let zone =
+                if zone.layers.is_empty() { zone } else { zone.clone().read_whole(read).unwrap_or(zone) };
             for placement in &zone.placements {
                 if placement.split.is_some() {
                     split.insert(placement.prefab);

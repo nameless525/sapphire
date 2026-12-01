@@ -15,11 +15,11 @@ use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_assets::ramp::Ramp;
 use sapphire_document::{
-    AnyDocument, Document, DocumentSet, Outcome, PropertyKind, PropertyPath, Refused, Step, ZoneEditError,
+    AnyDocument, DocumentSet, Outcome, PropertyKind, PropertyPath, Refused, Step, ZoneEditError,
     edit_with_colliders, walk, write, zone,
 };
 use sapphire_reflect::LinearRgb;
-use sapphire_zone::{IdList, ZoneDocument};
+use sapphire_zone::{IdList, ZoneDocument, ZoneLayer};
 
 use super::{Editor, Notice, Typed, TypedAt};
 use crate::commands::Command;
@@ -294,7 +294,8 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        if self.documents.get::<ZoneDocument>(id).is_some() {
+        // A zone's layer adds an entry by an ID none of the zone's documents has (M6 T8b).
+        if self.documents.get::<ZoneDocument>(id).is_some() || self.documents.get::<ZoneLayer>(id).is_some() {
             let wanted = self.entry_id.clone();
             let result = zone_asked(&mut self.documents, id, &asked, wanted.as_deref());
             let result = result.map(|drawn| {
@@ -388,15 +389,16 @@ fn zone_asked(
         return Err("only a zone's list with IDs adds an entry by its ID".to_owned());
     }
     let mut given = None;
+    // Its ID none of the zone's or its layers' (M6 T8b).
+    let taken = zone::taken_ids(documents, id);
     edit_with_colliders(documents, id, asked.label(), |document| {
         let Some(list) = added else { return asked.on(document) };
-        let zone = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>();
-        let zone = zone.ok_or_else(|| Refused::ReadOnly("it isn't a zone".to_owned()))?;
-        let (outcome, id) =
-            zone::add_entry(zone, asked.label(), list, wanted).map_err(|error| match error {
+        let (outcome, id) = zone::add_entry_among(document, asked.label(), list, wanted, &taken).map_err(
+            |error| match error {
                 ZoneEditError::Refused(refused) => refused,
                 other => Refused::Document(other.to_string()),
-            })?;
+            },
+        )?;
         given = Some(id);
         Ok(outcome)
     })

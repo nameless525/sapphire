@@ -105,6 +105,10 @@ impl Editor {
         self.depth += 1;
         self.perform(&command);
         self.depth -= 1;
+        if self.depth == 0 {
+            // A step a zone's document took lets go of its family's other redo now (M6 T8b).
+            self.settle_history();
+        }
         if self.depth == 0 && lists_anew(&command) {
             self.refresh_problems();
         }
@@ -361,6 +365,8 @@ impl Editor {
             Command::ShowNavigation(on) => self.show_navigation(*on),
             Command::ShowColliders(on) => self.show_colliders(*on),
             Command::ShowRefusals(on) => self.show_refusals(*on),
+            Command::ShowLayer { layer, shown } => self.show_layer(layer, *shown),
+            Command::MoveToLayer(layer) => self.move_to_layer(layer.as_deref()),
             Command::PlaceAt { prefab, from, toward } => self.place_at(*prefab, *from, *toward, None),
             Command::PlaceAtAs { prefab, from, toward, id } => {
                 self.place_at(*prefab, *from, *toward, Some(id))
@@ -496,14 +502,13 @@ impl Editor {
             return;
         };
         match command {
-            Command::SaveAndClose => match self.documents.save(id) {
-                Ok(()) => {
-                    self.ask_cook(&[id]);
-                    self.close(id);
-                }
-                Err(error) => {
+            // Saved as Save saves it (a zone's open layers and what they moved too, M6 T8b), then closed; a save
+            // that fails closes nothing.
+            Command::SaveAndClose => match self.save_document(id) {
+                Ok(()) => self.close(id),
+                Err(why) => {
                     self.closing = None;
-                    self.refuse(super::save_trouble(&error));
+                    self.refuse(why);
                 }
             },
             Command::CloseWithoutSaving => self.close(id),

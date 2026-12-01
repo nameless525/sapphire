@@ -325,6 +325,9 @@ pub struct Editor {
     closed_unseen: bool,
     /// A document to close, with edits unsaved: the top bar asks first.
     closing: Option<AssetId>,
+    /// The documents the author opened, oldest first (M6 T8b): where a close goes next, rather than to a layer
+    /// or the colliders opened for one.
+    by_hand: Vec<AssetId>,
     /// What's being typed in the inspector, which is on the screen and not yet in the text.
     typed: Option<Typed>,
     /// The number that has the keyboard, and its document, whose typing is one gesture: unlike a name it lands
@@ -482,6 +485,7 @@ impl Editor {
             quit: Quit::No,
             closed_unseen: false,
             closing: None,
+            by_hand: Vec::new(),
             typed: None,
             typing_number: None,
             viewport: ViewportPane::default(),
@@ -621,6 +625,8 @@ impl Editor {
 
     /// Goes to a document just opened or taken back, and shows it in its panes.
     fn opened(&mut self, id: AssetId, path: &Path, kind: Kind) {
+        self.by_hand.retain(|document| *document != id);
+        self.by_hand.push(id);
         self.go_to(id);
         // It may be open from before, with a file that's moved on.
         let noticed = self.documents.refresh();
@@ -644,7 +650,13 @@ impl Editor {
             self.content = find_cook(path);
         }
         match kind {
-            Kind::Zone => self.shell.open(Pane::Zone),
+            Kind::Zone => {
+                // Its layers with it (M6 T8b), so its objects are all there to edit: each that wouldn't open before
+                // is tried again.
+                self.zone.forget_unopened(id);
+                self.open_named_layers(id);
+                self.shell.open(Pane::Zone);
+            }
             Kind::Timeline => self.shell.open(Pane::Sequencer),
             Kind::Ui => self.shell.open(Pane::Screen),
             Kind::Day | Kind::LightRigs => self.shell.open(Pane::Look),
@@ -863,14 +875,99 @@ impl Editor {
             return;
         }
         let Some(id) = self.current else { return };
-        if self.documents.is_dirty(id) {
+        if self.closes_with(id).iter().any(|document| self.documents.is_dirty(*document)) {
             self.closing = Some(id);
         } else {
             self.close(id);
         }
     }
 
+    /// What closing `id` closes: `id`, and a zone's open layers with it (M6 T8b), since they're edited from its
+    /// pane, and the documents their steps joined, each but one another open zone holds too, which is that zone's
+    /// still. A layer alone closes alone.
+    pub(super) fn closes_with(&self, id: AssetId) -> Vec<AssetId> {
+        let is_zone =
+            |document: AssetId| self.documents.get::<sapphire_zone::ZoneDocument>(document).is_some();
+        if !is_zone(id) {
+            return vec![id];
+        }
+        // What another open zone holds: its open layers, its colliders and what its documents' steps joined.
+        let others: Vec<AssetId> = (self.documents.ids())
+            .filter(|other| *other != id && is_zone(*other))
+            .flat_map(|other| {
+                let family = self.family_of(other);
+                let joined =
+                    family.iter().flat_map(|member| self.documents.joined(*member)).collect::<Vec<_>>();
+                let colliders = (self.documents.get::<sapphire_zone::ZoneDocument>(other))
+                    .and_then(|zone| zone.value()?.colliders);
+                family.into_iter().chain(joined).chain(colliders)
+            })
+            .collect();
+        let mut closes: Vec<AssetId> = self
+            .family_of(id)
+            .into_iter()
+            .filter(|member| *member == id || !others.contains(member))
+            .collect();
+        // What their steps joined goes with them if it's the zone's colliders (a drag moved them), or Close
+        // without saving keeps a collider moved for a zone that didn't move, or if the author didn't open it (a
+        // step opened it). One the author opened stays open, edits and all ([`Self::stays_with`]).
+        let colliders =
+            (self.documents.get::<sapphire_zone::ZoneDocument>(id)).and_then(|zone| zone.value()?.colliders);
+        let joined: Vec<AssetId> = closes.iter().flat_map(|member| self.documents.joined(*member)).collect();
+        for document in joined {
+            let goes = Some(document) == colliders || !self.by_hand.contains(&document);
+            if goes && !closes.contains(&document) && !others.contains(&document) {
+                closes.push(document);
+            }
+        }
+        closes
+    }
+
+    /// The documents with unsaved edits a step joined to what closing `id` closes that stay open, since the author
+    /// opened them (M6 T8b): an encounter a step edited with the zone keeps its edits, the step's among them.
+    pub(super) fn stays_with(&self, id: AssetId) -> Vec<AssetId> {
+        if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_none() {
+            return Vec::new();
+        }
+        let closes = self.closes_with(id);
+        let mut stays: Vec<AssetId> = closes
+            .iter()
+            .flat_map(|member| self.documents.joined(*member))
+            .filter(|document| !closes.contains(document) && self.documents.is_dirty(*document))
+            .collect();
+        stays.sort_unstable();
+        stays.dedup();
+        stays
+    }
+
+    /// What the close the top bar asks about says besides that there are edits unsaved (M6 T8b): each document a
+    /// step joined to the zone that stays open, with its edits, by its file's name.
+    #[must_use]
+    pub fn closing_note(&self) -> Option<String> {
+        let stays = self.stays_with(self.closing?);
+        let names: Vec<String> = (stays.iter())
+            .filter_map(|document| self.documents.path(*document)?.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "{} stays open with its unsaved edits, the steps it shares with this zone's among them: Save and \
+                 close saves them with the zone, and Close without saving keeps them.",
+                names.join(", ")
+            )
+        })
+    }
+
     fn close(&mut self, id: AssetId) {
+        let layers: Vec<AssetId> =
+            self.closes_with(id).into_iter().filter(|document| *document != id).collect();
+        for layer in layers {
+            self.close_one(layer);
+        }
+        self.close_one(id);
+    }
+
+    fn close_one(&mut self, id: AssetId) {
         self.closing = None;
         self.documents.close(id);
         self.selection.retain(|object| object.document != id);
@@ -881,8 +978,12 @@ impl Editor {
             self.cook.casting = None;
             self.cook.set = None;
         }
+        self.by_hand.retain(|document| *document != id);
         if self.current == Some(id) {
-            self.current = self.moves.or_else(|| self.documents.ids().next());
+            // The document opened last of those still open that the author opened, rather than a layer or the
+            // colliders opened for them (M6 T8b).
+            let by_hand = self.by_hand.last().copied();
+            self.current = self.moves.or(by_hand).or_else(|| self.documents.ids().next());
             self.link.clear_push();
         }
     }
@@ -1386,22 +1487,61 @@ impl Editor {
 
     /// Writes the current document, with what's being typed in it. What goes wrong is in a notice's words.
     fn save(&mut self) -> Result<(), String> {
+        let Some(id) = self.current else {
+            return if self.take_typed() {
+                Ok(())
+            } else {
+                Err("not saved: what's being typed can't go in".to_owned())
+            };
+        };
+        self.save_document(id)
+    }
+
+    /// Writes `id`, with what's being typed in it, and what saves with it. What goes wrong is in a notice's words.
+    pub(super) fn save_document(&mut self, id: AssetId) -> Result<(), String> {
         if !self.take_typed() {
             return Err("not saved: what's being typed can't go in".to_owned());
         }
-        let Some(id) = self.current else { return Ok(()) };
-        self.documents.save(id).map_err(|error| save_trouble(&error))?;
-        self.ask_cook(&[id]);
-        self.push_to_game(&[id]);
-        // What a step of several documents did to the others goes too, or one file says what the other doesn't:
-        // a placement saved without the colliders it moved is a zone the cook refuses.
-        for joined in self.documents.joined(id) {
-            if self.documents.is_dirty(joined) {
-                self.documents.save(joined).map_err(|error| save_trouble(&error))?;
-                self.push_to_game(&[joined]);
+        // A zone and its open layers save as one (M6 T8b), from whichever is current: an object moved in a layer
+        // is an edit of the zone the author sees, and leaving it unsaved is a cook that misses it. What a step of
+        // several documents did to the others goes too, or one file says what the other doesn't: a placement
+        // saved without the colliders it moved is a zone the cook refuses.
+        let saves = self.saves_with(id);
+        // All or none: each is asked first, so one changed on disk or not reading writes nothing of the rest.
+        for &document in &saves {
+            self.documents.can_save(document).map_err(|error| save_trouble(&error))?;
+        }
+        let mut written = Vec::with_capacity(saves.len());
+        let mut failed = Ok(());
+        for document in saves {
+            match self.documents.save(document) {
+                Ok(()) => written.push(document),
+                Err(error) => {
+                    failed = Err(save_trouble(&error));
+                    break;
+                }
             }
         }
-        Ok(())
+        // What was written is pushed and cooked, though a write failed after it.
+        self.push_to_game(&written);
+        if !written.is_empty() {
+            self.ask_cook(&written);
+        }
+        failed
+    }
+
+    /// What a save of `id` writes, `id` first (M6 T8b): each dirty document of its zone's family, then each
+    /// dirty one their steps joined.
+    fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
+        let family = self.family_of(id);
+        let mut saves = vec![id];
+        let joined = family.iter().flat_map(|member| self.documents.joined(*member));
+        for document in family.iter().copied().chain(joined.collect::<Vec<_>>()) {
+            if document != id && self.documents.is_dirty(document) && !saves.contains(&document) {
+                saves.push(document);
+            }
+        }
+        saves
     }
 
     /// Writes every document with edits, with what's being typed in its own. What goes wrong is in a notice's
@@ -1586,6 +1726,7 @@ impl Editor {
             return;
         }
         let Some(id) = self.current else { return };
+        let id = self.history_of(id, false);
         // A step of several documents goes back whole, from any of them, or says which has a step of its own first.
         match self.documents.undo(id) {
             Ok(Took::Step) => self.after_history(),
@@ -1605,6 +1746,7 @@ impl Editor {
             return;
         }
         let Some(id) = self.current else { return };
+        let id = self.history_of(id, true);
         match self.documents.redo(id) {
             Ok(Took::Step) => self.after_history(),
             Ok(Took::Apart { label, left }) => self.after_apart(&label, &left),

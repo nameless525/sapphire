@@ -215,6 +215,15 @@ pub enum Command {
     ShowColliders(bool),
     /// Marks where each spawner, checkpoint and patrol point the last cook refused stands (M6 T11), or not.
     ShowRefusals(bool),
+    /// Marks and picks the objects of the current zone's layer `layer`, as the zone names it (M6 T8b), or not: a
+    /// hidden layer's objects are still listed, edited and cooked. Refused for a layer the zone doesn't name or
+    /// that isn't open.
+    ShowLayer { layer: String, shown: bool },
+    /// Moves each entry of the current zone selected to its layer named, as the zone names it, or to the zone's own
+    /// lists with `None`, as one step of both documents, keeping its ID and the names of its colliders (M6 T8b).
+    /// Refused for a layer the zone doesn't name or that isn't open, an entry a layer can't hold (only placements,
+    /// instances and lights) and a version 1 zone.
+    MoveToLayer(Option<String>),
     /// Puts a new placement of the prefab `prefab`, an assembly by its sidecar's ID, in the current zone where a ray
     /// from `from` toward `toward` first meets the zone's colliders (on a top there; off a side, at its foot), or
     /// its origin's level (y = 0) if it meets none, with its x and z on the gizmo's grid, as one step, and selects
@@ -491,6 +500,8 @@ impl Command {
             Self::ShowNavigation(_) => "ShowNavigation",
             Self::ShowColliders(_) => "ShowColliders",
             Self::ShowRefusals(_) => "ShowRefusals",
+            Self::ShowLayer { .. } => "ShowLayer",
+            Self::MoveToLayer(_) => "MoveToLayer",
             Self::PlaceAt { .. } => "PlaceAt",
             Self::PlaceAtAs { .. } => "PlaceAtAs",
             Self::WhereUsed(_) => "WhereUsed",
@@ -670,6 +681,10 @@ const COMMANDS: &[Registered] = registry! {
     "ShowNavigation", "ShowNavigation(true)", None, "Draws the zone's navmesh as the last cook made it";
     "ShowColliders", "ShowColliders(true)", None, "Draws the zone's colliders as their document reads now";
     "ShowRefusals", "ShowRefusals(true)", None, "Marks each point of the zone the last cook refused";
+    "ShowLayer", r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#, None,
+        "Marks and picks a layer of the zone's objects, or not";
+    "MoveToLayer", r#"MoveToLayer(Some("dressing.zonelayer.ron"))"#, None,
+        "Moves what's selected in the zone to a layer, or to the zone's own lists with None";
     "PlaceAt",
         r#"PlaceAt(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (0.0, 10.0, 0.0), toward: (0.0, -1.0, 0.0))"#,
         None, "Places a prefab in the zone where a ray meets the ground, as a drag from the browser does";

@@ -8,7 +8,10 @@ impl Editor {
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
             let name = self.current().map_or_else(|| "no file".to_owned(), |file| file.file_name());
-            let dirty = self.typed.is_some() || self.current().is_some_and(|file| file.is_dirty());
+            // A zone and its open layers are unsaved while any of them is (M6 T8b), as Save saves them as one.
+            let family = self.current.map(|id| self.family_of(id)).unwrap_or_default();
+            let dirty =
+                self.typed.is_some() || family.iter().any(|document| self.documents.is_dirty(*document));
             let title = if dirty { format!("{name} *") } else { name };
             ui.label(RichText::new(title).strong());
 
@@ -20,9 +23,11 @@ impl Editor {
             {
                 self.act(Command::SaveAndPush);
             }
-            let undo = self.current().and_then(|file| file.undo_label()).map(ToOwned::to_owned);
+            // What an undo and a redo take: a zone's and its layers' newest (M6 T8b), wherever it is.
+            let (undo, redo) = self.history_labels();
             // History's floor is worth a click: it says why there's nothing there.
-            let floor = self.current().and_then(|file| file.document().why_no_undo());
+            let undoes = self.current.map(|id| self.history_target(id, false));
+            let floor = undoes.and_then(|id| self.documents.file(id)?.why_no_undo());
             let hover = undo.clone().or_else(|| floor.clone()).unwrap_or_default();
             if ui
                 .add_enabled(undo.is_some() || floor.is_some(), egui::Button::new("Undo"))
@@ -31,7 +36,6 @@ impl Editor {
             {
                 self.act(Command::Undo);
             }
-            let redo = self.current().and_then(|file| file.redo_label()).map(ToOwned::to_owned);
             if ui
                 .add_enabled(redo.is_some(), egui::Button::new("Redo"))
                 .on_hover_text(redo.unwrap_or_default())
@@ -93,8 +97,13 @@ impl Editor {
             });
         }
         if self.closing.is_some() {
+            let note = self.closing_note();
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(Color32::from_rgb(255, 170, 90), "You have edits that aren't saved.");
+                // Each document a step joined to the zone that stays open (M6 T8b).
+                if let Some(note) = note {
+                    ui.label(note);
+                }
                 if ui.button("Save and close").clicked() {
                     self.act(Command::SaveAndClose);
                 }

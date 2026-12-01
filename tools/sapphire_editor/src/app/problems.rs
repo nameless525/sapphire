@@ -87,29 +87,40 @@ impl Editor {
                 }
             }
         };
-        self.go_to(id);
-        self.graph_select_field(id, &picked.path);
-        self.shell.open(crate::shell::Pane::Properties);
-        let Some(document) = self.documents.any(id) else { return };
         // A document that doesn't read has no value to follow the path through: its field is the text's.
-        let Some(value) = document.value_reflect() else {
-            self.field = Some(ObjectId { document: id, path: written });
-            return;
-        };
-        match walk::named(value, &written) {
-            Ok(path) => {
-                // The top-level entry, by its key: a field of a list nested inside one is still the entry's.
-                if let Some(at) = path.steps().iter().position(|step| matches!(step, Step::Key(_))) {
-                    let entry = path.steps()[..=at]
-                        .iter()
-                        .cloned()
-                        .fold(PropertyPath::root(), |entry, step| entry.join(step));
+        let walked = (self.documents.any(id).and_then(|document| document.value_reflect()))
+            .map(|value| walk::named(value, &written));
+        // The top-level entry, by its key: a field of a list nested inside one is still the entry's.
+        let entry = walked.as_ref().and_then(|walked| walked.as_ref().ok()).and_then(|path| {
+            let at = path.steps().iter().position(|step| matches!(step, Step::Key(_)))?;
+            Some(
+                path.steps()[..=at]
+                    .iter()
+                    .cloned()
+                    .fold(PropertyPath::root(), |entry, step| entry.join(step)),
+            )
+        });
+        // A layer's entry with its zone open is shown in the zone, selected in the layer (M6 T8b), so the zone
+        // pane, the marks and the gizmo are on it. Anything else of a layer, or a layer that doesn't read, is
+        // shown in the layer itself, its field revealed and marked, as any document's is.
+        let zone = (entry.as_ref())
+            .and_then(|_| sapphire_document::zone::zone_of(&self.documents, id))
+            .filter(|zone| *zone != id);
+        self.go_to(zone.unwrap_or(id));
+        self.graph_select_field(id, &picked.path);
+        if zone.is_none() {
+            self.shell.open(crate::shell::Pane::Properties);
+        }
+        match walked {
+            None => self.field = Some(ObjectId { document: id, path: written }),
+            Some(Ok(path)) => {
+                if let Some(entry) = entry {
                     self.selection = vec![ObjectId { document: id, path: entry }];
                 }
                 self.field = Some(ObjectId { document: id, path });
                 self.properties.reveal = true;
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 self.field = None;
                 self.refuse(format!("the document has no field `{written}`: {error}"));
             }

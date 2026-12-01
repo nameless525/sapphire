@@ -101,17 +101,20 @@ impl Editor {
         let mut given = None;
         let wanted = id.cloned();
         let list = PropertyPath::root().join(Step::Field("placements".to_owned()));
+        // An ID none of the zone's layers has either (M6 T8b).
+        let taken = document_zone::taken_ids(&self.documents, zone);
         let placed = edit_with_colliders(&mut self.documents, zone, PLACE_LABEL, |document| {
             let document = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>();
             let document = document.ok_or_else(|| Refused::ReadOnly("it isn't a zone".to_owned()))?;
             let value =
                 document.value().ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
             let id = match wanted {
-                Some(id) if value.has_id(&id) => {
+                Some(id) if taken.contains(&id) => {
                     return Err(Refused::Document(format!("the zone has an entry `{id}` already")));
                 }
                 Some(id) => id,
-                None => document_zone::new_id(value).map_err(|error| Refused::Document(error.to_string()))?,
+                None => document_zone::new_id_among(&taken)
+                    .map_err(|error| Refused::Document(error.to_string()))?,
             };
             let count = value.placements.len();
             let placement = Placement { id: id.clone(), prefab, at, ..Placement::default() };

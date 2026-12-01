@@ -322,21 +322,32 @@ impl Editor {
         held: Option<&sapphire_document::zone::Held>,
         spelled: &[(PropertyPath, String)],
     ) -> Result<(), EditError> {
-        sapphire_document::zone::edit_with_colliders_from(&mut self.documents, id, label, held, |zone| {
-            let mut outcome = sapphire_document::Outcome::Unchanged;
-            for (path, literal) in spelled {
-                if zone.set_spelled(label, path, literal)? == sapphire_document::Outcome::Changed {
-                    outcome = sapphire_document::Outcome::Changed;
-                }
-            }
-            Ok(outcome)
-        })
-        .map(|_| ())
-        .map_err(|error| match error {
-            sapphire_document::ZoneEditError::Refused(refused) => EditError::from(refused),
-            other => EditError(other.to_string()),
-        })
+        spell_in(&mut self.documents, id, label, held, spelled)
     }
+}
+
+/// [`Editor::spell_each`] in `documents`: the zone `id`, or a layer of one (M6 T8b).
+pub(super) fn spell_in(
+    documents: &mut DocumentSet,
+    id: AssetId,
+    label: &str,
+    held: Option<&sapphire_document::zone::Held>,
+    spelled: &[(PropertyPath, String)],
+) -> Result<(), EditError> {
+    sapphire_document::zone::edit_with_colliders_from(documents, id, label, held, |zone| {
+        let mut outcome = sapphire_document::Outcome::Unchanged;
+        for (path, literal) in spelled {
+            if zone.set_spelled(label, path, literal)? == sapphire_document::Outcome::Changed {
+                outcome = sapphire_document::Outcome::Changed;
+            }
+        }
+        Ok(outcome)
+    })
+    .map(|_| ())
+    .map_err(|error| match error {
+        sapphire_document::ZoneEditError::Refused(refused) => EditError::from(refused),
+        other => EditError(other.to_string()),
+    })
 }
 
 /// Sets each of `paths` in document `id` to `literal`, as one edit, joining the set's gesture if one's under way.
@@ -347,7 +358,9 @@ fn spell_all(
     paths: &[PropertyPath],
     literal: &str,
 ) -> Result<(), EditError> {
-    if documents.get::<ZoneDocument>(id).is_some() {
+    // A zone's layer's placements take the zone's colliders as the zone's own do (M6 T8b).
+    if documents.get::<ZoneDocument>(id).is_some() || documents.get::<sapphire_zone::ZoneLayer>(id).is_some()
+    {
         return edit_with_colliders(documents, id, label, |zone| {
             let mut outcome = sapphire_document::Outcome::Unchanged;
             for path in paths {

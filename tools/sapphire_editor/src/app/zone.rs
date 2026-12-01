@@ -33,6 +33,13 @@
 //! read from the cook once a cook and said stale while the last cook is refused; its colliders as their document
 //! reads now ([`Command::ShowColliders`]), made once a revision of it; and a mark at each spawner, checkpoint and
 //! patrol point the last cook refused ([`Command::ShowRefusals`]), listed under the bar with what the cook said.
+//!
+//! A zone's layers (M6 T8b, [`sapphire_document::zone::layers`]) open with it, and the pane lists the zone's own
+//! objects first, then each layer's, each by kind; the viewport draws the zone whole, as a cook reads it. Each layer
+//! has a toggle ([`Command::ShowLayer`]) that takes its objects out of the marks and the picks while it's off (the
+//! cook doesn't care), and the bar moves what's selected to a layer or back to the zone's own lists
+//! ([`Command::MoveToLayer`]), as one step of both documents. An object is selected in the document it's in, so an
+//! edit of it lands there; the objects and their index are made once a revision of the zone or any layer of it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,9 +47,9 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
-use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, walk, write};
+use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, StepId, walk, write};
 use sapphire_math::{Mat4, Vec2, Vec3};
-use sapphire_zone::{IdList, ZoneDocument};
+use sapphire_zone::{IdList, ZoneDocument, ZoneLayer};
 
 use super::{Editor, Notice, selection};
 use crate::commands::Command;
@@ -64,59 +71,168 @@ const CLICK_REACH: f32 = 16.0;
 /// How far the pointer must go with Shift held before it's a box rather than a click, in points.
 const BOX_START: f32 = 4.0;
 
-/// What's made of a zone document once a revision: its objects, the index they're picked by and where each is by
-/// its path.
+/// What's made of a zone's documents once a revision of any of them: its objects, the index they're picked by and
+/// where each is by its document and path.
 #[derive(Debug)]
 pub(super) struct ZoneCache {
     document: AssetId,
-    revision: u64,
+    /// The revisions of the zone's document and each layer of it open, and the layers hidden: what it's made of.
+    made_of: (Vec<(AssetId, u64)>, Vec<AssetId>),
+    /// The zone with each layer's lists after its own, as a cook reads it, while a layer is open: what the viewport
+    /// draws, and what a grip reads an object from, by its keyed path. `None` with none open, when the zone's own
+    /// value is all of it and is borrowed, not copied ([`Self::whole`]).
+    whole: Option<Arc<ZoneDocument>>,
+    /// Every object of the zone and its layers, and the document each is in.
+    all: ZoneObjects,
+    owners: Vec<AssetId>,
+    /// Those of them in no hidden layer: what the viewport marks and a pick finds. `shown` says where each is among
+    /// `all`.
     objects: Arc<ZoneObjects>,
+    shown: Vec<usize>,
     index: PickIndex,
-    by_path: HashMap<PropertyPath, usize>,
+    by_path: HashMap<(AssetId, PropertyPath), usize>,
+    /// Each layer the zone names, as it names it, and its document, if it's open.
+    layers: Layers,
     /// The pane's rows.
     rows: Vec<Row>,
     /// What making the index visited.
     built: Visits,
 }
 
+/// Each layer a zone names, as it names it, and its document, if it's open.
+type Layers = Vec<(String, Option<AssetId>)>;
+
+/// Entries of a zone's documents, each document's keyed paths together.
+type Entries = Vec<(AssetId, Vec<PropertyPath>)>;
+
+/// The revisions of zone `zone`'s document and each layer of it open, and each layer it names: what a
+/// [`ZoneCache`] is made of. `None` if it isn't a zone.
+fn made_of(documents: &DocumentSet, zone: AssetId) -> Option<(Vec<(AssetId, u64)>, Layers)> {
+    let document = documents.get::<ZoneDocument>(zone)?;
+    let layers: Layers = sapphire_document::zone::layers_of(documents, zone)
+        .into_iter()
+        .map(|(named, _, open)| (named, open))
+        .collect();
+    let mut revisions = vec![(zone, document.revision())];
+    revisions.extend(layers.iter().filter_map(|(_, open)| {
+        let open = (*open)?;
+        Some((open, documents.get::<ZoneLayer>(open)?.revision()))
+    }));
+    Some((revisions, layers))
+}
+
 impl ZoneCache {
-    fn of(document: AssetId, revision: u64, zone: &ZoneDocument) -> Self {
-        let objects = ZoneObjects::of(zone);
+    fn of(
+        documents: &DocumentSet,
+        made_of: (Vec<(AssetId, u64)>, Vec<AssetId>),
+        layers: Layers,
+    ) -> Option<Self> {
+        let (revisions, hidden) = &made_of;
+        let document = revisions.first()?.0;
+        let own = documents.get::<ZoneDocument>(document)?.last_good()?;
+        // Who holds each entry with an ID, by its list and ID: the zone, unless a layer does.
+        let mut held: HashMap<(&'static str, String), AssetId> = HashMap::new();
+        let mut whole: Option<ZoneDocument> = None;
+        for &(layer, _) in &revisions[1..] {
+            let Some(value) = documents.get::<ZoneLayer>(layer).and_then(Document::last_good) else {
+                continue;
+            };
+            for (list, _, id) in value.ids() {
+                held.insert((list.field(), id.to_owned()), layer);
+            }
+            let whole = whole.get_or_insert_with(|| own.clone());
+            whole.placements.extend(value.placements.iter().cloned());
+            whole.instances.extend(value.instances.iter().cloned());
+            whole.lights.extend(value.lights.iter().cloned());
+        }
+        let all = ZoneObjects::of(whole.as_ref().unwrap_or(own));
+        let owners: Vec<AssetId> = (all.objects.iter())
+            .map(|object| {
+                let held = held.get(&(object.kind.list(), object.key.clone()));
+                held.copied().unwrap_or(document)
+            })
+            .collect();
+        let shown: Vec<usize> = (0..all.objects.len()).filter(|at| !hidden.contains(&owners[*at])).collect();
+        let objects = ZoneObjects {
+            objects: shown.iter().map(|at| all.objects[*at].clone()).collect(),
+            cell_size: all.cell_size,
+        };
         let (index, built) = PickIndex::build(&objects);
-        let by_path =
-            objects.objects.iter().enumerate().map(|(at, object)| (object.path.clone(), at)).collect();
-        let rows = rows(&objects);
-        Self { document, revision, objects: Arc::new(objects), index, by_path, rows, built }
+        let by_path = (all.objects.iter().zip(&owners).enumerate())
+            .map(|(at, (object, owner))| ((*owner, object.path.clone()), at))
+            .collect();
+        let rows = rows(&all, &owners, document, &layers);
+        Some(Self {
+            document,
+            made_of,
+            whole: whole.map(Arc::new),
+            all,
+            owners,
+            objects: Arc::new(objects),
+            shown,
+            index,
+            by_path,
+            layers,
+            rows,
+            built,
+        })
     }
 
-    /// Where the objects of `selection` in this zone are among its objects, sorted.
-    fn selected(&self, selection: &[ObjectId]) -> Vec<usize> {
+    /// Where the objects of `selection` in this zone are among all its objects, sorted.
+    fn selected_all(&self, selection: &[ObjectId]) -> Vec<usize> {
         let mut selected: Vec<usize> = selection
             .iter()
-            .filter(|object| object.document == self.document)
-            .filter_map(|object| self.by_path.get(&object.path).copied())
+            .filter_map(|object| self.by_path.get(&(object.document, object.path.clone())).copied())
             .collect();
         selected.sort_unstable();
         selected.dedup();
         selected
     }
 
+    /// Where the objects of `selection` in this zone are among those it marks, sorted.
+    fn selected(&self, selection: &[ObjectId]) -> Vec<usize> {
+        let all = self.selected_all(selection);
+        all.into_iter().filter_map(|at| self.shown.binary_search(&at).ok()).collect()
+    }
+
+    /// Whether `document` is this zone's, or a layer of it open.
+    fn holds(&self, document: AssetId) -> bool {
+        self.made_of.0.iter().any(|(id, _)| *id == document)
+    }
+
+    /// The zone whole, as a cook reads it: the lists of the layers open after its own, or its own value, borrowed
+    /// from `documents`, with none open.
+    fn whole<'a>(&'a self, documents: &'a DocumentSet) -> Option<&'a ZoneDocument> {
+        match &self.whole {
+            Some(whole) => Some(whole),
+            None => documents.get::<ZoneDocument>(self.document)?.last_good(),
+        }
+    }
+
     /// The object the gizmo is on: the one of `selection` in this zone selected last that has a place to take
-    /// hold of, with what it has, read from `zone`.
-    fn gripped(&self, zone: &ZoneDocument, selection: &[ObjectId]) -> Option<Gripped> {
-        selection.iter().rev().filter(|object| object.document == self.document).find_map(|object| {
-            let found = &self.objects.objects[*self.by_path.get(&object.path)?];
-            let grip = Grip::of(zone, found)?;
-            Some(Gripped { kind: found.kind, grip })
+    /// hold of, with what it has, read from the zone whole.
+    fn gripped(&self, documents: &DocumentSet, selection: &[ObjectId]) -> Option<Gripped> {
+        let whole = self.whole(documents)?;
+        selection.iter().rev().find_map(|object| {
+            let found = &self.all.objects[*self.by_path.get(&(object.document, object.path.clone()))?];
+            let grip = Grip::of(whole, found)?;
+            Some(Gripped { kind: found.kind, grip, document: object.document })
         })
+    }
+
+    /// The object of `shown`, those marked, at `at`, as the editor selects it.
+    fn shown_object(&self, at: usize) -> ObjectId {
+        let at = self.shown[at];
+        ObjectId { document: self.owners[at], path: self.all.objects[at].path.clone() }
     }
 }
 
-/// The object the gizmo is on, and what it has to take hold of.
+/// The object the gizmo is on, what it has to take hold of, and the document it's in.
 #[derive(Clone, Debug)]
 struct Gripped {
     kind: ObjectKind,
     grip: Grip,
+    document: AssetId,
 }
 
 /// The pane's state: what the gizmo shows and snaps to, what the pointer's doing to it, and what's made of the
@@ -144,6 +260,14 @@ pub(super) struct ZonePanel {
     colliders: Option<CollidersRead>,
     /// The marks of what the last cook refused of the current zone, after so many cooks had ended, while they're on.
     refused: Option<RefusedRead>,
+    /// The layers whose objects aren't marked or picked (M6 T8b), by their documents.
+    hidden: Vec<AssetId>,
+    /// The layers the current zone names that were tried and wouldn't open (M6 T8b), by the zone and as it names
+    /// them: not tried again every frame, only once the zone names another.
+    unopened: (Option<AssetId>, Vec<String>),
+    /// The newest step each open zone's family (the zone and its open layers) held when [`Editor::settle_history`]
+    /// last looked (M6 T8b): a step newer than it is one taken since.
+    seen: HashMap<AssetId, StepId>,
     /// No marks, handed to the viewport while there are none, so a frame makes no new list.
     no_marks: Arc<Vec<RefusalMark>>,
     /// How many refusals' labels the viewport pane painted over its image in its last pass.
@@ -190,6 +314,8 @@ struct RefusedRead {
 #[derive(Clone, Debug)]
 struct HandleDrag {
     zone: AssetId,
+    /// The document what it's on is in: the zone's, or a layer's.
+    document: AssetId,
     drag: Drag,
     /// What its steps are called in the history.
     label: String,
@@ -198,6 +324,13 @@ struct HandleDrag {
 }
 
 impl ZonePanel {
+    /// Lets the layers of `zone` that wouldn't open be tried again (M6 T8b): what opening the zone again does.
+    pub(super) fn forget_unopened(&mut self, zone: AssetId) {
+        if self.unopened.0 == Some(zone) {
+            self.unopened = (None, Vec::new());
+        }
+    }
+
     /// A drag the viewport lost its zone or its camera under: ended as [`Command::End`] ends one, so its step
     /// closes where it is, rather than left open for the next edit of anything to join.
     fn lost_view(&mut self, asked: &mut Vec<Command>) {
@@ -207,23 +340,28 @@ impl ZonePanel {
         self.boxing = None;
     }
 
-    /// Makes the objects and their index again if `zone`'s document has another revision since, or is another.
+    /// Makes the objects and their index again if `zone`'s document or a layer of it has another revision since,
+    /// or another layer is hidden, or it's another zone.
     fn follow(&mut self, documents: &DocumentSet, zone: Option<AssetId>) {
-        let Some((id, document)) = zone.and_then(|id| Some((id, documents.get::<ZoneDocument>(id)?))) else {
+        let Some((revisions, layers)) = zone.and_then(|zone| made_of(documents, zone)) else {
             self.cache = None;
             return;
         };
-        let fresh = |cache: &ZoneCache| cache.document == id && cache.revision == document.revision();
-        if self.cache.as_ref().is_some_and(fresh) {
+        let hidden: Vec<AssetId> = (self.hidden.iter())
+            .copied()
+            .filter(|id| layers.iter().any(|(_, open)| *open == Some(*id)))
+            .collect();
+        let made_of = (revisions, hidden);
+        if self.cache.as_ref().is_some_and(|cache| cache.made_of == made_of) {
             return;
         }
-        self.cache = document.last_good().map(|value| ZoneCache::of(id, document.revision(), value));
+        self.cache = ZoneCache::of(documents, made_of, layers);
     }
 
     /// The gizmo's object in `zone`, of `documents`, from `selection`.
     fn gripped(&self, documents: &DocumentSet, zone: AssetId, selection: &[ObjectId]) -> Option<Gripped> {
-        let value = documents.get::<ZoneDocument>(zone)?.value()?;
-        self.cache.as_ref().filter(|cache| cache.document == zone)?.gripped(value, selection)
+        documents.get::<ZoneDocument>(zone)?.value()?;
+        self.cache.as_ref().filter(|cache| cache.document == zone)?.gripped(documents, selection)
     }
 
     /// The gizmo on `gripped`, as `camera` sees it, with the handle under the pointer or held lit.
@@ -260,7 +398,9 @@ impl ZonePanel {
             self.lost_view(asked);
             return false;
         };
-        let Some(document) = documents.get::<ZoneDocument>(zone) else { return false };
+        if documents.get::<ZoneDocument>(zone).is_none() {
+            return false;
+        }
         let pointer = response.ctx.input(|input| input.pointer.clone());
         let modifiers = response.ctx.input(|input| input.modifiers);
         if let Some(taken) = self.draw_box(&pointer, modifiers, camera, rect, asked) {
@@ -302,8 +442,11 @@ impl ZonePanel {
         }
         // A frame where it hasn't moved asks nothing, unless an undo or a save ended its gesture under it: then the
         // rest of the drag is a step of its own.
+        let in_gesture = (self.drag.as_ref())
+            .and_then(|drag| documents.file(drag.document))
+            .is_some_and(|file| file.in_gesture());
         if let Some(at) = pointer.interact_pos()
-            && (at != sent || !document.in_gesture())
+            && (at != sent || !in_gesture)
         {
             let ray = camera.ray(at, rect);
             asked.push(Command::DragTo { from: ray.origin.to_array(), toward: ray.direction.to_array() });
@@ -387,7 +530,7 @@ fn click_to_pick(
 /// selected last and its objects marked, those in `selection` as selected.
 pub(super) fn zone_shown<'a>(
     documents: &'a DocumentSet,
-    panel: &ZonePanel,
+    panel: &'a ZonePanel,
     current: Option<AssetId>,
     selection: &[ObjectId],
     camera: Option<&ViewCamera>,
@@ -399,10 +542,15 @@ pub(super) fn zone_shown<'a>(
         let gripped = panel.gripped(documents, id, selection)?;
         Some(panel.gizmo_of(&gripped, camera))
     });
-    let marks = (panel.cache.as_ref())
-        .filter(|cache| cache.document == id)
+    let cache = panel.cache.as_ref().filter(|cache| cache.document == id);
+    let marks = cache
         .map(|cache| ZoneMarks { objects: Arc::clone(&cache.objects), selected: cache.selected(selection) });
-    Some(ZoneShown { id, stem, document: file.last_good()?, gizmo, marks, overlay: panel.overlay(id) })
+    // The zone whole, its layers' lists after its own, as a cook reads it.
+    let document = match cache {
+        Some(cache) => cache.whole(documents)?,
+        None => file.last_good()?,
+    };
+    Some(ZoneShown { id, stem, document, gizmo, marks, overlay: panel.overlay(id) })
 }
 
 impl ZonePanel {
@@ -436,6 +584,108 @@ fn number_at(zone: &ZoneDocument, path: &PropertyPath) -> Option<f32> {
 }
 
 impl Editor {
+    /// The zone `id` is or is a layer of, then each layer of it open (M6 T8b): the documents that keep one
+    /// history. `[id]` for any other document.
+    pub(super) fn family_of(&self, id: AssetId) -> Vec<AssetId> {
+        let Some(zone) = sapphire_document::zone::zone_of(&self.documents, id) else { return vec![id] };
+        let layers = sapphire_document::zone::layers_of(&self.documents, zone);
+        std::iter::once(zone).chain(layers.into_iter().filter_map(|(_, _, open)| open)).collect()
+    }
+
+    /// The document whose step an undo (or, `redo`, a redo) from `id` takes, as things stand: `id` itself, unless
+    /// it's a zone or a layer of one with layers open (M6 T8b), when it's whichever of the zone and its open layers
+    /// has the newest step to undo (the oldest to redo). What the top bar names and enables its buttons by;
+    /// [`Self::history_of`] is what an undo or a redo goes by.
+    pub(super) fn history_target(&self, id: AssetId, redo: bool) -> AssetId {
+        // A gesture under way that has changed its document is the newest step there is, though it has no ID yet:
+        // an undo ends it and takes it back.
+        if !redo && let Some(moving) = self.moving_member(id) {
+            return moving;
+        }
+        let steps = self.family_of(id).into_iter().filter_map(|document| {
+            let file = self.documents.file(document)?;
+            Some((if redo { file.redo_id() } else { file.undo_id() }?, document))
+        });
+        let chosen = if redo { steps.min() } else { steps.max() };
+        chosen.map_or(id, |(_, document)| document)
+    }
+
+    /// The member of `id`'s family with a gesture under way that has changed it, if one has.
+    fn moving_member(&self, id: AssetId) -> Option<AssetId> {
+        self.family_of(id).into_iter().find(|document| {
+            self.documents.file(*document).is_some_and(|file| {
+                file.in_gesture() && file.undo_id().is_none() && file.undo_label().is_some()
+            })
+        })
+    }
+
+    /// What Undo and Redo would take from the current document, as the top bar names them: the family's newest
+    /// step and oldest undone (M6 T8b). Mid-gesture, Undo names the gesture, which it ends and takes back, and
+    /// Redo nothing, since the gesture's step lets go of every redo.
+    #[must_use]
+    pub fn history_labels(&self) -> (Option<String>, Option<String>) {
+        let Some(id) = self.current else { return (None, None) };
+        let label = |redo: bool| {
+            let file = self.documents.file(self.history_target(id, redo))?;
+            if redo { file.redo_label() } else { file.undo_label() }.map(ToOwned::to_owned)
+        };
+        let redo = if self.moving_member(id).is_some() { None } else { label(true) };
+        (label(false), redo)
+    }
+
+    /// [`Self::history_target`], a gesture under way ended first and its step settled into the family's history
+    /// ([`Self::settle_history`]), so an undo mid-drag takes the drag back, wherever it went.
+    pub(super) fn history_of(&mut self, id: AssetId, redo: bool) -> AssetId {
+        if self.family_of(id).len() < 2 {
+            return id;
+        }
+        self.documents.end_gesture();
+        self.settle_history();
+        self.history_target(id, redo)
+    }
+
+    /// Keeps each open zone and its open layers one history (M6 T8b): a step any of them has taken since this last
+    /// looked, a step no document of the family has held before, lets go of every other member's redo at once, as
+    /// a new step lets go of its own document's. An undo, then an edit of the zone, leaves nothing to redo in a
+    /// layer either, from any of them. A step a change on disk made is a new step as any other. Run after each
+    /// command and each frame's follow, and before an undo or a redo chooses.
+    pub(super) fn settle_history(&mut self) {
+        let zones: Vec<AssetId> =
+            self.documents.ids().filter(|id| self.documents.get::<ZoneDocument>(*id).is_some()).collect();
+        self.zone.seen.retain(|zone, _| zones.contains(zone));
+        for zone in zones {
+            let family = self.family_of(zone);
+            let tops: Vec<(AssetId, Option<StepId>, Option<StepId>)> = (family.iter())
+                .filter_map(|document| {
+                    let file = self.documents.file(*document)?;
+                    Some((*document, file.undo_id(), file.redo_id()))
+                })
+                .collect();
+            let held = tops.iter().flat_map(|(_, undo, redo)| [*undo, *redo]).flatten().max();
+            let Some(&seen) = self.zone.seen.get(&zone) else {
+                // First looked at: what's there is what it was opened with, nothing new.
+                if let Some(held) = held {
+                    self.zone.seen.insert(zone, held);
+                }
+                continue;
+            };
+            let fresh: Vec<AssetId> = (tops.iter())
+                .filter(|(_, undo, _)| undo.is_some_and(|undo| undo > seen))
+                .map(|(document, _, _)| *document)
+                .collect();
+            if let Some(newest) =
+                tops.iter().filter_map(|(_, undo, _)| *undo).max().filter(|_| !fresh.is_empty())
+            {
+                for document in family.iter().filter(|document| !fresh.contains(document)) {
+                    self.documents.forget_redo_before(*document, newest);
+                }
+            }
+            if let Some(held) = held.filter(|held| *held > seen) {
+                self.zone.seen.insert(zone, held);
+            }
+        }
+    }
+
     /// The current document, if it's a zone.
     pub(super) fn current_zone(&self) -> Option<AssetId> {
         let id = self.current?;
@@ -445,9 +695,37 @@ impl Editor {
     /// Makes the current zone's objects and their index again if its document has changed since, and what's on over
     /// it if what it's read from has (M6 T11).
     pub(super) fn follow_zone(&mut self) {
+        self.settle_history();
         let zone = self.current_zone();
+        if let Some(zone) = zone {
+            self.open_named_layers(zone);
+        }
         self.zone.follow(&self.documents, zone);
         self.follow_overlay(zone);
+    }
+
+    /// Opens each layer `zone` names that isn't open (M6 T8b): those it named when it opened, and any it starts
+    /// naming after, by a pull or an edit of its text. One that won't open says why, once, and isn't tried again
+    /// until the zone names another; while it isn't open, edits that must know every ID and claim of the zone are
+    /// refused by its name ([`sapphire_document::zone::all_open`]).
+    pub(super) fn open_named_layers(&mut self, zone: AssetId) {
+        let layers = sapphire_document::zone::layers_of(&self.documents, zone);
+        let (tried_for, tried) = &self.zone.unopened;
+        let tried = if *tried_for == Some(zone) { tried.as_slice() } else { &[] };
+        let missing = layers.iter().any(|(named, _, open)| open.is_none() && !tried.contains(named));
+        if !missing {
+            return;
+        }
+        let failed = sapphire_document::zone::open_layers(&mut self.documents, zone);
+        let names = sapphire_document::zone::layers_of(&self.documents, zone)
+            .into_iter()
+            .filter(|(_, _, open)| open.is_none())
+            .map(|(named, _, _)| named)
+            .collect();
+        self.zone.unopened = (Some(zone), names);
+        for error in failed {
+            self.say(Notice { text: error.to_string(), trouble: true });
+        }
     }
 
     /// Reads again what's on over `zone` where what it's read from has changed: the navmesh once a cook (the cook's
@@ -738,11 +1016,20 @@ impl Editor {
             self.selection.clear();
             return;
         };
+        self.follow_zone();
         let zone = self.current_zone();
         let value = zone.and_then(|zone| self.documents.get::<ZoneDocument>(zone)).and_then(Document::value);
-        match (zone, value.and_then(|value| value.find_id(id))) {
-            (Some(document), Some((IdList::Placements, _))) => {
-                self.selection = vec![ObjectId { document, path: selection::placement_path(id) }];
+        let path = selection::placement_path(id);
+        // In the zone's own lists, or a layer's (M6 T8b).
+        let layered =
+            (self.zone.cache.as_ref()).filter(|cache| Some(cache.document) == zone).and_then(|cache| {
+                let at = (cache.all.objects.iter())
+                    .position(|object| object.kind == ObjectKind::Placement && object.key == id)?;
+                Some(cache.owners[at])
+            });
+        match (zone, value.and_then(|value| value.find_id(id)), layered) {
+            (Some(document), Some((IdList::Placements, _)), _) | (Some(_), _, Some(document)) => {
+                self.selection = vec![ObjectId { document, path }];
             }
             _ => self.refuse(format!("the zone has no placement `{id}`")),
         }
@@ -751,7 +1038,7 @@ impl Editor {
     /// Selects what a ray from `from` toward `toward` picks in the current zone: what [`Command::PickInZone`] does.
     /// Refused for a ray or a reach that isn't a number; a reach is at most [`crate::pick::MAX_REACH`].
     pub(super) fn pick_in_zone(&mut self, from: [f32; 3], toward: [f32; 3], reach: f32, adding: bool) {
-        let Some(zone) = self.current_zone() else {
+        let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;
         };
@@ -766,16 +1053,13 @@ impl Editor {
         };
         let pick = Pick { ray: Ray { origin: Vec3::from(from), direction: Vec3::from(toward) }, reach };
         let (picked, _) = cache.index.pick(&pick);
-        let picked: Vec<ObjectId> = picked
-            .map(|at| ObjectId { document: zone, path: cache.objects.objects[at].path.clone() })
-            .into_iter()
-            .collect();
+        let picked: Vec<ObjectId> = picked.map(|at| cache.shown_object(at)).into_iter().collect();
         self.choose(picked, adding);
     }
 
     /// Selects what a box holds in the current zone: what [`Command::SelectInBox`] does.
     pub(super) fn select_in_box(&mut self, view: &[f32; 16], from: [f32; 2], to: [f32; 2], adding: bool) {
-        let Some(zone) = self.current_zone() else {
+        let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;
         };
@@ -789,10 +1073,7 @@ impl Editor {
             return;
         };
         let (held, _) = cache.index.in_box(Mat4::from_cols_array(view), Vec2::from(from), Vec2::from(to));
-        let held: Vec<ObjectId> = held
-            .into_iter()
-            .map(|at| ObjectId { document: zone, path: cache.objects.objects[at].path.clone() })
-            .collect();
+        let held: Vec<ObjectId> = held.into_iter().map(|at| cache.shown_object(at)).collect();
         self.choose(held, adding);
     }
 
@@ -896,7 +1177,8 @@ impl Editor {
             );
         }
         let rows = &cache.rows;
-        let selected = cache.selected(&self.selection);
+        let selected = cache.selected_all(&self.selection);
+        let whole = cache.whole(&self.documents);
         let name_of = |prefab: AssetId| {
             let source = self.documents.sidecars().source_of(prefab);
             let name = source
@@ -905,7 +1187,7 @@ impl Editor {
             name.map_or_else(|| prefab.to_string(), str::to_owned)
         };
         let height = ui.text_style_height(&egui::TextStyle::Body).max(ui.spacing().interact_size.y);
-        let mut choose = None;
+        let (mut choose, mut toggled) = (None, None);
         egui::ScrollArea::vertical().id_salt("zone").auto_shrink([false, false]).show_rows(
             ui,
             height,
@@ -917,14 +1199,37 @@ impl Editor {
                             ui.label(RichText::new(format!("{}  {count}", kind.plural())).strong());
                             continue;
                         }
+                        Row::Zone(count) => {
+                            ui.label(RichText::new(format!("The zone's own  {count}")).strong());
+                            continue;
+                        }
+                        Row::Layer(layer, count) => {
+                            let (named, open) = &cache.layers[layer];
+                            // Its toggle is its heading: ticked, its objects are marked and picked.
+                            let text = RichText::new(format!("{named}  {count}")).strong();
+                            match open {
+                                Some(open) => {
+                                    let mut shown = !self.zone.hidden.contains(open);
+                                    if ui.checkbox(&mut shown, text).changed() {
+                                        toggled = Some((named.clone(), shown));
+                                    }
+                                }
+                                None => {
+                                    ui.label(RichText::new(format!("{named} (not open)")).strong());
+                                }
+                            }
+                            continue;
+                        }
                         Row::Object(at) => at,
                     };
-                    let object = &cache.objects.objects[at];
+                    let object = &cache.all.objects[at];
                     let what = match object.kind {
-                        ObjectKind::Placement => document.placements.get(object.index).map(|placement| {
-                            let name = name_of(placement.prefab);
-                            if placement.backdrop { format!("{name} (backdrop)") } else { name }
-                        }),
+                        ObjectKind::Placement => {
+                            whole.and_then(|whole| whole.placements.get(object.index)).map(|placement| {
+                                let name = name_of(placement.prefab);
+                                if placement.backdrop { format!("{name} (backdrop)") } else { name }
+                            })
+                        }
                         _ => None,
                     };
                     let place = object.at().map_or_else(
@@ -943,16 +1248,25 @@ impl Editor {
                                     if modifiers.command || modifiers.shift)
                             })
                         });
-                        choose = Some((object.kind, object.key.clone(), object.path.clone(), adding));
+                        choose = Some((
+                            cache.owners[at],
+                            object.kind,
+                            object.key.clone(),
+                            object.path.clone(),
+                            adding,
+                        ));
                     }
                 }
             },
         );
+        if let Some((layer, shown)) = toggled {
+            self.act(Command::ShowLayer { layer, shown });
+        }
         match choose {
-            Some((_, _, path, true)) => self.toggle_object(id, path),
-            Some((ObjectKind::Placement, key, _, false)) => self.act(Command::SelectPlacement(Some(key))),
-            Some((_, _, path, false)) => {
-                let picked = self.picked(&[ObjectId { document: id, path }]);
+            Some((document, _, _, path, true)) => self.toggle_object(document, path),
+            Some((_, ObjectKind::Placement, key, _, false)) => self.act(Command::SelectPlacement(Some(key))),
+            Some((document, _, _, path, false)) => {
+                let picked = self.picked(&[ObjectId { document, path }]);
                 self.act(Command::SelectObjects(picked));
             }
             None => {}
@@ -960,22 +1274,50 @@ impl Editor {
     }
 }
 
-/// A row of the pane: a kind's heading, with how many of it there are, or an object, by its place.
+/// A row of the pane: a kind's heading, with how many of it there are, or an object, by its place; in a zone with
+/// layers, a heading for the zone's own objects, and one for each layer, by its place among the zone's, with how
+/// many each holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
+    Zone(usize),
+    Layer(usize, usize),
     Kind(ObjectKind, usize),
     Object(usize),
 }
 
-/// The pane's rows for `objects`: each kind there's one of, and its objects under it.
-fn rows(objects: &ZoneObjects) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(objects.objects.len() + ObjectKind::ALL.len());
-    let mut at = 0;
-    while let Some(first) = objects.objects.get(at) {
-        let count = objects.objects[at..].iter().take_while(|object| object.kind == first.kind).count();
-        rows.push(Row::Kind(first.kind, count));
-        rows.extend((at..at + count).map(Row::Object));
-        at += count;
+/// The pane's rows for `objects`, each in the document of `owners` at its place: the zone's own (`zone`'s) first,
+/// then each of `layers` in its order, each kind there's one of, and its objects under it.
+fn rows(
+    objects: &ZoneObjects,
+    owners: &[AssetId],
+    zone: AssetId,
+    layers: &[(String, Option<AssetId>)],
+) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(objects.objects.len() + ObjectKind::ALL.len() * (layers.len() + 1));
+    let by_kind = |held: &[usize], rows: &mut Vec<Row>| {
+        let mut at = 0;
+        while let Some(&first) = held.get(at) {
+            let kind = objects.objects[first].kind;
+            let count = held[at..].iter().take_while(|object| objects.objects[**object].kind == kind).count();
+            rows.push(Row::Kind(kind, count));
+            rows.extend(held[at..at + count].iter().map(|object| Row::Object(*object)));
+            at += count;
+        }
+    };
+    let held_by = |document: Option<AssetId>| -> Vec<usize> {
+        (0..owners.len()).filter(|at| Some(owners[*at]) == document).collect()
+    };
+    let own = held_by(Some(zone));
+    if layers.is_empty() {
+        by_kind(&own, &mut rows);
+        return rows;
+    }
+    rows.push(Row::Zone(own.len()));
+    by_kind(&own, &mut rows);
+    for (layer, (_, open)) in layers.iter().enumerate() {
+        let held = if open.is_some() { held_by(*open) } else { Vec::new() };
+        rows.push(Row::Layer(layer, held.len()));
+        by_kind(&held, &mut rows);
     }
     rows
 }
@@ -1048,9 +1390,13 @@ impl Editor {
             return;
         };
         let label = format!("{} {}", handle.verb(), gripped.kind.singular());
-        self.begin_gesture_on(zone, &label);
-        let held = sapphire_document::zone::hold(&mut self.documents, zone).map(Arc::new);
-        self.zone.drag = Some(HandleDrag { zone, drag, label, held });
+        // In the document it's in: the zone's, or a layer's.
+        let document = gripped.document;
+        self.begin_gesture_on(document, &label);
+        // The zone stays the current document, whichever of its documents the drag is in.
+        self.go_to(zone);
+        let held = sapphire_document::zone::hold(&mut self.documents, document).map(Arc::new);
+        self.zone.drag = Some(HandleDrag { zone, document, drag, label, held });
     }
 
     /// Drags the handle held to where a ray from `from` toward `toward` points, setting each number it changes:
@@ -1069,46 +1415,58 @@ impl Editor {
             return;
         }
         let Some(numbers) = held.drag.to(ray, self.zone.steps) else { return };
-        let Some(document) = self.documents.get::<ZoneDocument>(held.zone) else { return };
-        let Some(value) = document.value() else {
+        let Some(document) = self.documents.any(held.document) else { return };
+        let reads = document.value_reflect().is_some();
+        let in_gesture = document.in_gesture();
+        self.follow_zone();
+        let whole = self.zone.cache.as_ref().filter(|_| reads).and_then(|cache| cache.whole(&self.documents));
+        let Some(whole) = whole else {
             self.refuse("the zone doesn't read, so nothing in it moves until it does");
             return;
         };
-        let changed = changed_numbers(value, &numbers, document.registry());
+        let Some(document) = self.documents.any(held.document) else { return };
+        let changed = changed_numbers(whole, &numbers, document.registry());
         if changed.is_empty() {
             return;
         }
         // An undo or a save while it's held ends its gesture, and the rest of it is one of its own.
-        if !document.in_gesture() {
-            self.begin_gesture_on(held.zone, &held.label);
+        if !in_gesture {
+            self.begin_gesture_on(held.document, &held.label);
+            self.go_to(held.zone);
         }
-        let result = self.spell_each(held.zone, &held.label, held.held.as_deref(), &changed);
-        self.after_property_edit(Some(held.zone), result.map_err(|error| error.0));
+        let result = self.spell_each(held.document, &held.label, held.held.as_deref(), &changed);
+        self.after_property_edit(Some(held.document), result.map_err(|error| error.0));
     }
 
-    /// The keyed paths of the current zone's entries selected, or a refusal naming what isn't one.
-    fn selected_entries(&mut self, what: &str) -> Option<(AssetId, Vec<PropertyPath>)> {
+    /// The keyed paths of the current zone's entries selected, in the zone's document or a layer's, each document's
+    /// together in the order the first of them was selected, or a refusal naming what isn't one.
+    fn selected_entries(&mut self, what: &str) -> Option<(AssetId, Entries)> {
         let Some(zone) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return None;
         };
-        let entries: Vec<PropertyPath> = self
-            .selection
-            .iter()
-            .filter(|object| object.document == zone)
-            .map(|object| object.path.clone())
-            .collect();
-        if entries.is_empty() {
+        self.follow_zone();
+        let holds = |document: AssetId| {
+            document == zone || self.zone.cache.as_ref().is_some_and(|cache| cache.holds(document))
+        };
+        let mut groups: Entries = Vec::new();
+        for object in self.selection.iter().filter(|object| holds(object.document)) {
+            match groups.iter_mut().find(|(document, _)| *document == object.document) {
+                Some((_, paths)) => paths.push(object.path.clone()),
+                None => groups.push((object.document, vec![object.path.clone()])),
+            }
+        }
+        if groups.is_empty() {
             self.refuse(format!("nothing in the zone is selected to {what}"));
             return None;
         }
-        if let Some(part) =
-            entries.iter().find(|path| !matches!(path.steps().last(), Some(sapphire_document::Step::Key(_))))
+        if let Some(part) = (groups.iter().flat_map(|(_, paths)| paths))
+            .find(|path| !matches!(path.steps().last(), Some(sapphire_document::Step::Key(_))))
         {
             self.refuse(format!("`{part}` is a part of an entry: select the entry to {what} it"));
             return None;
         }
-        Some((zone, entries))
+        Some((zone, groups))
     }
 
     /// Copies each entry of the current zone selected, and selects the copies: what [`Command::Duplicate`] and
@@ -1117,14 +1475,25 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let Some((zone, entries)) = self.selected_entries("duplicate") else { return };
-        match sapphire_document::zone::duplicate(&mut self.documents, zone, "duplicate", &entries, ids) {
-            Ok(made) => {
+        let Some((zone, groups)) = self.selected_entries("duplicate") else { return };
+        // Each document's copies in it, as one step of them all.
+        let made = self.documents.together("duplicate", |documents| {
+            let (mut drawn, mut selection) = (Vec::new(), Vec::new());
+            for (document, entries) in &groups {
+                let given = ids.get(drawn.len()..).unwrap_or_default();
+                let made =
+                    sapphire_document::zone::duplicate(documents, *document, "duplicate", entries, given)?;
+                selection.extend(made.paths.into_iter().map(|path| ObjectId { document: *document, path }));
+                drawn.extend(made.ids);
+            }
+            Ok::<_, sapphire_document::ZoneEditError>((drawn, selection))
+        });
+        match made {
+            Ok((drawn, selection)) => {
                 if ids.is_empty() {
-                    self.drawn_ids = made.ids;
+                    self.drawn_ids = drawn;
                 }
-                self.selection =
-                    made.paths.into_iter().map(|path| ObjectId { document: zone, path }).collect();
+                self.selection = selection;
                 self.after_property_edit(Some(zone), Ok(()));
             }
             Err(error) => self.refuse(error.to_string()),
@@ -1137,14 +1506,87 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let Some((zone, entries)) = self.selected_entries("delete") else { return };
-        match sapphire_document::zone::remove(&mut self.documents, zone, "delete", &entries) {
+        let Some((zone, groups)) = self.selected_entries("delete") else { return };
+        let removed = self.documents.together("delete", |documents| {
+            for (document, entries) in &groups {
+                sapphire_document::zone::remove(documents, *document, "delete", entries)?;
+            }
+            Ok::<_, sapphire_document::ZoneEditError>(())
+        });
+        match removed {
             Ok(()) => {
-                self.selection.retain(|object| object.document != zone || !entries.contains(&object.path));
+                self.selection.retain(|object| {
+                    !groups.iter().any(|(document, entries)| {
+                        object.document == *document && entries.contains(&object.path)
+                    })
+                });
                 self.after_property_edit(Some(zone), Ok(()));
             }
             Err(error) => self.refuse(error.to_string()),
         }
+    }
+
+    /// Moves each entry of the current zone selected to the layer `layer`, as the zone names it, or to the zone's own
+    /// lists, as one step of each document it leaves and the one it goes to, keeping its ID and the names of its
+    /// colliders: what [`Command::MoveToLayer`] does (M6 T8b, [`sapphire_document::zone::move_to_layer`]). The
+    /// selection follows them. Refused for a layer the zone doesn't name or that isn't open, and an entry a layer
+    /// can't hold.
+    pub(super) fn move_to_layer(&mut self, layer: Option<&str>) {
+        if !self.take_typed() {
+            return;
+        }
+        let Some((zone, groups)) = self.selected_entries("move") else { return };
+        let layers = self.zone.cache.as_ref().map(|cache| cache.layers.clone()).unwrap_or_default();
+        let to = match layer {
+            None => zone,
+            Some(named) => match layers.iter().find(|(name, _)| name == named) {
+                Some((_, Some(open))) => *open,
+                Some((_, None)) => return self.refuse(format!("the zone's layer {named:?} isn't open")),
+                None => return self.refuse(format!("the zone names no layer {named:?}")),
+            },
+        };
+        let label = "move to a layer";
+        let moved = self.documents.together(label, |documents| {
+            for (from, entries) in groups.iter().filter(|(from, _)| *from != to) {
+                sapphire_document::zone::move_to_layer(documents, *from, entries, to, label)?;
+            }
+            Ok::<_, sapphire_document::ZoneEditError>(())
+        });
+        match moved {
+            Ok(()) => {
+                for object in &mut self.selection {
+                    if groups
+                        .iter()
+                        .any(|(from, entries)| object.document == *from && entries.contains(&object.path))
+                    {
+                        object.document = to;
+                    }
+                }
+                self.after_property_edit(Some(zone), Ok(()));
+            }
+            Err(error) => self.refuse(error.to_string()),
+        }
+    }
+
+    /// Marks and picks the objects of the current zone's layer `layer`, as the zone names it, or not: what
+    /// [`Command::ShowLayer`] does (M6 T8b). The cook doesn't care. Refused for a layer the zone doesn't name or
+    /// that isn't open.
+    pub(super) fn show_layer(&mut self, layer: &str, shown: bool) {
+        let Some(zone) = self.current_zone() else {
+            self.refuse("the current document isn't a zone");
+            return;
+        };
+        let named = sapphire_document::zone::layers_of(&self.documents, zone);
+        let id = match named.iter().find(|(name, _, _)| name == layer) {
+            Some((_, _, Some(id))) => *id,
+            Some((_, _, None)) => return self.refuse(format!("the zone's layer {layer:?} isn't open")),
+            None => return self.refuse(format!("the zone names no layer {layer:?}")),
+        };
+        self.zone.hidden.retain(|hidden| *hidden != id);
+        if !shown {
+            self.zone.hidden.push(id);
+        }
+        self.follow_zone();
     }
 
     /// Puts each object of the current zone selected that has a position on the zone's colliders straight below
@@ -1171,21 +1613,36 @@ impl Editor {
         if changed.is_empty() {
             return;
         }
-        let result = self.spell_each(zone, GROUND_LABEL, None, &changed);
+        // Each in the document it's in, as one step of them all.
+        let result = self.documents.together(GROUND_LABEL, |documents| {
+            for (document, numbers) in &changed {
+                selection::spell_in(documents, *document, GROUND_LABEL, None, numbers)?;
+            }
+            Ok::<_, crate::edits::EditError>(())
+        });
         self.after_property_edit(Some(zone), result.map_err(|error| error.0));
     }
 
     /// The numbers that put each object of `zone` selected that has a position on the colliders of the document
-    /// `colliders` below it, those that aren't there already, or why they can't.
-    fn grounded(&self, zone: AssetId, colliders: AssetId) -> Result<Vec<(PropertyPath, String)>, String> {
+    /// `colliders` below it, those that aren't there already, by the document each is in, or why they can't.
+    #[allow(clippy::type_complexity, reason = "each document's numbers")]
+    fn grounded(
+        &self,
+        zone: AssetId,
+        colliders: AssetId,
+    ) -> Result<Vec<(AssetId, Vec<(PropertyPath, String)>)>, String> {
         let ground = self.documents.get::<ColliderDocument>(colliders).and_then(Document::value);
         let ground = ground.ok_or("the zone's colliders don't read")?;
         let document = self.documents.get::<ZoneDocument>(zone).ok_or("the current document isn't a zone")?;
         let unread = "the zone doesn't read, so nothing in it moves until it does";
-        let (value, cache) = (document.value().ok_or(unread)?, self.zone.cache.as_ref().ok_or(unread)?);
-        let mut numbers = Vec::new();
-        for object in self.selection.iter().filter(|object| object.document == zone) {
-            let Some(found) = cache.by_path.get(&object.path).map(|&at| &cache.objects.objects[at]) else {
+        document.value().ok_or(unread)?;
+        let cache = self.zone.cache.as_ref().filter(|cache| cache.document == zone).ok_or(unread)?;
+        let value = cache.whole(&self.documents).ok_or(unread)?;
+        let mut numbers: Vec<(AssetId, Number)> = Vec::new();
+        for object in &self.selection {
+            let Some(found) =
+                cache.by_path.get(&(object.document, object.path.clone())).map(|&at| &cache.all.objects[at])
+            else {
                 continue;
             };
             let Some(position) = Grip::of(value, found).and_then(|grip| grip.position) else { continue };
@@ -1202,12 +1659,22 @@ impl Editor {
             let hit = ground
                 .below(position.value)
                 .ok_or_else(|| format!("nothing of the zone's colliders is below `{}`", object.path))?;
-            numbers.push(Number { path: position.number(1), value: hit.y });
+            numbers.push((object.document, Number { path: position.number(1), value: hit.y }));
         }
         if numbers.is_empty() {
             return Err("nothing selected in the zone has a position to snap".to_owned());
         }
-        Ok(changed_numbers(value, &numbers, document.registry()))
+        let mut changed: Vec<(AssetId, Vec<(PropertyPath, String)>)> = Vec::new();
+        for (document, number) in numbers {
+            let Some(open) = self.documents.any(document) else { continue };
+            let spelled = changed_numbers(value, std::slice::from_ref(&number), open.registry());
+            match changed.iter_mut().find(|(each, _)| *each == document) {
+                Some((_, all)) => all.extend(spelled),
+                None if !spelled.is_empty() => changed.push((document, spelled)),
+                None => {}
+            }
+        }
+        Ok(changed)
     }
 
     /// The pane's bar: the gizmo's mode and axes, the steps, and what's done to what's selected.
@@ -1245,6 +1712,20 @@ impl Editor {
             }
             if ui.button("Delete").clicked() {
                 asked.push(Command::DeleteObjects);
+            }
+            // Where what's selected goes (M6 T8b): only a zone with layers has the menu.
+            let layers = (self.zone.cache.as_ref()).map(|cache| cache.layers.clone()).unwrap_or_default();
+            if !layers.is_empty() {
+                ui.menu_button("Move to", |ui| {
+                    if ui.button("The zone's own").clicked() {
+                        asked.push(Command::MoveToLayer(None));
+                    }
+                    for (named, _) in layers {
+                        if ui.button(&named).clicked() {
+                            asked.push(Command::MoveToLayer(Some(named)));
+                        }
+                    }
+                });
             }
             // What's drawn over the zone (M6 T11), each said under the bar while it's on: a menu, so the bar keeps
             // its one line.

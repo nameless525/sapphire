@@ -40,7 +40,7 @@
 //! )
 //! ```
 
-use bevy_reflect::TypePath;
+use bevy_reflect::Reflect;
 use sapphire_look::{
     Accumulation, Precipitation, PrecipitationKind, ShareTarget, Temperature, WeatherAudio,
     WeatherEnvironment, WeatherFrame, WeatherWind,
@@ -88,8 +88,10 @@ impl WeatherError {
 
 /// A library of weather states and how long changes between them take (a `WeatherDocument`, schema 1;
 /// see the [module docs](self)). Valid however it was made, deserialization included: names unique and
-/// in range, every value in range, every pair naming two of its states.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
+/// in range, every value in range, every pair naming two of its states. It reflects (M6 Y8) so an editor can open it
+/// as a document, whose every edit is to the text and read back through [`Self::from_ron`]'s checks; reflection's own
+/// `FromReflect` would build one unchecked, so nothing else should build one by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::world"]
 #[serde(try_from = "UncheckedWeather")]
 pub struct WeatherDocument {
@@ -120,7 +122,8 @@ impl TryFrom<UncheckedWeather> for WeatherDocument {
 }
 
 /// One named state (see the [module docs](self)). A group it leaves out changes nothing.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct WeatherState {
     /// Unique in its document: how a zone, a story flag, a cutscene or a tool names it.
@@ -148,7 +151,8 @@ pub struct WeatherState {
 }
 
 /// What falls ([`PrecipitationKind`]), as documents spell it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 pub enum PrecipitationKindKey {
     #[default]
     Rain,
@@ -169,7 +173,8 @@ impl From<PrecipitationKindKey> for PrecipitationKind {
 }
 
 /// A state's precipitation ([`Precipitation`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct PrecipitationKey {
     pub kind: PrecipitationKindKey,
@@ -190,7 +195,8 @@ impl From<PrecipitationKey> for Precipitation {
 }
 
 /// A state's wind over the zone's ([`WeatherWind`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct WeatherWindKey {
     /// Times the zone's strength.
@@ -208,14 +214,16 @@ impl From<WeatherWindKey> for WeatherWind {
 }
 
 /// A state's lightning: how often it strikes, on average (W8b draws the strikes).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct LightningKey {
     pub per_minute: f32,
 }
 
 /// One share's target and rise ([`ShareTarget`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct ShareKey {
     /// 0 to 1.
@@ -234,7 +242,8 @@ impl From<ShareKey> for ShareTarget {
 
 /// What surfaces accumulate toward under a state ([`Accumulation`]): each share it names. A share
 /// left out goes to 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(default, deny_unknown_fields)]
 pub struct AccumulationKey {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,7 +284,8 @@ impl From<AccumulationKey> for Accumulation {
 }
 
 /// How cold a state is ([`Temperature`]), as documents spell it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 pub enum TemperatureKey {
     Warm,
     Mild,
@@ -295,7 +305,8 @@ impl From<TemperatureKey> for Temperature {
 }
 
 /// The audio's parameters under a state ([`WeatherAudio`]), each 0 to 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(default, deny_unknown_fields)]
 pub struct WeatherAudioKey {
     pub precipitation: f32,
@@ -311,7 +322,8 @@ impl From<WeatherAudioKey> for WeatherAudio {
 }
 
 /// The environment's groups under a state ([`WeatherEnvironment`]); each left out is nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(default, deny_unknown_fields)]
 pub struct WeatherEnvironmentKey {
     pub frost: f32,
@@ -340,7 +352,8 @@ impl From<WeatherEnvironmentKey> for WeatherEnvironment {
 
 /// How long changes between states take, in seconds of world time: `seconds` unless a pair names its
 /// own, either way between its two states.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct Transitions {
     #[serde(default = "default_seconds")]
@@ -367,7 +380,8 @@ impl Transitions {
 }
 
 /// A transition's own length between two states, either way.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::world"]
 #[serde(deny_unknown_fields)]
 pub struct TransitionPair {
     pub from: String,
@@ -848,6 +862,13 @@ impl WeatherSchedule {
     pub fn state_at(&self, day: i64, hours: f32) -> usize {
         let (day, slot) = self.slot_at(day, hours);
         self.pick(day, slot)
+    }
+
+    /// When the slot `hours` of day `day` falls in began, as a day and an hour: where the state last may have
+    /// changed (M6 Y8, a scrub through the day shows the change in from there). Allocates nothing.
+    pub fn slot_start(&self, day: i64, hours: f32) -> (i64, f32) {
+        let (start, slot) = self.slot_at(day, hours);
+        (start, self.slots[slot].from as f32 / 100.0)
     }
 
     /// When the slot after the one `hours` of day `day` falls in begins, as a day and an hour: where

@@ -83,10 +83,13 @@ fn the_kinds_say_the_importer_a_cook_would_give_them() {
         let cooker = to_ron(&AssetMeta::new(id, settings)).expect("writes");
         assert_eq!(identity::sidecar_text(id, importer), cooker, "{name}");
     }
-    // A day and a library of light rigs are read by what names them or compiles them in, never cooked alone.
-    for (name, importer) in
-        [("a_day.ron", kinds::day().importer), ("a_rigs.ron", kinds::light_rigs().importer)]
-    {
+    // A day, a library of light rigs and a weather library are read by what names them or compiles them in, never
+    // cooked alone.
+    for (name, importer) in [
+        ("a_day.ron", kinds::day().importer),
+        ("a_rigs.ron", kinds::light_rigs().importer),
+        ("a.weather.ron", kinds::weather().importer),
+    ] {
         assert_eq!(importer, None, "{name}");
         assert!(ImportSettings::for_new_sidecar(Path::new(name)).is_none(), "{name}");
     }

@@ -467,6 +467,13 @@ fn every_property_of_every_cue_table_undoes_or_is_refused() {
     every_shipped(Kind::CueTable, &["crates/sapphire_cues/default_cues.ron"], kinds::cue_table(), true);
 }
 
+/// A weather library checks everything as it reads (M6 Y8), each refusal naming its field, likewise: every field of the
+/// shipped presets is settable, and one out of range is refused with the text as it was.
+#[test]
+fn every_property_of_every_weather_library_undoes_or_is_refused() {
+    every_shipped(Kind::Weather, &[], kinds::weather(), true);
+}
+
 /// A zone's colliders, which T2 made a kind so a placement moves with what it names.
 #[test]
 fn every_property_of_every_colliders_document_undoes_to_the_same_bytes() {
@@ -539,6 +546,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::Foliage => open(&relative, kinds::foliage()).failure().cloned(),
             Kind::CueTable => open(&relative, kinds::cue_table()).failure().cloned(),
             Kind::Terrain => open(&relative, kinds::terrain()).failure().cloned(),
+            Kind::Weather => open(&relative, kinds::weather()).failure().cloned(),
         };
         assert_eq!(failure, None, "{relative}");
         seen.insert(kind);
@@ -556,8 +564,9 @@ fn every_committed_document_opens_for_editing() {
     assert!(benchmark >= 12, "{benchmark}");
 }
 
-/// A day and a library of light rigs have no cook's sidecar, so the editor's first open of one would write a
-/// sidecar saying only which document it is: each committed one has it committed, as the effects library's is.
+/// A day, a library of light rigs and a weather library have no cook's sidecar, so the editor's first open of one
+/// would write a sidecar saying only which document it is: each committed one has it committed, as the effects
+/// library's is.
 /// The benchmark's documents are left out: its generator names its sources by IDs of its own (`bench::asset_id`).
 #[test]
 fn every_committed_day_and_light_rig_library_has_its_sidecar() {
@@ -565,12 +574,12 @@ fn every_committed_day_and_light_rig_library_has_its_sidecar() {
     let documents: Vec<String> = documents_under_committed()
         .into_iter()
         .filter(|(relative, kind)| {
-            matches!(kind, Kind::Day | Kind::LightRigs) && relative.starts_with("content")
+            matches!(kind, Kind::Day | Kind::LightRigs | Kind::Weather) && relative.starts_with("content")
         })
         .map(|(relative, _)| relative)
         .chain(extras.map(str::to_owned))
         .collect();
-    assert!(documents.len() >= 9, "{documents:?}");
+    assert!(documents.len() >= 10, "{documents:?}");
     for relative in documents {
         let sidecar = identity::sidecar_path(&support::repository_root().join(&relative));
         let text = std::fs::read_to_string(&sidecar).unwrap_or_else(|error| panic!("{relative}: {error}"));

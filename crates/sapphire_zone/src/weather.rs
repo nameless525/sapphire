@@ -124,8 +124,10 @@ pub struct WeatherRegion {
     pub shape: ZoneShape,
     /// One of the weather document's states, by name.
     pub state: String,
-    /// Which wins where regions overlap: the highest.
+    /// Which wins where regions overlap: the highest. A region written without one, as the editor's weather pane
+    /// adds one (M6 Y8), reflects as 0 too.
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[reflect(default)]
     pub priority: u8,
 }
 

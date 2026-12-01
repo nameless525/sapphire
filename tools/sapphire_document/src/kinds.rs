@@ -31,6 +31,7 @@ use sapphire_reflect::stable_name;
 use sapphire_timeline::TimelineDocument;
 use sapphire_tod::TodTimeline;
 use sapphire_tod::light_rig::LightRigLibrary;
+use sapphire_tod::weather::WeatherDocument;
 use sapphire_vfx::EffectLibrary;
 use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::prefab::Assembly;
@@ -306,6 +307,18 @@ pub fn light_rigs() -> Schema<LightRigLibrary> {
     }
 }
 
+/// A library of weather states, `.weather.ron` (M6 Y8), such as `content/weather/presets.weather.ron`. It's checked
+/// as it reads, each refusal naming its field (`states[2].precipitation.density`), and no cook reads it alone: the
+/// zone whose weather plan names it does.
+#[must_use]
+pub fn weather() -> Schema<WeatherDocument> {
+    Schema {
+        parse: |text| WeatherDocument::from_ron(text).map_err(|error| error.to_string()),
+        check: no_rules,
+        importer: None,
+    }
+}
+
 /// The cue table a fight's cues fire through (`default_cues.ron`, M6 T19). It's checked as it reads; whether the
 /// effects, presets and shakes it names are there is the game's to say when it takes one, and no cook reads it.
 #[must_use]
@@ -350,6 +363,7 @@ pub enum Kind {
     Foliage,
     CueTable,
     Terrain,
+    Weather,
 }
 
 /// The binary kinds (M6 T13a), each a suffix, its layout and its importer ([`BinaryKind`]): none ships yet. W14
@@ -369,7 +383,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -389,6 +403,7 @@ impl Kind {
         Self::Foliage,
         Self::CueTable,
         Self::Terrain,
+        Self::Weather,
     ];
 
     /// What a file is, if it's a document this crate knows: by its name, and for a material by the family its
@@ -498,6 +513,7 @@ impl Kind {
             Self::Foliage => ".foliage.ron",
             Self::CueTable => "_cues.ron",
             Self::Terrain => ".terrain.ron",
+            Self::Weather => ".weather.ron",
         })
     }
 
@@ -524,6 +540,7 @@ impl Kind {
             Self::Foliage => "Foliage",
             Self::CueTable => "Cue tables",
             Self::Terrain => "Terrain",
+            Self::Weather => "Weather",
         }
     }
 
@@ -551,6 +568,7 @@ impl Kind {
             Self::Foliage => set.open(path, foliage(), Arc::new(registry_of::<FoliageDocument>())),
             Self::CueTable => set.open(path, cue_table(), Arc::new(registry_of::<CueTable>())),
             Self::Terrain => set.open(path, terrain(), Arc::new(registry_of::<TerrainDocument>())),
+            Self::Weather => set.open(path, weather(), Arc::new(registry_of::<WeatherDocument>())),
         }
     }
 
@@ -580,6 +598,7 @@ impl Kind {
             Self::Foliage => read(foliage(), text),
             Self::CueTable => read(cue_table(), text),
             Self::Terrain => read(terrain(), text),
+            Self::Weather => read(weather(), text),
         }
     }
 
@@ -612,6 +631,7 @@ impl Kind {
             Self::Foliage => value(foliage(), text),
             Self::CueTable => value(cue_table(), text),
             Self::Terrain => value(terrain(), text),
+            Self::Weather => value(weather(), text),
         }
     }
 
@@ -639,6 +659,7 @@ impl Kind {
             Self::Foliage => by_path(self, foliage(), base, ours, theirs),
             Self::CueTable => by_path(self, cue_table(), base, ours, theirs),
             Self::Terrain => by_path(self, terrain(), base, ours, theirs),
+            Self::Weather => by_path(self, weather(), base, ours, theirs),
         }
     }
 
@@ -668,6 +689,7 @@ impl Kind {
             Self::Foliage => set.recover(entry, foliage(), Arc::new(registry_of::<FoliageDocument>())),
             Self::CueTable => set.recover(entry, cue_table(), Arc::new(registry_of::<CueTable>())),
             Self::Terrain => set.recover(entry, terrain(), Arc::new(registry_of::<TerrainDocument>())),
+            Self::Weather => set.recover(entry, weather(), Arc::new(registry_of::<WeatherDocument>())),
         }
     }
 }
@@ -700,6 +722,7 @@ mod tests {
             ("hit.Cue.ron", Some(Kind::Cue)),
             ("Player.MOVES.RON", Some(Kind::Moves)),
             ("Town_DAY.ron", Some(Kind::Day)),
+            ("Presets.WEATHER.ron", Some(Kind::Weather)),
             ("Default_Cues.RON", Some(Kind::CueTable)),
             ("Sparks.EFFECTS.ron", Some(Kind::Effects)),
             ("menu.ui.ron", Some(Kind::Ui)),

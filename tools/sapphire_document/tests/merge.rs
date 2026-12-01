@@ -547,6 +547,7 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::Foliage => corpus(kind, kinds::foliage()),
             Kind::CueTable => corpus(kind, kinds::cue_table()),
             Kind::Terrain => corpus(kind, kinds::terrain()),
+            Kind::Weather => corpus(kind, kinds::weather()),
         };
         eprintln!("{kind:?}: {ran:?}");
         assert!(ran.clash.is_some(), "{kind:?}: no field to clash on: {ran:?}");

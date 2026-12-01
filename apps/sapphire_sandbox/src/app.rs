@@ -158,6 +158,8 @@ impl App for SandboxApp {
         // A window streams textures by what its views draw, in the tier's pool (M5 M5).
         content.set_texture_pool(options.texture_pool_mib.map(|mib| u64::from(mib) << 20));
         content.set_texture_streaming(options.texture_streaming.unwrap_or(true));
+        content.set_streamer_walk(options.streamer_walk.unwrap_or_default());
+        content.set_raise_staging(options.raise_staging.unwrap_or_default());
         if options.keeps_character_mesh() {
             content.keep_character_mesh();
         }

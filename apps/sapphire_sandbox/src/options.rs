@@ -27,6 +27,8 @@ use game_combat::combat::{CaptureFrames, CombatOption};
 use game_combat::combat_views::CombatViews;
 use game_flow::flow::FlowCommand;
 use game_ui::hud::{HudMode, HudOptions};
+use sapphire_render::RaiseStaging;
+use sapphire_stage::StreamerWalk;
 use sapphire_stage::anim_graph::GraphScript;
 use sapphire_stage::animate::SpringEntry;
 use sapphire_stage::audio::CueOption;
@@ -96,6 +98,10 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
   --character-prepass <how>      separate (two passes, before F4) or shared
+
+The texture streamer's CPU (dev builds; M6 J4):
+  --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
+  --raise-staging frame|worker   Write a raise's staging on the frame's thread, or a worker (worker)
 
 The sapphire_sandbox crate's Arguments documentation lists all scene, capture,
 benchmark, animation, HUD and development options (cargo doc -p sapphire_sandbox).";
@@ -892,6 +898,14 @@ pub(crate) struct Options {
     /// says off, which plays them as their graphs have them, A8's path to the bit: what the person's
     /// side-by-side compares. Only `dev` builds take it.
     pub powered_reactions_off: bool,
+    /// `--streamer-walk all|skip` (`dev` builds, M6 J4): whether the texture streamer's walk visits every
+    /// texture a frame (`all`, the walk before J4) or skips the idle ones (`skip`, the default), each choice
+    /// the same either way. Unset is the default.
+    pub streamer_walk: Option<StreamerWalk>,
+    /// `--raise-staging frame|worker` (`dev` builds, M6 J4): whether a texture's raise writes its staging on
+    /// the frame's thread (`frame`, the path before J4) or on an IO worker across frames (`worker`, the
+    /// default). Unset is the default.
+    pub raise_staging: Option<RaiseStaging>,
 }
 
 /// How live link takes connections (`--live-link`), in `dev` builds.
@@ -2365,6 +2379,34 @@ impl Options {
                             .to_owned());
                     }
                     options.powered_reactions_off = !on;
+                }
+                "--streamer-walk" => {
+                    let walk = match value(name)?.as_str() {
+                        "all" => StreamerWalk::All,
+                        "skip" => StreamerWalk::Skip,
+                        other => return Err(format!("{name} expects all or skip, got {other:?}")),
+                    };
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} measures the streamer's walk, which only `dev` builds change \
+                                            (`--features dev`)"
+                        ));
+                    }
+                    options.streamer_walk = Some(walk);
+                }
+                "--raise-staging" => {
+                    let staging = match value(name)?.as_str() {
+                        "frame" => RaiseStaging::Frame,
+                        "worker" => RaiseStaging::Worker,
+                        other => return Err(format!("{name} expects frame or worker, got {other:?}")),
+                    };
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} measures the raises' staging, which only `dev` builds \
+                                            change (`--features dev`)"
+                        ));
+                    }
+                    options.raise_staging = Some(staging);
                 }
                 _ => {
                     unknown.push(arg.clone());
@@ -5580,6 +5622,30 @@ mod tests {
             );
             assert_eq!(outputs(&["--resolve-outputs=separate"]), ResolveOutputs::Separate);
             assert!(parse(&["--resolve-outputs", "copied"]).unwrap_err().contains("inline or separate"));
+        }
+    }
+
+    /// `--streamer-walk` and `--raise-staging` take their two values each, in `dev` builds only, and are the
+    /// defaults when not given (M6 J4).
+    #[test]
+    fn the_streamers_walk_and_staging_are_the_defaults_unless_a_dev_build_says() {
+        let given = parse(&["--bench", "1"]).unwrap().0;
+        assert_eq!((given.streamer_walk, given.raise_staging), (None, None));
+        let old = parse(&["--bench", "1", "--streamer-walk", "all", "--raise-staging=frame"]);
+        if cfg!(feature = "dev") {
+            let old = old.unwrap().0;
+            assert_eq!(old.streamer_walk, Some(StreamerWalk::All));
+            assert_eq!(old.raise_staging, Some(RaiseStaging::Frame));
+            let new =
+                parse(&["--bench", "1", "--streamer-walk=skip", "--raise-staging", "worker"]).unwrap().0;
+            assert_eq!(
+                (new.streamer_walk, new.raise_staging),
+                (Some(StreamerWalk::Skip), Some(RaiseStaging::Worker))
+            );
+            assert!(parse(&["--streamer-walk", "some"]).unwrap_err().contains("all or skip"));
+            assert!(parse(&["--raise-staging", "gpu"]).unwrap_err().contains("frame or worker"));
+        } else {
+            assert!(old.unwrap_err().contains("dev"));
         }
     }
 }

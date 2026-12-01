@@ -1643,6 +1643,8 @@ mod tests {
                                 || arg.starts_with("--resolve-outputs")
                                 || arg.starts_with("--character-prepass")
                                 || arg == "--max-encoders"
+                                || arg == "--streamer-walk"
+                                || arg == "--raise-staging"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

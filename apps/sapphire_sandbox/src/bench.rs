@@ -275,23 +275,72 @@ impl Pace {
 /// A counting walk's texture streamer CPU per measured frame while streaming, by its parts (M5 Z2): the
 /// estimate of the frame's coverage, the choosing (the plan over every texture, the lowers and the asks: the
 /// update's time less its raising) and the raising. Read, never judged: a counting walk times nothing else.
+/// With them the streamer's own counts (M6 J4, R9): the textures its walk visited and skipped as idle, and the
+/// raises staged off the frame's thread, those landed and the frames each took to land.
 struct TexturePartsWalk {
     coverage: Vec<Duration>,
     choosing: Vec<Duration>,
     raising: Vec<Duration>,
+    /// Each measured frame's share of the textures skipped, in thousandths, and the sums over them.
+    skipped_share: Vec<u32>,
+    walked: u64,
+    skipped: u64,
+    staged: u64,
+    landed: u64,
+    landed_frames: u64,
+    landed_frames_worst: u32,
+    /// The most staging held on a frame, and the staging buffers made: in all, and the most on a frame.
+    staging_peak: u64,
+    staging_made: u64,
+    staging_made_worst: u32,
+    staging_restaged: u64,
 }
 
 impl TexturePartsWalk {
     fn with_capacity(frames: usize) -> Self {
         let parts = || Vec::with_capacity(frames);
-        Self { coverage: parts(), choosing: parts(), raising: parts() }
+        Self {
+            coverage: parts(),
+            choosing: parts(),
+            raising: parts(),
+            skipped_share: Vec::with_capacity(frames),
+            walked: 0,
+            skipped: 0,
+            staged: 0,
+            landed: 0,
+            landed_frames: 0,
+            landed_frames_worst: 0,
+            staging_peak: 0,
+            staging_made: 0,
+            staging_made_worst: 0,
+            staging_restaged: 0,
+        }
     }
 
-    fn push(&mut self, stats: &sapphire_stage::TextureStreamingStats) {
+    fn push(
+        &mut self,
+        stats: &sapphire_stage::TextureStreamingStats,
+        mips: &sapphire_render::MipStreamingStats,
+    ) {
         if stats.streaming && self.coverage.len() < self.coverage.capacity() {
             self.coverage.push(stats.coverage_time);
             self.choosing.push(stats.time.saturating_sub(stats.raising));
             self.raising.push(stats.raising);
+            let textures = stats.walked + stats.skipped;
+            self.skipped_share.push(match textures {
+                0 => 0,
+                textures => (u64::from(stats.skipped) * 1000 / u64::from(textures)) as u32,
+            });
+            self.walked += u64::from(stats.walked);
+            self.skipped += u64::from(stats.skipped);
+            self.staged += u64::from(mips.staged);
+            self.landed += u64::from(mips.landed);
+            self.landed_frames += u64::from(mips.landed_frames);
+            self.landed_frames_worst = self.landed_frames_worst.max(mips.landed_frames_worst);
+            self.staging_peak = self.staging_peak.max(mips.staging_bytes);
+            self.staging_made += u64::from(mips.staging_made);
+            self.staging_made_worst = self.staging_made_worst.max(mips.staging_made);
+            self.staging_restaged += u64::from(mips.staging_restaged);
         }
     }
 
@@ -310,6 +359,12 @@ impl TexturePartsWalk {
             parts.sort_unstable();
             parts[(parts.len() - 1) * p / 100].as_secs_f64() * 1e6
         };
+        let permille = |parts: &mut Vec<u32>, p: usize| {
+            parts.sort_unstable();
+            f64::from(parts[(parts.len() - 1) * p / 100]) / 10.0
+        };
+        let share = |part: u64, whole: u64| part as f64 * 100.0 / whole.max(1) as f64;
+        let frames = total.len() as u64;
         tracing::info!(
             target: LOG_TARGET,
             frames = total.len(),
@@ -321,6 +376,19 @@ impl TexturePartsWalk {
             choosing_us_p99 = format_args!("{:.1}", micros(&mut self.choosing, 99)),
             raising_us_p50 = format_args!("{:.1}", micros(&mut self.raising, 50)),
             raising_us_p99 = format_args!("{:.1}", micros(&mut self.raising, 99)),
+            walked_mean = self.walked / frames,
+            skipped_mean = self.skipped / frames,
+            skipped_pct = format_args!("{:.1}", share(self.skipped, self.walked + self.skipped)),
+            skipped_pct_p50 = format_args!("{:.1}", permille(&mut self.skipped_share, 50)),
+            skipped_pct_p5 = format_args!("{:.1}", permille(&mut self.skipped_share, 5)),
+            staged = self.staged,
+            landed = self.landed,
+            landed_frames_mean = format_args!("{:.2}", self.landed_frames as f64 / self.landed.max(1) as f64),
+            landed_frames_worst = self.landed_frames_worst,
+            staging_kib_peak = self.staging_peak >> 10,
+            staging_made = self.staging_made,
+            staging_made_worst = self.staging_made_worst,
+            staging_restaged = self.staging_restaged,
             "texture streaming cpu"
         );
     }
@@ -503,7 +571,8 @@ pub(crate) fn run(
             anim_joints += u64::from(stats.joints);
             springs.push(stats.spring_time);
             if counting_walk {
-                streamer.push(&stage.content.texture_streaming_stats());
+                streamer
+                    .push(&stage.content.texture_streaming_stats(), &stage.renderer.stats().mip_streaming);
             }
             spring_substeps += u64::from(stats.spring_substeps);
             ragdolls.push(stats.ragdoll_time);

@@ -463,6 +463,11 @@
 //!   and captures the next once every texture is at the streamer's plan, unbudgeted
 //!   (`sapphire_stage::CaptureTextures::Settled`): what a player sees once streaming settles, the pool
 //!   binding where it does. `--texture-pool <MiB>` sets the pool instead of the tier's `texture_pool_mib`.
+//! - `--streamer-walk all|skip` and `--raise-staging frame|worker` (`dev` builds alone, M6 J4): the streamer's
+//!   walk over every texture a frame (`all`) or over the textures not idle (`skip`, the default), every choice
+//!   the same either way (`Content::set_streamer_walk`); and a raise's new levels written into staging on the
+//!   frame's thread (`frame`) or on an IO worker, landing a frame or more later (`worker`, the default;
+//!   `Content::set_raise_staging`). Each `all` and `frame` is the path before J4, for its probe's old arm.
 //! - `--main-depth own|prepass`: where the main pass takes its depth from (M5 D10,
 //!   `RenderSettings::main_depth`): `own`, the tiers', draws its own depth, as before; `prepass` loads the
 //!   scene prepass's and tests `Equal`, so it shades each opaque pixel once, for benches that compare them

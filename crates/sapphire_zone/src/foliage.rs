@@ -80,8 +80,11 @@
 //! The ID stays beside it in the set, never uploaded: what draws needs no identity, and what edits needs no
 //! GPU.
 
+pub mod edit;
 mod keep;
 pub mod place;
+#[cfg(test)]
+mod stroke_tests;
 #[cfg(test)]
 mod tests;
 
@@ -89,11 +92,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_reflect::{Reflect, TypePath};
 use sapphire_core::Name;
-use sapphire_reflect::Versioned;
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use serde::{Deserialize, Serialize};
 
+pub use edit::{StrokeTile, StrokeTileEntry};
 pub use keep::{Footprint, Surroundings};
 pub use place::{Ground, GroundPoint, Placed, Region, grass_reach, place_grass, place_rules, scatter_set};
 
@@ -152,11 +156,23 @@ pub struct FoliageDocument {
     /// Placed after every rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grass: Vec<GrassRule>,
+    /// Its strokes, a tile a cell by the tile's sidecar ID ([`edit`]): applied after every rule and grass. A
+    /// version 1 document has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<StrokeTileEntry>,
 }
 
 impl Versioned for FoliageDocument {
-    /// 1: M6 G1a.
-    const VERSION: u32 = 1;
+    /// 1: M6 G1a. 2: `strokes` (M6 G7).
+    const VERSION: u32 = 2;
+
+    /// A version 1 document is one with no strokes, which it can't name.
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
 }
 
 /// One kind of plant: what a rule places and a renderer draws, its index in [`FoliageDocument::kinds`] being
@@ -473,6 +489,15 @@ impl FoliageDocument {
             }
         }
         check_names("kinds", self.kinds.iter().map(|kind| kind.name.as_str()))?;
+        // A tile's slots name a kind by its name's hash (M6 G7): two kinds may not share one.
+        for (index, kind) in self.kinds.iter().enumerate() {
+            let key = edit::kind_key(&kind.name);
+            if self.kinds[..index].iter().any(|earlier| edit::kind_key(&earlier.name) == key) {
+                let problem =
+                    "its name's hash is an earlier kind's: a tile of strokes couldn't tell them apart";
+                return Err(ZoneError::invalid(format!("kinds[{index}].name"), problem));
+            }
+        }
         for (index, kind) in self.kinds.iter().enumerate() {
             let Some(trunk) = kind.trunk else { continue };
             if !matches!(kind.model, FoliageModel::Tree(_)) {
@@ -489,6 +514,7 @@ impl FoliageDocument {
                 ZoneError::invalid(format!("layers[{index}].outlines{field}"), problem)
             })?;
         }
+        self.check_strokes()?;
         check_names("rules", self.rules.iter().map(|rule| rule.name.as_str()))?;
         check_names("grass", self.grass.iter().map(|rule| rule.name.as_str()))?;
         // Rules and grass share one space of names, as their plants' IDs do.
@@ -528,6 +554,38 @@ impl FoliageDocument {
             }
         }
         Ok(())
+    }
+
+    /// Its strokes' tiles: at most one a cell, each tile once, each cell within the grid's reach.
+    fn check_strokes(&self) -> Result<(), ZoneError> {
+        if self.strokes.len() > MAX_CELLS {
+            let problem = format!("{} is more than the {MAX_CELLS} tiles it may name", self.strokes.len());
+            return Err(ZoneError::invalid("strokes", problem));
+        }
+        let (mut cells, mut tiles) = (BTreeMap::new(), BTreeMap::new());
+        let reach = MAX_COORDINATE as i32;
+        for (index, entry) in self.strokes.iter().enumerate() {
+            let field = |name: &str| format!("strokes[{index}].{name}");
+            if entry.cell.iter().any(|value| value.abs() > reach) {
+                let problem = format!("{:?} is past the zone's reach", entry.cell);
+                return Err(ZoneError::invalid(field("cell"), problem));
+            }
+            if let Some(first) = cells.insert(entry.cell, index) {
+                let problem = format!("{:?} is strokes[{first}]'s cell too: one tile a cell", entry.cell);
+                return Err(ZoneError::invalid(field("cell"), problem));
+            }
+            if let Some(first) = tiles.insert(entry.tile, index) {
+                let problem = format!("{} is strokes[{first}]'s tile too", entry.tile);
+                return Err(ZoneError::invalid(field("tile"), problem));
+            }
+        }
+        Ok(())
+    }
+
+    /// The tile of strokes it names for `cell`, by its sidecar ID.
+    #[must_use]
+    pub fn stroke_tile(&self, cell: CellCoord) -> Option<AssetId> {
+        self.strokes.iter().find(|entry| entry.cell == [cell.x, cell.z]).map(|entry| entry.tile)
     }
 
     /// What's wrong with what a rule and grass share, with its field: `earlier` is the kinds it may avoid.

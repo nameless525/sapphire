@@ -28,7 +28,7 @@ use sapphire_math::det;
 use super::keep::Keep;
 use super::{
     Avoid, FoliageDocument, MAX_SCALE, MAX_SET_INSTANCES, MIN_SCALE, RuleView, ScatterInstance, ScatterSet,
-    Surroundings,
+    StrokeTile, Surroundings,
 };
 use crate::document::ZoneError;
 use crate::grid::{CellCoord, Grid};
@@ -193,13 +193,15 @@ pub fn place_grass(
 }
 
 /// The cell `cell`'s scatter set: every plant `foliage` places whose root is in it on `grid` of a zone `around`
-/// it, grass included. `foliage` must be [checked](FoliageDocument::check).
+/// it, grass included, less what `strokes`, the cell's tile if it has one, took out ([`super::edit`]). `foliage`
+/// must be [checked](FoliageDocument::check), and `strokes` [checked on](StrokeTile::check_on) the cell.
 pub fn scatter_set(
     foliage: &FoliageDocument,
     ground: &impl Ground,
     around: &Surroundings,
     grid: Grid,
     cell: CellCoord,
+    strokes: Option<&StrokeTile<'_>>,
 ) -> Result<ScatterSet, ZoneError> {
     // A metre past the square, as what's in the cell is the grid's to say, not a float's comparison.
     let region = Region::cell(grid, cell).grown(1.0);
@@ -210,6 +212,10 @@ pub fn scatter_set(
     }
     placed.append(&mut grass);
     placed.retain(|plant| grid.cell_of(plant.instance.position) == cell);
+    if let Some(strokes) = strokes {
+        let keys: Vec<u64> = foliage.kinds.iter().map(|kind| super::edit::kind_key(&kind.name)).collect();
+        placed.retain(|plant| strokes.keeps(grid, &keys, plant));
+    }
     if placed.len() > MAX_SET_INSTANCES {
         let problem = format!("{} plants is more than the {MAX_SET_INSTANCES} a cell may hold", placed.len());
         return Err(ZoneError::invalid(format!("foliage: cell ({}, {})", cell.x, cell.z), problem));
@@ -458,7 +464,7 @@ fn noise(stream: u64, scale: f32, x: f32, z: f32) -> f32 {
 }
 
 /// SplitMix64's finalizer: every bit of the input moves every bit of the output.
-fn mix(mut value: u64) -> u64 {
+pub(super) fn mix(mut value: u64) -> u64 {
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)

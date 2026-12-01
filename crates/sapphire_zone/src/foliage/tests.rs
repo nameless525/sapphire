@@ -4,14 +4,14 @@ use super::*;
 use crate::ZoneDocument;
 use crate::grid::Grid;
 
-const GROVE: &str = include_str!("../../testdata/grove.foliage.ron");
+pub(super) const GROVE: &str = include_str!("../../testdata/grove.foliage.ron");
 
-fn grove() -> FoliageDocument {
+pub(super) fn grove() -> FoliageDocument {
     FoliageDocument::from_ron(GROVE).expect("the grove reads")
 }
 
 /// Gentle ground rising east, a steep bank past x = 24 and none at all south of z = −36.
-fn ground(x: f32, z: f32) -> Option<GroundPoint> {
+pub(super) fn ground(x: f32, z: f32) -> Option<GroundPoint> {
     if z < -36.0 {
         return None;
     }
@@ -27,7 +27,7 @@ fn ground(x: f32, z: f32) -> Option<GroundPoint> {
 fn plants(foliage: &FoliageDocument, grid: Grid, cells: &[CellCoord]) -> BTreeSet<(u32, u64, [u32; 3], u32)> {
     let mut all = BTreeSet::new();
     for &cell in cells {
-        let set = scatter_set(foliage, &ground, &Surroundings::default(), grid, cell).expect("places");
+        let set = scatter_set(foliage, &ground, &Surroundings::default(), grid, cell, None).expect("places");
         for run in &set.runs {
             for chunk in &set.chunks[run.first_chunk as usize..(run.first_chunk + run.chunk_count) as usize] {
                 for at in chunk.first as usize..(chunk.first + chunk.count) as usize {
@@ -41,7 +41,7 @@ fn plants(foliage: &FoliageDocument, grid: Grid, cells: &[CellCoord]) -> BTreeSe
     all
 }
 
-fn cells_of(foliage: &FoliageDocument, grid: Grid) -> Vec<CellCoord> {
+pub(super) fn cells_of(foliage: &FoliageDocument, grid: Grid) -> Vec<CellCoord> {
     foliage.cells(grid).expect("cells")
 }
 
@@ -83,7 +83,7 @@ fn placement_is_the_same_at_one_and_eight_threads_and_under_any_cut() {
     let one: Vec<AlignedVec> = cells
         .iter()
         .map(|&cell| {
-            scatter_set(&grove, &ground, &Surroundings::default(), grid, cell)
+            scatter_set(&grove, &ground, &Surroundings::default(), grid, cell, None)
                 .expect("places")
                 .to_cooked()
                 .expect("writes")
@@ -98,7 +98,7 @@ fn placement_is_the_same_at_one_and_eight_threads_and_under_any_cut() {
                     let made = mine.map(|(index, &cell)| {
                         (
                             index,
-                            scatter_set(grove, &ground, &Surroundings::default(), grid, cell)
+                            scatter_set(grove, &ground, &Surroundings::default(), grid, cell, None)
                                 .expect("places")
                                 .to_cooked()
                                 .expect("writes"),
@@ -207,7 +207,7 @@ fn the_groves_sets_are_the_same_bytes_on_every_architecture() {
     let mut digest = xxhash_rust::xxh3::Xxh3::new();
     for cell in cells_of(&grove, grid) {
         digest.update(
-            scatter_set(&grove, &ground, &Surroundings::default(), grid, cell)
+            scatter_set(&grove, &ground, &Surroundings::default(), grid, cell, None)
                 .expect("places")
                 .to_cooked()
                 .expect("writes")
@@ -427,6 +427,7 @@ fn a_set_another_cook_wouldnt_write_is_refused() {
         &Surroundings::default(),
         Grid { cell_size: 32.0 },
         CellCoord { x: -1, z: -1 },
+        None,
     )
     .expect("places");
     assert!(
@@ -477,6 +478,7 @@ fn a_dense_cells_ids_are_unique() {
         &Surroundings::default(),
         Grid { cell_size: 64.0 },
         CellCoord { x: 0, z: 0 },
+        None,
     )
     .expect("places");
     assert!(set.ids.len() > 60_000, "{} plants", set.ids.len());

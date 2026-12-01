@@ -346,7 +346,7 @@ pub fn cook(
     grid: Grid,
     cell: CellCoord,
 ) -> Result<Vec<u8>, ZoneCookError> {
-    let set = scatter_set(foliage, ground, around, grid, cell)?;
+    let set = scatter_set(foliage, ground, around, grid, cell, None)?;
     let cooked = set.to_cooked()?;
     sapphire_zone::ScatterSet::read(&cooked)?;
     Ok(cooked.into_vec())

@@ -154,6 +154,15 @@ impl VfxDecalShape {
     }
 }
 
+/// The least margin past a decal shape's edge its quad reaches, metres, and its share of the shape's size: room
+/// for the edge's smoothing over a pixel's footprint. One set the renderer's quad and the effects' bounds read
+/// (M6 E1, `VfxBound::hold_decal`), so a wider margin widens both.
+pub const DECAL_EDGE_MARGIN: f32 = 0.03;
+pub const DECAL_EDGE_MARGIN_SHARE: f32 = 0.02;
+/// The most a decal's edge noise moves its edge, as a share of its shape's size (`VfxDecal::noise` is clamped to
+/// it), read by the renderer and the effects' bounds alike.
+pub const DECAL_NOISE_SHARE: f32 = 0.25;
+
 /// A ground decal the renderer draws (rule R4), as `sapphire_vfx` resolved it for the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxDecal {

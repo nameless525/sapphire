@@ -12,7 +12,7 @@
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxDecal, VfxDecalBlend, VfxDecalShape};
+use sapphire_look::{DECAL_NOISE_SHARE, VfxDecal, VfxDecalBlend, VfxDecalShape};
 use serde::{Deserialize, Serialize};
 
 use crate::budget::VfxBudget;
@@ -216,9 +216,9 @@ impl DecalLayerDesc {
         )?;
         require(share_ok(self.body), "body", "must be 0 to 1")?;
         require(
-            self.noise.is_finite() && self.noise >= 0.0 && self.noise <= size * 0.25,
+            self.noise.is_finite() && self.noise >= 0.0 && self.noise <= size * DECAL_NOISE_SHARE,
             "noise",
-            "must be 0 to a quarter of the shape's size",
+            "must be 0 to a quarter of the shape's size (`DECAL_NOISE_SHARE`)",
         )?;
         Ok(())
     }

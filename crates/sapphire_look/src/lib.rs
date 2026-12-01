@@ -80,7 +80,9 @@ pub use ui::{
     UI_COVERAGE, UI_FIELD, UI_MULTI_FIELD, UI_PICTURE, UiAtlas, UiDrawList, UiFieldFormat, UiGlyphStats,
     UiInsetRun, UiMask, UiPageBands, UiPageState, UiPageUpload, UiQuad, UiRun, UiSource, UiTreeStats,
 };
-pub use vfx::decal::{VfxDecal, VfxDecalBlend, VfxDecalShape};
+pub use vfx::decal::{
+    DECAL_EDGE_MARGIN, DECAL_EDGE_MARGIN_SHARE, DECAL_NOISE_SHARE, VfxDecal, VfxDecalBlend, VfxDecalShape,
+};
 pub use vfx::mesh::{
     VfxBend, VfxDistortion, VfxErosion, VfxFlipbook, VfxGeometry, VfxMesh, VfxMeshShape, VfxMeshVertex,
     VfxPattern,
@@ -90,7 +92,7 @@ pub use vfx::stateless::{
     StatelessFacing, StatelessInstance, StatelessNoise, StatelessParams, StatelessParticle, StatelessSource,
     StatelessSpawn,
 };
-pub use vfx::{VfxFrame, VfxLight, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
+pub use vfx::{VfxBound, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
 pub use weather::{
     Accumulation, DRYING, Drying, Precipitation, PrecipitationKind, Rainbow, SNOW_COVERS, ShareTarget,
     Temperature, Weather, WeatherAudio, WeatherEnvironment, WeatherFrame, WeatherWind,

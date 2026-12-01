@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxFrame, VfxRibbonPoint, VfxSprite, VfxStats};
+use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSprite, VfxStats};
 
 use crate::budget::VfxBudget;
 use crate::decal::DecalLayerDesc;
@@ -132,6 +132,8 @@ struct Slot {
     /// steps it skipped owe it.
     noise_turn: bool,
     noise_owed: f32,
+    /// Its bound's place among the last frame's [`VfxFrame::effects`] (M6 E1), which what it draws is owned by.
+    drawn: u16,
 }
 
 impl Slot {
@@ -155,6 +157,7 @@ impl Slot {
             emitted_from: Vec3::ZERO,
             noise_turn: false,
             noise_owed: 0.0,
+            drawn: 0,
         }
     }
 }
@@ -799,20 +802,29 @@ impl VfxWorld {
     /// replacing what it held, keeping its vectors' capacity: where transforms and poses draw (spec
     /// §4.5, review WA-3), each effect by its own owner's last step, so a frozen owner's hold exactly and
     /// nothing leads the pose it accents. A particle born on the latest step, or a trail that only just
-    /// began, reads from where it begins, whatever the `alpha`. Allocates nothing once `frame` has held as
-    /// much.
+    /// began, reads from where it begins, whatever the `alpha`. Each live effect gets a bound round everything it
+    /// draws in this frame, and each thing written names its effect's (M6 E1: [`VfxFrame::effects`] and
+    /// [`VfxFrame::owners`]), which the renderer culls by and levels by distance measure from. Allocates nothing
+    /// once `frame` has held as much.
     pub fn write_frame(&mut self, frame: &mut VfxFrame, alpha: f32) {
         profiling::scope!("VfxWorld::write_frame");
         // Written so that NaN draws the previous state, as `presented_ticks` does.
         let unplayed = 1.0 - if alpha >= 0.0 { alpha.min(1.0) } else { 0.0 };
         frame.clear();
+        // One bound a live effect, in the order they started (M6 E1): what each draws below is owned by its place.
+        for (place, &index) in self.by_age.iter().enumerate() {
+            self.slots[usize::from(index)].drawn = place as u16;
+        }
+        frame.effects.resize(self.by_age.len(), VfxBound::EMPTY);
         frame.sprites.reserve(self.particles.len());
+        frame.owners.sprites.reserve(self.particles.len());
         for particle in &self.particles {
             let slot = &self.slots[usize::from(particle.slot)];
             let Some(effect) = self.library.effect(EffectId(slot.effect)) else { continue };
             let Some(emitter) = effect.emitters.get(usize::from(particle.emitter)) else { continue };
             let floor = emitter.collide.map(|_| slot.ground);
             frame.sprites.push(sprite(particle, emitter, unplayed * slot.step, floor));
+            frame.owners.sprites.push(slot.drawn);
         }
         let mut ribbons = 0;
         for slot in self.slots.iter().filter(|slot| slot.live) {
@@ -831,11 +843,13 @@ impl VfxWorld {
                 &mut frame.ribbon_points,
                 &mut self.dropped_ribbon_points,
             );
+            frame.owners.ribbon_points.resize(frame.ribbon_points.len(), slot.drawn);
             ribbons += u32::from(drawn);
         }
         self.write_meshes(frame, unplayed);
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
+        frame.bound_effects();
         frame.stats = VfxStats {
             ribbons,
             ribbon_points: frame.ribbon_points.len() as u32,
@@ -859,7 +873,7 @@ impl VfxWorld {
             move |slot| library.effect(EffectId(slot.effect)).map_or(&[][..], |effect| &effect.meshes[..]),
             |layer: &MeshLayerDesc, _, age| (layer.has_color() && layer.shows(age)).then_some(layer.priority),
             |layer, slot, age| layer.resolve(&slot.placement, age),
-            &mut frame.meshes,
+            (&mut frame.meshes, &mut frame.owners.meshes),
         );
         *dropped_meshes = dropped_meshes.saturating_add(dropped);
     }
@@ -878,7 +892,7 @@ impl VfxWorld {
                 layer.shows(age, slot.strike, &budget).then_some(layer.priority)
             },
             |layer, slot, age| layer.resolve(&slot.placement, age, slot.strike, &budget),
-            &mut frame.decals,
+            (&mut frame.decals, &mut frame.owners.decals),
         );
         *dropped_decals = dropped_decals.saturating_add(dropped);
     }
@@ -902,7 +916,7 @@ impl VfxWorld {
                 (layer.distortion.is_some() && layer.shows(age)).then_some(layer.priority)
             },
             |layer, slot, age| layer.resolve_distortion(&slot.placement, age),
-            &mut frame.distortions,
+            (&mut frame.distortions, &mut frame.owners.distortions),
         );
         *dropped_distortions = dropped_distortions.saturating_add(dropped);
     }
@@ -1085,8 +1099,9 @@ impl<'a> ByAge<'a> {
 /// `cap`: the highest priority first, and of equal priority those of the effects that started first, whichever
 /// slot each took ([`ByAge`]), so what's kept doesn't flicker and an effect started in a slot an older one left
 /// never evicts a layer already drawing. `shows` gives a layer's priority where it shows then, and `resolve`
-/// what it draws; `out` is in the order the effects started. Returns how many didn't fit. Two passes over the
-/// live slots, no sort and no allocation once `out` has held as much.
+/// what it draws; `out` is in the order the effects started, each beside its effect's bound's place in `owners`
+/// (M6 E1). Returns how many didn't fit. Two passes over the live slots, no sort and no allocation once `out` has
+/// held as much.
 fn write_capped<'a, L: 'a, T>(
     live_slots: ByAge<'a>,
     unplayed: f32,
@@ -1094,7 +1109,7 @@ fn write_capped<'a, L: 'a, T>(
     layers: impl Fn(&Slot) -> &'a [L],
     shows: impl Fn(&L, &Slot, f32) -> Option<u8>,
     resolve: impl Fn(&L, &Slot, f32) -> Option<T>,
-    out: &mut Vec<T>,
+    (out, owners): (&mut Vec<T>, &mut Vec<u16>),
 ) -> u64 {
     let mut showing = [0_u32; 256];
     let mut total = 0_u32;
@@ -1126,6 +1141,7 @@ fn write_capped<'a, L: 'a, T>(
     }
     let before = out.len();
     out.reserve(total.min(cap) as usize);
+    owners.reserve(total.min(cap) as usize);
     for (layer, slot, age) in live() {
         let Some(priority) = shows(layer, slot, age).map(usize::from) else { continue };
         if priority < floor || (priority == floor && room == 0) {
@@ -1136,6 +1152,7 @@ fn write_capped<'a, L: 'a, T>(
                 room -= 1;
             }
             out.push(item);
+            owners.push(slot.drawn);
         }
     }
     u64::from(total) - (out.len() - before) as u64

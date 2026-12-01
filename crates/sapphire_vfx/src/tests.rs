@@ -1201,3 +1201,81 @@ fn the_new_sources_birth_within_their_shapes() {
         assert!(point.y.abs() < 1e-5 && point.z.abs() < 1e-4 && point.x.abs() <= 1.5 + 1e-4, "{point}");
     }
 }
+
+/// M6 E1: each live effect's bound holds everything the frame draws of it, at any `alpha`, and nothing of
+/// another's: every shipped effect plays at once, each a hundred metres from the next, its trail swinging.
+#[test]
+fn each_effects_bound_holds_what_it_draws_and_none_of_anothers() {
+    let library = EffectLibrary::default_effects();
+    let count = library.effects().len() as u16;
+    let mut world = VfxWorld::new(library, VfxBudget::DESKTOP_HIGH, 7);
+    let playing: Vec<_> = (0..count)
+        .filter_map(|index| {
+            let at = Vec3::new(f32::from(index) * 100.0, 0.0, 0.0);
+            let owner = OwnerId(u64::from(index) + 1);
+            Some((world.spawn(EffectId(index), owner, Placement::at(at))?, at))
+        })
+        .collect();
+    let (mut frame, mut held) = (VfxFrame::default(), [0_usize; 5]);
+    for tick in 0..40 {
+        world.advance(&ALL_RUN);
+        for (handle, at) in &playing {
+            let swing = Vec3::new(tick as f32 * 0.05, 0.0, 0.0);
+            world.sample_trail(*handle, *at + swing, *at + swing + Vec3::Y, 0.0);
+        }
+        for alpha in [0.0, 0.5, 1.0] {
+            world.write_frame(&mut frame, alpha);
+            assert_eq!(frame.effects.len() as u32, frame.stats.effects, "one bound a live effect");
+            let owners = &frame.owners;
+            assert_eq!(
+                [owners.sprites.len(), owners.ribbon_points.len(), owners.meshes.len()],
+                [frame.sprites.len(), frame.ribbon_points.len(), frame.meshes.len()]
+            );
+            assert_eq!(
+                [owners.decals.len(), owners.distortions.len()],
+                [frame.decals.len(), frame.distortions.len()]
+            );
+            // The effects started in the order they were spawned, a hundred metres apart: each thing's owner is the
+            // place, among those still playing, of the effect spawned nearest it, worked out from its x alone, and
+            // its place lies in that effect's bound.
+            let live: Vec<f32> =
+                playing.iter().filter(|(handle, _)| world.is_playing(*handle)).map(|(_, at)| at.x).collect();
+            assert_eq!(live.len(), frame.effects.len(), "tick {tick}: one bound a playing effect");
+            let owns = |owner: u16, at: Vec3| {
+                let expected = live.iter().position(|&x| (x - at.x).abs() < 50.0);
+                assert_eq!(Some(usize::from(owner)), expected, "tick {tick} at {alpha}: {at}'s owner");
+                let bound = frame.effects[usize::from(owner)];
+                assert!(
+                    at.cmpge(bound.min).all() && at.cmple(bound.max).all(),
+                    "tick {tick} at {alpha}: {at} {bound:?}"
+                );
+            };
+            for (sprite, &owner) in frame.sprites.iter().zip(&owners.sprites) {
+                owns(owner, sprite.position);
+            }
+            for (point, &owner) in frame.ribbon_points.iter().zip(&owners.ribbon_points) {
+                owns(owner, point.base);
+                owns(owner, point.tip);
+            }
+            for (mesh, &owner) in frame.meshes.iter().zip(&owners.meshes) {
+                owns(owner, mesh.position);
+            }
+            for (decal, &owner) in frame.decals.iter().zip(&owners.decals) {
+                owns(owner, decal.position);
+            }
+            for (bend, &owner) in frame.distortions.iter().zip(&owners.distortions) {
+                owns(owner, bend.mesh.position);
+            }
+            // A hundred metres apart, no bound reaches another effect's.
+            for effect in frame.effects.iter().filter(|effect| !effect.is_empty()) {
+                assert!((effect.max - effect.min).max_element() < 50.0, "{effect:?}");
+            }
+            let lists =
+                [&owners.sprites, &owners.ribbon_points, &owners.meshes, &owners.decals, &owners.distortions];
+            for (kind, list) in lists.into_iter().enumerate() {
+                held[kind] += list.len();
+            }
+        }
+    }
+    assert!(held.iter().all(|&held| held > 0), "every kind of thing drawn: {held:?}");
+}

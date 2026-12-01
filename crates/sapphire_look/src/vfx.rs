@@ -23,7 +23,7 @@ pub mod stateless;
 
 use std::time::Duration;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 pub use decal::VfxDecal;
 pub use mesh::{VfxDistortion, VfxMesh};
@@ -241,6 +241,124 @@ pub struct VfxStats {
     pub simulation: Duration,
 }
 
+/// A box in the world round everything one live effect draws in a frame (M6 E1): its sprites' quads, its ribbon's
+/// strip, its meshes, its decals' quads (their shapes grown by their edge noise and smoothing) and its bends, from
+/// wherever the camera looks. Conservative, so a view it
+/// misses sees none of that effect's pixels; it holds each thing as the renderer draws it, with the renderer's own
+/// sanitizing, so it is no bigger than it must be either. The renderer tests it against the main view
+/// (`VfxRenderStats::effects_culled`), and the effects' levels and budgets (M6 N10) measure by it.
+///
+/// Things the renderer drops, whose place isn't finite, grow it by nothing; a size that isn't finite grows it
+/// without end, and a bound that isn't finite is never culled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxBound {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+/// How far an effect mesh's shapes reach from their origin, in units of the mesh's largest scale: every
+/// [`VfxMeshShape`](mesh::VfxMeshShape) lies inside a ball this big (its test holds every vertex to it).
+const MESH_REACH: f32 = std::f32::consts::SQRT_2;
+
+impl Default for VfxBound {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl VfxBound {
+    /// Holds nothing: grown by a thing, it is that thing's box.
+    pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
+
+    /// Whether it holds nothing: its effect draws nothing this frame.
+    pub fn is_empty(&self) -> bool {
+        !self.min.cmple(self.max).all()
+    }
+
+    /// Grows it to hold the ball of `reach` round `center`: by nothing where `center` isn't finite (the renderer
+    /// draws nothing there), and without end where `reach` isn't finite.
+    pub fn hold(&mut self, center: Vec3, reach: f32) {
+        if !center.is_finite() {
+            return;
+        }
+        let reach = if reach.is_nan() { f32::INFINITY } else { reach.abs() };
+        self.min = self.min.min(center - reach);
+        self.max = self.max.max(center + reach);
+    }
+
+    /// Grows it to hold `sprite`'s quad, however it turns to the camera: its corners lie its half width and half
+    /// length apart from its middle, at most, as `vfx.wgsl` lays them out from the sizes the renderer keeps.
+    pub fn hold_sprite(&mut self, sprite: &VfxSprite) {
+        let (width, length) = (sprite.half_width.max(0.0), sprite.half_length.max(0.0));
+        self.hold(sprite.position, width.hypot(length));
+    }
+
+    /// Grows it to hold `point`'s rails: a ribbon's strip joins its points' rails, so it lies inside their box.
+    pub fn hold_ribbon_point(&mut self, point: &VfxRibbonPoint) {
+        if point.base.is_finite() && point.tip.is_finite() {
+            self.hold(point.base, 0.0);
+            self.hold(point.tip, 0.0);
+        }
+    }
+
+    /// Grows it to hold `mesh`, bending or lighting, as its shape scaled, turned and placed.
+    pub fn hold_mesh(&mut self, mesh: &VfxMesh) {
+        // The renderer's sanitizing: no scale below 0, and NaN 0.
+        let scale = mesh.scale.max(Vec3::ZERO).max_element();
+        if mesh.rotation.is_finite() {
+            self.hold(mesh.position, MESH_REACH * scale);
+        }
+    }
+
+    /// Grows it to hold `decal`'s quad on the ground, turned any way about its place: its shape's bounds moved out
+    /// by the most noise allowed and its smoothing's margin ([`decal::DECAL_NOISE_SHARE`],
+    /// [`decal::DECAL_EDGE_MARGIN`] and its share, the renderer's own), as the renderer packs it. Everything the
+    /// decal can show lies inside its quad, however far the view and however wide a pixel's footprint.
+    pub fn hold_decal(&mut self, decal: &VfxDecal) {
+        let (min, max) = decal.shape.bounds();
+        let size = decal.shape.size().abs();
+        let edge = decal::DECAL_NOISE_SHARE * size
+            + decal::DECAL_EDGE_MARGIN.max(decal::DECAL_EDGE_MARGIN_SHARE * size);
+        let corner = (min.abs().max(max.abs()) + Vec2::splat(edge)).length();
+        if decal.rotation.is_finite() {
+            self.hold(decal.position, corner);
+        }
+    }
+
+    /// Whether it is finite: one that isn't is never culled.
+    pub fn is_finite(&self) -> bool {
+        self.min.is_finite() && self.max.is_finite()
+    }
+}
+
+/// Which of [`VfxFrame::effects`] each of a frame's things belongs to (M6 E1), item for item: `sprites[i]` is the
+/// place of `VfxFrame::sprites[i]`'s effect, and so on. A list whose owners aren't as long as it (one a caller
+/// cleared or wrote by hand after the effects wrote it) is owned by no effect, and the renderer culls none of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VfxOwners {
+    pub sprites: Vec<u16>,
+    pub ribbon_points: Vec<u16>,
+    pub meshes: Vec<u16>,
+    pub decals: Vec<u16>,
+    pub distortions: Vec<u16>,
+}
+
+impl VfxOwners {
+    /// Empties it, keeping its vectors' capacity.
+    pub fn clear(&mut self) {
+        self.sprites.clear();
+        self.ribbon_points.clear();
+        self.meshes.clear();
+        self.decals.clear();
+        self.distortions.clear();
+    }
+
+    /// The owners of a list `len` long, from `owners`: `None` where they aren't as long as it.
+    pub fn of(owners: &[u16], len: usize) -> Option<&[u16]> {
+        (owners.len() == len).then_some(owners)
+    }
+}
+
 /// One frame's effects (rule R4): `FramePacket::vfx`. Empty costs the renderer nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VfxFrame {
@@ -253,6 +371,11 @@ pub struct VfxFrame {
     /// Effect meshes bending the picture behind them (M5 L6), in the order their effects play. None costs the
     /// renderer nothing: no buffer, no pass.
     pub distortions: Vec<VfxDistortion>,
+    /// Each live effect's bound this frame (M6 E1), in the order the effects started: one an effect, empty where
+    /// it draws nothing this frame. A frame written by hand may leave them out, and draws whole.
+    pub effects: Vec<VfxBound>,
+    /// Which of [`Self::effects`] each thing above belongs to (M6 E1).
+    pub owners: VfxOwners,
     pub stats: VfxStats,
 }
 
@@ -264,7 +387,29 @@ impl VfxFrame {
         self.meshes.clear();
         self.decals.clear();
         self.distortions.clear();
+        self.effects.clear();
+        self.owners.clear();
         self.stats = VfxStats::default();
+    }
+
+    /// Grows each of [`Self::effects`] to hold everything [`Self::owners`] gives it (M6 E1): what an effects
+    /// world calls once it has written the frame's things and their owners. A list whose owners aren't as long as
+    /// it grows nothing, and an owner past the effects is passed over.
+    pub fn bound_effects(&mut self) {
+        let Self { sprites, ribbon_points, meshes, decals, distortions, effects, owners, .. } = self;
+        fn grow<T>(effects: &mut [VfxBound], items: &[T], owners: &[u16], hold: impl Fn(&mut VfxBound, &T)) {
+            let Some(owners) = VfxOwners::of(owners, items.len()) else { return };
+            for (item, &owner) in items.iter().zip(owners) {
+                if let Some(bound) = effects.get_mut(usize::from(owner)) {
+                    hold(bound, item);
+                }
+            }
+        }
+        grow(effects, sprites, &owners.sprites, VfxBound::hold_sprite);
+        grow(effects, ribbon_points, &owners.ribbon_points, VfxBound::hold_ribbon_point);
+        grow(effects, meshes, &owners.meshes, VfxBound::hold_mesh);
+        grow(effects, decals, &owners.decals, VfxBound::hold_decal);
+        grow(effects, distortions, &owners.distortions, |bound, bend| bound.hold_mesh(&bend.mesh));
     }
 
     /// Whether it draws nothing.
@@ -363,6 +508,185 @@ mod tests {
     fn layers_are_the_shapes_places() {
         for (index, shape) in VfxShape::ALL.into_iter().enumerate() {
             assert_eq!(shape.layer(), index as u32);
+        }
+    }
+
+    fn sprite(position: Vec3, half_width: f32, half_length: f32) -> VfxSprite {
+        VfxSprite {
+            position,
+            axis: Vec3::ZERO,
+            rotation: 0.0,
+            half_width,
+            half_length,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            additive: 1.0,
+            soft: 0.0,
+            shape: VfxShape::SoftDot,
+            light: VfxLight::Emissive,
+        }
+    }
+
+    fn holds(bound: &VfxBound, point: Vec3) -> bool {
+        point.cmpge(bound.min).all() && point.cmple(bound.max).all()
+    }
+
+    /// M6 E1: every vertex of every effect mesh's shape lies inside the reach a bound grows a mesh by.
+    #[test]
+    fn every_mesh_shape_lies_inside_its_reach() {
+        for shape in mesh::VfxMeshShape::ALL {
+            for vertex in shape.geometry().vertices {
+                let reach = Vec3::from(vertex.position).length();
+                assert!(reach <= MESH_REACH, "{shape:?}: {reach}");
+            }
+        }
+    }
+
+    /// M6 E1: a sprite's quad, turned any way about its middle and stretched along any axis, as `vfx.wgsl` lays its
+    /// corners out, lies inside its bound; its edges at the bound's edges.
+    #[test]
+    fn a_bound_holds_a_sprite_however_it_turns() {
+        let at = Vec3::new(3.0, 1.0, -2.0);
+        let mut bound = VfxBound::EMPTY;
+        bound.hold_sprite(&sprite(at, 0.3, 0.4));
+        assert!((bound.max - at - Vec3::splat(0.5)).abs().max_element() < 1e-6, "{bound:?}");
+        for step in 0..64 {
+            let angle = step as f32 * std::f32::consts::TAU / 64.0;
+            let (sin, cos) = angle.sin_cos();
+            let (side, along) = (Vec3::new(cos, sin, 0.0), Vec3::new(-sin * 0.6, cos * 0.6, 0.8));
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = at + side * 0.3 * x + along * 0.4 * y;
+                assert!(holds(&bound, corner), "{corner} at {angle}");
+            }
+        }
+        // As the renderer keeps them: a negative or NaN size is 0, an infinite one without end.
+        let mut nothing = VfxBound::EMPTY;
+        nothing.hold_sprite(&sprite(at, f32::NAN, -1.0));
+        assert_eq!((nothing.min, nothing.max), (at, at));
+        let mut endless = VfxBound::EMPTY;
+        endless.hold_sprite(&sprite(at, f32::INFINITY, 0.0));
+        assert!(!endless.is_finite() && !endless.is_empty());
+        let mut dropped = VfxBound::EMPTY;
+        dropped.hold_sprite(&sprite(Vec3::new(f32::NAN, 0.0, 0.0), 1.0, 1.0));
+        assert!(dropped.is_empty(), "a sprite the renderer drops grows nothing");
+    }
+
+    /// M6 E1: a frame's effects are bound by their own things alone, by their owners, and a list whose owners
+    /// don't match it bounds nothing.
+    #[test]
+    fn a_frame_bounds_each_effect_by_its_owners() {
+        let mut frame = VfxFrame::default();
+        frame.sprites.extend([
+            sprite(Vec3::ZERO, 0.5, 0.5),
+            sprite(Vec3::new(10.0, 0.0, 0.0), 0.5, 0.5),
+            sprite(Vec3::new(0.0, 0.0, 2.0), 0.5, 0.5),
+        ]);
+        frame.owners.sprites.extend([0, 1, 0]);
+        let decal = VfxDecal {
+            shape: decal::VfxDecalShape::Disc { radius: 1.0 },
+            position: Vec3::new(10.0, 0.0, 5.0),
+            rotation: glam::Quat::IDENTITY,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            blend: decal::VfxDecalBlend::Light,
+            fill: 1.0,
+            outline: 0.0,
+            body: 1.0,
+            noise: 0.0,
+        };
+        frame.decals.push(decal);
+        frame.owners.decals.push(1);
+        frame.effects.extend([VfxBound::EMPTY; 3]);
+        frame.bound_effects();
+        let [near, far, idle] = [frame.effects[0], frame.effects[1], frame.effects[2]];
+        assert!(holds(&near, Vec3::new(0.0, 0.0, 2.5)) && !holds(&near, Vec3::new(9.0, 0.0, 0.0)));
+        assert!(holds(&far, Vec3::new(10.0, 0.0, 6.0)) && !holds(&far, Vec3::ZERO));
+        assert!(holds(&far, Vec3::new(10.0, 0.0, 6.3)), "the decal's quad, past its edge");
+        assert!(idle.is_empty(), "an effect drawing nothing has an empty bound");
+        // A caller that clears a list after the effects wrote it leaves its owners behind: they bound nothing.
+        frame.decals.clear();
+        frame.effects.fill(VfxBound::EMPTY);
+        frame.bound_effects();
+        assert!(!holds(&frame.effects[1], Vec3::new(10.0, 0.0, 6.0)));
+        frame.clear();
+        assert!(frame.effects.is_empty() && frame.owners == VfxOwners::default());
+    }
+
+    /// M6 E1: one thing of each kind, its effect's bound worked out by hand: a sprite's reach is the hypotenuse of
+    /// its half sizes, a ribbon point's box its rails', a mesh's √2 times its largest scale (a bend's the same), and a
+    /// decal's its quad's corner, the shape's half size grown by a quarter of its size and its margin. A short bound,
+    /// or a thing bound to another's effect, fails.
+    #[test]
+    fn each_kind_bounds_its_effect_by_its_worked_extent() {
+        use glam::Vec2;
+        use std::f32::consts::SQRT_2;
+        let mesh = |position: Vec3, scale: Vec3| VfxMesh {
+            shape: mesh::VfxMeshShape::Card,
+            position,
+            rotation: glam::Quat::from_rotation_y(0.7),
+            scale,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            additive: 1.0,
+            soft: 0.0,
+            pattern: mesh::VfxPattern::Solid,
+            tiling: Vec2::ONE,
+            scroll: Vec2::ZERO,
+            erosion: None,
+            flipbook: None,
+        };
+        let mut frame = VfxFrame::default();
+        frame.sprites.push(sprite(Vec3::ZERO, 0.3, 0.4));
+        frame.ribbon_points.push(VfxRibbonPoint {
+            base: Vec3::new(20.0, 0.0, 0.0),
+            tip: Vec3::new(20.5, 2.0, 1.0),
+            color: Vec3::ONE,
+            alpha: 1.0,
+            core: Vec3::ONE,
+            core_position: 0.5,
+            core_half_width: 0.1,
+            glow_reach: 0.2,
+            additive: 1.0,
+            soft: 0.0,
+            ends: true,
+        });
+        frame.meshes.push(mesh(Vec3::new(40.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 0.5)));
+        frame.decals.push(VfxDecal {
+            shape: decal::VfxDecalShape::Disc { radius: 1.0 },
+            position: Vec3::new(60.0, 0.0, 0.0),
+            rotation: glam::Quat::IDENTITY,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            blend: decal::VfxDecalBlend::Light,
+            fill: 1.0,
+            outline: 0.0,
+            body: 1.0,
+            noise: 0.5,
+        });
+        frame.distortions.push(VfxDistortion {
+            mesh: mesh(Vec3::new(80.0, 0.0, 0.0), Vec3::ONE),
+            bend: mesh::VfxBend::Outward,
+            strength: 0.5,
+        });
+        frame.owners.sprites.push(0);
+        frame.owners.ribbon_points.push(1);
+        frame.owners.meshes.push(2);
+        frame.owners.decals.push(3);
+        frame.owners.distortions.push(4);
+        frame.effects.extend([VfxBound::EMPTY; 5]);
+        frame.bound_effects();
+        // A disc of radius 1 is 2 across: its edge moves out by 0.25 × 2 = 0.5 and 0.02 × 2 = 0.04, so its quad's
+        // corner is 1.54 × √2 from its middle.
+        let worked = [
+            (Vec3::splat(-0.5), Vec3::splat(0.5)),
+            (Vec3::new(20.0, 0.0, 0.0), Vec3::new(20.5, 2.0, 1.0)),
+            (Vec3::new(40.0, 0.0, 0.0) - 2.0 * SQRT_2, Vec3::new(40.0, 0.0, 0.0) + 2.0 * SQRT_2),
+            (Vec3::new(60.0, 0.0, 0.0) - 1.54 * SQRT_2, Vec3::new(60.0, 0.0, 0.0) + 1.54 * SQRT_2),
+            (Vec3::new(80.0, 0.0, 0.0) - SQRT_2, Vec3::new(80.0, 0.0, 0.0) + SQRT_2),
+        ];
+        for (kind, (bound, (min, max))) in frame.effects.iter().zip(worked).enumerate() {
+            let off = (bound.min - min).abs().max((bound.max - max).abs()).max_element();
+            assert!(off < 1e-5, "kind {kind}: {bound:?} against {min} to {max}");
         }
     }
 

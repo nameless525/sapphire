@@ -267,6 +267,10 @@ fn a_new_world_needs_only_its_frames_capacity() {
     let mut frame = VfxFrame::default();
     frame.sprites.reserve(256);
     frame.ribbon_points.reserve(256);
+    // Each effect's bound and the owner of each thing drawn (M6 E1) are the frame's capacity too.
+    frame.effects.reserve(8);
+    frame.owners.sprites.reserve(256);
+    frame.owners.ribbon_points.reserve(256);
     let ((), counts) = count_in_scope(|| {
         for _ in 0..4 {
             world.spawn(spark, OwnerId::WORLD, Placement::default());

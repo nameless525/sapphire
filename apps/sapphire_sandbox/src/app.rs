@@ -63,7 +63,7 @@ pub struct SandboxApp {
     // Crash capture is process-wide (see `crate::startup`) and outlives the app.
     /// The debug overlay and its cvars.
     #[cfg(feature = "dev")]
-    dev: DevTools,
+    dev: Box<DevTools>,
     renderer: Box<Renderer>,
     /// The asset server and what it uploaded to the renderer.
     content: Box<Content>,
@@ -81,12 +81,12 @@ pub struct SandboxApp {
     /// The quality tier, whose settings the renderer is made with, and the render scale.
     quality: Quality,
     /// The command line's overrides of the tier's renderer settings.
-    options: Options,
+    options: Box<Options>,
 
     scene: Box<Scene>,
     input: SandboxInput,
     /// The audio system, with `--cue`: nothing audio exists without it.
-    audio: Option<DeviceAudio>,
+    audio: Option<Box<DeviceAudio>>,
     /// What plays on the scene: with `--record` a simulation that takes a tick with each fixed step,
     /// played by the bindings, with `--arena` what stands it there, and with `--hud` the HUD.
     show: Box<ShownFight>,
@@ -532,7 +532,7 @@ impl App for SandboxApp {
         }
         scene.warm_fixed_step();
         #[cfg(feature = "dev")]
-        let dev = DevTools::new(&device.gpu, device.format, &options, platform, &mut content)?;
+        let dev = Box::new(DevTools::new(&device.gpu, device.format, &options, platform, &mut content)?);
         #[cfg(feature = "dev")]
         if let Some(combat) = &mut show.fight.combat {
             dev.start_fight_from_cooks(combat, &content);
@@ -557,10 +557,10 @@ impl App for SandboxApp {
             format: device.format,
             quality,
             frame_limit: options.frame_limit,
-            options,
+            options: Box::new(options),
             scene,
             input,
-            audio,
+            audio: audio.map(Box::new),
             show,
             pointer_held: false,
             real: RealClock::new(),
@@ -713,13 +713,15 @@ impl App for SandboxApp {
         // Live link's audio reports, and a pushed pack's audio added again (M6 U12b).
         #[cfg(feature = "dev")]
         {
-            let live =
-                self.audio.as_mut().map(|audio| audio as &mut dyn sapphire_stage::audio::live::LiveAudio);
+            let live = self
+                .audio
+                .as_deref_mut()
+                .map(|audio| audio as &mut dyn sapphire_stage::audio::live::LiveAudio);
             self.dev.serve_audio(live, &mut self.content, &mut self.renderer, &self.gpu);
         }
         // A conversation's voice moves its role's mouth (M5 C6), and the lines heard keep their captions up as
         // long as they play (M6 U14): with no audio, every mouth's shut.
-        self.show.fight.hear(self.audio.as_ref().map_or(Heard::NOTHING, DeviceAudio::heard));
+        self.show.fight.hear(self.audio.as_deref().map_or(Heard::NOTHING, DeviceAudio::heard));
         let pad = self.input.active_gamepad();
         self.show.fight.show.end_cue_frame(
             &mut self.scene,
@@ -1051,7 +1053,7 @@ impl SandboxApp {
                         assets: self.content.stats(),
                         texture_bytes: self.content.texture_bytes(),
                         streaming: self.content.texture_streaming_stats(),
-                        audio: self.audio.as_ref().map(DeviceAudio::stats),
+                        audio: self.audio.as_deref().map(DeviceAudio::stats),
                         combat: self.show.fight.combat.as_ref(),
                     };
                     // It also keeps GPU timing on while dynamic resolution reads it.
@@ -1824,12 +1826,14 @@ mod size_tests {
     /// The app is made and moved through `Result`s from `App::init` up through the platform's start, on the SDL
     /// thread on Android and the main thread on iOS, both 1 MiB, with the renderer's first shaders below it: with
     /// its renderer, content, scene and show by value it was 80 KiB, and its start took 609 KiB of the Android
-    /// emulator's 1,052. Boxed, it is 19.5 KiB with `dev`. Box the next large part rather than raise
-    /// this.
+    /// emulator's 1,052. Boxed, it was 19.5 KiB with `dev`, and grew to 24.2 KiB in a few days as packages
+    /// added to its audio (2.6 to 6.8 KiB), flags (1.5 to 1.8) and dev tools (10.3 to 10.6); with those
+    /// boxed too it is 5.1 KiB, with `dev` or without. The limit leaves about 3 KiB for what still grows in
+    /// place, so the next few KiB trip it: box the next large part rather than raise this.
     #[test]
     fn a_sandbox_app_is_small_enough_to_move_on_the_main_thread() {
         let size = size_of::<SandboxApp>();
-        assert!(size <= 24 * 1024, "a sandbox app takes {size} bytes");
+        assert!(size <= 8 * 1024, "a sandbox app takes {size} bytes");
     }
 }
 

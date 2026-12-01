@@ -612,11 +612,21 @@
 //!   whole levels, one read at the fractional level or one at the nearest whole level (P4).
 //! - `--measure-control-unbound`: no control map is read, as if unbound (K4's probe); it acts on every character,
 //!   so it stands for K4 only where every figure's control map is constant per region, as the benchmark's are.
+//! - `--probe-cell-classes on|off`: whether the probe grid's lookup reads through the relight's cell classes (M6
+//!   E3's arm): `on`, the default and every tier's; `off` the lookup and the relight as they were before E3. It
+//!   changes the environment's and foliage's pipelines and the relight's constants, never a character's.
 //! - `--measure-pixels`: counts, on the GPU, the character and outline-hull pixels the main view shows and the
 //!   phones' edge upscaler's wholly flat 32-pixel groups (F1), as the bench's count rows `character pixels`,
 //!   `hull pixels`, `upscale groups` and `flat upscale groups`. It builds two compute pipelines and adds their
 //!   passes, so it is for a counted run (`--draw-every`), never a timed one. A frame's reading arrives a few
 //!   frames late, so a row's spread is the pixel's and its total isn't a sum of frames.
+//! - `--measure-probe-paths`: counts, on the same counters, the probe grid's per-pixel lookups by path (E3), as
+//!   the five `probe lookups` rows (in open cells, by class, read whole, at an edge, outside the grid; counted
+//!   only through the classes). It gives the environment's and foliage's pipelines a constant that writes each
+//!   opaque pixel's path into scene colour's alpha, which the character pixel's rows and post's character mask
+//!   read, so a run with it reads its probe rows alone; a counted run, never a timed one. The counts are the
+//!   resolved pixels': under MSAA an edge's alpha rounds to a neighbouring path, and alpha-to-coverage foliage
+//!   writes none.
 //! - `--measure-occlusion`: counts, on the GPU, the main view's depth-writing surface draws no sample of which
 //!   survives the frame's finished depth (M6 J7), as the bench's count rows `unseen draws`, `unseen triangles`
 //!   and the rest of the far world's group: each draw is drawn again, depth-tested with no writes, inside an

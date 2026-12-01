@@ -183,6 +183,15 @@ pub(crate) struct Counted {
     /// newest frame the GPU counted, a few frames before this one, as the character pixel's. 0 where it isn't
     /// built.
     pub unseen: UnseenDraws,
+    /// The probe grid's per-pixel lookups by path (M6 E3, `RenderStats::measured` under
+    /// `--measure-probe-paths`, read as the character pixel's are): an open cell, a walled cell its class serves,
+    /// a walled cell read whole, a cell with a corner outside the kept bricks, a point past the grid's box or in an
+    /// empty brick.
+    pub probe_lookups_open: u32,
+    pub probe_lookups_classed: u32,
+    pub probe_lookups_walled: u32,
+    pub probe_lookups_edge: u32,
+    pub probe_lookups_outside: u32,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
@@ -371,6 +380,11 @@ impl Counted {
             upscale_groups: render.measured.upscale_groups,
             flat_upscale_groups: render.measured.flat_upscale_groups,
             unseen: render.unseen,
+            probe_lookups_open: render.measured.probe_lookups_open,
+            probe_lookups_classed: render.measured.probe_lookups_classed,
+            probe_lookups_walled: render.measured.probe_lookups_walled,
+            probe_lookups_edge: render.measured.probe_lookups_edge,
+            probe_lookups_outside: render.measured.probe_lookups_outside,
             effect_pixels: render.vfx.pixels,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
@@ -490,12 +504,13 @@ const CROWD: &str = "a zone's crowd";
 const STREAMING: &str = "texture streaming";
 const CAPSULES: &str = "capsules by cluster";
 const CHARACTER_PIXEL: &str = "the character pixel";
+const PROBE_LOOKUPS: &str = "probe-grid lookups";
 const EFFECTS: &str = "effects";
 const RAGDOLLS: &str = "ragdolls";
 const FAR_WORLD: &str = "the far world";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 17] = [
+const GROUPS: [&str; 18] = [
     FRAME,
     PASSES,
     CULLING,
@@ -510,6 +525,7 @@ const GROUPS: [&str; 17] = [
     STREAMING,
     CAPSULES,
     CHARACTER_PIXEL,
+    PROBE_LOOKUPS,
     EFFECTS,
     RAGDOLLS,
     FAR_WORLD,
@@ -519,9 +535,10 @@ const GROUPS: [&str; 17] = [
 /// ambient pass's dispatches, then what culled, the levels drawn (the main view's and the shadows' apart,
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
-/// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
-/// ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 165] = [
+/// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
+/// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
+/// world's (M6 J7).
+pub(crate) static COUNT_ROWS: [CountRow; 170] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -713,6 +730,15 @@ pub(crate) static COUNT_ROWS: [CountRow; 165] = [
     row(CHARACTER_PIXEL, "hull pixels", |c| u64::from(c.hull_pixels)),
     row(CHARACTER_PIXEL, "upscale groups", |c| u64::from(c.upscale_groups)),
     row(CHARACTER_PIXEL, "flat upscale groups", |c| u64::from(c.flat_upscale_groups)),
+    // The probe grid's per-pixel lookups by path (M6 E3), which a dev sandbox's `--measure-probe-paths` counts
+    // on the GPU: the main view's opaque environment and foliage pixels, by whether their cell was open, walled and
+    // served by its class (each one corner's data), walled and read whole (all eight and the leak test), at the
+    // kept bricks' edge, or past the grid's box or in an empty brick, where the grid speaks for nothing.
+    row(PROBE_LOOKUPS, "probe lookups in open cells", |c| u64::from(c.probe_lookups_open)),
+    row(PROBE_LOOKUPS, "probe lookups by class", |c| u64::from(c.probe_lookups_classed)),
+    row(PROBE_LOOKUPS, "probe lookups read whole", |c| u64::from(c.probe_lookups_walled)),
+    row(PROBE_LOOKUPS, "probe lookups at an edge", |c| u64::from(c.probe_lookups_edge)),
+    row(PROBE_LOOKUPS, "probe lookups outside the grid", |c| u64::from(c.probe_lookups_outside)),
     // The effects' fill (M6 B5): the pixels their sprites and ribbons shade, every layer counted, from their quads
     // through the view, which N10 reads per world and N12's gauge shows.
     row(EFFECTS, "effect pixels", |c| c.effect_pixels),

@@ -1697,6 +1697,7 @@ mod tests {
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"
                                 || arg == "--spring-schedule"
+                                || arg.starts_with("--probe-cell-classes")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

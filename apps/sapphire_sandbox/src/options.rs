@@ -96,7 +96,9 @@ Measuring the character pixel (dev builds; never a shipping look):
   --character-cleanups on|off    Character shader's cleanups, or the paths before P3
   --measure-material-read <how>  two-levels, fractional or whole
   --measure-control-unbound      Control maps never read
+  --probe-cell-classes on|off    Probe lookup by cell class, or as before E3
   --measure-pixels               Count character, hull and flat upscale pixels
+  --measure-probe-paths          Count the probe grid's per-pixel lookups by path
   --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
@@ -723,6 +725,14 @@ pub(crate) struct Options {
     /// anime character's colour assembly, or both, on a device with `shader_f16`. `off` is the shipping frame, byte
     /// for byte; the arms are for the timed sitting's kill lines and the goldens' comparison.
     pub half_precision: Option<HalfPrecision>,
+    /// `--probe-cell-classes off` (`dev` builds): the probe grid's lookup and relight as they were before M6 E3,
+    /// without the cell classes (`RenderSettings::probe_cell_classes`), that package's arm; `on`, the default and
+    /// every tier's, reads through them.
+    pub probe_cell_classes_off: bool,
+    /// `--measure-probe-paths` (`dev` builds): count the probe grid's per-pixel lookups by path (M6 E3,
+    /// `RenderSettings::measure_probe_paths`), for a counted run, never a timed one; apart from
+    /// `--measure-pixels`, since the path rides in scene colour's alpha, which those counters read.
+    pub measure_probe_paths: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1263,6 +1273,8 @@ impl Options {
             effects_view_test: !self.effects_view_test_off,
             hold_scene: !self.hold_off,
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
+            probe_cell_classes: !self.probe_cell_classes_off,
+            measure_probe_paths: self.measure_probe_paths,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -2138,6 +2150,28 @@ impl Options {
                         ));
                     }
                     options.measure_occlusion = true;
+                }
+                "--measure-probe-paths" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} counts the probe grid's lookups, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.measure_probe_paths = true;
+                }
+                "--probe-cell-classes" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the probe grid's cell classes, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.probe_cell_classes_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
                 }
                 "--measure-unfolded-overlays" => {
                     if cfg!(not(feature = "dev")) {
@@ -5684,11 +5718,12 @@ mod tests {
     }
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test` and P7's `--half-precision`) sets
-    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision` and
+    /// E3's `--probe-cell-classes` and `--measure-probe-paths`) sets its one switch in a dev build, the default is the shipping pixel, and a
+    /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 18] = [
+        let flags: [&[&str]; 20] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5707,6 +5742,8 @@ mod tests {
             &["--effects-view-test", "off"],
             &["--hold-under-menus", "off"],
             &["--half-precision", "both"],
+            &["--probe-cell-classes", "off"],
+            &["--measure-probe-paths"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5719,6 +5756,12 @@ mod tests {
                 && !plain.effects_view_test_off
                 && !plain.hold_off
                 && plain.half_precision.is_none()
+                && !plain.probe_cell_classes_off
+                && !plain.measure_probe_paths
+        );
+        assert!(
+            plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
+            "the tiers' lookup"
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5737,7 +5780,9 @@ mod tests {
                 + usize::from(options.separate_prepasses)
                 + usize::from(options.effects_view_test_off)
                 + usize::from(options.hold_off)
-                + usize::from(options.half_precision.is_some());
+                + usize::from(options.half_precision.is_some())
+                + usize::from(options.probe_cell_classes_off)
+                + usize::from(options.measure_probe_paths);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5797,6 +5842,16 @@ mod tests {
             assert!(
                 parse(&["--half-precision", "half"]).unwrap_err().contains("upscaler, character or both")
             );
+            // M6 E3: `on`, the tiers' lookup, through the classes; off restores the lookup before them.
+            let classes = |args: &[&str]| {
+                parse(args)
+                    .expect("good arguments")
+                    .0
+                    .render_settings_quietly(RenderSettings::default())
+                    .probe_cell_classes
+            };
+            assert!(classes(&["--probe-cell-classes", "on"]) && !classes(&["--probe-cell-classes=off"]));
+            assert!(parse(&["--probe-cell-classes", "some"]).unwrap_err().contains("on or off"));
         }
     }
 

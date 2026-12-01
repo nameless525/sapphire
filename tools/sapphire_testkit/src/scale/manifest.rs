@@ -1216,11 +1216,21 @@ mod tests {
             assert_eq!((&probe.args, probe.frames), (&of.args, of.frames), "{}", probe.name);
             assert_eq!(probe.tiers, ["desktop-high"]);
         }
-        // Every probe in the district but the fight that ships pins the probe grid and the reflection probes off.
+        // M6 E3's pairs are B4's daylight units by their exact arguments and frames, so their `before` arm prices
+        // the lookup those units' `both` read.
+        for (probe, of) in
+            [("probe-lookup", "district-fight-day-probes"), ("probe-lookup-tour", "tour-day-probes")]
+        {
+            let (probe, of) = (probes.run(probe).unwrap(), batch.run(of).unwrap());
+            assert_eq!((&probe.args, probe.frames), (&of.args, of.frames), "{}", probe.name);
+        }
+        // Every probe in the district but the fight that ships pins the probe grid and the reflection probes off,
+        // and M6 E3's, which price the grid's lookup and so read it as B4's `-probes` units' `both` arm does.
         for run in &probes.runs {
             let zone = run.args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("district"));
             let fight = run.args.iter().any(|arg| arg.ends_with("/district-encounter.sreplay"));
-            if zone || fight {
+            let reads_the_grid = run.settles == ["E3"];
+            if (zone || fight) && !reads_the_grid {
                 let pinned = |flag: &str| run.args.iter().any(|arg| arg == flag);
                 assert!(pinned("--no-probe-grid") && pinned("--no-reflection-probes"), "{}", run.name);
             }

@@ -1187,6 +1187,85 @@
                 rows: ["gpu frame", "gpu main", "gpu post", "gpu upscale"],
                 settles: ["P7"],
             ),
+            // E3: the probe grid's lookup through the relight's cell classes (M6 E3: a walled cell whose class serves
+            // the point reads one corner's data instead of eight) against the lookup as it was
+            // (`--probe-cell-classes off`), on the district's fight at midday with the grid and the reflection
+            // probes, by `district-fight-day-probes`' exact arguments, on the desktops. It settles E3 beside B4's
+            // units, whose `both` and `no-grid` arms price the lookup: the row's "falls by at least half" reads the
+            // two arms' `gpu main` against the grid's share in those. Mobile-High too, which takes the same lookup and
+            // whose own cook classes less of it (E3's As built). The relight's class bake is in `gpu clustering and
+            // ao`, so in `gpu frame` and not `gpu main`.
+            (
+                name: "probe-lookup",
+                about: "the district's fight at midday with the probe grid read through its cell classes against as before",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "classes", args: []),
+                    (name: "before", args: ["--probe-cell-classes", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
+                settles: ["E3"],
+            ),
+            // The same pair on the tour at midday, by `tour-day-probes`' exact arguments and frames, on the desktops:
+            // the walk whose lookups the classes serve least (61% on Desktop-High against the fight's 76%).
+            (
+                name: "probe-lookup-tour",
+                about: "the tour at midday with the probe grid read through its cell classes against as before",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "13", "--mount", "zone_proving_hub",
+                    "--ambient", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "classes", args: []),
+                    (name: "before", args: ["--probe-cell-classes", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
+                settles: ["E3"],
+            ),
+            // E3's counters (`--measure-probe-paths`): the grid's per-pixel lookups by path on the district's fight at
+            // midday and the tour at midday, a frame in seven drawn, on Desktop-High and Mobile-High. One round each,
+            // as `counted-pixels`: the counters read back a few frames late.
+            (
+                name: "counted-probe-lookups",
+                about: "the district's fight at midday by its probe-grid lookups' paths, a frame in seven drawn",
+                args: [
+                    "--draw-every", "7", "--measure-probe-paths", "--arena", "--replay",
+                    "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "13", "--mount", "zone_proving_hub",
+                    "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-high"],
+                frames: Count(1600),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                settles: ["E3"],
+            ),
+            (
+                name: "counted-probe-lookups-tour",
+                about: "the tour at midday by its probe-grid lookups' paths, a frame in seven drawn",
+                args: [
+                    "--draw-every", "7", "--measure-probe-paths", "--zone", "district", "--zone-walk", "tour",
+                    "--time-of-day",
+                    "13", "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-high"],
+                frames: Lap,
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                settles: ["E3"],
+            ),
         ],
     ),
 )

@@ -57,7 +57,7 @@ use serde_json::json;
 
 use super::noise::{NO_PERIOD, Rng, fbm, smoothstep};
 use super::shapes;
-use crate::color::{srgb8, unorm8};
+use crate::color::{srgb8_to_linear, unorm8};
 use crate::generators::Output;
 use crate::gltf_writer::{Geometry, GltfWriter};
 use crate::probes::{BakeBounds, BakeMesh, BakeTimeline, PerCook, ProbeGridDocument, ShOrder};
@@ -159,7 +159,7 @@ fn document<M: MaterialDocument>(material: &M) -> Vec<u8> {
 
 /// Linear RGB from 8-bit sRGB, the way an artist picks it.
 fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
-    let [r, g, b, _] = srgb8(r, g, b);
+    let [r, g, b, _] = srgb8_to_linear(r, g, b);
     [r, g, b]
 }
 

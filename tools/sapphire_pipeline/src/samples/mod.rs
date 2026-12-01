@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use sapphire_math::det;
 use serde_json::{Value, json};
 
-use crate::color::srgb8;
+use crate::color::srgb8_to_linear;
 use crate::generators::{Output, made};
 use crate::gltf_writer::GltfWriter;
 use crate::meta;
@@ -239,13 +239,13 @@ impl Look {
         let mut material = json!({
             "name": self.name,
             "pbrMetallicRoughness": {
-                "baseColorFactor": srgb8(r, g, b),
+                "baseColorFactor": srgb8_to_linear(r, g, b),
                 "metallicFactor": 0.0,
                 "roughnessFactor": 1.0,
             },
             "extras": {
-                "shade_color": srgb8(self.shade[0], self.shade[1], self.shade[2]),
-                "outline_color": srgb8(self.outline[0], self.outline[1], self.outline[2]),
+                "shade_color": srgb8_to_linear(self.shade[0], self.shade[1], self.shade[2]),
+                "outline_color": srgb8_to_linear(self.outline[0], self.outline[1], self.outline[2]),
                 "character_shading": self.character_shading,
             },
         });
@@ -400,14 +400,14 @@ mod tests {
         assert_eq!(mesh.materials.len(), LOOKS.len());
         // Every parameter carries over into the generated anime character materials.
         let rgb = |[r, g, b]: [u8; 3]| {
-            let [r, g, b, _] = srgb8(r, g, b);
+            let [r, g, b, _] = srgb8_to_linear(r, g, b);
             [r, g, b]
         };
         for look in LOOKS {
             let slot = mesh.materials.iter().find(|m| m.name == look.name);
             let material = &slot.unwrap_or_else(|| panic!("material {} missing", look.name)).generated;
             let [r, g, b] = look.base;
-            assert_eq!(material.base_color, srgb8(r, g, b), "{}", look.name);
+            assert_eq!(material.base_color, srgb8_to_linear(r, g, b), "{}", look.name);
             let [threshold, softness, rim, outline] = look.character_shading;
             assert_eq!(
                 (material.light_split.threshold, material.light_split.softness),

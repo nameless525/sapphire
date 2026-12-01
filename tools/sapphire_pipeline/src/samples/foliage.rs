@@ -33,7 +33,7 @@ use sapphire_math::det;
 use serde_json::json;
 
 use super::noise::{Rng, fbm, smoothstep};
-use crate::color::{srgb8, unorm8};
+use crate::color::{srgb8_to_linear, unorm8};
 use crate::generators::Output;
 use crate::gltf_writer::{Geometry, GltfWriter};
 
@@ -93,7 +93,7 @@ fn document(material: &FoliageMaterial) -> Vec<u8> {
 
 /// Linear RGB from 8-bit sRGB, the way an artist picks it.
 fn rgb(r: u8, g: u8, b: u8) -> [f32; 3] {
-    let [r, g, b, _] = srgb8(r, g, b);
+    let [r, g, b, _] = srgb8_to_linear(r, g, b);
     [r, g, b]
 }
 

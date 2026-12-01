@@ -24,6 +24,8 @@ use std::thread;
 use ctt_astcenc as astc;
 use half::f16;
 use sapphire_assets::texture::TextureFormat;
+// The sRGB encode is `sapphire_math`'s, so the editor's ramp preview is these bytes (M6 T15b).
+use sapphire_math::color::exact::{byte_ties_even, srgb8, unorm8};
 
 use super::kernels::{self, Blocks, EncodeError};
 use super::mips::Level;
@@ -163,7 +165,7 @@ fn rgba8(level: &Level, srgb: bool) -> Vec<u32> {
         .iter()
         .map(|&[r, g, b, a]| {
             let bytes = if srgb {
-                [srgb8(r), srgb8(g), srgb8(b), to_byte(a.clamp(0.0, 1.0))]
+                [srgb8(r), srgb8(g), srgb8(b), byte_ties_even(a)]
             } else {
                 [unorm8(r), unorm8(g), unorm8(b), unorm8(a)]
             };
@@ -172,42 +174,9 @@ fn rgba8(level: &Level, srgb: bool) -> Vec<u32> {
         .collect()
 }
 
-/// A linear value as an 8-bit unorm, rounding half away from zero.
-fn unorm8(c: f32) -> u8 {
-    (c.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 /// A linear value as a 16-bit unorm's little-endian bytes, rounding half away from zero.
 fn unorm16(c: f32) -> [u8; 2] {
     ((c.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
-}
-
-/// `[0, 1]` to a byte, rounding half to even.
-fn to_byte(c: f32) -> u8 {
-    (c * 255.0).round_ties_even() as u8
-}
-
-// ctt 0.6.1's minimax fit of the sRGB encode (`processing/kernels/srgb.rs`, MIT or Apache-2.0):
-// `1 / (c^-1/8 - B)^3 - C` with `c^-1/8` as `1 / sqrt(sqrt(sqrt(c)) - A)`, within half a code value of
-// the exact curve.
-const OETF_A: f32 = 0.075_058_33;
-const OETF_B: f32 = 0.048_553_98;
-const OETF_C: f32 = 0.027_579_91;
-/// Where the sRGB encode's linear segment ends.
-const OETF_LINEAR_MAX: f32 = 0.003_130_8;
-
-/// A linear value sRGB-encoded to a byte: square roots, divides and products only, each exactly
-/// rounded, so the same on every machine.
-fn srgb8(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let encoded = if c <= OETF_LINEAR_MAX {
-        c * 12.92
-    } else {
-        let r3 = 1.0 / (c.sqrt().sqrt() - OETF_A).sqrt();
-        let inner = r3 - OETF_B;
-        1.0 / (inner * inner * inner) - OETF_C
-    };
-    to_byte(encoded)
 }
 
 /// RGB with a shared exponent (`VK_FORMAT_E5B9G9R9_UFLOAT_PACK32`), R in the low bits, alpha dropped:

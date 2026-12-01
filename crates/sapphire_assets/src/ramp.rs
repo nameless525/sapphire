@@ -3,8 +3,10 @@
 //!
 //! The cooker bakes them into the rows [`crate::character_maps::ramp`] lays out (`sapphire_pipeline`'s
 //! `character_maps::ramp`, whose module docs say what each field does to a row), and the editor opens them
-//! as documents; neither may depend on the other, so the types live here. Evaluating a ramp, which needs the
-//! cook's deterministic color math, and reading its images stay in the pipeline.
+//! as documents; neither may depend on the other, so the types live here. So does evaluating a ramp of stops
+//! ([`Evaluate`], [`StopRamp::stored_row`]), on the cook's deterministic color math
+//! (`sapphire_math::color::exact`, whose `srgb8` the texture cook stores a colour texel by): the bake and the
+//! editor's ramp widget (M6 T15b) call the one function, so the widget's preview is the cooked row's bytes. Reading a ramp's images stays in the pipeline.
 //!
 //! # Versions
 //!
@@ -15,6 +17,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
+use sapphire_math::color::exact::{byte_ties_even, linear_to_srgb, srgb_to_linear, srgb8};
+use sapphire_math::color::{linear_srgb_to_oklab, oklab_to_linear_srgb};
 use sapphire_reflect::{Decoder, VersionError, Versioned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -239,6 +243,88 @@ impl StopRamp {
         }
         Ok(())
     }
+}
+
+/// A color in linear light, with its alpha, by the cook's deterministic decode.
+pub trait Linear {
+    fn to_linear(self) -> [f32; 4];
+}
+
+impl Linear for SrgbColor {
+    fn to_linear(self) -> [f32; 4] {
+        let [r, g, b, a] = self.0.map(|v| f32::from(v) / 255.0);
+        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
+    }
+}
+
+/// A ramp of stops evaluated as the bake evaluates it, by the cook's color math.
+pub trait Evaluate {
+    /// The color at `u`, in linear light with alpha, blending with `default` where neither the
+    /// stop nor the ramp says how.
+    fn evaluate(&self, u: f32, default: Interpolation) -> [f32; 4];
+}
+
+impl Evaluate for StopRamp {
+    fn evaluate(&self, u: f32, default: Interpolation) -> [f32; 4] {
+        let stops = &self.stops;
+        // The last stop at or before `u`: with two stops at one position, the second wins
+        // from there on.
+        let Some(i) = stops.iter().rposition(|stop| stop.at <= u) else {
+            return stops.first().map_or([0.0; 4], |stop| stop.color.to_linear());
+        };
+        let Some(next) = stops.get(i + 1) else {
+            return stops[i].color.to_linear();
+        };
+        let stop = &stops[i];
+        let t = (u - stop.at) / (next.at - stop.at);
+        let interpolation = stop.interpolation.or(self.interpolation).unwrap_or(default);
+        blend(stop.color.to_linear(), next.color.to_linear(), t, interpolation)
+    }
+}
+
+impl StopRamp {
+    /// The row a bake `width` texels wide stores of it, texel by texel as 8-bit sRGB with alpha, blending with
+    /// `default`, the document's interpolation, where nothing else says how: each texel the ramp at its center,
+    /// `(x + 0.5) / width`, encoded as the cook's uncompressed ramp texture encodes it. The editor's ramp widget
+    /// draws this (M6 T15b), so its preview is the cooked row's bytes, not a second blend of its own.
+    #[must_use]
+    pub fn stored_row(&self, width: u32, default: Interpolation) -> Vec<[u8; 4]> {
+        (0..width).map(|x| stored(self.evaluate((x as f32 + 0.5) / width as f32, default))).collect()
+    }
+}
+
+/// The texels a ramp's row is baked in unless its sidecar says otherwise: the bake's default and the editor's
+/// preview (M6 T15b). A new ramp's sidecar (`sapphire_document`'s ramp importer) writes it too.
+pub const DEFAULT_WIDTH: u32 = 256;
+
+/// A linear color with its alpha as the texture cook stores a ramp's texel: sRGB-encoded RGB and linear alpha,
+/// 8 bits each, by the cook's own encoders.
+#[must_use]
+pub fn stored([r, g, b, a]: [f32; 4]) -> [u8; 4] {
+    [srgb8(r), srgb8(g), srgb8(b), byte_ties_even(a)]
+}
+
+/// Linear `la` blended toward linear `lb` by `t`, with alpha. Alpha always blends linearly,
+/// except under `Step`.
+#[must_use]
+pub fn blend(la: [f32; 4], lb: [f32; 4], t: f32, interpolation: Interpolation) -> [f32; 4] {
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let alpha = mix(la[3], lb[3]);
+    let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
+    let [r, g, b] = match interpolation {
+        Interpolation::Step => return la,
+        Interpolation::Linear => [0, 1, 2].map(|c| mix(la[c], lb[c])),
+        Interpolation::Srgb => {
+            [0, 1, 2].map(|c| srgb_to_linear(mix(linear_to_srgb(la[c]), linear_to_srgb(lb[c]))))
+        }
+        Interpolation::OkLab => {
+            let (ka, kb) = (linear_srgb_to_oklab(rgb(la)), linear_srgb_to_oklab(rgb(lb)));
+            oklab_to_linear_srgb([0, 1, 2].map(|c| mix(ka[c], kb[c])))
+        }
+    };
+    // OkLab blends of in-gamut colors can leave the gamut slightly; the RGBA8 cook clamps,
+    // and so does this, so previews and cooks agree.
+    [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), alpha]
 }
 
 impl RampMap {

@@ -2,7 +2,8 @@
 //! OkLab (Björn Ottosson, 2020).
 //!
 //! OkLab is the space colors are interpolated in, wherever a blend should look even: the
-//! pipeline's ramps blend their color stops in it, and time of day blends its keys' sky, light
+//! pipeline's ramps blend their color stops in it (and the editor's preview of one, through
+//! `sapphire_assets::ramp`), and time of day blends its keys' sky, light
 //! and fog colors in it (`sapphire_world::tod`). Equal steps in OkLab look like equal changes of
 //! lightness and color, where blending linear light washes a warm-to-cool gradient out and
 //! blending sRGB-encoded values darkens its middle.
@@ -80,6 +81,64 @@ pub fn mix_oklab(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     }
     let [a, b] = [a, b].map(|color| Vec3::from(linear_srgb_to_oklab(color.to_array())));
     Vec3::from(oklab_to_linear_srgb(a.lerp(b, t).to_array())).max(Vec3::ZERO)
+}
+
+/// The sRGB transfer functions with their powers through [`crate::det`], for what must write the same bytes on
+/// every target and OS: a cook, and an editor's preview of what a cook writes (a ramp's row, M6 T15b). The
+/// formulas are [`srgb_to_linear`]'s and [`linear_to_srgb`]'s, whose `powf` rounds by each platform's C library.
+pub mod exact {
+    use crate::det::pow;
+
+    /// Decodes one sRGB-encoded channel to linear, the same on every target and OS.
+    #[must_use]
+    pub fn srgb_to_linear(c: f32) -> f32 {
+        if c <= 0.04045 { c / 12.92 } else { pow((c + 0.055) / 1.055, 2.4) }
+    }
+
+    /// Encodes one linear channel to sRGB, clamping to `[0, 1]` first, the same on every target and OS.
+    #[must_use]
+    pub fn linear_to_srgb(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * pow(c, 1.0 / 2.4) - 0.055 }
+    }
+
+    /// Quantizes a `[0, 1]` value to an 8-bit unorm, rounding to nearest; NaN is 0.
+    #[must_use]
+    pub fn unorm8(c: f32) -> u8 {
+        // The clamp keeps the cast in range; NaN saturates to 0.
+        (c.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
+    /// A `[0, 1]` value as a byte, rounding half to even: a cooked colour texture's linear alpha.
+    #[must_use]
+    pub fn byte_ties_even(c: f32) -> u8 {
+        (c.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+    }
+
+    // ctt 0.6.1's minimax fit of the sRGB encode (`processing/kernels/srgb.rs`, MIT or Apache-2.0):
+    // `1 / (c^-1/8 - B)^3 - C` with `c^-1/8` as `1 / sqrt(sqrt(sqrt(c)) - A)`, within half a code value of
+    // the exact curve.
+    const OETF_A: f32 = 0.075_058_33;
+    const OETF_B: f32 = 0.048_553_98;
+    const OETF_C: f32 = 0.027_579_91;
+    /// Where the sRGB encode's linear segment ends.
+    const OETF_LINEAR_MAX: f32 = 0.003_130_8;
+
+    /// A linear value sRGB-encoded to a byte, as the texture cook stores a colour texel (and so a ramp's row,
+    /// which the editor's preview draws by it too, M6 T15b): square roots, divides and products only, each
+    /// exactly rounded, so the same on every machine.
+    #[must_use]
+    pub fn srgb8(c: f32) -> u8 {
+        let c = c.clamp(0.0, 1.0);
+        let encoded = if c <= OETF_LINEAR_MAX {
+            c * 12.92
+        } else {
+            let r3 = 1.0 / (c.sqrt().sqrt() - OETF_A).sqrt();
+            let inner = r3 - OETF_B;
+            1.0 / (inner * inner * inner) - OETF_C
+        };
+        byte_ties_even(encoded)
+    }
 }
 
 #[cfg(test)]

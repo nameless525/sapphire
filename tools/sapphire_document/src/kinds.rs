@@ -683,6 +683,14 @@ where
 mod tests {
     use super::*;
 
+    /// A new ramp's sidecar bakes at the width the bake and the editor's preview take by default (M6 T15b): the
+    /// importer is text, so it can't name the constant.
+    #[test]
+    fn a_new_ramps_sidecar_bakes_at_the_default_width() {
+        let width = format!("width: {},", sapphire_assets::ramp::DEFAULT_WIDTH);
+        assert!(RAMP_IMPORTER.contains(&width), "{RAMP_IMPORTER}");
+    }
+
     /// A name's kind is matched as the cook matches it: in any case but for a screen. The pipeline's
     /// `document_sidecars` test holds every kind to the cook's own rule.
     #[test]

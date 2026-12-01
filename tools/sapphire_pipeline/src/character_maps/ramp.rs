@@ -52,23 +52,24 @@
 //! # Where the types live
 //!
 //! The document's types and the checks that need nothing else are `sapphire_assets::ramp`'s (M6
-//! T4), so the editor opens a ramp without linking the cooker; they're re-exported here. What needs
-//! the cook's color math stays: [`Linear`] and [`Evaluate`], and the bake.
+//! T4), so the editor opens a ramp without linking the cooker; they're re-exported here. So is
+//! evaluating stops ([`Linear`], [`Evaluate`], [`blend`], M6 T15b), on the cook's deterministic
+//! color math (`sapphire_math::color::exact`), so the editor's ramp widget previews the row this
+//! bakes by the same function. Reading a ramp's images and the bake stay here.
 
 use std::collections::BTreeMap;
 
 use sapphire_assets::character_maps::MaterialId;
 use sapphire_assets::character_maps::ramp::{Half, ROWS, row};
 pub use sapphire_assets::ramp::{
-    ColorStop, ImageRamp, Interpolation, InvalidColor, MaterialRamps, Ramp, RampError, RampMap, RampName,
-    SrgbColor, StopRamp, v1,
+    ColorStop, DEFAULT_WIDTH, Evaluate, ImageRamp, Interpolation, InvalidColor, Linear, MaterialRamps, Ramp,
+    RampError, RampMap, RampName, SrgbColor, StopRamp, blend, v1,
 };
 use sapphire_assets::texture::MAX_TEXTURE_DIMENSION;
 use serde::{Deserialize, Serialize};
 
 use super::{GeneratedMap, Inputs, MapError, with_image_importer};
 use crate::cache::Stage;
-use crate::color::{linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear};
 use crate::import::image::{ChannelLayout, SourceImage, Transfer};
 use crate::texture::{RampSettings, TextureClass};
 
@@ -78,18 +79,6 @@ use crate::texture::{RampSettings, TextureClass};
 /// 3: the image importer's version folded in (M6 C7, fixed after its review), which moved every
 /// ramp's key and none of its rows. 2: colors decode and encode through `sapphire_math::det` (M4 C3).
 pub const IMPORTER: Stage = Stage { name: "ramp", version: with_image_importer(3) };
-
-/// A color in linear light, with its alpha, by the cook's deterministic decode.
-pub trait Linear {
-    fn to_linear(self) -> [f32; 4];
-}
-
-impl Linear for SrgbColor {
-    fn to_linear(self) -> [f32; 4] {
-        let [r, g, b, a] = self.0.map(|v| f32::from(v) / 255.0);
-        [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a]
-    }
-}
 
 /// Import settings for ramp documents: the size of the baked rows, and how they cook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,55 +95,8 @@ pub struct RampBakeSettings {
 
 impl Default for RampBakeSettings {
     fn default() -> Self {
-        Self { width: 256, row_height: 4, mips: false }
+        Self { width: DEFAULT_WIDTH, row_height: 4, mips: false }
     }
-}
-
-/// A ramp of stops evaluated as the bake evaluates it, by the cook's color math.
-pub trait Evaluate {
-    /// The color at `u`, in linear light with alpha, blending with `default` where neither the
-    /// stop nor the ramp says how.
-    fn evaluate(&self, u: f32, default: Interpolation) -> [f32; 4];
-}
-
-impl Evaluate for StopRamp {
-    fn evaluate(&self, u: f32, default: Interpolation) -> [f32; 4] {
-        let stops = &self.stops;
-        // The last stop at or before `u`: with two stops at one position, the second wins
-        // from there on.
-        let Some(i) = stops.iter().rposition(|stop| stop.at <= u) else {
-            return stops[0].color.to_linear();
-        };
-        let Some(next) = stops.get(i + 1) else {
-            return stops[i].color.to_linear();
-        };
-        let stop = &stops[i];
-        let t = (u - stop.at) / (next.at - stop.at);
-        let interpolation = stop.interpolation.or(self.interpolation).unwrap_or(default);
-        blend(stop.color.to_linear(), next.color.to_linear(), t, interpolation)
-    }
-}
-
-/// Linear `la` blended toward linear `lb` by `t`, with alpha. Alpha always blends linearly,
-/// except under `Step`.
-fn blend(la: [f32; 4], lb: [f32; 4], t: f32, interpolation: Interpolation) -> [f32; 4] {
-    let mix = |x: f32, y: f32| x + (y - x) * t;
-    let alpha = mix(la[3], lb[3]);
-    let rgb = |c: [f32; 4]| [c[0], c[1], c[2]];
-    let [r, g, b] = match interpolation {
-        Interpolation::Step => return la,
-        Interpolation::Linear => [0, 1, 2].map(|c| mix(la[c], lb[c])),
-        Interpolation::Srgb => {
-            [0, 1, 2].map(|c| srgb_to_linear(mix(linear_to_srgb(la[c]), linear_to_srgb(lb[c]))))
-        }
-        Interpolation::OkLab => {
-            let (ka, kb) = (linear_srgb_to_oklab(rgb(la)), linear_srgb_to_oklab(rgb(lb)));
-            oklab_to_linear_srgb([0, 1, 2].map(|c| mix(ka[c], kb[c])))
-        }
-    };
-    // OkLab blends of in-gamut colors can leave the gamut slightly; the RGBA8 cook clamps,
-    // and so does this, so previews and cooks agree.
-    [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), alpha]
 }
 
 /// A ramp ready to bake: its stops, or its image's row read.
@@ -275,9 +217,10 @@ pub(super) fn generate(
 #[cfg(test)]
 mod tests {
     use sapphire_assets::character_maps::MATERIAL_IDS;
+    use sapphire_math::color::{linear_srgb_to_oklab, oklab_to_linear_srgb};
 
     use super::*;
-    use crate::color::unorm8;
+    use crate::color::{linear_to_srgb, unorm8};
 
     fn color(text: &str) -> SrgbColor {
         text.parse().unwrap()
@@ -468,6 +411,66 @@ mod tests {
         {
             let result = bake(&valid, &RampBakeSettings { width, row_height, mips: false });
             assert!(matches!(result, Err(MapError::Ramp(RampError::Size { .. }))), "{width} x {row_height}");
+        }
+    }
+
+    /// The editor's ramp widget draws [`StopRamp::stored_row`] (M6 T15b): the row the cook stores, byte for byte,
+    /// through the texture cook's own encoding of a baked ramp, on both cooks. Through OkLab both ways (a warm skin
+    /// shadow into a cool one and back, with a hard edge between), and the other blends on the same stops.
+    #[test]
+    fn the_editors_preview_is_the_cooked_row() {
+        use crate::cook::Cook;
+        use crate::texture::{TextureSettings, cook};
+
+        let warm_to_cool = ramp(vec![
+            stop(0.0, "#e3a184"),
+            stop(0.4, "#6c7bb8"),
+            stop(0.4, "#c8c0c0"),
+            stop(1.0, "#30285ac0"),
+        ]);
+        let back = warm_to_cool.stops.iter().rev().map(|stop| ColorStop { at: 1.0 - stop.at, ..*stop });
+        let cool_to_warm = ramp(back.collect());
+        let settings = RampBakeSettings { width: 64, row_height: 2, mips: false };
+        let material = |stops: &StopRamp| MaterialRamps {
+            name: String::new(),
+            day: Ramp::Stops(stops.clone()),
+            night: None,
+        };
+        let interpolations =
+            [Interpolation::OkLab, Interpolation::Linear, Interpolation::Srgb, Interpolation::Step];
+        for interpolation in interpolations {
+            let map =
+                RampMap { interpolation, materials: vec![material(&warm_to_cool), material(&cool_to_warm)] };
+            let baked = bake(&map, &settings).expect("bakes");
+            for target in [Cook::Desktop, Cook::Mobile] {
+                let cooked = cook(&baked.image, &TextureSettings::from(baked.class), target).expect("cooks");
+                let level = &cooked.levels[0];
+                let row_bytes = settings.width as usize * 4;
+                for (id, stops) in [(0_u8, &warm_to_cool), (1, &cool_to_warm)] {
+                    let id = MaterialId::new(id).expect("an ID");
+                    let preview = stops.stored_row(settings.width, interpolation).concat();
+                    for half in [Half::Day, Half::Night] {
+                        let start = row(id, half) as usize * settings.row_height as usize * row_bytes;
+                        let cooked = &level[start..start + row_bytes];
+                        let first = cooked.iter().zip(&preview).position(|(a, b)| a != b);
+                        assert!(
+                            first.is_none(),
+                            "{interpolation:?}, material {}, {half:?}, {target:?}: byte {first:?} of {} is {:?}, \
+                             the preview's {:?}",
+                            id.get(),
+                            level.len(),
+                            first.map(|at| &cooked[at - at % 4..at - at % 4 + 4]),
+                            first.map(|at| &preview[at - at % 4..at - at % 4 + 4]),
+                        );
+                    }
+                }
+            }
+        }
+        // OkLab both ways: each stop's color goes into OkLab and back to its own bytes.
+        for stop in &warm_to_cool.stops {
+            let [r, g, b, a] = stop.color.to_linear();
+            let [r, g, b] = oklab_to_linear_srgb(linear_srgb_to_oklab([r, g, b]));
+            assert_eq!(sapphire_assets::ramp::stored([r, g, b, a]), stop.color.0, "{}", stop.color);
         }
     }
 }

@@ -330,7 +330,8 @@ pub fn resolve_input(document: &Path, input: &str) -> Result<PathBuf, MapError> 
     Ok(resolved)
 }
 
-/// A generated map as a PNG file: the ramp class as 8-bit sRGB RGBA, the others as 16-bit
+/// A generated map as a PNG file: the ramp class as 8-bit sRGB RGBA, byte for byte the texels its cook stores
+/// (`sapphire_assets::ramp::stored`), the others as 16-bit
 /// linear values (gray for one-channel SDF maps, RGB with blue 0 for two-channel ones, RGBA
 /// for ILM maps and layer masks).
 pub fn to_png(map: &GeneratedMap) -> image::ImageResult<Vec<u8>> {
@@ -338,9 +339,8 @@ pub fn to_png(map: &GeneratedMap) -> image::ImageResult<Vec<u8>> {
     let unorm16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
     let image: image::DynamicImage = match (map.class, layout) {
         (TextureClass::Ramp(_), _) => {
-            let srgb = |v: f32| crate::color::unorm8(crate::color::linear_to_srgb(v));
-            let texels =
-                pixels.iter().flat_map(|&[r, g, b, a]| [srgb(r), srgb(g), srgb(b), crate::color::unorm8(a)]);
+            // As the texture cook stores each texel, so the picture is the cooked row's bytes (M6 T15b).
+            let texels = pixels.iter().flat_map(|&texel| sapphire_assets::ramp::stored(texel));
             image::RgbaImage::from_raw(width, height, texels.collect()).expect("one texel per pixel").into()
         }
         (_, ChannelLayout::Gray) => {

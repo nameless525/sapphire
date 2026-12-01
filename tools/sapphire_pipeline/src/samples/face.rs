@@ -73,7 +73,7 @@ use serde_json::json;
 
 use crate::character_maps::FaceSdfMap;
 use crate::character_maps::face_sdf::{Edges, ThresholdMask};
-use crate::color::srgb8;
+use crate::color::srgb8_to_linear;
 use crate::generators::Output;
 use crate::gltf_writer::{Geometry, GltfWriter};
 
@@ -623,10 +623,10 @@ fn hair_material(
 ) -> AnimeCharacterMaterial {
     let [r, g, b] = HAIR_COLOR;
     let [or, og, ob] = HAIR_OUTLINE;
-    let [outline_r, outline_g, outline_b, _] = srgb8(or, og, ob);
+    let [outline_r, outline_g, outline_b, _] = srgb8_to_linear(or, og, ob);
     AnimeCharacterMaterial {
         surface: CharacterSurface::Hair(HairShading { mask_map, highlight, ..HairShading::default() }),
-        base_color: srgb8(r, g, b),
+        base_color: srgb8_to_linear(r, g, b),
         light_split: LightSplit { threshold: 0.0, softness: 0.02 },
         regions: vec![CharacterRegion {
             shade_color: [0.6, 0.6, 0.86],
@@ -670,7 +670,7 @@ pub fn bangs_material_document() -> String {
 /// The brows' material (M1 C5): an eye material, always lit, without a rim or an outline, drawn
 /// through the bangs a little more strongly than the eyes are.
 pub fn brow_material_document() -> String {
-    let [r, g, b, _] = srgb8(96, 58, 50);
+    let [r, g, b, _] = srgb8_to_linear(96, 58, 50);
     let material = AnimeCharacterMaterial {
         surface: CharacterSurface::Eye(EyeShading {
             through_hair: Some(ThroughHair { opacity: 0.7, ..ThroughHair::default() }),
@@ -713,14 +713,14 @@ fn eye_material(
 
 /// The eye whites' material (M1 C6): the eye layer, a cool white.
 pub fn eye_white_material_document() -> String {
-    document(&eye_material(EyeShading::default(), srgb8(246, 246, 252), None, [0.8, 0.8, 0.92]))
+    document(&eye_material(EyeShading::default(), srgb8_to_linear(246, 246, 252), None, [0.8, 0.8, 0.92]))
 }
 
 /// The lids' shadow on the eye whites (M1 C6): a lilac shadow tone, by `eye_shadow.png`'s
 /// coverage.
 pub fn eye_shadow_material_document() -> String {
     let shadow = EyeShading { layer: EyeLayer::Shadow, ..EyeShading::default() };
-    document(&eye_material(shadow, srgb8(226, 220, 246), Some(EYE_SHADOW_ID), [0.6, 0.58, 0.8]))
+    document(&eye_material(shadow, srgb8_to_linear(226, 220, 246), Some(EYE_SHADOW_ID), [0.6, 0.58, 0.8]))
 }
 
 /// The irises (M1 C6): `iris.png`, filling its texture's ellipse, behind the cornea by
@@ -745,7 +745,7 @@ pub fn highlight_material_document() -> String {
 
 /// The lash lines (M1 C6): the eye layer, a deep plum.
 pub fn lash_material_document() -> String {
-    document(&eye_material(EyeShading::default(), srgb8(48, 26, 36), None, [0.8, 0.75, 0.8]))
+    document(&eye_material(EyeShading::default(), srgb8_to_linear(48, 26, 36), None, [0.8, 0.75, 0.8]))
 }
 
 /// The bangs' hair mask (`character_maps::hair_mask`) at strand coordinates `(u, v)`: across the
@@ -793,21 +793,21 @@ pub fn head_glb() -> Vec<u8> {
             "extras": {
                 // Flat: the same tone lit and in shadow.
                 "shade_color": [1.0, 1.0, 1.0, 1.0],
-                "outline_color": srgb8(or, og, ob),
+                "outline_color": srgb8_to_linear(or, og, ob),
                 "character_shading": [0.0, 0.02, 0.0, outline],
             },
         })
     };
-    let hair_material = gltf.add_material(flat(HAIR_SLOT, srgb8(hr, hg, hb), 3.5));
-    let bangs_material = gltf.add_material(flat(BANGS_SLOT, srgb8(hr, hg, hb), 0.0));
-    let brows_material = gltf.add_material(flat(BROWS_SLOT, srgb8(96, 58, 50), 0.0));
+    let hair_material = gltf.add_material(flat(HAIR_SLOT, srgb8_to_linear(hr, hg, hb), 3.5));
+    let bangs_material = gltf.add_material(flat(BANGS_SLOT, srgb8_to_linear(hr, hg, hb), 0.0));
+    let brows_material = gltf.add_material(flat(BROWS_SLOT, srgb8_to_linear(96, 58, 50), 0.0));
     let eye_colors = [
-        srgb8(246, 246, 252),
-        srgb8(170, 164, 200),
-        srgb8(60, 140, 180),
-        srgb8(255, 255, 255),
-        srgb8(48, 26, 36),
-        srgb8(255, 236, 226),
+        srgb8_to_linear(246, 246, 252),
+        srgb8_to_linear(170, 164, 200),
+        srgb8_to_linear(60, 140, 180),
+        srgb8_to_linear(255, 255, 255),
+        srgb8_to_linear(48, 26, 36),
+        srgb8_to_linear(255, 236, 226),
     ];
     let eye_materials: Vec<usize> = EYE_SLOTS
         .iter()

@@ -764,9 +764,10 @@ fn previews_are_pngs_of_the_generated_values() {
             }
             _ => {
                 let preview = png.into_rgba8();
-                let first = map.image.pixels[0];
-                let srgb = |v| crate::color::unorm8(crate::color::linear_to_srgb(v));
-                assert_eq!(preview.get_pixel(0, 0).0, [srgb(first[0]), srgb(first[1]), srgb(first[2]), 255]);
+                // Each texel as the cook stores it.
+                for (texel, pixel) in preview.pixels().zip(&map.image.pixels) {
+                    assert_eq!(texel.0, sapphire_assets::ramp::stored(*pixel));
+                }
             }
         }
     }

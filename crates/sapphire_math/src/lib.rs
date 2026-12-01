@@ -31,7 +31,9 @@
 //! # Color
 //!
 //! [`color`] holds the sRGB transfer functions and OkLab, shared by the runtime (time of day
-//! blends its colors in OkLab) and the pipeline (ramps), so both blend colors the same way.
+//! blends its colors in OkLab), the pipeline (ramps) and the editor (its preview of a ramp's row), so all
+//! blend colors the same way; [`color::exact`] holds the deterministic transfer functions and the texture
+//! cook's byte encoders, which a cook and the editor's preview of it share.
 //!
 //! # Determinism
 //!

@@ -1047,14 +1047,16 @@ pub use mip_streaming::{DEFAULT_MIP_BUDGET, MipStreamingStats};
 pub use raise_staging::{RaiseLanding, RaiseStaging, gate as staging_gate};
 pub use renderer::{
     CHARACTER_PREPASS, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa, PREPASSES, PrepassTargets, RenderError,
-    RenderSettings, RenderStats, Renderer, SCENE_PREPASS, ShaderUpdate, TierBuild, TierRefused, scaled_size,
+    RenderSettings, RenderStats, RenderTimings, Renderer, SCENE_PREPASS, ShaderUpdate, TierBuild,
+    TierRefused, scaled_size,
 };
 pub use sapphire_look::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,
     CloudLight, DirectionalLight, Fog, FogLayer, HeightFog, MAX_FOCUS_BLUR, Nebula, SkyDisc, SkyGradient,
     SkyLayers, UiAtlas, UiDrawList, UiFieldFormat, UiGlyphStats, UiPageState, UiPageUpload, UiQuad, UiRun,
-    UiSource, VfxBend, VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion, VfxFlipbook,
-    VfxFrame, VfxLight, VfxMesh, VfxMeshShape, VfxPattern, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats,
+    UiSource, VfxBend, VfxBound, VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion,
+    VfxFlipbook, VfxFrame, VfxLight, VfxMesh, VfxMeshShape, VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape,
+    VfxSprite, VfxStats,
 };
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};
 pub use shaders::{ShaderError, ShaderFile, ShaderSources};

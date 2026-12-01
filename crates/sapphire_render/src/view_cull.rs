@@ -319,6 +319,19 @@ impl Frustum {
         Self::outside(&self.planes[..4], sphere)
     }
 
+    /// Whether the box from `min` to `max` lies wholly outside (M6 E1, an effect's bound): some plane has all of it
+    /// behind, by its corner farthest along the plane's normal. Never when it isn't finite.
+    pub(crate) fn excludes_box(&self, min: Vec3, max: Vec3) -> bool {
+        let (center, half) = ((min + max) * 0.5, (max - min) * 0.5);
+        self.planes.iter().any(|plane| {
+            let along = plane.xyz().dot(center);
+            let reach = plane.xyz().abs().dot(half);
+            let slack = DISTANCE_SLACK * (along.abs() + reach + plane.w.abs());
+            // False for NaN: a box that isn't finite stays.
+            along + reach + plane.w + slack < 0.0
+        })
+    }
+
     fn outside(planes: &[Vec4], sphere: &Sphere) -> bool {
         let (center, radius) = (sphere.center, sphere.radius);
         let reach = radius * (1.0 + RADIUS_SLACK);

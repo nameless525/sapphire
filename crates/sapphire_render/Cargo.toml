@@ -27,6 +27,8 @@ sapphire_math.workspace = true
 sapphire_reflect.workspace = true
 sapphire_rhi.workspace = true
 sapphire_serialize.workspace = true
+# The effects' view test's CPU reading (M6 E1), a stopwatch (rule R2).
+sapphire_time.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

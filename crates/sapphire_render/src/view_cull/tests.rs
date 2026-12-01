@@ -66,6 +66,31 @@ fn spheres_inside_straddling_and_outside() {
     assert!(!frustum.excludes(&sphere(Vec3::new(0.0, 0.0, 10.0), f32::NAN)));
 }
 
+/// M6 E1: an effect's box is left out only when a side has all of it behind, by its corner farthest along: never
+/// a box a sphere round it would keep but whose corner reaches in, and never one that isn't finite.
+#[test]
+fn boxes_inside_straddling_and_outside() {
+    let frustum = frustum(0.0);
+    let cube = |center: Vec3, half: f32| (center - half, center + half);
+    let excludes = |(min, max): (Vec3, Vec3)| frustum.excludes_box(min, max);
+    assert!(!excludes(cube(Vec3::new(0.0, 0.0, -10.0), 1.0)), "ahead");
+    assert!(!excludes(cube(at([1.2, 0.0], 10.0), 5.0)), "past the right edge, but reaching in");
+    assert!(excludes(cube(at([1.2, 0.0], 10.0), 0.5)), "past it");
+    assert!(excludes(cube(at([0.2, -1.3], 10.0), 0.5)), "below");
+    assert!(excludes(cube(Vec3::new(0.0, 0.0, 10.0), 1.0)), "behind");
+    assert!(!excludes(cube(Vec3::new(0.0, 0.0, 0.5), 1.0)), "round the camera");
+    // A long box, a trail along the view's side: its middle is far out, one end in the view.
+    let (inside, outside) = (at([0.9, 0.0], 10.0), at([3.0, 0.0], 10.0));
+    assert!(!excludes((inside.min(outside), inside.max(outside))), "a trail reaching in");
+    // Its farthest corner, not its middle: a box straddling the side's plane by a corner alone.
+    let past = at([1.0, 0.0], 10.0) + Vec3::new(0.3, 0.0, 0.0);
+    assert!(!excludes(cube(past, 0.31)), "a corner over the side");
+    assert!(excludes(cube(past + Vec3::new(0.5, 0.0, 0.0), 0.31)), "wholly past it");
+    for (min, max) in [(Vec3::NAN, Vec3::ONE), (Vec3::NEG_INFINITY, Vec3::new(1.0, 1.0, 20.0))] {
+        assert!(!excludes((min, max)), "not finite: {min} {max}");
+    }
+}
+
 #[test]
 fn padding_keeps_spheres_within_its_pixels_of_the_edge() {
     let padded = frustum(PAD_PIXELS);

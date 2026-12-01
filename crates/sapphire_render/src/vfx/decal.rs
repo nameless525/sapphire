@@ -78,10 +78,11 @@ const RING: u32 = 1;
 const SECTOR: u32 = 2;
 const LANE: u32 = 3;
 
-/// The least margin past a shape's edge its quad reaches, metres, and its share of the shape's size: room for
-/// the edge's smoothing over a pixel's footprint.
-const MARGIN: f32 = 0.03;
-const MARGIN_SHARE: f32 = 0.02;
+// The least margin past a shape's edge its quad reaches, metres, and its share of the shape's size, and the most
+// noise moves its edge: `sapphire_look`'s, which the effects' bounds read too (M6 E1).
+use sapphire_look::{
+    DECAL_EDGE_MARGIN as MARGIN, DECAL_EDGE_MARGIN_SHARE as MARGIN_SHARE, DECAL_NOISE_SHARE as NOISE_SHARE,
+};
 
 /// A decal (`VfxDecal` in `vfx_decal.wgsl`).
 #[repr(C)]
@@ -147,7 +148,7 @@ impl GpuVfxDecal {
             }
         };
         let extent = checked.size();
-        let noise = if decal.noise.is_finite() { decal.noise.clamp(0.0, extent * 0.25) } else { 0.0 };
+        let noise = if decal.noise.is_finite() { decal.noise.clamp(0.0, extent * NOISE_SHARE) } else { 0.0 };
         let outline = if decal.outline.is_finite() { decal.outline.clamp(0.0, extent * 0.5) } else { 0.0 };
         let margin = Vec2::splat(noise + MARGIN.max(MARGIN_SHARE * extent));
         let (min, max) = checked.bounds();

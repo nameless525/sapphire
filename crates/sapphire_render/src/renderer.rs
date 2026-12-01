@@ -310,6 +310,13 @@ pub struct RenderSettings {
     /// "As built (M6 F4)").
     #[doc(hidden)]
     pub measure_separate_prepasses: bool,
+    /// The effects' view test (M6 E1, `Vfx::test_view`): a live effect whose bound misses the main view draws
+    /// nothing, and a frame whose effects all miss it draws as one with none, with no pass after temporal AA's
+    /// resolve and no display frame. On by default and on every tier; off, set only by a dev sandbox's
+    /// `--effects-view-test off`, restores the path before it, every effect drawn, to price the test. The frame
+    /// is the same to the byte either way: the bound holds everything an effect draws.
+    #[doc(hidden)]
+    pub effects_view_test: bool,
 }
 
 impl RenderSettings {
@@ -383,6 +390,7 @@ impl Default for RenderSettings {
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,
+            effects_view_test: true,
         }
     }
 }
@@ -545,6 +553,14 @@ const SCENE_PREPASS_READ: &str =
 /// surfaces, their outlines and the sky, forward lit. The overlay and the bench time it against
 /// spec §3.3's "Forward opaque" row (3.5 ms on Desktop-Low, 8 ms on Mobile-Low).
 pub const MAIN_PASS: &str = "main";
+
+/// What the renderer's own CPU work took last frame, by span: readings for the bench's CPU table, kept apart from
+/// [`RenderStats`]' counters, which compare exactly (M6 E1; J6 gathers the renderer's other spans here).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderTimings {
+    /// The effects' view test (`Vfx::test_view`), the copy of what it kept included.
+    pub effects_view_test: std::time::Duration,
+}
 
 /// Renderer counters for the stats overlay and Tracy (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3159,6 +3175,15 @@ impl Renderer {
         // built ahead builds now, from the current shader sources.
         let camera = packet.main_view().map(|view| view.camera);
         let sun = camera.zip(self.sky.sun_disc()).and_then(|(camera, disc)| SunOnScreen::new(&camera, disc));
+        // The effects' view test (M6 E1), before anything reads what they draw: each live effect's bound against
+        // the main view's frustum, its sides out by the instances' pad and a pixel more for the jitter (at most
+        // half) and a scene drawn smaller than the last. A frame's size is known only as it records, so the pad's
+        // pixels are the last recorded frame's; before one, a pixel is the whole width and nothing is culled.
+        let effects_view = camera.as_ref().filter(|_| self.settings.effects_view_test).map(|camera| {
+            let pad = view_cull::PAD_PIXELS + 1.0;
+            view_cull::Frustum::new(camera.proj * camera.view, self.stats.scene_size, pad)
+        });
+        self.vfx.test_view(&packet.vfx, effects_view.as_ref());
         // Bends (M5 L6) only where the tier has them and one packs: elsewhere the frame is drawn as if it had
         // none, and post builds and draws its plain composite.
         let bends = self.vfx.bends_draw(&packet.vfx);
@@ -4525,6 +4550,11 @@ impl Renderer {
     /// [`StateChanges::pipelines`](crate::StateChanges::pipelines) split, for the scale lane's walks (M5 X4).
     pub fn pipelines_by_pass(&self) -> [u32; crate::PIPELINE_PASSES.len()] {
         self.counts.pipelines_by_pass()
+    }
+
+    /// What the last [`Self::prepare`]'s timed spans took on the CPU (M6 E1).
+    pub fn timings(&self) -> RenderTimings {
+        RenderTimings { effects_view_test: self.vfx.view_test_time() }
     }
 
     /// Counters from the last [`Self::prepare`] plus pool totals, and the last recorded scene

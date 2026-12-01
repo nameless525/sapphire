@@ -6,7 +6,7 @@
 //! Scenes show linear values as they are (`passthrough`), over a flat grey sky, so each pixel can be
 //! predicted.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use sapphire_assets::material::{
     AnimeCharacterMaterial, CharacterRegion, EnvironmentMaterial, LightSplit, Material, MaterialDocument,
     Outline, Rim, Terminator,
@@ -19,10 +19,11 @@ use sapphire_core::debug_draw::{Color, DebugLine, Depth};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
     BloomParams, CameraData, CharacterBloom, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FramePacket, FramePacketRing, HeightFog,
-    InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings,
-    Renderer, ShaderFile, ShaderSources, ShaderUpdate, SkyGradient, ToneCurve, VfxLight, VfxRibbonPoint,
-    VfxShape, VfxSprite, ViewData, Vignette,
+    CharacterLighting, ColorGrade, DirectionalLight, DistortionResolution, Fog, FogLayer, FramePacket,
+    FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa,
+    PostParams, RenderSettings, Renderer, ShaderFile, ShaderSources, ShaderUpdate, SkyGradient, ToneCurve,
+    VfxBend, VfxBound, VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxFrame, VfxLight, VfxMesh,
+    VfxMeshShape, VfxPattern, VfxRibbonPoint, VfxShape, VfxSprite, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use std::sync::Arc;
@@ -1012,6 +1013,161 @@ fn a_frame_with_no_effects_builds_nothing() {
         harness.render(|_| {});
         assert_eq!(harness.graph.stats().passes, passes, "{path}: no pass");
         assert_eq!(harness.render_pipelines(), pipelines + 1, "{path}");
+    }
+}
+
+/// Writes `effects` into `frame` as `sapphire_vfx` does (M6 E1): each effect's sprites and ribbon points owned by
+/// its place, and each bound round its own.
+fn owned(frame: &mut VfxFrame, effects: &[(&[VfxSprite], &[VfxRibbonPoint])]) {
+    for (place, (sprites, points)) in effects.iter().enumerate() {
+        frame.effects.push(VfxBound::EMPTY);
+        frame.sprites.extend_from_slice(sprites);
+        frame.owners.sprites.extend(sprites.iter().map(|_| place as u16));
+        frame.ribbon_points.extend_from_slice(points);
+        frame.owners.ribbon_points.extend(points.iter().map(|_| place as u16));
+    }
+    frame.bound_effects();
+}
+
+/// The view test's three harnesses (M6 E1): one never drawing an effect, one with the test (the tier's) and one
+/// without it (`effects_view_test` off, the path before), each over the same wall, one frame drawn so the test
+/// knows the frame's size.
+fn view_test_harnesses(settings: RenderSettings) -> [Harness; 3] {
+    let untested = RenderSettings { effects_view_test: false, ..settings };
+    let mut harnesses = [Harness::new(settings), Harness::new(settings), Harness::new(untested)];
+    for harness in &mut harnesses {
+        harness.add_wall(-6.0, Vec3::new(0.05, 0.1, 0.05));
+        harness.render(|_| {});
+    }
+    harnesses
+}
+
+/// M6 E1: effects wholly off screen, one beside the view and one behind the camera with its ribbon, draw nothing:
+/// no sprite or ribbon point, no effects pass after the resolve and no display frame for the resolve to write, the
+/// frame byte for byte one with no effects. Without the test they take their pass and draw the same frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn effects_wholly_off_screen_draw_nothing_and_take_no_pass() {
+    for (path, settings) in paths() {
+        let [mut clean, mut tested, mut untested] = view_test_harnesses(settings);
+        let beside = [dot(Vec3::new(12.0, 0.0, -4.0), 1.0, Vec3::ONE)];
+        let behind = [dot(Vec3::new(0.0, 0.0, 3.0), 1.0, Vec3::ONE)];
+        let trail = strip(2.0, Vec3::ONE, Vec3::ONE);
+        let fill = |packet: &mut FramePacket| owned(&mut packet.vfx, &[(&beside, &[]), (&behind, &trail)]);
+        let none = clean.render(|_| {});
+        let empty = clean.graph.stats();
+        let culled = tested.render(fill);
+        let stats = tested.renderer.stats().vfx;
+        assert_eq!((stats.effects_tested, stats.effects_culled), (2, 2), "{path}");
+        assert!(stats.all_culled(), "{path}");
+        assert_eq!((stats.sprites, stats.ribbon_points, stats.color_draws), (0, 0, 0), "{path}");
+        let graph = tested.graph.stats();
+        assert_eq!(
+            (graph.passes, graph.transients),
+            (empty.passes, empty.transients),
+            "{path}: no effects pass and no display frame"
+        );
+        assert_eq!(culled.pixels, none.pixels, "{path}: as a frame with no effects");
+        let drawn = untested.render(fill);
+        let stats = untested.renderer.stats().vfx;
+        assert_eq!(
+            (stats.effects_tested, stats.sprites, stats.ribbon_points),
+            (0, 2, 2),
+            "{path}: all drawn"
+        );
+        let graph = untested.graph.stats();
+        assert_eq!(graph.passes, empty.passes + u32::from(settings.temporal), "{path}: the pass before E1");
+        assert_eq!(drawn.pixels, none.pixels, "{path}: drawn, they show nowhere");
+    }
+}
+
+/// M6 E1: an effect partly in view draws whole. Its sprite at the frame's edge, its middle past the side but its
+/// quad reaching in, keeps it, its other sprite off screen with it, while another effect wholly off screen is
+/// culled; the frame is the one without the test byte for byte, and the edge's light shows in the last column.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_effect_partly_in_view_draws_whole() {
+    for (path, settings) in paths() {
+        let [_, mut tested, mut untested] = view_test_harnesses(settings);
+        // At 4 m the view's side is at x = 4: this one's middle is 0.3 m past it, its half width 0.5.
+        let edge = dot(Vec3::new(4.3, 0.0, -4.0), 0.5, Vec3::new(0.6, 0.3, 0.1));
+        let gone = dot(Vec3::new(12.0, 0.0, -4.0), 0.5, Vec3::ONE);
+        let elsewhere = dot(Vec3::new(-12.0, 0.0, -4.0), 0.5, Vec3::ONE);
+        let fill =
+            |packet: &mut FramePacket| owned(&mut packet.vfx, &[(&[edge, gone], &[]), (&[elsewhere], &[])]);
+        let (kept, whole) = (tested.render(fill), untested.render(fill));
+        let stats = tested.renderer.stats().vfx;
+        assert_eq!((stats.effects_tested, stats.effects_culled), (2, 1), "{path}");
+        assert!(!stats.all_culled(), "{path}");
+        assert_eq!(stats.sprites, 2, "{path}: the edge's effect whole, the other culled");
+        assert_eq!(kept.pixels, whole.pixels, "{path}: the frame without the test");
+        let (wall, at_edge) = (kept.linear((0, SIDE / 2)), kept.linear((SIDE - 1, SIDE / 2)));
+        assert!(at_edge.x > wall.x + 0.1, "{path}: the edge's light, {at_edge} over {wall}");
+    }
+}
+
+/// M6 E1: an effect wholly off screen with a mesh, a decal and a bend, beside one in view, leaves the frame the
+/// untested renderer draws byte for byte, on both paths with bends on: the test drops all three, so post draws its
+/// plain composite where the untested one draws the distorted one with nothing to bend; the two agree to the byte.
+/// Post's plain fused form at half-resolution bends, the harness's: its other composite variants are equal by reading.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_off_screen_mesh_decal_and_bend_leave_the_frame_as_without_the_test() {
+    for (path, settings) in paths() {
+        let settings = RenderSettings { distortion: DistortionResolution::Half, ..settings };
+        let [_, mut tested, mut untested] = view_test_harnesses(settings);
+        let shown = [dot(Vec3::new(0.0, 0.0, -4.0), 0.5, Vec3::new(0.6, 0.3, 0.1))];
+        let away = Vec3::new(30.0, 0.0, -4.0);
+        let mesh = VfxMesh {
+            shape: VfxMeshShape::Card,
+            position: away,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            additive: 1.0,
+            soft: 1e-3,
+            pattern: VfxPattern::Solid,
+            tiling: Vec2::ONE,
+            scroll: Vec2::ZERO,
+            erosion: None,
+            flipbook: None,
+        };
+        let decal = VfxDecal {
+            shape: VfxDecalShape::Disc { radius: 1.0 },
+            position: away,
+            rotation: Quat::IDENTITY,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            blend: VfxDecalBlend::Light,
+            fill: 1.0,
+            outline: 0.0,
+            body: 1.0,
+            noise: 0.0,
+        };
+        let bend = VfxDistortion { mesh, bend: VfxBend::Outward, strength: 0.5 };
+        let fill = |packet: &mut FramePacket| {
+            let frame = &mut packet.vfx;
+            frame.effects.extend([VfxBound::EMPTY; 2]);
+            frame.sprites.extend_from_slice(&shown);
+            frame.owners.sprites.push(0);
+            frame.meshes.push(mesh);
+            frame.owners.meshes.push(1);
+            frame.decals.push(decal);
+            frame.owners.decals.push(1);
+            frame.distortions.push(bend);
+            frame.owners.distortions.push(1);
+            frame.bound_effects();
+        };
+        let (kept, whole) = (tested.render(fill), untested.render(fill));
+        let stats = tested.renderer.stats().vfx;
+        assert_eq!((stats.effects_tested, stats.effects_culled), (2, 1), "{path}");
+        assert_eq!((stats.sprites, stats.meshes, stats.decals, stats.distortions), (1, 0, 0, 0), "{path}");
+        let drawn = untested.renderer.stats().vfx;
+        assert_eq!((drawn.sprites, drawn.meshes, drawn.decals, drawn.distortions), (1, 1, 1, 1), "{path}");
+        assert!(untested.renderer.stats().post.distortion, "{path}: untested, the distorted composite drew");
+        assert!(!tested.renderer.stats().post.distortion, "{path}: tested, the plain composite drew");
+        assert_eq!(kept.pixels, whole.pixels, "{path}: the frame without the test");
     }
 }
 

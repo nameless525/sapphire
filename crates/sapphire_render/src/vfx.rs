@@ -97,7 +97,7 @@ mod pixels;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use sapphire_look::{VfxFrame, VfxLight, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
+use sapphire_look::{VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
 use sapphire_rhi::{TransientDesc, wgpu};
 
 use crate::CameraData;
@@ -109,6 +109,7 @@ use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
+use crate::view_cull::Frustum;
 use decal::{DecalDraw, DecalGpu, DecalPipelines, DecalUpload, VfxDecals};
 use distortion::{
     DistortionDraw, DistortionPipeline, DistortionResolution, DistortionUpload, VfxDistortions,
@@ -166,6 +167,12 @@ pub struct VfxRenderStats {
     pub color_draws: u32,
     /// Whether they draw after temporal AA's resolve, in [`PASS`], rather than in the main pass.
     pub after_resolve: bool,
+    /// Live effects the last prepared frame tested against the main view (M6 E1, `Vfx::test_view`): those with
+    /// anything to draw. 0 with the test off (`RenderSettings::effects_view_test`), with no main view, and for a
+    /// frame written with no bounds.
+    pub effects_tested: u32,
+    /// Of them, those wholly outside the main view, which drew nothing: no sprite, ribbon, mesh, decal or bend.
+    pub effects_culled: u32,
     /// The pixels the last recorded frame's sprites and ribbons shade, every layer counted (M6 B5, the `pixels`
     /// module): their quads' area through the view, cut to the frame, at the size they draw at. An estimate of the
     /// effects' fill, with no depth test and no mask draw; 0 on a frame with none, one prepared and not recorded,
@@ -173,6 +180,14 @@ pub struct VfxRenderStats {
     pub pixels: u64,
     /// What the simulation reported with the frame.
     pub simulation: VfxStats,
+}
+
+impl VfxRenderStats {
+    /// Whether the last prepared frame had live effects and the view test culled every one (M6 E1): it drew no
+    /// effect, so under temporal AA it had no pass after the resolve and no display frame.
+    pub fn all_culled(&self) -> bool {
+        self.effects_tested > 0 && self.effects_culled == self.effects_tested
+    }
 }
 
 /// A quad (`VfxSprite` in `vfx.wgsl`).
@@ -298,6 +313,17 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], packed: &mut Vec<GpuVfxRibbonPo
     if let Some(last) = packed.last_mut() {
         last.ends = 1;
     }
+}
+
+/// Appends to `out` those of `items` whose effect the view test saw (M6 E1, [`Vfx::test_view`]), in their order:
+/// all of them where `owners` doesn't match them, and any whose owner is past the effects.
+fn keep<T: Copy>(items: &[T], owners: &[u16], seen: &[bool], out: &mut Vec<T>) {
+    let Some(owners) = VfxOwners::of(owners, items.len()) else {
+        out.extend_from_slice(items);
+        return;
+    };
+    let shown = |owner: u16| seen.get(usize::from(owner)).copied().unwrap_or(true);
+    out.extend(items.iter().zip(owners).filter(|&(_, &owner)| shown(owner)).map(|(item, _)| *item));
 }
 
 /// What [`plan_color_draws`] works in, kept across frames so a warm frame allocates nothing.
@@ -908,6 +934,14 @@ pub(crate) struct Vfx {
     /// The share of the frame the prepared sprites and ribbons shade (the `pixels` module), which the record
     /// turns into [`VfxRenderStats::pixels`] at the size they draw at.
     screen_share: f64,
+    /// This frame's view test (M6 E1, [`Self::test_view`]): whether each of the frame's effects meets the main view,
+    /// and the frame without those it culled, which stands for the frame when `culled` says so.
+    seen: Vec<bool>,
+    kept: VfxFrame,
+    culled: bool,
+    /// What the last view test took on the CPU, the copy of what it kept included (M6 E1): a reading, kept apart
+    /// from the counters (`RenderTimings`).
+    view_test: std::time::Duration,
     stats: VfxRenderStats,
 }
 
@@ -945,6 +979,10 @@ impl Vfx {
             emissive: 1.0,
             mask_read: false,
             screen_share: 0.0,
+            seen: Vec::new(),
+            kept: VfxFrame::default(),
+            culled: false,
+            view_test: std::time::Duration::ZERO,
             stats: VfxRenderStats { after_resolve, ..VfxRenderStats::default() },
         }
     }
@@ -988,7 +1026,60 @@ impl Vfx {
     /// prepare, so a frame whose bends were all rejected (a transform that isn't finite) draws the plain
     /// composite, the one post then builds.
     pub(crate) fn bends_draw(&self, frame: &VfxFrame) -> bool {
-        self.distortions.draw(&frame.distortions)
+        self.distortions.draw(&self.drawn(frame).distortions)
+    }
+
+    /// The view test (M6 E1): each of `frame`'s live effects whose bound (`VfxFrame::effects`) lies wholly outside
+    /// `view`, the main view's frustum, contributes nothing to this frame, no sprite, ribbon, mesh, decal or bend,
+    /// in [`Self::bends_draw`] and [`Self::prepare`] alike, which the renderer calls after it. A frame whose effects
+    /// are all culled draws as one with none: no pass after the resolve, so no display frame (M6 F6's predicate).
+    /// What it keeps keeps its order, so the effects in view draw exactly as they would with the rest beside
+    /// them. `None` tests nothing: today's path, with no copy. Things no effect owns (a frame written by hand, a
+    /// list a caller cleared after writing it) always stay. Allocates nothing once its lists have held as much.
+    pub(crate) fn test_view(&mut self, frame: &VfxFrame, view: Option<&Frustum>) {
+        profiling::scope!("Vfx::test_view");
+        let stopwatch = sapphire_time::Stopwatch::start();
+        self.test_view_untimed(frame, view);
+        self.view_test = stopwatch.elapsed();
+    }
+
+    /// What the last [`Self::test_view`] took on the CPU.
+    pub(crate) fn view_test_time(&self) -> std::time::Duration {
+        self.view_test
+    }
+
+    /// [`Self::test_view`], untimed.
+    fn test_view_untimed(&mut self, frame: &VfxFrame, view: Option<&Frustum>) {
+        self.culled = false;
+        self.seen.clear();
+        self.stats.effects_tested = 0;
+        self.stats.effects_culled = 0;
+        let Some(view) = view else { return };
+        for bound in &frame.effects {
+            let draws = !bound.is_empty();
+            // A bound that isn't finite is never culled: it holds a size the renderer would draw without end.
+            let seen = !draws || !bound.is_finite() || !view.excludes_box(bound.min, bound.max);
+            self.stats.effects_tested += u32::from(draws);
+            self.stats.effects_culled += u32::from(!seen);
+            self.seen.push(seen);
+        }
+        if self.stats.effects_culled == 0 {
+            return;
+        }
+        self.culled = true;
+        let (kept, owners, seen) = (&mut self.kept, &frame.owners, self.seen.as_slice());
+        kept.clear();
+        keep(&frame.sprites, &owners.sprites, seen, &mut kept.sprites);
+        keep(&frame.ribbon_points, &owners.ribbon_points, seen, &mut kept.ribbon_points);
+        keep(&frame.meshes, &owners.meshes, seen, &mut kept.meshes);
+        keep(&frame.decals, &owners.decals, seen, &mut kept.decals);
+        keep(&frame.distortions, &owners.distortions, seen, &mut kept.distortions);
+        kept.stats = frame.stats;
+    }
+
+    /// What this frame draws of `frame`: what the view test kept of it, or all of it.
+    fn drawn<'a>(&'a self, frame: &'a VfxFrame) -> &'a VfxFrame {
+        if self.culled { &self.kept } else { frame }
     }
 
     /// Which parts' pipelines are built, and whether a mask's is: what effects of another tier build before
@@ -1091,6 +1182,9 @@ impl Vfx {
     /// ribbons, the meshes' only for meshes, the decals' only for decals, the bends' only for bends on a tier with
     /// them. `exposure` is the frame's multiplier,
     /// and `mask` whether post reads scene color's alpha. Empty, it costs this call alone.
+    ///
+    /// It draws what [`Self::test_view`] kept of `frame` this frame, and builds for the whole of it, so an effect
+    /// the test culled finds its pipelines built as it comes into view, as it would have without the test.
     pub(crate) fn prepare(
         &mut self,
         frame: &VfxFrame,
@@ -1101,6 +1195,22 @@ impl Vfx {
         on: BuildOn,
     ) {
         profiling::scope!("Vfx::prepare");
+        let kept = std::mem::take(&mut self.kept);
+        let drawn = if self.culled { &kept } else { frame };
+        self.prepare_drawn(frame, drawn, camera, (exposure, mask), sources, on);
+        self.kept = kept;
+    }
+
+    /// [`Self::prepare`], building for `frame` and drawing `drawn`.
+    fn prepare_drawn(
+        &mut self,
+        frame: &VfxFrame,
+        drawn: &VfxFrame,
+        camera: Option<&CameraData>,
+        (exposure, mask): (f32, bool),
+        sources: &ShaderSources,
+        on: BuildOn,
+    ) {
         self.sprites.clear();
         self.points.clear();
         self.order.clear();
@@ -1129,23 +1239,25 @@ impl Vfx {
             self.distortions.forget_depth();
             return;
         };
-        let parts = VfxParts {
+        let bends = self.distortions.resolution().any();
+        let parts_of = |frame: &VfxFrame| VfxParts {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
             meshes: !frame.meshes.is_empty(),
             decals: !frame.decals.is_empty(),
-            distortion: !frame.distortions.is_empty() && self.distortions.resolution().any(),
+            distortion: !frame.distortions.is_empty() && bends,
             mask,
         };
-        self.build(sources, parts, on);
+        let (built, parts) = (parts_of(frame), parts_of(drawn));
+        self.build(sources, built, on);
         self.emissive = 1.0 / exposure.max(1e-6);
         self.mask_read = mask;
         if parts.sprites {
-            self.prepare_sprites(frame, camera);
+            self.prepare_sprites(drawn, camera);
         } else if let Some(gpu) = &mut self.gpu {
             gpu.depth_groups = CachedBindGroup::default();
         }
         if parts.meshes {
-            self.meshes.prepare(&frame.meshes, camera, &self.device, &self.queue);
+            self.meshes.prepare(&drawn.meshes, camera, &self.device, &self.queue);
             self.stats.meshes = self.meshes.count();
             self.stats.rejected += self.meshes.rejected;
             self.stats.bytes += self.meshes.bytes();
@@ -1153,13 +1265,13 @@ impl Vfx {
             self.meshes.forget_depth();
         }
         if parts.decals {
-            self.decals.prepare(&frame.decals, &self.device, &self.queue);
+            self.decals.prepare(&drawn.decals, &self.device, &self.queue);
             self.stats.decals = self.decals.count();
             self.stats.rejected += self.decals.rejected;
             self.stats.bytes += self.decals.bytes();
         }
         if parts.distortion {
-            self.distortions.prepare(&frame.distortions, camera, &self.device, &self.queue);
+            self.distortions.prepare(&drawn.distortions, camera, &self.device, &self.queue);
             self.stats.distortions = self.distortions.count();
             self.stats.rejected += self.distortions.rejected;
             self.stats.bytes += self.distortions.bytes();
@@ -1881,5 +1993,96 @@ mod tests {
     fn a_list_cut_short_still_ends() {
         let points = ribbon("ooooo|");
         assert_eq!(stretches(&points[..3]), [(0, 1), (1, 2)]);
+    }
+
+    /// M6 E1: every corner `vfx.wgsl`'s `vfx_sprite_vertex` places, from the sprite as the renderer packs it, lies in
+    /// the box `VfxBound::hold_sprite` gives its effect, facing the camera turned any way or stretched along any
+    /// axis, seen from anywhere. The corners are worked out here as the shader does, and the shader's lines are held
+    /// to these: a change to how a sprite's corners lie (a size multiplier, a wobble) fails here until the bound
+    /// holds it again.
+    #[test]
+    fn every_corner_the_sprite_vertex_places_lies_in_its_effects_bound() {
+        use glam::{EulerRot, Quat, Vec2};
+        // `vfx_clip` and `vfx_sprite_vertex` up to its clip position, as one block each: any edit to where a sprite's
+        // corners land (a line added, a size multiplier, a wobble, another facing) fails here until the bound is
+        // checked against it and these copies follow.
+        const CLIP: &str = r#"fn vfx_clip(world: vec3<f32>) -> vec4<f32> {
+    if VFX_AFTER_RESOLVE {
+        return view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
+    }
+    return view.clip_from_world * vec4<f32>(world, 1.0);
+}"#;
+        const VERTEX: &str = r#"fn vfx_sprite_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
+    let sprite = vfx_sprites[index];
+    let local = (corner * 2.0 - 1.0) * vec2<f32>(sprite.half_width, sprite.half_length);
+    // The camera's axes in the world: the view matrix's rows.
+    let v = view.view_from_world;
+    let right = vec3<f32>(v[0].x, v[1].x, v[2].x);
+    let up = vec3<f32>(v[0].y, v[1].y, v[2].y);
+    var world: vec3<f32>;
+    if all(sprite.axis == vec3<f32>(0.0)) {
+        let c = cos(sprite.rotation);
+        let s = sin(sprite.rotation);
+        world = sprite.position + right * (c * local.x - s * local.y) + up * (s * local.x + c * local.y);
+    } else {
+        // Its length along the axis, its width turned as far toward the camera as that leaves.
+        let along = safe_normalize(sprite.axis);
+        let side = safe_normalize(cross(along, view.position.xyz - sprite.position));
+        world = sprite.position + side * local.x + along * local.y;
+    }
+    var color = sprite.color * vfx.emissive;
+    if (sprite.flags & VFX_LIT) != 0u {
+        color = sprite.color * (ambient_light(vec3<f32>(0.0, 0.5, 0.0)) + frame.sun_radiance.rgb * VFX_LIT_KEY);
+    }
+    var out: VfxVaryings;
+    out.clip_position = vfx_clip(world);"#;
+        let shader = include_str!("../shaders/vfx.wgsl");
+        for (name, block) in [("vfx_clip", CLIP), ("vfx_sprite_vertex", VERTEX)] {
+            assert!(
+                shader.contains(block),
+                "`vfx.wgsl`'s `{name}` changed: check `VfxBound::hold_sprite` still holds every corner it places, \
+                 then copy it here"
+            );
+        }
+        let eyes = [Vec3::new(5.0, 1.0, 4.0), Vec3::new(-3.0, 9.0, -2.0), Vec3::new(1.0, 2.0, 30.0)];
+        for (index, (width, length)) in
+            [(0.3, 0.4), (0.0, 1.0), (2.0, 0.01), (-1.0, 0.5)].into_iter().enumerate()
+        {
+            for step in 0..24 {
+                let angle = step as f32 * std::f32::consts::TAU / 24.0;
+                let axis =
+                    if step % 2 == 0 { Vec3::ZERO } else { Vec3::new(angle.cos(), 0.7, angle.sin()) * 3.0 };
+                let source = VfxSprite {
+                    position: Vec3::new(1.0, 2.0, -3.0),
+                    axis,
+                    rotation: angle,
+                    half_width: width,
+                    half_length: length,
+                    ..sprite()
+                };
+                let packed = GpuVfxSprite::new(&source).expect("packed");
+                let mut bound = sapphire_look::VfxBound::EMPTY;
+                bound.hold_sprite(&source);
+                let turn = Quat::from_euler(EulerRot::YXZ, angle, angle * 0.5, angle * 0.25);
+                let (right, up) = (turn * Vec3::X, turn * Vec3::Y);
+                let position = Vec3::from(packed.position);
+                for eye in eyes {
+                    for corner in [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE] {
+                        let local = (corner * 2.0 - 1.0) * Vec2::new(packed.half_width, packed.half_length);
+                        let world = if Vec3::from(packed.axis) == Vec3::ZERO {
+                            let (s, c) = packed.rotation.sin_cos();
+                            position + right * (c * local.x - s * local.y) + up * (s * local.x + c * local.y)
+                        } else {
+                            let along = Vec3::from(packed.axis).normalize_or_zero();
+                            let side = along.cross(eye - position).normalize_or_zero();
+                            position + side * local.x + along * local.y
+                        };
+                        let inside =
+                            world.cmpge(bound.min - 1e-4).all() && world.cmple(bound.max + 1e-4).all();
+                        assert!(inside, "sprite {index}, step {step}: {world} outside {bound:?}");
+                    }
+                }
+            }
+        }
     }
 }

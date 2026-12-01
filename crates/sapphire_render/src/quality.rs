@@ -529,6 +529,7 @@ impl QualityTier {
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,
+            effects_view_test: true,
         }
     }
 

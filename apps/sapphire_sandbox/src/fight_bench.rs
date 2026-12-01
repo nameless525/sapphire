@@ -350,7 +350,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 41] = [
+const ROWS: [Row; 43] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -385,6 +385,11 @@ const ROWS: [Row; 41] = [
     cpu_row("texture coverage", |t| Some(t.timed.coverage), UNBUDGETED),
     // Of `render`, the effects' view test and the copy of what it kept (M6 E1).
     cpu_row("effects view test", |t| Some(t.timed.effects_view_test), UNBUDGETED),
+    // Of `render`, the renderer's bookkeeping (M6 J6): the frame graph's compile, in `record`, every frame whose
+    // graph ran; and the draw list's rebuild, in `prepare`, read only on the frames that rebuilt it, as `zone
+    // prefetch` is, so its samples are the rebuilds and its p95 a rebuild's. Their sizes are in `--bench-trace`.
+    cpu_row("graph compile", |t| t.timed.graph_compile, UNBUDGETED),
+    cpu_row("draw list", |t| (!t.timed.draw_list.is_zero()).then_some(t.timed.draw_list), UNBUDGETED),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),
@@ -1381,9 +1386,16 @@ const ON_CORE_COLUMNS: &str = ",cpu_on_core,record_on_core,wait_on_core";
 /// keeps its own.
 const EFFECT_COLUMNS: &str = ",effect_pixels,effects_view_test,effects_tested,effects_culled";
 
+/// The renderer's bookkeeping (M6 J6), last, so every reader by position keeps its own: the frame graph's compile
+/// in µs and its passes run and culled and its transients, all 0 on a frame whose graph never ran
+/// (`--draw-every`'s lost frames), then the draw list's rebuild in µs (0.0 on a frame that kept the list) and its
+/// rebuilds so far, which step on a frame that rebuilt it. The worst `render` frame's split reads here.
+const BOOKKEEPING_COLUMNS: &str =
+    ",graph_compile,graph_passes,graph_culled,graph_transients,draw_list,draw_list_builds";
+
 /// `--bench-trace`'s whole header.
 fn trace_header() -> String {
-    format!("{TRACE_HEADER}{}{ON_CORE_COLUMNS}{EFFECT_COLUMNS}", counts::TRACE_COLUMNS)
+    format!("{TRACE_HEADER}{}{ON_CORE_COLUMNS}{EFFECT_COLUMNS}{BOOKKEEPING_COLUMNS}", counts::TRACE_COLUMNS)
 }
 
 /// One frame's line of `--bench-trace`'s file.
@@ -1496,6 +1508,14 @@ fn trace_line_into(frame: &Traced, line: &mut String) {
     let c = &frame.counted;
     let view_test = frame.timed.effects_view_test.as_secs_f64() * 1e6;
     let _ = write!(line, ",{},{view_test:.1},{},{}", c.effect_pixels, c.effects_tested, c.effects_culled);
+    let timed = &frame.timed;
+    let compile = timed.graph_compile.unwrap_or_default().as_secs_f64() * 1e6;
+    let draw_list = timed.draw_list.as_secs_f64() * 1e6;
+    let _ = write!(
+        line,
+        ",{compile:.1},{},{},{},{draw_list:.1},{}",
+        c.graph_passes, c.graph_culled, c.graph_transients, c.draw_list_builds
+    );
 }
 
 #[cfg(test)]
@@ -2032,14 +2052,14 @@ mod tests {
         assert!(line.starts_with("cpu,0,0,12,1,345.0,"), "{line}");
     }
 
-    /// The thread's CPU time is the three columns after every older one (M6 B3), empty where the OS doesn't say, and
-    /// the effects' pixels the last (M6 B5).
+    /// The thread's CPU time is the three columns after every older one (M6 B3), empty where the OS doesn't say, then
+    /// the effects' pixels (M6 B5) and view test (M6 E1), then the renderer's bookkeeping, last (M6 J6).
     #[test]
-    fn a_trace_line_ends_with_the_threads_cpu_time_and_the_effects_pixels() {
+    fn a_trace_line_ends_with_the_threads_cpu_time_the_effects_and_the_bookkeeping() {
         let header = trace_header();
         assert!(
             header.starts_with(TRACE_HEADER)
-                && header.ends_with(&format!("{ON_CORE_COLUMNS}{EFFECT_COLUMNS}"))
+                && header.ends_with(&format!("{ON_CORE_COLUMNS}{EFFECT_COLUMNS}{BOOKKEEPING_COLUMNS}"))
         );
         let mut frame = traced(12, 345);
         frame.cpu_on_core = Some(Duration::from_micros(300));
@@ -2047,9 +2067,36 @@ mod tests {
         frame.counted.effect_pixels = 51_840;
         frame.timed.effects_view_test = Duration::from_nanos(2_500);
         (frame.counted.effects_tested, frame.counted.effects_culled) = (3, 1);
+        frame.timed.graph_compile = Some(Duration::from_nanos(18_300));
+        (frame.counted.graph_passes, frame.counted.graph_culled, frame.counted.graph_transients) =
+            (31, 4, 12);
+        frame.timed.draw_list = Duration::from_micros(40);
+        frame.counted.draw_list_builds = 7;
         let line = trace_line(&frame);
-        assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1"), "{line}");
-        assert!(trace_line(&traced(12, 345)).ends_with(",,,0,0.0,0,0"));
+        assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1,18.3,31,4,12,40.0,7"), "{line}");
+        assert!(trace_line(&traced(12, 345)).ends_with(",,,0,0.0,0,0,0.0,0,0,0,0.0,0"));
+    }
+
+    /// The draw list's row reads only the frames that rebuilt it (M6 J6), so its samples are the rebuilds and its
+    /// percentiles a rebuild's; the graph's compile reads every frame whose graph ran, and none that `--draw-every`
+    /// lost, whose trace column reads 0.0.
+    #[test]
+    fn the_draw_list_row_reads_only_rebuild_frames_and_the_compile_only_run_graphs() {
+        let row = |name: &str| ROWS.iter().find(|row| row.name == name).expect("a row");
+        let (draw_list, compile) = (row("draw list"), row("graph compile"));
+        let mut kept = traced(12, 345);
+        kept.timed.graph_compile = Some(Duration::from_micros(3));
+        assert_eq!((draw_list.read)(&kept), None, "a frame that kept the list is no sample");
+        assert_eq!((compile.read)(&kept), Some(Duration::from_micros(3)));
+        let rebuilt =
+            Traced { timed: counts::Timed { draw_list: Duration::from_micros(150), ..kept.timed }, ..kept };
+        assert_eq!((draw_list.read)(&rebuilt), Some(Duration::from_micros(150)));
+        let lost = Traced { timed: counts::Timed { graph_compile: None, ..kept.timed }, ..kept };
+        assert_eq!((compile.read)(&lost), None, "a lost frame's graph never compiled");
+        let header = trace_header();
+        let column =
+            header.split(',').position(|name| name == "graph_compile").expect("a graph_compile column");
+        assert_eq!(trace_line(&lost).split(',').nth(column), Some("0.0"));
     }
 
     /// The trace's `gpu_end` column holds the frame's end on the GPU's clock in µs, and is empty untimed (M5 Z2).

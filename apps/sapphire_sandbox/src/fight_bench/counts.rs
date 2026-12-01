@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use sapphire_assets::{AssetBudgets, AssetKind, AssetStats};
 use sapphire_platform::CoreKind;
+use sapphire_render::graph::GraphStats;
 use sapphire_render::{FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges};
 use sapphire_stage::TextureStreamingStats;
 
@@ -188,6 +189,14 @@ pub(crate) struct Counted {
     pub effects_culled: u32,
     pub effect_frames: u32,
     pub effect_frames_all_culled: u32,
+    /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
+    /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
+    /// (`Stage::lose_frames`), and the draw list's rebuilds so far (`RenderStats::draw_list_builds`), which step on
+    /// a frame that rebuilt it.
+    pub graph_passes: u32,
+    pub graph_culled: u32,
+    pub graph_transients: u32,
+    pub draw_list_builds: u32,
     /// Ragdolls (M6 A10, `AnimStats`): those held against the tier's cap, asleep or awake, the requests the
     /// cap refused, the drops ended after too long in the air, and the stepping's work: sub-steps run,
     /// contacts held and joint solves, all told; and what the solver had no room for (pairs, contacts and
@@ -217,7 +226,15 @@ impl Counted {
     /// which of a zone's ambient characters stood (`Scene::ambient_stats`), and the pipelines its renderer's
     /// mesh passes set, by pass.
     pub(super) fn with_stage(self, stage: &Stage) -> Self {
-        Self { pipelines_by_pass: stage.renderer.pipelines_by_pass(), ..self.with_scene(&stage.scene) }
+        // A lost frame's graph never ran, so the executor still holds the last one's.
+        let graph = if stage.lose_frames { GraphStats::default() } else { stage.graph.stats() };
+        Self {
+            pipelines_by_pass: stage.renderer.pipelines_by_pass(),
+            graph_passes: graph.passes,
+            graph_culled: graph.culled,
+            graph_transients: graph.transients,
+            ..self.with_scene(&stage.scene)
+        }
     }
 
     /// These counts with `scene`'s own in its last frame (as [`Self::with_stage`]), for the overlay's
@@ -343,6 +360,7 @@ impl Counted {
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
             effect_frames_all_culled: u32::from(render.vfx.all_culled()),
+            draw_list_builds: render.draw_list_builds,
             ..Self::default()
         }
     }
@@ -359,16 +377,24 @@ pub(crate) struct Timed {
     pub coverage: Duration,
     /// The effects' view test (M6 E1, `RenderTimings::effects_view_test`): the CPU table's `effects view test`.
     pub effects_view_test: Duration,
+    /// The renderer's bookkeeping (M6 J6, `RenderTimings`): the frame graph's compile, `None` on a frame whose
+    /// graph never ran (`Stage::lose_frames`), and the draw list's rebuild, zero on a frame that kept the list. The
+    /// CPU table's `graph compile` and `draw list`, each leaving out the frames it has nothing for.
+    pub graph_compile: Option<Duration>,
+    pub draw_list: Duration,
 }
 
 impl Timed {
     /// A frame's readings: the texture streamer's `streaming`, and the stage's renderer's spans in its last frame.
     pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage) -> Self {
+        let timings = stage.renderer.timings(&stage.graph);
         Self {
             streaming: streaming.time,
             raising: streaming.raising,
             coverage: streaming.coverage_time,
-            effects_view_test: stage.renderer.timings(&stage.graph).effects_view_test,
+            effects_view_test: timings.effects_view_test,
+            graph_compile: (!stage.lose_frames).then_some(timings.graph_compile),
+            draw_list: timings.draw_list,
         }
     }
 

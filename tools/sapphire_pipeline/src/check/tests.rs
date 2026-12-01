@@ -583,6 +583,65 @@ fn a_zone_s_bad_atmosphere_volume_is_refused_by_its_field() {
     assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
 }
 
+/// A zone's layers (M6 T8b) are read and appended as a cook appends them: one that can't be read, one outside the
+/// content tree, one named twice, one that isn't a layer, one sharing an ID with the zone and one naming colliders the
+/// zone has none of are each refused by the zone's field naming the layer, and a zone whose layers are good passes.
+#[test]
+fn a_zone_s_bad_layer_is_refused_by_the_field_naming_it() {
+    let tree = Tree::new("zone_layers");
+    let prefab = "1ff3290e-5fa9-4f61-b891-2ca6d76b285f";
+    let layer = |data: &str| format!(r#"(type: "sapphire::zone::ZoneLayer", version: 1, data: ({data}))"#);
+    let placement = |id: &str, more: &str| format!(r#"placements: [(id: "{id}", prefab: "{prefab}"{more})]"#);
+    let write = |relative: &str, text: &str| {
+        let path = tree.root().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("zones/dressing/good.zonelayer.ron", &layer(&placement("good", "")));
+    write("zones/dressing/taken.zonelayer.ron", &layer(&placement("taken", "")));
+    write("zones/dressing/claims.zonelayer.ron", &layer(&placement("claims", r#", colliders: ["wall"]"#)));
+    write("zones/dressing/spawners.zonelayer.ron", &layer("spawners: []"));
+    let text = |layers: &str| {
+        format!(
+            r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0),
+                lights: [(id: "taken", position: (0.0, 2.0, 0.0), color: (1.0, 1.0, 1.0), intensity: 1.0, range: 4.0)],
+                layers: [{layers}]))"#
+        )
+    };
+    let importer = || ImportSettings::Zone(zone::ZoneSettings::default());
+    for (name, layers) in [
+        ("claims", r#""dressing/claims.zonelayer.ron""#),
+        ("good", r#""dressing/good.zonelayer.ron""#),
+        ("missing", r#""dressing/good.zonelayer.ron", "dressing/gone.zonelayer.ron""#),
+        ("outside", r#""../../outside.zonelayer.ron""#),
+        ("spawners", r#""dressing/spawners.zonelayer.ron""#),
+        ("taken", r#""dressing/taken.zonelayer.ron""#),
+        ("twice", r#""dressing/good.zonelayer.ron", "./dressing/good.zonelayer.ron""#),
+    ] {
+        tree.source(&format!("zones/{name}.zone.ron"), text(layers).as_bytes(), importer(), None);
+    }
+
+    let report = tree.check();
+    let zones: Vec<(&str, &str)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::ZoneDocument)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    let expected = [
+        ("zones/claims.zone.ron", "`layers[0]`", "`placements[0].colliders`"),
+        ("zones/missing.zone.ron", "`layers[1]`", "can't be read"),
+        ("zones/outside.zone.ron", "`layers[0]`", "outside the content tree"),
+        ("zones/spawners.zone.ron", "`layers[0]`", "spawners"),
+        ("zones/taken.zone.ron", "`layers[0]`", "the zone's `lights[0]`"),
+        ("zones/twice.zone.ron", "`layers[1]`", "is `layers[0]` too"),
+    ];
+    assert_eq!(zones.len(), expected.len(), "{report}");
+    for (&(source, message), (want, field, says)) in zones.iter().zip(expected) {
+        assert_eq!(source, want);
+        assert!(message.contains(field) && message.contains(says), "{source}: {message}");
+    }
+    assert!(report.failures().all(|finding| finding.rule == Rule::ZoneDocument), "{report}");
+}
+
 /// A zone's sounds (M6 U7) with a field out of range, or one it doesn't know, are refused by their field as the cook
 /// refuses them, and a zone with good ones passes.
 #[test]

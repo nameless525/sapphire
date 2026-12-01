@@ -129,8 +129,14 @@ impl ZoneDocument {
 
 /// Whether every entry has an ID and no two have one, naming the field of the first that doesn't.
 pub(crate) fn check(document: &ZoneDocument) -> Result<(), ZoneError> {
+    check_ids(document.ids())
+}
+
+/// Whether each of `ids`, a document's entries' IDs by their list and place, is an ID and no two are one, naming the
+/// field of the first that isn't: a zone's, or a layer's alone (M6 T8b).
+pub(crate) fn check_ids<'a>(ids: impl Iterator<Item = (IdList, usize, &'a str)>) -> Result<(), ZoneError> {
     let mut seen: BTreeMap<&str, (IdList, usize)> = BTreeMap::new();
-    for (list, index, id) in document.ids() {
+    for (list, index, id) in ids {
         let field = format!("{}[{index}].id", list.field());
         check_name(id).map_err(|problem| {
             let problem = format!("{problem}: every entry has an ID, and a version 2 document writes each");

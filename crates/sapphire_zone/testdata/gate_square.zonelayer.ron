@@ -1,0 +1,35 @@
+// A layer of a zone (M6 T8b) for the document crate's fuzz and merge tests: the Lantern Ward's Gate Square, its
+// prefabs, its hall, walls and tower, and its lamps, as a team dressing the square would hold them. No zone names it.
+(
+    type: "sapphire::zone::ZoneLayer",
+    version: 1,
+    data: (
+        placements: [
+            // The square's planter and tree, its posts and benches.
+            (id: "placement-0", prefab: "4cfab13e-03f6-510a-a602-42b5d283b055", at: (0.0, 0.0, -1.0), colliders: ["hub_planter_0", "hub_tree_0"]),  // the square's middle
+            (id: "placement-1", prefab: "af2f1cd1-c1f9-574d-a352-b37c79fc7a2c", at: (-12.0, 0.0, -13.0), colliders: ["hub_post_0"]),
+            (id: "placement-2", prefab: "af2f1cd1-c1f9-574d-a352-b37c79fc7a2c", at: (12.0, 0.0, -13.0), colliders: ["hub_post_1"]),
+            (id: "placement-3", prefab: "af2f1cd1-c1f9-574d-a352-b37c79fc7a2c", at: (-12.0, 0.0, 11.0), colliders: ["hub_post_2"]),
+            (id: "placement-4", prefab: "af2f1cd1-c1f9-574d-a352-b37c79fc7a2c", at: (12.0, 0.0, 11.0), colliders: ["hub_post_3"]),
+            (id: "placement-5", prefab: "b57f3c06-ad69-5032-a299-57102316fb31", at: (-8.0, 0.0, 6.0), turn: 90.0, colliders: ["hub_bench_0"]),
+            (id: "placement-6", prefab: "b57f3c06-ad69-5032-a299-57102316fb31", at: (8.0, 0.0, 6.0), turn: -90.0, colliders: ["hub_bench_1"]),
+        ],
+        instances: [
+            // The ground, the temple's terrace, and the square's south side.
+            (id: "instance-0", mesh: "647df39a-fa8f-5b16-810d-a619ee7cf3fd", at: (0.0, 0.0, 0.0), backdrop: true),  // the ground
+            (id: "instance-1", mesh: "7473cf64-a03c-557e-ac3e-70923265678b", at: (0.0, 0.0, -108.0), colliders: ["court_terrace_0", "court_terrace_rail_0", "court_terrace_rail_1"]),  // the temple's terrace
+            (id: "instance-2", mesh: "201102c1-641c-5c7c-afd0-b7f77dcddc5f", at: (-14.8, 0.0, 23.6), turn: 180.0, colliders: ["hub_hall_0"]),
+            (id: "instance-3", mesh: "01ede0b5-3cc2-542f-af81-04d705f4997a", at: (-8.1, 0.0, 20.0), turn: 180.0, colliders: ["hub_wall_0"]),
+            (id: "instance-4", mesh: "b5cc10bc-48af-5601-8f81-5cc0deaac299", at: (-4.7, 0.0, 20.0), turn: 180.0, colliders: ["hub_wall_1"]),
+            (id: "instance-5", mesh: "bd4fd0d8-2335-5760-a980-54a7ff61a4cd", at: (0.8, 0.0, 23.6), turn: 180.0, colliders: ["hub_tower_0"]),
+            (id: "instance-6", mesh: "b5cc10bc-48af-5601-8f81-5cc0deaac299", at: (6.3, 0.0, 20.0), turn: 180.0, colliders: ["hub_wall_2"]),
+        ],
+        lights: [
+            // The posts' lamps.
+            (id: "light-0", position: (-12.0, 2.0, -13.0), color: (1.0, 0.55, 0.24), intensity: 0.9, range: 7.0, at_night: true),
+            (id: "light-1", position: (12.0, 2.0, -13.0), color: (1.0, 0.55, 0.24), intensity: 0.9, range: 7.0, at_night: true),
+            (id: "light-2", position: (-12.0, 2.0, 11.0), color: (1.0, 0.55, 0.24), intensity: 0.9, range: 7.0, at_night: true),
+            (id: "light-3", position: (12.0, 2.0, 11.0), color: (1.0, 0.55, 0.24), intensity: 0.9, range: 7.0, at_night: true),
+        ],
+    ),
+)

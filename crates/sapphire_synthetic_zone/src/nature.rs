@@ -280,6 +280,7 @@ fn document(kinds: &[&str]) -> ZoneDocument {
         surfaces: None,
         anchors: Vec::new(),
         sounds: None,
+        layers: Vec::new(),
     }
 }
 

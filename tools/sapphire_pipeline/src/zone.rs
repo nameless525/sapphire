@@ -199,7 +199,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::str::Utf8Error;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -217,7 +217,7 @@ use sapphire_zone::grid::{CellCoord, Grid};
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{
     Bounds, CookedScatterCell, CookedZoneFoliage, FoliageDocument, Place, Zone, ZoneDocument, ZoneError,
-    ZoneGeometry,
+    ZoneGeometry, ZoneLayer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -369,6 +369,17 @@ pub enum ZoneCookError {
     /// said as the first is.
     #[error(transparent)]
     Unplaced(Box<Unplaced>),
+    /// What's wrong with an entry one of the zone's layers holds (M6 T8b), by the layer's own field
+    /// ([`WholeZone::origin`]): a cook's refusal names the layer's file.
+    #[error("in layer {named:?}")]
+    Layer {
+        /// As the zone names it.
+        named: String,
+        /// Its file.
+        path: PathBuf,
+        #[source]
+        source: Box<ZoneCookError>,
+    },
 }
 
 /// Every spawner, checkpoint, seed and patrol point a zone's navigation refuses in one cook (M6 T11), in the order
@@ -640,6 +651,8 @@ pub struct ZonePlan {
     water_ground: scatter::SharedGround,
     /// The terrain document the zone names, if it names one (M6 W12a).
     terrain: Option<terrain::TerrainPlan>,
+    /// Where the whole zone's entries came from, and each layer's bytes' hash when it was read (M6 T8b).
+    origins: Origins,
 }
 
 /// What a zone's foliage document plans: a scatter set for each cell its layers reach ([`scatter`]).
@@ -735,18 +748,28 @@ fn placement_transform(at: [f32; 3], orientation: Quat, scale: [f32; 3]) -> Mat4
 }
 
 impl ZonePlan {
-    /// Reads a zone document and its prefabs and plans its parts, checking everything that takes no
-    /// geometry and nothing that has cooked. `prefabs` is [`prefab_sources`]; `sources` is every source of
-    /// the tree that cooks, by ID, which its `foliage` is found among.
+    /// Reads a zone document's prefabs and plans its parts, checking everything that takes no geometry and nothing
+    /// that has cooked. `whole` is the zone with its layers ([`read_whole`]), a refusal of an entry a layer holds
+    /// naming the layer ([`WholeZone::origin`]); `prefabs` is [`prefab_sources`]; `sources` is every source of the
+    /// tree that cooks, by ID, which its `foliage` is found among.
     pub fn new(
         id: AssetId,
-        bytes: &[u8],
+        whole: WholeZone,
         prefabs: &HashMap<AssetId, SourceAsset>,
         sources: &HashMap<AssetId, SourceAsset>,
-        cache: Option<&Cache>,
     ) -> Result<Self, ZoneCookError> {
-        let document = parse_document(bytes, cache)?;
+        let WholeZone { document, origins } = whole;
+        let found = origins.clone();
+        Self::plan(id, document, origins, prefabs, sources).map_err(|error| found.origin(error))
+    }
 
+    fn plan(
+        id: AssetId,
+        document: ZoneDocument,
+        origins: Origins,
+        prefabs: &HashMap<AssetId, SourceAsset>,
+        sources: &HashMap<AssetId, SourceAsset>,
+    ) -> Result<Self, ZoneCookError> {
         let mut read = BTreeMap::new();
         let mut materials = Vec::with_capacity(document.placements.len());
         for (index, placement) in document.placements.iter().enumerate() {
@@ -864,6 +887,7 @@ impl ZonePlan {
             foliage: None,
             water_ground: scatter::SharedGround::default(),
             terrain: None,
+            origins,
         };
         plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
         plan.terrain = plan
@@ -1254,6 +1278,33 @@ impl ZonePlan {
         &self.document
     }
 
+    /// Each layer its document names, as it names it, and what its bytes hashed to when the zone was read: what
+    /// its key depends on, as it does its `day`.
+    pub fn layers(&self) -> impl Iterator<Item = (&str, blake3::Hash)> {
+        self.origins.layers.iter().map(|layer| (layer.named.as_str(), layer.hash))
+    }
+
+    /// `error`, by the document that holds the entry it names ([`WholeZone::origin`]).
+    #[must_use]
+    pub fn origin(&self, error: ZoneCookError) -> ZoneCookError {
+        self.origins.origin(error)
+    }
+
+    /// The layer holding the entry `field` names (`instances[45].mesh`), as the zone names it, its file, and the
+    /// field by the entry's own index there (M6 T8b). `None` for the zone's own entries and its other fields.
+    #[must_use]
+    pub fn locate(&self, field: &str) -> Option<(String, PathBuf, String)> {
+        let (layer, local) = self.origins.locate(field)?;
+        Some((layer.named.clone(), layer.path.clone(), local))
+    }
+
+    /// `field` as a person finds it: as it is for the zone's own, `rooms.zonelayer.ron's placements[1]` for a
+    /// layer's (M6 T8b).
+    #[must_use]
+    pub fn spell(&self, field: &str) -> String {
+        self.locate(field).map_or_else(|| field.to_owned(), |(named, _, local)| format!("{named}'s {local}"))
+    }
+
     /// What a place's key holds in place of the document's hash.
     pub fn recipe(&self, place: Place) -> blake3::Hash {
         self.places[&place].recipe
@@ -1632,6 +1683,246 @@ fn parse_document(bytes: &[u8], cache: Option<&Cache>) -> Result<ZoneDocument, Z
     Ok(document)
 }
 
+/// The lists a layer's entries are appended to, in [`ZoneDocument::with_layers`]' order.
+const LAYER_LISTS: [&str; 3] = ["placements", "instances", "lights"];
+
+/// How a zone's layers parse (M6 T8b), as [`IMPORTER`] is how its document does: a layer's parse is kept by its
+/// bytes under it. Bump the version whenever that changes.
+pub const LAYER_IMPORTER: Stage = Stage { name: "zone layer", version: 1 };
+
+/// A zone document whole (M6 T8b): its own lists with each layer's appended ([`read_whole`]), and where each
+/// entry came from, so a refusal after the merge names the document that holds the entry, by its own index.
+#[derive(Debug, Clone)]
+pub struct WholeZone {
+    document: ZoneDocument,
+    origins: Origins,
+}
+
+/// Where a whole zone's entries came from: how many of each list are the zone's own, then each layer's, in order.
+#[derive(Debug, Clone, Default)]
+struct Origins {
+    own: [usize; 3],
+    layers: Vec<LayerRead>,
+}
+
+/// A layer a whole zone was read with.
+#[derive(Debug, Clone)]
+struct LayerRead {
+    /// As the zone names it.
+    named: String,
+    /// Its file.
+    path: PathBuf,
+    /// What its bytes hashed to.
+    hash: blake3::Hash,
+    /// How many of each of [`LAYER_LISTS`] it added.
+    counts: [usize; 3],
+}
+
+fn list_counts(placements: usize, instances: usize, lights: usize) -> [usize; 3] {
+    [placements, instances, lights]
+}
+
+impl WholeZone {
+    /// A zone read with no layers: `document`, whose `layers` must be empty, since it isn't read with them.
+    ///
+    /// # Panics
+    ///
+    /// If `document` names layers: [`read_whole`] reads those.
+    #[must_use]
+    pub fn alone(document: ZoneDocument) -> Self {
+        assert!(document.layers.is_empty(), "a zone with layers is read whole, by `read_whole`");
+        let own = list_counts(document.placements.len(), document.instances.len(), document.lights.len());
+        Self { document, origins: Origins { own, layers: Vec::new() } }
+    }
+
+    /// The zone whole.
+    #[must_use]
+    pub const fn document(&self) -> &ZoneDocument {
+        &self.document
+    }
+
+    /// Each layer its document names, as it names it, and what its bytes hashed to when it was read.
+    pub fn layers(&self) -> impl Iterator<Item = (&str, blake3::Hash)> {
+        self.origins.layers.iter().map(|layer| (layer.named.as_str(), layer.hash))
+    }
+
+    /// `error`, by the document that holds the entry it names: [`ZoneCookError::Layer`], the field by the layer's
+    /// own index, if a layer holds it; as it is if the zone does, or it names no entry.
+    #[must_use]
+    pub fn origin(&self, error: ZoneCookError) -> ZoneCookError {
+        self.origins.origin(error)
+    }
+}
+
+impl Origins {
+    fn origin(&self, mut error: ZoneCookError) -> ZoneCookError {
+        let field = match &mut error {
+            ZoneCookError::Zone(ZoneError::Invalid { field, .. }) | ZoneCookError::Prefab { field, .. } => {
+                field
+            }
+            _ => return error,
+        };
+        let Some((layer, local)) = self.locate(field) else { return error };
+        *field = local;
+        ZoneCookError::Layer { named: layer.named.clone(), path: layer.path.clone(), source: Box::new(error) }
+    }
+
+    /// The layer and `field` by its index there, if `field` names an entry a layer added.
+    fn locate(&self, field: &str) -> Option<(&LayerRead, String)> {
+        let (list, rest) = field.split_once('[')?;
+        let which = LAYER_LISTS.iter().position(|name| *name == list)?;
+        let (index, rest) = rest.split_once(']')?;
+        let mut index: usize = index.parse().ok()?;
+        index = index.checked_sub(self.own[which])?;
+        for layer in &self.layers {
+            if index < layer.counts[which] {
+                return Some((layer, format!("{list}[{index}]{rest}")));
+            }
+            index -= layer.counts[which];
+        }
+        None
+    }
+}
+
+/// The zone document at `path` whole (M6 T8b): its own, from `bytes` (its last parse if these bytes have been parsed
+/// before), with each layer its `layers` name read from its directory and appended, in that order
+/// ([`ZoneDocument::with_layers`]), each layer's parse kept by its bytes as the zone's is. What the cook plans and
+/// `check`'s `zone-document` rule reads, so neither sees a zone without its layers. `root` is the content tree's. A
+/// layer outside it, one that can't be read and one that doesn't read as a layer are refused by the zone's field
+/// naming it, as `with_layers` refuses the rest.
+pub fn read_whole(
+    path: &Path,
+    bytes: &[u8],
+    root: &Path,
+    cache: Option<&Cache>,
+) -> Result<WholeZone, ZoneCookError> {
+    let document = parse_document(bytes, cache)?;
+    if document.layers.is_empty() {
+        return Ok(WholeZone::alone(document));
+    }
+    let own = list_counts(document.placements.len(), document.instances.len(), document.lights.len());
+    let files = layer_files(path, &document, root)?;
+    let mut origins = Origins { own, layers: Vec::with_capacity(files.len()) };
+    let mut layers = Vec::with_capacity(files.len());
+    for (at, (named, file, bytes)) in files.into_iter().enumerate() {
+        let layer = parse_layer(&format!("layers[{at}]"), named, &bytes, cache)?;
+        origins.layers.push(LayerRead {
+            named: named.to_owned(),
+            path: file,
+            hash: blake3::hash(&bytes),
+            counts: list_counts(layer.placements.len(), layer.instances.len(), layer.lights.len()),
+        });
+        layers.push(layer);
+    }
+    let document = document.with_layers(layers).map_err(|error| origins.origin(error.into()))?;
+    Ok(WholeZone { document, origins })
+}
+
+/// The layer `named` from `bytes`, its last parse if these bytes have been parsed before, as [`parse_document`]
+/// keeps the zone's. Refused by `field`, the zone's field naming it.
+fn parse_layer(
+    field: &str,
+    named: &str,
+    bytes: &[u8],
+    cache: Option<&Cache>,
+) -> Result<ZoneLayer, ZoneCookError> {
+    let key = CacheKey::parsed(&blake3::hash(bytes), LAYER_IMPORTER);
+    if let Some(cache) = cache
+        && let Some(parsed) = cache.get(&key)?
+        && let Ok(layer) = serde_json::from_slice::<ZoneLayer>(&parsed)
+        && layer.check().is_ok()
+    {
+        return Ok(layer);
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| ZoneCookError::invalid(field, format!("{named:?} isn't UTF-8: {error}")))?;
+    let layer = ZoneLayer::from_ron(text).map_err(|error| {
+        ZoneCookError::invalid(field, format!("{named:?} doesn't read as a layer: {error}"))
+    })?;
+    if let Some(cache) = cache {
+        cache.put(&key, &serde_json::to_vec(&layer).expect("a checked layer's numbers are finite"))?;
+    }
+    Ok(layer)
+}
+
+/// A layer as [`layer_files`] finds it: as its zone names it, its file and the file's bytes.
+type LayerFile<'a> = (&'a str, PathBuf, Vec<u8>);
+
+/// Each layer the zone document at `path` names, as it names it, with its file and the file's bytes, in `layers`'
+/// order. `root` is the content tree's, which a layer must be in, since a cook of the tree is all that holds it to
+/// the zone. Two names that resolve to one file name it twice, which the zone's own check, by the names' parts,
+/// can't always see: a part that is a link, or a name that differs only in case on a file system that ignores it.
+fn layer_files<'a>(
+    path: &Path,
+    document: &'a ZoneDocument,
+    root: &Path,
+) -> Result<Vec<LayerFile<'a>>, ZoneCookError> {
+    fn inside(path: &Path) -> Vec<Component<'_>> {
+        path.components().filter(|part| !matches!(part, Component::CurDir)).collect()
+    }
+    let root = inside(root);
+    let mut seen: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut files = Vec::with_capacity(document.layers.len());
+    for (at, named) in document.layers.iter().enumerate() {
+        let field = format!("layers[{at}]");
+        let file = character_maps::resolve_input(path, named).map_err(|_| {
+            ZoneCookError::invalid(field.clone(), format!("{named:?} isn't a path from here"))
+        })?;
+        if !inside(&file).starts_with(&root) {
+            let problem = format!("{named:?} is outside the content tree, which a zone's layers are in");
+            return Err(ZoneCookError::invalid(field, problem));
+        }
+        let bytes = std::fs::read(&file).map_err(|error| {
+            ZoneCookError::invalid(field.clone(), format!("{named:?} can't be read: {error}"))
+        })?;
+        let resolved = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+        // Named as its file is, case and all, each directory on the way too: a file system that ignores case
+        // reads a name another refuses, so every system refuses it alike.
+        if let Some(part) = miscased(path, named) {
+            let problem = format!(
+                "{named:?} has {part:?}, which its directory doesn't list as written: name a layer as its file and \
+                 directories are, case and all, so every system reads it"
+            );
+            return Err(ZoneCookError::invalid(field, problem));
+        }
+        if let Some(first) = seen.insert(resolved, at) {
+            let problem = format!("{named:?} is the file `layers[{first}]` names: a zone names a layer once");
+            return Err(ZoneCookError::invalid(field, problem));
+        }
+        files.push((named.as_str(), file, bytes));
+    }
+    Ok(files)
+}
+
+/// The first part of `named`, a layer's name from the zone's directory, that the directory it's in doesn't list by
+/// exactly that name, if one doesn't (M6 T8b): a name in another case, ASCII or not, that a file system folding
+/// case reads and another doesn't. Each part is looked for in a listing of the directory so far, from the zone's
+/// directory as it is on disk, through links alike.
+fn miscased(zone: &Path, named: &str) -> Option<String> {
+    let directory =
+        zone.parent().filter(|directory| !directory.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut at = std::fs::canonicalize(directory).ok()?;
+    for part in Path::new(named).components() {
+        match part {
+            Component::Normal(part) => {
+                let listed = std::fs::read_dir(&at)
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .any(|entry| entry.file_name() == part);
+                if !listed {
+                    return Some(part.to_string_lossy().into_owned());
+                }
+                at.push(part);
+            }
+            Component::ParentDir => {
+                at.pop();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Reads the file a zone's `day` or `rigs` names, from the document's directory.
 pub fn read_document(zone: &Path, field: &str, relative: &str) -> Result<(PathBuf, Vec<u8>), ZoneCookError> {
     let path = character_maps::resolve_input(zone, relative)
@@ -1974,6 +2265,72 @@ pub fn cook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layer named in another case than its file's is refused, wherever the file system would read it (M6 T8b):
+    /// on one that ignores case it reads and is refused by its name, and on one that doesn't it isn't there.
+    #[test]
+    fn a_layer_named_in_another_case_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sapphire-t8b-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("made");
+        let layer = r#"(type: "sapphire::zone::ZoneLayer", version: 1, data: ())"#;
+        std::fs::write(dir.join("dressing.zonelayer.ron"), layer).expect("written");
+        let zone = r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0),
+            layers: ["Dressing.zonelayer.ron"]))"#;
+        let path = dir.join("square.zone.ron");
+        let refused = read_whole(&path, zone.as_bytes(), &dir, None).expect_err("another case");
+        let said = refused.to_string();
+        assert!(said.contains("`layers[0]`"), "{said}");
+        let as_written = zone.replace("Dressing", "dressing");
+        assert!(read_whole(&path, as_written.as_bytes(), &dir, None).is_ok(), "as its file is");
+        // A directory on the way in another case, too.
+        std::fs::create_dir_all(dir.join("rooms")).expect("made");
+        std::fs::write(dir.join("rooms/dressing.zonelayer.ron"), layer).expect("written");
+        let in_directory = zone.replace("Dressing.zonelayer.ron", "Rooms/dressing.zonelayer.ron");
+        let refused = read_whole(&path, in_directory.as_bytes(), &dir, None).expect_err("a directory's case");
+        let said = refused.to_string();
+        assert!(said.contains("`layers[0]`"), "{said}");
+        let as_written = zone.replace("Dressing.zonelayer.ron", "rooms/dressing.zonelayer.ron");
+        assert!(read_whole(&path, as_written.as_bytes(), &dir, None).is_ok(), "as the directory is");
+        std::fs::remove_dir_all(&dir).expect("cleaned");
+    }
+
+    /// A refusal after the merge (M6 T8b review) names the layer that holds the entry, by its own index there; one of
+    /// the zone's own entries, or of a field no layer adds to, stays the zone's.
+    #[test]
+    fn a_refusal_of_a_layers_entry_names_the_layer() {
+        let layer = |named: &str, counts: [usize; 3]| LayerRead {
+            named: named.to_owned(),
+            path: PathBuf::from(format!("z/{named}")),
+            hash: blake3::hash(named.as_bytes()),
+            counts,
+        };
+        let origins = Origins {
+            own: [2, 0, 1],
+            layers: vec![layer("a.zonelayer.ron", [3, 1, 0]), layer("b.zonelayer.ron", [2, 0, 4])],
+        };
+        let place = |field: &str| match origins.origin(ZoneCookError::invalid(field, "wrong")) {
+            ZoneCookError::Layer { named, path, source } => match *source {
+                ZoneCookError::Zone(ZoneError::Invalid { field, .. }) => {
+                    assert_eq!(path, PathBuf::from(format!("z/{named}")));
+                    Some((named, field))
+                }
+                other => panic!("{other}"),
+            },
+            ZoneCookError::Zone(ZoneError::Invalid { field: kept, .. }) => {
+                assert_eq!(kept, field, "the zone's own, as it was");
+                None
+            }
+            other => panic!("{other}"),
+        };
+        let at = |named: &str, field: &str| Some((named.to_owned(), field.to_owned()));
+        assert_eq!(place("placements[1].prefab"), None);
+        assert_eq!(place("placements[4].colliders[0]"), at("a.zonelayer.ron", "placements[2].colliders[0]"));
+        assert_eq!(place("placements[5]"), at("b.zonelayer.ron", "placements[0]"));
+        assert_eq!(place("instances[0].mesh"), at("a.zonelayer.ron", "instances[0].mesh"));
+        assert_eq!(place("lights[2]"), at("b.zonelayer.ron", "lights[1]"));
+        assert_eq!(place("lights[9]"), None, "past every layer's");
+        assert_eq!(place("spawners[0]"), None, "a list no layer adds to");
+    }
 
     /// A zone's day must be one a stage can take (Z3 review F4): it reads, and keys every group a stage's day
     /// must, as the look-dev day does; a key with none reads, and is refused.

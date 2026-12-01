@@ -144,7 +144,10 @@ use crate::{audit, character_maps, merge, procedural};
 /// bump ([module docs](self)).
 ///
 /// 2: M6 C9, `MeshFacts::slot_triangles` and the `variant` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 3 };
+/// 3: M6 W12a, the terrain's rules.
+/// 4: M6 T8b, the `zone-document` rule reads a zone with its layers, so it finds what one of them holds wrong, and
+/// says a cook's whole chain of reasons, not the document's alone.
+pub const CHECKER: Stage = Stage { name: "content check", version: 4 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -1386,18 +1389,18 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// `zone-document`: each zone document read and checked as a cook would, and each look its atmosphere volumes
-    /// name (M6 V1) read from its directory as a day. A cook refuses the same; this says so before one, by the
-    /// field.
+    /// `zone-document`: each zone document, its layers appended (M6 T8b), read and checked as a cook would, and each
+    /// look its atmosphere volumes name (M6 V1) read from its directory as a day. A cook refuses the same; this says
+    /// so before one, by the field.
     fn zone_documents(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
             let path = &asset.path;
             let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
-            let read = std::str::from_utf8(&bytes).map_err(|error| error.to_string()).and_then(|text| {
-                sapphire_zone::ZoneDocument::from_ron(text).map_err(|error| error.to_string())
-            });
-            let looks = read.and_then(|document| {
-                zone::volume_looks(path, &document).map(drop).map_err(|error| error.to_string())
+            // The zone whole, its layers read and appended as a cook does (M6 T8b).
+            let read = zone::read_whole(path, &bytes, self.root, None)
+                .map_err(|error| chain(&error).replace('\n', ": "));
+            let looks = read.and_then(|whole| {
+                zone::volume_looks(path, whole.document()).map(drop).map_err(|error| error.to_string())
             });
             if let Err(message) = looks {
                 self.find(asset, Rule::ZoneDocument, None, message);

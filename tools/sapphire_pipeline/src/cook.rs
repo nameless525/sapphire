@@ -1063,6 +1063,17 @@ pub enum CookError {
     },
     #[error("zone {} names {id} in `{field}`, which is not {what} of this content tree that cooks", path.display())]
     ZoneReference { path: PathBuf, field: String, what: &'static str, id: AssetId },
+    /// What an entry one of a zone's layers holds can't cook (M6 T8b): refused by the layer's file, the field by
+    /// the entry's own index there, the zone named too.
+    #[error("failed to cook zone {}, by its layer {named:?}", zone.display())]
+    ZoneLayer {
+        zone: PathBuf,
+        /// As the zone names it.
+        named: String,
+        layer: PathBuf,
+        #[source]
+        source: Box<ZoneCookError>,
+    },
     #[error("failed to cook font or font chains {}", path.display())]
     Font {
         path: PathBuf,
@@ -1448,6 +1459,7 @@ fn cook_dir_through(
                 &prefabs,
                 &merge_sources,
                 &mut zones,
+                source_root,
                 cache.as_ref(),
                 options.cook,
                 options.editor,
@@ -2019,6 +2031,7 @@ fn sub_assets(
     prefabs: &HashMap<AssetId, SourceAsset>,
     sources: &HashMap<AssetId, SourceAsset>,
     zones: &mut HashMap<PathBuf, ZonePlan>,
+    root: &Path,
     cache: Option<&Cache>,
     cook: Cook,
     editor: bool,
@@ -2212,7 +2225,9 @@ fn sub_assets(
         | ImportSettings::Ui(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
         ImportSettings::Zone(_) => {
-            let plan = ZonePlan::new(meta.id, &read()?, prefabs, sources, cache).map_err(zone_error(path))?;
+            // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
+            let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
+            let plan = ZonePlan::new(meta.id, whole, prefabs, sources).map_err(zone_error(path))?;
             let cells = plan.places().map(|place| PlannedPart {
                 id: plan.part_id(place),
                 part: Part::Cell(place),
@@ -3593,7 +3608,7 @@ fn cook_cell(
 ) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let _held = assets.memory.hold(plan.source_bytes_in(place) * MESH_MEMORY_PER_SOURCE_BYTE);
-    let (mesh, bindings) = plan.merge(place, assembly_detail(cook)).map_err(zone_error(path))?;
+    let (mesh, bindings) = plan.merge(place, assembly_detail(cook)).map_err(plan_error(path, plan))?;
     let grid = matches!(place, Place::Cell(_)).then_some(plan.document().grid);
     zone_mesh(path, mesh, &bindings, settings, grid, cook)
 }
@@ -3608,7 +3623,7 @@ fn cook_shape(
 ) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let _held = assets.memory.hold(plan.shape_source_bytes(shape) * MESH_MEMORY_PER_SOURCE_BYTE);
-    let (mesh, bindings) = plan.merge_shape(shape, assembly_detail(cook)).map_err(zone_error(path))?;
+    let (mesh, bindings) = plan.merge_shape(shape, assembly_detail(cook)).map_err(plan_error(path, plan))?;
     zone_mesh(path, mesh, &bindings, settings, None, cook)
 }
 
@@ -3647,7 +3662,7 @@ fn cook_navigation(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookErro
         Some(id) => Some(cooked_part(path, id, "colliders", "the zone's colliders with its trunks", assets)?),
         None => plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose()?,
     };
-    zone::cook_navigation(plan, bytes.as_deref(), assets.cache).map_err(zone_error(path))
+    zone::cook_navigation(plan, bytes.as_deref(), assets.cache).map_err(plan_error(path, plan))
 }
 
 /// A zone's colliders with its trees' trunks joined, from its document's and its cooked scatter sets (M6 G1b).
@@ -3658,7 +3673,7 @@ fn cook_trunks(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         .map(|&cell| cooked_part(path, plan.scatter_id(cell), "foliage", "a scatter set", assets))
         .collect::<Result<Vec<_>, CookError>>()?;
     let sets: Vec<&[u8]> = sets.iter().map(|set| set.as_slice()).collect();
-    plan.cook_trunks(&colliders, &sets).map_err(zone_error(path))
+    plan.cook_trunks(&colliders, &sets).map_err(plan_error(path, plan))
 }
 
 /// The cooked bytes of the zone at `path`'s own part `id`, which cooked before what asks.
@@ -3682,7 +3697,7 @@ fn cooked_part(
 fn cook_scatter(path: &Path, cell: CellCoord, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let bytes = zone_colliders(path, assets)?;
-    plan.cook_scatter(cell, &bytes).map_err(zone_error(path))
+    plan.cook_scatter(cell, &bytes).map_err(plan_error(path, plan))
 }
 
 /// A zone's drawn surface of the lake or river `body` on `cook`, its bed on the zone's cooked colliders if it
@@ -3690,7 +3705,7 @@ fn cook_scatter(path: &Path, cell: CellCoord, assets: &Assets<'_>) -> Result<Vec
 fn cook_water(path: &Path, body: u64, cook: Cook, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
     let plan = &assets.zones[path];
     let colliders = plan.document().colliders.map(|_| zone_colliders(path, assets)).transpose()?;
-    plan.cook_water(body, cook, colliders.as_deref()).map_err(zone_error(path))
+    plan.cook_water(body, cook, colliders.as_deref()).map_err(plan_error(path, plan))
 }
 
 /// The cooked collider set the zone at `path` names, which it must.
@@ -3719,18 +3734,18 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         .transpose()?;
     if plan.has_claims() {
         let colliders = colliders.as_deref().expect("a document that names a collider names `colliders`");
-        zone::claims::check(plan, colliders).map_err(zone_error(path))?;
+        zone::claims::check(plan, colliders).map_err(plan_error(path, plan))?;
     }
     if plan.has_surface_rows() {
         let colliders =
             colliders.as_deref().expect("a document whose surfaces name a collider names `colliders`");
-        zone::claims::surfaces(plan, colliders).map_err(zone_error(path))?;
+        zone::claims::surfaces(plan, colliders).map_err(plan_error(path, plan))?;
     }
     // No grapple anchor inside a collider (M6 A18), when the zone names its colliders.
     if let Some(colliders) = colliders.as_deref().filter(|_| plan.has_anchors()) {
-        zone::claims::anchors(plan, colliders).map_err(zone_error(path))?;
+        zone::claims::anchors(plan, colliders).map_err(plan_error(path, plan))?;
     }
-    let rivers = plan.cook_rivers(colliders.as_deref()).map_err(zone_error(path))?;
+    let rivers = plan.cook_rivers(colliders.as_deref()).map_err(plan_error(path, plan))?;
     let bounds_of = |id: AssetId| -> Result<sapphire_zone::Bounds, CookError> {
         let cooked = assets.cooked(id).ok_or_else(|| CookError::ZoneReference {
             path: path.to_owned(),
@@ -3767,12 +3782,24 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
             Ok(sapphire_zone::pack_name(zone::stem(other)))
         })
         .collect::<Result<Vec<_>, CookError>>()?;
-    zone::cook(plan, path, places, instances, exit_packs, rivers, assets.cook).map_err(zone_error(path))
+    zone::cook(plan, path, places, instances, exit_packs, rivers, assets.cook).map_err(plan_error(path, plan))
 }
 
 /// Maps a zone's cook error to one that names the source.
 fn zone_error(path: &Path) -> impl Fn(ZoneCookError) -> CookError + '_ {
-    |source| CookError::Zone { path: path.to_owned(), source: Box::new(source) }
+    |source| match source {
+        // What a zone's layer holds is refused by the layer's file (M6 T8b), the zone named too.
+        ZoneCookError::Layer { named, path: layer, source } => {
+            CookError::ZoneLayer { zone: path.to_owned(), named, layer, source }
+        }
+        source => CookError::Zone { path: path.to_owned(), source: Box::new(source) },
+    }
+}
+
+/// [`zone_error`] for what's planned in `plan`: an entry one of its layers holds is refused by the layer's file and
+/// its own index there (M6 T8b).
+fn plan_error<'a>(path: &'a Path, plan: &'a ZonePlan) -> impl Fn(ZoneCookError) -> CookError + 'a {
+    move |source| zone_error(path)(plan.origin(source))
 }
 
 /// About what cooking the map document in `bytes` holds at its peak: a texture of its first input's size,
@@ -4897,8 +4924,31 @@ fn cook_terrain_layers(
     Ok((cooked, keys))
 }
 
-/// What a zone's part reads besides its own document, and the check of what it names, on every cook.
+/// What a zone's part reads besides its own document, and the check of what it names, on every cook. A reference
+/// an entry of one of its layers makes that names nothing it may is refused by the layer (M6 T8b).
 fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
+    let plan = &assets.zones[path];
+    let in_layer = |field: &str, problem: String| {
+        let (named, layer, local) = plan.locate(field)?;
+        let source = Box::new(ZoneCookError::invalid(local, problem));
+        Some(CookError::ZoneLayer { zone: path.to_owned(), named, layer, source })
+    };
+    zone_references(path, part, assets).map_err(|error| match &error {
+        CookError::ZoneReference { field, what, id, .. } => {
+            in_layer(field, format!("names {id}, which is not {what} of this content tree that cooks"))
+                .unwrap_or(error)
+        }
+        CookError::NotAMaterial { slot, id, .. } => in_layer(
+            slot,
+            format!("binds a material slot to {id}, which is not a material document of this content tree"),
+        )
+        .unwrap_or(error),
+        _ => error,
+    })
+}
+
+/// [`zone_dependencies`], every refusal by the zone's merged fields.
+fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
     let plan = &assets.zones[path];
     let meshes = match part {
         Part::Cell(place) => Some((plan.materials_in(*place).collect(), plan.prefab_files_in(*place))),
@@ -5128,6 +5178,10 @@ fn zone_dependencies(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Ve
             let (_, bytes) = zone::read_document(path, field, file).map_err(zone_error(path))?;
             dependencies.push(Dependency::File { path: file.clone(), hash: blake3::hash(&bytes) });
         }
+    }
+    // Each layer it names (M6 T8b), whose lists it cooks as its own.
+    for (named, hash) in plan.layers() {
+        dependencies.push(Dependency::File { path: named.to_owned(), hash });
     }
     // Each look its atmosphere volumes name (M6 V1), whose text the `.szone` holds.
     for (field, look) in zone::look_fields(document) {

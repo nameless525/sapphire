@@ -266,6 +266,7 @@ pub fn document() -> ZoneDocument {
         surfaces: None,
         anchors: anchors(),
         sounds: None,
+        layers: Vec::new(),
     }
 }
 

@@ -14,7 +14,7 @@ use sapphire_gameplay::replay::{WARRIORS, add_warrior};
 use sapphire_gameplay::{ActorSpawn, BrainState, ControllerProfile, SimConfig, Simulation, TickActions};
 use sapphire_math::Vec3;
 use sapphire_physics::PhysicsWorld;
-use sapphire_pipeline::zone::{ZoneCookError, ZonePlan, cook_navigation};
+use sapphire_pipeline::zone::{WholeZone, ZoneCookError, ZonePlan, cook_navigation};
 use sapphire_zone::{Zone, ZoneDocument, ZoneGeometry};
 
 const NAVIGATION: AssetId = AssetId::from_text("6d7b7a5c-8c5e-4d7f-9b0e-3a1f2c4d5e6f");
@@ -132,7 +132,12 @@ fn cook(points: &str) -> Result<Vec<u8>, ZoneCookError> {
             ),
         )"#
     );
-    let plan = ZonePlan::new(NAVIGATION, text.as_bytes(), &HashMap::new(), &HashMap::new(), None)?;
+    let plan = ZonePlan::new(
+        NAVIGATION,
+        WholeZone::alone(ZoneDocument::from_ron(&text)?),
+        &HashMap::new(),
+        &HashMap::new(),
+    )?;
     let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");
     cook_navigation(&plan, Some(colliders.to_cooked().expect("it writes").as_slice()), None)
 }
@@ -186,9 +191,14 @@ fn a_navmeshs_key_sees_what_is_patrolled_and_only_that() {
                 ),
             )"#
         );
-        ZonePlan::new(NAVIGATION, text.as_bytes(), &HashMap::new(), &HashMap::new(), None)
-            .expect("it plans")
-            .navigation_recipe()
+        ZonePlan::new(
+            NAVIGATION,
+            WholeZone::alone(ZoneDocument::from_ron(&text).expect("it reads")),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .expect("it plans")
+        .navigation_recipe()
     };
     let (rail, walk) = ("(0.0, 9.0, 0.0), (9.0, 9.0, 0.0)", "(0.0, 0.0, 0.0), (5.0, 0.0, 5.0)");
     let base = recipe(rail, walk);
@@ -220,8 +230,13 @@ fn one_cook_names_every_point_off_the_mesh() {
             splines: [(name: "walk", points: [(0.0, 0.0, 0.0), (20.0, 0.0, 2.0), (5.0, 0.0, 5.0)])],
         ),
     )"#;
-    let plan =
-        ZonePlan::new(NAVIGATION, text.as_bytes(), &HashMap::new(), &HashMap::new(), None).expect("plans");
+    let plan = ZonePlan::new(
+        NAVIGATION,
+        WholeZone::alone(ZoneDocument::from_ron(text).expect("it reads")),
+        &HashMap::new(),
+        &HashMap::new(),
+    )
+    .expect("plans");
     let colliders = ColliderDocument::from_ron(TWO_FLOORS).expect("it reads").cook().expect("it cooks");
     let refused = cook_navigation(&plan, Some(colliders.to_cooked().expect("it writes").as_slice()), None)
         .expect_err("three seeds and a point are off the mesh");

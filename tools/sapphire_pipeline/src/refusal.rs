@@ -215,6 +215,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::LineWithoutMouth { path, .. }
         | E::Zone { path, .. }
         | E::ZoneReference { path, .. }
+        | E::ZoneLayer { layer: path, .. }
         | E::Font { path, .. }
         | E::NotAFont { path, .. }
         | E::MoveSet { path, .. }

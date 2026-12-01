@@ -118,6 +118,7 @@ use crate::cooked::{
 };
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
+use crate::layers;
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::{self, ReflectionProbe};
 use crate::rooms::{self, ZoneRoom};
@@ -245,11 +246,16 @@ pub struct ZoneDocument {
     /// scatterers of one-shots, each by one of the content's cues, as presentation alone: the [`sounds`] module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<ZoneSounds>,
+    /// Its layers (M6 T8b): `.zonelayer.ron` documents, each a path from this document's directory, holding more of
+    /// its placements, instances and lights, which a cook appends to its own in this order: the [`layers`] module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
 }
 
 impl Versioned for ZoneDocument {
     /// 1: M3 W1. 2: M6 T8a's IDs, which a version 1 document reads with from its entries' places
     /// ([`ZoneDocument::with_place_ids`]); every other field it adds is optional, so a version 1 document decodes as it is.
+    /// M6 T8b's `layers` is one of those: optional at version 2, so a zone that names none writes as it did.
     const VERSION: u32 = 2;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
@@ -683,40 +689,9 @@ impl ZoneDocument {
             }
         }
         ids::check(self)?;
+        check_dressing(&self.placements, &self.instances, &self.lights, self.colliders.is_some())?;
+        layers::check_paths(&self.layers)?;
         let invalid = |field: String| move |problem: String| ZoneError::invalid(field, problem);
-        for (index, placement) in self.placements.iter().enumerate() {
-            let field = |name: &str| format!("placements[{index}].{name}");
-            check_position(placement.at).map_err(invalid(field("at")))?;
-            check_finite(placement.turn).map_err(invalid(field("turn")))?;
-            check_rotation(placement.turn, placement.rotation).map_err(invalid(field("rotation")))?;
-            check_scale(placement.scale).map_err(invalid(field("scale")))?;
-            if placement.backdrop && placement.split.is_some() {
-                return Err(ZoneError::invalid(
-                    field("split"),
-                    "a split placement puts pieces in cells: name those for the backdrop in `split.backdrop`",
-                ));
-            }
-            self.check_claims(&placement.colliders, &field("colliders"))?;
-        }
-        for (index, instance) in self.instances.iter().enumerate() {
-            let field = |name: &str| format!("instances[{index}].{name}");
-            check_position(instance.at).map_err(invalid(field("at")))?;
-            check_finite(instance.turn).map_err(invalid(field("turn")))?;
-            check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
-            check_scale(instance.scale).map_err(invalid(field("scale")))?;
-            self.check_claims(&instance.colliders, &field("colliders"))?;
-        }
-        for (index, light) in self.lights.iter().enumerate() {
-            let field = |name: &str| format!("lights[{index}].{name}");
-            check_position(light.position).map_err(invalid(field("position")))?;
-            check_color(light.color).map_err(invalid(field("color")))?;
-            check_positive(light.intensity).map_err(invalid(field("intensity")))?;
-            check_positive(light.range).map_err(invalid(field("range")))?;
-            if let LightShape::Spot { direction, inner_degrees, outer_degrees, .. } = light.shape {
-                check_spot(direction, inner_degrees.to_radians(), outer_degrees.to_radians())
-                    .map_err(invalid(field("shape")))?;
-            }
-        }
         if let Some(day) = &self.day {
             check_path(day).map_err(invalid("day".to_owned()))?;
         }
@@ -876,23 +851,6 @@ impl ZoneDocument {
     /// zone without them cooks as it did before they existed (the [`ambient`](crate::ambient) module).
     pub fn cook_ambient(&self) -> Result<Option<Ambient>, ZoneError> {
         self.ambient.as_ref().map(ZoneAmbient::cook).transpose()
-    }
-
-    /// What a placement's or an instance's `colliders` (`field`) may name: the zone's colliders, by names that
-    /// name something, each once. Whether the zone's set has them is the cook's to say.
-    fn check_claims(&self, claims: &[String], field: &str) -> Result<(), ZoneError> {
-        if !claims.is_empty() && self.colliders.is_none() {
-            return Err(ZoneError::invalid(field, "it names colliders, and the zone names no `colliders`"));
-        }
-        let mut seen = BTreeSet::new();
-        for (index, claim) in claims.iter().enumerate() {
-            let field = format!("{field}[{index}]");
-            check_name(claim).map_err(|problem| ZoneError::invalid(field.clone(), problem))?;
-            if !seen.insert(claim.as_str()) {
-                return Err(ZoneError::invalid(field, format!("`{claim}` is named twice")));
-            }
-        }
-        Ok(())
     }
 
     /// Whether a spawner may name `patrol` as what it walks.
@@ -1464,6 +1422,69 @@ pub(crate) fn check_spot(direction: [f32; 3], inner: f32, outer: f32) -> Result<
     let half_turn = std::f32::consts::PI;
     if !(inner.is_finite() && outer.is_finite() && 0.0 <= inner && inner <= outer && outer <= half_turn) {
         return Err(format!("half angles {inner} and {outer} rad must rise from 0 to at most a half turn"));
+    }
+    Ok(())
+}
+
+/// Checks a zone's dressing, its placements, instances and lights, naming the field of the first that's wrong: the
+/// zone's own, and each of its layers' by the layer's own fields (M6 T8b). `colliders` says whether the zone names
+/// its colliders, which a placement's or an instance's `colliders` name.
+pub(crate) fn check_dressing(
+    placements: &[Placement],
+    instances: &[Instance],
+    lights: &[Light],
+    colliders: bool,
+) -> Result<(), ZoneError> {
+    let invalid = |field: String| move |problem: String| ZoneError::invalid(field, problem);
+    for (index, placement) in placements.iter().enumerate() {
+        let field = |name: &str| format!("placements[{index}].{name}");
+        check_position(placement.at).map_err(invalid(field("at")))?;
+        check_finite(placement.turn).map_err(invalid(field("turn")))?;
+        check_rotation(placement.turn, placement.rotation).map_err(invalid(field("rotation")))?;
+        check_scale(placement.scale).map_err(invalid(field("scale")))?;
+        if placement.backdrop && placement.split.is_some() {
+            return Err(ZoneError::invalid(
+                field("split"),
+                "a split placement puts pieces in cells: name those for the backdrop in `split.backdrop`",
+            ));
+        }
+        check_claims(&placement.colliders, &field("colliders"), colliders)?;
+    }
+    for (index, instance) in instances.iter().enumerate() {
+        let field = |name: &str| format!("instances[{index}].{name}");
+        check_position(instance.at).map_err(invalid(field("at")))?;
+        check_finite(instance.turn).map_err(invalid(field("turn")))?;
+        check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
+        check_scale(instance.scale).map_err(invalid(field("scale")))?;
+        check_claims(&instance.colliders, &field("colliders"), colliders)?;
+    }
+    for (index, light) in lights.iter().enumerate() {
+        let field = |name: &str| format!("lights[{index}].{name}");
+        check_position(light.position).map_err(invalid(field("position")))?;
+        check_color(light.color).map_err(invalid(field("color")))?;
+        check_positive(light.intensity).map_err(invalid(field("intensity")))?;
+        check_positive(light.range).map_err(invalid(field("range")))?;
+        if let LightShape::Spot { direction, inner_degrees, outer_degrees, .. } = light.shape {
+            check_spot(direction, inner_degrees.to_radians(), outer_degrees.to_radians())
+                .map_err(invalid(field("shape")))?;
+        }
+    }
+    Ok(())
+}
+
+/// What a placement's or an instance's `colliders` (`field`) may name: the zone's colliders (`colliders` says whether
+/// it names any), by names that name something, each once. Whether the zone's set has them is the cook's to say.
+fn check_claims(claims: &[String], field: &str, colliders: bool) -> Result<(), ZoneError> {
+    if !claims.is_empty() && !colliders {
+        return Err(ZoneError::invalid(field, "it names colliders, and the zone names no `colliders`"));
+    }
+    let mut seen = BTreeSet::new();
+    for (index, claim) in claims.iter().enumerate() {
+        let field = format!("{field}[{index}]");
+        check_name(claim).map_err(|problem| ZoneError::invalid(field.clone(), problem))?;
+        if !seen.insert(claim.as_str()) {
+            return Err(ZoneError::invalid(field, format!("`{claim}` is named twice")));
+        }
     }
     Ok(())
 }

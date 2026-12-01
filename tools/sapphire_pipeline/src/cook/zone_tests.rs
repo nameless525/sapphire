@@ -3020,3 +3020,155 @@ fn an_assemblys_merge_is_refused() {
         chain(&error)
     );
 }
+
+/// A zone's layer (M6 T8b) of the lists `data`.
+fn layer_text(data: &str) -> String {
+    format!(r##"(type: "sapphire::zone::ZoneLayer", version: 1, data: ({data}))"##)
+}
+
+/// Five placements, an instance of the lamp and two lights with their IDs, in a zone's order.
+fn dressing() -> (Vec<String>, Vec<String>, Vec<String>) {
+    let placement =
+        |id: &str, prefab: AssetId, more: &str| format!(r##"(id: "{id}", prefab: "{prefab}", {more})"##);
+    let placements = vec![
+        placement("p0", CRATE, "at: (2.0, 0.0, 2.0)"),
+        placement("p1", BLOCK, "at: (5.0, 0.0, 5.0)"),
+        placement("p2", BLOCK, "at: (20.0, 0.0, 4.0)"),
+        placement("p3", CRATE, &format!(r##"at: (-4.0, 0.0, -4.0), materials: {{"wood": "{STONE}"}}"##)),
+        placement("p4", BLOCK, "at: (100.0, 0.0, 100.0), backdrop: true"),
+    ];
+    let instances = vec![format!(r##"(id: "i0", mesh: "{LAMP}", at: (3.0, 0.0, -3.0))"##)];
+    let light = |id: &str, x: f32| {
+        format!(
+            r##"(id: "{id}", position: ({x:?}, 2.0, 1.0), color: (1.0, 0.8, 0.5), intensity: 4.0, range: 6.0)"##
+        )
+    };
+    (placements, instances, vec![light("l0", 1.0), light("l1", 18.0)])
+}
+
+/// Lists of a zone's or a layer's document.
+fn lists(placements: &[String], instances: &[String], lights: &[String]) -> String {
+    format!(
+        "placements: [{}], instances: [{}], lights: [{}],",
+        placements.join(", "),
+        instances.join(", "),
+        lights.join(", ")
+    )
+}
+
+/// The bytes of everything a cook wrote under its output, and of every pack, by their paths under each.
+fn cooked_and_packed(tree: &Tree, report: &CookReport) -> BTreeMap<String, Vec<u8>> {
+    let packs = tree.dir.path().join("packs");
+    pack_cooked(report, &packs, None).unwrap();
+    let mut files = BTreeMap::new();
+    for asset in &report.assets {
+        let name = asset.output.strip_prefix(tree.out()).unwrap().display().to_string();
+        files.insert(name, fs::read(&asset.output).unwrap());
+    }
+    for entry in fs::read_dir(&packs).unwrap() {
+        let path = entry.unwrap().path();
+        files.insert(
+            format!("packs/{}", path.file_name().unwrap().to_string_lossy()),
+            fs::read(&path).unwrap(),
+        );
+    }
+    files
+}
+
+/// The row's own test, small (M6 T8b): a zone whose lists are split into its own first run and two layers' cooks to
+/// the same bytes as the one file, its `.szone`, each cell's mesh and every pack; and a layer saved recooks the zone
+/// and the places it changed, and nothing else.
+#[test]
+fn a_zone_in_layers_cooks_and_packs_to_the_bytes_of_one_file() {
+    let (placements, instances, lights) = dressing();
+    let whole = tree("zone-whole");
+    add_lamp(&whole);
+    write_zone(&whole, "");
+    write_zone_v2(&whole, &lists(&placements, &instances, &lights));
+    let layered = tree("zone-layered");
+    add_lamp(&layered);
+    write_zone(&layered, "");
+    let own = lists(&placements[..2], &[], &[]);
+    write_zone_v2(
+        &layered,
+        &format!(r##"{own} layers: ["dressing/first.zonelayer.ron", "second.zonelayer.ron"],"##),
+    );
+    let first = lists(&placements[2..4], &instances, &[]);
+    layered.write("dressing/first.zonelayer.ron", layer_text(&first).as_bytes());
+    let second = lists(&placements[4..], &[], &lights);
+    let second_path = layered.write("second.zonelayer.ron", layer_text(&second).as_bytes());
+
+    let one_file = cooked_and_packed(&whole, &whole.cook());
+    let report = layered.cook();
+    let in_layers = cooked_and_packed(&layered, &report);
+    assert!(one_file.keys().filter(|name| name.contains(".cell.")).count() >= 3, "{:?}", one_file.keys());
+    assert_eq!(one_file.keys().collect::<Vec<_>>(), in_layers.keys().collect::<Vec<_>>());
+    for (name, bytes) in &one_file {
+        assert!(in_layers[name] == *bytes, "{name} differs");
+    }
+    let zone_bytes = read_zone(&report);
+    let zone = Zone::read(&zone_bytes).unwrap();
+    assert_eq!((zone.presentation.instances.len(), zone.presentation.lights.len()), (1, 2));
+
+    // A light of the second layer moved: the zone recooks and no cell does, since a cell's mesh holds no light.
+    layered.write_at(
+        &second_path,
+        layer_text(&second.replace("(18.0, 2.0, 1.0)", "(19.0, 2.0, 1.0)")).as_bytes(),
+    );
+    assert_eq!(cooked_places(&layered.cook()), [None]);
+    // Its backdrop block moved: the backdrop's mesh recooks too.
+    layered.write_at(
+        &second_path,
+        layer_text(&second.replace("(100.0, 0.0, 100.0)", "(90.0, 0.0, 90.0)")).as_bytes(),
+    );
+    let recooked: BTreeSet<Option<Place>> = cooked_places(&layered.cook()).into_iter().collect();
+    assert_eq!(recooked, BTreeSet::from([None, Some(Place::Backdrop)]));
+}
+
+/// A zone's layers are refused by the zone's field naming each, saying the layer's own: one that can't be read, one
+/// outside the content tree, one named twice, one that isn't a layer, one holding what a layer doesn't, an entry a zone
+/// would refuse, and an ID the zone or another layer has. The cook's refusal lands on that field.
+#[test]
+fn a_zones_layers_are_refused_by_the_field_naming_them() {
+    let tree = tree("zone-layer-errors");
+    add_lamp(&tree);
+    write_zone(&tree, "");
+    let (placements, instances, _) = dressing();
+    let own = lists(&placements[..2], &[], &[]);
+    let first = lists(&placements[2..4], &instances, &[]);
+    let renamed = first.replace("\"p2\"", "\"q2\"").replace("\"p3\"", "\"q3\"").replace("\"i0\"", "\"j0\"");
+    let far = format!(r##"placements: [(id: "f", prefab: "{BLOCK}", at: (1e9, 0.0, 0.0))],"##);
+    tree.write("first.zonelayer.ron", layer_text(&first).as_bytes());
+    tree.write("again.zonelayer.ron", layer_text(&renamed).as_bytes());
+    tree.write("spawners.zonelayer.ron", layer_text("spawners: [],").as_bytes());
+    tree.write("far.zonelayer.ron", layer_text(&far).as_bytes());
+    tree.write("taken.zonelayer.ron", layer_text(&renamed.replace("\"q2\"", "\"p0\"")).as_bytes());
+    tree.write("twin.zonelayer.ron", layer_text(&renamed.replace("\"q2\"", "\"p2\"")).as_bytes());
+    let cases = [
+        (r#"["gone.zonelayer.ron"]"#, "layers[0]", "\"gone.zonelayer.ron\" can't be read"),
+        (r#"["../../outside.zonelayer.ron"]"#, "layers[0]", "outside the content tree"),
+        (r#"["first.zonelayer.ron", "./first.zonelayer.ron"]"#, "layers[1]", "is `layers[0]` too"),
+        (r#"["first.zone.ron"]"#, "layers[0]", "isn't a layer"),
+        (r#"["spawners.zonelayer.ron"]"#, "layers[0]", "doesn't read as a layer"),
+        (r#"["far.zonelayer.ron"]"#, "layers[0]", "`placements[0].at`"),
+        (r#"["taken.zonelayer.ron"]"#, "layers[0]", "`p0` is the ID of the zone's `placements[0]`"),
+        (
+            r#"["first.zonelayer.ron", "twin.zonelayer.ron"]"#,
+            "layers[1]",
+            "\"first.zonelayer.ron\"'s `placements[0]`",
+        ),
+    ];
+    for (layers, field, says) in cases {
+        write_zone_v2(&tree, &format!("{own} layers: {layers},"));
+        let error = tree.try_cook(false).expect_err(layers);
+        let text = chain(&error);
+        assert!(
+            text.contains("town.zone.ron") && text.contains(says),
+            "{layers}: `{text}` must say `{says}`"
+        );
+        let refusal = crate::refusal::Refusal::of_cook(&error);
+        assert_eq!(refusal.field.as_deref(), Some(field), "{layers}: {text}");
+    }
+    write_zone_v2(&tree, &format!(r#"{own} layers: ["first.zonelayer.ron", "again.zonelayer.ron"],"#));
+    tree.cook();
+}

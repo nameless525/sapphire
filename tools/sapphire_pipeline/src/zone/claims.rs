@@ -132,7 +132,9 @@ pub fn check(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
     }
     for (name, claimants) in &claimed {
         let collider = set.colliders.iter().find(|collider| collider.name == *name).expect("found above");
-        let names = claimants.iter().map(|claimant| claimant.field.as_str()).collect::<Vec<_>>().join(", ");
+        // Each by the document that holds it (M6 T8b).
+        let names =
+            claimants.iter().map(|claimant| plan.spell(&claimant.field)).collect::<Vec<_>>().join(", ");
         let field = format!("{}.colliders", claimants[0].field);
         let half = match collider.shape {
             CookedShape::Box { half_extents } => Vec3::from(half_extents),

@@ -1187,6 +1187,10 @@ pub struct CookedAsset {
     /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13). `cook`
     /// prints it as `warning: <source>: <this>`.
     pub warning: Option<String>,
+    /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
+    /// date): how far a probe grid's bake grew its box past its bounds (M6 E3a). `cook` prints it as
+    /// `note: <source>: <this>`.
+    pub note: Option<String>,
 }
 
 /// The texture a cooked asset is, or holds a level of (M5 M3), and its class.
@@ -3148,7 +3152,7 @@ fn finish_asset(
         Part::Trunks => assets.zones[path].document().colliders.into_iter().collect(),
         _ => Vec::new(),
     };
-    let done = |status, output_hash, warning| CookedAsset {
+    let done = |status, output_hash, warning, note| CookedAsset {
         id: *id,
         source: path.clone(),
         output: output.clone(),
@@ -3159,6 +3163,7 @@ fn finish_asset(
         texture: TextureOf::of(*id, &meta.importer, part),
         ships_with: ships_with.clone(),
         warning,
+        note,
     };
 
     let mut cached = None;
@@ -3173,16 +3178,26 @@ fn finish_asset(
             } else {
                 None
             };
-            return Ok(done(CookStatus::UpToDate, hash, warning));
+            return Ok(done(CookStatus::UpToDate, hash, warning, None));
         }
         cached = cache.get(&key)?;
     }
-    let (status, cooked) = match cached {
-        Some(cooked) => (CookStatus::Cached, cooked),
+    let (status, cooked, note) = match cached {
+        Some(cooked) => (CookStatus::Cached, cooked, None),
         None => {
             let source = assets.last_source.read_as(path, source)?;
-            let cooked =
-                cook_source(path, meta.id, &source.bytes, &meta.importer, part, *skeleton, cook, assets)?;
+            let mut note = None;
+            let cooked = cook_source(
+                path,
+                meta.id,
+                &source.bytes,
+                &meta.importer,
+                part,
+                *skeleton,
+                cook,
+                assets,
+                &mut note,
+            )?;
             // A cook reads its other files for itself, as long after its key as the assets ahead of it
             // take, and a key mustn't cover what other versions of them cook to. Their keys are made from
             // the files as they stand, so this sees a save from before or during the cook.
@@ -3194,7 +3209,7 @@ fn finish_asset(
             if let Some(cache) = cache {
                 cache.put(&key, &cooked)?;
             }
-            (CookStatus::Cooked, cooked)
+            (CookStatus::Cooked, cooked, note)
         }
     };
     let hash = blake3::hash(&cooked);
@@ -3203,7 +3218,24 @@ fn finish_asset(
     }
     let warning =
         if *part == Part::Ragdoll { ragdoll_warning(path, meta.id, &cooked, assets)? } else { None };
-    Ok(done(status, hash, warning))
+    Ok(done(status, hash, warning, note))
+}
+
+/// Bakes the probe grid at `path`: its bytes, and a note of how far its box grew past its bounds, if it did.
+fn cook_probe_grid(
+    path: &Path,
+    bytes: &[u8],
+    cook: Cook,
+    assets: &Assets<'_>,
+) -> Result<(Vec<u8>, Option<String>), CookError> {
+    let document = probes::read(bytes).map_err(probe_error(path))?;
+    let (cooked, growth) =
+        probes::cook(&document, path, cook, |id| assets.probe_input(id)).map_err(probe_error(path))?;
+    let spacing = document.spacing.get(cook);
+    let note = (!growth.is_none()).then(|| {
+        format!("its box grows {growth}, {spacing} m a cell, so every lookup of what lies inside them is a cell inside it")
+    });
+    Ok((cooked, note))
 }
 
 /// Whether the clips a move set baked from would key now as they did when they cooked. A bake reads a
@@ -3324,8 +3356,9 @@ fn ragdoll_warning(
         .map(|why| format!("cooks no ragdoll profile, so its kinds play their authored defeats: {why}")))
 }
 
-/// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file.
-#[expect(clippy::too_many_arguments, reason = "a source, its part, and the tree it cooks in")]
+/// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file. What
+/// the report should say of the cook beside them goes in `note` (a probe grid's growth).
+#[expect(clippy::too_many_arguments, reason = "a source, its part, the tree it cooks in and its note")]
 fn cook_source(
     path: &Path,
     id: AssetId,
@@ -3335,6 +3368,7 @@ fn cook_source(
     skeleton: Option<AssetId>,
     cook: Cook,
     assets: &Assets<'_>,
+    note: &mut Option<String>,
 ) -> Result<Vec<u8>, CookError> {
     let clip_error =
         |source: ClipCookError| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
@@ -3471,9 +3505,11 @@ fn cook_source(
         ImportSettings::Material(_) => material::read(bytes)
             .and_then(|document| material::cook(&document, |id| assets.referenced(id)))
             .map_err(|source| CookError::Material { path: path.to_owned(), source: Box::new(source) }),
-        ImportSettings::ProbeGrid(_) => probes::read(bytes)
-            .and_then(|document| probes::cook(&document, path, cook, |id| assets.probe_input(id)))
-            .map_err(probe_error(path)),
+        ImportSettings::ProbeGrid(_) => {
+            let (cooked, growth) = cook_probe_grid(path, bytes, cook, assets)?;
+            *note = growth;
+            Ok(cooked)
+        }
         ImportSettings::KeyPose(settings) => {
             let rig = if let Part::KeyPose { rig, .. } = part { Some(*rig) } else { settings.rig };
             cook_key_pose(path, bytes, settings, rig, assets).map_err(clip_error)

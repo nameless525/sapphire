@@ -871,6 +871,9 @@ fn print_report(report: &CookReport, cook: Cook, source: &Path, out: &Path) {
         if let Some(warning) = &asset.warning {
             eprintln!("warning: {}: {warning}", relative(&asset.source, source));
         }
+        if let Some(note) = &asset.note {
+            eprintln!("note: {}: {note}", relative(&asset.source, source));
+        }
     }
     for Untranslated { locale, key, served_by } in &report.localization.untranslated {
         eprintln!("untranslated in {locale}: {key} (shows {served_by}'s)");

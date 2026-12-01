@@ -10,8 +10,10 @@ use sapphire_assets::probes::{
 use sapphire_math::sh::{self, Projection, SkyTransfer};
 
 use super::bvh::{Bvh, Hit};
+use margin::Growth;
 
 pub mod cubes;
+pub mod margin;
 
 /// A surface's material, as far as light bouncing off it goes: W4's environment shading,
 /// diffuse only.
@@ -124,7 +126,8 @@ pub struct BakeKey {
 /// How a grid is baked: the document's settings for one cook.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BakeSettings {
-    /// The box probes fill.
+    /// The box probes fill, as authored: the bake grows it by a cell or two on each face that the
+    /// lookups of geometry inside it would come within a cell of ([`Growth`]).
     pub min: Vec3,
     pub max: Vec3,
     /// Meters between probes.
@@ -229,10 +232,18 @@ impl Rays<'_> {
     }
 }
 
-/// Bakes the grid. Deterministic: the same scene, keys and settings give the same bits, whatever
-/// the machine's thread count.
-pub fn bake(scene: &BakeScene, keys: &[BakeKey], settings: &BakeSettings) -> Result<ProbeGrid, BakeError> {
+/// Bakes the grid, its box grown by [`Growth::of`] the scene, so every lookup of the geometry inside
+/// the authored bounds lands at least a cell inside the grid's bricks; and says how far it grew.
+/// Deterministic: the same scene, keys and settings give the same bits, whatever the machine's
+/// thread count.
+pub fn bake(
+    scene: &BakeScene,
+    keys: &[BakeKey],
+    settings: &BakeSettings,
+) -> Result<(ProbeGrid, Growth), BakeError> {
     validate(settings)?;
+    let growth = Growth::of(scene, settings);
+    let settings = &growth.apply(settings);
     let threads = workers();
     let bvh = Bvh::new(scene.triangles.iter().map(|triangle| triangle.positions).collect());
     let layout = Layout::new(settings, &bvh)?;
@@ -241,7 +252,7 @@ pub fn bake(scene: &BakeScene, keys: &[BakeKey], settings: &BakeSettings) -> Res
     let lighting = Lighting { surfel_rays: settings.surfel_rays, bounces: settings.bounces };
     let surfel_light = light_surfels(scene, keys, lighting, &rays, &surfels, threads);
     let probes = bake_probes(keys, settings, &rays, &layout, &surfels, &surfel_light, threads);
-    Ok(layout.into_grid(settings, keys, probes))
+    Ok((layout.into_grid(settings, keys, probes), growth))
 }
 
 /// The threads a bake runs on: the machine's, up to 32. What it bakes doesn't depend on how many.
@@ -297,14 +308,15 @@ struct Layout {
 }
 
 impl Layout {
-    /// Chooses the bricks: those whose box, grown by one cell on every side, any triangle passes
-    /// through. Every surface then has probes around it (on both sides of a thin wall), and empty
-    /// air and the solid ground beneath get none.
+    /// Chooses the bricks of the grown box: those whose box, grown by one cell on every side, any
+    /// triangle passes through. Every surface then has probes around it (on both sides of a thin
+    /// wall), and empty air and the solid ground beneath get none. What lies inside the authored
+    /// bounds is looked up a cell at least inside the grid's edge ([`Growth`]).
     fn new(settings: &BakeSettings, bvh: &Bvh) -> Result<Self, BakeError> {
         let spacing = settings.spacing;
         let brick_size = spacing * BRICK_CELLS as f32;
-        let extent = settings.max - settings.min;
-        let bricks = extent.to_array().map(|e| (e / brick_size).ceil().max(1.0) as u32);
+        let bricks = [0, 1, 2]
+            .map(|axis| margin::bricks_along(settings.min[axis], settings.max[axis], spacing) as u32);
         if let Some(&most) = bricks.iter().max()
             && most > MAX_BRICKS_PER_AXIS
         {

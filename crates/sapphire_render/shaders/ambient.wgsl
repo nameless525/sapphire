@@ -125,9 +125,12 @@ fn free_pair(packed: f32) -> vec2<f32> {
 // How much the grid speaks for the point is the trilinear share of its corners inside the
 // grid's bricks: probes on the edge of an empty brick or of the grid take none, so the grid
 // fades into the hemisphere over the last cell before them, and a character rising past the
-// geometry the bake kept bricks around never pops between them. Surfaces lie at least a cell
-// inside the kept bricks (the bake keeps a brick within a cell of geometry), so they never
-// fade.
+// geometry the bake kept bricks around never pops between them. The bake keeps a brick within a
+// cell of geometry, and grows the grid's box a cell or two past each face that a lookup of a
+// surface inside its authored bounds would come within a cell of, at PROBE_NORMAL_BIAS and
+// PROBE_VIEW_BIAS (M6 E3a; `probes::bake::margin` holds their values, so change both together).
+// So no such surface fades at the box's faces. What fades is the air over the geometry, a
+// wall's top under an empty brick, and whatever stands past the bounds.
 fn grid_lookup(position: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>) -> GridSample {
     var result: GridSample;
     let spacing = ambient.grid_origin.w;

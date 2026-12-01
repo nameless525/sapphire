@@ -29,6 +29,12 @@
 //!    brick is kept when any triangle passes through its box grown by one cell on every side, so
 //!    every surface has probes around it, on both sides of a thin wall, and the empty air above
 //!    and the solid ground below get none. Kept bricks list their 5³ probes, each stored once.
+//!    First the box grows a cell or two past each face that the lookups of geometry inside the
+//!    document's [bounds](ProbeGridDocument::bounds) would come within a cell of, at the shader's
+//!    normal and view biases ([`bake::margin`], M6 E3a), on the lattice the bounds set, so no
+//!    probe moves: the renderer fades the grid out over the last cell before its edge, and a
+//!    ground less than a cell over the box's floor faded everywhere. A cook that grows a box says
+//!    so (`note:`).
 //! 2. **Surfels** carry light between surfaces: points spread over every triangle within 6 m of
 //!    the box, [`ProbeGridDocument::surfel_spacing`] apart. Each casts rays over its hemisphere
 //!    for its own sky visibility and to find the surfels it sees.
@@ -97,6 +103,7 @@ use crate::cache::{CacheKey, Dependency, Stage};
 use crate::cook::Cook;
 use crate::meta::ImportSettings;
 use crate::texture::{self, TextureError};
+use bake::margin::Growth;
 use bake::{BakeError, BakeKey, BakeMaterial, BakeScene, BakeSettings, BakeTriangle, Cutout};
 
 /// Reading the document, as cache keys know it. Bump the version whenever its output changes
@@ -110,7 +117,9 @@ pub const IMPORTER: Stage = Stage { name: "probe grid document", version: 1 };
 /// review's AST-003).
 /// 4: equal-distance ray hits consistently choose the lowest accepted triangle index.
 /// 5: placed meshes turn through `sapphire_math::det` (M4 C3).
-pub const COOKER: Stage = Stage { name: "sprobe bake", version: 5 };
+/// 6: the box grows a cell or two on each face that lookups of geometry inside it come within a
+/// cell of (M6 E3a).
+pub const COOKER: Stage = Stage { name: "sprobe bake", version: 6 };
 
 /// What a probe grid source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".probes.ron";
@@ -138,7 +147,9 @@ pub struct ProbeGridSettings {}
 #[type_path = "sapphire::pipeline"]
 #[serde(deny_unknown_fields)]
 pub struct ProbeGridDocument {
-    /// The world-space box the probes fill: the zone's playable space.
+    /// The world-space box the probes fill: the zone's playable space. The bake grows it a cell or
+    /// two past each face that lookups of geometry inside it would come within a cell of
+    /// ([`bake::margin`]).
     pub bounds: BakeBounds,
     /// Meters between probes, per cook: phones get fewer (spec §5.27).
     pub spacing: PerCook<f32>,
@@ -367,20 +378,22 @@ pub fn scene_dependencies<'a>(
     Ok(dependencies)
 }
 
-/// Bakes `document` for `cook`: the cooked grid's bytes, read back through the runtime's checks.
+/// Bakes `document` for `cook`: the cooked grid's bytes, read back through the runtime's checks, and how
+/// far the bake grew its box past the document's bounds ([`Growth`]).
 pub fn cook<'a>(
     document: &ProbeGridDocument,
     source: &Path,
     cook: Cook,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
-) -> Result<Vec<u8>, ProbeCookError> {
+) -> Result<(Vec<u8>, Growth), ProbeCookError> {
     let placed: Vec<PlacedMesh> = document.meshes.iter().map(PlacedMesh::from).collect();
     let scene = scene(&placed, &input)?;
     let keys = keys(&document.timeline, source)?;
-    let grid = bake::bake(&scene, &keys, &settings(document, cook))?;
+    let settings = settings(document, cook);
+    let (grid, growth) = bake::bake(&scene, &keys, &settings)?;
     let bytes = grid.to_cooked().map_err(ProbeGridError::Cooked)?;
     ProbeGrid::read(&bytes)?;
-    Ok(bytes.into_vec())
+    Ok((bytes.into_vec(), growth))
 }
 
 /// The bake's settings for `cook`.

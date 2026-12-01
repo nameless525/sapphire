@@ -8,7 +8,10 @@ use sapphire_assets::probes::{
 use sapphire_math::sh;
 use serde_json::json;
 
-use super::bake::{BakeKey, BakeMaterial, BakeScene, BakeSettings, BakeTriangle, Cutout, bake, probes_of};
+use super::bake::margin::reach;
+use super::bake::{
+    BakeError, BakeKey, BakeMaterial, BakeScene, BakeSettings, BakeTriangle, Cutout, probes_of,
+};
 use super::*;
 use crate::cook::{CookOptions, CookStatus, cook_dir};
 use crate::gltf_writer::{Geometry, GltfWriter};
@@ -85,8 +88,10 @@ fn settings() -> BakeSettings {
     }
 }
 
-/// The probe at grid coordinates `at`, and its bounce for key 0, as RGB L1.
-fn probe(grid: &ProbeGrid, at: [u32; 3]) -> Option<usize> {
+/// The probe standing at `position`, whose grid coordinates follow from the grid's origin, which the
+/// bake may have grown past the settings' box.
+fn probe(grid: &ProbeGrid, position: Vec3) -> Option<usize> {
+    let at = ((position - Vec3::from(grid.origin)) / grid.spacing).round().to_array().map(|c| c as u32);
     let brick = at.map(|c| c / 4);
     let local = [0, 1, 2].map(|axis| at[axis] - brick[axis] * 4);
     let bricks = grid.bricks;
@@ -94,6 +99,11 @@ fn probe(grid: &ProbeGrid, at: [u32; 3]) -> Option<usize> {
     (entry != EMPTY_BRICK).then(|| {
         grid.brick_probes[(entry * BRICK_PROBES + local[0] + 5 * (local[1] + 5 * local[2])) as usize] as usize
     })
+}
+
+/// The bake's grid, without how far it grew its box.
+fn bake(scene: &BakeScene, keys: &[BakeKey], settings: &BakeSettings) -> Result<ProbeGrid, BakeError> {
+    bake::bake(scene, keys, settings).map(|(grid, _)| grid)
 }
 
 fn visibility(grid: &ProbeGrid, probe: usize) -> Vec<f32> {
@@ -125,15 +135,23 @@ fn bakes_are_deterministic() {
 #[test]
 fn bricks_are_kept_around_geometry_only() {
     let grid = bake(&floor_and_wall(), &[sunny_key(10.0)], &settings()).unwrap();
-    // 12 m by 6 m by 12 m at 4 m bricks: 3 × 2 × 3 positions.
-    assert_eq!(grid.bricks, [3, 2, 3]);
-    let kept = |x: u32, y: u32, z: u32| grid.brick_table[(x + 3 * (y + 2 * z)) as usize] != EMPTY_BRICK;
-    // The floor's layer is kept everywhere; above it, only around the wall (x = 0 lies in the
-    // middle column), whose top at 4 m reaches into the upper layer grown by a cell.
-    for x in 0..3 {
-        for z in 0..3 {
+    // The floor reaches past the box's sides, where its lookups need 1.1 cells, and the wall stands
+    // half a meter over the box's floor, where it needs as much: the box grows two cells on -x and
+    // -z and one below, 14 m by 7 m by 14 m from (-8, -1.5, -8); its bricks, 4 × 2 × 4 positions,
+    // end at 8 m, past the 7.1 the floor needs on +x and +z.
+    assert_eq!((grid.origin, grid.bricks), ([-8.0, -1.5, -8.0], [4, 2, 4]));
+    let kept = |x: u32, y: u32, z: u32| grid.brick_table[(x + 4 * (y + 2 * z)) as usize] != EMPTY_BRICK;
+    // The floor's layer is kept everywhere; above it, only around the wall, x = 0 on the face
+    // between the second column and the third, whose top at 4 m reaches into the upper layer
+    // grown by a cell.
+    for x in 0..4 {
+        for z in 0..4 {
             assert!(kept(x, 0, z), "the floor's bricks");
-            assert_eq!(kept(x, 1, z), x == 1, "upper brick ({x}, 1, {z})");
+            if !(1..=2).contains(&x) {
+                assert!(!kept(x, 1, z), "upper brick ({x}, 1, {z})");
+            } else if (1..=2).contains(&z) {
+                assert!(kept(x, 1, z), "upper brick ({x}, 1, {z})");
+            }
         }
     }
     let kept_count = grid.brick_table.iter().filter(|&&entry| entry != EMPTY_BRICK).count();
@@ -143,6 +161,40 @@ fn bricks_are_kept_around_geometry_only() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), grid.probe_data.len());
+}
+
+/// How far each face of `grid`'s box, the bricks' own, stands past where the lookups of what lies inside
+/// `settings`' box need it ([`reach`]): -x, -y, -z, then +x, +y, +z; at least 0 where it has the room.
+fn margins(scene: &BakeScene, settings: &BakeSettings, grid: &ProbeGrid) -> [f32; 6] {
+    let (low, high) =
+        reach(scene, settings.min, settings.max, settings.spacing).expect("geometry in the box");
+    let origin = Vec3::from(grid.origin);
+    let brick = grid.spacing * BRICK_CELLS as f32;
+    let end = origin + Vec3::from(grid.bricks.map(|bricks| bricks as f32)) * brick;
+    let (below, above) = (low - origin, end - high);
+    [below.x, below.y, below.z, above.x, above.y, above.z]
+}
+
+/// A floor half a cell over the box's floor and reaching past its sides grows the box there (M6 E3a),
+/// on the lattice the box set, so a lookup over the floor has no corner on the grid's edge.
+#[test]
+fn the_box_grows_a_cell_past_geometry_near_its_faces() {
+    let scene = floor_and_wall();
+    let settings = settings();
+    let grid = bake(&scene, &[sunny_key(10.0)], &settings).unwrap();
+    let margins = margins(&scene, &settings, &grid);
+    assert!(margins.iter().all(|&margin| margin >= 0.0), "{margins:?}");
+    // Grown by whole cells, so the probes stand where they did: still half a meter off the floor.
+    let cells = (Vec3::from(grid.origin) - settings.min) / grid.spacing;
+    assert_eq!(cells, Vec3::new(-2.0, -1.0, -2.0));
+    // The floor's lookups stand a cell over the grid's floor: their corners below are a layer of
+    // the bricks, with another under it, not the edge of the grid.
+    assert!(probe(&grid, Vec3::new(2.0, -0.5, 0.0)).is_some());
+    assert!(probe(&grid, Vec3::new(2.0, -1.5, 0.0)).is_some());
+    // A box with the room already bakes as it's authored.
+    let roomy =
+        BakeSettings { min: Vec3::new(-10.0, -1.5, -10.0), max: Vec3::new(10.0, 5.5, 10.0), ..settings };
+    assert_eq!(bake(&scene, &[sunny_key(10.0)], &roomy).unwrap().origin, roomy.min.to_array());
 }
 
 /// [`probes_of`] by an entry for every coordinate of the grid, as the bake's layout once was.
@@ -232,10 +284,9 @@ fn the_largest_box_costs_what_it_keeps() {
 #[test]
 fn probes_see_the_sky_bounce_and_walls() {
     let grid = bake(&floor_and_wall(), &[sunny_key(10.0)], &settings()).unwrap();
-    // Probes stand at -6 + i m along x and z, and -0.5 + j m along y: (4, 2, 6) is at (-2, 1.5, 0),
-    // 2 m from the wall's shaded side; (8, 2, 6) at (2, 1.5, 0) on its lit side.
-    let shaded = probe(&grid, [4, 2, 6]).unwrap();
-    let lit = probe(&grid, [8, 2, 6]).unwrap();
+    // 2 m from the wall's shaded side, and as far on its lit side.
+    let shaded = probe(&grid, Vec3::new(-2.0, 1.5, 0.0)).unwrap();
+    let lit = probe(&grid, Vec3::new(2.0, 1.5, 0.0)).unwrap();
     for at in [shaded, lit] {
         let open = visibility(&grid, at);
         // Over a floor: the sky above is open, the ground below isn't.
@@ -255,7 +306,7 @@ fn probes_see_the_sky_bounce_and_walls() {
     let away = sh::evaluate(&visibility(&grid, shaded), Vec3::new(-1.0, 0.3, 0.0).normalize());
     assert!(toward_wall < away - 0.2, "{toward_wall} vs {away}");
     // A probe 0.5 m below the floor is inside: invalid, and filled from above.
-    let under = probe(&grid, [4, 0, 2]).unwrap();
+    let under = probe(&grid, Vec3::new(-2.0, -0.5, -4.0)).unwrap();
     let data = ProbeData::from_bits(grid.probe_data[under]);
     assert!(!data.valid);
     assert!(sh::evaluate(&visibility(&grid, under), Vec3::Y) > 0.5, "dilated from its open neighbors");
@@ -267,8 +318,8 @@ fn free_distances_find_thin_walls() {
     // Probes at x = -0.5 and 0.5: half a spacing either side of the wall.
     settings.min.x = -6.5;
     let grid = bake(&floor_and_wall(), &[sunny_key(10.0)], &settings).unwrap();
-    let left = ProbeData::from_bits(grid.probe_data[probe(&grid, [6, 2, 6]).unwrap()]);
-    let right = ProbeData::from_bits(grid.probe_data[probe(&grid, [7, 2, 6]).unwrap()]);
+    let left = ProbeData::from_bits(grid.probe_data[probe(&grid, Vec3::new(-0.5, 1.5, 0.0)).unwrap()]);
+    let right = ProbeData::from_bits(grid.probe_data[probe(&grid, Vec3::new(0.5, 1.5, 0.0)).unwrap()]);
     // +x, −x: the wall's faces are 0.45 m from each, toward the other.
     assert!((13..=14).contains(&left.free[0]), "{left:?}");
     assert_eq!(left.free[1], ProbeData::FULL);
@@ -286,7 +337,7 @@ fn bounce_follows_the_keys_and_its_strength() {
     let keys = [dark, sunny_key(10.0)];
     let grid = bake(&floor_and_wall(), &keys, &settings()).unwrap();
     assert_eq!(grid.key_hours, [0.0, 10.0]);
-    let at = probe(&grid, [8, 2, 6]).unwrap();
+    let at = probe(&grid, Vec3::new(2.0, 1.5, 0.0)).unwrap();
     assert_eq!(bounce(&grid, at, 0, Vec3::NEG_Y), Vec3::ZERO, "no light, no bounce");
     let day = bounce(&grid, at, 1, Vec3::NEG_Y);
     let half_strength =
@@ -314,7 +365,7 @@ fn emission_bounces_as_each_key_shows_it() {
         bake(&scene, &keys, &settings()).unwrap()
     };
     let (keyed, steady) = (glowing(0.0), glowing(1.0));
-    let at = probe(&keyed, [8, 2, 6]).unwrap();
+    let at = probe(&keyed, Vec3::new(2.0, 1.5, 0.0)).unwrap();
     let glow = |grid: &ProbeGrid, key: usize| bounce(grid, at, key, Vec3::NEG_Y);
     assert_eq!(glow(&keyed, 0), Vec3::ZERO, "dark: no glow, no bounce");
     let (half, full) = (glow(&keyed, 1), glow(&keyed, 2));
@@ -547,7 +598,7 @@ fn the_default_day_is_the_runtime_s_document() {
 }
 
 /// [`floor_and_wall`]'s floor without the wall, and a 2 m square card 0.5 m over the probe at
-/// grid (6, 2, 6) (at (0, 1.5, 0)), facing up, green, cut out by `coverage`: two texels across
+/// (0, 1.5, 0), facing up, green, cut out by `coverage`: two texels across
 /// its texture's u, which runs along z (the first over z < 0), against a cutoff of 0.5. Without
 /// `coverage`, no card.
 fn card_scene(coverage: Option<[f32; 2]>, two_sided: bool) -> BakeScene {
@@ -574,8 +625,12 @@ fn cards_hide_the_sky_and_bounce_as_their_leaves() {
     // card's coverage is under its cutoff, so a card cut out whole bakes as none and half a card
     // shades half the sky; the leaves it keeps bounce their color; and a card is two-sided, so a
     // probe beneath one isn't inside geometry, and no wall to the leak test.
-    let bake = |scene: &BakeScene| bake(scene, &[sunny_key(10.0)], &settings()).unwrap();
-    let at = [6, 2, 6];
+    // The box starts deep enough that the floor keeps both bricks' layers the card stands in, so
+    // every scene keeps the same bricks: a probe's rays turn by its place in the grid's list, and a
+    // brick more would turn them all.
+    let settings = BakeSettings { min: Vec3::new(-6.0, -3.5, -6.0), ..settings() };
+    let bake = |scene: &BakeScene| bake(scene, &[sunny_key(10.0)], &settings).unwrap();
+    let at = Vec3::new(0.0, 1.5, 0.0);
     let sky =
         |grid: &ProbeGrid, d: Vec3| sh::evaluate(&visibility(grid, probe(grid, at).unwrap()), d.normalize());
     let data = |grid: &ProbeGrid| ProbeData::from_bits(grid.probe_data[probe(grid, at).unwrap()]);

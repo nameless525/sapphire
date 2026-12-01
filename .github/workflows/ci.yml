@@ -697,6 +697,16 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+      # The sandbox app is moved through `Result`s on a phone's 1 MiB start thread, and `dev` makes it larger,
+      # yet no other job runs the sandbox's library tests with `dev`, and the shards run only ignored tests.
+      # The build's packages and features, so nothing compiles again: seconds. It fails unless that one test
+      # ran and passed, so a rename or a removal can't leave it running nothing. It comes after the upload, so
+      # a failure here still lets the shards run, and the summary fails on this job.
+      - name: The sandbox app's size, with dev
+        run: |
+          size_test=app::size_tests::a_sandbox_app_is_small_enough_to_move_on_the_main_thread
+          cargo test --package sapphire_sandbox --package sapphire_stage --package game_combat --package game_ui --features dev --locked --lib -- --exact --color never "$size_test" | tee "$RUNNER_TEMP/size-test.txt"
+          grep -qx "test $size_test ... ok" "$RUNNER_TEMP/size-test.txt"
 
   gpu-tests:
     name: GPU tests (vulkan-lavapipe, ${{ matrix.shard }}/2)

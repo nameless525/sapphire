@@ -1829,7 +1829,8 @@ mod size_tests {
     /// emulator's 1,052. Boxed, it was 19.5 KiB with `dev`, and grew to 24.2 KiB in a few days as packages
     /// added to its audio (2.6 to 6.8 KiB), flags (1.5 to 1.8) and dev tools (10.3 to 10.6); with those
     /// boxed too it is 5.1 KiB, with `dev` or without. The limit leaves about 3 KiB for what still grows in
-    /// place, so the next few KiB trip it: box the next large part rather than raise this.
+    /// place, so the next few KiB trip it: box the next large part rather than raise this. CI's GPU build
+    /// runs this with `dev`, which no other job does.
     #[test]
     fn a_sandbox_app_is_small_enough_to_move_on_the_main_thread() {
         let size = size_of::<SandboxApp>();

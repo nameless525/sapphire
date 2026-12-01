@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's over 600k lines of Rust (a third of them tests) in 61 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's over 600k lines of Rust (a third of them tests) in 62 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.2.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M5 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), and fidelity at scale (0.2.0, 2026-11-17). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M5 finished with its exit test 1 not met on Desktop-High, by 0.03 ms of GPU frame on one valid round, and the maintainer carried the rest to the next milestone ([docs/m5-plan.md](docs/m5-plan.md)'s status). What that milestone inherits is [docs/m6-handoff.md](docs/m6-handoff.md), and [docs/m6-plan.md](docs/m6-plan.md) is its plan, under way: performance and production (the editor, the content pipeline, the world's look, animation, audio, foliage, water, weather, environment effects and particles).
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -29,7 +29,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `crates/` | Engine crates (runtime, plus the dev-only ones), one directory each |
 | `game/` | The game: `game_app` (the binary), `game_flow`, `game_combat`, `game_ui` |
 | `apps/sapphire_sandbox/` | The engine test bed: every golden image, bench and offscreen capture runs through it |
-| `tools/` | Never-shipped crates (pipeline, editor, replay runner, testkit, symbols, soundgen, `sapphire_document`) and plain scripts: `blender/`, `motion/` (Python posing), `figures/`, `sounds/` (placeholder sound specs) |
+| `tools/` | Never-shipped crates (pipeline, editor, replay runner, testkit, symbols, soundgen, `sapphire_document`, `sapphire_editor_script`) and plain scripts: `blender/`, `motion/` (Python posing), `figures/`, `sounds/` (placeholder sound specs) |
 | `xtask/` | `cargo xtask`: layer checks, cooking, bundling, goldens, replays, packaging. `xtask/layers.toml` is the crate layering |
 | `content/` | Source assets and documents (RON), each with a `.meta` sidecar; `third_party/` holds downloaded content with its provenance |
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
@@ -105,6 +105,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | dev-only | `sapphire_hot_reload`, `sapphire_watch` | Desktop hot reload and the file watcher under it |
 | dev-only | `sapphire_livelink` | Live link: the device half and the desktop tool |
 | dev-only | `sapphire_document` (in `tools/`) | What the editor edits: typed documents with change records |
+| dev-only | `sapphire_editor_script` (in `tools/`) | The editor's Luau VM: `.edit.luau` scripts for bulk edits and checks, apart from the simulation's |
 | dev-only | `sapphire_synthetic_zone` | An art-free zone for streaming's tests and benches; the benchmark district's, nature zone's and traversal course's simulation halves |
 | dev-only | `sapphire_playtest` | A playtest build's sessions on disk |
 | tool | `sapphire_pipeline` | Importers, bakers, cookers, packer, content cache |

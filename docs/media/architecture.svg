@@ -87,7 +87,7 @@
     <text class="side-crate" x="18" y="76">debug · livelink</text>
     <text class="side-crate" x="18" y="98">hot_reload · watch</text>
     <text class="side-crate" x="18" y="120">playtest</text>
-    <text class="side-crate" x="18" y="142">document</text>
+    <text class="side-crate" x="18" y="142">document · editor_script</text>
     <text class="side-crate" x="18" y="164">synthetic_zone</text>
   </g>
 </svg>

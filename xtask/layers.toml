@@ -273,8 +273,12 @@ edges = [
 crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_script", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
+    # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).
+    "cpal",
+    "kira",
     "naga",
     "sapphire_anim",
+    "sapphire_audio",
     "sapphire_input",
     "sapphire_platform",
     "sapphire_render",

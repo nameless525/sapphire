@@ -38,6 +38,10 @@ thiserror.workspace = true
 sapphire_look.workspace = true
 # A zone's cooked surfaces, archived as a cook writes them, for the footstep test (M6 A6).
 rkyv.workspace = true
+# The scenarios the replay runner plays, scripted ones among them, and the zones code builds, so the loudness test
+# plays every committed replay, the benchmark district's fight among them, as `cargo xtask replay` does (M6 U16).
+sapphire_script.workspace = true
+sapphire_synthetic_zone.workspace = true
 # The bench's clock and the pillar test's clocks: rule R2 keeps this crate itself off the OS's.
 sapphire_time.workspace = true
 

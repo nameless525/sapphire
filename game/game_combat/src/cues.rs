@@ -82,7 +82,8 @@ pub(crate) fn behind_latest(alpha: f32) -> f32 {
 
 /// The phase a fight's score plays (M3 A1): `running` while any of its zone's encounters runs, `cleared`
 /// once every one has cleared, and `waiting` before and between. A fight with no zone is a duel, which
-/// always runs. A boss's named phase stands in for `running` ([`boss_phase`]).
+/// always runs. A boss's named phase stands in for `running` ([`boss_phase`]). `sapphire_cues`' loudness test
+/// copies this rule and [`boss_phase`] (its `music_of`), since it can't link this crate: change both together.
 fn music_phase(sim: &Simulation) -> &'static str {
     let Some(zone) = sim.zone() else { return RUNNING };
     let encounters = zone.encounters();

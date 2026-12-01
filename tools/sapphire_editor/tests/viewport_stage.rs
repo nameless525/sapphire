@@ -24,6 +24,7 @@ use game_combat::documents::FightDocuments;
 use game_combat::fight::Fight;
 use sapphire_assets::ui::UiDocument;
 use sapphire_document::PropertyPath;
+use sapphire_editor::browse::CookIndex;
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
 use sapphire_editor::cook::{CookPlan, CookRefusal, Cooked, Cooker, Pipeline, Runner, Running};
 use sapphire_editor::edits::{EntryRef, Track, set_window};
@@ -3963,4 +3964,226 @@ impl Running for Refuses {
     fn finish(&mut self, _: bool) -> Option<Result<Cooked, CookRefusal>> {
         Some(Err(self.0.clone()))
     }
+}
+
+/// The look-dev character's ramp, by its sidecar's ID.
+const CHARACTER_RAMP_ID: &str = "7f3ff017-6e48-4d56-a9de-0f90453658dc";
+
+/// The bytes the cook in `packs` wrote for the asset `id`, by its loose folder's index.
+fn cooked_bytes(packs: &Path, id: &str) -> Vec<u8> {
+    let loose = CookIndex::loose_of(packs).expect("a loose folder");
+    let index = CookIndex::read(&loose).expect("its index");
+    let entry = &index.assets[&id.parse().expect("an ID")];
+    std::fs::read(loose.join(&entry.output)).expect("its cooked file")
+}
+
+/// The tiers the ramp's edit is held at (M6 T15b).
+const RAMP_TIERS: [TierId; 2] = [TierId::DesktopHigh, TierId::MobileLow];
+
+/// The fewest pixels the edit must move in the Hero shot's viewport: the heroine's shadowed skin, which the edited
+/// stop shades, measured 947 pixels at Desktop-High and 633 at Mobile-Low, and the floor is four times the look
+/// bound (`assert_look_runs_agree`'s 24 pixels), so a change of a few stray pixels can't pass for it.
+const SKIN_FLOOR: usize = 96;
+
+/// Where an edit moved two pairs of same-size images: `(worn, moved, disagree)`, the pixels where the captures
+/// `plain` and `edited` differ, where the panes `before` and `after` do, and where one pair moved and the other didn't.
+fn moved_where(plain: &Image, edited: &Image, before: &Image, after: &Image) -> (usize, usize, usize) {
+    assert_eq!((plain.pixels.len(), before.pixels.len()), (edited.pixels.len(), after.pixels.len()));
+    assert_eq!(plain.pixels.len(), before.pixels.len(), "captures and panes of one size");
+    let differs = |a: &[u8], b: &[u8]| a.iter().zip(b).take(3).any(|(x, y)| x != y);
+    let (mut worn, mut moved, mut disagree) = (0, 0, 0);
+    for at in (0..plain.pixels.len()).step_by(4) {
+        let cooks = differs(&plain.pixels[at..at + 4], &edited.pixels[at..at + 4]);
+        let panes = differs(&before.pixels[at..at + 4], &after.pixels[at..at + 4]);
+        worn += usize::from(cooks);
+        moved += usize::from(panes);
+        disagree += usize::from(cooks != panes);
+    }
+    (worn, moved, disagree)
+}
+
+/// A ramp's stop edited by a script and saved shows on the look pane once the save's cook lands (M6 T15b): the
+/// pane, open on the look-dev character's ramp, stands the playable kind that wears it (the heroine) on the
+/// look-dev stage; the save cooks; the landed cook stands the stage again on it, with nothing built on a frame. A
+/// `cargo xtask content` cook of the same edit (its own command line, into the copy's `target/content/desktop`)
+/// writes the same ramp, byte for byte, and at Desktop-High and Mobile-Low the pane draws what a plain look-dev
+/// capture on that cook draws, within the look bound ([`assert_look_runs_agree`]), and not what one on the unedited
+/// cook does; against the pane once the edit is undone, saved and cooked, at the same tier, it moved where the two
+/// cooks' captures differ (the skin the ramp shades), the two sets disagreeing in at most 48 pixels (twice the look
+/// bound; the measured runs had none).
+#[test]
+#[ignore = "needs a GPU, this tree's pipeline and its cache: cargo xtask content and cargo xtask content --cook editor"]
+#[allow(clippy::print_stdout, reason = "the counts are for a person reading --nocapture")]
+fn a_ramps_stop_shows_on_the_look_pane_after_its_cook_as_a_capture_of_that_cook() {
+    let (dir, plan) = cooked_copy("ramp_stop");
+    let ramp = dir.join("content/lookdev/character/character.ramp.ron");
+    let gpu = device();
+    let painter = Painter::new(&gpu, SRGB);
+    let options = Options {
+        file: Some(ramp.clone()),
+        content: Some(plan.packs.clone()),
+        link: None,
+        pipeline: None,
+        game: None,
+    };
+    let mut editor = Editor::new(options);
+    // The copy's own content is what the heroine's document is found in, as a repository's is.
+    editor.documents_mut().set_roots(vec![dir.join("content")]);
+    editor.documents_mut().rescan().expect("a look");
+    editor.cook_with(Box::new(Pipeline::new(plan.clone())));
+    editor.shell_mut().open(Pane::Viewport);
+    let mut harness = harness_on(&painter, editor, (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle_look(&mut harness, &mut view, &gpu, &painter);
+    assert!(
+        view.look_stage().is_some(),
+        "the heroine wears the ramp: {:?}",
+        harness.state_mut().viewport().note()
+    );
+
+    // The skin's deepest daylight shadow, recoloured warmer and darker, and saved.
+    let edit = r##"(version: 1, commands: [
+        SetProperty(path: "materials[\"skin\"].day[0].stops[0].color", value: "\"#a07060\""), Save])"##;
+    harness.state_mut().run_script(&Script::parse(edit).expect("a script")).expect("runs");
+    assert!(std::fs::read_to_string(&ramp).expect("saved").contains("#a07060"), "saved");
+    let waited = Stopwatch::start();
+    while harness.state().cooks_landed() == 0 {
+        assert!(
+            waited.elapsed().as_secs() < 300,
+            "the cook never landed: {:?}",
+            harness.state().cook_refusal()
+        );
+        harness.step();
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stats = harness.state().cook_stats().expect("a cook ran");
+    println!("save to a landed cook: {:?} ({stats:?})", waited.elapsed());
+    assert_eq!((stats.started, stats.cooks, stats.cooks_failed), (1, 1, 0));
+
+    // `cargo xtask content`'s cook of the same copy, by its own command line, through the repository's cache.
+    let mut desktop =
+        CookPlan::for_cook(&dir.join("target/content/desktop"), Some(&plan.pipeline)).expect("a plan");
+    (desktop.cache, desktop.code) = (plan.cache.clone(), plan.code.clone());
+    std::fs::create_dir_all(&desktop.packs).expect("its folder");
+    let mut cooker = Cooker::new(Box::new(Pipeline::new(desktop.clone())));
+    cooker.ask(0.0);
+    let cooked = cooker.settle().expect("a cook ran");
+    assert!(cooked.is_ok(), "the copy cooks: {cooked:?}");
+    let (ours, theirs) =
+        (cooked_bytes(&plan.packs, CHARACTER_RAMP_ID), cooked_bytes(&desktop.packs, CHARACTER_RAMP_ID));
+    assert!(
+        ours == theirs,
+        "the editor's cook of the ramp is `cargo xtask content`'s: {} and {} bytes",
+        ours.len(),
+        theirs.len()
+    );
+    assert_ne!(ours, cooked_bytes(&cook(), CHARACTER_RAMP_ID), "the edit is in the cooked ramp");
+    // Both cooks above share the repository's cache, and the editor's cooks for the desktop, so the second most
+    // likely took the first's ramp from it. The edited ramp alone, cooked by the same command line into a cache
+    // of its own, is a bake of its own.
+    let alone = dir.join("alone");
+    let folder = alone.join("content/lookdev/character");
+    std::fs::create_dir_all(&folder).expect("its folder");
+    for name in ["character.ramp.ron", "character.ramp.ron.meta"] {
+        std::fs::copy(ramp.with_file_name(name), folder.join(name)).expect("the edited ramp");
+    }
+    let own = CookPlan {
+        pipeline: plan.pipeline.clone(),
+        source: alone.join("content"),
+        loose: alone.join("target/content/loose/desktop"),
+        packs: alone.join("target/content/desktop"),
+        cache: alone.join("target/content/cache"),
+        code: None,
+        target: "desktop",
+        editor: false,
+    };
+    std::fs::create_dir_all(&own.packs).expect("its folder");
+    let mut cooker = Cooker::new(Box::new(Pipeline::new(own.clone())));
+    cooker.ask(0.0);
+    let baked = cooker.settle().expect("a cook ran");
+    assert!(baked.is_ok(), "the ramp alone cooks: {baked:?}");
+    assert!(cooked_bytes(&own.packs, CHARACTER_RAMP_ID) == ours, "a bake of its own, in a cache of its own");
+
+    let (edited_host, unedited_host) =
+        (Host::with_content_at(&desktop.packs), Host::with_content_at(&cook()));
+    let mut edited = Vec::new();
+    for tier in RAMP_TIERS {
+        harness.state_mut().run(Command::LookTier(tier)).expect("a tier");
+        settle_look(&mut harness, &mut view, &gpu, &painter);
+        let stage = view.look_stage().expect("the look-dev stage");
+        assert_eq!(stage.quality.active().id, tier);
+        assert_eq!(builds_on_frames(stage), (0, 0, 0), "{tier:?}: {}", stage.renderer.first_use_report());
+        let shell = painter.paint(&gpu, &harness);
+        let rect = harness.state_mut().viewport().rect().expect("shown");
+        let (_, size) = on_pixels(rect, 1.0);
+        let at = harness.state().look_view();
+        let capture = |host: &Host| {
+            let desc = LookDevDesc::new(
+                host,
+                &gpu,
+                (Shot::Hero, tier, at.hour),
+                TownLook::default(),
+                game_combat::playable::KIND,
+            );
+            let mut stage = lookdev::stand(host, Arc::clone(&gpu), desc).expect("the typed stand");
+            Image {
+                width: size.0,
+                pixels: lookdev::capture(&mut stage, size, SETTLING_FRAMES).expect("its capture"),
+            }
+        };
+        let (frame, plain) = (capture(&edited_host), capture(&unedited_host));
+        is_a_picture(&frame, &format!("ramp_stop_{}", tier.key()));
+        let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+        println!(
+            "{tier:?}: {count} of {all} pixels differ from a capture of `cargo xtask content`'s cook, by at most {most}"
+        );
+        assert_look_runs_agree(most, count, &format!("the edited ramp at {tier:?}"));
+        // It discriminates: the edited pane is not what the unedited cook draws.
+        let (most, count, _) = differences(&plain, &shell, rect, 1.0, 0);
+        println!("{tier:?}: {count} pixels differ from a capture of the unedited cook, by at most {most}");
+        assert!(
+            most > 4 || count > 24,
+            "{tier:?}: the edited pane is out of the look bound of the unedited cook"
+        );
+        edited.push((tier, rect, shell.cropped(rect), plain, frame, all));
+    }
+    // The pane without the edit, at each tier: its undo saved and cooked as the edit was, so the viewport's bar, and
+    // with it the viewport's size, reads as it did with the edit.
+    let undone = r##"(version: 1, commands: [Undo, Save])"##;
+    harness.state_mut().run_script(&Script::parse(undone).expect("a script")).expect("runs");
+    let waited = Stopwatch::start();
+    while harness.state().cooks_landed() < 2 {
+        assert!(waited.elapsed().as_secs() < 300, "the undo's cook never landed");
+        harness.step();
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for (tier, rect, pane, plain, frame, all) in edited {
+        harness.state_mut().run(Command::LookTier(tier)).expect("a tier");
+        settle_look(&mut harness, &mut view, &gpu, &painter);
+        assert_eq!(view.look_stage().expect("the look-dev stage").quality.active().id, tier);
+        let shell = painter.paint(&gpu, &harness);
+        assert_eq!(
+            harness.state_mut().viewport().rect(),
+            Some(rect),
+            "{tier:?}: the same viewport on both sides"
+        );
+        let (most, count, _) = differences(&plain, &shell, rect, 1.0, 0);
+        assert_look_runs_agree(most, count, &format!("the undone ramp at {tier:?}"));
+        // The edit shows, where the ramp is worn: the pane moved where the two cooks' captures differ, which is the
+        // skin the ramp shades, and nowhere else but for noise. At most 48 pixels may disagree, twice the look bound
+        // (`assert_look_runs_agree`'s 24, one for each pair); the measured runs had none.
+        let (worn, moved, disagree) = moved_where(&plain, &frame, &shell.cropped(rect), &pane);
+        println!(
+            "{tier:?}: the edit moved {moved} of the viewport's {all} pixels; the cooks' captures differ in {worn}, \
+             and the two disagree in {disagree}"
+        );
+        assert!(worn > SKIN_FLOOR && worn < all / 2, "{tier:?}: the skin the ramp shades is {worn} pixels");
+        assert!(moved > SKIN_FLOOR && moved < all / 2, "{tier:?}: the edit moved {moved} pixels");
+        assert!(disagree <= 48, "{tier:?}: the pane moved where the ramp isn't worn: {disagree} pixels");
+    }
+    assert_eq!(view.stands(), 3, "stood once, and again on each landed cook");
+    drop((harness, view));
+    let _ = std::fs::remove_dir_all(dir);
 }

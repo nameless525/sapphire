@@ -1,7 +1,7 @@
 //! Scripts (`.luau`) cook to `.sscript` (M3 L2, spec §5.24): one chunk's bytecode, compiled with the
 //! pinned options `sapphire_bytecode::compile` holds, and refused here if it breaks a rule, so a person
-//! hears of it at a cook and not in a fight. A `.d.luau` beside them is what an editor reads, and isn't a
-//! source.
+//! hears of it at a cook and not in a fight. A `.d.luau` beside them is what an editor reads, and an
+//! `.edit.luau` is an editor's script (M6 T20), which runs only in the editor: neither is a source.
 
 use std::path::Path;
 
@@ -24,6 +24,10 @@ pub const SOURCE_SUFFIX: &str = ".luau";
 /// What an editor's type definitions end with: `.luau`, and not a script.
 const DEFINITIONS_SUFFIX: &str = ".d.luau";
 
+/// What an editor's script ends with (M6 T20): `.luau`, run by the editor's own VM and never cooked, so one may
+/// sit anywhere under `content/`. `sapphire_editor_script::SUFFIX`, which the pipeline doesn't link.
+const EDITOR_SUFFIX: &str = ".edit.luau";
+
 /// Import settings for scripts: none yet. A struct, so settings can join without changing existing
 /// sidecars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +49,7 @@ pub enum ScriptCookError {
 pub fn is_source(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
         let name = name.to_ascii_lowercase();
-        name.ends_with(SOURCE_SUFFIX) && !name.ends_with(DEFINITIONS_SUFFIX)
+        name.ends_with(SOURCE_SUFFIX) && !name.ends_with(DEFINITIONS_SUFFIX) && !name.ends_with(EDITOR_SUFFIX)
     })
 }
 
@@ -62,10 +66,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn definitions_arent_a_source() {
+    fn definitions_and_editor_scripts_arent_a_source() {
         assert!(is_source(Path::new("content/boss/phases.luau")));
         assert!(!is_source(Path::new("content/sapphire.d.luau")));
         assert!(!is_source(Path::new("content/boss/phases.lua")));
+        assert!(!is_source(Path::new("content/zones/rename_spawner.edit.luau")));
+        assert!(!is_source(Path::new("content/zones/Check.EDIT.LUAU")));
+        // Only the whole suffix: a gameplay script may be called anything else.
+        assert!(is_source(Path::new("content/boss/credit.luau")));
     }
 
     #[test]

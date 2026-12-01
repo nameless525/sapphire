@@ -26,7 +26,7 @@
 //   show of its set lands in the cold phase alone (M6 B4), which no timed row reads. E4 adds the unit.
 // - P7, X3 and Z1 wait on B9 but read their own spike, the phone session and the exit run. F4's
 //   `character-prepass` probes and J4's counted streaming arm, `counted-streaming-cpu`, joined at the end in their
-//   own pull requests.
+//   own pull requests, and F5's `main-depth-stencil-fight` and `main-depth-stencil-tour` in its.
 // - Each later package's own arms (W1's nature units, the G, H, Y, V and N probes) join here in that package's pull
 //   request, after every run above. That keeps every earlier run's units in their order, not its sittings' numbers:
 //   units run by round, then tier, then run, so a run added at the end lands inside its tiers' blocks and moves
@@ -386,10 +386,12 @@
                 settles: ["F3"],
             ),
             // F5: the main pass's own depth against the scene prepass's (`--main-depth prepass`, tested `Equal`),
-            // both arms with the shadow views' runs alone, since the depth-equal pass draws the main view a call a
-            // draw. The renderer falls back to its own depth, saying nothing, where it can't (an uncut prepass
-            // variant, a tier without temporal AA): `main_depth_prepass` is the share of the GPU phase's frames that
-            // took the prepass's, which must be every frame for the pair to price anything (the report names a mix).
+            // both arms with the shadow views' runs alone. Since F5 the prepass arm prices the stencil's tie bit
+            // too (its scene depth `Depth32FloatStencil8`), and runs compose with it (F5's `main-depth-stencil-*`
+            // runs, later in the manifest, price all four arms). The renderer falls back to its own depth where it
+            // can't: an uncut prepass variant or a tier without temporal AA, saying nothing; a device without the
+            // stencil, with a warning. `main_depth_prepass` is the share of the GPU phase's frames that took the
+            // prepass's, which must be every frame for the pair to price anything (the report names a mix).
             (
                 name: "main-depth-fight",
                 about: "the arena's party fight with the main pass's own depth against the scene prepass's",
@@ -980,6 +982,52 @@
                 ],
                 rows: ["effects view test", "render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "gpu post"],
                 settles: ["E1"],
+            ),
+            // F5: the main pass's own depth against the scene prepass's, tested `Equal` with the stencil's tie bit
+            // (`--main-depth prepass`, M6 F5), each with the main view's opaque surfaces a call a draw (`every`, the
+            // desktops') and in instanced runs (`every-opaque`, the phones'), which compose with it now: the four arms
+            // a GPU family chooses between. The fight that ships (`fight-ships`, by its exact arguments: its fog
+            // cards draw in a render pass of their own after the main pass's on the prepass arms) and the tour, on
+            // both desktops. `main_depth_prepass` must say every frame on the prepass arms and no frame on the
+            // others; the report names a mix. Read on `gpu main`, the GPU frame and `render`.
+            (
+                name: "main-depth-stencil-fight",
+                about: "the fight that ships with the main pass's own depth against the prepass's and its stencil, runs on and off",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "own", args: ["--main-depth", "own", "--draw-runs", "every"]),
+                    (name: "prepass", args: ["--main-depth", "prepass", "--draw-runs", "every"]),
+                    (name: "own-runs", args: ["--main-depth", "own", "--draw-runs", "every-opaque"]),
+                    (name: "prepass-runs", args: ["--main-depth", "prepass", "--draw-runs", "every-opaque"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
+                settles: ["F5"],
+            ),
+            (
+                name: "main-depth-stencil-tour",
+                about: "the tour with the main pass's own depth against the prepass's and its stencil, runs on and off",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "own", args: ["--main-depth", "own", "--draw-runs", "every"]),
+                    (name: "prepass", args: ["--main-depth", "prepass", "--draw-runs", "every"]),
+                    (name: "own-runs", args: ["--main-depth", "own", "--draw-runs", "every-opaque"]),
+                    (name: "prepass-runs", args: ["--main-depth", "prepass", "--draw-runs", "every-opaque"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
+                settles: ["F5"],
             ),
         ],
     ),

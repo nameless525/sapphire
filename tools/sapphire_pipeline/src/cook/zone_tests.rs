@@ -13,6 +13,7 @@ use sapphire_assets::pack::PackReader;
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_core::Name;
 use sapphire_tod::TodTimeline;
+use sapphire_zone::foliage::{StrokeTile, edit};
 use sapphire_zone::{CellCoord, WaterSite, WaterSiteKind, WindKind, ZoneDocument};
 use serde_json::json;
 
@@ -2242,7 +2243,7 @@ fn a_zones_foliage_cooks_to_a_set_a_cell_that_ships_with_it() {
         assert!(asset.output.ends_with(&name), "{}", asset.output.display());
         let bytes = read_aligned(&asset.output);
         assert_eq!(AssetKind::Scatter.references(&bytes).unwrap(), []);
-        let alone = zone::scatter::cook(&document, &ground, &Default::default(), grid, cell).unwrap();
+        let alone = zone::scatter::cook(&document, &ground, &Default::default(), grid, cell, None).unwrap();
         assert_eq!(&bytes[..], &alone[..], "the cook is placement on the zone's colliders, and nothing else");
         let set = ScatterSet::read(&bytes).unwrap();
         for index in 0..set.len() {
@@ -2328,6 +2329,119 @@ fn only_the_foliage_or_the_colliders_recook_a_zones_sets() {
         .map(|cell| cell.scatter)
         .collect::<Vec<_>>();
     assert!(named.contains(&scatter_id(3, 0)), "and it names its set");
+}
+
+/// The tile of strokes [`stroked_grove`] names for cell (0, 0).
+const STROKES: AssetId = AssetId::from_bytes([0x34; 16]);
+
+/// The grove at version 2, naming [`STROKES`] for cell (0, 0).
+fn stroked_grove() -> String {
+    grove_text().replace(
+        "        kinds: [",
+        &format!("        strokes: [(cell: (0, 0), tile: \"{STROKES}\")],\n        kinds: ["),
+    )
+}
+
+/// The 16 m grid's tile for cell (0, 0) with `strokes` of ferns painted on it.
+fn fern_tile(strokes: &[edit::Stroke]) -> Vec<u8> {
+    let grid = sapphire_zone::grid::Grid { cell_size: 16.0 };
+    let cell = CellCoord { x: 0, z: 0 };
+    let mut bytes = edit::new_tile(grid, cell);
+    for stroke in strokes {
+        let writes = edit::paint(&StrokeTile::read(&bytes).unwrap(), grid, "fern", stroke).unwrap();
+        edit::apply(&mut bytes, &writes);
+    }
+    bytes
+}
+
+/// Strokes in the cook (M6 G7): a cell's set is placement less its tile's strokes, cooked the same bytes by a
+/// second cook from nothing; a stroke into a tile recooks only its cell's set; a tile that isn't one is refused by
+/// its field.
+#[test]
+fn a_cells_strokes_cook_into_its_set_and_recook_only_it() {
+    let out = edit::Stroke { from: [2.0, 8.0], to: [14.0, 8.0], radius: 5.0, density: 0 };
+    let (tree, _, foliage) = foliage_tree("zone-foliage-strokes", &placements());
+    let bare = tree.cook();
+    // Read now: a cook writes its outputs in place.
+    let (set, next) = (scatter_id(0, 0), scatter_id(1, 0));
+    let before = ScatterSet::read(&read_aligned(&by_id(&bare, set).output)).unwrap().len();
+    let tile = tree.write("grove.0.0.foliagetile", &fern_tile(&[out]));
+    tree.sidecar(&tile, STROKES, ImportSettings::FoliageTile(Default::default()));
+    tree.write_at(&foliage, stroked_grove().as_bytes());
+    let stroked = tree.cook();
+    let after = read_aligned(&by_id(&stroked, set).output);
+    let after_len = ScatterSet::read(&after).unwrap().len();
+    assert!(after_len + 15 < before, "the ferns went: {before} plants, then {after_len}");
+    assert_eq!(by_id(&stroked, ZONE).status, CookStatus::UpToDate, "the same cells' sets");
+
+    let document = sapphire_zone::FoliageDocument::from_ron(&stroked_grove()).unwrap();
+    let colliders = read_aligned(&by_id(&stroked, COLLIDERS).output);
+    let ground = zone::scatter::ColliderGround::from_cooked(&colliders).unwrap();
+    let grid = sapphire_zone::grid::Grid { cell_size: 16.0 };
+    let tile_bytes = fs::read(&tile).unwrap();
+    let strokes = StrokeTile::read(&tile_bytes).unwrap();
+    let alone = zone::scatter::cook(
+        &document,
+        &ground,
+        &Default::default(),
+        grid,
+        CellCoord { x: 0, z: 0 },
+        Some(&strokes),
+    );
+    assert_eq!(&after[..], &alone.unwrap()[..], "the cook is placement less the cell's strokes");
+
+    // Half back, into the same tile: only that cell's set cooks.
+    let back = edit::Stroke { density: 128, radius: 3.0, ..out };
+    tree.write_at(&tile, &fern_tile(&[out, back]));
+    let refilled = tree.cook();
+    assert_eq!(by_id(&refilled, set).status, CookStatus::Cooked, "the stroked cell");
+    assert_eq!(by_id(&refilled, next).status, CookStatus::UpToDate, "and no other");
+    assert_eq!(by_id(&refilled, FOLIAGE).status, CookStatus::UpToDate);
+    let refilled_set = read_aligned(&by_id(&refilled, set).output);
+    let refilled_len = ScatterSet::read(&refilled_set).unwrap().len();
+    assert!(after_len < refilled_len && refilled_len < before, "{after_len} < {refilled_len} < {before}");
+
+    // A second cook from nothing makes the same bytes.
+    let (again, _, again_foliage) = foliage_tree("zone-foliage-strokes-again", &placements());
+    let again_tile = again.write("grove.0.0.foliagetile", &fern_tile(&[out, back]));
+    again.sidecar(&again_tile, STROKES, ImportSettings::FoliageTile(Default::default()));
+    again.write_at(&again_foliage, stroked_grove().as_bytes());
+    let second = again.cook();
+    for cell in grove_cells() {
+        let id = scatter_id(cell.x, cell.z);
+        let first = read_aligned(&by_id(&refilled, id).output);
+        assert_eq!(&first[..], &read_aligned(&by_id(&second, id).output)[..], "cell {cell:?}");
+    }
+
+    // A stroke into a cell with no tile yet names a new tile in the document: that cell alone cooks again, as the
+    // sets and the trunks key on the document less its strokes.
+    let east = CellCoord { x: 1, z: 0 };
+    let mut east_bytes = edit::new_tile(grid, east);
+    let ferns_out = edit::Stroke { from: [18.0, 4.0], to: [30.0, 4.0], radius: 3.0, density: 0 };
+    let writes = edit::paint(&StrokeTile::read(&east_bytes).unwrap(), grid, "fern", &ferns_out).unwrap();
+    edit::apply(&mut east_bytes, &writes);
+    let east_tile = tree.write("grove.1.0.foliagetile", &east_bytes);
+    const EAST: AssetId = AssetId::from_bytes([0x35; 16]);
+    tree.sidecar(&east_tile, EAST, ImportSettings::FoliageTile(Default::default()));
+    let both = stroked_grove().replace(
+        &format!("(cell: (0, 0), tile: \"{STROKES}\")"),
+        &format!("(cell: (0, 0), tile: \"{STROKES}\"), (cell: (1, 0), tile: \"{EAST}\")"),
+    );
+    tree.write_at(&foliage, both.as_bytes());
+    let widened = tree.cook();
+    for cell in grove_cells() {
+        let expected = if cell == east { CookStatus::Cooked } else { CookStatus::UpToDate };
+        assert_eq!(by_id(&widened, scatter_id(cell.x, cell.z)).status, expected, "cell {cell:?}");
+    }
+    tree.write_at(&foliage, stroked_grove().as_bytes());
+
+    // A tile of another cell, or a file that isn't a tile, is refused by the entry's field.
+    tree.write_at(&tile, &edit::new_tile(grid, CellCoord { x: 1, z: 0 }));
+    let text = chain(&tree.try_cook(false).expect_err("another cell's tile"));
+    assert!(text.contains("strokes[0].tile") && text.contains("holds cell (1, 0)"), "{text}");
+    tree.write_at(&tile, b"not a tile");
+    let text = chain(&tree.try_cook(false).expect_err("not a tile"));
+    assert!(text.contains("strokes[0].tile") && text.contains("isn't a foliage tile"), "{text}");
 }
 
 #[test]

@@ -158,7 +158,7 @@ use crate::effect_sheet::{self, EffectSheetSettings};
 use crate::effects::{self, EffectsSettings};
 use crate::encounter::{self, EncounterSettings};
 use crate::enemy::{self, EnemySettings};
-use crate::foliage::{self, FoliageDocumentSettings};
+use crate::foliage::{self, FoliageDocumentSettings, FoliageTileSettings};
 use crate::font::{self, FontChainsSettings, FontSettings};
 use crate::import::bvh::BvhSettings;
 use crate::import::vrm::{self, VrmSettings};
@@ -325,6 +325,9 @@ pub enum ImportSettings {
     TerrainTile(TerrainTileSettings),
     /// A terrain layer table (`.terrainlayers.ron`), cooked to `.sterrainlayers` against its textures (M6 W12a).
     TerrainLayers(TerrainLayersSettings),
+    /// A tile of foliage strokes (`.foliagetile`): no asset of its own, read by the zone whose foliage document
+    /// names it, into that cell's scatter set (M6 G7).
+    FoliageTile(FoliageTileSettings),
 }
 
 impl ImportSettings {
@@ -371,6 +374,9 @@ impl ImportSettings {
         }
         if terrain::is_tile_source(source) {
             return Some(Self::TerrainTile(TerrainTileSettings::default()));
+        }
+        if foliage::is_tile_source(source) {
+            return Some(Self::FoliageTile(FoliageTileSettings::default()));
         }
         if variant::is_source(source) {
             return Some(Self::Variant(VariantSettings::default()));
@@ -515,6 +521,7 @@ impl ImportSettings {
             Self::Terrain(_) => "terrain",
             Self::TerrainTile(_) => "terrain tile",
             Self::TerrainLayers(_) => "terrain layers",
+            Self::FoliageTile(_) => "foliage tile",
         }
     }
 
@@ -560,6 +567,7 @@ impl ImportSettings {
             | Self::Variant(_)
             | Self::Terrain(_)
             | Self::TerrainTile(_)
+            | Self::FoliageTile(_)
             | Self::TerrainLayers(_) => None,
         }
     }
@@ -606,6 +614,7 @@ impl ImportSettings {
             | Self::Variant(_)
             | Self::Terrain(_)
             | Self::TerrainTile(_)
+            | Self::FoliageTile(_)
             | Self::TerrainLayers(_) => None,
         }
     }
@@ -630,7 +639,10 @@ impl ImportSettings {
     /// into their zone's.
     pub fn has_own_asset(&self) -> bool {
         !self.is_animation_only()
-            && !matches!(self, Self::Fluent(_) | Self::Terrain(_) | Self::TerrainTile(_))
+            && !matches!(
+                self,
+                Self::Fluent(_) | Self::Terrain(_) | Self::TerrainTile(_) | Self::FoliageTile(_)
+            )
     }
 
     /// The source whose skeleton this one shares instead of cooking its own, if any.

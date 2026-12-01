@@ -22,6 +22,23 @@ pub const COOKER: Stage = Stage { name: "sfoliage", version: 1 };
 /// What a foliage document's source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".foliage.ron";
 
+/// Reads and checks a tile of strokes, which its zone reads (M6 G7). Bump the version whenever that changes output
+/// for the same tile.
+pub const TILE_IMPORTER: Stage = Stage { name: "foliage tile", version: 1 };
+
+/// Import settings for a tile of foliage strokes (`.foliagetile`, M6 G7): none. It has no asset of its own: the
+/// zone whose foliage document names it reads it into that cell's scatter set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FoliageTileSettings {}
+
+/// Whether `path` names a tile of foliage strokes.
+pub fn is_tile_source(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(sapphire_zone::foliage::edit::TILE_SUFFIX))
+}
+
 /// Import settings for foliage documents: none yet. A struct, so settings can join without changing existing
 /// sidecars. Not the mesh importer's `foliage` settings (M1 W6), which say how a plant's mesh shades.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

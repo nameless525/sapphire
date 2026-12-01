@@ -491,7 +491,8 @@ fn plant() -> Vec<u8> {
 }
 
 /// A foliage document (M6 G1a) that doesn't read, or names what isn't a static mesh (a texture, a skinned
-/// mesh), is refused by its field as the cook refuses it, and one that's right passes.
+/// mesh), or a stroke tile that isn't one of the tree's, doesn't read, isn't its entry's cell's or is named by
+/// another document too (M6 G7), is refused by its field as the cook refuses it, and one that's right passes.
 #[test]
 fn a_malformed_foliage_document_is_refused_by_its_field() {
     let tree = Tree::new("foliage");
@@ -518,19 +519,57 @@ fn a_malformed_foliage_document_is_refused_by_its_field() {
     tree.source("wood/rigged.foliage.ron", rigged.as_bytes(), importer(), None);
     let steep = grove.replace("slope_degrees: (0.0, 30.0)", "slope_degrees: (30.0, 0.0)");
     tree.source("wood/steep.foliage.ron", steep.as_bytes(), importer(), None);
+    let tile = || ImportSettings::FoliageTile(foliage::FoliageTileSettings::default());
+    let cell = sapphire_zone::grid::CellCoord { x: 0, z: 0 };
+    let new = sapphire_zone::foliage::edit::new_tile(sapphire_zone::grid::Grid { cell_size: 32.0 }, cell);
+    let good = tree.source("wood/grove.0.0.foliagetile", &new, tile(), None);
+    let broken = tree.source("wood/grove.1.0.foliagetile", b"not a tile", tile(), None);
+    let strokes = |entries: &str| {
+        grove.replace("        kinds: [", &format!("        strokes: [{entries}],\n        kinds: ["))
+    };
+    let stroked = strokes(&format!("(cell: (0, 0), tile: \"{good}\")"));
+    tree.source("wood/stroked.foliage.ron", stroked.as_bytes(), importer(), None);
+    let stray = strokes(&format!(
+        "(cell: (1, 0), tile: \"{broken}\"), (cell: (2, 0), tile: \"{}\"), (cell: (4, 0), tile: \"{good}\")",
+        meshes[0]
+    ));
+    tree.source("wood/stray.foliage.ron", stray.as_bytes(), importer(), None);
 
     let report = tree.check();
     let foliage: Vec<(&str, &str)> = (report.findings.iter())
         .filter(|finding| finding.rule == Rule::FoliageDocument)
         .map(|finding| (finding.source.as_str(), finding.message.as_str()))
         .collect();
-    assert_eq!(foliage.len(), 3, "{report}");
+    assert_eq!(foliage.len(), 7, "{report}");
     assert_eq!(foliage[0].0, "wood/leafy.foliage.ron");
     assert!(foliage[0].1.contains("kinds[2].model"), "{}", foliage[0].1);
     assert_eq!(foliage[1].0, "wood/rigged.foliage.ron");
     assert!(foliage[1].1.contains("kinds[1].model"), "{}", foliage[1].1);
     assert_eq!(foliage[2].0, "wood/steep.foliage.ron");
     assert!(foliage[2].1.contains("rules[0].slope_degrees"), "{}", foliage[2].1);
+    // The rest, whatever their order: the stray document's three, and the tile it shares with the stroked one,
+    // found in whichever of the two names it second.
+    let has = |document: &str, field: &str, says: &str| {
+        foliage
+            .iter()
+            .any(|(path, message)| *path == document && message.contains(field) && message.contains(says))
+    };
+    let stray = "wood/stray.foliage.ron";
+    // Files by their content path, as a finding's source is, on every platform.
+    assert!(has(stray, "strokes[0].tile", "tile`: wood/grove.1.0.foliagetile: "), "{report}");
+    assert!(has(stray, "strokes[0].tile", "header"), "{report}");
+    assert!(has(stray, "strokes[1].tile", "isn't a foliage tile"), "{report}");
+    assert!(
+        has(stray, "strokes[2].tile", "tile`: wood/grove.0.0.foliagetile is cell (0, 0)'s, not (4, 0)'s"),
+        "{report}"
+    );
+    let shared =
+        |document: &str, field: &str, other: &str| has(document, field, &format!("named by {other} too"));
+    assert!(
+        shared(stray, "strokes[2].tile", "wood/stroked.foliage.ron")
+            || shared("wood/stroked.foliage.ron", "strokes[0].tile", stray),
+        "{report}"
+    );
     assert!(report.failures().all(|finding| finding.rule == Rule::FoliageDocument), "{report}");
 }
 

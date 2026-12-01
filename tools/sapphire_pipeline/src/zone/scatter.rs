@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use sapphire_colliders::{ColliderSet, Group};
 use sapphire_zone::FoliageDocument;
-use sapphire_zone::foliage::{Ground, GroundPoint, Surroundings, scatter_set};
+use sapphire_zone::foliage::{Ground, GroundPoint, StrokeTile, Surroundings, scatter_set};
 use sapphire_zone::grid::{CellCoord, Grid};
 
 use super::ZoneCookError;
@@ -38,8 +38,8 @@ use crate::cache::Stage;
 use crate::nav::{self, Triangle};
 
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
-/// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b).
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 2 };
+/// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 3 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;
@@ -337,16 +337,18 @@ impl SharedGround {
     }
 }
 
-/// Cooks the cell `cell`'s set of `foliage`, on `grid`, standing on `ground` and kept off what of the zone
-/// `around` its rules say: the `.sscatter`'s bytes, read back through the runtime's check.
+/// Cooks the cell `cell`'s set of `foliage`, on `grid`, standing on `ground`, kept off what of the zone `around`
+/// its rules say and less what the cell's tile of `strokes` took out (M6 G7): the `.sscatter`'s bytes, read back
+/// through the runtime's check.
 pub fn cook(
     foliage: &FoliageDocument,
     ground: &impl Ground,
     around: &Surroundings,
     grid: Grid,
     cell: CellCoord,
+    strokes: Option<&StrokeTile<'_>>,
 ) -> Result<Vec<u8>, ZoneCookError> {
-    let set = scatter_set(foliage, ground, around, grid, cell, None)?;
+    let set = scatter_set(foliage, ground, around, grid, cell, strokes)?;
     let cooked = set.to_cooked()?;
     sapphire_zone::ScatterSet::read(&cooked)?;
     Ok(cooked.into_vec())

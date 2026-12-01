@@ -45,7 +45,7 @@
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
 //! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain. |
 //! | `stale-waiver`, `unexplained-waiver` | error | A waiver nothing needs, or one with no reason. |
-//! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, or a kind's model that isn't a static mesh source of the tree. |
+//! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, a kind's model that isn't a static mesh source of the tree, or a `strokes` entry naming no foliage tile of the tree or one that doesn't read (M6 G7). |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, and a wind volume's shape, radius, falloff, kind or count, M6 Y1b), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
 //! | `cue-group` | error | A cue whose `group` names a voice group no mix of the tree has (M6 U3's backfill): it would play limited by no group. A cue that doesn't read is the cook's to refuse. |
 //! | `terrain-document` | error | A terrain document (M6 W12a) that doesn't read or a field of it that's wrong, named: an empty or non-finite height range, a tile outside its cells or a cell with none; its layer table that isn't one of the tree's or doesn't read; a tile that isn't one of the tree's or whose header is malformed. For each zone that names a terrain, the terrain read against the zone's grid as a cook would: a cell size that isn't whole 2 m steps, a tile of the wrong size, a control map's layer past the table, spare bits set, and neighbours whose edge samples differ. |
@@ -1359,6 +1359,8 @@ impl<'a> Checker<'a> {
     /// `foliage-document`: each foliage document read and checked as a cook would, and each kind's model held to a
     /// static mesh source of the tree. A cook refuses the same; this says so before one, by the field.
     fn foliage_documents(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
+        // Each tile of strokes, by the first document naming it: a second would share its strokes (M6 G7).
+        let mut named: BTreeMap<AssetId, PathBuf> = BTreeMap::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Foliage(_))) {
             let path = &asset.path;
             let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
@@ -1382,6 +1384,44 @@ impl<'a> Checker<'a> {
                     let message = format!(
                         "`kinds[{index}].model`: {id} isn't a static mesh source of this content tree"
                     );
+                    self.find(asset, Rule::FoliageDocument, None, message);
+                }
+            }
+            // Each tile of strokes it names (M6 G7): one of the tree's, which reads and is its entry's cell's.
+            // Whether its side fits the zone's grid is the cook's to say, as only a zone has a grid.
+            for (index, entry) in document.strokes.iter().enumerate() {
+                let field = format!("strokes[{index}].tile");
+                if let Some(first) = named.get(&entry.tile).filter(|first| **first != asset.path) {
+                    let message = format!("`{field}`: {} is named by {} too", entry.tile, self.name(first));
+                    self.find(asset, Rule::FoliageDocument, None, message);
+                }
+                named.entry(entry.tile).or_insert_with(|| asset.path.clone());
+                let by_id = self.by_id;
+                let tile = by_id
+                    .get(&entry.tile)
+                    .filter(|source| matches!(source.meta.importer, ImportSettings::FoliageTile(_)));
+                let message = match tile {
+                    None => {
+                        Some(format!("`{field}`: {} isn't a foliage tile of this content tree", entry.tile))
+                    }
+                    Some(tile) => {
+                        let bytes = fs::read(&tile.path)
+                            .map_err(|source| CheckError::Read { path: tile.path.clone(), source })?;
+                        match sapphire_zone::foliage::StrokeTile::read(&bytes) {
+                            Err(error) => Some(format!("`{field}`: {}: {error}", self.name(&tile.path))),
+                            Ok(read) if [read.cell().x, read.cell().z] != entry.cell => {
+                                let [x, z] = entry.cell;
+                                let (path, cell) = (self.name(&tile.path), read.cell());
+                                Some(format!(
+                                    "`{field}`: {path} is cell ({}, {})'s, not ({x}, {z})'s",
+                                    cell.x, cell.z
+                                ))
+                            }
+                            Ok(_) => None,
+                        }
+                    }
+                };
+                if let Some(message) = message {
                     self.find(asset, Rule::FoliageDocument, None, message);
                 }
             }

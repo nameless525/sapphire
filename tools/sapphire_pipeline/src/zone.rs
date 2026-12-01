@@ -212,7 +212,7 @@ use sapphire_navmesh::NavMesh;
 use sapphire_serialize::postcard;
 use sapphire_tod::TodTimeline;
 use sapphire_tod::weather::{WeatherDocument, WeatherSchedule};
-use sapphire_zone::foliage::{Avoid, Footprint, Surroundings, scatter_part};
+use sapphire_zone::foliage::{Avoid, Footprint, StrokeTile, Surroundings, scatter_part};
 use sapphire_zone::grid::{CellCoord, Grid};
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{
@@ -662,6 +662,9 @@ struct FoliagePlan {
     path: PathBuf,
     /// What the document's bytes hashed to when the plan read them.
     hash: blake3::Hash,
+    /// What the document hashes to with its `strokes` cleared (M6 G7): what a set or the trunks read of it, so a
+    /// stroke that names a new cell's tile recooks that cell alone, not every set.
+    unstroked: blake3::Hash,
     document: FoliageDocument,
     cells: Vec<CellCoord>,
     /// Whether a rule places a tree with a trunk, so the zone joins trunks to its colliders ([`trunks`]).
@@ -672,6 +675,16 @@ struct FoliagePlan {
     ground: scatter::SharedGround,
     /// What of the zone the sets keep off, made by the first that cooks.
     surroundings: Mutex<Option<Arc<Surroundings>>>,
+    /// Each cell's tile of strokes it names (M6 G7), as the plan read and checked it.
+    strokes: BTreeMap<CellCoord, StrokeFile>,
+}
+
+/// A tile of foliage strokes the plan read (M6 G7): its sidecar's ID, its file, and its bytes and their hash.
+struct StrokeFile {
+    id: AssetId,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    hash: blake3::Hash,
 }
 
 /// What keys a cell's scatter set in place of the zone's document (see [`scatter`]).
@@ -1063,9 +1076,22 @@ impl ZonePlan {
         trunks::join(colliders, &foliage.document, sets).map_err(|error| foliage.error(error))
     }
 
+    /// The tile of strokes a cell's scatter set reads (M6 G7), as the plan read it: its ID, its file and what its
+    /// bytes hashed to.
+    pub fn stroke_file(&self, cell: CellCoord) -> Option<(AssetId, &Path, blake3::Hash)> {
+        let file = self.foliage.as_ref()?.strokes.get(&cell)?;
+        Some((file.id, file.path.as_path(), file.hash))
+    }
+
     /// The foliage document the zone names, as the plan read it: its ID, its file and what its bytes hashed to.
     pub fn foliage_file(&self) -> Option<(AssetId, &Path, blake3::Hash)> {
         self.foliage.as_ref().map(|foliage| (foliage.id, foliage.path.as_path(), foliage.hash))
+    }
+
+    /// What the foliage document hashes to with its `strokes` cleared (M6 G7): what its sets and trunks key on, each
+    /// set with its own cell's tile beside it.
+    pub fn foliage_unstroked(&self) -> Option<blake3::Hash> {
+        self.foliage.as_ref().map(|foliage| foliage.unstroked)
     }
 
     /// Cooks a cell's scatter set, standing on the zone's cooked `colliders` ([`scatter`]) and kept off what of
@@ -1075,7 +1101,9 @@ impl ZonePlan {
         let foliage = self.foliage.as_ref().expect("only a zone that names `foliage` plans scatter sets");
         let ground = foliage.ground.of(colliders)?;
         let around = self.surroundings(foliage)?;
-        scatter::cook(&foliage.document, &*ground, &around, self.document.grid, cell)
+        let strokes = foliage.strokes.get(&cell).map(|file| StrokeTile::read(&file.bytes)).transpose();
+        let strokes = strokes.expect("the plan read and checked every tile");
+        scatter::cook(&foliage.document, &*ground, &around, self.document.grid, cell, strokes.as_ref())
             .map_err(|error| foliage.error(error))
     }
 
@@ -1580,9 +1608,14 @@ impl FoliagePlan {
         };
         let around =
             blake3::hash(&postcard::to_allocvec(&around).expect("a zone's surroundings always encode"));
+        let strokes = Self::read_strokes(&document, &path, zone.grid, sources)?;
+        // Its value's every field, exactly (`f32`s round-trip through `Debug`), the strokes apart.
+        let unstroked = FoliageDocument { strokes: Vec::new(), ..document.clone() };
+        let unstroked = blake3::hash(format!("{unstroked:?}").as_bytes());
         Ok(Self {
             id,
             hash: blake3::hash(&bytes),
+            unstroked,
             path,
             trunks: document.has_trunks(),
             document,
@@ -1590,7 +1623,39 @@ impl FoliagePlan {
             around,
             ground: Default::default(),
             surroundings: Mutex::default(),
+            strokes,
         })
+    }
+
+    /// Reads and checks each tile of strokes `document` names (M6 G7), found among `sources` by its sidecar's ID:
+    /// a foliage tile, of its entry's cell on `grid`.
+    fn read_strokes(
+        document: &FoliageDocument,
+        path: &Path,
+        grid: Grid,
+        sources: &HashMap<AssetId, SourceAsset>,
+    ) -> Result<BTreeMap<CellCoord, StrokeFile>, ZoneCookError> {
+        let mut strokes = BTreeMap::new();
+        for (index, entry) in document.strokes.iter().enumerate() {
+            let refuse = |problem: String| ZoneCookError::Foliage {
+                path: path.to_owned(),
+                source: ZoneError::Invalid { field: format!("strokes[{index}].tile"), problem },
+            };
+            let source = sources
+                .get(&entry.tile)
+                .filter(|source| matches!(source.meta.importer, ImportSettings::FoliageTile(_)))
+                .ok_or_else(|| refuse(format!("{} isn't a foliage tile of this content tree", entry.tile)))?;
+            let tile = source.path.clone();
+            let bytes =
+                std::fs::read(&tile).map_err(|source| ZoneCookError::Read { path: tile.clone(), source })?;
+            let cell = CellCoord { x: entry.cell[0], z: entry.cell[1] };
+            StrokeTile::read(&bytes)
+                .and_then(|read| read.check_on(grid, cell))
+                .map_err(|problem| refuse(format!("{}: {problem}", tile.display())))?;
+            let hash = blake3::hash(&bytes);
+            strokes.insert(cell, StrokeFile { id: entry.tile, path: tile, bytes, hash });
+        }
+        Ok(strokes)
     }
 
     /// Whether a rule or grass keeps off the zone's placements.

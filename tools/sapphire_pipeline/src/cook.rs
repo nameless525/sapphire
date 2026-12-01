@@ -478,6 +478,10 @@ impl Recipe {
             ImportSettings::TerrainTile(_) => {
                 Self { importer: terrain::TILE_IMPORTER, ..Self::zone_terrain_tile() }
             }
+            // A tile of foliage strokes has no asset of its own either: what its zone cooks of it is a scatter set.
+            ImportSettings::FoliageTile(_) => {
+                Self { importer: foliage::TILE_IMPORTER, ..Self::zone_scatter() }
+            }
             ImportSettings::TerrainLayers(_) => Self {
                 importer: terrain::LAYERS_IMPORTER,
                 cooker: terrain::LAYERS_COOKER,
@@ -2214,6 +2218,7 @@ fn sub_assets(
         | ImportSettings::Variant(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
+        | ImportSettings::FoliageTile(_)
         | ImportSettings::TerrainLayers(_)
         | ImportSettings::FontChains(_)
         | ImportSettings::MoveSet(_)
@@ -3592,9 +3597,10 @@ fn cook_source(
                 .map_err(|source| CookError::Locale { path: path.to_owned(), source: Box::new(source) })
         }
         // Never planned: it cooks into its locale's table, and a terrain's document and tiles into their zone's.
-        ImportSettings::Fluent(_) | ImportSettings::Terrain(_) | ImportSettings::TerrainTile(_) => {
-            Err(CookError::UnsupportedSource { path: path.to_owned() })
-        }
+        ImportSettings::Fluent(_)
+        | ImportSettings::Terrain(_)
+        | ImportSettings::TerrainTile(_)
+        | ImportSettings::FoliageTile(_) => Err(CookError::UnsupportedSource { path: path.to_owned() }),
     }
 }
 
@@ -4322,6 +4328,7 @@ fn source_dependencies(
         | ImportSettings::Fluent(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
+        | ImportSettings::FoliageTile(_)
         | ImportSettings::Timeline(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
         // A dialogue reads the registry, so a flag added to it recooks every dialogue.
@@ -5094,13 +5101,24 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         if blake3::hash(&bytes) != hash {
             return Err(CookError::SourceChanged { path: file.to_owned() });
         }
-        Ok(Dependency::File { path: format!("#foliage {id}"), hash })
+        // Keyed on the document less its strokes: each set holds its own cell's tile (M6 G7), and naming a new
+        // cell's tile recooks that cell alone.
+        let unstroked = plan.foliage_unstroked().expect("the plan read a foliage document");
+        Ok(Dependency::File { path: format!("#foliage {id}"), hash: unstroked })
     });
     let foliage = foliage.transpose()?;
-    if let Part::Scatter(_) = part {
+    if let Part::Scatter(cell) = part {
         let id = document.colliders.expect("a document with `foliage` names `colliders`");
         let colliders = cooked_key(id, "colliders".to_owned(), "a collider document")?;
         let mut dependencies: Vec<Dependency> = [colliders].into_iter().chain(foliage).collect();
+        // Its cell's strokes, as the plan read them (M6 G7): a stroke recooks only the cells it reached.
+        if let Some((id, tile, hash)) = plan.stroke_file(*cell) {
+            let bytes = fs::read(tile).map_err(|source| CookError::Read { path: tile.to_owned(), source })?;
+            if blake3::hash(&bytes) != hash {
+                return Err(CookError::SourceChanged { path: tile.to_owned() });
+            }
+            dependencies.push(Dependency::File { path: format!("#foliage tile {id}"), hash });
+        }
         // The footprints it keeps off are its prefabs' (M6 G1b).
         if plan.scatter_reads_prefabs() {
             for (id, prefab, hash) in plan.prefab_files() {
@@ -5434,6 +5452,7 @@ pub(crate) fn imported_mesh(
         | ImportSettings::Variant(_)
         | ImportSettings::Terrain(_)
         | ImportSettings::TerrainTile(_)
+        | ImportSettings::FoliageTile(_)
         | ImportSettings::TerrainLayers(_)
         | ImportSettings::Font(_)
         | ImportSettings::FontChains(_)

@@ -186,6 +186,15 @@ pub(crate) struct Counted {
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
+    /// The effects' view test (M6 E1, `VfxRenderStats::effects_tested` and `effects_culled`): the live effects with
+    /// anything to draw, those of them wholly off screen, which drew nothing, and whether the test ran on live
+    /// effects (1) and whether every one was off screen (1), so a row's total counts such frames.
+    pub effects_tested: u32,
+    pub effects_culled: u32,
+    pub effect_frames: u32,
+    pub effect_frames_all_culled: u32,
+    /// What the view test took on the CPU, in nanoseconds: the CPU table's `effects view test`, never a count row.
+    pub effects_view_test_ns: u64,
     /// Ragdolls (M6 A10, `AnimStats`): those held against the tier's cap, asleep or awake, the requests the
     /// cap refused, the drops ended after too long in the air, and the stepping's work: sub-steps run,
     /// contacts held and joint solves, all told; and what the solver had no room for (pairs, contacts and
@@ -215,7 +224,11 @@ impl Counted {
     /// which of a zone's ambient characters stood (`Scene::ambient_stats`), and the pipelines its renderer's
     /// mesh passes set, by pass.
     pub(super) fn with_stage(self, stage: &Stage) -> Self {
-        Self { pipelines_by_pass: stage.renderer.pipelines_by_pass(), ..self.with_scene(&stage.scene) }
+        Self {
+            pipelines_by_pass: stage.renderer.pipelines_by_pass(),
+            effects_view_test_ns: stage.renderer.timings().effects_view_test.as_nanos() as u64,
+            ..self.with_scene(&stage.scene)
+        }
     }
 
     /// These counts with `scene`'s own in its last frame (as [`Self::with_stage`]), for the overlay's
@@ -264,6 +277,11 @@ impl Counted {
     /// What texture streaming added to the frame's CPU: the streamer's work and the coverage estimate's.
     pub(super) fn texture_streaming(&self) -> Duration {
         Duration::from_micros(self.streaming_us + self.coverage_us)
+    }
+
+    /// What the effects' view test took (M6 E1).
+    pub(super) fn effects_view_test(&self) -> Duration {
+        Duration::from_nanos(self.effects_view_test_ns)
     }
 
     /// Of [`Self::texture_streaming`], what the raises took on the renderer.
@@ -355,6 +373,10 @@ impl Counted {
             upscale_groups: render.measured.upscale_groups,
             flat_upscale_groups: render.measured.flat_upscale_groups,
             effect_pixels: render.vfx.pixels,
+            effects_tested: render.vfx.effects_tested,
+            effects_culled: render.vfx.effects_culled,
+            effect_frames: u32::from(render.vfx.effects_tested > 0),
+            effect_frames_all_culled: u32::from(render.vfx.all_culled()),
             ..Self::default()
         }
     }
@@ -459,7 +481,7 @@ const GROUPS: [&str; 16] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12).
-pub(crate) const COUNT_ROWS: [CountRow; 129] = [
+pub(crate) const COUNT_ROWS: [CountRow; 133] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -651,6 +673,13 @@ pub(crate) const COUNT_ROWS: [CountRow; 129] = [
     // The effects' fill (M6 B5): the pixels their sprites and ribbons shade, every layer counted, from their quads
     // through the view, which N10 reads per world and N12's gauge shows.
     row(EFFECTS, "effect pixels", |c| c.effect_pixels),
+    // The effects' view test (M6 E1): effects tested and culled a frame, and, by their totals, the frames with live
+    // effects and those whose live effects were all off screen, which skip the pass after the resolve: E1's kill
+    // line, which N10's levels read beside the pixels.
+    row(EFFECTS, "effects tested", |c| u64::from(c.effects_tested)),
+    row(EFFECTS, "effects culled", |c| u64::from(c.effects_culled)),
+    row(EFFECTS, "frames with effects tested", |c| u64::from(c.effect_frames)),
+    row(EFFECTS, "frames with every effect culled", |c| u64::from(c.effect_frames_all_culled)),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

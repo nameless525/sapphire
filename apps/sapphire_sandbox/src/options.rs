@@ -693,6 +693,10 @@ pub(crate) struct Options {
     /// of their own and again in the scene prepass, as before M6 F4 (`RenderSettings::measure_separate_prepasses`),
     /// so a timed run prices F4's one pass against the two; `shared`, the default, is the shipping frame.
     pub separate_prepasses: bool,
+    /// `--effects-view-test on|off` (`dev` builds): `off` draws every live effect whatever the main view sees, as
+    /// before M6 E1 (`RenderSettings::effects_view_test`), so a timed run prices the test and the skip it makes;
+    /// `on`, the default, is the shipping frame. The frame is the same to the byte either way.
+    pub effects_view_test_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1229,6 +1233,7 @@ impl Options {
             measure_unfolded_overlays: self.measure_unfolded_overlays,
             resolve_outputs: self.resolve_outputs,
             measure_separate_prepasses: self.separate_prepasses,
+            effects_view_test: !self.effects_view_test_off,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -2100,6 +2105,19 @@ impl Options {
                         "separate" => true,
                         "shared" => false,
                         other => return Err(format!("{name} expects separate or shared, got {other:?}")),
+                    };
+                }
+                "--effects-view-test" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the effects' view test against every effect drawn, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.effects_view_test_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
                 "--capsule-bins" => {
@@ -5544,12 +5562,12 @@ mod tests {
         );
     }
 
-    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups` and F6's
-    /// `--resolve-outputs`) sets its one switch in a dev build, the default is the shipping pixel, and a build
-    /// without `dev` refuses them all.
+    /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
+    /// `--resolve-outputs`, F4's `--character-prepass` and E1's `--effects-view-test`) sets its one switch in a dev
+    /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 14] = [
+        let flags: [&[&str]; 15] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5564,6 +5582,7 @@ mod tests {
             &["--measure-unfolded-overlays"],
             &["--resolve-outputs", "separate"],
             &["--character-prepass", "separate"],
+            &["--effects-view-test", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5572,6 +5591,7 @@ mod tests {
                 && !plain.measure_unfolded_overlays
                 && plain.resolve_outputs == ResolveOutputs::Inline
                 && !plain.separate_prepasses
+                && !plain.effects_view_test_off
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5586,13 +5606,20 @@ mod tests {
                 + usize::from(options.measure_pixels)
                 + usize::from(options.measure_unfolded_overlays)
                 + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
-                + usize::from(options.separate_prepasses);
+                + usize::from(options.separate_prepasses)
+                + usize::from(options.effects_view_test_off);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
             // M6 F4: `shared`, the shipping pass, is the default; anything else but `separate` is refused.
             assert!(!parse(&["--character-prepass", "shared"]).expect("shared").0.separate_prepasses);
             assert!(parse(&["--character-prepass", "both"]).unwrap_err().contains("separate or shared"));
+            // M6 E1: `on`, the shipping test, is the default; off restores every effect drawn.
+            assert!(!parse(&["--effects-view-test", "on"]).expect("on").0.effects_view_test_off);
+            assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));
+            let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
+            assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
+            assert!(RenderSettings::default().effects_view_test, "on by default");
         }
         if cfg!(feature = "dev") {
             let switches = |args: &[&str]| parse(args).expect("good arguments").0.character_switches;

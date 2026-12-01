@@ -622,6 +622,10 @@
 //!   the two passes before F4), so a timed run prices the one against the two. The frame is the same but where a
 //!   listed character's surface ties exactly in depth, which the character section's order then decides
 //!   (the renderer's crate docs).
+//! - `--effects-view-test on|off`: whether a live effect whose bound misses the main view draws nothing (`on`, the
+//!   default and the shipping frame, M6 E1), and a frame whose effects all miss it has no pass after the resolve
+//!   and no display frame, or every effect draws wherever it is (`off`, the path before E1). The frame is the same
+//!   to the byte, so a timed pair prices the test and the skip.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

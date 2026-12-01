@@ -59,8 +59,10 @@ const COUNTS: [&str; 13] = [
 ];
 
 /// Count rows the counts table shows only where a round counted them, as the fights with effects do: the effects'
-/// pixels (M6 B5), the fill N10 and N12 read.
-const EFFECT_COUNTS: [&str; 1] = ["effect pixels"];
+/// pixels (M6 B5), the fill N10 and N12 read, and the effects' view test (M6 E1): effects tested and culled a frame,
+/// and whether any frame had every live effect off screen (its worst reads 1; the bench's log has the frames).
+const EFFECT_COUNTS: [&str; 4] =
+    ["effect pixels", "effects tested", "effects culled", "frames with every effect culled"];
 
 /// The streamer's and admission's rows: exit test 2.
 const STREAMING: [&str; 13] = [

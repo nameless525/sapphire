@@ -1079,6 +1079,10 @@ fn pacing(ui: &mut Ui, frame: &OverlayFrame<'_>) {
 /// What the frame's effects drew, against the cost §3.2 budgets, and what the caps cost them.
 fn vfx_text(vfx: &sapphire_render::VfxRenderStats) -> String {
     let simulation = &vfx.simulation;
+    // Every live effect off screen (M6 E1) draws none, which the line says rather than "none".
+    if vfx.all_culled() {
+        return format!("{} effects, all off screen", vfx.effects_tested);
+    }
     if vfx.sprites == 0 && vfx.ribbon_points == 0 {
         return "none".to_owned();
     }
@@ -1088,8 +1092,10 @@ fn vfx_text(vfx: &sapphire_render::VfxRenderStats) -> String {
         + simulation.dropped_trails
         + simulation.dropped_events;
     format!(
-        "{} effects: {} sprites, {} ribbons of {} points, {} a frame, {:.0} µs to simulate, {dropped} dropped",
+        "{} effects ({} off screen): {} sprites, {} ribbons of {} points, {} a frame, {:.0} µs to simulate, \
+         {dropped} dropped",
         simulation.effects,
+        vfx.effects_culled,
         vfx.sprites,
         simulation.ribbons,
         vfx.ribbon_points,

@@ -348,7 +348,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 40] = [
+const ROWS: [Row; 41] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -381,6 +381,8 @@ const ROWS: [Row; 40] = [
     // `texture streaming`'s parts (M5 M5): the raises' share of the streamer, and the coverage estimate.
     cpu_row("texture raising", |t| Some(t.counted.texture_raising()), UNBUDGETED),
     cpu_row("texture coverage", |t| Some(t.counted.texture_coverage()), UNBUDGETED),
+    // Of `render`, the effects' view test and the copy of what it kept (M6 E1).
+    cpu_row("effects view test", |t| Some(t.counted.effects_view_test()), UNBUDGETED),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),
@@ -1371,9 +1373,10 @@ script,prefetch,trip,resident,mesh_pool,textures,entities,process,";
 /// columns, so a reader by position keeps its own; empty where the OS doesn't say.
 const ON_CORE_COLUMNS: &str = ",cpu_on_core,record_on_core,wait_on_core";
 
-/// The pixels the frame's effect sprites and ribbons shade (M6 B5, the `effect pixels` count row), last, so every
-/// reader by position keeps its own.
-const EFFECT_COLUMNS: &str = ",effect_pixels";
+/// The pixels the frame's effect sprites and ribbons shade (M6 B5, the `effect pixels` count row), then the
+/// effects' view test's time in µs and the effects it tested and culled (M6 E1), last, so every reader by position
+/// keeps its own.
+const EFFECT_COLUMNS: &str = ",effect_pixels,effects_view_test,effects_tested,effects_culled";
 
 /// `--bench-trace`'s whole header.
 fn trace_header() -> String {
@@ -1487,7 +1490,9 @@ fn trace_line_into(frame: &Traced, line: &mut String) {
             None => line.push(','),
         }
     }
-    let _ = write!(line, ",{}", frame.counted.effect_pixels);
+    let c = &frame.counted;
+    let view_test = c.effects_view_test().as_secs_f64() * 1e6;
+    let _ = write!(line, ",{},{view_test:.1},{},{}", c.effect_pixels, c.effects_tested, c.effects_culled);
 }
 
 #[cfg(test)]
@@ -1642,6 +1647,7 @@ mod tests {
                                 || arg.starts_with("--character-cleanups")
                                 || arg.starts_with("--resolve-outputs")
                                 || arg.starts_with("--character-prepass")
+                                || arg.starts_with("--effects-view-test")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"
@@ -2035,9 +2041,11 @@ mod tests {
         frame.cpu_on_core = Some(Duration::from_micros(300));
         frame.laps.record_on_core = Some(Duration::from_nanos(41_300));
         frame.counted.effect_pixels = 51_840;
+        frame.counted.effects_view_test_ns = 2_500;
+        (frame.counted.effects_tested, frame.counted.effects_culled) = (3, 1);
         let line = trace_line(&frame);
-        assert!(line.ends_with(",300.0,41.3,,51840"), "{line}");
-        assert!(trace_line(&traced(12, 345)).ends_with(",,,0"));
+        assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1"), "{line}");
+        assert!(trace_line(&traced(12, 345)).ends_with(",,,0,0.0,0,0"));
     }
 
     /// The trace's `gpu_end` column holds the frame's end on the GPU's clock in µs, and is empty untimed (M5 Z2).

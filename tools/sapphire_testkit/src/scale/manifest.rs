@@ -1122,6 +1122,21 @@ mod tests {
         assert_eq!(arms, [("inline", &[][..]), ("separate", &separate[..])]);
     }
 
+    /// M6 E1's probe is B5's fight that ships by its exact arguments too, on Desktop-Low and Mobile-Low (which culls
+    /// on it), the shipping view test against every effect drawn.
+    #[test]
+    fn the_effects_view_test_probe_is_the_fight_that_ships() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, ships) = (probes.run("effects-view-test").unwrap(), batch.run("fight-ships").unwrap());
+        assert_eq!((&probe.args, probe.frames), (&ships.args, ships.frames));
+        assert_eq!(probe.tiers, ["desktop-low", "mobile-low"]);
+        let arms: Vec<(&str, &[String])> =
+            probe.variants.iter().map(|variant| (variant.name.as_str(), variant.args.as_slice())).collect();
+        let off = ["--effects-view-test".to_owned(), "off".to_owned()];
+        assert_eq!(arms, [("on", &[][..]), ("off", &off[..])]);
+    }
+
     /// Each probe of the party fight or the district's stands on the batch's unit by its exact arguments, so its
     /// base arm is the batch's row: `party-kinds` and `district-fight`, at night with the probes pinned off.
     #[test]

@@ -59,8 +59,10 @@
 //! left them if they were near dry six game hours back: a fast day (six game hours of little world
 //! time) or a freezing hold (snow and ice from before) leaves a played day's elsewhere. With time of day
 //! standing still, the weather has stood as it is, six hours of world time. An override isn't
-//! replayed: a story flag that should hold across a load asks again. A jump of time of day neither
-//! snaps nor re-warms the shares (owed to Y8).
+//! replayed: a story flag that should hold across a load asks again. A jump of time of day in play neither
+//! snaps nor re-warms the shares (still owed). The editor's weather pane (M6 Y8) doesn't jump: at each point
+//! of its scrub it takes the blend a played day shows there ([`WeatherPlan::played`]) and re-warms the shares
+//! as an arrival at that hour does ([`rewarm`]).
 //!
 //! # Never the simulation
 //!
@@ -73,7 +75,8 @@
 //! - **V**'s packages read the shares as covers (snow, sand, ice), the environment's cover, rings,
 //!   aurora and fog density, and the rainbow's condition ([`WeatherSystem::rainbow`]); **N** the
 //!   precipitation and **U** the audio parameters. Until each lands, its groups are data only.
-//! - **W8b** the editor's weather panel over these documents.
+//! - **V4**'s exposure and **V5**'s cover add their previews to the editor's weather pane (M6 Y8) when
+//!   they land.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -154,6 +157,32 @@ impl WeatherPlan {
             Some(region) => (self.regions[region].state, Some(region)),
             None => (self.schedule.state_at(day, hours), None),
         }
+    }
+
+    /// The world's blend at `clock`, seen from `probe`, as a day played through to it shows it (M6 Y8: a tool's
+    /// scrub through the day, which arrives at each hour rather than playing to it): the state the plan shows,
+    /// coming in over the one it showed just before its slot began, eased over the pair's seconds of world time from
+    /// the slot's start, as [`WeatherSystem::resolve`] eases a change. Exact wherever the change into the slot
+    /// before had finished by then; a probe in a region shows the region's state settled, as one standing in it
+    /// does. With time of day standing still (no day length) a state is settled. Allocates nothing.
+    pub fn played(&self, document: &WeatherDocument, clock: WeatherClock, probe: Vec3) -> WeatherBlend {
+        let (state, _) = self.state_at(clock.day, clock.hours, probe);
+        let Some(length) = clock.day_length.filter(|length| length.is_finite() && *length > 0.0) else {
+            return WeatherBlend::settled(state);
+        };
+        let hour_seconds = f64::from(length) / f64::from(DAY_HOURS);
+        let (day, from) = self.schedule.slot_start(clock.day, clock.hours);
+        let game = |day: i64, hours: f32| day as f64 * f64::from(DAY_HOURS) + f64::from(hours);
+        let since = (game(clock.day, clock.hours) - game(day, from)).max(0.0) * hour_seconds;
+        // Just before the slot: a hundredth of an hour, the schedule's own step.
+        let (before_day, before) =
+            if from >= 0.01 { (day, from - 0.01) } else { (day - 1, DAY_HOURS - 0.01) };
+        let (outgoing, _) = self.state_at(before_day, before, probe);
+        let seconds = f64::from(document.seconds(outgoing, state));
+        if outgoing == state || since >= seconds {
+            return WeatherBlend::settled(state);
+        }
+        WeatherBlend { from: Some(outgoing), to: state, weight: Ease::Smooth.apply((since / seconds) as f32) }
     }
 
     /// Every state the plan may show, anywhere at any hour, once each or more.

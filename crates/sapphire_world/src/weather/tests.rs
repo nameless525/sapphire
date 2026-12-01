@@ -765,3 +765,130 @@ fn a_rainbow_comes_as_the_rain_ends() {
     assert!((bow.antisolar + low_sun.normalize()).length() < 1e-6);
     assert_eq!(system.rainbow(low_sun, 0.95).strength, 0.0, "overcast hides the sun");
 }
+
+/// A tool's scrub arrives at each hour (M6 Y8): the blend [`WeatherPlan::played`] gives there is the one a day
+/// played through to it shows, through each change in from a slot's start (a pair's own seconds among them), past
+/// midnight, and in a region, which shows its own state settled.
+#[test]
+fn a_scrub_shows_the_blend_a_played_day_does() {
+    let document = default_weather();
+    let (clear, rain, storm, mist, snow) = (
+        index(&document, "clear"),
+        index(&document, "rain"),
+        index(&document, "storm"),
+        index(&document, "mist"),
+        index(&document, "snow"),
+    );
+    let slots = vec![
+        (1.0, vec![(mist, 1)]),
+        (10.0, vec![(rain, 1)]),
+        (11.0, vec![(storm, 1)]),
+        (20.0, vec![(clear, 1)]),
+    ];
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::X * 50.0, radius: 5.0 },
+        priority: 0,
+        state: snow,
+    };
+    let plan = WeatherPlan::new(WeatherSchedule::new(3, slots, 10).expect("valid"), vec![region]);
+    // An hour of 60 s of world time: each change (30 s, the storm's 90 s) is half an hour or more of the day.
+    let day = 1_440.0;
+    let (compared, mid) = walk_against_played(&document, &plan, day, |_| Vec3::ZERO);
+    assert!(compared > 4_000 && mid > 300, "{compared} compared, {mid} mid-change");
+    let at = |hours: f64| clock(hours * 60.0, day);
+    let halfway = plan.played(&document, at(10.25), Vec3::ZERO);
+    assert_eq!(halfway, WeatherBlend { from: Some(mist), to: rain, weight: 0.5 }, "half the 30 s");
+    let midnight = plan.played(&document, at(24.0 + 1.25), Vec3::ZERO);
+    assert_eq!(
+        midnight,
+        WeatherBlend { from: Some(clear), to: mist, weight: 0.5 },
+        "the last slot runs past midnight"
+    );
+    assert_eq!(
+        plan.played(&document, at(10.25), Vec3::X * 50.0),
+        WeatherBlend::settled(snow),
+        "in the region"
+    );
+    let still = WeatherClock { day_length: None, ..at(10.25) };
+    assert_eq!(plan.played(&document, still, Vec3::ZERO), WeatherBlend::settled(rain), "time standing still");
+}
+
+/// Steps a system through a day and a half of `plan` at 2 Hz, the camera at `probe(seconds)`, and holds its blend
+/// to [`WeatherPlan::played`]'s at every frame past the first two minutes and two minutes from the probe's last move
+/// (a region entered or left eases in as a change of state, which a scrub, a fresh arrival, never shows): how many
+/// frames it compared, and how many of them mid-change.
+fn walk_against_played(
+    document: &Arc<WeatherDocument>,
+    plan: &WeatherPlan,
+    day: f64,
+    probe: impl Fn(f64) -> Vec3,
+) -> (usize, usize) {
+    let mut system = WeatherSystem::new(Arc::clone(document), Some(plan.clone()));
+    let (mut seconds, mut compared, mut mid) = (0.0, 0, 0);
+    let (mut moved, mut was) = (0.0, probe(0.0));
+    while seconds < 1.5 * day {
+        let at = clock(seconds, day);
+        let here = probe(seconds);
+        if here != was {
+            (moved, was) = (seconds, here);
+        }
+        system.resolve(at, here, None);
+        if seconds > 2.0 * 60.0 && seconds - moved > 2.0 * 60.0 {
+            let played: Vec<_> = system.blend().expect("a state").live().collect();
+            let scrubbed: Vec<_> = plan.played(document, at, here).live().collect();
+            let same = played.len() == scrubbed.len()
+                && played.iter().zip(&scrubbed).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-4);
+            assert!(same, "{at:?} at {here}: played {played:?}, scrubbed {scrubbed:?}");
+            compared += 1;
+            mid += usize::from(scrubbed.len() == 2);
+        }
+        seconds += 0.5;
+    }
+    (compared, mid)
+}
+
+/// A slot at midnight, whose change in reads the slot before it on the day before, and a walk that stands in a
+/// region for a third of the day: the scrub shows what the stepped system does, the region's state settled while
+/// the camera is in it and the schedule's again once it leaves (M6 Y8).
+#[test]
+fn a_scrub_shows_a_slot_at_midnight_and_a_region_as_played() {
+    let document = default_weather();
+    let (clear, rain, mist, snow) = (
+        index(&document, "clear"),
+        index(&document, "rain"),
+        index(&document, "mist"),
+        index(&document, "snow"),
+    );
+    let slots = vec![(0.0, vec![(mist, 1)]), (10.0, vec![(rain, 1)]), (20.0, vec![(clear, 1)])];
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::X * 50.0, radius: 5.0 },
+        priority: 0,
+        state: snow,
+    };
+    let plan = WeatherPlan::new(WeatherSchedule::new(3, slots, 10).expect("valid"), vec![region]);
+    let day = 1_440.0;
+    // In the region from 8:00 to 16:00 of the first day, across the change into the rain.
+    let inside = |seconds: f64| (8.0 * 60.0..16.0 * 60.0).contains(&seconds);
+    let (compared, mid) =
+        walk_against_played(
+            &document,
+            &plan,
+            day,
+            |seconds| {
+                if inside(seconds) { Vec3::X * 50.0 } else { Vec3::ZERO }
+            },
+        );
+    assert!(compared > 3_500 && mid > 100, "{compared} compared, {mid} mid-change");
+    let at = |hours: f64| clock(hours * 60.0, day);
+    assert_eq!(
+        plan.played(&document, at(24.25), Vec3::ZERO),
+        WeatherBlend { from: Some(clear), to: mist, weight: 0.5 },
+        "the slot at midnight, halfway in from the day before's last"
+    );
+    assert_eq!(
+        plan.played(&document, at(12.0), Vec3::X * 50.0),
+        WeatherBlend::settled(snow),
+        "in the region"
+    );
+    assert_eq!(plan.played(&document, at(12.0), Vec3::ZERO), WeatherBlend::settled(rain), "outside it");
+}

@@ -605,9 +605,10 @@ pub(crate) struct Options {
     pub cloud_cover: Option<f32>,
     /// `--plain-sky`: the sky's gradient alone, with no discs, glows, stars or clouds.
     pub plain_sky: bool,
-    /// `--weather <wetness>,<puddles>` or `--weather dry`: the frame's weather in place of the zone's and its
-    /// day's (M5 L4), each a share from 0 to 1; `dry` is `0,0`, what a scene from before wet surfaces pins in a
-    /// zone with weather.
+    /// `--weather <wetness>,<puddles>[,<snow>,<sand>,<ice>]` or `--weather dry`: the frame's weather in place of the
+    /// zone's and its day's (M5 L4; the last three M6 Y8's, the shares the editor's weather pane shows at a scrub
+    /// point), each a share from 0 to 1; `dry` is all 0, what a scene from before wet surfaces pins in a zone with
+    /// weather.
     pub weather: Option<Weather>,
     /// `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: the weather's states, by name, in
     /// place of the plan's, a story flag's and a cutscene's (M6 W8a): one state, or a transition `weight` of
@@ -3093,18 +3094,29 @@ fn parse_cull_pose(raw: &str) -> Result<CullPose, String> {
     Ok(CullPose { position: Vec3::new(x, y, z), yaw: yaw.to_radians(), pitch: pitch.to_radians() })
 }
 
-/// `--weather`'s `<wetness>,<puddles>`, each a share from 0 to 1, or `dry` (M5 L4).
+/// `--weather`'s `<wetness>,<puddles>` (M5 L4) or all five accumulated shares, `<wetness>,<puddles>,<snow>,<sand>,<ice>`
+/// (M6 Y8), each a share from 0 to 1, or `dry`.
 fn parse_weather(raw: &str) -> Result<Weather, String> {
-    let invalid = || format!("--weather expects <wetness>,<puddles>, each 0 to 1, or dry, got {raw:?}");
+    let invalid = || {
+        format!(
+            "--weather expects <wetness>,<puddles>[,<snow>,<sand>,<ice>], each 0 to 1, or dry, got {raw:?}"
+        )
+    };
     if raw == "dry" {
         return Ok(Weather::DRY);
     }
-    let (wetness, puddles) = raw.split_once(',').ok_or_else(invalid)?;
-    let share = |text: &str| -> Result<f32, String> {
-        let value: f32 = text.trim().parse().map_err(|_| invalid())?;
-        if (0.0..=1.0).contains(&value) { Ok(value) } else { Err(invalid()) }
-    };
-    Ok(Weather { wetness: share(wetness)?, puddles: share(puddles)?, ..Weather::DRY })
+    let shares = raw
+        .split(',')
+        .map(|text| match text.trim().parse::<f32>() {
+            Ok(value) if (0.0..=1.0).contains(&value) => Ok(value),
+            _ => Err(invalid()),
+        })
+        .collect::<Result<Vec<f32>, String>>()?;
+    match shares[..] {
+        [wetness, puddles] => Ok(Weather { wetness, puddles, ..Weather::DRY }),
+        [wetness, puddles, snow, sand, ice] => Ok(Weather { wetness, puddles, snow, sand, ice }),
+        _ => Err(invalid()),
+    }
 }
 
 /// `--weather-state`'s states, by name (M6 W8a): `state` alone, or a transition `weight` of the way from `state`
@@ -3942,7 +3954,12 @@ mod tests {
         assert_eq!(wet.weather, Some(Weather { wetness: 0.8, puddles: 0.25, ..Weather::DRY }));
         assert_eq!(parse(&["--weather=dry"]).unwrap().0.weather, Some(Weather::DRY));
         assert_eq!(parse(&[]).unwrap().0.weather, None, "the zone's and its day's");
-        for wrong in ["0.5", "1.5,0", "0,-0.1", "NaN,0", "wet"] {
+        let all = parse(&["--weather", "0.5,0.25,0.75,0.1,0.2"]).unwrap().0;
+        let shares = Weather { wetness: 0.5, puddles: 0.25, snow: 0.75, sand: 0.1, ice: 0.2 };
+        assert_eq!(all.weather, Some(shares), "all five shares (M6 Y8)");
+        for wrong in
+            ["0.5", "1.5,0", "0,-0.1", "NaN,0", "wet", "0,0,0", "0,0,0,0", "0,0,0,0,2", "0,0,0,0,0,0"]
+        {
             assert!(parse(&["--weather", wrong]).is_err(), "{wrong}");
         }
         let storm = parse(&["--weather-state", "clear:storm@0.25"]).unwrap().0.weather_state.expect("given");

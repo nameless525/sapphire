@@ -6,7 +6,9 @@
 //! measures at each tier and its `assert_look_runs_agree` bounds: four codes, 24 pixels). The sandbox
 //! builds that description from its flags and applies the rest where the stand leaves them, so this holds that its
 //! flags don't change what a plain look-dev capture is; the editor's `viewport_stage` holds its look pane, after a
-//! live edit, to the same typed capture. Together they hold that the pane draws a sandbox capture.
+//! live edit, to the same typed capture. Together they hold that the pane draws a sandbox capture. The effects
+//! pane's `--effect` (M6 T14) and the weather pane's `--weather-state` and five-share `--weather` (M6 Y8) are
+//! held the same way.
 //!
 //! It draws, so it needs a GPU and cooked content and is `#[ignore]`d: `cargo xtask content`, then
 //! `cargo test -p sapphire_sandbox --test look_dev --locked -- --ignored`.
@@ -220,4 +222,120 @@ fn a_look_dev_capture_of_an_effect_draws_the_typed_stands_capture_at_every_tier(
         apart.push((tier, most, differ));
     }
     assert!(apart.iter().all(|(_, most, differ)| *most <= 4 && *differ <= 24), "{apart:?}");
+}
+
+/// `sapphire_sandbox --look-dev hero --time-of-day <h> --weather-state <blend> --weather <shares> [--day <look>]
+/// --capture` (M6 Y8) draws, at Desktop-High and Mobile-Low, what the typed stand with that weather
+/// ([`TownLook::weather`]) and that look over the town draws, as two look-dev captures agree: the typed stand the
+/// editor's weather pane is held to at each point of its own walk (`viewport_stage`), which links the two as T15a's
+/// look pane is linked. These points are written here, in the spelling the pane prints, not taken from the pane's
+/// walk. The points: a state settled, a change halfway between two (the presets' rain into storm), a region's snow,
+/// and the rain under an atmosphere volume's look (the cave biome's). Each one's weather shows: the typed capture
+/// differs from the day's with no weather.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+#[allow(clippy::print_stdout, reason = "the counts are for a person reading --nocapture")]
+fn a_look_dev_capture_of_the_weather_draws_the_typed_stands_capture() {
+    use sapphire_look::Weather;
+    use sapphire_stage::scene::TownWeather;
+    use sapphire_world::tod::weather::WeatherBlend;
+    use sapphire_world::weather::default_weather;
+    let workspace = workspace();
+    let cook = workspace.join("target").join("content").join("desktop");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("look_dev_weather");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("a folder");
+    let states = default_weather();
+    let index = |name: &str| {
+        states.states().iter().position(|state| state.name == name).unwrap_or_else(|| panic!("no {name}"))
+    };
+    let (rain, storm, snow) = (index("rain"), index("storm"), index("snow"));
+    let wet = Weather { wetness: 0.8, puddles: 0.5, ..Weather::DRY };
+    let snowy = Weather { snow: 0.7, ice: 0.2, ..Weather::DRY };
+    let cave = workspace.join("content/looks/biomes/cave_day.ron");
+    let partial = TodTimeline::from_ron(&fs::read_to_string(&cave).expect("the cave")).expect("a day");
+    let points = [
+        ("rain", "rain", WeatherBlend::settled(rain), wet, None),
+        (
+            "into_storm",
+            "rain:storm@0.5",
+            WeatherBlend { from: Some(rain), to: storm, weight: 0.5 },
+            wet,
+            None,
+        ),
+        ("snow", "snow", WeatherBlend::settled(snow), snowy, None),
+        ("cave", "rain", WeatherBlend::settled(rain), wet, Some(&cave)),
+    ];
+    let host = Host::with_content_at(&cook);
+    let gpu = Arc::new(headless_gpu().expect("a GPU"));
+    let typed = |tier: TierId, look: TownLook| {
+        let desc = LookDevDesc::new(&host, &gpu, (Shot::Hero, tier, 13.0), look, game_combat::playable::KIND);
+        let mut stage = lookdev::stand(&host, Arc::clone(&gpu), desc).expect("the typed stand");
+        assert_eq!(stage.quality.active().id, tier);
+        let pixels = lookdev::capture(&mut stage, SIZE, FRAMES).expect("its capture");
+        let built = stage.renderer.stats().pipelines;
+        assert_eq!(
+            (built.first_use_builds, built.frame_thread_builds, built.frame_waits),
+            (0, 0, 0),
+            "{}: {}",
+            tier.name(),
+            stage.renderer.first_use_report()
+        );
+        pixels
+    };
+    let apart_of = |one: &[u8], other: &[u8]| {
+        let (mut most, mut differ) = (0_u8, 0_usize);
+        for (a, b) in one.as_chunks::<4>().0.iter().zip(other.as_chunks::<4>().0) {
+            let by = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+            most = most.max(by);
+            differ += usize::from(by > 0);
+        }
+        (most, differ)
+    };
+    let mut apart = Vec::new();
+    for tier in [TierId::DesktopHigh, TierId::MobileLow] {
+        for (name, state, blend, shares, over) in &points {
+            let png = dir.join(format!("{name}_{}.png", tier.key()));
+            let spelled = [shares.wetness, shares.puddles, shares.snow, shares.sand, shares.ice]
+                .map(|share| share.to_string());
+            let mut sandbox = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"));
+            sandbox
+                .current_dir(&workspace)
+                .args(["--look-dev", "hero", "--tier", tier.key(), "--time-of-day", "13"])
+                .args(["--weather-state", state, "--weather", &spelled.join(",")]);
+            if let Some(over) = over {
+                sandbox.arg("--day").arg(over);
+            }
+            let output = sandbox
+                .arg("--capture")
+                .arg(&png)
+                .args(["--capture-ticks", "0", "--capture-frames", &FRAMES.to_string()])
+                .args(["--size", &format!("{}x{}", SIZE.0, SIZE.1)])
+                .env("SAPPHIRE_CONTENT_DIR", &cook)
+                .env_remove("RUST_LOG")
+                .output()
+                .expect("the sandbox runs");
+            assert!(
+                output.status.success(),
+                "{name} {}: {}",
+                tier.name(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let over = over.map(|_| partial.clone());
+            let weather = TownWeather { states: Arc::clone(&states), blend: *blend, shares: *shares };
+            let look = TownLook { over: over.clone(), weather: Some(weather), ..TownLook::default() };
+            let with = typed(tier, look);
+            let (most, differ) = apart_of(&read_png(&png), &with);
+            // The weather shows, or agreeing proves nothing of it: by more than the 24 pixels two captures may
+            // differ in.
+            let (_, shows) = apart_of(&with, &typed(tier, TownLook { over, ..TownLook::default() }));
+            println!(
+                "{name} {}: {differ} pixels differ, by at most {most}; the weather moves {shows}",
+                tier.name()
+            );
+            assert!(shows > 24, "{name} {}: the weather draws", tier.name());
+            apart.push((*name, tier, most, differ));
+        }
+    }
+    assert!(apart.iter().all(|(_, _, most, differ)| *most <= 4 && *differ <= 24), "{apart:?}");
 }

@@ -399,13 +399,26 @@ pub struct TownLook {
     /// the weather. A weather state's keys aren't one: they belong under the volumes, through the weather's own path
     /// ([`Scene::set_weather_state`]).
     pub over: Option<tod::TodTimeline>,
+    /// Weather states and the shares of the town's surfaces, through the weather's own path, in place of the stage's
+    /// own weather (M6 Y8, the editor's weather pane), or `None` for the stage's own.
+    pub weather: Option<TownWeather>,
 }
 
 impl Default for TownLook {
-    /// The town's own: `content/lookdev/`'s day and light rigs, with nothing over them.
+    /// The town's own: `content/lookdev/`'s day and light rigs, with nothing over them and the stage's own weather.
     fn default() -> Self {
-        Self { day: lookdev::day(), rigs: lookdev::light_rigs(), over: None }
+        Self { day: lookdev::day(), rigs: lookdev::light_rigs(), over: None, weather: None }
     }
+}
+
+/// The look-dev town's weather (M6 Y8): a library of states, the blend of them it shows, under the volumes' looks
+/// ([`Scene::set_weather_state`], the tool's), and the surfaces' shares over everything else's ([`Scene::set_weather`]),
+/// as `sapphire_sandbox --weather-state <blend> --weather <shares>` lays them on the shipped states.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TownWeather {
+    pub states: Arc<WeatherDocument>,
+    pub blend: WeatherBlend,
+    pub shares: Weather,
 }
 
 impl TownLook {
@@ -579,6 +592,8 @@ pub struct Scene {
     town_stand: Option<Vec3>,
     /// The partial day laid over the whole town ([`Self::set_town_look`], M6 T15a).
     town_over: Option<tod::TodVolumeId>,
+    /// The stage's own weather states and plan, while the town shows a look's weather in their place (M6 Y8).
+    town_weather: Option<(Arc<WeatherDocument>, Option<WeatherPlan>)>,
     /// The zone being streamed.
     zone: Option<ZoneStage>,
     /// The zone stage's walk along a rail (`--zone-walk`).
@@ -829,6 +844,7 @@ impl Scene {
             studio_layout: None,
             town_stand: None,
             town_over: None,
+            town_weather: None,
             zone: None,
             zone_walk: None,
             stream_ahead: ([Vec3::ZERO; sapphire_world::streaming::AHEAD], 0),
@@ -2722,14 +2738,23 @@ impl Scene {
     /// Runs the look-dev town on `look` in place of its own day and light rigs (M6 T15a: the editor's look pane, and
     /// the sandbox's `--day` and `--light-rigs`): its day as the base timeline, which must be complete, its rigs as
     /// the characters' presets (characters keep theirs by ID), and its partial day, if it has one, laid over the
-    /// whole town at full strength, as an atmosphere volume's look is wherever the camera stands in one. Nothing is
-    /// built or loaded. Fails, keeping what it had, on a day that isn't complete or a town that isn't stood.
+    /// whole town at full strength, as an atmosphere volume's look is wherever the camera stands in one; and its
+    /// weather, if it has some, in place of the stage's own (M6 Y8): its states, their blend as the tool's and its
+    /// shares as the frame's, which a look with none gives back. Nothing is built or loaded. Fails, keeping what it
+    /// had, on a day that isn't complete, a blend naming a state its library hasn't, or a town that isn't stood.
     pub fn set_town_look(&mut self, look: TownLook) -> Result<(), String> {
         if self.town_stand.is_none() {
             return Err("the look-dev town isn't on stage".to_owned());
         }
         if let Some(group) = tod::TodGroups::REQUIRED.first_missing_from(look.day.groups()) {
             return Err(tod::TodError::Incomplete(group).to_string());
+        }
+        if let Some(weather) = &look.weather {
+            let states = weather.states.states().len();
+            if weather.blend.to >= states || weather.blend.from.is_some_and(|from| from >= states) {
+                let blend = weather.blend;
+                return Err(format!("the weather's blend {blend:?} names a state its {states} haven't"));
+            }
         }
         self.take_stage_day(look.day)?;
         self.take_stage_light_rigs(look.rigs);
@@ -2743,7 +2768,30 @@ impl Scene {
             look.over.map(|over| time_of_day.add_volume(tod::TodVolume::new(everywhere, Arc::new(over))))
         };
         self.town_over = over;
+        match look.weather {
+            Some(TownWeather { states, blend, shares }) => {
+                let system = &self.weather_system;
+                self.town_weather
+                    .get_or_insert_with(|| (Arc::clone(system.document()), system.plan().cloned()));
+                let own = self.weather_system.document();
+                if !Arc::ptr_eq(own, &states) && **own != *states {
+                    self.set_weather_plan(states, None);
+                }
+                self.set_weather_state(Some(blend)).map_err(|error| error.to_string())?;
+                self.set_weather(Some(shares));
+            }
+            None => self.give_town_weather_back(),
+        }
         Ok(())
+    }
+
+    /// The stage's own weather again, after a look's on the town (M6 Y8).
+    fn give_town_weather_back(&mut self) {
+        if let Some((states, plan)) = self.town_weather.take() {
+            self.set_weather_plan(states, plan);
+            self.weather_system.set_tool(None).expect("no blend is always taken");
+            self.set_weather(None);
+        }
     }
 
     /// Takes down what [`Self::spawn_town`] placed by hand, which no zone holds: a change of zone (M3 W4). The
@@ -2755,6 +2803,7 @@ impl Scene {
         if let Some(id) = self.town_over.take() {
             self.time_of_day_mut().remove_volume(id);
         }
+        self.give_town_weather_back();
         let world = self.ecs.world_mut();
         for entity in self.town_plants.drain(..).map(|(entity, _)| entity) {
             world.despawn(entity);
@@ -3576,6 +3625,48 @@ mod tests {
 
     fn scene() -> Scene {
         Scene::new(BOUNDS, false)
+    }
+
+    /// The look-dev town's weather (M6 Y8): a look with weather puts its library, its blend as the tool's and its
+    /// shares as the frame's in place of the stage's own; a look with none gives every one back, and so does leaving
+    /// the town; a blend naming a state the library hasn't is refused with nothing taken.
+    #[test]
+    fn a_town_looks_weather_is_given_back() {
+        let mut scene = scene();
+        scene.town_stand = Some(Vec3::ZERO);
+        let own = Arc::clone(scene.weather_system().document());
+        let text = include_str!("../../../content/weather/presets.weather.ron").replacen(
+            "stars: 0.2,",
+            "stars: 0.3,",
+            1,
+        );
+        let library = Arc::new(WeatherDocument::from_ron(&text).expect("a library"));
+        assert_ne!(*library, *own, "a library of its own");
+        let blend = WeatherBlend { from: Some(1), to: 3, weight: 0.5 };
+        let shares = Weather { wetness: 0.8, puddles: 0.3, ..Weather::DRY };
+        let weather = TownWeather { states: Arc::clone(&library), blend, shares };
+        let with = || TownLook { weather: Some(weather.clone()), ..TownLook::default() };
+        let given_back = |scene: &Scene, what: &str| {
+            assert!(Arc::ptr_eq(scene.weather_system().document(), &own), "{what}: the stage's own states");
+            assert_eq!(scene.weather_system().tool(), None, "{what}: no tool's blend");
+            assert_eq!(scene.weather, None, "{what}: no frame's weather");
+        };
+        scene.set_town_look(with()).expect("a look");
+        assert!(Arc::ptr_eq(scene.weather_system().document(), &library));
+        assert_eq!(scene.weather_system().tool(), Some(blend));
+        assert_eq!(scene.weather, Some(shares));
+        scene.set_town_look(TownLook::default()).expect("a look");
+        given_back(&scene, "a look with none");
+        scene.set_town_look(with()).expect("a look");
+        scene.leave_town();
+        given_back(&scene, "leaving the town");
+        scene.town_stand = Some(Vec3::ZERO);
+        let wrong = TownWeather { states: library, blend: WeatherBlend::settled(99), shares };
+        let why = scene
+            .set_town_look(TownLook { weather: Some(wrong), ..TownLook::default() })
+            .expect_err("refused");
+        assert!(why.contains("names a state"), "{why}");
+        given_back(&scene, "a refused blend");
     }
 
     #[test]

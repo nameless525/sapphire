@@ -398,8 +398,9 @@
 //!   `0` is a clear sky.
 //! - `--plain-sky`: draw the sky's gradient alone (no discs, glows, stars or clouds), a backdrop
 //!   the same at any hour, which the golden scenes from before the sky's layers pin.
-//! - `--weather <wetness>,<puddles>` (each 0 to 1) or `--weather dry`: draw this weather in place of the
-//!   zone's and its day's (M5 L4), the last of the three places the frame's weather comes from.
+//! - `--weather <wetness>,<puddles>[,<snow>,<sand>,<ice>]` (each 0 to 1) or `--weather dry`: draw this weather in
+//!   place of the zone's and its day's (M5 L4), the last of the three places the frame's weather comes from; all
+//!   five of the accumulated shares (M6 Y8), as the editor's weather pane re-warms them at a scrub point.
 //! - `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: show this weather state, or a
 //!   transition `weight` (0 to 1) of the way between two, by name (`sapphire_world::weather`'s shipped ten
 //!   unless a zone's plan names others), in place of the plan's, a story flag's and a cutscene's (M6 W8a).

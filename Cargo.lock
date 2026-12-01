@@ -4546,6 +4546,7 @@ dependencies = [
  "sapphire_tod",
  "sapphire_ui",
  "sapphire_vfx",
+ "sapphire_world",
  "sapphire_zone",
  "serde",
  "serde_json",

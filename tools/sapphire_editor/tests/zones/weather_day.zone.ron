@@ -1,0 +1,22 @@
+// A zone of weather alone, for the weather pane's tests (M6 Y8): a day of four slots over the presets (the first a
+// choice by weight), a region of snow and an atmosphere volume of cave light. The tests write the presets and the
+// cave biome's `cave_day.ron` beside it. Nothing cooks it, and no shipped zone has a plan.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        volumes: [(id: "cave", name: "cave", position: (0.0, 1.0, 16.0), shape: Sphere(radius: 3.0), look: "cave_day.ron", blend: 1.0)],
+        weather_plan: Some((
+            states: "presets.weather.ron",
+            seed: 7,
+            schedule: [
+                (from: 6.0, states: [(state: "clear", weight: 3), (state: "overcast")]),
+                (from: 10.0, states: [(state: "rain")]),
+                (from: 15.0, states: [(state: "storm")]),
+                (from: 21.0, states: [(state: "mist")]),
+            ],
+            regions: [(name: "peak", position: (8.0, 1.0, 16.0), shape: Sphere(radius: 3.0), state: "snow")],
+        )),
+    ),
+)

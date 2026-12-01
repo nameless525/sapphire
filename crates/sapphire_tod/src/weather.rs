@@ -871,6 +871,13 @@ impl WeatherSchedule {
         (start, self.slots[slot].from as f32 / 100.0)
     }
 
+    /// Each slot's first hour, by its index, in the day's order (M6 Y8, the editor's strip of a day). An hour read
+    /// back through [`Self::slot_at`] can land a hundredth short (18.3 is 18.2999…), so walk the slots by these
+    /// indices, never by feeding an hour back.
+    pub fn starts(&self) -> impl ExactSizeIterator<Item = (usize, f32)> + '_ {
+        self.slots.iter().enumerate().map(|(index, slot)| (index, slot.from as f32 / 100.0))
+    }
+
     /// When the slot after the one `hours` of day `day` falls in begins, as a day and an hour: where
     /// the state may next change (M6 Y2, the shares' re-warm walks the schedule by it). Allocates
     /// nothing.

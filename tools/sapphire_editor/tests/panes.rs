@@ -2894,3 +2894,137 @@ fn a_layer_number_dragged_and_dropped_in_a_frame_is_one_step() {
     undo(&mut harness);
     assert_eq!(text_of(&harness), EFFECTS, "one step");
 }
+
+const PRESETS: &str = include_str!("../../../content/weather/presets.weather.ron");
+const WEATHER_DAY: &str = include_str!("zones/weather_day.zone.ron");
+const CAVE_DAY: &str = include_str!("../../../content/looks/biomes/cave_day.ron");
+
+/// The weather fixture in `dir`, the presets and the cave biome's look beside it: the zone's path.
+fn weather_day(dir: &TestDir) -> PathBuf {
+    dir.write("w/presets.weather.ron", PRESETS);
+    dir.write("w/cave_day.ron", CAVE_DAY);
+    dir.write("w/weather_day.zone.ron", WEATHER_DAY)
+}
+
+/// The weather fixture's zone open, current, and the weather pane open beside it.
+fn on_the_weather_plan(dir: &TestDir) -> Harness<'static, Editor> {
+    let mut harness = harness(&weather_day(dir));
+    harness.state_mut().run(Command::OpenPane(Pane::Weather)).expect("the weather pane");
+    harness.run_steps(3);
+    harness
+}
+
+/// Types `typed` into the number on the row of `label`, as a person does: one step of undo.
+fn type_beside(harness: &mut Harness<'static, Editor>, label: &str, typed: &str) {
+    bring(harness, label);
+    beside(harness, label, Role::SpinButton).focus();
+    harness.run_steps(3);
+    harness
+        .get_all(By::new().role(Role::SpinButton))
+        .find(|number| number.is_focused())
+        .expect("a number has the keyboard")
+        .type_text(typed);
+    harness.run_steps(2);
+    harness.key_press(Key::Enter);
+    harness.run_steps(3);
+}
+
+/// A weather library opens the weather pane: a state picked there shows all day on the stage, and a key of its
+/// partial day dragged on its curves is one step of undo (M6 Y8).
+#[test]
+fn a_weather_states_key_dragged_is_one_step_of_undo() {
+    let dir = TestDir::new("weather_key");
+    let path = dir.write("w/presets.weather.ron", PRESETS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    press(&mut harness, "overcast");
+    bring(&mut harness, "State curves");
+    let curves = harness.get_by_label("State curves").rect();
+    // Overcast's noon key, at 12:00, on the strip of keys along the bottom, and an hour on.
+    let key = egui::pos2(curves.left() + curves.width() * 12.0 / 24.0, curves.bottom() - 6.0);
+    let later = key + egui::vec2(curves.width() / 24.0, 0.0);
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(later);
+    harness.run_steps(1);
+    harness.drop_at(later);
+    harness.run_steps(2);
+    let shown = harness.state_mut().viewport_frame().look.expect("the look-dev stage").look.clone();
+    let weather = shown.weather.as_ref().expect("the weather's");
+    assert_eq!(weather.blend.to, 1, "overcast, all day");
+    let moved = weather.states.states()[1].look.as_ref().expect("a partial day").keys()[2].time;
+    assert!((12.8..13.2).contains(&moved), "an hour later: {moved}, {:?}", harness.state().notice());
+    assert_ne!(text_of(&harness), PRESETS);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), PRESETS, "one step");
+}
+
+/// A choice of a slot weighted on the weather pane, by its number typed, is one step of undo (M6 Y8).
+#[test]
+fn a_slots_choice_weighted_on_the_weather_pane_is_one_step() {
+    let dir = TestDir::new("weather_weight");
+    let mut harness = on_the_weather_plan(&dir);
+    type_beside(&mut harness, "clear", "5");
+    let weighted = WEATHER_DAY.replacen("(state: \"clear\", weight: 3)", "(state: \"clear\", weight: 5)", 1);
+    assert_eq!(text_of(&harness), weighted);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), WEATHER_DAY, "one step");
+}
+
+/// A weather region added on the pane and moved by its number is a step of undo each, and its row selects it on the
+/// zone's view (M6 Y8).
+#[test]
+fn a_weather_region_added_and_moved_is_a_step_each() {
+    let dir = TestDir::new("weather_region");
+    let mut harness = on_the_weather_plan(&dir);
+    press(&mut harness, "Add a region");
+    let added = text_of(&harness);
+    assert!(added.contains("name: \"region-1\""), "{:?}", harness.state().notice());
+    type_beside(&mut harness, "region-1 (clear)", "2");
+    let moved = text_of(&harness);
+    assert!(moved.contains("position: (2.0, 0.0, 0.0)"), "{moved}");
+    press(&mut harness, "peak (snow)");
+    let picked: Vec<String> =
+        harness.state().selection().iter().map(|picked| picked.path.to_string()).collect();
+    assert_eq!(picked, ["weather_plan?.regions[\"peak\"]"]);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), added, "the move, one step");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), WEATHER_DAY, "the region, another");
+}
+
+/// A click on the weather pane's day scrubs to its hour, which edits nothing: about halfway through the change into
+/// the rain at 10:00, half a minute of world time on a day of 24 (M6 Y8).
+#[test]
+fn a_click_on_the_weather_day_scrubs_to_its_hour() {
+    let dir = TestDir::new("weather_scrub");
+    let zone = weather_day(&dir);
+    let mut harness = harness(&zone);
+    harness.run_steps(2);
+    harness.state_mut().run(Command::Open(dir.0.join("w/presets.weather.ron"))).expect("the library");
+    harness.run_steps(3);
+    bring(&mut harness, "Weather day");
+    let strip = harness.get_by_label("Weather day").rect();
+    let at = egui::pos2(strip.left() + strip.width() * 10.25 / 24.0, strip.center().y);
+    harness.hover_at(at);
+    harness.run_steps(1);
+    harness.drag_at(at);
+    harness.step();
+    harness.drop_at(at);
+    harness.run_steps(2);
+    let hour = harness.state().weather_view().hour;
+    assert!((hour - 10.25).abs() < 0.1, "about 10:15: {hour}");
+    let scrubbed = harness.state_mut().weather_scrub().expect("a scrub").expect("it reads");
+    let live: Vec<_> = scrubbed.blend.live().collect();
+    assert_eq!(live.len(), 2, "mid-change: {live:?}");
+    assert_eq!(live[1].0, 3, "into the rain");
+    let shown = harness.state_mut().viewport_frame().look.expect("the look-dev stage").look.clone();
+    assert_eq!(
+        shown.weather.as_ref().expect("the weather's").blend,
+        scrubbed.blend,
+        "the stage shows the scrub"
+    );
+    assert_eq!(text_of(&harness), PRESETS, "scrubbing edits nothing");
+}

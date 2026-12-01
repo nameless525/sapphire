@@ -21,6 +21,7 @@ use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
 use sapphire_editor::link::Pushed;
 use sapphire_editor::screen::{Aspect, StandIn};
 use sapphire_editor::shell::Pane;
+use sapphire_editor::weather::Scrubbed;
 use sapphire_editor::{Editor, Options};
 use sapphire_moves::MoveSetDocument;
 use sapphire_stage::scene::TownLook;
@@ -45,6 +46,8 @@ const HUD_MODEL: &str = include_str!("../../../content/ui/hud.model.ron");
 const LOOKDEV_DAY: &str = include_str!("../../../content/lookdev/lookdev_day.ron");
 const LOOKDEV_RIGS: &str = include_str!("../../../content/lookdev/lookdev_light_rigs.ron");
 const CAVE_DAY: &str = include_str!("../../../content/looks/biomes/cave_day.ron");
+const PRESETS: &str = include_str!("../../../content/weather/presets.weather.ron");
+const WEATHER_DAY: &str = include_str!("zones/weather_day.zone.ron");
 const MIX: &str = include_str!("../../../content/audio/game.mix.ron");
 const MIX_META: &str = include_str!("../../../content/audio/game.mix.ron.meta");
 const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
@@ -3214,6 +3217,160 @@ mod panes {
         editor.poll(6.0);
         let found = editor.zone_overlay().expect("a zone").colliders;
         assert!(found.is_some_and(|shapes| shapes.count() == 1), "{:?}", editor.colliders_trouble());
+    }
+
+    /// The weather fixture in `dir`, the presets and the cave biome's look beside it: the zone's path.
+    fn weather_day(dir: &TestDir) -> PathBuf {
+        dir.write("w/presets.weather.ron", PRESETS);
+        dir.write("w/cave_day.ron", CAVE_DAY);
+        dir.write("w/weather_day.zone.ron", WEATHER_DAY)
+    }
+
+    /// The twin of the weather pane's key drag: the drag's frames as one step, which the stage takes.
+    #[test]
+    fn a_weather_states_key_dragged_is_one_step_of_undo() {
+        let dir = TestDir::new("weather_key");
+        let path = dir.write("w/presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key of the day"), SetProperty(path: "states[1].look?.keys[2].time", value: "12.5"),
+            SetProperty(path: "states[1].look?.keys[2].time", value: "13.0"), End"#,
+        );
+        let look = editor.viewport_frame().look.expect("the look-dev stage").look.clone();
+        let states = &look.weather.as_ref().expect("the weather's").states;
+        assert_eq!(states.states()[1].look.as_ref().expect("a partial day").keys()[2].time, 13.0);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), PRESETS, "one step of undo");
+    }
+
+    #[test]
+    fn a_slots_choice_weighted_on_the_weather_pane_is_one_step() {
+        let dir = TestDir::new("weather_weight");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("weigh a slot's choice"),
+            SetProperty(path: "weather_plan?.schedule[0].states[0].weight", value: "5"), End"#,
+        );
+        let weighted =
+            WEATHER_DAY.replacen("(state: \"clear\", weight: 3)", "(state: \"clear\", weight: 5)", 1);
+        assert_same(&text_of(&editor), &weighted, "the weight");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), WEATHER_DAY, "one step of undo");
+    }
+
+    /// The twin of the region's kittest, which also names a region the zone has, and refuses one it already has and
+    /// a stand it hasn't.
+    #[test]
+    fn a_weather_region_added_and_moved_is_a_step_each() {
+        let dir = TestDir::new("weather_region");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(&mut editor, &dir, r#"AddWeatherRegion(name: "region-1", state: "clear", at: (0.0, 0.0, 0.0))"#);
+        let added = text_of(&editor);
+        assert!(added.contains("name: \"region-1\""), "{added}");
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a weather region"),
+            SetProperty(path: "weather_plan?.regions[\"region-1\"].position[0]", value: "2.0"), End"#,
+        );
+        assert!(text_of(&editor).contains("position: (2.0, 0.0, 0.0)"), "{}", text_of(&editor));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([(document: "w/weather_day.zone.ron", path: "weather_plan?.regions[\"peak\"]")])"#,
+        );
+        let picked: Vec<String> = editor.selection().iter().map(|picked| picked.path.to_string()).collect();
+        assert_eq!(picked, ["weather_plan?.regions[\"peak\"]"]);
+        let why =
+            refused(&mut editor, r#"AddWeatherRegion(name: "peak", state: "snow", at: (0.0, 0.0, 0.0))"#);
+        assert!(why.contains("peak"), "{why}");
+        let why = refused(&mut editor, r#"WeatherStand(Some("nowhere"))"#);
+        assert!(why.contains("nowhere"), "{why}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &added, "the move, one step");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), WEATHER_DAY, "the region, another");
+    }
+
+    /// The twin of the scrub's kittest: halfway through the change into the rain, then in the peak's snow, and in the
+    /// cave's light, the stage showing each and nothing edited.
+    #[test]
+    fn a_click_on_the_weather_day_scrubs_to_its_hour() {
+        let dir = TestDir::new("weather_scrub");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(&mut editor, &dir, r#"Open("w/presets.weather.ron"), WeatherScrub(10.25)"#);
+        let scrubbed = editor.weather_scrub().expect("a scrub").expect("it reads");
+        let live: Vec<_> = scrubbed.blend.live().collect();
+        assert_eq!(live.len(), 2, "mid-change: {live:?}");
+        assert_eq!(live[1].0, 3, "into the rain");
+        assert!((scrubbed.blend.weight - 0.5).abs() < 1e-3, "halfway: {:?}", scrubbed.blend);
+        let look = editor.viewport_frame().look.expect("the look-dev stage").look.clone();
+        assert_eq!(look.weather.as_ref().expect("the weather's").blend, scrubbed.blend);
+        run(&mut editor, &dir, r#"WeatherStand(Some("peak"))"#);
+        let snow = editor.weather_scrub().expect("a scrub").expect("it reads");
+        assert_eq!((snow.blend.from, snow.blend.to), (Some(5), 5), "the peak's snow, settled");
+        run(&mut editor, &dir, r#"WeatherStand(Some("cave"))"#);
+        let cave = editor.weather_scrub().expect("a scrub").expect("it reads");
+        assert!(
+            cave.over.as_ref().is_some_and(|(path, _)| path.ends_with("cave_day.ron")),
+            "the cave's light"
+        );
+        assert_eq!(cave.blend, scrubbed.blend, "the plan's weather under it");
+        let day =
+            |args: Vec<String>| args.iter().position(|arg| arg == "--day").map(|at| args[at + 1].clone());
+        let saved = editor.weather_capture().expect("a scrub").expect("the presets, the look saved");
+        assert!(day(saved).is_some_and(|path| path.ends_with("cave_day.ron")), "the cave's look by its file");
+        // The cave's look edited on the look pane shows over the town when the library is current again, and the
+        // pane prints no command, whose --day would read the file, until it's saved.
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("w/cave_day.ron"), SetProperty(path: "keys[0].exposure?", value: "0.4"), Open("w/presets.weather.ron")"#,
+        );
+        let edited = editor.weather_scrub().expect("a scrub").expect("it reads");
+        let exposure = |scrubbed: &Scrubbed| scrubbed.over.as_ref().expect("the cave").1.keys()[0].exposure;
+        assert_eq!((exposure(&cave), exposure(&edited)), (Some(1.2), Some(0.4)), "the look as edited");
+        let why = editor.weather_capture().expect("a scrub").expect_err("unsaved");
+        assert!(why.contains("cave_day.ron") && why.contains("save it first"), "{why}");
+        // A second edit of the look, open already, shows too.
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("w/cave_day.ron"), SetProperty(path: "keys[0].exposure?", value: "0.6"), Open("w/presets.weather.ron")"#,
+        );
+        let again = editor.weather_scrub().expect("a scrub").expect("it reads");
+        assert_eq!(exposure(&again), Some(0.6), "the look edited again");
+        run(&mut editor, &dir, r#"Open("w/cave_day.ron"), Save, Open("w/presets.weather.ron")"#);
+        let saved = editor.weather_capture().expect("a scrub").expect("the look saved");
+        assert!(day(saved).is_some_and(|path| path.ends_with("cave_day.ron")), "the saved look's file");
+        // Only the stood look's edits hold the command back: the zone's don't.
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("w/weather_day.zone.ron"), SetProperty(path: "weather_plan?.schedule[0].states[0].weight", value: "5")"#,
+        );
+        assert!(editor.current().expect("the zone").is_dirty(), "the zone edited");
+        run(&mut editor, &dir, r#"Open("w/presets.weather.ron")"#);
+        editor.weather_capture().expect("a scrub").expect("the zone's edits don't hold it back");
+        assert_same(&text_of(&editor), PRESETS, "scrubbing edits nothing");
+    }
+
+    /// The presets edited and saved, then edited back and saved, are their bytes again (M6 Y8): each save writes the
+    /// document as it reads, so a model that respelled anything would show here. The fuzz holds every field's edit
+    /// and undo to the bytes beside it.
+    #[test]
+    fn the_weather_presets_save_their_bytes() {
+        let dir = TestDir::new("weather_bytes");
+        let path = dir.write("presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"SetProperty(path: "states[1].wind?.strength", value: "1.3"), Save"#);
+        assert_ne!(file(&path), PRESETS, "the edit saved");
+        run(&mut editor, &dir, r#"SetProperty(path: "states[1].wind?.strength", value: "1.2"), Save"#);
+        assert_same(&file(&path), PRESETS, "edited back and saved");
     }
 }
 

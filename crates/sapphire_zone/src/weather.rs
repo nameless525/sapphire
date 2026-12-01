@@ -285,8 +285,10 @@ fn check_schedule(schedule: &[WeatherSlot]) -> Result<(), (String, String)> {
     Ok(())
 }
 
-/// A checked document's plan, cooked with its states' document's `text`.
-pub(crate) fn cook(plan: &ZoneWeatherPlan, text: String) -> CookedWeatherPlan {
+/// A checked document's plan, cooked with its states' document's `text`: each region's ID its name's, in ID order,
+/// which breaks a tie of priorities. The editor's weather pane (M6 Y8) reads a plan by this too, so it picks the
+/// game's region where two overlap.
+pub fn cook(plan: &ZoneWeatherPlan, text: String) -> CookedWeatherPlan {
     let mut regions: Vec<CookedWeatherRegion> = plan
         .regions
         .iter()

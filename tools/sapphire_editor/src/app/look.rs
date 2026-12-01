@@ -34,12 +34,50 @@ pub(super) struct LookPanel {
     shown: Option<Shown>,
     /// The last look that read, which the stage stays up on while a side doesn't read.
     last_read: Option<Arc<TownLook>>,
-    /// The day's key last picked, by its place.
-    key: Option<usize>,
-    /// The key being dragged along the day, by its place.
-    dragging: Option<usize>,
+    /// The day's key picked and the one being dragged along the day.
+    keys: KeyHold,
     /// The preset whose key light the dial turns.
     rig: usize,
+}
+
+/// The key of a day a pane's curves have hold of: the one last picked and the one being dragged, by their places.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct KeyHold {
+    pub(super) key: Option<usize>,
+    pub(super) dragging: Option<usize>,
+}
+
+/// Which pane's curves: the look pane's day, or the weather pane's state (M6 Y8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hold {
+    Look,
+    Weather,
+}
+
+impl Hold {
+    /// What a click on the day away from its keys asks: the pane's hour there.
+    fn hour(self, hours: f32) -> Command {
+        match self {
+            Self::Look => Command::LookHour(hours),
+            Self::Weather => Command::WeatherScrub(hours),
+        }
+    }
+}
+
+/// A day's curves as a pane draws and edits them ([`Editor::day_ui`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DayCurves<'a> {
+    /// The document the day is in.
+    pub(super) id: AssetId,
+    pub(super) day: &'a TodTimeline,
+    /// The day's path in its document, as a property path's start: empty for a day document, `states[2].look?.` for
+    /// a weather state's.
+    pub(super) under: &'a str,
+    /// The hour the pane shows, marked on the curves.
+    pub(super) now: f32,
+    pub(super) hold: Hold,
+    /// The curves' accessible label.
+    pub(super) label: &'static str,
 }
 
 /// The town's look with a document in it, and what it was read from.
@@ -195,7 +233,11 @@ impl Editor {
             );
         }
         match &read {
-            Read::Day(day) => self.day_ui(ui, id, day, &mut asked),
+            Read::Day(day) => {
+                let now = self.look.view.hour;
+                let curves = DayCurves { id, day, under: "", now, hold: Hold::Look, label: "Day curves" };
+                self.day_ui(ui, &curves, &mut asked);
+            }
             Read::LightRigs(rigs) => self.rigs_ui(ui, id, rigs, &mut asked),
         }
         for command in asked {
@@ -203,11 +245,14 @@ impl Editor {
         }
     }
 
-    /// A day's curves through the hours, its keys on them, and the picked key's numbers.
-    fn day_ui(&mut self, ui: &mut Ui, id: AssetId, day: &TodTimeline, asked: &mut Vec<Command>) {
+    /// A day's curves through the hours, its keys on them, and the picked key's numbers: a day's (the look pane's) or a
+    /// partial day under a path of its document (a weather state's look, the weather pane's, M6 Y8), each edit a
+    /// property under `curves.under`.
+    pub(super) fn day_ui(&mut self, ui: &mut Ui, curves: &DayCurves<'_>, asked: &mut Vec<Command>) {
+        let DayCurves { id, day, under, now, hold, label } = *curves;
         let keys = day.keys();
         let partial = !day.is_complete();
-        if partial {
+        if partial && hold == Hold::Look {
             ui.label(
                 RichText::new("A partial day: it keys only what it overrides, laid over the look-dev day across the town.")
                     .weak(),
@@ -243,15 +288,15 @@ impl Editor {
         }
         let x_of = |hours: f32| rect.left() + rect.width() * hours / DAY_HOURS;
         let hours_at = |x: f32| (x - rect.left()) / rect.width() * DAY_HOURS;
-        let now = x_of(self.look.view.hour);
+        let now = x_of(now);
         painter.line_segment(
             [pos2(now, rect.top()), pos2(now, rect.bottom())],
             Stroke::new(1.0, Color32::WHITE),
         );
+        let picked = self.key_hold(hold).key;
         for (index, key) in keys.iter().enumerate() {
             let at = pos2(x_of(key.time), rect.bottom() - 6.0);
-            let picked = self.look.key == Some(index);
-            let color = if picked { Color32::YELLOW } else { Color32::LIGHT_GRAY };
+            let color = if picked == Some(index) { Color32::YELLOW } else { Color32::LIGHT_GRAY };
             painter.add(egui::Shape::convex_polygon(
                 vec![at + vec2(0.0, -5.0), at + vec2(5.0, 0.0), at + vec2(0.0, 5.0), at + vec2(-5.0, 0.0)],
                 color,
@@ -271,12 +316,11 @@ impl Editor {
         if response.drag_started()
             && let Some(index) = ui.input(|input| input.pointer.press_origin()).and_then(|at| near_key(at.x))
         {
-            self.look.key = Some(index);
-            self.look.dragging = Some(index);
+            *self.key_hold(hold) = KeyHold { key: Some(index), dragging: Some(index) };
             asked.push(Command::Begin(MOVE_KEY.to_owned()));
             began = true;
         }
-        if let (Some(index), Some(at)) = (self.look.dragging, pointer)
+        if let (Some(index), Some(at)) = (self.key_hold(hold).dragging, pointer)
             && let Some(key) = keys.get(index)
         {
             let before = index.checked_sub(1).and_then(|before| keys.get(before)).map(|key| key.time);
@@ -288,24 +332,24 @@ impl Editor {
                     asked.push(Command::Begin(MOVE_KEY.to_owned()));
                 }
                 asked.push(Command::SetProperty {
-                    path: format!("keys[{index}].time"),
+                    path: format!("{under}keys[{index}].time"),
                     value: format!("{time:?}"),
                 });
             }
         }
-        if response.drag_stopped() && self.look.dragging.take().is_some() {
+        if response.drag_stopped() && self.key_hold(hold).dragging.take().is_some() {
             asked.push(Command::End);
         }
         if response.clicked()
             && let Some(at) = pointer
         {
             match near_key(at.x) {
-                Some(index) => self.look.key = Some(index),
-                None => asked.push(Command::LookHour(dragged_time(hours_at(at.x), None, None))),
+                Some(index) => self.key_hold(hold).key = Some(index),
+                None => asked.push(hold.hour(dragged_time(hours_at(at.x), None, None))),
             }
         }
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Day curves"));
-        let Some(index) = self.look.key.filter(|index| *index < keys.len()) else {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+        let Some(index) = self.key_hold(hold).key.filter(|index| *index < keys.len()) else {
             ui.label(
                 RichText::new(
                     "Click a key to pick it, drag one along the day, or click the day for an hour.",
@@ -316,7 +360,7 @@ impl Editor {
         };
         let key = &keys[index];
         ui.label(format!("Key {} at {}", index + 1, clock(key.time)));
-        egui::Grid::new("look key").num_columns(2).show(ui, |ui| {
+        egui::Grid::new((label, "key")).num_columns(2).show(ui, |ui| {
             for (name, path, value) in key_numbers(key) {
                 ui.label(name);
                 let mut value = value;
@@ -324,7 +368,7 @@ impl Editor {
                 self.number_gesture(&response, &format!("edit a key's {}", name.to_lowercase()), id);
                 if response.changed() {
                     asked.push(Command::SetProperty {
-                        path: format!("keys[{index}].{path}"),
+                        path: format!("{under}keys[{index}].{path}"),
                         value: format!("{value:?}"),
                     });
                 }
@@ -333,8 +377,16 @@ impl Editor {
         });
     }
 
+    /// The key a pane's curves have hold of.
+    fn key_hold(&mut self, hold: Hold) -> &mut KeyHold {
+        match hold {
+            Hold::Look => &mut self.look.keys,
+            Hold::Weather => self.weather_keys(),
+        }
+    }
+
     /// Whether a gesture on `id` is open: one an undo or a save ended isn't.
-    fn in_gesture(&self, id: AssetId) -> bool {
+    pub(super) fn in_gesture(&self, id: AssetId) -> bool {
         self.documents.any(id).is_some_and(|file| file.in_gesture())
     }
 
@@ -484,7 +536,7 @@ fn key_numbers(key: &TodKey) -> Vec<(&'static str, &'static str, f32)> {
 }
 
 /// `hours` as a clock reads them.
-fn clock(hours: f32) -> String {
+pub(super) fn clock(hours: f32) -> String {
     let minutes = (hours * 60.0).round() as u32;
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }

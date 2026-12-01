@@ -36,6 +36,7 @@ mod selection;
 mod sequencer;
 mod timeline_pane;
 mod top_bar;
+mod weather;
 mod zone;
 
 pub use dispatch::ScriptError;
@@ -249,6 +250,8 @@ pub struct Editor {
     materials: materials::MaterialsPanel,
     /// How the effects pane plays an effect on the look-dev stage, and what it has hold of (M6 T14).
     effects: effects::EffectsPanel,
+    /// The weather pane's scrub through a day, what it follows and what it has hold of (M6 Y8).
+    weather: weather::WeatherPanel,
     /// The audio pane's list and its slot (M6 T18).
     audio: audio::AudioPanel,
     /// The graph pane's graph, its canvas and what plays in it (M6 T17b).
@@ -429,6 +432,7 @@ impl Editor {
             look: look::LookPanel::default(),
             materials: materials::MaterialsPanel::default(),
             effects: effects::EffectsPanel::default(),
+            weather: weather::WeatherPanel::default(),
             audio: audio::AudioPanel::default(),
             graph: graph::GraphPanel::default(),
             now: 0.0,
@@ -634,6 +638,7 @@ impl Editor {
                 | Kind::Effects
                 | Kind::Ramp
                 | Kind::Material
+                | Kind::Weather
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
@@ -651,6 +656,7 @@ impl Editor {
             Kind::Material => self.shell.open(Pane::Properties),
             Kind::Graph => self.show_graph(id, path),
             Kind::Effects => self.shell.open(Pane::Effects),
+            Kind::Weather => self.shell.open(Pane::Weather),
             _ => {}
         }
         self.refresh_problems();
@@ -981,7 +987,7 @@ impl Editor {
     /// pick another tier, which stays picked. Both go back because the device has just refused that tier, whichever
     /// pane asked; the refusal doesn't say which.
     fn tier_refused(&mut self, asked: TierId, active: TierId) {
-        for picked in [&mut self.effects.view.tier, &mut self.look.view.tier] {
+        for picked in [&mut self.effects.view.tier, &mut self.look.view.tier, &mut self.weather.view.tier] {
             if *picked == asked {
                 *picked = active;
             }
@@ -994,7 +1000,7 @@ impl Editor {
         if let Some((asked, active)) = self.viewport.take_look_refused() {
             self.tier_refused(asked, active);
         }
-        let look = self.look_shown().or_else(|| self.effects_shown());
+        let look = self.look_shown().or_else(|| self.effects_shown()).or_else(|| self.weather_shown());
         let moves = self.moves.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let current = self.current;
         let camera = self.viewport.camera();
@@ -2017,6 +2023,12 @@ impl PaneUi for Editor {
                     .id_salt("effects")
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.effects_panel(ui));
+            }
+            Pane::Weather => {
+                egui::ScrollArea::vertical()
+                    .id_salt("weather")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.weather_panel(ui));
             }
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {

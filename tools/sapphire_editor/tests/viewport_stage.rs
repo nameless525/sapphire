@@ -3020,21 +3020,32 @@ fn assert_look_runs_agree(most: u8, count: usize, name: &str) {
 /// to ([`assert_look_runs_agree`]: most often none). Its stage built nothing on a frame, at the tier asked for, with
 /// nothing in the pane to say.
 fn look_against(
+    parts: (&mut Harness<'_, Editor>, &mut StageView, &Arc<GpuContext>, &Painter),
+    look: &TownLook,
+    name: &str,
+) -> (u8, usize) {
+    let at = parts.0.state().look_view();
+    stage_against(parts, (at.tier, at.hour), look, name)
+}
+
+/// A look-dev pane, settled, against a plain look-dev capture of `look` at `tier` and `hour`, the pane's: what
+/// [`look_against`] holds the look pane to, and the weather pane (M6 Y8).
+fn stage_against(
     (harness, view, gpu, painter): (&mut Harness<'_, Editor>, &mut StageView, &Arc<GpuContext>, &Painter),
+    (tier, hour): (TierId, f32),
     look: &TownLook,
     name: &str,
 ) -> (u8, usize) {
     settle_look(harness, view, gpu, painter);
-    let at = harness.state().look_view();
     let status = harness.state_mut().viewport().look_status().map(str::to_owned);
     let stage = view.look_stage().expect("the look-dev stage");
-    assert_eq!(stage.quality.active().id, at.tier, "{name}: {status:?}");
+    assert_eq!(stage.quality.active().id, tier, "{name}: {status:?}");
     assert_eq!(builds_on_frames(stage), (0, 0, 0), "{name}: {}", stage.renderer.first_use_report());
     assert_eq!(harness.state_mut().viewport().note(), None, "{name}");
     let shell = painter.paint(gpu, harness);
     let rect = harness.state_mut().viewport().rect().expect("shown");
     let (_, size) = on_pixels(rect, 1.0);
-    let frame = look_capture(gpu, look, (at.tier, at.hour), size);
+    let frame = look_capture(gpu, look, (tier, hour), size);
     is_a_picture(&frame, &format!("look_{name}"));
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     println!(
@@ -4186,4 +4197,75 @@ fn a_ramps_stop_shows_on_the_look_pane_after_its_cook_as_a_capture_of_that_cook(
     assert_eq!(view.stands(), 3, "stood once, and again on each landed cook");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+const WEATHER_DAY: &str = include_str!("zones/weather_day.zone.ron");
+
+/// A folder of its own for a weather pane test: the weather fixture's zone, the presets and the cave biome's look
+/// beside it. The zone's path, and the library's.
+fn weather_day(name: &str) -> (PathBuf, PathBuf) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let content = root().join("content");
+    for (from, to) in [
+        ("weather/presets.weather.ron", "presets.weather.ron"),
+        ("looks/biomes/cave_day.ron", "cave_day.ron"),
+    ] {
+        std::fs::copy(content.join(from), dir.join(to)).expect("a copy");
+    }
+    let zone = dir.join("weather_day.zone.ron");
+    std::fs::write(&zone, WEATHER_DAY).expect("the zone");
+    (zone, dir.join("presets.weather.ron"))
+}
+
+/// The weather pane at each point of a scripted walk through the fixture's day (M6 Y8), at Desktop-High and
+/// Mobile-Low: the morning's slot settled, halfway through the change into the rain at 10:00, the storm, the peak's
+/// region of snow and the cave's volume, its look over the rain. Each, settled, draws what a plain look-dev capture of
+/// the town with the scrub's weather does ([`Scrubbed::town_look`](sapphire_editor::weather::Scrubbed::town_look)):
+/// the states, their blend and the shares the day leaves, and the volume's look over the town. The sandbox's
+/// `look_dev` test holds the flags the pane prints for each to that capture, so the pane draws a sandbox capture.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn the_weather_pane_draws_a_look_dev_capture_at_each_point_of_a_scrub() {
+    let gpu = device();
+    let (zone, library) = weather_day("weather_pane");
+    let painter = Painter::new(&gpu, SRGB);
+    let mut harness = look_harness(&painter, &zone);
+    harness.state_mut().run(Command::Open(library)).expect("the library");
+    let mut view = StageView::default();
+    let mut apart = Vec::new();
+    for tier in [TierId::DesktopHigh, TierId::MobileLow] {
+        harness.state_mut().run(Command::WeatherTier(tier)).expect("a tier");
+        for (name, commands) in [
+            ("morning", "WeatherStand(None), WeatherScrub(8.0)"),
+            ("into_rain", "WeatherScrub(10.25)"),
+            ("storm", "WeatherScrub(17.0)"),
+            ("peak", r#"WeatherStand(Some("peak")), WeatherScrub(13.0)"#),
+            ("cave", r#"WeatherStand(Some("cave"))"#),
+        ] {
+            let script = format!("(version: 1, commands: [{commands}])");
+            harness.state_mut().run_script(&Script::parse(&script).expect("a script")).expect("runs");
+            let scrubbed = harness.state_mut().weather_scrub().expect("a scrub").expect("it reads");
+            let at = harness.state().weather_view().clone();
+            if name == "into_rain" {
+                assert_eq!(scrubbed.blend.live().count(), 2, "mid-change: {:?}", scrubbed.blend);
+            }
+            assert_eq!(scrubbed.over.is_some(), name == "cave", "{name}: the volume's look");
+            println!(
+                "{name} {}: sapphire_sandbox {}",
+                tier.name(),
+                scrubbed.sandbox_args(&at).expect("the presets").join(" ")
+            );
+            let name = format!("weather_{name}_{}", tier.key());
+            let measured = stage_against(
+                (&mut harness, &mut view, &gpu, &painter),
+                (tier, at.hour),
+                &scrubbed.town_look(),
+                &name,
+            );
+            apart.push((name, measured));
+        }
+    }
+    println!("{apart:?}");
 }

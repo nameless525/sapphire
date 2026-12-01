@@ -430,6 +430,18 @@ impl Editor {
                 Err(why) => self.refuse(why),
             },
             Command::Compare(side) => self.look.view.side = *side,
+            Command::WeatherScrub(hours) => match crate::look::hour(*hours) {
+                Ok(hours) => self.weather.view.hour = hours,
+                Err(why) => self.refuse(why),
+            },
+            Command::WeatherShot(shot) => self.weather.view.shot = *shot,
+            Command::WeatherTier(tier) => self.weather.view.tier = *tier,
+            Command::WeatherStand(name) => self.weather_stand(name.as_deref()),
+            Command::WeatherDay(seconds) => match crate::weather::day_seconds(*seconds) {
+                Ok(seconds) => self.weather.view.day_seconds = seconds,
+                Err(why) => self.refuse(why),
+            },
+            Command::AddWeatherRegion { name, state, at } => self.add_weather_region(name, state, *at),
             Command::PlayInViewport(script) => self.play_in_viewport(script.clone()),
             Command::StopViewport => self.viewport.stop_playing(),
             Command::PlayInGame(target) => self.play_in_game(target),

@@ -75,6 +75,8 @@ sapphire_timeline.workspace = true
 sapphire_ui.workspace = true
 # The effects libraries the effects pane edits and plays (M6 T14).
 sapphire_vfx.workspace = true
+# The weather pane's scrub: the world's own schedule, played blend and re-warm of the shares (M6 Y8).
+sapphire_world.workspace = true
 # A zone's placements, and the names of the shapes an editor's cook makes of them.
 sapphire_zone.workspace = true
 serde.workspace = true

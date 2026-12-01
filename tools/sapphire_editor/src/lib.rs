@@ -60,5 +60,6 @@ pub mod shell;
 pub mod thumbs;
 pub mod timeline;
 pub mod viewport;
+pub mod weather;
 
 pub use app::{Current, Editor, Options};

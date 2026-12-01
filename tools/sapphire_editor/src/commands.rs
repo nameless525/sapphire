@@ -279,6 +279,22 @@ pub enum Command {
     LookHour(f32),
     /// Shows the look-dev stage on the day or light rigs as saved (A) or as edited (B).
     Compare(Side),
+    /// Scrubs the weather pane (M6 Y8) to an hour of the plan's day 0: hours since midnight, below 24. The stage
+    /// shows the plan's states there as a played day eases them, and the shares an arrival at that hour re-warms
+    /// (Y2's six game hours from dry), not a played clock's.
+    WeatherScrub(f32),
+    /// Shows the weather pane's stage from one of the look-dev shots.
+    WeatherShot(LookShot),
+    /// Shows the weather pane's stage at a quality tier, once its renderer is built off the frame.
+    WeatherTier(TierId),
+    /// Stands the weather pane in a weather region or an atmosphere volume of the zone it follows, by name, or
+    /// nowhere in particular: a region's state rules there, and a volume's look lies over the town.
+    WeatherStand(Option<String>),
+    /// Sets how many seconds of world time the weather pane's day lasts, which a change's seconds are measured in.
+    WeatherDay(f32),
+    /// Adds a weather region to the current zone's plan, a sphere of 4 m about `at`, with a state of its library:
+    /// one step of undo. Refused for a name it has, and with no plan.
+    AddWeatherRegion { name: String, state: String, at: [f32; 3] },
     /// Plays the documents in the viewport, by a script of the game's if one's named, or by the keys.
     PlayInViewport(Option<String>),
     /// Stops what the viewport plays.
@@ -497,6 +513,12 @@ impl Command {
             Self::LookTier(_) => "LookTier",
             Self::LookHour(_) => "LookHour",
             Self::Compare(_) => "Compare",
+            Self::WeatherScrub(_) => "WeatherScrub",
+            Self::WeatherShot(_) => "WeatherShot",
+            Self::WeatherTier(_) => "WeatherTier",
+            Self::WeatherStand(_) => "WeatherStand",
+            Self::WeatherDay(_) => "WeatherDay",
+            Self::AddWeatherRegion { .. } => "AddWeatherRegion",
             Self::PlayInViewport(_) => "PlayInViewport",
             Self::StopViewport => "StopViewport",
             Self::PlayInGame(_) => "PlayInGame",
@@ -680,6 +702,14 @@ const COMMANDS: &[Registered] = registry! {
     "LookTier", "LookTier(MobileLow)", None, "Shows the look-dev stage at a quality tier";
     "LookHour", "LookHour(18.0)", None, "Shows the look-dev stage at an hour of its day";
     "Compare", "Compare(Saved)", None, "Shows the day or light rigs as saved (A) or as edited (B)";
+    "WeatherScrub", "WeatherScrub(13.0)", None, "Scrubs the weather pane to an hour of its day";
+    "WeatherShot", "WeatherShot(Wide)", None, "Shows the weather pane's stage from a shot";
+    "WeatherTier", "WeatherTier(MobileLow)", None, "Shows the weather pane's stage at a quality tier";
+    "WeatherStand", r#"WeatherStand(Some("drizzle"))"#, None,
+        "Stands the weather pane in a weather region or atmosphere volume of the zone, or nowhere";
+    "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";
+    "AddWeatherRegion", r#"AddWeatherRegion(name: "drizzle", state: "rain", at: (0.0, 0.0, 0.0))"#, None,
+        "Adds a weather region to the zone's plan";
     "PlayInViewport", "PlayInViewport(None)", None, "Plays the documents in the viewport";
     "StopViewport", "StopViewport", None, "Stops what the viewport plays";
     "PlayInGame", r#"PlayInGame(Arena(script: "attempts"))"#, None,

@@ -1,0 +1,30 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "567fd4e7-e765-4e83-b0ac-476d1efa626c",
+        importer: Gltf((
+            outline: (
+                weld_tolerance: 0.0001,
+            ),
+            lods: (
+                levels: [],
+                mobile_skip: 0,
+            ),
+            position_format: Unorm16,
+            materials: {},
+            foliage: Some((
+                normals: Clumps(
+                    count: 6,
+                ),
+                slots: [
+                    "Leaves",
+                ],
+                blend: 0.8,
+            )),
+        )),
+        budget: Some((
+            role: Some(Tree),
+        )),
+    ),
+)

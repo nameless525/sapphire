@@ -1,0 +1,637 @@
+//! Changing one field of a source's sidecar at a person's request, every other byte left as it was:
+//! `sapphire_pipeline set-foliage` (M6 G9), which the Blender add-on's foliage panel runs after each export,
+//! so the only code that writes a sidecar's RON is the code that reads it.
+//!
+//! A sidecar may be hand-written, with comments and fields in an order of its own (the look-dev plants'
+//! are), so it isn't written out again from its value: the field's text is replaced where it stands, or
+//! added after the mesh settings' last field, in the text [`meta`]'s writer gives it, indented as its
+//! neighbours are. The result is then read back and must be the sidecar it was with that field alone
+//! changed, or nothing is written. The splice keeps comments (one that ends the last field's line stays on
+//! that line), the commas as written and the file's line endings (CRLF stays CRLF); a comment alone inside
+//! empty mesh settings (`Gltf(( /* … */ ))`) ends up after the new field. A source with no sidecar yet gets
+//! a new one, as a cook would make it ([`preset::for_cook`]), with the field set; if a cook writes one first
+//! (a watching cook sees the new file), that one is spliced into instead.
+//!
+//! The settings are checked as the cook checks them, by cooking the source with them to memory, even when
+//! the sidecar already holds them: a clump count, a blend or a slot the bake refuses is refused here in the
+//! bake's own words, before the sidecar changes.
+
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use sapphire_assets::AssetId;
+use sapphire_serialize::{from_ron, to_ron};
+
+use crate::bake::foliage::FoliageSettings;
+use crate::cook::{self, Cook, CookError};
+use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
+use crate::preset;
+
+/// What [`set_foliage`] did to the sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edited {
+    /// It already held these settings: nothing was written.
+    Unchanged,
+    /// Its `foliage` was replaced or added.
+    Changed,
+    /// There was none: a new one was written, with this ID.
+    Created(AssetId),
+}
+
+/// Why [`set_foliage`] changed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum SidecarEditError {
+    /// The settings themselves, in the bake's words ([`FoliageSettings::validate`]).
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("{}: only a glTF's or an FBX's sidecar takes foliage settings", path.display())]
+    NotAMesh { path: PathBuf },
+    /// The source doesn't cook with the settings: the cook's error, a slot the bake can't find included.
+    #[error("{} doesn't cook with these foliage settings", path.display())]
+    Cook {
+        path: PathBuf,
+        #[source]
+        source: Box<CookError>,
+    },
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    /// The sidecar's text isn't laid out so the field can be found, or placing it there would change
+    /// something else.
+    #[error("{}: {why}; set its foliage by hand", path.display())]
+    Unplaced { path: PathBuf, why: &'static str },
+    #[error("{} appeared while its settings were being set, and was gone again when read; run it again", path.display())]
+    Raced { path: PathBuf },
+}
+
+/// Sets the foliage bake of the glTF or FBX source at `source` to `foliage` in its sidecar, leaving every
+/// other byte as it was (see the [module docs](self)); a source with no sidecar gets one, its ID from `ids`.
+pub fn set_foliage(
+    source: &Path,
+    foliage: &FoliageSettings,
+    ids: &mut IdSource,
+) -> Result<Edited, SidecarEditError> {
+    set_foliage_racing(source, foliage, ids, |_| ())
+}
+
+/// Where [`set_foliage_racing`] lets a test step in: just before a new sidecar is written, and, when another
+/// process wrote one first, just before that one is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Race {
+    Create,
+    Read,
+}
+
+/// [`set_foliage`], calling `race` at each [`Race`] point (a test makes a cook win there). A sidecar that
+/// appears before a new one is written, as a watching cook's does for a new file, is read and spliced into;
+/// if it is gone again by then, that second race is refused.
+fn set_foliage_racing(
+    source: &Path,
+    foliage: &FoliageSettings,
+    ids: &mut IdSource,
+    mut race: impl FnMut(Race),
+) -> Result<Edited, SidecarEditError> {
+    foliage.validate().map_err(SidecarEditError::Invalid)?;
+    let path = meta::sidecar_path(source);
+    if !path.exists() {
+        let id = ids.next_id()?;
+        let mut meta = preset::for_cook(source, id)
+            .ok_or_else(|| SidecarEditError::NotAMesh { path: source.to_owned() })?;
+        check(source, &mut meta, foliage)?;
+        race(Race::Create);
+        if meta::create(&path, &meta)? {
+            return Ok(Edited::Created(id));
+        }
+        race(Race::Read);
+        if !path.exists() {
+            return Err(SidecarEditError::Raced { path });
+        }
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|error| MetaError::Read { path: path.clone(), source: error })?;
+    let mut meta: AssetMeta =
+        from_ron(&text).map_err(|error| MetaError::Parse { path: path.clone(), source: Box::new(error) })?;
+    let had = check(source, &mut meta, foliage)?;
+    if had.as_ref() == Some(foliage) {
+        return Ok(Edited::Unchanged);
+    }
+    let unplaced = |why| SidecarEditError::Unplaced { path: path.clone(), why };
+    let edited = with_foliage(&text, &meta).map_err(unplaced)?;
+    if from_ron::<AssetMeta>(&edited).ok().as_ref() != Some(&meta) {
+        return Err(unplaced(
+            "its text with the new foliage doesn't read back as the sidecar with only that changed",
+        ));
+    }
+    meta::replace_file(&path, edited.as_bytes()).map_err(|error| MetaError::Write { path, source: error })?;
+    Ok(Edited::Changed)
+}
+
+/// Sets `foliage` in `meta`, a glTF's or an FBX's sidecar, and cooks `source` with it to memory, as the cook
+/// would: what the bake refuses is refused here, whether or not the sidecar already held these settings (a
+/// renamed slot is caught at the export, not at the next cook). Returns the foliage `meta` held before.
+fn check(
+    source: &Path,
+    meta: &mut AssetMeta,
+    foliage: &FoliageSettings,
+) -> Result<Option<FoliageSettings>, SidecarEditError> {
+    let settings = match &mut meta.importer {
+        ImportSettings::Gltf(settings) | ImportSettings::Fbx(settings) => settings,
+        _ => return Err(SidecarEditError::NotAMesh { path: source.to_owned() }),
+    };
+    let had = settings.foliage.replace(foliage.clone());
+    cook::cook_mesh(source, settings, Cook::Desktop)
+        .map_err(|error| SidecarEditError::Cook { path: source.to_owned(), source: Box::new(error) })?;
+    Ok(had)
+}
+
+/// The sidecar `text` with its mesh settings' `foliage` field replaced by, or joined by, `meta`'s, as
+/// `meta`'s own sidecar text writes it, in `text`'s line endings.
+fn with_foliage(text: &str, meta: &AssetMeta) -> Result<String, &'static str> {
+    // A file whose every line ends in CRLF is edited as LF and given its CRLF back.
+    if text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count() {
+        return with_foliage(&text.replace("\r\n", "\n"), meta).map(|edited| edited.replace('\n', "\r\n"));
+    }
+    let canonical = to_ron(meta).expect("an AssetMeta always serializes");
+    let written = mesh_settings(&canonical).ok_or("the pipeline's own sidecar text has no mesh settings")?;
+    let field = written.fields.iter().find(|field| &canonical[field.name.clone()] == "foliage");
+    let field = field.ok_or("the pipeline's own sidecar text has no foliage")?;
+    let value = &canonical[field.value.clone()];
+    let from = indentation(&canonical, field.name.start);
+
+    let found = mesh_settings(text).ok_or("its text has no mesh settings where a sidecar holds them")?;
+    let mut edited = String::with_capacity(text.len() + value.len() + 16);
+    if let Some(old) = found.fields.iter().find(|field| &text[field.name.clone()] == "foliage") {
+        let to = indentation(text, old.name.start);
+        edited.push_str(&text[..old.value.start]);
+        edited.push_str(&indented(value, from, to));
+        edited.push_str(&text[old.value.end..]);
+    } else if let Some(last) = found.fields.last() {
+        // After the last field's comma (past any space before it), or after a comma given it; then past a
+        // `//` comment that ends its line, so the comment stays on the field it belongs to. A line that ends
+        // in CRLF in a file whose lines don't all ends at its `\r`, and the new field's lines take CRLF too.
+        let to = indentation(text, last.name.start);
+        let tail = &text[last.value.end..];
+        let spaced = last.value.end + tail.len() - tail.trim_start_matches([' ', '\t']).len();
+        let (after, comma) = match text[spaced..].starts_with(',') {
+            true => (spaced + 1, ""),
+            false => (last.value.end, ","),
+        };
+        let line_end = text[after..].find('\n').map_or(text.len(), |newline| after + newline);
+        let (line_end, newline) = match text[..line_end].ends_with('\r') {
+            true => (line_end - 1, "\r\n"),
+            false => (line_end, "\n"),
+        };
+        let rest = text[after..line_end].trim_start_matches([' ', '\t']);
+        let at = if rest.is_empty() || rest.starts_with("//") { line_end } else { after };
+        edited.push_str(&text[..last.value.end]);
+        edited.push_str(comma);
+        edited.push_str(&text[last.value.end..at]);
+        let field = indented(value, from, to).replace('\n', newline);
+        edited.push_str(&format!("{newline}{to}foliage: {field},"));
+        edited.push_str(&text[at..]);
+    } else {
+        // No fields yet (`Gltf(())`): the field on its own line, one step in from the line that opens them,
+        // and a comment alone inside kept after it.
+        let outer = indentation(text, found.interior.start);
+        let to = format!("{outer}    ");
+        let inside = &text[found.interior.clone()];
+        edited.push_str(&text[..found.interior.start]);
+        edited.push_str(&format!("\n{to}foliage: {},", indented(value, from, &to)));
+        match inside.trim().is_empty() {
+            true => edited.push_str(&format!("\n{outer}")),
+            false => edited.push_str(inside),
+        }
+        edited.push_str(&text[found.interior.end..]);
+    }
+    Ok(edited)
+}
+
+/// The leading spaces and tabs of the line `at` is on.
+fn indentation(text: &str, at: usize) -> &str {
+    let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line = &text[start..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// `value`'s lines after its first moved from indentation `from` to `to`.
+fn indented(value: &str, from: &str, to: &str) -> String {
+    let mut lines = value.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_owned();
+    for line in lines {
+        out.push('\n');
+        out.push_str(to);
+        out.push_str(line.strip_prefix(from).unwrap_or(line.trim_start()));
+    }
+    out
+}
+
+/// A struct's fields in a RON text.
+struct Struct {
+    /// Between its parentheses.
+    interior: Range<usize>,
+    fields: Vec<Field>,
+}
+
+/// A field of a struct in a RON text: its name's and its value's bytes, the value's trailing space left out.
+struct Field {
+    name: Range<usize>,
+    value: Range<usize>,
+}
+
+/// The mesh settings of a glTF's or FBX's sidecar text: `data`'s `importer`'s `Gltf((…))` or `Fbx((…))`.
+fn mesh_settings(text: &str) -> Option<Struct> {
+    let document = structure(text, trivia(text, 0))?;
+    let data = document.fields.iter().find(|field| &text[field.name.clone()] == "data")?;
+    let data = structure(text, data.value.start)?;
+    let importer = data.fields.iter().find(|field| &text[field.name.clone()] == "importer")?;
+    let variant = identifier(text, importer.value.start);
+    if !matches!(&text[importer.value.start..variant], "Gltf" | "Fbx") {
+        return None;
+    }
+    let open = trivia(text, variant);
+    (text.as_bytes().get(open) == Some(&b'(')).then_some(())?;
+    // A struct may carry its name before its parentheses; the pipeline writes none.
+    structure(text, identifier(text, trivia(text, open + 1)))
+}
+
+/// The struct whose `(` is at or after `at`, past trivia: its fields at its own depth.
+fn structure(text: &str, at: usize) -> Option<Struct> {
+    let open = trivia(text, at);
+    (text.as_bytes().get(open) == Some(&b'(')).then_some(())?;
+    let close = scan(text, open + 1, Stop::Close)?;
+    (text.as_bytes().get(close) == Some(&b')')).then_some(())?;
+    let mut fields = Vec::new();
+    let mut at = trivia(text, open + 1);
+    while at < close {
+        let name = at..identifier(text, at);
+        if name.is_empty() {
+            return None;
+        }
+        let colon = trivia(text, name.end);
+        (text.as_bytes().get(colon) == Some(&b':')).then_some(())?;
+        let start = trivia(text, colon + 1);
+        let end = scan(text, start, Stop::Comma)?;
+        let value = start..start + text[start..end].trim_end().len();
+        at = trivia(text, if text.as_bytes()[end] == b',' { end + 1 } else { end });
+        fields.push(Field { name, value });
+    }
+    Some(Struct { interior: open + 1..close, fields })
+}
+
+/// The end of the identifier starting at `at` (`at` itself if there's none).
+fn identifier(text: &str, at: usize) -> usize {
+    at + text[at..].bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
+}
+
+/// Past the whitespace and comments (`//` to the line's end, `/* */` nested) from `at`.
+fn trivia(text: &str, mut at: usize) -> usize {
+    let bytes = text.as_bytes();
+    loop {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        match (bytes.get(at), bytes.get(at + 1)) {
+            (Some(b'/'), Some(b'/')) => at = text[at..].find('\n').map_or(text.len(), |newline| at + newline),
+            (Some(b'/'), Some(b'*')) => {
+                let mut depth = 0;
+                while at < bytes.len() {
+                    match (bytes[at], bytes.get(at + 1)) {
+                        (b'/', Some(b'*')) => (depth, at) = (depth + 1, at + 2),
+                        (b'*', Some(b'/')) => (depth, at) = (depth - 1, at + 2),
+                        _ => at += 1,
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => return at,
+        }
+    }
+}
+
+/// Where [`scan`] stops.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// At the first `,` or closing bracket outside the brackets opened since: a value's end.
+    Comma,
+    /// At the first closing bracket outside them: the end of the brackets `at` is inside.
+    Close,
+}
+
+/// Where the text from `at` stops (see [`Stop`]), skipping strings and comments; `None` if the text ends
+/// first or a bracket closes the wrong kind.
+fn scan(text: &str, mut at: usize, stop: Stop) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut open = Vec::new();
+    while at < bytes.len() {
+        match bytes[at] {
+            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => at = trivia(text, at),
+            b'"' => at = string_end(text, at)?,
+            b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#')) && !is_identifier_byte(bytes, at) => {
+                at = raw_string_end(text, at)?
+            }
+            byte @ (b'(' | b'[' | b'{') => {
+                open.push(byte);
+                at += 1;
+            }
+            byte @ (b')' | b']' | b'}') => {
+                let Some(opened) = open.pop() else { return Some(at) };
+                if (opened, byte) != (b'(', b')')
+                    && (opened, byte) != (b'[', b']')
+                    && (opened, byte) != (b'{', b'}')
+                {
+                    return None;
+                }
+                at += 1;
+            }
+            b',' if open.is_empty() && stop == Stop::Comma => return Some(at),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// Whether the byte before `at` continues an identifier, so an `r` there isn't a raw string's.
+fn is_identifier_byte(bytes: &[u8], at: usize) -> bool {
+    at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')
+}
+
+/// Past the string whose opening quote is at `at`, its escapes skipped.
+fn string_end(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = at + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// Past the raw string (`r"…"`, `r#"…"#`) starting at `at`.
+fn raw_string_end(text: &str, at: usize) -> Option<usize> {
+    let hashes = text[at + 1..].bytes().take_while(|byte| *byte == b'#').count();
+    let open = at + 1 + hashes;
+    (text.as_bytes().get(open) == Some(&b'"')).then_some(())?;
+    let close = format!("\"{}", "#".repeat(hashes));
+    text[open + 1..].find(&close).map(|found| open + 1 + found + close.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bake::foliage::NormalTransfer;
+    use crate::samples::foliage::tree_glb;
+    use crate::test_util::TempDir;
+
+    fn clumps(count: u32) -> FoliageSettings {
+        FoliageSettings {
+            normals: NormalTransfer::Clumps { count },
+            slots: vec!["Leaves".to_owned()],
+            ..FoliageSettings::default()
+        }
+    }
+
+    /// The sample tree at `dir/tree.glb`, with `sidecar` as its sidecar's text if given.
+    fn tree(dir: &TempDir, sidecar: Option<&str>) -> PathBuf {
+        let source = dir.path().join("tree.glb");
+        fs::write(&source, tree_glb()).unwrap();
+        if let Some(text) = sidecar {
+            fs::write(meta::sidecar_path(&source), text).unwrap();
+        }
+        source
+    }
+
+    const HAND_WRITTEN: &str = "\
+// A hand-written sidecar: its comments and its order are its author's.
+(
+    type: \"sapphire::assets::AssetMeta\",
+    version: 1,
+    data: (
+        id: \"b25d6067-c5cb-48c1-bf33-a7bc047e4f57\",
+        importer: Gltf((
+            lods: (levels: []), // no levels: they'd merge cards
+            materials: {
+                \"Leaves\": \"7eb3c29d-1c8c-4985-89ce-4a169b97ce3a\",
+            },
+            /* the old bake */ foliage: (
+                normals: Hull(count: 6),
+                slots: [\"Leaves\"],
+                blend: 0.8,
+            ),
+        )),
+        budget: (role: Tree),
+    ),
+)
+";
+
+    #[test]
+    fn a_hand_written_sidecar_changes_only_its_foliage() {
+        let dir = TempDir::new("sidecar-edit-hand");
+        let source = tree(&dir, Some(HAND_WRITTEN));
+        assert_eq!(set_foliage(&source, &clumps(5), &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        let text = fs::read_to_string(meta::sidecar_path(&source)).unwrap();
+        let (before, after) = HAND_WRITTEN.split_once("/* the old bake */ foliage: ").unwrap();
+        assert!(text.starts_with(&format!("{before}/* the old bake */ foliage: ")), "{text}");
+        assert!(text.ends_with(&after[after.find("\n        )),").unwrap()..]), "{text}");
+        let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+        assert_eq!(meta.importer.mesh().unwrap().foliage, Some(clumps(5)));
+
+        // The same settings again write nothing; others replace the field just set.
+        assert_eq!(set_foliage(&source, &clumps(5), &mut IdSource::seeded(1)).unwrap(), Edited::Unchanged);
+        let sphere = FoliageSettings { blend: 0.5, canopy_from: 0.25, ..FoliageSettings::default() };
+        assert_eq!(set_foliage(&source, &sphere, &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        let again = fs::read_to_string(meta::sidecar_path(&source)).unwrap();
+        assert!(again.starts_with(&format!("{before}/* the old bake */ foliage: ")), "{again}");
+        assert_eq!(
+            meta::read(&meta::sidecar_path(&source)).unwrap().importer.mesh().unwrap().foliage,
+            Some(sphere)
+        );
+    }
+
+    #[test]
+    fn a_sidecar_without_foliage_gains_it_after_its_last_field() {
+        let dir = TempDir::new("sidecar-edit-add");
+        let without = HAND_WRITTEN.replace(
+            "            /* the old bake */ foliage: (\n                normals: Hull(count: 6),\n                slots: [\"Leaves\"],\n                blend: 0.8,\n            ),\n",
+            "",
+        );
+        let source = tree(&dir, Some(&without));
+        assert_eq!(set_foliage(&source, &clumps(3), &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        let text = fs::read_to_string(meta::sidecar_path(&source)).unwrap();
+        let (head, tail) = without.split_once("            },\n").unwrap();
+        assert!(text.starts_with(&format!("{head}            }},\n            foliage: ")), "{text}");
+        assert!(text.ends_with(&format!("\n{tail}")), "{text}");
+        assert_eq!(
+            meta::read(&meta::sidecar_path(&source)).unwrap().importer.mesh().unwrap().foliage,
+            Some(clumps(3))
+        );
+
+        // Empty mesh settings take the field on a line of its own.
+        let empty = without.replace(
+            &without[without.find("Gltf((").unwrap()..without.find("        )),").unwrap() + 11],
+            "Gltf(()),",
+        );
+        fs::write(meta::sidecar_path(&source), &empty).unwrap();
+        assert_eq!(set_foliage(&source, &clumps(3), &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+        assert_eq!(meta.importer.mesh().unwrap().foliage, Some(clumps(3)));
+        assert_eq!(meta.budget, from_ron::<AssetMeta>(&empty).unwrap().budget);
+    }
+
+    #[test]
+    fn the_splice_keeps_comments_commas_and_line_endings() {
+        let dir = TempDir::new("sidecar-edit-splice");
+        let sidecar = |mesh: &str| {
+            format!(
+                "(\n    type: \"sapphire::assets::AssetMeta\",\n    version: 1,\n    data: (\n        id: \"b25d6067-c5cb-48c1-bf33-a7bc047e4f57\",\n        importer: Gltf(({mesh})),\n        budget: (role: Tree),\n    ),\n)\n"
+            )
+        };
+        let spliced = |text: &str| {
+            let source = tree(&dir, Some(text));
+            assert_eq!(set_foliage(&source, &clumps(3), &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+            let edited = fs::read_to_string(meta::sidecar_path(&source)).unwrap();
+            let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+            assert_eq!(meta.importer.mesh().unwrap().foliage, Some(clumps(3)), "{edited}");
+            edited
+        };
+
+        // A comment that ends the last field's line stays on that field's line.
+        let commented = sidecar("\n            lods: (levels: []), // bound by the kit\n        ");
+        let text = spliced(&commented);
+        let (head, tail) = commented.split_once(" // bound by the kit\n").unwrap();
+        assert!(text.starts_with(&format!("{head} // bound by the kit\n            foliage: ")), "{text}");
+        assert!(text.ends_with(&format!(",\n{tail}")), "{text}");
+
+        // A space before the comma doesn't get a second comma, and a field with none is given one.
+        let spaced = spliced(&sidecar("\n            lods: (levels: []) ,\n        "));
+        assert!(spaced.contains("(levels: []) ,\n            foliage: "), "{spaced}");
+        let bare = spliced(&sidecar("\n            lods: (levels: [])\n        "));
+        assert!(bare.contains("(levels: []),\n            foliage: "), "{bare}");
+
+        // CRLF stays CRLF: the same splice as LF's, line for line.
+        let crlf = spliced(&commented.replace('\n', "\r\n"));
+        assert_eq!(crlf, text.replace('\n', "\r\n"));
+
+        // A CRLF line in a file whose lines don't all end so ends at its `\r`, its comment kept on it, and the
+        // new field's lines are CRLF too.
+        let mixed = spliced(&sidecar("\n            lods: (levels: []), // bound by the kit\r\n        "));
+        let (head, tail) = text.split_once("\n            foliage: ").unwrap();
+        let (field, tail) = tail.split_once(",\n        )),").unwrap();
+        let field = field.replace('\n', "\r\n");
+        assert_eq!(mixed, format!("{head}\r\n            foliage: {field},\r\n        )),{tail}"));
+        let bare = spliced(&sidecar("\n            lods: (levels: []),\r\n        "));
+        assert!(bare.contains("(levels: []),\r\n            foliage: Some((\r\n"), "{bare}");
+        assert!(!bare.contains("\r\r"), "{bare}");
+
+        // A comment alone inside empty settings is kept, after the field.
+        let empty = spliced(&sidecar(" /* none yet */ "));
+        assert!(empty.contains("Gltf((\n            foliage: "), "{empty}");
+        assert!(empty.contains(", /* none yet */ )),"), "{empty}");
+    }
+
+    #[test]
+    fn a_sidecar_a_cook_writes_first_is_spliced_into() {
+        let dir = TempDir::new("sidecar-edit-race");
+        let source = tree(&dir, None);
+        let sidecar = meta::sidecar_path(&source);
+        let cook_wins = |at: Race| {
+            if at == Race::Create {
+                fs::write(&sidecar, HAND_WRITTEN).unwrap();
+            }
+        };
+        let edited = set_foliage_racing(&source, &clumps(2), &mut IdSource::seeded(1), cook_wins).unwrap();
+        assert_eq!(edited, Edited::Changed, "the cook's sidecar, spliced into");
+        let text = fs::read_to_string(&sidecar).unwrap();
+        assert!(text.starts_with("// A hand-written sidecar"), "{text}");
+        let meta = meta::read(&sidecar).unwrap();
+        assert_eq!(meta.id, from_ron::<AssetMeta>(HAND_WRITTEN).unwrap().id);
+        assert_eq!(meta.importer.mesh().unwrap().foliage, Some(clumps(2)));
+
+        // Won, then gone again before it is read: a second race, refused.
+        fs::remove_file(&sidecar).unwrap();
+        let won_and_gone = |at: Race| match at {
+            Race::Create => fs::write(&sidecar, HAND_WRITTEN).unwrap(),
+            Race::Read => fs::remove_file(&sidecar).unwrap(),
+        };
+        let result = set_foliage_racing(&source, &clumps(2), &mut IdSource::seeded(1), won_and_gone);
+        assert!(matches!(result, Err(SidecarEditError::Raced { .. })), "{result:?}");
+        assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn a_new_sidecar_is_the_cooks_with_the_foliage() {
+        let dir = TempDir::new("sidecar-edit-new");
+        let source = tree(&dir, None);
+        let mut ids = IdSource::seeded(7);
+        let id = IdSource::seeded(7).next_id().unwrap();
+        assert_eq!(set_foliage(&source, &clumps(4), &mut ids).unwrap(), Edited::Created(id));
+        let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+        let mut expected = preset::for_cook(&source, id).unwrap();
+        let ImportSettings::Gltf(settings) = &mut expected.importer else { panic!("a glTF's sidecar") };
+        settings.foliage = Some(clumps(4));
+        assert_eq!(meta, expected);
+    }
+
+    #[test]
+    fn what_the_bake_refuses_changes_nothing_and_says_why_in_its_words() {
+        let dir = TempDir::new("sidecar-edit-refused");
+        let source = tree(&dir, Some(HAND_WRITTEN));
+        let refused = |settings: FoliageSettings| {
+            let error = set_foliage(&source, &settings, &mut IdSource::seeded(1)).unwrap_err();
+            assert_eq!(fs::read_to_string(meta::sidecar_path(&source)).unwrap(), HAND_WRITTEN);
+            let mut words = error.to_string();
+            let mut cause: Option<&dyn std::error::Error> = std::error::Error::source(&error);
+            while let Some(next) = cause {
+                words.push_str(&format!(": {next}"));
+                cause = next.source();
+            }
+            words
+        };
+        assert_eq!(refused(clumps(65)), "foliage clump counts must be within 1..=64");
+        assert_eq!(
+            refused(FoliageSettings { blend: 1.5, ..clumps(2) }),
+            "foliage blend must be within 0..=1"
+        );
+        let words = refused(FoliageSettings { slots: vec!["Petals".to_owned()], ..clumps(2) });
+        assert!(
+            words.contains("the foliage settings name material slot \"Petals\", but the source's slots are"),
+            "{words}"
+        );
+
+        // Settings the sidecar already holds are checked too: a slot renamed in the source is caught.
+        let petals = HAND_WRITTEN.replace("slots: [\"Leaves\"]", "slots: [\"Petals\"]");
+        fs::write(meta::sidecar_path(&source), &petals).unwrap();
+        let held = FoliageSettings {
+            normals: NormalTransfer::Hull { count: 6 },
+            slots: vec!["Petals".to_owned()],
+            ..FoliageSettings::default()
+        };
+        let error = set_foliage(&source, &held, &mut IdSource::seeded(1)).unwrap_err();
+        assert!(matches!(error, SidecarEditError::Cook { .. }), "{error:?}");
+        assert_eq!(fs::read_to_string(meta::sidecar_path(&source)).unwrap(), petals);
+
+        // Not a mesh's source.
+        let ramp = dir.path().join("ramp.png");
+        fs::write(&ramp, b"").unwrap();
+        assert!(matches!(
+            set_foliage(&ramp, &clumps(2), &mut IdSource::seeded(1)),
+            Err(SidecarEditError::NotAMesh { .. })
+        ));
+    }
+
+    #[test]
+    fn the_scanner_skips_strings_and_comments() {
+        let text = "( a: \"),\\\"\", b: r#\"(\"#, /* ) /* nested ) */ */ c: [1, (2, 3)], // ),\n d: {\"k\": (x: 1)} )";
+        let found = structure(text, 0).unwrap();
+        let names: Vec<&str> = found.fields.iter().map(|field| &text[field.name.clone()]).collect();
+        assert_eq!(names, ["a", "b", "c", "d"]);
+        let values: Vec<&str> = found.fields.iter().map(|field| &text[field.value.clone()]).collect();
+        assert_eq!(values, ["\"),\\\"\"", "r#\"(\"#", "[1, (2, 3)]", "{\"k\": (x: 1)}"]);
+        assert!(structure("( a: (b: 1] )", 0).is_none(), "a bracket that closes the wrong kind");
+        assert!(structure("( a: (b: 1 )", 0).is_none(), "a text that ends first");
+    }
+}

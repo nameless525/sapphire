@@ -18,6 +18,8 @@
 //!   whose MToon materials map onto anime character materials, and a
 //!   [`CharacterRig`](sapphire_assets::rig::CharacterRig): humanoid, expressions, look-at,
 //!   spring bones and constraints.
+//! - [`sidecar_edit`]: the `set-foliage` command (M6 G9), one field of a sidecar changed where it stands,
+//!   every other byte kept: what the Blender add-on's foliage panel writes through.
 //! - [`extract`]: the `extract-materials` command, which writes a mesh's materials out as
 //!   material documents bound in its sidecar, a VRM's images as texture sources, and an FBX's
 //!   textures bound where they lie or, embedded, written out.
@@ -192,6 +194,7 @@ pub mod release;
 pub mod samples;
 pub mod scaffold;
 pub mod script;
+pub mod sidecar_edit;
 pub mod skeleton;
 pub mod terrain;
 #[cfg(test)]

@@ -12,6 +12,7 @@ use anyhow::{Context as _, anyhow, bail, ensure};
 use sapphire_pipeline::anim_graph;
 use sapphire_pipeline::audit;
 use sapphire_pipeline::bake::OutlineSettings;
+use sapphire_pipeline::bake::foliage::{FoliageSettings, NormalTransfer};
 use sapphire_pipeline::bench::{self, Preset};
 use sapphire_pipeline::character_maps::{self, FaceSdfSettings, MapKind, MapSettings};
 use sapphire_pipeline::check;
@@ -35,6 +36,7 @@ use sapphire_pipeline::refusal::Refusal;
 use sapphire_pipeline::release::{self, ReleaseOptions};
 use sapphire_pipeline::samples::{self, Existing, Generated, write_files};
 use sapphire_pipeline::scaffold::{self, NewCharacter, NewVariant};
+use sapphire_pipeline::sidecar_edit::{self, Edited};
 use sapphire_pipeline::timing::{self, Phase, Slowest};
 use sapphire_pipeline::vo;
 use sapphire_time::Stopwatch;
@@ -94,6 +96,16 @@ Usage:
       the source's sidecar. By default only the materials that
       bind textures; --all extracts every material. Never overwrites a file, and keeps the
       materials the sidecar already binds.
+  sapphire_pipeline set-foliage <SOURCE> --normals <VOLUME> [--slot <NAME>]... [--blend <X>]
+                                [--canopy-from <X>]
+      Set the foliage bake (M1 W6) in the sidecar of the .glb/.gltf/.fbx SOURCE, leaving every other byte
+      of it as it was, comments included; a source with no sidecar gets a new one, with a new ID, as a cook
+      would make it. VOLUME is sphere, up, clumps:<N> or hull:<N> (N clumps, 1 to 64); each --slot names a
+      material slot whose normals transfer (none: every slot); --blend is how much of the volume's normal
+      replaces each card's (0 to 1, default 0.8), and --canopy-from the share of the height below which
+      the slots' pieces are wood (default 0). The source is cooked with the settings first, to memory, so
+      what the bake refuses is refused in its words and the sidecar is left alone. What the Blender
+      add-on's foliage panel runs on each export (M6 G9).
   sapphire_pipeline upgrade-graphs <DIR>
       Move every version 1 animation graph document under DIR (.animgraph.ron) to version 2 on disk,
       written as the converter reads it, so it compiles to the program it cooked before. A document
@@ -200,6 +212,10 @@ Options:
   --part <SLOT>=<PART>       new-character: the part a slot is, in place of the one its name says.
   --variant <BASE>           new-character: start a variant of the character whose sidecar is BASE.
   --name <NAME>              new-character --variant: the variant's name.
+  --normals <VOLUME>         set-foliage: the volume the slots' normals come from.
+  --slot <NAME>              set-foliage: a material slot the foliage bake transfers normals onto.
+  --blend <X>                set-foliage: how much of the volume normal replaces the slots' own.
+  --canopy-from <X>          set-foliage: the share of the height below which the slots' pieces are wood.
   --check                    vo: write nothing, and fail on any file an import would change.
   --json                     check: the report as JSON on stdout.
   --index <FILE>             graph: the asset index to read.
@@ -290,6 +306,11 @@ enum Command {
     },
     UpgradeGraphs {
         content: PathBuf,
+    },
+    /// `set-foliage`: a mesh source's foliage bake, set in its sidecar.
+    SetFoliage {
+        source: PathBuf,
+        foliage: FoliageSettings,
     },
     /// `new-character`: a model's sidecar, and its slots' materials and maps.
     NewCharacter(NewCharacter),
@@ -460,6 +481,19 @@ fn run(command: Command) -> anyhow::Result<()> {
                 None => bake_map(&input, &output)?,
             }
             eprintln!("baked {} -> {}", input.display(), output.display());
+        }
+        Command::SetFoliage { source, foliage } => {
+            let sidecar = meta::sidecar_path(&source);
+            match sidecar_edit::set_foliage(&source, &foliage, &mut IdSource::Random)? {
+                Edited::Unchanged => eprintln!("{} already bakes these foliage settings", sidecar.display()),
+                Edited::Changed => eprintln!("set the foliage bake in {}", sidecar.display()),
+                Edited::Created(id) => {
+                    eprintln!(
+                        "created {} ({id}) with the foliage bake: commit it with its source",
+                        sidecar.display()
+                    )
+                }
+            }
         }
         Command::NewCharacter(request) => {
             let scaffold = scaffold::new_character(&request, &mut IdSource::Random)?;
@@ -730,6 +764,20 @@ fn bake_map(input: &Path, output: &Path) -> anyhow::Result<()> {
     write_png(output, &png)
 }
 
+/// `--normals`' volume: `sphere`, `up`, `clumps:<N>` or `hull:<N>`. The count's range is the bake's to check.
+fn normal_transfer(text: &str) -> anyhow::Result<NormalTransfer> {
+    let count = |count: &str| {
+        count.parse::<u32>().with_context(|| format!("--normals {text:?}: {count:?} isn't a count of clumps"))
+    };
+    Ok(match text.split_once(':') {
+        None if text == "sphere" => NormalTransfer::Sphere,
+        None if text == "up" => NormalTransfer::Up,
+        Some(("clumps", n)) => NormalTransfer::Clumps { count: count(n)? },
+        Some(("hull", n)) => NormalTransfer::Hull { count: count(n)? },
+        _ => bail!("--normals {text:?}: give sphere, up, clumps:<N> or hull:<N>"),
+    })
+}
+
 /// `--sheet`'s comma-separated light angles, each 0 to 180 degrees.
 fn sheet_angles(text: &str) -> anyhow::Result<Vec<f32>> {
     text.split(',')
@@ -993,6 +1041,23 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
             let all = options.flag("--all");
             let [source] = options.positional()?;
             Command::ExtractMaterials { source: source.into(), all }
+        }
+        "set-foliage" => {
+            let normals = normal_transfer(&options.required::<String>("--normals")?)?;
+            let mut slots = Vec::new();
+            while let Some(slot) = options.value::<String>("--slot")? {
+                ensure!(!slots.contains(&slot), "--slot names {slot:?} twice");
+                slots.push(slot);
+            }
+            let defaults = FoliageSettings::default();
+            let foliage = FoliageSettings {
+                normals,
+                slots,
+                blend: options.value("--blend")?.unwrap_or(defaults.blend),
+                canopy_from: options.value("--canopy-from")?.unwrap_or(defaults.canopy_from),
+            };
+            let [source] = options.positional()?;
+            Command::SetFoliage { source: source.into(), foliage }
         }
         "upgrade-graphs" => {
             let [content] = options.positional()?;
@@ -1269,6 +1334,52 @@ mod tests {
                 sheet: Some(vec![0.0, 45.0, 90.5]),
             }
         );
+        assert_eq!(
+            parse(&[
+                "set-foliage",
+                "tree.glb",
+                "--normals",
+                "clumps:6",
+                "--slot",
+                "Leaves",
+                "--slot",
+                "Blossom"
+            ])
+            .unwrap(),
+            Command::SetFoliage {
+                source: "tree.glb".into(),
+                foliage: FoliageSettings {
+                    normals: NormalTransfer::Clumps { count: 6 },
+                    slots: vec!["Leaves".into(), "Blossom".into()],
+                    ..FoliageSettings::default()
+                },
+            }
+        );
+        assert_eq!(
+            parse(&["set-foliage", "grass.glb", "--normals=up", "--blend", "0.5", "--canopy-from", "0.25"])
+                .unwrap(),
+            Command::SetFoliage {
+                source: "grass.glb".into(),
+                foliage: FoliageSettings {
+                    normals: NormalTransfer::Up,
+                    slots: Vec::new(),
+                    blend: 0.5,
+                    canopy_from: 0.25,
+                },
+            }
+        );
+        // The bake checks the count's range; the parser only that it is a count.
+        assert!(matches!(
+            parse(&["set-foliage", "t.glb", "--normals", "hull:65"]).unwrap(),
+            Command::SetFoliage {
+                foliage: FoliageSettings { normals: NormalTransfer::Hull { count: 65 }, .. },
+                ..
+            }
+        ));
+        for bad in ["clumps", "clumps:many", "ball", "sphere:2"] {
+            assert!(parse(&["set-foliage", "t.glb", "--normals", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["set-foliage", "t.glb", "--normals", "up", "--slot", "A", "--slot", "A"]).is_err());
         assert_eq!(
             parse(&["extract-materials", "alicia.vrm"]).unwrap(),
             Command::ExtractMaterials { source: "alicia.vrm".into(), all: false }

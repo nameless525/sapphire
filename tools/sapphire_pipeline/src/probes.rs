@@ -22,7 +22,8 @@
 //! # The bake ([`bake::bake`])
 //!
 //! On the CPU, on every core, deterministic: scalar `f32` arithmetic in a fixed order, a ray
-//! set shared by every probe, turned per probe by its index, and every result written to its own
+//! set shared by every probe, turned per probe by its place on the lattice the bounds set (and per
+//! surfel by its triangle and its place on it), and every result written to its own
 //! slot, so the same inputs give the same bytes on every machine.
 //!
 //! 1. **Bricks.** The box is cut into bricks of 4³ cells, [`ProbeGridDocument::spacing`] apart. A
@@ -118,7 +119,7 @@ pub const IMPORTER: Stage = Stage { name: "probe grid document", version: 1 };
 /// 4: equal-distance ray hits consistently choose the lowest accepted triangle index.
 /// 5: placed meshes turn through `sapphire_math::det` (M4 C3).
 /// 6: the box grows a cell or two on each face that lookups of geometry inside it come within a
-/// cell of (M6 E3a).
+/// cell of, and each probe's and surfel's rays turn by its place, not its index in a list (M6 E3a).
 pub const COOKER: Stage = Stage { name: "sprobe bake", version: 6 };
 
 /// What a probe grid source's file name ends with.

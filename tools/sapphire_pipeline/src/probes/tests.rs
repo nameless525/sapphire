@@ -132,6 +132,29 @@ fn bakes_are_deterministic() {
     assert_eq!(first, second, "same input, same bytes");
 }
 
+/// A probe's rays turn by its place on the lattice the bounds set (M6 E3a), not its place in the grid's
+/// list, so a brick kept elsewhere leaves its sky as it was, to the bit.
+#[test]
+fn a_probes_rays_turn_by_its_place() {
+    let scene = floor_and_wall();
+    let mut more = scene.clone();
+    // A chip of a leaf high in a corner, which keeps an upper brick ahead of the wall's in the list.
+    more.triangles.extend(quad(
+        Vec3::new(-5.5, 5.0, -5.5),
+        Vec3::new(0.0, 0.0, 0.1),
+        Vec3::new(0.1, 0.0, 0.0),
+        0,
+    ));
+    let keys = [sunny_key(10.0)];
+    let grid = bake(&scene, &keys, &settings()).unwrap();
+    let more_grid = bake(&more, &keys, &settings()).unwrap();
+    assert!(more_grid.brick_probes.len() > grid.brick_probes.len(), "the chip keeps a brick more");
+    let at = Vec3::new(2.0, 1.5, 0.0);
+    let (probe_at, more_at) = (probe(&grid, at).unwrap(), probe(&more_grid, at).unwrap());
+    assert_ne!(probe_at, more_at, "the probe's place in the list moves");
+    assert_eq!(visibility(&grid, probe_at), visibility(&more_grid, more_at));
+}
+
 #[test]
 fn bricks_are_kept_around_geometry_only() {
     let grid = bake(&floor_and_wall(), &[sunny_key(10.0)], &settings()).unwrap();
@@ -625,11 +648,9 @@ fn cards_hide_the_sky_and_bounce_as_their_leaves() {
     // card's coverage is under its cutoff, so a card cut out whole bakes as none and half a card
     // shades half the sky; the leaves it keeps bounce their color; and a card is two-sided, so a
     // probe beneath one isn't inside geometry, and no wall to the leak test.
-    // The box starts deep enough that the floor keeps both bricks' layers the card stands in, so
-    // every scene keeps the same bricks: a probe's rays turn by its place in the grid's list, and a
-    // brick more would turn them all.
-    let settings = BakeSettings { min: Vec3::new(-6.0, -3.5, -6.0), ..settings() };
-    let bake = |scene: &BakeScene| bake(scene, &[sunny_key(10.0)], &settings).unwrap();
+    // The scenes keep different bricks (the card brings the upper layer), and a probe's rays turn
+    // by its place on the lattice, so the same probe turns the same in each.
+    let bake = |scene: &BakeScene| bake(scene, &[sunny_key(10.0)], &settings()).unwrap();
     let at = Vec3::new(0.0, 1.5, 0.0);
     let sky =
         |grid: &ProbeGrid, d: Vec3| sh::evaluate(&visibility(grid, probe(grid, at).unwrap()), d.normalize());

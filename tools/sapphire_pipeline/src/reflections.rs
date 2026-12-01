@@ -47,7 +47,10 @@ pub const IMPORTER: Stage = Stage { name: "reflection probes", version: 1 };
 
 /// The bake and the `.sreflect` writer. Bump the version whenever they change output for the same probes
 /// and inputs.
-pub const COOKER: Stage = Stage { name: "sreflect bake", version: 1 };
+///
+/// 2: the cubes' surfels turn their rays by their place (triangle and sample), as the probe grid's do,
+/// not by their index in a list (M6 E3a).
+pub const COOKER: Stage = Stage { name: "sreflect bake", version: 2 };
 
 /// Texels along a face's side for `cook` (see the [module docs](self)).
 pub const fn size(cook: Cook) -> u32 {

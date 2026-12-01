@@ -183,6 +183,9 @@ struct Surfel {
     /// The triangle's own normal, which rays leave along.
     face: Vec3,
     material: u32,
+    /// What turns its rays ([`turned`]): its triangle's place in the scene and its own on the
+    /// triangle, so a surfel turns the same whatever else lies within reach of the box.
+    key: u32,
 }
 
 /// The surface a surfel's or probe's ray hit.
@@ -246,7 +249,7 @@ pub fn bake(
     let settings = &growth.apply(settings);
     let threads = workers();
     let bvh = Bvh::new(scene.triangles.iter().map(|triangle| triangle.positions).collect());
-    let layout = Layout::new(settings, &bvh)?;
+    let layout = Layout::new(settings, growth.below, &bvh)?;
     let rays = Rays { bvh: &bvh, scene };
     let surfels = place_surfels(scene, settings.min, settings.max, settings.surfel_spacing);
     let lighting = Lighting { surfel_rays: settings.surfel_rays, bounces: settings.bounces };
@@ -305,6 +308,9 @@ struct Layout {
     brick_probes: Vec<u32>,
     /// Per probe, its grid coordinates.
     probes: Vec<[u32; 3]>,
+    /// The cells the box grew below the authored bounds, along x, y and z: a probe's place on the
+    /// lattice the bounds set is its coordinates less these.
+    grown: [u32; 3],
 }
 
 impl Layout {
@@ -312,7 +318,7 @@ impl Layout {
     /// triangle passes through. Every surface then has probes around it (on both sides of a thin
     /// wall), and empty air and the solid ground beneath get none. What lies inside the authored
     /// bounds is looked up a cell at least inside the grid's edge ([`Growth`]).
-    fn new(settings: &BakeSettings, bvh: &Bvh) -> Result<Self, BakeError> {
+    fn new(settings: &BakeSettings, grown: [u32; 3], bvh: &Bvh) -> Result<Self, BakeError> {
         let spacing = settings.spacing;
         let brick_size = spacing * BRICK_CELLS as f32;
         let bricks = [0, 1, 2]
@@ -343,7 +349,14 @@ impl Layout {
             return Err(BakeError::Empty);
         }
         let (probes, brick_probes) = probes_of(bricks, &kept);
-        Ok(Self { origin, spacing, bricks, table, brick_probes, probes })
+        Ok(Self { origin, spacing, bricks, table, brick_probes, probes, grown })
+    }
+
+    /// What turns a probe's rays ([`turned`]): its place on the authored lattice, so neither the box's
+    /// growth nor which bricks the scene keeps turns them, and a grid's light moves only where its
+    /// probes' does.
+    fn place_key(&self, probe: [u32; 3]) -> u32 {
+        place_key([0, 1, 2].map(|axis| probe[axis] as i32 - self.grown[axis] as i32))
     }
 
     fn position(&self, probe: [u32; 3]) -> Vec3 {
@@ -410,7 +423,7 @@ fn place_surfels(scene: &BakeScene, min: Vec3, max: Vec3, spacing: f32) -> Surfe
     let reach_max = max + Vec3::splat(SURFEL_MARGIN);
     let mut surfels = Vec::new();
     let mut ranges = Vec::with_capacity(scene.triangles.len());
-    for triangle in &scene.triangles {
+    for (index, triangle) in scene.triangles.iter().enumerate() {
         let [a, b, c] = triangle.positions;
         let (min, max) = (a.min(b).min(c), a.max(b).max(c));
         let first = surfels.len() as u32;
@@ -441,7 +454,8 @@ fn place_surfels(scene: &BakeScene, min: Vec3, max: Vec3, spacing: f32) -> Surfe
                 + triangle.normals[2] * weights[2];
             let face = if material.two_sided && shading.dot(face) < 0.0 { -face } else { face };
             let normal = shading.try_normalize().filter(|n| n.dot(face) > 0.0).unwrap_or(face);
-            surfels.push(Surfel { position, normal, face, material: triangle.material });
+            let key = place_key([index as i32, i as i32, 0]);
+            surfels.push(Surfel { position, normal, face, material: triangle.material, key });
         }
         ranges.push((first, surfels.len() as u32 - first));
     }
@@ -540,11 +554,11 @@ fn light_surfels(
     let solid_angle = 4.0 * std::f32::consts::PI / lighting.surfel_rays as f32;
     let transfers: Vec<[SkyTransfer; 3]> =
         keys.iter().map(|key| key.sky.each_ref().map(SkyTransfer::new)).collect();
-    // Each surfel's rays, on its own frame turned by its index so neighbors don't share a
+    // Each surfel's rays, on its own frame turned by its place so neighbors don't share a
     // pattern.
     let found: Vec<SurfelRays> = parallel_map(threads, surfels.surfels.len(), |index| {
         let surfel = &surfels.surfels[index];
-        let frame = turned(index as u32 ^ 0x5eed_0001);
+        let frame = turned(surfel.key ^ 0x5eed_0001);
         let origin = surfel.position + surfel.face * RAY_OFFSET;
         let mut visibility = Projection::<{ sh::L2 }>::default();
         let mut hits = Vec::new();
@@ -673,7 +687,7 @@ fn bake_probes(
         keys.iter().map(|key| key.sky.each_ref().map(SkyTransfer::new)).collect();
     parallel_map(threads, layout.probes.len(), |index| {
         let position = layout.position(layout.probes[index]);
-        let frame = turned(index as u32 ^ 0x9e0b_e5a1);
+        let frame = turned(layout.place_key(layout.probes[index]) ^ 0x9e0b_e5a1);
         let mut visibility = Projection::<{ sh::L2 }>::default();
         let mut bounce = vec![Projection::<{ sh::L1 }>::default(); keys.len() * 3];
         let mut backfaces = 0u32;
@@ -787,6 +801,13 @@ fn dilate(layout: &Layout, mut probes: Vec<BakedProbe>) -> Vec<BakedProbe> {
         }
     }
     probes
+}
+
+/// Three integers as one seed for [`turned`], which hashes it.
+fn place_key(place: [i32; 3]) -> u32 {
+    (place[0] as u32).wrapping_mul(0x8da6_b343)
+        ^ (place[1] as u32).wrapping_mul(0xd816_3841)
+        ^ (place[2] as u32).wrapping_mul(0xcb1a_b31f)
 }
 
 /// A rotation of the sphere picked by `seed`: directions mapped into an orthonormal frame around

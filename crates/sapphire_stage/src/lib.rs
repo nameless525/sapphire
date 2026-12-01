@@ -134,7 +134,7 @@ pub use scene::Scene;
 pub use show::{ContentChanges, SceneShow};
 pub use showcase::{InsetShot, Showcased};
 pub use texture_levels::{
-    ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, TextureLevelState,
+    ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, StreamerWalk, TextureLevelState,
     TextureStreaming, TextureStreamingStats, TextureWaits, WAIT_BINS, WaitReason, WaitReasons,
 };
 

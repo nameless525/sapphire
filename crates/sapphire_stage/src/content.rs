@@ -132,8 +132,8 @@ use sapphire_platform::{AppInitError, Host, IoFile, IoPriority, IoThread, Os, Re
 use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
-    MaterialHandle, MeshHandle, PipelineInventory, ReflectionProbesHandle, Renderer, StreamedTops,
-    VariantSlot, WarmUpProgress, WarmUpRequest, texture_streams,
+    MaterialHandle, MeshHandle, PipelineInventory, RaiseStaging, ReflectionProbesHandle, Renderer,
+    StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, texture_streams,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
@@ -159,7 +159,9 @@ use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
-use crate::texture_levels::{TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats};
+use crate::texture_levels::{
+    StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
+};
 use sapphire_loc::StringTable;
 use sapphire_world::streaming::{StreamSettings, Streamer};
 use sapphire_zone::Zone;
@@ -537,6 +539,7 @@ impl GpuAssets {
                 // Another shape: the materials binding it come again, and its levels are asked for again.
                 self.levels.reshaped(id);
             }
+            self.levels.tail_arrived(id);
         } else if let Some(level) = upload.get::<TextureLevel>() {
             let texture = self.textures.get(&level.texture()).map(|held| &held.object);
             self.levels.arrive(upload, level, texture, renderer)?;
@@ -1666,6 +1669,18 @@ impl Content {
     #[must_use]
     pub fn texture_streaming_stats(&self) -> TextureStreamingStats {
         self.gpu.levels.stats()
+    }
+
+    /// Which textures the streamer's update walks: only those with something to do (the default), or every one,
+    /// as before M6 J4 (the bench's arm). Every choice is the same either way; it outlasts a renderer.
+    pub fn set_streamer_walk(&mut self, walk: StreamerWalk) {
+        self.gpu.levels.set_walk(walk);
+    }
+
+    /// Where a raise writes its levels into staging: by an IO worker across frames (the default), or on the frame's
+    /// thread, as before M6 J4 (the bench's arm). It outlasts a renderer.
+    pub fn set_raise_staging(&mut self, staging: RaiseStaging) {
+        self.gpu.levels.set_raise_staging(staging);
     }
 
     /// Starts the streamer's completed waits over ([`crate::TextureWaits`]), as a bench does at each phase's
@@ -7179,10 +7194,30 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_split_texture_rises_whole_and_reloads_in_place() {
+        split_texture_rises_whole_and_reloads_in_place(false);
+    }
+
+    /// The same, streaming, the texture asked whole (M6 J4): the streamer's own walk (skipping idle textures) and
+    /// its raises staged on IO workers take every path outside the plan here (a new version of a level come, a
+    /// reshape, an ask to 2 and back to whole, a level's and a tail's unload, an unbound texture's removal) to the
+    /// same tops and the same levels on the GPU. The views read nothing here, so the ask is never let go.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_split_texture_streamed_rises_whole_and_reloads_in_place() {
+        split_texture_rises_whole_and_reloads_in_place(true);
+    }
+
+    fn split_texture_rises_whole_and_reloads_in_place(streaming: bool) {
         let shades = [10, 20, 30, 40];
         let mut stage = Stage::split_texture(&shades, 2);
         assert_eq!(stage.split_top(), (2, 2), "the material came with its texture's tail alone");
         assert!(!stage.content.server.is_resident(TextureLevel::id(SPLIT, 1)));
+        // Streaming, the views read nothing here, so an ask holds it whole.
+        let whole_ask = streaming.then_some(0);
+        if streaming {
+            stage.content.set_texture_streaming(true);
+            stage.content.want_texture_top(SPLIT, whole_ask);
+        }
         let tail_bytes = stage.content.texture_bytes();
         stage.frames_until(|stage| stage.split_top() == (0, 2));
         assert_eq!(stage.split_on_gpu(), split_levels(&shades), "whole, as cooked");
@@ -7210,7 +7245,11 @@ mod tests {
 
         // Lowered when asked, its levels given back; then whole again.
         stage.content.want_texture_top(SPLIT, Some(2));
-        stage.frame();
+        if streaming {
+            stage.frames_until(|stage| stage.split_top() == (2, 3));
+        } else {
+            stage.frame();
+        }
         assert_eq!(stage.split_top(), (2, 3));
         assert_eq!(stage.split_on_gpu(), split_levels(&shades)[2..]);
         for level in 0..2 {
@@ -7220,7 +7259,7 @@ mod tests {
             );
         }
         assert!(stage.content.server.is_resident(TextureLevel::id(SPLIT, 2)));
-        stage.content.want_texture_top(SPLIT, None);
+        stage.content.want_texture_top(SPLIT, whole_ask);
         stage.frames_until(|stage| stage.split_top() == (0, 3));
         assert_eq!(stage.split_on_gpu(), split_levels(&shades));
         assert_eq!(stage.content.texture_bytes(), whole);

@@ -119,10 +119,12 @@ mod tests {
     }
 
     /// The whole point: a job that never returns ends the wait, by its own index, and every other result
-    /// has been waited for first.
+    /// has been waited for first. The limit must cover a loaded runner starting a thread and handing back a
+    /// job that only returns: at 100 ms a Windows runner named job 0, its result not yet in, so the test
+    /// waits seconds where a bake waits minutes.
     #[test]
     fn a_job_that_never_finishes_is_named_rather_than_waited_for() {
-        let stopped = with_limit(vec![0, 1, 2, 3], 2, Duration::from_millis(100), |job: &i32| {
+        let stopped = with_limit(vec![0, 1, 2, 3], 2, Duration::from_secs(3), |job: &i32| {
             if *job == 2 {
                 loop {
                     thread::park();

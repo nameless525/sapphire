@@ -1,0 +1,42 @@
+// Save to pixel (M6 T12), on the zone the editor is opened on (the Lantern Ward, for spec 3.10's row), five times
+// over, so the median is of ten: a light's intensity set and saved, passes until the cook it asks for lands, then
+// the edit taken back and saved, and passes until that cook lands, so the file ends at its own bytes.
+// Each save's way to the first pass after its cook landed is a sample of `editor.save_to_pixel_ms`, which the
+// editor prints when the script ends. It needs the editor's cook (`cargo xtask content --cook editor`) and cooks
+// into it; run with `--run`, never a window.
+(
+    version: 1,
+    commands: [
+        Idle(passes: 10, width: 1400, height: 900),
+        SetProperty(path: "lights[\"light-0\"].intensity", value: "0.95"),
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        Undo,
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        SetProperty(path: "lights[\"light-0\"].intensity", value: "0.95"),
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        Undo,
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        SetProperty(path: "lights[\"light-0\"].intensity", value: "0.95"),
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        Undo,
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        SetProperty(path: "lights[\"light-0\"].intensity", value: "0.95"),
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        Undo,
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        SetProperty(path: "lights[\"light-0\"].intensity", value: "0.95"),
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+        Undo,
+        Save,
+        Idle(passes: 1, width: 1400, height: 900),
+    ],
+)

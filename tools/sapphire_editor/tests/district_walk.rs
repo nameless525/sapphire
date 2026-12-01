@@ -1,0 +1,299 @@
+//! The district walk, shortened (M6 T12): an editor on a zone at the `budget` district's scale (its 6,943 props,
+//! 469 instances and 518 lights, `bench/README.md`, here generated in place so CI needs no bench cook) draws passes
+//! at rest, picks, draws a box and drags a placement, as `walks/district.commands.ron` does on the district itself,
+//! and what each did is counted: a pass at rest makes nothing of the zone, a drag frame makes the one object it
+//! moves and moves its one handle, and what it made is what making it all anew makes. The times are the sitting's,
+//! on the `tools` profile; these are the counts that say why.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+
+use sapphire_editor::commands::{Command, Script};
+use sapphire_editor::gizmo::Axis;
+use sapphire_editor::handles::Handle;
+use sapphire_editor::markers::ZoneObjects;
+use sapphire_editor::shell::Pane;
+use sapphire_editor::timing::Work;
+use sapphire_editor::{Editor, Options};
+use sapphire_zone::ZoneDocument;
+
+const PLACEMENTS: usize = 6943;
+const INSTANCES: usize = 469;
+const LIGHTS: usize = 518;
+
+/// Where placement `at` stands: a grid 3.05 m apart, 84 a row.
+fn placed(at: usize) -> (f32, f32) {
+    ((at % 84) as f32 * 3.05 - 128.0, (at / 84) as f32 * 3.05 - 128.0)
+}
+
+/// The zone, as a generator writes one.
+fn zone_text() -> String {
+    zone_of(PLACEMENTS, INSTANCES, LIGHTS)
+}
+
+/// A zone of so many placements, instances and lights.
+fn zone_of(placements: usize, instances: usize, lights: usize) -> String {
+    let mut text = String::from(
+        "(\n    type: \"sapphire::zone::ZoneDocument\",\n    version: 2,\n    data: (\n        grid: (cell_size: 32.0),\n        placements: [\n",
+    );
+    for at in 0..placements {
+        let (x, z) = placed(at);
+        let _ = writeln!(
+            text,
+            "            (id: \"placement-{at}\", prefab: \"2c0ce8b4-10c6-4cdd-b546-4249a9601188\", at: ({x:?}, 0.0, {z:?})),"
+        );
+    }
+    text.push_str("        ],\n        instances: [\n");
+    for at in 0..instances {
+        let (x, z) = ((at % 23) as f32 * 11.1 - 126.0, (at / 23) as f32 * 11.1 - 126.0);
+        let _ = writeln!(
+            text,
+            "            (id: \"instance-{at}\", mesh: \"f6dcae8b-5937-4299-ba5e-e2f026fc2762\", at: ({x:?}, 0.5, {z:?})),"
+        );
+    }
+    text.push_str("        ],\n        lights: [\n");
+    for at in 0..lights {
+        let (x, z) = ((at % 23) as f32 * 11.1 - 125.0, (at / 23) as f32 * 11.1 - 125.0);
+        let _ = writeln!(
+            text,
+            "            (id: \"light-{at}\", position: ({x:?}, 2.5, {z:?}), color: (1.0, 0.6, 0.3), intensity: 1.2, range: 6.0),"
+        );
+    }
+    text.push_str("        ],\n    ),\n)\n");
+    text
+}
+
+/// A folder of the test's own, gone when it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(editor: &mut Editor, commands: Vec<Command>) {
+    if let Err(error) = editor.run_script(&Script::new(commands)) {
+        panic!("{error}");
+    }
+}
+
+fn idle(passes: u32) -> Command {
+    Command::Idle { passes, width: 1400, height: 900 }
+}
+
+/// A ray straight down onto `(x, z)`.
+fn down(x: f32, z: f32) -> ([f32; 3], [f32; 3]) {
+    ([x, 200.0, z], [0.0, -1.0, 0.0])
+}
+
+fn pick(x: f32, z: f32) -> Command {
+    let (from, toward) = down(x, z);
+    Command::PickInZone { from, toward, reach: 0.001, adding: false }
+}
+
+/// The walks the sitting runs read as scripts, so a command they use can't change under them unseen.
+#[test]
+fn the_committed_walks_read() {
+    let walks = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("walks");
+    for walk in ["district.commands.ron", "save_to_pixel.commands.ron"] {
+        let script = Script::read(&walks.join(walk)).unwrap_or_else(|error| panic!("{walk}: {error}"));
+        assert!(
+            script.commands.iter().any(|command| matches!(command, Command::Idle { .. })),
+            "{walk} draws"
+        );
+    }
+}
+
+/// An editor on `text`, written as a zone in a folder of the test's own.
+fn editor_on(name: &str, text: &str) -> (TestDir, Editor) {
+    let dir = TestDir(std::env::temp_dir().join(format!("sapphire_editor_{name}_{}", std::process::id())));
+    let _ = fs::remove_dir_all(&dir.0);
+    fs::create_dir_all(&dir.0).expect("a folder");
+    let path = dir.0.join("district.zone.ron");
+    fs::write(&path, text).expect("the zone");
+    let editor = Editor::new(Options {
+        file: Some(path),
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    (dir, editor)
+}
+
+/// A drag frame follows only its own move: an edit between the zone's objects as last made and the frame's (here an
+/// undo of another placement's move while a handle is held) makes them all anew, so a pick finds that placement
+/// where it is, not where the undone move put it.
+#[test]
+fn an_undo_under_a_held_handle_is_not_skipped_by_the_drag() {
+    let (_dir, mut editor) = editor_on("drag_after_undo", &zone_of(200, 0, 0));
+    let (x, z) = placed(10);
+    run(
+        &mut editor,
+        vec![
+            idle(1),
+            Command::SetProperty {
+                path: "placements[\"placement-10\"].at[0]".to_owned(),
+                value: "50.0".to_owned(),
+            },
+            idle(1),
+            pick(50.0, z),
+        ],
+    );
+    assert_eq!(editor.selected_placement(), Some(10), "moved, and followed");
+    let (gx, gz) = placed(100);
+    let (from, toward) = down(gx + 0.5, gz);
+    run(
+        &mut editor,
+        vec![
+            Command::SelectPlacement(None),
+            pick(gx, gz),
+            idle(1),
+            Command::Grab { handle: Handle::Move(Axis::X), from, toward },
+            Command::Undo,
+        ],
+    );
+    let (from, toward) = down(gx + 2.5, gz);
+    run(
+        &mut editor,
+        vec![Command::DragTo { from, toward }, idle(1), Command::End, Command::SelectPlacement(None)],
+    );
+    let zone = ZoneDocument::from_ron(editor.current().expect("the zone").text()).expect("reads");
+    assert_eq!(zone.placements[10].at, [x, 0.0, z], "the undo took the move back");
+    assert_eq!(*editor.zone_objects().expect("the objects"), ZoneObjects::of(&zone));
+    run(&mut editor, vec![pick(x, z)]);
+    assert_eq!(editor.selected_placement(), Some(10), "picked where it is");
+    run(&mut editor, vec![Command::SelectPlacement(None), pick(50.0, z)]);
+    assert_eq!(editor.selected_placement(), None, "and not where the undone move put it");
+}
+
+#[test]
+fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
+    let (_dir, mut editor) = editor_on("district_walk", &zone_text());
+    let objects = PLACEMENTS + INSTANCES + LIGHTS;
+
+    // Opened, with the Properties pane shown, then at rest: the zone's objects and its properties' tree made once,
+    // by the first pass, and nothing more while it rests. (Not the viewport: with no window no stage stands, and a
+    // viewport with no camera lets go of a held handle.)
+    run(&mut editor, vec![Command::OpenPane(Pane::Properties), idle(5)]);
+    let timings = editor.timings();
+    assert_eq!(timings.open.taken(), 1, "the open, to its first pass");
+    let opened = editor.work_done();
+    assert_eq!(opened.objects_made, objects as u64, "made once: {opened:?}");
+    assert_eq!(opened.handles_indexed, objects as u64);
+    assert!(opened.nodes_made > 10 * PLACEMENTS as u64, "the tree of every property: {opened:?}");
+    // The tree's every keyed step through one index a list (each list's entries once), where a walk alone looks
+    // through its list for each: thousands times thousands.
+    assert!(opened.key_steps < 4 * objects as u64, "{opened:?}");
+    let rest = timings.at_rest;
+    assert_eq!(rest.frames, 4, "the passes after the first, which ended the open");
+    assert_eq!(
+        rest.most,
+        Work { rows_shown: rest.most.rows_shown, ..Work::default() },
+        "a pass at rest makes nothing of the zone, looks nothing up by key and reads no file"
+    );
+    assert!(rest.most.rows_shown > 0 && rest.most.rows_shown < 100, "only the rows that show: {rest:?}");
+
+    // Five picks, and a box over the middle, each with passes after it.
+    let mut picks = Vec::new();
+    for at in [0, 3000, 4000, 6000, 6942] {
+        let (x, z) = placed(at);
+        picks.extend([pick(x, z), idle(2)]);
+    }
+    run(&mut editor, picks);
+    assert_eq!(editor.selected_placement(), Some(6942), "the last pick holds the last placement");
+    let half = 20.0;
+    let mut view = [0.0; 16];
+    (view[0], view[9], view[14], view[15]) = (1.0 / half, 1.0 / half, 0.5, 1.0);
+    run(
+        &mut editor,
+        vec![Command::SelectInBox { view, from: [-1.0, -1.0], to: [1.0, 1.0], adding: false }, idle(3)],
+    );
+    assert_eq!(editor.timings().pick.taken(), 6, "each pick and the box timed");
+    assert!(editor.selected_placements().len() > 100, "the box holds the middle's placements");
+    let selected = editor.timings().at_rest;
+    assert_eq!(selected.most.objects_made, 0, "a selection makes nothing: {selected:?}");
+    // What's worked out of a selection of hundreds, whether each still reads and the fields they share, is worked
+    // out once a selection and revision, each entry through one index of its list (a list's entries once), and a
+    // pass at rest after it does none of it again (each entry looked for through its list, every pass and poll).
+    assert!(selected.most.key_steps <= objects as u64, "{selected:?}");
+    // The first poll after it prunes the selection, once; then nothing.
+    run(&mut editor, vec![idle(30)]);
+    assert!(editor.timings().at_rest.most.key_steps <= objects as u64);
+    let before = editor.work_done();
+    run(&mut editor, vec![idle(30)]);
+    let rested = editor.work_done().since(before);
+    assert_eq!(
+        rested,
+        Work { rows_shown: rested.rows_shown, ..Work::default() },
+        "at rest, with hundreds selected"
+    );
+
+    // A placement dragged along X, a pass a frame.
+    let at = 3000;
+    let (x, z) = placed(at);
+    let (from, toward) = down(x + 0.5, z);
+    run(
+        &mut editor,
+        // Passes past a poll after the pick, as the walk has: a selection's first check (once a selection, through
+        // an index of its list) falls at the next poll or edit, and isn't a drag frame's.
+        vec![pick(x, z), idle(12), Command::Grab { handle: Handle::Move(Axis::X), from, toward }],
+    );
+    let before = editor.work_done();
+    let frames = 3;
+    // Each frame's keyed looks: the document's set alone (T12d's), the rest of its command, and the pass after it
+    // (both the editor's own).
+    let (mut by_set, mut by_command, mut by_pass) = (0, 0, 0);
+    for frame in 1..=frames {
+        let (from, toward) = down(x + 0.5 + 2.0 * frame as f32, z);
+        let (start, set) = (editor.work_done(), editor.drag_set_key_steps());
+        run(&mut editor, vec![Command::DragTo { from, toward }]);
+        let commanded = editor.work_done();
+        let set = editor.drag_set_key_steps() - set;
+        run(&mut editor, vec![idle(1)]);
+        by_set = by_set.max(set);
+        by_command = by_command.max(commanded.since(start).key_steps - set);
+        by_pass = by_pass.max(editor.work_done().since(commanded).key_steps);
+    }
+    eprintln!(
+        "a drag frame's keyed looks: the set {by_set}, the editor's command {by_command} and pass {by_pass}"
+    );
+    let timings = editor.timings();
+    assert_eq!(timings.edit_frame.taken(), frames, "each drag frame timed to its pass");
+    let dragged = timings.drag_frames;
+    assert_eq!(dragged.frames, frames);
+    assert_eq!(dragged.most.objects_made, 1, "a drag frame makes the one object it moves: {dragged:?}");
+    assert_eq!(dragged.most.handles_indexed, 1, "and moves its one handle");
+    assert_eq!(dragged.most.rows_made, 0, "and the list stays");
+    assert!(
+        dragged.most.nodes_made > 0 && dragged.most.nodes_made < 40,
+        "and the Properties pane makes the tree of the one placement: {dragged:?}"
+    );
+    let made = editor.work_done().since(before);
+    assert_eq!(made.objects_made, frames, "three frames, an object each: {made:?}");
+    // The editor's share of a frame, one entry dragged, looks nothing up through a list: its entry is found by its
+    // place (its numbers before the set, and the Properties pane after), and the selection isn't looked for again
+    // (a frame moves numbers). What's left is the document's set (T12d).
+    assert!(by_set > 0, "the set looks its entry up by key");
+    assert_eq!(by_command, 0, "the drag's command looks nothing up by key but in its set");
+    assert_eq!(by_pass, 0, "the editor's pass after a drag frame looks nothing up by key");
+    assert_eq!(dragged.most.key_steps, by_set, "a frame's keyed looks are its set's alone");
+    // Every pass at rest is timed as one (`editor.pass_ms`), and every pass as `editor.pass_all_ms`.
+    assert_eq!(timings.pass.taken(), timings.at_rest.frames);
+    assert!(timings.pass_all.taken() > timings.pass.taken());
+
+    // What it made is what making it all anew makes, and the index finds the placement where it went.
+    let text = editor.current().expect("the zone").text().to_owned();
+    let zone = ZoneDocument::from_ron(&text).expect("reads");
+    assert_eq!(zone.placements[at].at[0], x + 6.0, "dragged 6 m along X");
+    let kept = editor.zone_objects().expect("the zone's objects");
+    assert_eq!(*kept, ZoneObjects::of(&zone), "the objects as the zone has them now");
+    run(&mut editor, vec![Command::End, Command::SelectPlacement(None), pick(x + 6.0, z)]);
+    assert_eq!(editor.selected_placement(), Some(at), "picked where it went");
+    run(&mut editor, vec![pick(x, z)]);
+    assert_eq!(editor.selected_placement(), None, "and not where it was");
+    // What it counted, for a reader with `--nocapture`: the times say nothing under a test's load.
+    eprintln!("opened: {opened:?}\n{}", editor.timings().report());
+}

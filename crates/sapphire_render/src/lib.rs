@@ -289,50 +289,71 @@
 //! Mobile-High's 1600 × 740. With nothing reading it, the frame graph culls it: a boxed closure a
 //! frame and no GPU time.
 //!
-//! # A depth-equal main pass (M5 D10)
+//! # A depth-equal main pass (M5 D10, M6 F5)
 //!
 //! Asked for, the main pass shades each pixel's visible surface alone: it loads the scene prepass's
 //! depth, read-only, and its opaque and alpha-tested surfaces and their outline hulls test `Equal`
-//! against it and write none ([`MainDepth::FromPrepass`], [`RenderSettings::main_depth`]). Every tier
-//! keeps the main pass's own depth ([`MainDepth::Own`]) for now: `Equal` keeps the last of the triangles
-//! tied at a pixel's depth where `Greater` kept the first, and between triangles of one draw that can't
-//! be undone by order (below, "Ties"). The sandbox's `--main-depth prepass` takes it.
+//! against it and write none ([`MainDepth::FromPrepass`], [`RenderSettings::main_depth`]). A stencil bit
+//! beside that depth keeps exact ties for the first fragment drawn, as the pass's own depth did (below,
+//! "Ties"), yet the Metal goldens still move with it taken (below, "What still moves"). Every tier
+//! keeps its own depth
+//! ([`MainDepth::Own`]) until the timed sitting chooses per GPU family: a tier's `main_depth` and its
+//! `by_gpu` choices in `tiers.ron` ([`quality::GpuMainPass`]). The sandbox's `--main-depth prepass` takes it.
 //!
 //! - **Where:** asked for, with temporal AA and one sample, so the prepass's depth is temporal AA's, at
 //!   the scene's size and through the same jittered view as the main pass's
 //!   ([`RenderSettings::main_depth_from_prepass`]: the desktop tiers' settings; a phone, MSAA, `--aa off`
-//!   and the insets keep their own). A frame keeps its own
-//!   depth too where the prepass can't stand in for it: an environment alpha-tested draw in the main view's
-//!   list, which the prepass draws uncut (`SurfaceVariant::UNCUT_IN_PREPASS`; no shipped content has one),
-//!   and the main view's runs ([`DrawRuns::EveryView`]), whose instances can't be walked in reverse.
-//!   [`RenderStats::main_depth`] says which a frame took.
+//!   and the insets keep their own), on a device with 32-bit depth and a stencil (`Depth32FloatStencil8`:
+//!   Metal and DX12 (WARP too) have it, Vulkan where the driver does; without it the renderer keeps its own depth and
+//!   logs a warning once a process). A frame keeps its own depth too where the prepass can't stand in for it: an
+//!   environment alpha-tested draw in the main view's list, which the prepass draws uncut
+//!   (`SurfaceVariant::UNCUT_IN_PREPASS`; no shipped content has one). [`RenderStats::main_depth`] says
+//!   which a frame took. The main view's runs ([`DrawRuns::EveryView`], [`DrawRuns::EveryViewOpaque`])
+//!   compose with it: a run's instances draw in the order its draws would.
 //! - **Who has a twin:** every depth-writing variant of the main pass draws in the prepass with the same
 //!   clip position, `@invariant` in both and built by the same expression: the anime character surfaces
 //!   (opaque, the masked alpha-tested ones and the two-sided ones), the environment's opaque ones, foliage
 //!   (displaced by the same wind, cut out alike) and the hulls (plain and masked). Decals, eyes through
 //!   hair, the sky, transparent surfaces, eye layers, fog cards and effects never wrote depth, so the pass
-//!   writes none and fog cards may sample the depth it tests against.
-//! - **Ties:** under `Greater` the first draw at a pixel's depth kept it; under `Equal` every tied draw
-//!   passes and the last keeps it. So the depth-writing surfaces, then (after the decals, as before) the
-//!   hulls, draw in the reverse of their order: variants last to first, the skinned and morphed draws
-//!   before each variant's static ones, formats last to first, each group's draws last to first
-//!   (`draw_main_pass_with_decals`). Surface against surface and hull against hull, every tie keeps its
-//!   owner. A hull lying exactly on a surface (one drawn with no width and no depth offset over a two-sided
-//!   surface) passes where it tied, though the surface kept the pixel before (`render::depth_equal`
-//!   counts it, though its flat hull culls every face it would tie with, so it shows none either way). Two triangles of one draw tied at a pixel keep the later
-//!   one, where the earlier did, and no order of draws undoes it. Shipped content looks to have such ties:
-//!   taken on the desktop tiers, the pass moved 175 of the 437 Metal goldens' captures by a few code
-//!   values on at most a few hundred pixels (a character's material seams and rims, roofs against the
-//!   sky; one frame of a capture moves a pixel or two by one, and temporal AA carries them), so it isn't
-//!   any tier's. A stencil bit the first passing fragment sets (the prepass's depth with stencil,
-//!   tested `Equal`, and the stencil `Equal` 0, replaced) would keep the first tied fragment, as `Greater`
-//!   did, in the old order, and let every desktop tier take it.
+//!   writes none.
+//! - **Ties:** under `Greater` the first fragment at a pixel's depth kept it; under `Equal` every tied
+//!   fragment passes, so the twins also test the stencil's tie bit (`pipelines::TIE_BIT`, bit 0 alone;
+//!   the others are free): each passes only where it is clear and sets it, and the main pass clears it.
+//!   The first tied fragment keeps the pixel, in the pass's own order, between draws, between a hull and
+//!   its surface and between triangles of one draw alike, which no order of draws could keep. A fragment
+//!   that discards writes no bit, as it wrote no depth.
+//! - **The depth's format:** where the renderer may take it, the scene's depth is `Depth32FloatStencil8`
+//!   (`pipelines::scene_depth_format`): the scene prepass's (temporal AA's kept pair), the main pass's own
+//!   on a frame that keeps it, the insets', and every pipeline that draws in them. The same 32-bit depth,
+//!   so every reader reads the same values, through a view of its depth aspect
+//!   ([`graph::FrameGraph::import_depth_stencil`]); the stencil stores as the depth does, so wgpu never
+//!   zeroes an aspect in a pass of its own. Shadow maps and the character prepass keep `Depth32Float`. A
+//!   renderer that can't take it builds every format as before.
+//! - **Fog cards:** they fade against the depth the pass tests, which wgpu can't sample while a pass writes
+//!   its stencil. On a frame that takes the prepass's depth and draws a card, the cards and the effects'
+//!   mask draw in a second render pass, which loads the frame and holds the depth and stencil read-only,
+//!   timed with the first as `main`: a load of the scene colour more on such frames.
 //! - **Pipelines:** each surface variant that shares the prepass's depth, and each hull coverage, has an
 //!   `Equal` twin beside its own, built only on a renderer that may load that depth, from the same modules
 //!   and constants (on Metal the depth test isn't part of the compiled pipeline state, so a twin costs no
 //!   compile): declared and prewarmed with what they twin, rebuilt with them on a shader edit, an ambient
-//!   change and the weather's swap. A renderer that can't take it, every tier's as shipped, builds
-//!   nothing new.
+//!   change and the weather's swap; a tier change in place builds them only where the new renderer may test
+//!   `Equal` (M6 F5: elsewhere its depth has no stencil to hold them). A renderer that can't take it,
+//!   every tier's as shipped, builds nothing new.
+//! - **What still moves:** taken on every tier that can, the pass moves 211 of the 489 Metal golden
+//!   captures, by 1 to 102 code values on at most 758 pixels each, none falling to black or losing over
+//!   half its value (M6 F5's run; M5 D10's, before the bit, moved 175 of 437, `environment-day` by the
+//!   same 25 pixels). It isn't ties: with the
+//!   bit's test and write turned off, `environment-day` and `lookdev-move-dash` capture byte for byte what
+//!   they do with it on. The pixels lie on silhouettes and scattered inside characters where their own
+//!   surfaces overlap. The cause isn't found: instanced calls' gradients are excluded (the run kept
+//!   [`DrawRuns::EveryView`], so both depths issue the same calls); likelier, untested, under `Equal` every
+//!   occluded lane of a quad is killed before it shades where under `Greater` one under a later occluder
+//!   ran, so helper lanes at those edges take other values. So depth-equal isn't settled: spec §5.12's F5
+//!   note lists what a family's flip needs first. The `render::depth_equal` scenes read every byte alike.
+//! - **What it can't count:** the fragments a tie turned away. wgpu's occlusion queries are boolean on
+//!   Metal and no pipeline statistic counts stencil failures, so the stats say which depth a frame took,
+//!   and the `render::depth_equal` GPU tests hold that the frame is the same.
 //!
 //! # Render scale
 //!

@@ -300,6 +300,8 @@ struct Traced {
     core: Option<CoreKind>,
     /// What the frame submitted, skinned, lit and loaded.
     counted: counts::Counted,
+    /// What its timed work took beside those counts: the streamer's and the renderer's spans.
+    timed: counts::Timed,
 }
 
 /// A number the bench tracks per frame, and the budget the spec gives it on each tier.
@@ -369,7 +371,7 @@ const ROWS: [Row; 41] = [
     // A zone's crowd comes and goes with its cells, so it takes their budget too (M5 C10).
     cpu_row("ambient activation", |t| t.ambient, low(500, 1_000)),
     // The same row's bar for what texture streaming adds (M5 M5): the streamer and the coverage estimate.
-    cpu_row("texture streaming", |t| Some(t.counted.texture_streaming()), low(500, 1_000)),
+    cpu_row("texture streaming", |t| Some(t.timed.texture_streaming()), low(500, 1_000)),
     cpu_row("audio update", |t| Some(t.audio), low(200, 300)),
     cpu_row("extract", |t| Some(t.laps.packet.saturating_sub(t.camera + t.hud)), low(700, 1_200)),
     cpu_row("render", |t| Some(t.laps.prepare + t.laps.record), low(4_000, 8_000)),
@@ -379,10 +381,10 @@ const ROWS: [Row; 41] = [
     cpu_row("hud", |t| Some(t.hud), UNBUDGETED),
     cpu_row("content", |t| Some(t.laps.content), UNBUDGETED),
     // `texture streaming`'s parts (M5 M5): the raises' share of the streamer, and the coverage estimate.
-    cpu_row("texture raising", |t| Some(t.counted.texture_raising()), UNBUDGETED),
-    cpu_row("texture coverage", |t| Some(t.counted.texture_coverage()), UNBUDGETED),
+    cpu_row("texture raising", |t| Some(t.timed.raising), UNBUDGETED),
+    cpu_row("texture coverage", |t| Some(t.timed.coverage), UNBUDGETED),
     // Of `render`, the effects' view test and the copy of what it kept (M6 E1).
-    cpu_row("effects view test", |t| Some(t.counted.effects_view_test()), UNBUDGETED),
+    cpu_row("effects view test", |t| Some(t.timed.effects_view_test), UNBUDGETED),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),
@@ -1074,6 +1076,7 @@ impl Run<'_> {
             walked: stage.scene.zone_walked(),
             core,
             counted,
+            timed: counts::Timed::of(&streaming, stage),
         })
     }
 
@@ -1491,7 +1494,7 @@ fn trace_line_into(frame: &Traced, line: &mut String) {
         }
     }
     let c = &frame.counted;
-    let view_test = c.effects_view_test().as_secs_f64() * 1e6;
+    let view_test = frame.timed.effects_view_test.as_secs_f64() * 1e6;
     let _ = write!(line, ",{},{view_test:.1},{},{}", c.effect_pixels, c.effects_tested, c.effects_culled);
 }
 
@@ -1573,6 +1576,7 @@ mod tests {
             walked: None,
             core: None,
             counted: counts::Counted::default(),
+            timed: counts::Timed::default(),
         }
     }
 
@@ -2041,7 +2045,7 @@ mod tests {
         frame.cpu_on_core = Some(Duration::from_micros(300));
         frame.laps.record_on_core = Some(Duration::from_nanos(41_300));
         frame.counted.effect_pixels = 51_840;
-        frame.counted.effects_view_test_ns = 2_500;
+        frame.timed.effects_view_test = Duration::from_nanos(2_500);
         (frame.counted.effects_tested, frame.counted.effects_culled) = (3, 1);
         let line = trace_line(&frame);
         assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1"), "{line}");

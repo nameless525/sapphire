@@ -132,9 +132,7 @@ pub(crate) struct Counted {
     pub level_switches: u32,
     /// The texture streamer's (M5 M5): textures in debt and the worst debt in frames, levels raised and
     /// lowered and lowers waiting their turn, bytes held against its pool, the tails' share and what the
-    /// views would have it hold, and what its work took in microseconds: the streamer's, the raises' share of
-    /// it, and the coverage estimate's. The times are the trace's and the CPU table's (`texture streaming`,
-    /// `texture raising`, `texture coverage`), never count rows, which CI's scale lane holds exactly.
+    /// views would have it hold. What its work took is [`Timed`]'s.
     pub textures_in_debt: u64,
     pub worst_texture_debt: u64,
     pub levels_raised: u64,
@@ -146,9 +144,6 @@ pub(crate) struct Counted {
     pub streamed_pool: u64,
     pub texture_tails: u64,
     pub texture_wanted: u64,
-    pub streaming_us: u64,
-    pub raising_us: u64,
-    pub coverage_us: u64,
     /// The characters' capsules by cluster (M5 L18, `CapsuleBinStats`): the capsules binned in the
     /// shadows' and AO's lists, the main view's clusters with any bit set, the bits set over them all,
     /// and the most one cluster holds, which is the most lookups a pixel walks.
@@ -193,8 +188,6 @@ pub(crate) struct Counted {
     pub effects_culled: u32,
     pub effect_frames: u32,
     pub effect_frames_all_culled: u32,
-    /// What the view test took on the CPU, in nanoseconds: the CPU table's `effects view test`, never a count row.
-    pub effects_view_test_ns: u64,
     /// Ragdolls (M6 A10, `AnimStats`): those held against the tier's cap, asleep or awake, the requests the
     /// cap refused, the drops ended after too long in the air, and the stepping's work: sub-steps run,
     /// contacts held and joint solves, all told; and what the solver had no room for (pairs, contacts and
@@ -224,11 +217,7 @@ impl Counted {
     /// which of a zone's ambient characters stood (`Scene::ambient_stats`), and the pipelines its renderer's
     /// mesh passes set, by pass.
     pub(super) fn with_stage(self, stage: &Stage) -> Self {
-        Self {
-            pipelines_by_pass: stage.renderer.pipelines_by_pass(),
-            effects_view_test_ns: stage.renderer.timings().effects_view_test.as_nanos() as u64,
-            ..self.with_scene(&stage.scene)
-        }
+        Self { pipelines_by_pass: stage.renderer.pipelines_by_pass(), ..self.with_scene(&stage.scene) }
     }
 
     /// These counts with `scene`'s own in its last frame (as [`Self::with_stage`]), for the overlay's
@@ -272,26 +261,6 @@ impl Counted {
             ragdolls_powered_forced: anim.ragdolls_powered_forced,
             ..self
         }
-    }
-
-    /// What texture streaming added to the frame's CPU: the streamer's work and the coverage estimate's.
-    pub(super) fn texture_streaming(&self) -> Duration {
-        Duration::from_micros(self.streaming_us + self.coverage_us)
-    }
-
-    /// What the effects' view test took (M6 E1).
-    pub(super) fn effects_view_test(&self) -> Duration {
-        Duration::from_nanos(self.effects_view_test_ns)
-    }
-
-    /// Of [`Self::texture_streaming`], what the raises took on the renderer.
-    pub(super) fn texture_raising(&self) -> Duration {
-        Duration::from_micros(self.raising_us)
-    }
-
-    /// Of [`Self::texture_streaming`], what the coverage estimate took.
-    pub(super) fn texture_coverage(&self) -> Duration {
-        Duration::from_micros(self.coverage_us)
     }
 
     /// A frame's counts; `before` is the asset server's at the frame before, for what this one admitted, and
@@ -349,9 +318,6 @@ impl Counted {
             streamed_pool: streaming.pool,
             texture_tails: streaming.tails,
             texture_wanted: streaming.wanted,
-            streaming_us: streaming.time.as_micros() as u64,
-            raising_us: streaming.raising.as_micros() as u64,
-            coverage_us: streaming.coverage_time.as_micros() as u64,
             shadow_capsules: render.capsule_bins.shadow_capsules,
             occlusion_capsules: render.capsule_bins.occlusion_capsules,
             capsule_clusters: render.capsule_bins.marked_clusters,
@@ -379,6 +345,36 @@ impl Counted {
             effect_frames_all_culled: u32::from(render.vfx.all_culled()),
             ..Self::default()
         }
+    }
+}
+
+/// What a frame's timed work took on the CPU, beside its [`Counted`]: readings for the CPU table and the trace,
+/// never count rows, kept apart so the counts, which CI's scale lane holds exactly, hold no wall time.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Timed {
+    /// The texture streamer's work, the raises' share of it, and the coverage estimate's (M5 M5): the CPU table's
+    /// `texture streaming` (the streamer and the coverage estimate), `texture raising` and `texture coverage`.
+    pub streaming: Duration,
+    pub raising: Duration,
+    pub coverage: Duration,
+    /// The effects' view test (M6 E1, `RenderTimings::effects_view_test`): the CPU table's `effects view test`.
+    pub effects_view_test: Duration,
+}
+
+impl Timed {
+    /// A frame's readings: the texture streamer's `streaming`, and the stage's renderer's spans in its last frame.
+    pub(crate) fn of(streaming: &TextureStreamingStats, stage: &Stage) -> Self {
+        Self {
+            streaming: streaming.time,
+            raising: streaming.raising,
+            coverage: streaming.coverage_time,
+            effects_view_test: stage.renderer.timings().effects_view_test,
+        }
+    }
+
+    /// What texture streaming added to the frame's CPU: the streamer's work and the coverage estimate's.
+    pub(super) fn texture_streaming(&self) -> Duration {
+        self.streaming + self.coverage
     }
 }
 
@@ -853,7 +849,7 @@ impl DrawnCounts {
         let counted =
             Counted::of(&stage.renderer.stats(), &assets, &self.assets, &streaming).with_stage(stage);
         let _ = write!(trace, "{frame},{}", u8::from(drawn));
-        counted_into(stage.scene.zone_walked(), None, &counted, trace);
+        counted_into(stage.scene.zone_walked(), None, &counted, &Timed::of(&streaming, stage), trace);
         trace.push('\n');
     }
 
@@ -919,12 +915,12 @@ pipelines_character_maps,pipelines_insets,pipelines_spots,pipelines_debug";
 
 /// A frame's `--bench-trace` columns, from `walked`.
 pub(super) fn trace_into(frame: &Traced, line: &mut String) {
-    counted_into(frame.walked, frame.core, &frame.counted, line);
+    counted_into(frame.walked, frame.core, &frame.counted, &frame.timed, line);
 }
 
-/// [`TRACE_COLUMNS`] for a frame that walked `walked`, on a core of kind `core`, and counted `c`, each after
-/// a comma.
-fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, line: &mut String) {
+/// [`TRACE_COLUMNS`] for a frame that walked `walked`, on a core of kind `core`, counted `c` and timed `timed`
+/// (the streamer's three times, in whole microseconds), each after a comma.
+fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed: &Timed, line: &mut String) {
     use std::fmt::Write as _;
     match walked {
         Some(walked) => {
@@ -992,11 +988,11 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, line: 
         c.levels_raised,
         c.levels_lowered,
         c.streamed_bytes,
-        c.streaming_us,
+        timed.streaming.as_micros(),
         c.lowers_waiting,
         c.texture_wanted,
-        c.raising_us,
-        c.coverage_us,
+        timed.raising.as_micros(),
+        timed.coverage.as_micros(),
         c.texture_starts,
     );
     for pipelines in c.pipelines_by_pass {
@@ -1015,7 +1011,7 @@ mod tests {
         let header = format!("{WALK_TRACE_HEADER}{TRACE_COLUMNS}");
         let counted = Counted { pipelines_by_pass: [1, 2, 3, 4, 5, 6, 7, 8], ..Counted::default() };
         let mut line = String::from("40,1");
-        counted_into(Some(1.5), None, &counted, &mut line);
+        counted_into(Some(1.5), None, &counted, &Timed::default(), &mut line);
         assert_eq!(line.split(',').count(), header.split(',').count(), "{line}");
         assert!(line.starts_with("40,1,1.50,,"), "{line}");
         let names: Vec<&str> = header.split(',').rev().take(PIPELINE_PASSES.len()).collect();

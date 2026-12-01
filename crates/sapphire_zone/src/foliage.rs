@@ -296,7 +296,8 @@ pub struct FoliageLayer {
     pub outlines: Vec<Vec<[f32; 2]>>,
 }
 
-/// Sparse plants by rule: trees, bushes, rocks, flowers (see [`place`]).
+/// Sparse plants by rule: trees, bushes, rocks, flowers (see [`place`]). A rule written without its optional
+/// fields, as the editor's foliage pane adds one (M6 G7), reflects with their defaults too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::zone"]
 #[serde(deny_unknown_fields)]
@@ -313,19 +314,25 @@ pub struct FoliageRule {
     pub spacing: f32,
     /// The ground's slope it grows on, from and to, in degrees from level: 0 to 90 by default.
     #[serde(default = "any_slope", skip_serializing_if = "is_any_slope")]
+    #[reflect(default = "any_slope")]
     pub slope_degrees: [f32; 2],
     /// The ground's height it grows between, in metres: anywhere when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
     pub height: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[reflect(default)]
     pub cluster: Option<Cluster>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[reflect(default)]
     pub avoid: Vec<Avoid>,
     /// Its plants' scales, from and to, within [`MIN_SCALE`] and [`MAX_SCALE`]: 1 by default.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
+    #[reflect(default = "unit_scale")]
     pub scale: [f32; 2],
     /// Moves where its plants stand, never their IDs.
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[reflect(default)]
     pub seed: u32,
 }
 

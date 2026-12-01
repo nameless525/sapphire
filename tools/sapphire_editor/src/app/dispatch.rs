@@ -472,6 +472,17 @@ impl Editor {
                 Err(why) => self.refuse(why),
             },
             Command::AddWeatherRegion { name, state, at } => self.add_weather_region(name, state, *at),
+            Command::FoliageCell(cell) => self.foliage_cell(*cell),
+            Command::FoliageStroke { kind, from, to, radius, density } => {
+                let stroke = sapphire_zone::foliage::edit::Stroke {
+                    from: *from,
+                    to: *to,
+                    radius: *radius,
+                    density: *density,
+                };
+                self.foliage_stroke(kind, &stroke);
+            }
+            Command::AddFoliageRule { name, kind } => self.add_foliage_rule(name, kind),
             Command::PlayInViewport(script) => self.play_in_viewport(script.clone()),
             Command::StopViewport => self.viewport.stop_playing(),
             Command::PlayInGame(target) => self.play_in_game(target),

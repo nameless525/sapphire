@@ -22,6 +22,7 @@ mod cvars;
 mod device;
 mod dispatch;
 mod effects;
+mod foliage;
 mod graph;
 mod in_game;
 mod inspector;
@@ -254,6 +255,8 @@ pub struct Editor {
     effects: effects::EffectsPanel,
     /// The weather pane's scrub through a day, what it follows and what it has hold of (M6 Y8).
     weather: weather::WeatherPanel,
+    /// The foliage pane's cell and the plan it shows (M6 G7).
+    foliage: foliage::FoliagePanel,
     /// The audio pane's list and its slot (M6 T18).
     audio: audio::AudioPanel,
     /// The graph pane's graph, its canvas and what plays in it (M6 T17b).
@@ -446,6 +449,7 @@ impl Editor {
             materials: materials::MaterialsPanel::default(),
             effects: effects::EffectsPanel::default(),
             weather: weather::WeatherPanel::default(),
+            foliage: foliage::FoliagePanel::default(),
             audio: audio::AudioPanel::default(),
             graph: graph::GraphPanel::default(),
             now: 0.0,
@@ -660,6 +664,7 @@ impl Editor {
                 | Kind::Ramp
                 | Kind::Material
                 | Kind::Weather
+                | Kind::Foliage
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
@@ -684,6 +689,7 @@ impl Editor {
             Kind::Graph => self.show_graph(id, path),
             Kind::Effects => self.shell.open(Pane::Effects),
             Kind::Weather => self.shell.open(Pane::Weather),
+            Kind::Foliage => self.shell.open(Pane::Foliage),
             _ => {}
         }
         self.refresh_problems();
@@ -777,14 +783,17 @@ impl Editor {
             return;
         }
         let offered = self.journal.as_ref().and_then(|journal| journal.offer(path));
-        let Some(entry) = offered.map(|offer| offer.entry.clone()) else {
+        let Some(offer) = offered.cloned() else {
             self.refuse(format!("the journal offers nothing of {}", path.display()));
             return;
         };
+        let entry = offer.entry.clone();
+        // A binary document's entry (M6 G7: a foliage tile) is its bytes, beside it, taken back by its kind.
+        let binary = sapphire_document::BinaryKind::of(&entry.path);
         // A graph's layout has no kind: it opens beside its graph, and is taken back as a layout, then as any
         // document is, its entry going once this session's journal holds it.
         let layout = sapphire_document::graph_layout::is_layout(&entry.path);
-        let kind = if layout {
+        let kind = if layout || binary.is_some() {
             None
         } else {
             // By the entry's own text, not the file's: the file may have moved, or gone, since.
@@ -796,18 +805,21 @@ impl Editor {
             Some(kind)
         };
         self.add_roots_around(&entry.path, true);
-        let recovered = match kind {
-            Some(kind) => kind.recover(&mut self.documents, &entry),
-            None => {
+        let recovered = match (kind, binary) {
+            (Some(kind), _) => kind.recover(&mut self.documents, &entry).map_err(|error| error.to_string()),
+            (None, Some(binary)) => offer.bytes().and_then(|bytes| {
+                self.documents.recover_binary(&entry, bytes, binary).map_err(|error| error.to_string())
+            }),
+            (None, None) => {
                 use sapphire_document::graph_layout::{GraphLayout, schema};
                 let registry = std::sync::Arc::new(sapphire_document::registry_of::<GraphLayout>());
-                self.documents.recover(&entry, schema(), registry)
+                self.documents.recover(&entry, schema(), registry).map_err(|error| error.to_string())
             }
         };
         let noticed = match recovered {
             Ok(noticed) => noticed,
             Err(error) => {
-                self.refuse(error.to_string());
+                self.refuse(error);
                 return;
             }
         };
@@ -824,6 +836,8 @@ impl Editor {
         });
         match kind {
             Some(kind) => self.opened(entry.id, &now, kind),
+            // A tile has no pane: its foliage document does, if one open names it (M6 G7).
+            None if binary.is_some() => self.go_to(self.foliage_naming(entry.id).unwrap_or(entry.id)),
             None => self.go_to(entry.id),
         }
         self.say_noticed(noticed);
@@ -890,7 +904,10 @@ impl Editor {
             return;
         }
         let Some(id) = self.current else { return };
-        if self.closes_with(id).iter().any(|document| self.documents.is_dirty(*document)) {
+        // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits.
+        let closes = self.closes_with(id);
+        let tiles: Vec<AssetId> = closes.iter().flat_map(|document| self.foliage_tiles(*document)).collect();
+        if closes.iter().chain(&tiles).any(|document| self.documents.is_dirty(*document)) {
             self.closing = Some(id);
         } else {
             self.close(id);
@@ -955,6 +972,15 @@ impl Editor {
         stays
     }
 
+    /// Whether the title says unsaved (its `*`): what's being typed, or edits in anything Save writes, the current
+    /// document, a zone's open layers and what their steps moved (M6 T8b), and a foliage document's tiles (M6 G7).
+    /// So the title and Save agree: a stroke into tiles the document already names is a step of the tiles alone.
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        let saves = self.current.map(|id| self.saves_with(id)).unwrap_or_default();
+        self.typed.is_some() || saves.iter().any(|document| self.documents.is_dirty(*document))
+    }
+
     /// What the close the top bar asks about says besides that there are edits unsaved (M6 T8b): each document a
     /// step joined to the zone that stays open, with its edits, by its file's name.
     #[must_use]
@@ -984,7 +1010,14 @@ impl Editor {
 
     fn close_one(&mut self, id: AssetId) {
         self.closing = None;
+        // A foliage document's tiles have no pane of their own: they go with it, unless another open names them.
+        let tiles = self.foliage_tiles(id);
         self.documents.close(id);
+        for tile in tiles {
+            if self.foliage_naming(tile).is_none() {
+                self.documents.close(tile);
+            }
+        }
         self.selection.retain(|object| object.document != id);
         self.screen.forget(id);
         if self.moves == Some(id) {
@@ -1546,7 +1579,9 @@ impl Editor {
     }
 
     /// What a save of `id` writes, `id` first (M6 T8b): each dirty document of its zone's family, then each
-    /// dirty one their steps joined.
+    /// dirty one their steps joined, then each dirty open tile any of those names (M6 G7), since a stroke into
+    /// tiles a foliage document names already is a step of the tiles alone. Save and Save and close both go by
+    /// it, all or none.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
         let family = self.family_of(id);
         let mut saves = vec![id];
@@ -1554,6 +1589,12 @@ impl Editor {
         for document in family.iter().copied().chain(joined.collect::<Vec<_>>()) {
             if document != id && self.documents.is_dirty(document) && !saves.contains(&document) {
                 saves.push(document);
+            }
+        }
+        let tiles: Vec<AssetId> = saves.iter().flat_map(|document| self.foliage_tiles(*document)).collect();
+        for tile in tiles {
+            if self.documents.is_dirty(tile) && !saves.contains(&tile) {
+                saves.push(tile);
             }
         }
         saves
@@ -2188,6 +2229,12 @@ impl PaneUi for Editor {
                     .id_salt("weather")
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.weather_panel(ui));
+            }
+            Pane::Foliage => {
+                egui::ScrollArea::vertical()
+                    .id_salt("foliage")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.foliage_panel(ui));
             }
             Pane::Cvars => self.cvars_panel(ui),
             Pane::Device => {

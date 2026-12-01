@@ -311,8 +311,9 @@ pub(super) struct ZonePanel {
     /// The layers the current zone names that were tried and wouldn't open (M6 T8b), by the zone and as it names
     /// them: not tried again every frame, only once the zone names another.
     unopened: (Option<AssetId>, Vec<String>),
-    /// The newest step each open zone's family (the zone and its open layers) held when [`Editor::settle_history`]
-    /// last looked (M6 T8b): a step newer than it is one taken since.
+    /// The newest step each open zone's family (the zone and its open layers, M6 T8b) and each open foliage
+    /// document's (it and its open tiles, M6 G7) held when [`Editor::settle_history`] last looked: a step newer than
+    /// it is one taken since.
     seen: HashMap<AssetId, StepId>,
     /// No marks, handed to the viewport while there are none, so a frame makes no new list.
     no_marks: Arc<Vec<RefusalMark>>,
@@ -733,9 +734,26 @@ impl Editor {
         std::iter::once(zone).chain(layers.into_iter().filter_map(|(_, _, open)| open)).collect()
     }
 
+    /// The documents that keep one history with `id`: its zone's family ([`Self::family_of`], M6 T8b), and each
+    /// member's open foliage tiles (M6 G7), since a stroke into tiles a foliage document names already is a step of
+    /// the tiles alone. A tile's are those of the open foliage document naming it, as recovery can leave a tile
+    /// current. `[id]` for a document that shares its history with none.
+    pub(super) fn history_members(&self, id: AssetId) -> Vec<AssetId> {
+        let id = self.foliage_naming(id).unwrap_or(id);
+        let mut members = self.family_of(id);
+        let tiles: Vec<AssetId> = members.iter().flat_map(|member| self.foliage_tiles(*member)).collect();
+        for tile in tiles {
+            if !members.contains(&tile) {
+                members.push(tile);
+            }
+        }
+        members
+    }
+
     /// The document whose step an undo (or, `redo`, a redo) from `id` takes, as things stand: `id` itself, unless
-    /// it's a zone or a layer of one with layers open (M6 T8b), when it's whichever of the zone and its open layers
-    /// has the newest step to undo (the oldest to redo). What the top bar names and enables its buttons by;
+    /// it shares its history ([`Self::history_members`]: a zone or a layer of one with layers open, M6 T8b; a
+    /// foliage document or its tile with tiles open, M6 G7), when it's whichever member has the newest step to undo
+    /// (the oldest to redo). What the top bar names and enables its buttons by;
     /// [`Self::history_of`] is what an undo or a redo goes by.
     pub(super) fn history_target(&self, id: AssetId, redo: bool) -> AssetId {
         // A gesture under way that has changed its document is the newest step there is, though it has no ID yet:
@@ -743,7 +761,7 @@ impl Editor {
         if !redo && let Some(moving) = self.moving_member(id) {
             return moving;
         }
-        let steps = self.family_of(id).into_iter().filter_map(|document| {
+        let steps = self.history_members(id).into_iter().filter_map(|document| {
             let file = self.documents.file(document)?;
             Some((if redo { file.redo_id() } else { file.undo_id() }?, document))
         });
@@ -751,9 +769,9 @@ impl Editor {
         chosen.map_or(id, |(_, document)| document)
     }
 
-    /// The member of `id`'s family with a gesture under way that has changed it, if one has.
+    /// The member of `id`'s history with a gesture under way that has changed it, if one has.
     fn moving_member(&self, id: AssetId) -> Option<AssetId> {
-        self.family_of(id).into_iter().find(|document| {
+        self.history_members(id).into_iter().find(|document| {
             self.documents.file(*document).is_some_and(|file| {
                 file.in_gesture() && file.undo_id().is_none() && file.undo_label().is_some()
             })
@@ -777,7 +795,7 @@ impl Editor {
     /// [`Self::history_target`], a gesture under way ended first and its step settled into the family's history
     /// ([`Self::settle_history`]), so an undo mid-drag takes the drag back, wherever it went.
     pub(super) fn history_of(&mut self, id: AssetId, redo: bool) -> AssetId {
-        if self.family_of(id).len() < 2 {
+        if self.history_members(id).len() < 2 {
             return id;
         }
         self.documents.end_gesture();
@@ -785,17 +803,22 @@ impl Editor {
         self.history_target(id, redo)
     }
 
-    /// Keeps each open zone and its open layers one history (M6 T8b): a step any of them has taken since this last
-    /// looked, a step no document of the family has held before, lets go of every other member's redo at once, as
-    /// a new step lets go of its own document's. An undo, then an edit of the zone, leaves nothing to redo in a
-    /// layer either, from any of them. A step a change on disk made is a new step as any other. Run after each
-    /// command and each frame's follow, and before an undo or a redo chooses.
+    /// Keeps each open zone and its open layers one history (M6 T8b), and each open foliage document and its open tiles
+    /// (M6 G7), the members of [`Self::history_members`]: a step any of them has taken since this last looked, a step
+    /// no member has held before, lets go of every other member's redo at once, as a new step lets go of its own
+    /// document's. An undo, then an edit of the zone, leaves nothing to redo in a layer either, from any of them; a
+    /// stroke undone, then a rule's edit, leaves nothing to redo in a tile. A step a change on disk made is a new step
+    /// as any other. Run after each command and each frame's follow, and before an undo or a redo chooses.
     pub(super) fn settle_history(&mut self) {
-        let zones: Vec<AssetId> =
-            self.documents.ids().filter(|id| self.documents.get::<ZoneDocument>(*id).is_some()).collect();
+        let zones: Vec<AssetId> = (self.documents.ids())
+            .filter(|id| {
+                self.documents.get::<ZoneDocument>(*id).is_some()
+                    || self.documents.get::<sapphire_zone::FoliageDocument>(*id).is_some()
+            })
+            .collect();
         self.zone.seen.retain(|zone, _| zones.contains(zone));
         for zone in zones {
-            let family = self.family_of(zone);
+            let family = self.history_members(zone);
             let tops: Vec<(AssetId, Option<StepId>, Option<StepId>)> = (family.iter())
                 .filter_map(|document| {
                     let file = self.documents.file(*document)?;

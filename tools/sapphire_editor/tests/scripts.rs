@@ -28,6 +28,7 @@ use sapphire_stage::scene::TownLook;
 use sapphire_time::Stopwatch;
 
 mod audition_cook;
+mod foliage_cook;
 mod refusing_cook;
 
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
@@ -3372,6 +3373,99 @@ mod panes {
         run(&mut editor, &dir, r#"SetProperty(path: "states[1].wind?.strength", value: "1.2"), Save"#);
         assert_same(&file(&path), PRESETS, "edited back and saved");
     }
+
+    /// The grove of `foliage_cook` in `dir`, cooked if `cooked`, open on the foliage pane, for the foliage pane's
+    /// twins (M6 G7).
+    fn on_the_grove(dir: &TestDir, cooked: bool) -> (Editor, foliage_cook::Grove) {
+        let grove = foliage_cook::Grove::new(&dir.0);
+        if cooked {
+            grove.cook();
+        }
+        let mut editor = foliage_cook::editor(&grove);
+        run(&mut editor, dir, "OpenPane(Foliage)");
+        (editor, grove)
+    }
+
+    /// The twin of a rule's density typed on the foliage pane: one step.
+    #[test]
+    fn a_foliage_rules_density_typed_is_one_step_of_undo() {
+        let dir = TestDir::new("foliage_density");
+        let (mut editor, _grove) = on_the_grove(&dir, false);
+        run(&mut editor, &dir, r#"SetProperty(path: "rules[1].per_100m2", value: "12.0")"#);
+        let typed = foliage_cook::GROVE.replacen("per_100m2: 20.0", "per_100m2: 12.0", 1);
+        assert_same(&text_of(&editor), &typed, "typed");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "one step");
+    }
+
+    /// The twin of a rule added on the foliage pane and taken out: a step each.
+    #[test]
+    fn a_foliage_rule_added_and_removed_is_a_step_each() {
+        let dir = TestDir::new("foliage_rule");
+        let (mut editor, _grove) = on_the_grove(&dir, false);
+        run(&mut editor, &dir, r#"AddFoliageRule(name: "rule 3", kind: "oak")"#);
+        let added = text_of(&editor);
+        assert!(added.contains("name: \"rule 3\""), "{added}");
+        let why = refused(&mut editor, r#"AddFoliageRule(name: "rule 3", kind: "oak")"#);
+        assert!(why.contains("called \"rule 3\" already"), "{why}");
+        let why = refused(&mut editor, r#"AddFoliageRule(name: "rule 4", kind: "birch")"#);
+        assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
+        run(&mut editor, &dir, r#"RemoveEntry("rules[2]")"#);
+        assert!(!text_of(&editor).contains("rule 3"));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &added, "the removal, one step");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "the rule, another");
+    }
+
+    /// The twin of a cell picked on the foliage pane: its plan is the cooked set's, read back.
+    #[test]
+    fn a_cell_picked_on_the_foliage_pane_shows_its_cooked_plan() {
+        let dir = TestDir::new("foliage_cell");
+        let (mut editor, grove) = on_the_grove(&dir, true);
+        run(&mut editor, &dir, "FoliageCell(Some((0, 0)))");
+        draw(&mut editor);
+        let (shown, cell, _) =
+            editor.foliage_plan().unwrap_or_else(|| panic!("{:?}", editor.foliage_trouble()));
+        assert_eq!([cell.x, cell.z], [0, 0]);
+        assert!(
+            shown == &foliage_cook::plan_of(&grove, cell, shown.size),
+            "the pane's plan is the cooked set's"
+        );
+    }
+
+    /// The twin of a stroke dragged on the foliage plan: one step across the document and its new tile.
+    #[test]
+    fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
+        let dir = TestDir::new("foliage_stroke");
+        let (mut editor, _grove) = on_the_grove(&dir, true);
+        let stroke =
+            r#"FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (24.0, 16.0), radius: 4.0, density: 0)"#;
+        run(&mut editor, &dir, stroke);
+        let stroked = text_of(&editor);
+        let tiles = foliage_cook::tiles_of(&stroked);
+        assert_eq!(tiles.iter().map(|(cell, _)| *cell).collect::<Vec<_>>(), [[0, 0]]);
+        let tile = tiles[0].1;
+        let bytes =
+            |editor: &Editor| editor.documents().binary(tile).expect("the tile open").bytes().to_vec();
+        let painted = bytes(&editor);
+        let fresh = sapphire_zone::foliage::edit::new_tile(
+            foliage_cook::GRID,
+            sapphire_zone::grid::CellCoord { x: 0, z: 0 },
+        );
+        assert_ne!(painted, fresh, "painted");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), foliage_cook::GROVE, "one step");
+        assert_eq!(bytes(&editor), fresh, "the tile too");
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &stroked, "redone");
+        assert_eq!(bytes(&editor), painted, "the tile too");
+        let why = refused(
+            &mut editor,
+            r#"FoliageStroke(kind: "birch", from: (0.0, 0.0), to: (1.0, 0.0), radius: 2.0, density: 0)"#,
+        );
+        assert!(why.contains("`birch` isn't one of the document's kinds"), "{why}");
+    }
 }
 
 /// The look pane (M6 T15a): a day's and a light rig library's edits, each one step of undo, a partial day's, and
@@ -5059,5 +5153,368 @@ mod audition {
         run(&mut editor, &dir, "WatchDeviceAudio(false)");
         assert!(editor.link().device_audio().is_none(), "its figures go");
         drop(device);
+    }
+}
+
+/// Foliage strokes and the foliage pane (M6 G7), in commands, with no window: a rule's edit and two strokes, each a
+/// step, every file's bytes through undo and redo, saved and cooked twice to the same sets, and the pane's plan as a
+/// `--run … --capture` of the editor's binary draws it.
+mod foliage {
+    use std::collections::BTreeMap;
+
+    use sapphire_zone::foliage::edit;
+    use sapphire_zone::grid::CellCoord;
+
+    use super::foliage_cook::{GRID, GROVE, Grove, StandIn, editor as on_the_grove, plan_of, tiles_of};
+    use super::*;
+
+    /// The rule's edit and the two strokes: the ferns struck out of a clearing, then brought back to half in part of
+    /// it, each one step.
+    const STEPS: [&str; 3] = [
+        r#"Begin("edit a foliage rule"), SetProperty(path: "rules[1].per_100m2", value: "16.0"), End"#,
+        r#"FoliageStroke(kind: "fern", from: (-20.0, -6.0), to: (6.0, -6.0), radius: 7.0, density: 0)"#,
+        r#"FoliageStroke(kind: "fern", from: (-8.0, -6.0), to: (-8.0, -6.0), radius: 6.0, density: 128)"#,
+    ];
+
+    /// The cell of a tile by its file's name, `grove.<x>.<z>.foliagetile`.
+    fn cell_of(path: &Path) -> CellCoord {
+        let name = path.file_name().and_then(|name| name.to_str()).expect("a name");
+        let parts: Vec<&str> = name.split('.').collect();
+        CellCoord { x: parts[1].parse().expect("x"), z: parts[2].parse().expect("z") }
+    }
+
+    /// Every file the editor holds, as bytes: the document's text and each tile's, a tile that isn't open yet as a
+    /// new one, every kind as its rules place it, which is what one is made as.
+    fn files(editor: &mut Editor, tiles: &[PathBuf]) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let documents = editor.documents();
+        for id in documents.ids() {
+            let path = documents.path(id).expect("a file").to_owned();
+            let bytes = match documents.binary(id) {
+                Some(binary) => binary.bytes().to_vec(),
+                None => documents.any(id).expect("open").text().as_bytes().to_vec(),
+            };
+            files.insert(path, bytes);
+        }
+        for tile in tiles {
+            files.entry(tile.clone()).or_insert_with(|| edit::new_tile(GRID, cell_of(tile)));
+        }
+        files
+    }
+
+    #[test]
+    fn a_scripted_foliage_edit_round_trips_every_files_bytes_and_cooks_the_same_twice() {
+        let dir = TestDir::new("foliage_round_trip");
+        let grove = Grove::new(&dir.0);
+        let before = grove.cook();
+        let mut editor = on_the_grove(&grove);
+        editor.cook_with(Box::new(StandIn(grove.clone())));
+        // Every tile the strokes make, so a state before one is made has it as it's made.
+        let mut seen = vec![files(&mut editor, &[])];
+        for step in STEPS {
+            run(&mut editor, &dir, step);
+            seen.push(files(&mut editor, &[]));
+        }
+        let tiles: Vec<PathBuf> = seen
+            .last()
+            .expect("the end")
+            .keys()
+            .filter(|path| path.extension().is_some_and(|e| e == "foliagetile"))
+            .cloned()
+            .collect();
+        assert_eq!(tiles.len(), 4, "the clearing crosses four cells: {tiles:?}");
+        let seen: Vec<_> = seen
+            .iter()
+            .map(|files| {
+                let mut files = files.clone();
+                for tile in &tiles {
+                    files.entry(tile.clone()).or_insert_with(|| edit::new_tile(GRID, cell_of(tile)));
+                }
+                files
+            })
+            .collect();
+        for at in (0..STEPS.len()).rev() {
+            run(&mut editor, &dir, "Undo");
+            assert!(files(&mut editor, &tiles) == seen[at], "undone to {at}: every file's bytes");
+        }
+        for (at, expected) in seen.iter().enumerate().skip(1) {
+            run(&mut editor, &dir, "Redo");
+            assert!(files(&mut editor, &tiles) == *expected, "redone to {at}: every file's bytes");
+        }
+
+        run(&mut editor, &dir, "SaveAll");
+        editor.finish_cooks();
+        assert_eq!(editor.cooks_landed(), 1, "{:?}", editor.notice());
+        for (path, bytes) in seen.last().expect("the end") {
+            assert!(&fs::read(path).expect("saved") == bytes, "{} saved as held", path.display());
+        }
+        let cook = sapphire_editor::cooked::Cook::open(&grove.cook).expect("the cook");
+        let cooked: BTreeMap<CellCoord, Vec<u8>> = before
+            .keys()
+            .map(|cell| (*cell, cook.read(Grove::set_id(*cell)).expect("reads").expect("its set").to_vec()))
+            .collect();
+        assert!(cooked == grove.cook(), "a second cook makes the same bytes");
+        let moved: Vec<_> =
+            cooked.iter().filter(|(cell, set)| before[cell] != **set).map(|(cell, _)| *cell).collect();
+        assert!(!moved.is_empty(), "the edits moved some cells");
+
+        // Undone whole and saved, the document is its bytes again; each tile the strokes made is left on disk,
+        // new, every kind as the rules place it, which cooks as no tile and the next stroke there takes up again.
+        for _ in STEPS {
+            run(&mut editor, &dir, "Undo");
+        }
+        run(&mut editor, &dir, "SaveAll");
+        assert_same(&file(&grove.foliage), GROVE, "undone and saved");
+        for tile in &tiles {
+            assert!(
+                fs::read(tile).expect("left") == edit::new_tile(GRID, cell_of(tile)),
+                "{} new",
+                tile.display()
+            );
+        }
+    }
+
+    /// The grove cooked, open, its cook the stand-in's.
+    fn cooked(dir: &TestDir) -> (Editor, Grove) {
+        let grove = Grove::new(&dir.0);
+        grove.cook();
+        let editor = on_the_grove(&grove);
+        (editor, grove)
+    }
+
+    /// Oaks struck out of cell (0, 0), and ferns out of another part of it.
+    const OAKS: &str =
+        r#"FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (24.0, 16.0), radius: 4.0, density: 0)"#;
+    const FERNS: &str =
+        r#"FoliageStroke(kind: "fern", from: (10.0, 10.0), to: (20.0, 10.0), radius: 3.0, density: 0)"#;
+    const FERNS_BACK: &str =
+        r#"FoliageStroke(kind: "fern", from: (12.0, 10.0), to: (12.0, 10.0), radius: 2.0, density: 255)"#;
+    const DENSITY: &str = r#"SetProperty(path: "rules[1].per_100m2", value: "12.0")"#;
+
+    /// The bytes of cell (0, 0)'s tile, as the editor holds it.
+    fn tile_bytes(editor: &Editor) -> Vec<u8> {
+        let (_, id) = tiles_of(&text_of(editor))[0];
+        editor.documents().binary(id).expect("open").bytes().to_vec()
+    }
+
+    /// A stroke undone leaves its new tile's file, which the same stroke again takes up rather than refusing: one
+    /// step, the tile back to new and painted, named again (review item 1).
+    #[test]
+    fn a_stroke_undone_and_stroked_again_takes_up_its_tile() {
+        let dir = TestDir::new("foliage_again");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        let (stroked, painted) = (text_of(&editor), tile_bytes(&editor));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), GROVE, "undone");
+        run(&mut editor, &dir, OAKS);
+        assert_same(&text_of(&editor), &stroked, "the same tile named again");
+        assert_eq!(tile_bytes(&editor), painted, "painted as before");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), GROVE, "one step");
+
+        // A new session, the tile's file still there from the last: taken up too.
+        run(&mut editor, &dir, "SaveAll");
+        let grove = Grove {
+            root: dir.0.join("content"),
+            cook: dir.0.join("cook"),
+            foliage: dir.0.join("content/g/grove.foliage.ron"),
+        };
+        let mut again = on_the_grove(&grove);
+        run(&mut again, &dir, OAKS);
+        assert_same(&text_of(&again), &stroked, "named again in a new session");
+        assert_eq!(tile_bytes(&again), painted);
+    }
+
+    /// A number typed while a stroke into a named tile is the newest step: undo takes the typing, and the stroke
+    /// stays (review item 2).
+    #[test]
+    fn undo_while_typing_takes_the_typing_not_an_older_stroke() {
+        let dir = TestDir::new("foliage_typing");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        run(&mut editor, &dir, FERNS);
+        let (stroked, ferns_out) = (text_of(&editor), tile_bytes(&editor));
+        run(&mut editor, &dir, &format!(r#"Begin("edit a foliage rule"), {DENSITY}, Undo"#));
+        assert_same(&text_of(&editor), &stroked, "the typing went");
+        assert_eq!(tile_bytes(&editor), ferns_out, "the stroke stayed");
+    }
+
+    /// A stroke refused part way, by a cell whose tile's place holds a file that isn't one, leaves the tile it made
+    /// in the cell before; the same stroke into that cell alone takes the file up, painted as a new tile would be,
+    /// and the file in the way is untouched (review item 1).
+    #[test]
+    fn a_stroke_refused_part_way_leaves_a_tile_the_next_takes_up() {
+        let dir = TestDir::new("foliage_refused");
+        let (mut editor, grove) = cooked(&dir);
+        let folder = grove.foliage.parent().expect("a folder").to_owned();
+        let (made, blocked) = (folder.join("grove.0.0.foliagetile"), folder.join("grove.1.0.foliagetile"));
+        fs::write(&blocked, b"not a tile").expect("in the way");
+        let across =
+            r#"FoliageStroke(kind: "oak", from: (8.0, 16.0), to: (40.0, 16.0), radius: 4.0, density: 0)"#;
+        refused(&mut editor, across);
+        assert_same(&text_of(&editor), GROVE, "refused whole");
+        let cell = CellCoord { x: 0, z: 0 };
+        assert!(fs::read(&made).expect("left") == edit::new_tile(GRID, cell), "left new");
+
+        run(&mut editor, &dir, OAKS);
+        let tiles = tiles_of(&text_of(&editor));
+        assert_eq!(tiles.len(), 1, "one tile named");
+        assert_eq!(editor.documents().path(tiles[0].1), Some(made.as_path()), "the file left, taken up");
+        let mut painted = edit::new_tile(GRID, cell);
+        let oaks = edit::Stroke { from: [8.0, 16.0], to: [24.0, 16.0], radius: 4.0, density: 0 };
+        let writes = edit::paint(&edit::StrokeTile::read(&painted).expect("reads"), GRID, "oak", &oaks);
+        edit::apply(&mut painted, &writes.expect("paints"));
+        assert_eq!(tile_bytes(&editor), painted, "painted as a new tile");
+        assert_eq!(fs::read(&blocked).expect("there"), b"not a tile");
+    }
+
+    /// A stroke into a tile the document already names, saved by Save and push (Cmd+S) rather than Save all,
+    /// writes the tile too: the step is the tile's alone, and a save of the document takes its tiles with it
+    /// (round 2 review item 1). Closed, the tiles go with the document.
+    #[test]
+    fn save_and_push_writes_the_tiles_a_stroke_painted() {
+        let dir = TestDir::new("foliage_save_push");
+        let (mut editor, grove) = cooked(&dir);
+        run(&mut editor, &dir, &format!("{OAKS}, SaveAll"));
+        let named = text_of(&editor);
+        let (_, id) = tiles_of(&named)[0];
+        let tile = editor.documents().path(id).expect("a file").to_owned();
+        run(&mut editor, &dir, &format!("{FERNS}, SaveAndPush"));
+        assert_same(&text_of(&editor), &named, "the document names the same tile");
+        let painted = tile_bytes(&editor);
+        assert_eq!(fs::read(&tile).expect("written"), painted, "the tile saved with its document");
+        assert!(!editor.documents().is_dirty(id));
+
+        // A stroke not saved: the title says so though the document itself is clean, closing asks, and Save and
+        // close writes the tile.
+        run(&mut editor, &dir, FERNS_BACK);
+        assert!(!editor.current().expect("a file").is_dirty(), "the stroke is the tile's alone");
+        assert!(editor.unsaved(), "the title's `*` is up for a stroke that is the tile's alone");
+        run(&mut editor, &dir, "Close");
+        let again = tile_bytes(&editor);
+        assert_ne!(again, painted);
+        run(&mut editor, &dir, "SaveAndClose");
+        assert_eq!(fs::read(&tile).expect("written"), again, "saved as the document closed");
+        assert!(editor.documents().binary(id).is_none(), "the tile went with its document");
+        assert_eq!(fs::read_to_string(&grove.foliage).expect("there"), named);
+    }
+
+    /// A tile file under the cell's name that holds strokes (here one the document named until its entry was taken
+    /// out) is never taken up and painted over: the stroke makes a new tile under a free name, and the old file
+    /// keeps its bytes (round 2 review item 4).
+    #[test]
+    fn a_tile_holding_strokes_is_not_taken_up_and_a_new_one_takes_a_free_name() {
+        let dir = TestDir::new("foliage_free_name");
+        let (mut editor, grove) = cooked(&dir);
+        run(&mut editor, &dir, &format!("{OAKS}, SaveAll"));
+        let folder = grove.foliage.parent().expect("a folder").to_owned();
+        let (first, second) = (folder.join("grove.0.0.foliagetile"), folder.join("grove.0.0.2.foliagetile"));
+        let painted = fs::read(&first).expect("saved");
+        run(&mut editor, &dir, &format!(r#"RemoveEntry("strokes[0]"), {FERNS}"#));
+        let tiles = tiles_of(&text_of(&editor));
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(editor.documents().path(tiles[0].1), Some(second.as_path()), "a free name");
+        run(&mut editor, &dir, "SaveAll");
+        assert_eq!(fs::read(&first).expect("there"), painted, "the old tile's strokes kept");
+        assert_ne!(fs::read(&second).expect("made"), edit::new_tile(GRID, CellCoord { x: 0, z: 0 }));
+    }
+
+    /// A stroke that would make more tiles than one stroke may is refused before any file is written (round 2
+    /// review item 8).
+    #[test]
+    fn a_stroke_making_too_many_tiles_is_refused_before_any_is_written() {
+        let dir = TestDir::new("foliage_too_many");
+        let (mut editor, grove) = cooked(&dir);
+        let wide = r#"FoliageStroke(kind: "fern", from: (-300.0, 0.0), to: (300.0, 0.0), radius: 200.0, density: 0)"#;
+        let why = refused(&mut editor, wide);
+        assert!(why.contains("more than 64 tiles"), "{why}");
+        let folder = grove.foliage.parent().expect("a folder");
+        let tiles = fs::read_dir(folder).expect("a folder").flatten();
+        assert_eq!(tiles.filter(|file| file.path().to_string_lossy().ends_with(".foliagetile")).count(), 0);
+    }
+
+    /// Across the document and its tiles, history is one line (review item 3): a step taken after an undo drops
+    /// what waited to be redone, in either order.
+    #[test]
+    fn a_new_step_drops_what_waited_across_the_document_and_its_tiles() {
+        // A stroke into a named tile undone, then a rule's edit: redo has nothing.
+        let dir = TestDir::new("foliage_line");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        let oaks_out = tile_bytes(&editor);
+        run(&mut editor, &dir, &format!("{FERNS}, Undo, {DENSITY}"));
+        let edited = text_of(&editor);
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &edited, "nothing to redo");
+        assert_eq!(tile_bytes(&editor), oaks_out, "the dropped stroke stays undone");
+        run(&mut editor, &dir, "Undo");
+        assert!(text_of(&editor).contains("per_100m2: 20.0"), "the edit, newest, goes first");
+        assert_eq!(tile_bytes(&editor), oaks_out);
+
+        // A rule's edit undone, then a stroke into a named tile: redo has nothing, and after the stroke's undo,
+        // redo brings the stroke back, not the edit.
+        let dir = TestDir::new("foliage_line_mirror");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        let named = text_of(&editor);
+        run(&mut editor, &dir, &format!("{DENSITY}, Undo, {FERNS}"));
+        let ferns_out = tile_bytes(&editor);
+        run(&mut editor, &dir, "Redo");
+        assert_same(&text_of(&editor), &named, "the edit isn't redone");
+        run(&mut editor, &dir, "Undo, Redo");
+        assert_same(&text_of(&editor), &named, "still not");
+        assert_eq!(tile_bytes(&editor), ferns_out, "the stroke is");
+    }
+
+    /// The pane's plan after a scripted edit and its cook is the plan drawn from the set read back from the packs,
+    /// byte for byte, and the same pixels a `--run … --capture` of the binary shows on the cook. The stage's 3D
+    /// preview isn't: that's G2a's drawing.
+    #[test]
+    fn the_foliage_plan_is_the_cooked_sets_and_the_captures() {
+        let dir = TestDir::new("foliage_capture");
+        let grove = Grove::new(&dir.0);
+        grove.cook();
+        let mut editor = on_the_grove(&grove);
+        editor.cook_with(Box::new(StandIn(grove.clone())));
+        for step in STEPS {
+            run(&mut editor, &dir, step);
+        }
+        run(&mut editor, &dir, "SaveAll, OpenPane(Foliage), FoliageCell(Some((-1, -1)))");
+        editor.finish_cooks();
+        draw(&mut editor);
+        let (shown, cell, _) =
+            editor.foliage_plan().unwrap_or_else(|| panic!("{:?}", editor.foliage_trouble()));
+        assert_eq!([cell.x, cell.z], [-1, -1]);
+        let shown = shown.clone();
+        assert!(shown == plan_of(&grove, cell, shown.size), "the pane's plan is the cooked set's");
+
+        let script = grove.foliage.with_file_name(format!("view{SCRIPT_SUFFIX}"));
+        fs::write(&script, "(version: 1, commands: [OpenPane(Foliage), FoliageCell(Some((-1, -1)))])")
+            .expect("a script");
+        let frame = dir.0.join("foliage.png");
+        let output = Process::new(env!("CARGO_BIN_EXE_sapphire_editor"))
+            .args(["grove.foliage.ron", "--run", &format!("view{SCRIPT_SUFFIX}"), "--capture"])
+            .arg(&frame)
+            .args(["--size", "1400x900", "--link", "127.0.0.1:9", "--content"])
+            .arg(&grove.cook)
+            .current_dir(grove.foliage.parent().expect("its folder"))
+            .output()
+            .expect("it runs");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let decoder =
+            png::Decoder::new(std::io::BufReader::new(fs::File::open(&frame).expect("the capture")));
+        let mut reader = decoder.read_info().expect("a png");
+        let mut buffer = vec![0; reader.output_buffer_size().expect("a size")];
+        let info = reader.next_frame(&mut buffer).expect("its pixels");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let (width, height) = (info.width as usize, info.height as usize);
+        let side = shown.size as usize;
+        let row = |y: usize, x: usize| &buffer[(y * width + x) * 4..(y * width + x + side) * 4];
+        let plan_row = |y: usize| &shown.rgba[y * side * 4..(y + 1) * side * 4];
+        let found = (0..=height - side)
+            .flat_map(|y| (0..=width - side).map(move |x| (x, y)))
+            .find(|&(x, y)| (0..side).all(|line| row(y + line, x) == plan_row(line)));
+        assert!(found.is_some(), "the capture shows the plan, pixel for pixel");
     }
 }

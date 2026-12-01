@@ -8,11 +8,7 @@ impl Editor {
         ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
             let name = self.current().map_or_else(|| "no file".to_owned(), |file| file.file_name());
-            // A zone and its open layers are unsaved while any of them is (M6 T8b), as Save saves them as one.
-            let family = self.current.map(|id| self.family_of(id)).unwrap_or_default();
-            let dirty =
-                self.typed.is_some() || family.iter().any(|document| self.documents.is_dirty(*document));
-            let title = if dirty { format!("{name} *") } else { name };
+            let title = if self.unsaved() { format!("{name} *") } else { name };
             ui.label(RichText::new(title).strong());
 
             let has_file = self.current.is_some();

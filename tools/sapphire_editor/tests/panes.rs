@@ -28,6 +28,7 @@ use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push, list_cvars, set_cva
 use sapphire_moves::MoveSetDocument;
 use sapphire_time::Stopwatch;
 
+mod foliage_cook;
 mod refusing_cook;
 
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
@@ -3027,4 +3028,120 @@ fn a_click_on_the_weather_day_scrubs_to_its_hour() {
         "the stage shows the scrub"
     );
     assert_eq!(text_of(&harness), PRESETS, "scrubbing edits nothing");
+}
+
+/// The grove of `foliage_cook` in `dir`, cooked if `cooked`, open on the foliage pane.
+fn on_the_grove(dir: &TestDir, cooked: bool) -> (Harness<'static, Editor>, foliage_cook::Grove) {
+    let grove = foliage_cook::Grove::new(&dir.0);
+    if cooked {
+        grove.cook();
+    }
+    let editor = foliage_cook::editor(&grove);
+    let mut harness = Harness::builder()
+        .with_size((1400.0, 900.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), editor);
+    harness.state_mut().run(Command::OpenPane(Pane::Foliage)).expect("the foliage pane");
+    harness.run_steps(3);
+    (harness, grove)
+}
+
+/// A rule's density typed on the foliage pane is one step of undo (M6 G7).
+#[test]
+fn a_foliage_rules_density_typed_is_one_step_of_undo() {
+    let dir = TestDir::new("foliage_density");
+    let (mut harness, _grove) = on_the_grove(&dir, false);
+    type_beside(&mut harness, "ferns (fern)", "12");
+    let typed = foliage_cook::GROVE.replacen("per_100m2: 20.0", "per_100m2: 12.0", 1);
+    assert_eq!(text_of(&harness), typed, "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "one step");
+}
+
+/// A rule added on the foliage pane and taken out again is a step of undo each (M6 G7).
+#[test]
+fn a_foliage_rule_added_and_removed_is_a_step_each() {
+    let dir = TestDir::new("foliage_rule");
+    let (mut harness, _grove) = on_the_grove(&dir, false);
+    press(&mut harness, "Add a rule");
+    let added = text_of(&harness);
+    assert!(added.contains("name: \"rule 3\""), "{:?}", harness.state().notice());
+    bring(&mut harness, "rule 3 (oak)");
+    beside(&harness, "rule 3 (oak)", Role::Button).click();
+    harness.run_steps(2);
+    assert!(!text_of(&harness).contains("rule 3"), "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), added, "the removal, one step");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "the rule, another");
+}
+
+/// A cell picked on the foliage pane shows its plan: the cooked set read back from the packs and drawn, which the
+/// pane's is byte for byte (M6 G7).
+#[test]
+fn a_cell_picked_on_the_foliage_pane_shows_its_cooked_plan() {
+    let dir = TestDir::new("foliage_cell");
+    let (mut harness, grove) = on_the_grove(&dir, true);
+    let (_, first, _) = harness
+        .state()
+        .foliage_plan()
+        .unwrap_or_else(|| panic!("a plan: {:?}", harness.state().foliage_trouble()));
+    assert_eq!([first.x, first.z], [-2, -2], "the cook's first cell");
+    harness.get(By::new().role(Role::ComboBox).value("cell (-2, -2)")).click();
+    harness.run_steps(2);
+    press(&mut harness, "cell (0, 0)");
+    let (shown, cell, drawn) = harness.state().foliage_plan().expect("a plan");
+    assert_eq!([cell.x, cell.z], [0, 0]);
+    assert!(drawn.is_some(), "drawn");
+    let expected = foliage_cook::plan_of(&grove, cell, shown.size);
+    assert!(shown == &expected, "the pane's plan is the cooked set's");
+    assert!(expected.rgba.chunks(4).any(|pixel| pixel[..3] != [34, 40, 36]), "it shows plants");
+}
+
+/// A drag across the foliage plan is a stroke: one step of undo across the document and the tile it made, which
+/// takes both back (M6 G7).
+#[test]
+fn a_stroke_dragged_on_the_foliage_plan_is_one_step_of_undo() {
+    let dir = TestDir::new("foliage_stroke");
+    let (mut harness, _grove) = on_the_grove(&dir, true);
+    harness.state_mut().run(Command::FoliageCell(Some([0, 0]))).expect("a cell");
+    harness.run_steps(3);
+    let (_, _, drawn) = harness.state().foliage_plan().expect("a plan");
+    let plan = drawn.expect("drawn");
+    let from = egui::pos2(plan.left() + plan.width() * 0.25, plan.center().y);
+    let to = egui::pos2(plan.left() + plan.width() * 0.75, plan.center().y);
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.drop_at(to);
+    harness.run_steps(2);
+    let stroked = text_of(&harness);
+    let tiles = foliage_cook::tiles_of(&stroked);
+    assert_eq!(
+        tiles.iter().map(|(cell, _)| *cell).collect::<Vec<_>>(),
+        [[0, 0]],
+        "{:?}",
+        harness.state().notice()
+    );
+    let tile = tiles[0].1;
+    let bytes = |harness: &Harness<'static, Editor>| {
+        harness.state().documents().binary(tile).expect("the tile open").bytes().to_vec()
+    };
+    let painted = bytes(&harness);
+    let fresh = sapphire_zone::foliage::edit::new_tile(
+        foliage_cook::GRID,
+        sapphire_zone::grid::CellCoord { x: 0, z: 0 },
+    );
+    assert_ne!(painted, fresh, "painted");
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), foliage_cook::GROVE, "one step");
+    assert_eq!(bytes(&harness), fresh, "the tile too");
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), stroked, "redone");
+    assert_eq!(bytes(&harness), painted, "the tile too");
 }

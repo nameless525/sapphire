@@ -304,6 +304,17 @@ pub enum Command {
     /// Adds a weather region to the current zone's plan, a sphere of 4 m about `at`, with a state of its library:
     /// one step of undo. Refused for a name it has, and with no plan.
     AddWeatherRegion { name: String, state: String, at: [f32; 3] },
+    /// Shows a cell's plan in the foliage pane (M6 G7), drawn from the set the last cook made of it, by its `[x, z]`
+    /// on the zone's grid; or the first cell the cook has.
+    FoliageCell(Option<[i32; 2]>),
+    /// Strokes a kind of the current foliage document across the ground (M6 G7): a capsule `from` and `to` in X and
+    /// Z, `radius` metres wide, setting the kind to `density` of what its rules place there (255 as they place, 0
+    /// none). One step of undo across the document and every tile it touches; a cell with no tile gets one, beside
+    /// the document. The zone's grid is the cook's, so it needs a cook of the zone naming the document.
+    FoliageStroke { kind: String, from: [f32; 2], to: [f32; 2], radius: f32, density: u8 },
+    /// Adds a rule to the current foliage document placing `kind` on its first layer, at one plant a hundred square
+    /// metres and 2 m apart: one step of undo. Refused for a name a rule or grass has, or a kind it hasn't.
+    AddFoliageRule { name: String, kind: String },
     /// Plays the documents in the viewport, by a script of the game's if one's named, or by the keys.
     PlayInViewport(Option<String>),
     /// Stops what the viewport plays.
@@ -545,6 +556,9 @@ impl Command {
             Self::WeatherStand(_) => "WeatherStand",
             Self::WeatherDay(_) => "WeatherDay",
             Self::AddWeatherRegion { .. } => "AddWeatherRegion",
+            Self::FoliageCell(_) => "FoliageCell",
+            Self::FoliageStroke { .. } => "FoliageStroke",
+            Self::AddFoliageRule { .. } => "AddFoliageRule",
             Self::PlayInViewport(_) => "PlayInViewport",
             Self::StopViewport => "StopViewport",
             Self::PlayInGame(_) => "PlayInGame",
@@ -741,6 +755,11 @@ const COMMANDS: &[Registered] = registry! {
     "WeatherDay", "WeatherDay(1440.0)", None, "Sets the seconds of world time in the weather pane's day";
     "AddWeatherRegion", r#"AddWeatherRegion(name: "drizzle", state: "rain", at: (0.0, 0.0, 0.0))"#, None,
         "Adds a weather region to the zone's plan";
+    "FoliageCell", "FoliageCell(Some((0, 0)))", None, "Shows a cell's cooked plants in the foliage pane";
+    "FoliageStroke",
+        r#"FoliageStroke(kind: "fern", from: (0.0, 0.0), to: (8.0, 0.0), radius: 3.0, density: 0)"#, None,
+        "Strokes a kind of the foliage thinner or back toward what its rules place";
+    "AddFoliageRule", r#"AddFoliageRule(name: "ferns", kind: "fern")"#, None, "Adds a rule to the foliage";
     "PlayInViewport", "PlayInViewport(None)", None, "Plays the documents in the viewport";
     "StopViewport", "StopViewport", None, "Stops what the viewport plays";
     "PlayInGame", r#"PlayInGame(Arena(script: "attempts"))"#, None,

@@ -1,0 +1,409 @@
+//! The foliage pane (M6 G7): the current foliage document's kinds, layers and rules, a cell's plan as the last cook
+//! placed it ([`crate::foliage::plan`]), and its strokes.
+//!
+//! Every edit is the document's: a rule's numbers by [`Command::Begin`], [`Command::SetProperty`] and [`Command::End`],
+//! a rule added by [`Command::AddFoliageRule`] and taken out by [`Command::RemoveEntry`], each one step of undo, and
+//! every other field in Properties beside it. A stroke is [`Command::FoliageStroke`], one step across the document and
+//! its tiles, which undo and redo take as one with the document's own steps ([`Editor::history_members`]), and which a
+//! save and a close of the document take with it. A drag across the plan is a stroke from where it began to where it
+//! ended (a click, one where it landed), of the kind, radius and density the row above the plan picks. The plan shows
+//! the cook: what's saved and cooked, not what's being edited, so a stroke shows once a save's cook lands. Which cell
+//! it shows is [`Command::FoliageCell`].
+//!
+//! Joins later: G4's palettes, W16's and G2b's impostors and G3's proxies as previews beside the plan, T13b's brush
+//! for a stroke drawn on the viewport, and G2a's drawing for a 3D preview on the stage.
+
+use egui::{Color32, RichText, Sense, Ui, vec2};
+use sapphire_assets::AssetId;
+use sapphire_document::{Document, PropertyPath, Refused};
+use sapphire_zone::foliage::FoliageModel;
+use sapphire_zone::foliage::edit::Stroke;
+use sapphire_zone::grid::CellCoord;
+use sapphire_zone::{FoliageDocument, ScatterSet};
+
+use super::Editor;
+use crate::commands::Command;
+use crate::cooked::Cook;
+use crate::foliage::{CookedFoliage, PLAN_SIZE, Plan, kind_colour, plan, stroke};
+
+/// The pane's state: the cell it shows, and what it last read of the cook.
+#[derive(Default)]
+pub(super) struct FoliagePanel {
+    /// The cell picked, if one has been: else the first the cook has.
+    cell: Option<CellCoord>,
+    /// The cook, opened once a landing.
+    cook: Option<(u64, Result<Cook, String>)>,
+    shown: Option<Shown>,
+    /// The plan's texture, and the context it's in: a capture draws in a context of its own.
+    texture: Option<(egui::Context, egui::TextureHandle)>,
+    /// Where the plan was last drawn, in points.
+    drawn: Option<egui::Rect>,
+    /// What a stroke on the plan paints: a kind by name (else the first), its radius and density.
+    brush: Brush,
+    /// Where on the ground a drag across the plan began, in X and Z.
+    stroking: Option<[f32; 2]>,
+}
+
+#[derive(Debug)]
+struct Brush {
+    kind: Option<String>,
+    radius: f32,
+    density: u8,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self { kind: None, radius: 4.0, density: 0 }
+    }
+}
+
+impl std::fmt::Debug for FoliagePanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FoliagePanel").field("cell", &self.cell).field("drawn", &self.drawn).finish()
+    }
+}
+
+/// What the plan was made from, so it's made again only when one moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key {
+    foliage: AssetId,
+    landed: u64,
+    cell: Option<CellCoord>,
+    revision: u64,
+    size: u32,
+}
+
+/// What the cook made of the document, and the plan of the cell shown.
+#[derive(Debug)]
+struct Shown {
+    key: Key,
+    made: Result<Made, String>,
+    /// The plan isn't on its texture yet.
+    fresh: bool,
+}
+
+#[derive(Debug)]
+struct Made {
+    cooked: CookedFoliage,
+    cell: CellCoord,
+    plan: Plan,
+}
+
+/// What a drag of a rule's number is in the history.
+const EDIT_RULE: &str = "edit a foliage rule";
+
+impl Editor {
+    /// The plan the foliage pane shows and where it was last drawn, in points, if it shows one (M6 G7).
+    #[must_use]
+    pub fn foliage_plan(&self) -> Option<(&Plan, CellCoord, Option<egui::Rect>)> {
+        let made = self.foliage.shown.as_ref()?.made.as_ref().ok()?;
+        Some((&made.plan, made.cell, self.foliage.drawn))
+    }
+
+    /// Why the foliage pane shows no plan, if it shows none.
+    #[must_use]
+    pub fn foliage_trouble(&self) -> Option<&str> {
+        self.foliage.shown.as_ref()?.made.as_ref().err().map(String::as_str)
+    }
+
+    /// The current document, if it's a foliage document.
+    fn current_foliage(&self) -> Option<AssetId> {
+        self.current.filter(|id| self.documents.get::<FoliageDocument>(*id).is_some())
+    }
+
+    /// The open tiles foliage document `id` names, by its last text that read: none for any other document. They
+    /// keep one history with it ([`Self::history_members`]), save with it (`saves_with`) and close with it
+    /// (`close_one`, unless another open document names them).
+    pub(super) fn foliage_tiles(&self, id: AssetId) -> Vec<AssetId> {
+        let Some(document) = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good) else {
+            return Vec::new();
+        };
+        let named = document.strokes.iter().map(|entry| entry.tile);
+        named.filter(|tile| self.documents.binary(*tile).is_some()).collect()
+    }
+
+    /// The open foliage document naming tile `tile`, if one does.
+    pub(super) fn foliage_naming(&self, tile: AssetId) -> Option<AssetId> {
+        self.documents.binary(tile)?;
+        self.documents.ids().find(|id| self.foliage_tiles(*id).contains(&tile))
+    }
+
+    pub(super) fn foliage_cell(&mut self, cell: Option<[i32; 2]>) {
+        self.foliage.cell = cell.map(|[x, z]| CellCoord { x, z });
+    }
+
+    pub(super) fn foliage_stroke(&mut self, kind: &str, painted: &Stroke) {
+        let Some(id) = self.current_foliage() else {
+            return self.refuse("no foliage document to stroke");
+        };
+        if !self.take_typed() {
+            return;
+        }
+        let grid = match self.foliage_cooked(id) {
+            Ok(cooked) => cooked.grid,
+            Err(why) => return self.refuse(format!("{why}: a stroke takes the zone's grid from its cook")),
+        };
+        let result = stroke(&mut self.documents, id, grid, kind, painted);
+        self.after_property_edit(Some(id), result);
+    }
+
+    pub(super) fn add_foliage_rule(&mut self, name: &str, kind: &str) {
+        let Some(id) = self.current_foliage() else {
+            return self.refuse("no foliage document to add a rule to");
+        };
+        if !self.take_typed() {
+            return;
+        }
+        let list: PropertyPath = "rules".parse().expect("a path");
+        let result = self.documents.together("add a foliage rule", |set| {
+            let document = set.edit(id).ok_or_else(|| Refused::ReadOnly("it isn't open".to_owned()))?;
+            let foliage = document.as_any_mut().downcast_mut::<Document<FoliageDocument>>();
+            let foliage =
+                foliage.ok_or_else(|| Refused::ReadOnly("it isn't a foliage document".to_owned()))?;
+            let Some(read) = foliage.value() else {
+                return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
+            };
+            if read
+                .rules
+                .iter()
+                .map(|rule| &rule.name)
+                .chain(read.grass.iter().map(|grass| &grass.name))
+                .any(|taken| taken == name)
+            {
+                return Err(Refused::Document(format!("a rule or grass is called {name:?} already")));
+            }
+            if read.kind_index(kind).is_none() {
+                return Err(Refused::Document(format!("`{kind}` isn't one of the document's kinds")));
+            }
+            let Some(layer) = read.layers.first() else {
+                return Err(Refused::Document("the document has no layer for a rule to place on".to_owned()));
+            };
+            let literal = format!(
+                "(name: {name:?}, kind: {kind:?}, on: [{:?}], per_100m2: 1.0, spacing: 2.0)",
+                layer.name
+            );
+            let at = read.rules.len();
+            foliage.insert_literal("add a foliage rule", &list, at, &literal)
+        });
+        self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));
+    }
+
+    /// What the cook made of the foliage document `id`, opening the cook again once a landing.
+    fn foliage_cooked(&mut self, id: AssetId) -> Result<CookedFoliage, String> {
+        let landed = self.cooks_landed();
+        if self.foliage.cook.as_ref().is_none_or(|(at, _)| *at != landed) {
+            let cook = match &self.content {
+                Some(dir) => Cook::open(dir),
+                None => Err("no cook found: `cargo xtask content --cook editor` makes one".to_owned()),
+            };
+            self.foliage.cook = Some((landed, cook));
+        }
+        let cook = match &self.foliage.cook {
+            Some((_, Ok(cook))) => cook,
+            Some((_, Err(why))) => return Err(why.clone()),
+            None => unreachable!("just opened"),
+        };
+        CookedFoliage::find(cook, id)?.ok_or_else(|| "no zone of the cook names this foliage".to_owned())
+    }
+
+    /// The plan of the cell shown, made again only when the cook, the cell, the document or the size moves.
+    fn foliage_shown(&mut self, id: AssetId, size: u32) {
+        let revision = self.documents.file(id).map_or(0, |file| file.revision());
+        let key = Key { foliage: id, landed: self.cooks_landed(), cell: self.foliage.cell, revision, size };
+        if self.foliage.shown.as_ref().is_some_and(|shown| shown.key == key) {
+            return;
+        }
+        let made = self.foliage_cooked(id).and_then(|cooked| {
+            let cell = match key.cell {
+                Some(cell) => cell,
+                None => cooked.cells.first().map(|(cell, _)| *cell).ok_or("the cook places no cell of it")?,
+            };
+            let Some(Ok(cook)) = self.foliage.cook.as_ref().map(|(_, cook)| cook) else {
+                return Err("the cook went".to_owned());
+            };
+            let bytes = cooked.read_set(cook, cell)?;
+            let set = ScatterSet::read(&bytes).map_err(|error| error.to_string())?;
+            let document = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good);
+            let document = document.ok_or("the foliage document has never read")?;
+            let plan = plan(set, document, cooked.grid, cell, size);
+            Ok(Made { cooked, cell, plan })
+        });
+        self.foliage.shown = Some(Shown { key, made, fresh: true });
+    }
+
+    pub(super) fn foliage_panel(&mut self, ui: &mut Ui) {
+        let Some(id) = self.current_foliage() else {
+            ui.label("Open a foliage document (.foliage.ron) to see its rules and its plants as cooked.");
+            return;
+        };
+        let Some(document) = self.documents.get::<FoliageDocument>(id).and_then(Document::last_good).cloned()
+        else {
+            ui.label("The foliage document has never read: fix it in Properties.");
+            return;
+        };
+        let mut asked = Vec::new();
+        let size = (ui.available_width().floor() as u32).clamp(32, PLAN_SIZE);
+        self.foliage_shown(id, size);
+        self.foliage_brush_ui(ui, &document);
+        self.foliage_plan_ui(ui, &mut asked);
+        ui.separator();
+        ui.label(RichText::new("Kinds").strong());
+        for (index, kind) in document.kinds.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let [r, g, b] = kind_colour(index);
+                let (swatch, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                ui.painter().rect_filled(swatch, 2.0, Color32::from_rgb(r, g, b));
+                let model = match kind.model {
+                    FoliageModel::Tree(_) if kind.trunk.is_some() => "tree, with a trunk",
+                    FoliageModel::Tree(_) => "tree",
+                    FoliageModel::Cover(_) => "ground cover",
+                };
+                ui.label(format!("{}: {model}", kind.name));
+            });
+        }
+        ui.label(RichText::new("Layers").strong());
+        for layer in &document.layers {
+            ui.label(format!("{}: {} outlines", layer.name, layer.outlines.len()));
+        }
+        ui.label(RichText::new("Rules").strong());
+        for (index, rule) in document.rules.iter().enumerate() {
+            // One row, never wrapped: its name, then what acts on it.
+            ui.horizontal(|ui| {
+                ui.label(format!("{} ({})", rule.name, rule.kind));
+                if ui.button("Remove").clicked() {
+                    asked.push(Command::RemoveEntry(format!("rules[{index}]")));
+                }
+                for (name, value, speed) in
+                    [("per_100m2", rule.per_100m2, 0.1), ("spacing", rule.spacing, 0.05)]
+                {
+                    let mut value = value;
+                    let number = egui::DragValue::new(&mut value)
+                        .speed(speed)
+                        .max_decimals(2)
+                        .prefix(format!("{name} "));
+                    let response = ui.add(number);
+                    self.number_gesture(&response, EDIT_RULE, id);
+                    if response.changed() {
+                        let path = format!("rules[{index}].{name}");
+                        asked.push(Command::SetProperty { path, value: format!("{value:?}") });
+                    }
+                }
+            });
+        }
+        if let Some(kind) = document.kinds.first()
+            && ui.button("Add a rule").clicked()
+        {
+            let taken = |name: &str| {
+                document.rules.iter().any(|rule| rule.name == name)
+                    || document.grass.iter().any(|grass| grass.name == name)
+            };
+            let name = (document.rules.len() + 1..)
+                .map(|n| format!("rule {n}"))
+                .find(|name| !taken(name))
+                .expect("a free name");
+            asked.push(Command::AddFoliageRule { name, kind: kind.name.clone() });
+        }
+        ui.label(RichText::new(format!("Strokes: {} cells' tiles", document.strokes.len())).weak());
+        for command in asked {
+            self.act(command);
+        }
+    }
+
+    /// The row that picks what a stroke on the plan paints.
+    fn foliage_brush_ui(&mut self, ui: &mut Ui, document: &FoliageDocument) {
+        let brush = &mut self.foliage.brush;
+        if brush.kind.as_ref().is_none_or(|kind| document.kind_index(kind).is_none()) {
+            brush.kind = document.kinds.first().map(|kind| kind.name.clone());
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Stroke");
+            egui::ComboBox::from_id_salt("foliage stroke kind")
+                .selected_text(brush.kind.as_deref().unwrap_or("no kind"))
+                .show_ui(ui, |ui| {
+                    for kind in &document.kinds {
+                        let picked = brush.kind.as_deref() == Some(kind.name.as_str());
+                        if ui.selectable_label(picked, &kind.name).clicked() {
+                            brush.kind = Some(kind.name.clone());
+                        }
+                    }
+                });
+            ui.add(egui::DragValue::new(&mut brush.radius).range(0.5..=64.0).speed(0.1).prefix("radius "));
+            ui.add(egui::DragValue::new(&mut brush.density).speed(1.0).prefix("density "));
+        });
+    }
+
+    /// The cell picker and the plan, or why there's none.
+    fn foliage_plan_ui(&mut self, ui: &mut Ui, asked: &mut Vec<Command>) {
+        let Some(shown) = &mut self.foliage.shown else { return };
+        let made = match &shown.made {
+            Ok(made) => made,
+            Err(why) => {
+                ui.label(RichText::new(format!("No plan: {why}.")).weak());
+                return;
+            }
+        };
+        let picked = made.cell;
+        egui::ComboBox::from_id_salt("foliage cell")
+            .selected_text(format!("cell ({}, {})", picked.x, picked.z))
+            .show_ui(ui, |ui| {
+                for (cell, _) in &made.cooked.cells {
+                    if ui
+                        .selectable_label(*cell == picked, format!("cell ({}, {})", cell.x, cell.z))
+                        .clicked()
+                    {
+                        asked.push(Command::FoliageCell(Some([cell.x, cell.z])));
+                    }
+                }
+            });
+        let plan = &made.plan;
+        let image = || egui::ColorImage::from_rgba_unmultiplied([plan.size as usize; 2], &plan.rgba);
+        let texture = match &mut self.foliage.texture {
+            Some((ctx, texture)) if ctx == ui.ctx() => {
+                if shown.fresh {
+                    texture.set(image(), egui::TextureOptions::NEAREST);
+                }
+                &*texture
+            }
+            _ => {
+                let made = ui.ctx().load_texture("foliage plan", image(), egui::TextureOptions::NEAREST);
+                &self.foliage.texture.insert((ui.ctx().clone(), made)).1
+            }
+        };
+        shown.fresh = false;
+        let side = plan.size as f32;
+        let (space, _) = ui.allocate_exact_size(vec2(side + 1.0, side + 1.0), Sense::hover());
+        // On whole points, so each texel is one pixel of a capture.
+        let rect = egui::Rect::from_min_size(space.min.ceil(), vec2(side, side));
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, whole, Color32::WHITE);
+        let response = ui.interact(rect, ui.scope_id().with("foliage plan"), Sense::click_and_drag());
+        // Where a point of the plan is on the ground: rows run from the cell's -Z edge, as the plan draws them.
+        let cell_size = made.cooked.grid.cell_size;
+        let ground = |at: egui::Pos2| {
+            let per_metre = side / cell_size;
+            let origin = [picked.x as f32 * cell_size, picked.z as f32 * cell_size];
+            [origin[0] + (at.x - rect.min.x) / per_metre, origin[1] + (at.y - rect.min.y) / per_metre]
+        };
+        if response.drag_started() {
+            self.foliage.stroking = ui.input(|input| input.pointer.press_origin()).map(ground);
+        }
+        let ended = if response.drag_stopped() {
+            self.foliage.stroking.take().zip(response.interact_pointer_pos().map(ground))
+        } else if response.clicked() {
+            response.interact_pointer_pos().map(ground).map(|at| (at, at))
+        } else {
+            None
+        };
+        let brush = &self.foliage.brush;
+        if let (Some((from, to)), Some(kind)) = (ended, &brush.kind) {
+            asked.push(Command::FoliageStroke {
+                kind: kind.clone(),
+                from,
+                to,
+                radius: brush.radius,
+                density: brush.density,
+            });
+        }
+        self.foliage.drawn = Some(rect);
+    }
+}

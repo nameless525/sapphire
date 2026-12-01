@@ -24,6 +24,8 @@ use sapphire_editor::commands::{Command, Script};
 use sapphire_editor::{Editor, Options};
 use sapphire_time::Stopwatch;
 
+mod foliage_cook;
+
 const PLAYER: &str = include_str!("../../../content/combat/player/player.moves.ron");
 const WALL: &str = include_str!("../../../content/samples/environment/wall.material.ron");
 const MIST: &str = include_str!("../../../content/samples/environment/mist.material.ron");
@@ -508,4 +510,63 @@ fn a_graph_layout_taken_back_while_the_journal_fails_stays_offered() {
         1,
         "still offered: the taking back wasn't journaled"
     );
+}
+
+/// Two strokes of an editor that stopped as a crash stops it (M6 G7): the document's text and each tile's bytes,
+/// none saved, are offered, and taken back as they were, byte for byte, a tile through its binary entry. A tile a
+/// stroke makes is written new as it's made, every kind as the rules place it, which cooks as no tile; the document
+/// and every stroke's bytes are written only by a save. Taken back, a tile goes to the document that names it.
+#[test]
+fn a_stroke_not_saved_comes_back_byte_for_byte() {
+    let dir = TestDir::new("foliage_stroke");
+    let grove = foliage_cook::Grove::new(&dir.0);
+    grove.cook();
+    let mut first = foliage_cook::editor(&grove);
+    first.keep_journal_at(&dir.0.join("journal"));
+    run(
+        &mut first,
+        r#"FoliageStroke(kind: "fern", from: (-20.0, -6.0), to: (6.0, -6.0), radius: 7.0, density: 0),
+        FoliageStroke(kind: "fern", from: (-8.0, -6.0), to: (-8.0, -6.0), radius: 6.0, density: 128)"#,
+    );
+    let text = first.current().expect("the grove").text().to_owned();
+    let tiles: Vec<(sapphire_assets::AssetId, PathBuf, Vec<u8>, Vec<u8>)> = foliage_cook::tiles_of(&text)
+        .into_iter()
+        .map(|(_, id)| {
+            let documents = first.documents();
+            let path = documents.path(id).expect("the tile's file").to_owned();
+            let on_disk = fs::read(&path).expect("made as it was stroked");
+            (id, path, on_disk, documents.binary(id).expect("open").bytes().to_vec())
+        })
+        .collect();
+    assert_eq!(tiles.len(), 4, "the clearing crosses four cells");
+    drop(first);
+
+    let mut editor = foliage_cook::editor(&grove);
+    editor.keep_journal_at(&dir.0.join("journal"));
+    assert_eq!(editor.journal().expect("kept").offers().len(), 5, "the document and its four tiles");
+    editor.run(Command::Recover(grove.foliage.clone())).expect("the document");
+    assert_eq!(editor.current().expect("taken back").text(), text);
+    for (id, path, on_disk, bytes) in &tiles {
+        editor.run(Command::Recover(path.clone())).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        let binary = editor.documents().binary(*id).expect("taken back");
+        assert!(binary.bytes() == bytes.as_slice(), "{}: byte for byte", path.display());
+        assert!(&fs::read(path).expect("the tile") == on_disk, "nothing written");
+    }
+    assert!(editor.journal().expect("kept").offers().is_empty(), "each entry went");
+    assert_eq!(
+        editor.current().expect("a document").path(),
+        grove.foliage,
+        "the tile's document, which has a pane"
+    );
+    assert_eq!(
+        fs::read_to_string(&grove.foliage).expect("the grove"),
+        foliage_cook::GROVE,
+        "nothing written"
+    );
+    editor.run(Command::SaveAll).expect("saved");
+    assert_eq!(fs::read_to_string(&grove.foliage).expect("the grove"), text);
+    for (_, path, _, bytes) in &tiles {
+        assert!(&fs::read(path).expect("the tile") == bytes, "{} saved", path.display());
+    }
+    editor.close_journal();
 }

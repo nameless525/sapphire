@@ -53,10 +53,12 @@ pub enum Pane {
     /// A weather library's states and the zone's schedule and regions over them, scrubbed through a day on the
     /// look-dev stage with the atmosphere volumes' looks (M6 Y8).
     Weather,
+    /// A foliage document's kinds, layers and rules, and a cell's plan as the last cook placed it (M6 G7).
+    Foliage,
 }
 
 impl Pane {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Browser,
         Self::Moves,
         Self::Zone,
@@ -75,6 +77,7 @@ impl Pane {
         Self::Graph,
         Self::Effects,
         Self::Weather,
+        Self::Foliage,
     ];
 
     /// Its tab's title.
@@ -99,6 +102,7 @@ impl Pane {
             Self::Graph => "Graph",
             Self::Effects => "Effects",
             Self::Weather => "Weather",
+            Self::Foliage => "Foliage",
         }
     }
 }
@@ -148,7 +152,8 @@ impl Shell {
         let look = tiles.insert_pane(Pane::Look);
         let effects = tiles.insert_pane(Pane::Effects);
         let weather = tiles.insert_pane(Pane::Weather);
-        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look, effects, weather]);
+        let foliage = tiles.insert_pane(Pane::Foliage);
+        let lists = tiles.insert_tab_tile(vec![moves, zone, screen, look, effects, weather, foliage]);
         let left = tiles.insert_vertical_tile(vec![browser, lists]);
         // The preview stays in front: a viewport makes a stage when it's first shown, and no sooner.
         let preview = tiles.insert_pane(Pane::Preview);

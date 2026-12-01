@@ -401,6 +401,12 @@ pub enum Command {
     /// Follows the device's audio, its counters, bus meters and voices, for the mix desk to show beside the
     /// audition's, or stops (M6 U12b).
     WatchDeviceAudio(bool),
+    /// Draws passes of the interface with no input, at a size in points, a tenth of a second apart on its clock as
+    /// a window at rest repaints, then more while a save's cook is on its way, until it lands: a script's only
+    /// way to draw, which a headless walk times an idle stretch by (M6 T12). While a handle is held the pointer's
+    /// button is held down off the window, as a window's drag holds it, so a pass doesn't let go of the handle. A
+    /// window draws its own, and refuses it.
+    Idle { passes: u32, width: u32, height: u32 },
 }
 
 impl Command {
@@ -569,6 +575,7 @@ impl Command {
             Self::OverrideGraph { .. } => "OverrideGraph",
             Self::ClearOverrides(_) => "ClearOverrides",
             Self::WatchDeviceAudio(_) => "WatchDeviceAudio",
+            Self::Idle { .. } => "Idle",
         }
     }
 }
@@ -783,6 +790,8 @@ const COMMANDS: &[Registered] = registry! {
         "Lets a graph's parameters on the device go";
     "WatchDeviceAudio", "WatchDeviceAudio(true)", None,
         "Follows the device's audio for the mix desk, or stops";
+    "Idle", "Idle(passes: 600, width: 1400, height: 900)", None,
+        "Draws passes with no input, as a window at rest does: a script's, timed by the editor's counters";
 };
 
 /// Every command the editor runs: its name, what it's for, its arguments and its key.

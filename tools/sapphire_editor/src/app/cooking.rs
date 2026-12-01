@@ -33,6 +33,7 @@ impl Editor {
         let Some(cooker) = &mut self.cooker else { return };
         if saved.iter().filter_map(|id| self.documents.path(*id)).any(|path| cooker.reads(path)) {
             cooker.ask(self.now);
+            self.saving();
         }
     }
 

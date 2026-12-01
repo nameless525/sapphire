@@ -166,7 +166,20 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     let ran = editor.run_script(&script).map_err(|error| format!("{}: {error}", args.script.display()));
     // What its saves asked to cook lands before anything's drawn, whether or not the script went to its end.
     editor.finish_cooks();
+    let journal = editor.journal().map(|journal| journal.stats().counters());
+    let steps = editor.current().map(|current| current.document().history().1);
     editor.close_journal();
+    // A script that drew passes (`Idle`) says what they took, a stats line a measure (M6 T12): a headless walk's
+    // output, with its journal's writes against the steps its document holds.
+    if editor.timings().pass.taken() > 0 {
+        eprint!("{}", editor.timings().report());
+        if let Some([(writes_name, writes), (bytes_name, bytes)]) = journal {
+            let steps = steps.map_or_else(|| "no document's".to_owned(), |steps| steps.to_string());
+            eprintln!(
+                "{writes_name} {writes}, {bytes_name} {bytes}, over {steps} steps of its document's history"
+            );
+        }
+    }
     ran?;
     match &args.capture {
         Some(capture) => write_frame(&mut editor, capture.width, capture.height, &capture.png),

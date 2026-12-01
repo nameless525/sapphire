@@ -12,6 +12,8 @@
 //! A field is shared when every object has a value there; it shows its value when they all spell it alike, and
 //! nothing when they don't. An object whose path stops reading after an edit or an undo leaves the selection.
 
+use std::collections::BTreeMap;
+
 use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_document::{
@@ -37,11 +39,18 @@ fn under(object: &PropertyPath, path: &PropertyPath) -> PropertyPath {
     path.steps().iter().fold(object.clone(), |joined, step| joined.join(step.clone()))
 }
 
-/// The leaves under `object`, by their paths from it, as the file spells each or as its default would be.
-fn leaves(documents: &DocumentSet, object: &ObjectId) -> Option<Vec<(PropertyPath, String)>> {
+/// The leaves under `object`, by their paths from it, as the file spells each or as its default would be. `keys`
+/// finds its entries in its document's lists, for many objects of one document at once (M6 T12).
+fn leaves(
+    documents: &DocumentSet,
+    keys: &mut BTreeMap<AssetId, walk::KeyIndex>,
+    object: &ObjectId,
+) -> Option<Vec<(PropertyPath, String)>> {
     let document = documents.any(object.document)?;
     let value = document.value_reflect()?;
-    let properties = document.properties_under(&object.path).ok()?;
+    // By its entries' places, which a walk takes at once, where a key is looked for through its list.
+    let plain = keys.entry(object.document).or_default().positional(value, &object.path).ok()?;
+    let properties = document.properties_under(&plain).ok()?;
     let depth = object.path.steps().len();
     Some(
         properties
@@ -67,11 +76,12 @@ fn leaves(documents: &DocumentSet, object: &ObjectId) -> Option<Vec<(PropertyPat
 /// The fields every object in `selection` has, in the first object's order.
 pub(super) fn shared_fields(documents: &DocumentSet, selection: &[ObjectId]) -> Vec<SharedField> {
     let Some((first, rest)) = selection.split_first() else { return Vec::new() };
-    let Some(first) = leaves(documents, first) else { return Vec::new() };
+    let mut keys = BTreeMap::new();
+    let Some(first) = leaves(documents, &mut keys, first) else { return Vec::new() };
     let mut fields: Vec<SharedField> =
         first.into_iter().map(|(path, literal)| SharedField { path, literal: Some(literal) }).collect();
     for object in rest {
-        let Some(theirs) = leaves(documents, object) else { return Vec::new() };
+        let Some(theirs) = leaves(documents, &mut keys, object) else { return Vec::new() };
         fields.retain_mut(|field| match theirs.iter().find(|(path, _)| *path == field.path) {
             Some((_, literal)) => {
                 if field.literal.as_ref() != Some(literal) {
@@ -85,7 +95,6 @@ pub(super) fn shared_fields(documents: &DocumentSet, selection: &[ObjectId]) -> 
     fields
 }
 
-/// Whether `object` still reads in `documents`.
 /// Where a selected entry, named by its key, stood in its list when a command began: so one that renames it
 /// (sets its `id`, or its `name` where it has no `id`) or undoes a rename keeps it selected by its new key.
 #[derive(Clone, Debug)]
@@ -104,11 +113,38 @@ fn list_len(value: &dyn bevy_reflect::PartialReflect, path: &PropertyPath) -> Op
     }
 }
 
-fn reads(documents: &DocumentSet, object: &ObjectId) -> bool {
+/// Whether `object` still reads in `documents`, its entries found through `keys`, an index of its document's lists
+/// (M6 T12).
+fn reads(documents: &DocumentSet, keys: &mut BTreeMap<AssetId, walk::KeyIndex>, object: &ObjectId) -> bool {
     documents
         .any(object.document)
         .and_then(|document| document.value_reflect())
-        .is_some_and(|value| walk::get(value, &object.path).is_ok())
+        .is_some_and(|value| keys.entry(object.document).or_default().get(value, &object.path).is_ok())
+}
+
+/// Each document of `selection` with the revision of its text, sorted.
+fn revisions(documents: &DocumentSet, selection: &[ObjectId]) -> Revisions {
+    let mut revisions: Revisions = selection
+        .iter()
+        .filter_map(|object| Some((object.document, documents.file(object.document)?.revision())))
+        .collect();
+    revisions.sort_unstable();
+    revisions.dedup();
+    revisions
+}
+
+/// Each of a selection's documents with its revision, in order.
+type Revisions = Vec<(AssetId, u64)>;
+
+/// What was last worked out of the selection, each with the selection and its documents' revisions it was worked
+/// out at (M6 T12): a pass that changed neither works out nothing again, where a district's box of a thousand
+/// entries each looked for through its list of thousands, at every poll and every pass.
+#[derive(Debug, Default)]
+pub(super) struct Checked {
+    /// The selection as last pruned.
+    pruned: Option<(Vec<ObjectId>, Revisions)>,
+    /// The fields it shares.
+    shared: Option<(Vec<ObjectId>, Revisions, Vec<SharedField>)>,
 }
 
 impl Editor {
@@ -173,8 +209,29 @@ impl Editor {
     /// Lets go of what's selected that no longer reads.
     pub(super) fn prune_selection(&mut self) {
         let documents = &self.documents;
+        let at = revisions(documents, &self.selection);
+        // A revision a drag's frame made moved numbers in a held zone, and takes no entry away (M6 T12): what read
+        // still does, and nothing is looked up again.
+        let zone = &self.zone;
+        let same = |(was, then): &(AssetId, u64), (is, now): &(AssetId, u64)| {
+            was == is && (then == now || zone.only_dragged(*is, *then, *now))
+        };
+        if self.checked.pruned.as_ref().is_some_and(|(selection, then)| {
+            *selection == self.selection
+                && then.len() == at.len()
+                && then.iter().zip(&at).all(|(a, b)| same(a, b))
+        }) {
+            // Only the revisions it was checked at move on, if they did: the selection isn't copied.
+            if let Some((_, then)) = &mut self.checked.pruned
+                && *then != at
+            {
+                *then = at;
+            }
+            return;
+        }
+        let mut keys = BTreeMap::new();
         for object in &mut self.selection {
-            if reads(documents, object) {
+            if reads(documents, &mut keys, object) {
                 continue;
             }
             // Renamed in its place: the list as long as it was, and its entry there called something else.
@@ -191,19 +248,22 @@ impl Editor {
                 object.path = path;
             }
         }
-        self.selection.retain(|object| reads(documents, object));
+        self.selection.retain(|object| reads(documents, &mut keys, object));
+        self.checked.pruned = Some((self.selection.clone(), at));
     }
 
     /// Where each selected entry named by its key stands, before a command that may rename one.
     pub(super) fn stand_selection(&mut self) {
         let documents = &self.documents;
+        // Each entry's place through one index of its document's lists (M6 T12): a command's start, not each
+        // entry selected looking through its list.
+        let mut keys: BTreeMap<AssetId, walk::KeyIndex> = BTreeMap::new();
         self.standings = (self.selection.iter())
             .filter_map(|object| {
                 let (list, Step::Key(_)) = object.path.split_last()? else { return None };
                 let value = documents.any(object.document)?.value_reflect()?;
-                let Some(Step::Index(index)) =
-                    walk::positional(value, &object.path).ok()?.steps().last().cloned()
-                else {
+                let plain = keys.entry(object.document).or_default().positional(value, &object.path).ok()?;
+                let Some(Step::Index(index)) = plain.steps().last().cloned() else {
                     return None;
                 };
                 let len = list_len(value, &list)?;
@@ -248,7 +308,15 @@ impl Editor {
 
     /// The Properties pane's head while several objects are selected: the fields they share, each one edit of all.
     pub(super) fn selection_section(&mut self, ui: &mut Ui) {
-        let fields = shared_fields(&self.documents, &self.selection);
+        let at = revisions(&self.documents, &self.selection);
+        let fields = match &self.checked.shared {
+            Some((selection, then, fields)) if *selection == self.selection && *then == at => fields.clone(),
+            _ => {
+                let fields = shared_fields(&self.documents, &self.selection);
+                self.checked.shared = Some((self.selection.clone(), at, fields.clone()));
+                fields
+            }
+        };
         let documents = {
             let mut ids: Vec<AssetId> = self.selection.iter().map(|object| object.document).collect();
             ids.sort_unstable();

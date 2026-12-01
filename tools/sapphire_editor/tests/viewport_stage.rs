@@ -761,6 +761,8 @@ fn what_the_viewport_costs() {
     settle(&mut harness, &mut view, &gpu, &painter);
     let rect = harness.state_mut().viewport().rect().expect("shown");
     println!("the pane: {:?} pixels (a stage took {stood:?})", on_pixels(rect, 2.0).1);
+    // `editor.stand_ms`, as the viewport takes it (spec 3.10's row): its stands, in microseconds.
+    println!("{}: {:?}", sapphire_editor::timing::STAND_MS, view.stand_times().summary());
 
     let frames = 300;
     let time = |harness: &mut Harness<'_, Editor>, turn: bool, painter: &Painter, view: &mut StageView| {
@@ -3860,7 +3862,8 @@ fn a_tier_refused_on_the_effects_pane_goes_back_there() {
 /// M6 T11: each overlay of the zone pane, turned on in turn over the proving ground (its navmesh from the editor's
 /// cook, its colliders as their document reads, a mark at each point a stand-in cook refuses), draws through debug
 /// draw, which the zone's stage declared to the warm-up: none builds a pipeline, on first use or on the frame's
-/// thread. The navmesh draws every polygon of the cook's `.snav`, none past debug draw's room.
+/// thread. The navmesh draws every polygon of the cook's `.snav` the default view may show, none past debug draw's
+/// room, and culls the rest (M6 T12); `tests/cook.rs` draws with no view, and holds every polygon drawn.
 #[test]
 #[ignore = "needs a GPU and an editor's cook"]
 fn the_zones_overlays_build_no_pipeline() {
@@ -3904,7 +3907,17 @@ fn the_zones_overlays_build_no_pipeline() {
     // Each refusal's label, painted over the pane's image where its post shows: the proving ground's spawners are
     // all in the default view.
     assert_eq!(harness.state().refusal_labels_painted(), overlay.refused.len(), "a label at each mark");
-    assert_eq!((drawn.polygons, drawn.polygons_dropped), (outline.polygon_count(), 0), "{drawn:?}");
+    // Every polygon, collider and refusal is drawn, or culled because the view's frustum shows none of it (M6 T12):
+    // the proving ground's navmesh runs past the default view, its refusals don't.
+    let colliders = overlay.colliders.as_ref().map_or(0, |colliders| colliders.count());
+    assert_eq!(
+        drawn.polygons + drawn.colliders + drawn.refusals + drawn.culled,
+        outline.polygon_count() + colliders + overlay.refused.len(),
+        "{drawn:?}"
+    );
+    // The default view's split, which moves only with the proving ground or the default camera: of its 240
+    // polygons, the 14 past the view's edge are culled.
+    assert_eq!((drawn.polygons, drawn.polygons_dropped, drawn.culled), (226, 0, 14), "{drawn:?}");
     assert_eq!((drawn.colliders_dropped, drawn.refusals), (0, overlay.refused.len()), "{drawn:?}");
     // A run played from the zone draws none of its marks, so no label paints over it: not on the pass it's asked
     // for, whose frame is the run's first, nor after.

@@ -39,6 +39,7 @@ use sapphire_zone::Zone;
 use crate::cook::CookRefusal;
 use crate::cooked::Cook;
 use crate::gizmo::ViewCamera;
+use crate::markers::Frustum;
 
 /// The navmesh's outlines' color.
 pub const NAVIGATION: Color = Color::rgb(60, 200, 255);
@@ -330,6 +331,10 @@ pub struct OverlayDrawn {
     pub colliders: usize,
     pub colliders_dropped: usize,
     pub refusals: usize,
+    /// The zone's objects' marks drawn (M6 T12).
+    pub marks: usize,
+    /// Colliders, polygons and refusals the view didn't show, so not drawn (M6 T12).
+    pub culled: usize,
 }
 
 impl ZoneOverlay {
@@ -339,23 +344,30 @@ impl ZoneOverlay {
         self.navigation.is_none() && self.colliders.is_none() && self.refused.is_empty()
     }
 
-    /// Draws the refusals' marks, over everything, and says how many calls of debug draw that was.
-    pub fn draw_refusals(&self, drawn: &mut OverlayDrawn) -> usize {
+    /// Draws the refusals' marks, over everything, those some of which `view` shows if there's one (M6 T12), and
+    /// says how many calls of debug draw that was.
+    pub fn draw_refusals(&self, drawn: &mut OverlayDrawn, view: Option<&Frustum>) -> usize {
         if !dd::enabled() {
             return 0;
         }
         for mark in self.refused.iter() {
-            for shape in mark.shapes() {
+            let shapes = mark.shapes();
+            if !view.is_none_or(|view| shapes.iter().any(|shape| view.shows(shape))) {
+                drawn.culled += 1;
+                continue;
+            }
+            for shape in shapes {
                 dd::shape(shape, Style::new(REFUSED).on_top());
             }
+            drawn.refusals += 1;
         }
-        drawn.refusals = self.refused.len();
-        self.refused.len() * MARK_CALLS
+        drawn.refusals * MARK_CALLS
     }
 
     /// Draws the colliders, then the navmesh, a whole collider or polygon at a time while its calls fit in what's
-    /// left of the thread's [`THREAD_BUFFER`] after `used` calls this frame, counting those that don't.
-    pub fn draw_rest(&self, mut used: usize, drawn: &mut OverlayDrawn) {
+    /// left of the thread's [`THREAD_BUFFER`] after `used` calls this frame, counting those that don't; with a
+    /// `view`, only those some of which it shows (M6 T12).
+    pub fn draw_rest(&self, mut used: usize, drawn: &mut OverlayDrawn, view: Option<&Frustum>) {
         if !dd::enabled() {
             return;
         }
@@ -366,6 +378,10 @@ impl ZoneOverlay {
         };
         if let Some(colliders) = &self.colliders {
             for shapes in &colliders.colliders {
+                if !view.is_none_or(|view| shapes.iter().any(|shape| view.shows(shape))) {
+                    drawn.culled += 1;
+                    continue;
+                }
                 if !fits(shapes.len()) {
                     drawn.colliders_dropped += 1;
                     continue;
@@ -379,6 +395,10 @@ impl ZoneOverlay {
         if let Some(outline) = &self.navigation {
             for polygon in 0..outline.polygon_count() {
                 let corners = outline.polygon(polygon);
+                if !view.is_none_or(|view| shows_points(view, corners)) {
+                    drawn.culled += 1;
+                    continue;
+                }
                 if !fits(corners.len()) {
                     drawn.polygons_dropped += 1;
                     continue;
@@ -391,6 +411,13 @@ impl ZoneOverlay {
             }
         }
     }
+}
+
+/// Whether any of the outline through `points` may show in `view`: the ball about their box.
+fn shows_points(view: &Frustum, points: &[Vec3]) -> bool {
+    let Some((&first, rest)) = points.split_first() else { return false };
+    let (min, max) = rest.iter().fold((first, first), |(min, max), at| (min.min(*at), max.max(*at)));
+    view.holds((min + max) * 0.5, min.distance(max) * 0.5)
 }
 
 #[cfg(test)]
@@ -444,14 +471,28 @@ mod tests {
         let mut list = dd::DebugDrawList::default();
         collector.collect(0.0, &mut list);
         let mut drawn = OverlayDrawn::default();
-        overlay.draw_rest(THREAD_BUFFER - 6, &mut drawn);
+        overlay.draw_rest(THREAD_BUFFER - 6, &mut drawn, None);
         collector.collect(0.0, &mut list);
         assert_eq!((drawn.polygons, drawn.polygons_dropped), (1, 1));
         assert_eq!((list.lines.len(), list.stats.dropped), (4, 0), "{:?}", list.stats);
         let mut drawn = OverlayDrawn::default();
-        overlay.draw_rest(0, &mut drawn);
+        overlay.draw_rest(0, &mut drawn, None);
         collector.collect(0.0, &mut list);
         assert_eq!((drawn.polygons, drawn.polygons_dropped, list.lines.len()), (2, 0, 8));
+        // A view straight down on X from -1 to 0.5 (M6 T12) shows the first square and not the second, which isn't
+        // drawn and takes none of the room.
+        let (middle, half) = (-0.25, 0.75);
+        let view = sapphire_math::Mat4::from_cols(
+            sapphire_math::Vec4::new(1.0 / half, 0.0, 0.0, 0.0),
+            sapphire_math::Vec4::ZERO,
+            sapphire_math::Vec4::new(0.0, 1.0, 0.0, 0.0),
+            sapphire_math::Vec4::new(-middle / half, -0.5, 0.5, 1.0),
+        );
+        let mut drawn = OverlayDrawn::default();
+        overlay.draw_rest(THREAD_BUFFER - 4, &mut drawn, Some(&Frustum::of(view)));
+        collector.collect(0.0, &mut list);
+        assert_eq!((drawn.polygons, drawn.polygons_dropped, drawn.culled), (1, 0, 1));
+        assert_eq!(list.lines.len(), 4);
         dd::set_enabled(false);
     }
 

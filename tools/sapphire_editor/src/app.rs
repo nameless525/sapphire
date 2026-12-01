@@ -27,6 +27,7 @@ mod in_game;
 mod inspector;
 mod look;
 mod materials;
+mod measure;
 mod palette;
 mod place;
 mod problems;
@@ -350,6 +351,8 @@ pub struct Editor {
     drawn_ids: Vec<String>,
     /// Where each selected entry stood when the command running began, so a rename keeps it selected.
     standings: Vec<selection::Standing>,
+    /// What was last worked out of the selection, and when (M6 T12).
+    checked: selection::Checked,
     /// Where a session's commands go, if it's being recorded.
     recording: Option<dispatch::Recording>,
     /// What the timeline's drag last asked, so a frame that asks it again runs nothing.
@@ -361,6 +364,12 @@ pub struct Editor {
     journal: Option<Journal>,
     /// The journal's last write failed, and the notice has said so.
     journal_failing: bool,
+    /// What the editor's own work takes, and what its passes and drag frames did (M6 T12).
+    timings: crate::timing::Timings,
+    /// What's being waited on to be timed: an open, a drag frame, a save's cook.
+    waiting: measure::Waiting,
+    /// The passes a script draws ([`Command::Idle`]), once one has.
+    script_passes: Option<measure::ScriptPasses>,
 }
 
 /// What's being typed over.
@@ -497,11 +506,15 @@ impl Editor {
             drawn_id: None,
             drawn_ids: Vec::new(),
             standings: Vec::new(),
+            checked: selection::Checked::default(),
             recording: None,
             drag_asked: None,
             asked: Vec::new(),
             journal: None,
             journal_failing: false,
+            timings: crate::timing::Timings::default(),
+            waiting: measure::Waiting::default(),
+            script_passes: None,
         };
         if let Some(path) = options.file {
             editor.open(&path);
@@ -613,6 +626,7 @@ impl Editor {
             self.say(Notice { text: why, trouble: true });
             return;
         };
+        self.opening();
         self.add_roots_around(path, true);
         match kind.open(&mut self.documents, path) {
             Ok(id) => {
@@ -2013,10 +2027,12 @@ impl Editor {
 
     /// The whole interface.
     pub fn ui(&mut self, ui: &mut Ui) {
+        let (watch, before) = (Stopwatch::start(), self.work_done());
         self.in_frame = true;
         self.frame_ui(ui);
         self.end_frame();
         self.in_frame = false;
+        self.passed(&watch, before);
     }
 
     /// The frame, before what its commands left to write is written.

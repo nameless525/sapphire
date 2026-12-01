@@ -94,6 +94,40 @@ impl PickIndex {
         (index, visits)
     }
 
+    /// Puts the handles of object `object` where `handles` says, as many as it had (M6 T12): what an edit that moved
+    /// one object needs, rather than every handle of the zone put in again. A handle that leaves its cell goes into
+    /// its new one at the place a build would put it, so a pick finds what it would in an index made anew; the boxes
+    /// of the cells and of the whole grow to take it but don't shrink, which can only make a pick or a box look at
+    /// a cell it then finds nothing in. Says how many handles it moved, or `None`, with nothing moved, if the object
+    /// isn't there or has another number of handles, which only a build answers for.
+    pub fn moved(&mut self, object: usize, handles: &[Vec3]) -> Option<usize> {
+        let (start, end) = (*self.objects.get(object)? as usize, *self.objects.get(object + 1)? as usize);
+        if end - start != handles.len() || !handles.iter().all(|at| at.is_finite()) {
+            return None;
+        }
+        for (place, &at) in (start..end).zip(handles) {
+            let (from, to) = (self.cell_of(self.handles[place].at), self.cell_of(at));
+            let place = place as u32;
+            if from != to {
+                if let Some((list, _, _)) = self.cells.get_mut(&from) {
+                    list.retain(|held| *held != place);
+                    if list.is_empty() {
+                        self.cells.remove(&from);
+                    }
+                }
+                let (list, _, _) = self.cells.entry(to).or_insert_with(|| (Vec::new(), at, at));
+                let slot = list.binary_search(&place).unwrap_or_else(|slot| slot);
+                list.insert(slot, place);
+            }
+            if let Some((_, min, max)) = self.cells.get_mut(&to) {
+                (*min, *max) = (min.min(at), max.max(at));
+            }
+            self.bounds = Some(self.bounds.map_or((at, at), |(min, max)| (min.min(at), max.max(at))));
+            self.handles[place as usize].at = at;
+        }
+        Some(handles.len())
+    }
+
     /// How many objects it holds.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -342,6 +376,8 @@ fn box_may_show(view_projection: Mat4, min: Vec3, max: Vec3, low: Vec2, high: Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use crate::markers::{ObjectKind, ZoneObject};
 
     fn point(kind: ObjectKind, at: Vec3) -> ZoneObject {
@@ -358,9 +394,8 @@ mod tests {
     /// A field of lamps a metre apart, in 16 m cells, `side` a side.
     fn field(side: usize) -> ZoneObjects {
         let objects = (0..side * side)
-            .map(|at| point(ObjectKind::Light, Vec3::new((at % side) as f32, 0.0, (at / side) as f32)))
-            .collect();
-        ZoneObjects { objects, cell_size: 16.0 }
+            .map(|at| point(ObjectKind::Light, Vec3::new((at % side) as f32, 0.0, (at / side) as f32)));
+        ZoneObjects::new(objects, 16.0)
     }
 
     fn ray_at(target: Vec3, from: Vec3) -> Pick {
@@ -384,24 +419,43 @@ mod tests {
         let away = Pick { ray: Ray { origin: eye, direction: Vec3::new(-1.0, 0.0, 0.0) }, reach: 0.01 };
         assert_eq!(index.pick(&away).0, None);
         // Two in line: the nearer.
-        let both = ZoneObjects {
-            objects: vec![
+        let both = ZoneObjects::new(
+            [
                 point(ObjectKind::Light, Vec3::new(0.0, 0.0, 9.0)),
                 point(ObjectKind::Spawner, Vec3::new(0.0, 0.0, 3.0)),
             ],
-            cell_size: 4.0,
-        };
+            4.0,
+        );
         let (index, _) = PickIndex::build(&both);
         let along = Pick { ray: Ray { origin: Vec3::ZERO, direction: Vec3::Z }, reach: 0.01 };
         assert_eq!(index.pick(&along).0, Some(1));
     }
 
+    /// A handle moved to another cell is found there and not where it was, as in an index made anew (M6 T12).
+    #[test]
+    fn a_handle_moved_is_picked_where_it_went() {
+        let mut objects = field(40);
+        let (mut index, _) = PickIndex::build(&objects);
+        let down = |x: f32, z: f32| Pick {
+            ray: Ray { origin: Vec3::new(x, 30.0, z), direction: Vec3::NEG_Y },
+            reach: 0.01,
+        };
+        let to = Vec3::new(37.0, 0.0, 2.5);
+        assert_eq!(index.moved(5, &[to]), Some(1));
+        assert_eq!(index.pick(&down(5.0, 0.0)).0, None, "not where it was");
+        assert_eq!(index.pick(&down(37.0, 2.5)).0, Some(5), "where it went");
+        objects.objects[5] = Arc::new(point(ObjectKind::Light, to));
+        let (anew, _) = PickIndex::build(&objects);
+        for (x, z) in [(37.0, 2.5), (5.0, 0.0), (6.0, 0.0), (37.0, 2.0)] {
+            assert_eq!(index.pick(&down(x, z)).0, anew.pick(&down(x, z)).0, "({x}, {z})");
+        }
+        assert_eq!(index.moved(5, &[to, to]), None, "another number of handles");
+        assert_eq!(index.moved(1600, &[to]), None, "no such object");
+    }
+
     #[test]
     fn a_pick_reaches_further_the_further_it_looks() {
-        let far = ZoneObjects {
-            objects: vec![point(ObjectKind::Light, Vec3::new(1.0, 0.0, 100.0))],
-            cell_size: 16.0,
-        };
+        let far = ZoneObjects::new([point(ObjectKind::Light, Vec3::new(1.0, 0.0, 100.0))], 16.0);
         let (index, _) = PickIndex::build(&far);
         let ray = Ray { origin: Vec3::ZERO, direction: Vec3::Z };
         assert_eq!(index.pick(&Pick { ray, reach: 0.02 }).0, Some(0), "a metre off at 100 m is within 2%");
@@ -456,10 +510,10 @@ mod tests {
         assert_eq!(held, expected);
         // A spline half in and half out isn't held.
         let mut objects = field(10);
-        objects.objects.push(ZoneObject {
+        objects.objects.push(Arc::new(ZoneObject {
             handles: vec![Vec3::new(3.0, 0.0, 4.2), Vec3::new(9.0, 0.0, 4.2)],
             ..point(ObjectKind::Spline, Vec3::ZERO)
-        });
+        }));
         let (index, _) = PickIndex::build(&objects);
         assert!(!index.in_box(view_projection, from, to).0.contains(&100));
     }
@@ -479,7 +533,7 @@ mod tests {
         objects.extend((0..518).map(|at| {
             point(ObjectKind::Light, Vec3::new((at % 23) as f32 * 11.1, 4.0, (at / 23) as f32 * 11.1))
         }));
-        let objects = ZoneObjects { objects, cell_size: 32.0 };
+        let objects = ZoneObjects::new(objects, 32.0);
         let (index, built) = PickIndex::build(&objects);
         assert_eq!(built, Visits { cells: 64, handles: 7461 });
         let camera = sapphire_render::CameraData::look_at(

@@ -22,10 +22,11 @@
 //! of a zone's navigation, its colliders and its refusals are drawn beside these, in [`crate::overlay`] (M6 T11).
 
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use sapphire_core::debug_draw::{self as dd, Color, Shape, Style};
 use sapphire_document::{PropertyPath, Step};
-use sapphire_math::{Quat, Vec3};
+use sapphire_math::{Mat4, Quat, Vec3, Vec4};
 use sapphire_zone::{LightShape, Volume, WaterShape, WindKind, ZoneDocument, ZoneShape};
 
 /// How far over the top of its door's volume an exit's mark stands, in metres.
@@ -224,177 +225,231 @@ impl ZoneObject {
 /// Every object of a zone document (see the [module docs](self)).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoneObjects {
-    pub objects: Vec<ZoneObject>,
+    /// Each shared, so a list that one edit changed copies the others' places, not the objects (M6 T12).
+    pub objects: Vec<Arc<ZoneObject>>,
     /// The zone's grid's side, in metres, which the pick index is cut along.
     pub cell_size: f32,
 }
 
+impl ZoneObject {
+    /// The object of `kind` at `index` of its list in `document`, if there's one there: a water body that names its
+    /// own probe has no probe placed over it. Its handles and marks are what `document` says now, so an entry that
+    /// moved is made again alone ([`ZoneObjects::remake`]).
+    #[must_use]
+    pub fn of(document: &ZoneDocument, kind: ObjectKind, index: usize) -> Option<Self> {
+        let (key, handles, shapes): (&str, Vec<Vec3>, Vec<Shape>) = match kind {
+            ObjectKind::Placement => {
+                let placement = document.placements.get(index)?;
+                (&placement.id, vec![Vec3::from(placement.at)], Vec::new())
+            }
+            ObjectKind::Instance => {
+                let instance = document.instances.get(index)?;
+                let at = Vec3::from(instance.at);
+                let mark = Shape::OrientedBox {
+                    center: at,
+                    half_extents: Vec3::splat(POINT_SIZE),
+                    rotation: instance.orientation(),
+                };
+                (&instance.id, vec![at], vec![mark])
+            }
+            ObjectKind::Light => {
+                let light = document.lights.get(index)?;
+                let at = Vec3::from(light.position);
+                let mut shapes = vec![Shape::Sphere { center: at, radius: POINT_SIZE }];
+                match light.shape {
+                    LightShape::Point => {
+                        shapes.push(Shape::Circle { center: at, normal: Vec3::Y, radius: light.range });
+                    }
+                    LightShape::Spot { direction, .. } => {
+                        let along = Vec3::from(direction).normalize_or(Vec3::NEG_Y);
+                        shapes.push(Shape::Arrow { from: at, to: at + along * light.range.min(2.0) });
+                    }
+                }
+                (&light.id, vec![at], shapes)
+            }
+            ObjectKind::ReflectionProbe => {
+                let probe = document.reflections.get(index)?;
+                let at = Vec3::from(probe.position);
+                (&probe.name, vec![at], vec![probe_mark(at)])
+            }
+            ObjectKind::ReflectionBox => {
+                let probe = document.reflections.get(index)?;
+                let (min, max) = (Vec3::from(probe.parallax.min), Vec3::from(probe.parallax.max));
+                (&probe.name, vec![box_top(min, max)], vec![Shape::Aabb { min, max }])
+            }
+            ObjectKind::Trigger => {
+                let trigger = document.triggers.get(index)?;
+                let at = Vec3::from(trigger.position);
+                (&trigger.name, vec![at], vec![volume(at, &trigger.volume)])
+            }
+            ObjectKind::Checkpoint => {
+                let checkpoint = document.checkpoints.get(index)?;
+                let at = Vec3::from(checkpoint.position);
+                (
+                    &checkpoint.name,
+                    vec![at],
+                    vec![volume(at, &checkpoint.volume), facing(at, checkpoint.yaw_degrees)],
+                )
+            }
+            ObjectKind::Spawner => {
+                let spawner = document.spawners.get(index)?;
+                let at = Vec3::from(spawner.position);
+                let feet = Shape::Circle { center: at, normal: Vec3::Y, radius: 0.4 };
+                (&spawner.name, vec![at], vec![feet, facing(at, spawner.yaw_degrees)])
+            }
+            ObjectKind::Spline => {
+                let spline = document.splines.get(index)?;
+                let points: Vec<Vec3> = spline.points.iter().copied().map(Vec3::from).collect();
+                let shapes = polyline(&points, spline.closed);
+                (&spline.name, points, shapes)
+            }
+            ObjectKind::Exit => {
+                let exit = document.exits.get(index)?;
+                // Its door: the trigger raising its name.
+                match document.triggers.iter().find(|trigger| trigger.event == exit.name) {
+                    None => (&exit.name, Vec::new(), Vec::new()),
+                    Some(door) => {
+                        let at = Vec3::from(door.position);
+                        let top = match door.volume {
+                            Volume::Box { half_extents } => half_extents[1],
+                            Volume::Sphere { radius } => radius,
+                        };
+                        let sign = at + Vec3::Y * (top + EXIT_LIFT);
+                        (&exit.name, vec![sign], vec![Shape::Arrow { from: at, to: sign }, probe_mark(sign)])
+                    }
+                }
+            }
+            ObjectKind::AtmosphereVolume => {
+                let placed = document.volumes.get(index)?;
+                let at = Vec3::from(placed.position);
+                (&placed.id, vec![at], zone_shape(at, &placed.shape))
+            }
+            ObjectKind::WeatherRegion => {
+                let region = document.weather_plan.as_ref()?.regions.get(index)?;
+                let at = Vec3::from(region.position);
+                (&region.name, vec![at], zone_shape(at, &region.shape))
+            }
+            ObjectKind::WindVolume => {
+                let placed = document.wind_volumes.get(index)?;
+                let at = Vec3::from(placed.position);
+                let mut shapes = zone_shape(at, &placed.shape);
+                if let ZoneShape::Sphere { radius } = placed.shape {
+                    shapes.extend(air(at, radius * WIND_MARK, &placed.kind));
+                }
+                (&placed.id, vec![at], shapes)
+            }
+            ObjectKind::WaterBody => {
+                let body = document.water.get(index)?;
+                let (handles, closed) = match &body.shape {
+                    WaterShape::Lake { outline, height } => {
+                        (outline.iter().map(|&[x, z]| Vec3::new(x, *height, z)).collect(), true)
+                    }
+                    WaterShape::River { points } => {
+                        (points.iter().map(|point| Vec3::from(point.at)).collect(), false)
+                    }
+                    WaterShape::Ocean { .. } => (Vec::new(), false),
+                };
+                let shapes = polyline(&handles, closed);
+                (&body.name, handles, shapes)
+            }
+            ObjectKind::WaterProbe => {
+                let body = document.water.get(index)?;
+                let probe = body.placed_probe()?;
+                let at = Vec3::from(probe.position);
+                let (min, max) = (Vec3::from(probe.parallax.min), Vec3::from(probe.parallax.max));
+                (&body.name, vec![at], vec![probe_mark(at), Shape::Aabb { min, max }])
+            }
+            ObjectKind::Room => {
+                let room = document.rooms.get(index)?;
+                let at = Vec3::from(room.position);
+                (&room.name, vec![at], vec![volume(at, &room.volume)])
+            }
+            ObjectKind::AmbientPost => {
+                let post = document.ambient.as_ref()?.posts.get(index)?;
+                let at = Vec3::from(post.position);
+                let feet = Shape::Circle { center: at, normal: Vec3::Y, radius: 0.3 };
+                (&post.name, vec![at], vec![feet, facing(at, post.yaw_degrees)])
+            }
+            ObjectKind::AmbientWalk => {
+                let walk = document.ambient.as_ref()?.walks.get(index)?;
+                let points: Vec<Vec3> = walk.points.iter().copied().map(Vec3::from).collect();
+                let shapes = polyline(&points, walk.closed);
+                (&walk.name, points, shapes)
+            }
+        };
+        // A place that isn't a number is no place: the zone's checks refuse it, and nothing can be shown there.
+        let (handles, shapes) = if handles.iter().all(|handle| handle.is_finite()) {
+            (handles, shapes)
+        } else {
+            Default::default()
+        };
+        Some(Self { kind, path: keyed(kind, key), key: key.to_owned(), index, handles, shapes })
+    }
+}
+
+impl ObjectKind {
+    /// How many entries of its list `document` has: where its objects can be.
+    #[must_use]
+    pub fn entries(self, document: &ZoneDocument) -> usize {
+        match self {
+            Self::Placement => document.placements.len(),
+            Self::Instance => document.instances.len(),
+            Self::Light => document.lights.len(),
+            Self::ReflectionProbe | Self::ReflectionBox => document.reflections.len(),
+            Self::Trigger => document.triggers.len(),
+            Self::Checkpoint => document.checkpoints.len(),
+            Self::Spawner => document.spawners.len(),
+            Self::Spline => document.splines.len(),
+            Self::Exit => document.exits.len(),
+            Self::AtmosphereVolume => document.volumes.len(),
+            Self::WeatherRegion => document.weather_plan.as_ref().map_or(0, |plan| plan.regions.len()),
+            Self::WindVolume => document.wind_volumes.len(),
+            Self::WaterBody | Self::WaterProbe => document.water.len(),
+            Self::Room => document.rooms.len(),
+            Self::AmbientPost => document.ambient.as_ref().map_or(0, |ambient| ambient.posts.len()),
+            Self::AmbientWalk => document.ambient.as_ref().map_or(0, |ambient| ambient.walks.len()),
+        }
+    }
+}
+
 impl ZoneObjects {
+    /// `objects` on a grid of `cell_size`: a test's, made by hand.
+    #[must_use]
+    pub fn new(objects: impl IntoIterator<Item = ZoneObject>, cell_size: f32) -> Self {
+        Self { objects: objects.into_iter().map(Arc::new).collect(), cell_size }
+    }
+
     /// The objects of `document`, kind by kind in [`ObjectKind::ALL`]'s order.
     #[must_use]
     pub fn of(document: &ZoneDocument) -> Self {
-        let mut objects = Vec::new();
-        let mut add = |kind: ObjectKind, key: &str, index: usize, handles: Vec<Vec3>, shapes: Vec<Shape>| {
-            // A place that isn't a number is no place: the zone's checks refuse it, and nothing can be shown there.
-            let (handles, shapes) = if handles.iter().all(|handle| handle.is_finite()) {
-                (handles, shapes)
-            } else {
-                Default::default()
-            };
-            objects.push(ZoneObject {
-                kind,
-                path: keyed(kind, key),
-                key: key.to_owned(),
-                index,
-                handles,
-                shapes,
-            });
-        };
-        for (index, placement) in document.placements.iter().enumerate() {
-            add(ObjectKind::Placement, &placement.id, index, vec![Vec3::from(placement.at)], Vec::new());
-        }
-        for (index, instance) in document.instances.iter().enumerate() {
-            let at = Vec3::from(instance.at);
-            let mark = Shape::OrientedBox {
-                center: at,
-                half_extents: Vec3::splat(POINT_SIZE),
-                rotation: instance.orientation(),
-            };
-            add(ObjectKind::Instance, &instance.id, index, vec![at], vec![mark]);
-        }
-        for (index, light) in document.lights.iter().enumerate() {
-            let at = Vec3::from(light.position);
-            let mut shapes = vec![Shape::Sphere { center: at, radius: POINT_SIZE }];
-            match light.shape {
-                LightShape::Point => {
-                    shapes.push(Shape::Circle { center: at, normal: Vec3::Y, radius: light.range });
-                }
-                LightShape::Spot { direction, .. } => {
-                    let along = Vec3::from(direction).normalize_or(Vec3::NEG_Y);
-                    shapes.push(Shape::Arrow { from: at, to: at + along * light.range.min(2.0) });
-                }
-            }
-            add(ObjectKind::Light, &light.id, index, vec![at], shapes);
-        }
-        for (index, probe) in document.reflections.iter().enumerate() {
-            let at = Vec3::from(probe.position);
-            add(ObjectKind::ReflectionProbe, &probe.name, index, vec![at], vec![probe_mark(at)]);
-        }
-        for (index, probe) in document.reflections.iter().enumerate() {
-            let (min, max) = (Vec3::from(probe.parallax.min), Vec3::from(probe.parallax.max));
-            add(
-                ObjectKind::ReflectionBox,
-                &probe.name,
-                index,
-                vec![box_top(min, max)],
-                vec![Shape::Aabb { min, max }],
-            );
-        }
-        for (index, trigger) in document.triggers.iter().enumerate() {
-            let at = Vec3::from(trigger.position);
-            add(ObjectKind::Trigger, &trigger.name, index, vec![at], vec![volume(at, &trigger.volume)]);
-        }
-        for (index, checkpoint) in document.checkpoints.iter().enumerate() {
-            let at = Vec3::from(checkpoint.position);
-            let shapes = vec![volume(at, &checkpoint.volume), facing(at, checkpoint.yaw_degrees)];
-            add(ObjectKind::Checkpoint, &checkpoint.name, index, vec![at], shapes);
-        }
-        for (index, spawner) in document.spawners.iter().enumerate() {
-            let at = Vec3::from(spawner.position);
-            let feet = Shape::Circle { center: at, normal: Vec3::Y, radius: 0.4 };
-            add(
-                ObjectKind::Spawner,
-                &spawner.name,
-                index,
-                vec![at],
-                vec![feet, facing(at, spawner.yaw_degrees)],
-            );
-        }
-        for (index, spline) in document.splines.iter().enumerate() {
-            let points: Vec<Vec3> = spline.points.iter().copied().map(Vec3::from).collect();
-            let shapes = polyline(&points, spline.closed);
-            add(ObjectKind::Spline, &spline.name, index, points, shapes);
-        }
-        for (index, exit) in document.exits.iter().enumerate() {
-            // Its door: the trigger raising its name.
-            let Some(door) = document.triggers.iter().find(|trigger| trigger.event == exit.name) else {
-                add(ObjectKind::Exit, &exit.name, index, Vec::new(), Vec::new());
-                continue;
-            };
-            let at = Vec3::from(door.position);
-            let top = match door.volume {
-                Volume::Box { half_extents } => half_extents[1],
-                Volume::Sphere { radius } => radius,
-            };
-            let sign = at + Vec3::Y * (top + EXIT_LIFT);
-            let shapes = vec![Shape::Arrow { from: at, to: sign }, probe_mark(sign)];
-            add(ObjectKind::Exit, &exit.name, index, vec![sign], shapes);
-        }
-        for (index, placed) in document.volumes.iter().enumerate() {
-            let at = Vec3::from(placed.position);
-            add(ObjectKind::AtmosphereVolume, &placed.id, index, vec![at], zone_shape(at, &placed.shape));
-        }
-        let regions = document.weather_plan.iter().flat_map(|plan| &plan.regions);
-        for (index, region) in regions.enumerate() {
-            let at = Vec3::from(region.position);
-            add(ObjectKind::WeatherRegion, &region.name, index, vec![at], zone_shape(at, &region.shape));
-        }
-        for (index, placed) in document.wind_volumes.iter().enumerate() {
-            let at = Vec3::from(placed.position);
-            let mut shapes = zone_shape(at, &placed.shape);
-            if let ZoneShape::Sphere { radius } = placed.shape {
-                shapes.extend(air(at, radius * WIND_MARK, &placed.kind));
-            }
-            add(ObjectKind::WindVolume, &placed.id, index, vec![at], shapes);
-        }
-        for (index, body) in document.water.iter().enumerate() {
-            let (handles, closed) = match &body.shape {
-                WaterShape::Lake { outline, height } => {
-                    (outline.iter().map(|&[x, z]| Vec3::new(x, *height, z)).collect(), true)
-                }
-                WaterShape::River { points } => {
-                    (points.iter().map(|point| Vec3::from(point.at)).collect(), false)
-                }
-                WaterShape::Ocean { .. } => (Vec::new(), false),
-            };
-            let shapes = polyline(&handles, closed);
-            add(ObjectKind::WaterBody, &body.name, index, handles, shapes);
-        }
-        for (index, body) in document.water.iter().enumerate() {
-            let Some(probe) = body.placed_probe() else { continue };
-            let at = Vec3::from(probe.position);
-            let (min, max) = (Vec3::from(probe.parallax.min), Vec3::from(probe.parallax.max));
-            add(
-                ObjectKind::WaterProbe,
-                &body.name,
-                index,
-                vec![at],
-                vec![probe_mark(at), Shape::Aabb { min, max }],
-            );
-        }
-        for (index, room) in document.rooms.iter().enumerate() {
-            let at = Vec3::from(room.position);
-            add(ObjectKind::Room, &room.name, index, vec![at], vec![volume(at, &room.volume)]);
-        }
-        let posts = document.ambient.iter().flat_map(|ambient| &ambient.posts);
-        for (index, post) in posts.enumerate() {
-            let at = Vec3::from(post.position);
-            let feet = Shape::Circle { center: at, normal: Vec3::Y, radius: 0.3 };
-            add(
-                ObjectKind::AmbientPost,
-                &post.name,
-                index,
-                vec![at],
-                vec![feet, facing(at, post.yaw_degrees)],
-            );
-        }
-        let walks = document.ambient.iter().flat_map(|ambient| &ambient.walks);
-        for (index, walk) in walks.enumerate() {
-            let points: Vec<Vec3> = walk.points.iter().copied().map(Vec3::from).collect();
-            let shapes = polyline(&points, walk.closed);
-            add(ObjectKind::AmbientWalk, &walk.name, index, points, shapes);
-        }
+        let objects = ObjectKind::ALL
+            .into_iter()
+            .flat_map(|kind| {
+                (0..kind.entries(document)).filter_map(move |index| ZoneObject::of(document, kind, index))
+            })
+            .map(Arc::new)
+            .collect();
         Self { objects, cell_size: document.grid.cell_size }
+    }
+
+    /// Makes again from `document` those of `places` (each an object's place among them), as an edit that moved
+    /// them left them, keeping the rest: an edit that moves one object makes only it, not the zone's thousands
+    /// (M6 T12). Says whether it could: `false`, with nothing changed, if the edit took one out of its place, left
+    /// another object there or changed how many handles it has, which only making them all answers for.
+    #[must_use]
+    pub fn remake(&mut self, document: &ZoneDocument, places: &[usize]) -> bool {
+        let mut made = Vec::with_capacity(places.len());
+        for &place in places {
+            let Some(was) = self.objects.get(place) else { return false };
+            let now = ZoneObject::of(document, was.kind, was.index)
+                .filter(|now| now.path == was.path && now.handles.len() == was.handles.len());
+            let Some(now) = now else { return false };
+            made.push((place, now));
+        }
+        for (place, now) in made {
+            self.objects[place] = Arc::new(now);
+        }
+        true
     }
 
     /// The object at `path`, if it's one.
@@ -405,29 +460,87 @@ impl ZoneObjects {
 
     /// Draws every object's marks through debug draw: those in `selected`, indices sorted, first and over
     /// everything in [`SELECTED`], so a zone with more marks than debug draw keeps loses others' rather than theirs.
-    pub fn draw(&self, selected: &[usize]) {
+    /// With a `view`, only the marks some of which it shows are drawn (M6 T12), so a district draws what's in view
+    /// rather than its every mark, and debug draw's room goes to those. Says how many marks it drew.
+    pub fn draw(&self, selected: &[usize], view: Option<&Frustum>) -> usize {
         if !dd::enabled() {
-            return;
+            return 0;
         }
+        let shown = |shape: &Shape| view.is_none_or(|view| view.shows(shape));
+        let mut drawn = 0;
         for object in selected.iter().filter_map(|&at| self.objects.get(at)) {
-            for shape in &object.shapes {
+            for shape in object.shapes.iter().filter(|shape| shown(shape)) {
                 dd::shape(*shape, Style::new(SELECTED).on_top());
+                drawn += 1;
             }
         }
         for (index, object) in self.objects.iter().enumerate() {
             if selected.binary_search(&index).is_ok() {
                 continue;
             }
-            for shape in &object.shapes {
+            for shape in object.shapes.iter().filter(|shape| shown(shape)) {
                 dd::shape(*shape, Style::new(object.kind.color()));
+                drawn += 1;
             }
         }
+        drawn
     }
 
     /// How many marks it draws.
     #[must_use]
     pub fn shapes(&self) -> usize {
         self.objects.iter().map(|object| object.shapes.len()).sum()
+    }
+}
+
+/// What a view shows, as the six planes about it (M6 T12): marks and overlays are drawn only where some of them
+/// shows, each tested by a ball about it, so one drawn may still lie just outside, never one left out inside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frustum {
+    /// Each plane's normal, pointing in, and its distance, normalized: a point is inside where all are 0 or more.
+    planes: [Vec4; 6],
+}
+
+impl Frustum {
+    /// The view of `view_projection`, a camera's (depth from 0 at the near plane to 1 at the far, as wgpu's).
+    #[must_use]
+    pub fn of(view_projection: Mat4) -> Self {
+        let row = |at: usize| view_projection.row(at);
+        let planes =
+            [row(3) + row(0), row(3) - row(0), row(3) + row(1), row(3) - row(1), row(2), row(3) - row(2)]
+                .map(|plane| plane / plane.truncate().length().max(f32::MIN_POSITIVE));
+        Self { planes }
+    }
+
+    /// Whether any of the ball about `center` of `radius` may show.
+    #[must_use]
+    pub fn holds(&self, center: Vec3, radius: f32) -> bool {
+        // A ball that isn't numbers can't be placed: drawn, as before, and debug draw drops it.
+        if !center.is_finite() || !radius.is_finite() {
+            return true;
+        }
+        self.planes.iter().all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+    }
+
+    /// Whether any of `shape` may show.
+    #[must_use]
+    pub fn shows(&self, shape: &Shape) -> bool {
+        let (center, radius) = ball(shape);
+        self.holds(center, radius)
+    }
+}
+
+/// A ball every line of `shape` lies in.
+#[must_use]
+pub fn ball(shape: &Shape) -> (Vec3, f32) {
+    match *shape {
+        // An arrow's head is a share of its length about its tip, inside the ball over the whole.
+        Shape::Line { from, to } | Shape::Arrow { from, to } => ((from + to) * 0.5, from.distance(to) * 0.5),
+        Shape::Aabb { min, max } => ((min + max) * 0.5, min.distance(max) * 0.5),
+        Shape::OrientedBox { center, half_extents, .. } => (center, half_extents.length()),
+        Shape::Sphere { center, radius } | Shape::Circle { center, radius, .. } => (center, radius.abs()),
+        Shape::Capsule { from, to, radius } => ((from + to) * 0.5, from.distance(to) * 0.5 + radius.abs()),
+        Shape::Axes { position, length, .. } => (position, length.abs()),
     }
 }
 
@@ -557,6 +670,38 @@ mod tests {
 
     fn every_kind() -> ZoneDocument {
         ZoneDocument::from_ron(EVERY_KIND).expect("reads")
+    }
+
+    /// A view's frustum holds what any of may show, and the marks drawn are those of the objects it holds (M6 T12):
+    /// the same with no view as before.
+    #[test]
+    fn marks_out_of_view_are_not_drawn() {
+        use sapphire_math::glam::camera::rh::proj::directx::orthographic;
+        use sapphire_math::glam::camera::rh::view::look_at_mat4;
+
+        // A camera straight down from 50 m over the origin, looking over a square 20 m a side, depth 1 to 100 m.
+        let view = orthographic(-10.0, 10.0, -10.0, 10.0, 1.0, 100.0)
+            * look_at_mat4(Vec3::new(0.0, 50.0, 0.0), Vec3::ZERO, Vec3::Z);
+        let frustum = Frustum::of(view);
+        assert!(frustum.holds(Vec3::ZERO, 0.1));
+        assert!(!frustum.holds(Vec3::new(30.0, 0.0, 0.0), 1.0));
+        assert!(frustum.holds(Vec3::new(10.5, 0.0, 0.0), 1.0), "over the edge");
+        assert!(!frustum.holds(Vec3::new(0.0, 60.0, 0.0), 1.0), "behind the camera");
+        let _turn = crate::overlay::debug_draw_turn();
+        dd::set_enabled(true);
+        let objects = ZoneObjects::of(&every_kind());
+        let all = objects.draw(&[], None);
+        let shown = objects.draw(&[], Some(&frustum));
+        let nowhere = Frustum::of(orthographic(1000.0, 1001.0, 1000.0, 1001.0, 1.0, 2.0));
+        let none = objects.draw(&[], Some(&nowhere));
+        let mut list = dd::DebugDrawList::default();
+        dd::Collector::new().collect(0.0, &mut list);
+        dd::set_enabled(false);
+        let held =
+            objects.objects.iter().flat_map(|object| &object.shapes).filter(|shape| frustum.shows(shape));
+        assert_eq!(shown, held.count());
+        assert!(all > 0 && none == 0, "{all} {none}");
+        assert!(shown <= all);
     }
 
     #[test]

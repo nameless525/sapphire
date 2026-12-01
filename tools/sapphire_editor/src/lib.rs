@@ -59,6 +59,7 @@ pub mod sequence;
 pub mod shell;
 pub mod thumbs;
 pub mod timeline;
+pub mod timing;
 pub mod viewport;
 pub mod weather;
 

@@ -9,7 +9,9 @@
 //! while it's open leaves the list at the next look, until a save writes the sidecar again.
 //! It follows the browser's model: [`AudioList::refresh`] runs as the pane draws and reads no file unless
 //! the set has made a new look (every 5 s or more, and on an open that needs one; the reads after it are the
-//! pane's, outside the look's 1%); an open cue is read again when its
+//! pane's, outside the look's 1%). At a look it reads only what changed (M6 T12): a cue, a cue table or the mix
+//! whose length or time written isn't what it was when last read ([`AudioList::files_read`] counts the reads), so a
+//! look at a tree that hasn't changed reads its files' stamps alone; an open cue is read again when its
 //! document's revision moves, so an edit is listed on the next draw. A cue names one of the five categories
 //! ([`Bus`]), so a bus below one holds no cues of its own. A mix is found by its sidecar: the one a cue table under
 //! the roots names, or the first by path. With none, or one that doesn't read, the buses are the five categories
@@ -117,6 +119,28 @@ pub struct AudioList {
     looked: Vec<PathBuf>,
     /// The open cues it last read, and their documents' revisions.
     open: BTreeMap<PathBuf, u64>,
+    /// Each file it read from disk, as it stood then (M6 T12): a new look reads again only those that changed.
+    stamps: BTreeMap<PathBuf, Stamp>,
+    /// The mix each cue table it read names, if it names one.
+    tables: BTreeMap<PathBuf, Option<AssetId>>,
+    /// How many files it has read, counted (M6 T12).
+    reads: u64,
+}
+
+/// A file as it stood: its length and when it was last written. One the same at both is taken as unchanged, so a
+/// look reads only what changed since; a write of the same length within the file system's clock's step is missed
+/// until the next that isn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    written: std::time::SystemTime,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self { len: metadata.len(), written: metadata.modified().ok()? })
+    }
 }
 
 impl Default for AudioList {
@@ -131,6 +155,9 @@ impl Default for AudioList {
             look: None,
             looked: Vec::new(),
             open: BTreeMap::new(),
+            stamps: BTreeMap::new(),
+            tables: BTreeMap::new(),
+            reads: 0,
         }
     }
 }
@@ -222,13 +249,24 @@ impl AudioList {
                     let text = documents.any(*id).map(|document| document.text().as_bytes().to_vec());
                     (text, Some(*revision))
                 }
-                // A file not open is read again only after a new look: someone else's save shows then.
+                // A file not open is read again only after a new look, and only if it changed (M6 T12): someone
+                // else's save shows then.
                 None => {
-                    if let Some(same) = old.take_if(|old| !new_look && old.open.is_none()) {
+                    let stamp = new_look.then(|| Stamp::of(path)).flatten();
+                    let kept = !new_look || stamp.is_some_and(|stamp| self.stamps.get(path) == Some(&stamp));
+                    if let Some(same) = old.take_if(|old| kept && old.open.is_none()) {
                         cues.push(same);
                         continue;
                     }
-                    (std::fs::read(path).ok(), None)
+                    // Stood before it's read, so a write between the two is read again at the next look.
+                    let stamp = stamp.or_else(|| Stamp::of(path));
+                    self.reads += 1;
+                    let bytes = std::fs::read(path).ok();
+                    match stamp {
+                        Some(stamp) => self.stamps.insert(path.clone(), stamp),
+                        None => self.stamps.remove(path),
+                    };
+                    (bytes, None)
                 }
             };
             // A file gone since the look is listed by the next one, or not at all.
@@ -256,16 +294,40 @@ impl AudioList {
         let mixes: BTreeMap<PathBuf, AssetId> =
             sidecars.assets().filter(|(path, _)| is_mix_document(path)).collect();
         // The game plays the mix its cue table names: a table under the roots says which.
-        let named: BTreeSet<AssetId> = sidecars
+        let tables: Vec<PathBuf> = sidecars
             .documents()
             .filter(|(_, kind)| *kind == Kind::CueTable)
-            .filter_map(|(path, _)| CueTable::from_ron(&std::fs::read_to_string(path).ok()?).ok()?.mix())
+            .map(|(path, _)| path.to_owned())
             .collect();
+        let mut named = BTreeSet::new();
+        for table in &tables {
+            if let Some(mix) = self.table_mix(table) {
+                named.insert(mix);
+            }
+        }
+        self.tables.retain(|path, _| tables.contains(path));
         let chosen = mixes.iter().find(|(_, id)| named.contains(id)).or_else(|| mixes.iter().next());
         let path = chosen.map(|(path, _)| path.clone());
         let named = chosen.is_some_and(|(_, id)| named.contains(id));
         let others = mixes.keys().filter(|other| Some(*other) != path.as_ref()).cloned().collect();
-        let bytes = path.as_deref().and_then(|path| std::fs::read(path).ok());
+        // The same mix, unchanged since it was read: nothing to read again (M6 T12).
+        let stamp = path.as_deref().and_then(Stamp::of);
+        let unchanged = path.is_some()
+            && path == self.listed_mix.path
+            && stamp.is_some()
+            && stamp.as_ref() == path.as_ref().and_then(|path| self.stamps.get(path));
+        if unchanged {
+            self.listed_mix.others = others;
+            self.listed_mix.named = named;
+            return;
+        }
+        let bytes = path.as_deref().and_then(|path| {
+            self.reads += 1;
+            std::fs::read(path).ok()
+        });
+        if let (Some(path), Some(stamp)) = (&path, stamp) {
+            self.stamps.insert(path.clone(), stamp);
+        }
         let revision = bytes.as_deref().map_or(0, hash);
         if path == self.listed_mix.path && revision == self.listed_mix.revision {
             self.listed_mix.others = others;
@@ -279,6 +341,31 @@ impl AudioList {
         };
         self.mix = mix;
         self.listed_mix = ListedMix { path, named, problem, others, revision };
+    }
+
+    /// The mix the cue table at `path` names, read again only if it changed since it was last read.
+    fn table_mix(&mut self, path: &Path) -> Option<AssetId> {
+        let stamp = Stamp::of(path);
+        if let Some(named) = self.tables.get(path)
+            && stamp.is_some()
+            && self.stamps.get(path) == stamp.as_ref()
+        {
+            return *named;
+        }
+        self.reads += 1;
+        let named = std::fs::read_to_string(path).ok().and_then(|text| CueTable::from_ron(&text).ok()?.mix());
+        match stamp {
+            Some(stamp) => self.stamps.insert(path.to_owned(), stamp),
+            None => self.stamps.remove(path),
+        };
+        self.tables.insert(path.to_owned(), named);
+        named
+    }
+
+    /// How many files it has read since it was made (M6 T12): a look reads only those that changed.
+    #[must_use]
+    pub const fn files_read(&self) -> u64 {
+        self.reads
     }
 
     /// Takes `cues` as the list's, labelled and in order, and puts them on their buses.
@@ -770,5 +857,29 @@ mod tests {
         let listed = list.cue(&hit).expect("listed");
         assert_ne!(listed.revision, before);
         assert_eq!(listed.bus(), Some(Bus::Music));
+    }
+
+    /// A look reads only the files that changed since they were read (M6 T12): a tree at rest, none.
+    #[test]
+    fn a_new_look_reads_only_the_files_that_changed() {
+        let dir = TestDir::new("stamps");
+        let hit = dir.cue("hit.cue.ron", HIT);
+        dir.cue("click.cue.ron", &HIT.replacen("bus: Sfx", "bus: Ui", 1));
+        dir.write("a/first.mix.ron", MIX);
+        dir.write("a/first.mix.ron.meta", MIX_META);
+        let (mut documents, mut list) = dir.list();
+        let first = list.files_read();
+        assert!(first >= 3, "both cues and the mix: {first}");
+        for _ in 0..3 {
+            documents.rescan().expect("a look");
+            list.refresh(&documents);
+        }
+        assert_eq!(list.files_read(), first, "looks at what hasn't changed read nothing");
+        std::fs::write(&hit, HIT.replacen("bus: Sfx", "bus: Music", 1)).expect("someone's save");
+        documents.rescan().expect("a look");
+        assert!(list.refresh(&documents));
+        assert_eq!(list.files_read(), first + 1, "only the cue that changed");
+        assert_eq!(list.cue(&hit).and_then(ListedCue::bus), Some(Bus::Music));
+        assert_eq!(list.cues().len(), 2);
     }
 }

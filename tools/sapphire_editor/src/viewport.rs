@@ -98,7 +98,7 @@ use sapphire_zone::ZoneDocument;
 
 use crate::gizmo::{Gizmo, ViewCamera};
 use crate::look::{LookShot, LookShown, LookView};
-use crate::markers::ZoneObjects;
+use crate::markers::{Frustum, ZoneObjects};
 use crate::overlay::{OverlayDrawn, ZoneOverlay};
 use crate::play::{PlayRequest, Snapshot};
 use crate::screen::{ScreenShown, StandIn, model_of};
@@ -411,6 +411,8 @@ pub struct ViewShow {
     pub overlay: ZoneOverlay,
     /// What the last frame drew of it.
     pub drawn: OverlayDrawn,
+    /// What the frame's camera shows, as it presented it: a zone's marks and overlays are drawn only in it (M6 T12).
+    pub view: Option<Frustum>,
     /// A screen over it all.
     pub screen: Option<ScreenStack>,
     /// How far the outside view turns about where it looks, in radians about its backward, as the fight's camera
@@ -535,6 +537,8 @@ impl SceneShow for ViewShow {
             camera.set_view(view.eye(), view.forward(), view.fov_y);
             camera.set_shake(Vec3::new(0.0, 0.0, self.roll), Vec3::ZERO);
         }
+        self.view = aspect
+            .map(|aspect| Frustum::of(ViewCamera::of(&scene.camera().camera_data(aspect)).view_projection()));
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {
@@ -560,7 +564,7 @@ impl SceneShow for ViewShow {
     }
 
     fn draw_debug(&mut self) {
-        self.drawn = draw_zone(self.marks.as_ref(), self.gizmo.as_ref(), &self.overlay);
+        self.drawn = draw_zone(self.marks.as_ref(), self.gizmo.as_ref(), &self.overlay, self.view.as_ref());
         if let Some(shot) = &self.shot {
             shot.draw();
         }
@@ -574,7 +578,15 @@ impl SceneShow for ViewShow {
 /// with more marks than that loses the last of those not selected, never the gizmo or what it moves; and the
 /// colliders and navmesh draw only in the room the rest leave, whole colliders and polygons, counting what didn't
 /// fit. The thread's ring is empty when this starts: the stage's extract took the last frame's.
-pub fn draw_zone(marks: Option<&ZoneMarks>, gizmo: Option<&Gizmo>, overlay: &ZoneOverlay) -> OverlayDrawn {
+///
+/// With a `view`, only the marks, colliders, polygons and refusals some of which it shows are drawn (M6 T12), and
+/// [`OverlayDrawn::marks`] counts the marks it drew.
+pub fn draw_zone(
+    marks: Option<&ZoneMarks>,
+    gizmo: Option<&Gizmo>,
+    overlay: &ZoneOverlay,
+    view: Option<&Frustum>,
+) -> OverlayDrawn {
     let mut drawn = OverlayDrawn::default();
     if !sapphire_core::debug_draw::enabled() {
         return drawn;
@@ -584,15 +596,12 @@ pub fn draw_zone(marks: Option<&ZoneMarks>, gizmo: Option<&Gizmo>, overlay: &Zon
         gizmo.draw();
         used += gizmo.calls();
     }
-    used += overlay.draw_refusals(&mut drawn);
+    used += overlay.draw_refusals(&mut drawn, view);
     if let Some(marks) = marks {
-        marks.objects.draw(&marks.selected);
-        // The room left matters only to what's after the marks.
-        if overlay.navigation.is_some() || overlay.colliders.is_some() {
-            used += marks.objects.shapes();
-        }
+        drawn.marks = marks.objects.draw(&marks.selected, view);
+        used += drawn.marks;
     }
-    overlay.draw_rest(used, &mut drawn);
+    overlay.draw_rest(used, &mut drawn, view);
     drawn
 }
 
@@ -748,6 +757,9 @@ pub struct ZoneShown<'a> {
     pub stem: &'a str,
     /// As it last read.
     pub document: &'a ZoneDocument,
+    /// Its document's revision while that's all of it (M6 T12): a revision laid out is laid out again only when a
+    /// cook lands. `None` with a layer open, when it's laid out again whenever what it lays out isn't the same.
+    pub revision: Option<u64>,
     pub gizmo: Option<Gizmo>,
     /// Its objects' marks (M6 T9a).
     pub marks: Option<ZoneMarks>,
@@ -1172,7 +1184,7 @@ pub struct StageView {
     /// The stage stood is a zone's, with no fight.
     zoned: bool,
     /// The zone laid out on it, as it was laid out.
-    zone: Option<(AssetId, Vec<LaidOut>)>,
+    zone: Option<(AssetId, Option<u64>, Vec<LaidOut>)>,
     /// The timeline the stage plays, and the frame it's played to.
     sequenced: Option<(Arc<Timeline>, u32)>,
     /// The stage stood is a screen's, with no fight.
@@ -1185,6 +1197,8 @@ pub struct StageView {
     cooked: u64,
     /// How many stages it has stood.
     stands: u64,
+    /// How long each stand took, from its read of the cook to the stage stood (M6 T12).
+    stand_times: crate::timing::Samples,
     /// The look-dev stage, when the look pane's is what shows.
     look: Option<LookState>,
     /// The zone's scenario whose fight the stage stands, for a timeline it lists (M6 T16b); `None` for the square's.
@@ -1262,6 +1276,12 @@ impl StageView {
     #[must_use]
     pub const fn stands(&self) -> u64 {
         self.stands
+    }
+
+    /// How long its stands took (M6 T12): [`crate::timing::STAND_MS`].
+    #[must_use]
+    pub const fn stand_times(&self) -> &crate::timing::Samples {
+        &self.stand_times
     }
 
     /// The viewport's share of a frame, after egui's pass and before it paints. Takes what the pass asked for,
@@ -1468,6 +1488,7 @@ impl StageView {
             pane.note = Some("No cook to draw: `cargo xtask content` makes one".to_owned());
             return false;
         };
+        let watch = Stopwatch::start();
         let host = Host::with_content_at(content);
         let stood = match what {
             Stood::Fight => stand(&host, gpu),
@@ -1479,6 +1500,9 @@ impl StageView {
             Ok(stage) => {
                 self.stage = Some(stage);
                 self.stands += 1;
+                self.stand_times.take(&watch);
+                let ms = self.stand_times.last().map_or(0, |micros| micros / 1000);
+                tracing::info!(editor.stand_ms = ms, "the viewport stood its stage");
                 self.moves = None;
                 self.zone = None;
                 self.sequenced = None;
@@ -1546,8 +1570,9 @@ impl StageView {
             self.settling = SETTLING_FRAMES;
             return true;
         }
-        if let Some((_, laid)) = &mut self.zone {
+        if let Some((_, revision, laid)) = &mut self.zone {
             stage.scene.close_layout();
+            *revision = None;
             laid.clear();
         }
         self.settling = SETTLING_FRAMES;
@@ -1592,9 +1617,19 @@ impl StageView {
             stage.show.overlay = zone.overlay.clone();
             self.settling = SETTLING_FRAMES;
         }
+        let first = self.zone.as_ref().is_none_or(|(id, _, _)| *id != zone.id);
+        // The revision laid out lays out the same, so a frame at rest lays out nothing (M6 T12).
+        if !first
+            && self
+                .zone
+                .as_ref()
+                .is_some_and(|(_, revision, _)| zone.revision.is_some() && *revision == zone.revision)
+        {
+            return;
+        }
         let laid = zone.laid_out();
-        let first = self.zone.as_ref().is_none_or(|(id, _)| *id != zone.id);
-        if !first && self.zone.as_ref().is_some_and(|(_, was)| *was == laid) {
+        if !first && let Some((_, revision, _)) = self.zone.as_mut().filter(|(_, _, was)| *was == laid) {
+            *revision = zone.revision;
             return;
         }
         let pack = sapphire_zone::pack_name(zone.stem);
@@ -1618,7 +1653,7 @@ impl StageView {
         if first {
             show.outside = Some(OutsideView::of_zone(zone.document));
         }
-        self.zone = Some((zone.id, laid));
+        self.zone = Some((zone.id, zone.revision, laid));
         self.settling = SETTLING_FRAMES;
     }
 
@@ -2238,8 +2273,7 @@ mod tests {
             })
             .collect();
         let last = objects.len() - 1;
-        let marks =
-            ZoneMarks { objects: Arc::new(ZoneObjects { objects, cell_size: 32.0 }), selected: vec![last] };
+        let marks = ZoneMarks { objects: Arc::new(ZoneObjects::new(objects, 32.0)), selected: vec![last] };
         let handles =
             Axis::ALL.into_iter().map(|axis| (Handle::Move(axis), Spot::Arrow(axis.direction()))).collect();
         let gizmo = Gizmo { origin: Vec3::ZERO, length: 1.0, hot: None, handles };
@@ -2247,7 +2281,7 @@ mod tests {
         dd::set_enabled(true);
         let (mut collector, mut list) = (Collector::new(), DebugDrawList::default());
         collector.collect(0.0, &mut list);
-        draw_zone(Some(&marks), Some(&gizmo), &ZoneOverlay::default());
+        draw_zone(Some(&marks), Some(&gizmo), &ZoneOverlay::default(), None);
         collector.collect(0.0, &mut list);
         assert!(list.stats.dropped >= 1000, "past the limit: {:?}", list.stats);
         let on_top = |color: Color| {

@@ -47,7 +47,7 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
-use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, StepId, walk, write};
+use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, Step, StepId, walk, write};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_zone::{IdList, ZoneDocument, ZoneLayer};
 
@@ -97,6 +97,8 @@ pub(super) struct ZoneCache {
     rows: Vec<Row>,
     /// What making the index visited.
     built: Visits,
+    /// Where the exits are among the objects: each is marked over its door, so a trigger that moves moves them.
+    exits: Vec<usize>,
 }
 
 /// Each layer a zone names, as it names it, and its document, if it's open.
@@ -162,6 +164,10 @@ impl ZoneCache {
             .map(|(at, (object, owner))| ((*owner, object.path.clone()), at))
             .collect();
         let rows = rows(&all, &owners, document, &layers);
+        let exits = (all.objects.iter().enumerate())
+            .filter(|(_, object)| object.kind == ObjectKind::Exit)
+            .map(|(at, _)| at)
+            .collect();
         Some(Self {
             document,
             made_of,
@@ -175,7 +181,45 @@ impl ZoneCache {
             layers,
             rows,
             built,
+            exits,
         })
+    }
+
+    /// Follows an edit that moved the entry whose object is at `path` of the zone's own document, and nothing
+    /// else, to revision `revision` of `zone` (M6 T12): its objects (an entry's part, as a probe's box, is one of its
+    /// own, and an exit stands over its door) are made again and their handles moved in the index, the rest kept,
+    /// the list's rows and the paths as they were. Says how many objects and handles it made, or `None`, with
+    /// nothing changed, if the edit did more than move them, or a layer of the zone is open (the zone whole is a
+    /// copy then, which this doesn't follow), which only making it all anew answers for.
+    fn moved(&mut self, revision: u64, zone: &ZoneDocument, path: &PropertyPath) -> Option<(usize, usize)> {
+        if self.whole.is_some() || self.made_of.0.len() != 1 || self.shown.len() != self.all.objects.len() {
+            return None;
+        }
+        let document = self.document;
+        let found = &self.all.objects[*self.by_path.get(&(document, path.clone()))?];
+        let (list, key) = (found.kind.list(), found.key.clone());
+        let mut places: Vec<usize> = (ObjectKind::ALL.into_iter())
+            .filter(|kind| kind.list() == list)
+            .filter_map(|kind| self.by_path.get(&(document, crate::markers::keyed(kind, &key))).copied())
+            .collect();
+        if list == ObjectKind::Trigger.list() {
+            places.extend(&self.exits);
+        }
+        places.sort_unstable();
+        places.dedup();
+        if !self.all.remake(zone, &places) {
+            return None;
+        }
+        // With no layer open, every object is marked, each where it is among them all.
+        let objects = Arc::make_mut(&mut self.objects);
+        let mut handles = 0;
+        for &place in &places {
+            objects.objects[place] = self.all.objects[place].clone();
+            // As many handles as before, which `remake` holds to, so each moves.
+            handles += self.index.moved(place, &objects.objects[place].handles)?;
+        }
+        self.made_of.0[0].1 = revision;
+        Some((places.len(), handles))
     }
 
     /// Where the objects of `selection` in this zone are among all its objects, sorted.
@@ -216,7 +260,7 @@ impl ZoneCache {
         selection.iter().rev().find_map(|object| {
             let found = &self.all.objects[*self.by_path.get(&(object.document, object.path.clone()))?];
             let grip = Grip::of(whole, found)?;
-            Some(Gripped { kind: found.kind, grip, document: object.document })
+            Some(Gripped { kind: found.kind, grip, document: object.document, path: found.path.clone() })
         })
     }
 
@@ -233,6 +277,8 @@ struct Gripped {
     kind: ObjectKind,
     grip: Grip,
     document: AssetId,
+    /// The object's path, as its document has it.
+    path: PropertyPath,
 }
 
 /// The pane's state: what the gizmo shows and snaps to, what the pointer's doing to it, and what's made of the
@@ -272,6 +318,23 @@ pub(super) struct ZonePanel {
     no_marks: Arc<Vec<RefusalMark>>,
     /// How many refusals' labels the viewport pane painted over its image in its last pass.
     labels_painted: usize,
+    /// What's been made of zones since the editor started, counted (M6 T12).
+    pub(super) made: Made,
+    /// The zone a drag's frames last moved, from the revision the first started at to the last's (M6 T12).
+    dragged: Option<(AssetId, u64, u64)>,
+}
+
+/// What the pane has made of zones, counted since the editor started (M6 T12): objects, the handles put in an index,
+/// the list's rows, and the rows a pass built, those that showed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Made {
+    pub(super) objects: u64,
+    pub(super) handles: u64,
+    pub(super) rows: u64,
+    pub(super) rows_shown: u64,
+    /// The keyed steps' looks the document's own sets of drag frames made (`walk::key_steps`): a frame's share that
+    /// isn't the editor's.
+    pub(super) set_key_steps: u64,
 }
 
 /// How many of the last cook's refusals the zone pane lists under its bar.
@@ -321,6 +384,8 @@ struct HandleDrag {
     label: String,
     /// The zone and its colliders at the grab, which each frame's colliders are written from.
     held: Option<Arc<Held>>,
+    /// The object it moves, by its path.
+    object: PropertyPath,
 }
 
 impl ZonePanel {
@@ -340,6 +405,76 @@ impl ZonePanel {
         self.boxing = None;
     }
 
+    /// Follows a drag's frame that moved the object at `path` of `zone`'s own document and nothing else (M6 T12):
+    /// only its objects are made again, and their handles moved in the index, rather than the zone's every object
+    /// and handle. A frame that did more, or in a layer's document, or a cache of another zone, of a zone with a
+    /// layer open, or of any revision but `from`, the one the frame's edit started from, is left to
+    /// [`Self::follow`], which makes them all: an edit between the cache's revision and `from` (an undo while the
+    /// handle is held) would be skipped otherwise.
+    fn moved(
+        &mut self,
+        documents: &DocumentSet,
+        (zone, held): (AssetId, AssetId),
+        from: u64,
+        path: &PropertyPath,
+    ) {
+        if held != zone {
+            return;
+        }
+        let Some(document) = documents.get::<ZoneDocument>(zone) else { return };
+        let Some(value) = document.value() else { return };
+        let Some(cache) = self.cache.as_mut().filter(|cache| cache.document == zone) else { return };
+        if cache.made_of.0 != [(zone, from)] || from == document.revision() {
+            return;
+        }
+        if let Some((objects, handles)) = cache.moved(document.revision(), value, path) {
+            self.made.objects += objects as u64;
+            self.made.handles += handles as u64;
+        }
+    }
+
+    /// The path of the entry at `path` of `document`, `zone`'s own or a layer's, with its entry by its place in the
+    /// zone whole's list, from the objects as of revision `revision` of `document` (M6 T12): what a drag's frame
+    /// looks its entry up by, through no list. The zone's own entries come first in the zone whole, so for its own
+    /// document it's the entry's place in its own list too. `None` if the objects aren't of that revision, or `path`
+    /// isn't an object's entry.
+    fn plain(
+        &self,
+        zone: AssetId,
+        document: AssetId,
+        revision: u64,
+        path: &PropertyPath,
+    ) -> Option<PropertyPath> {
+        let cache = (self.cache.as_ref())
+            .filter(|cache| cache.document == zone && cache.made_of.0.contains(&(document, revision)))?;
+        let object = &cache.all.objects[*cache.by_path.get(&(document, path.clone()))?];
+        let (list, last) = path.split_last()?;
+        matches!(last, Step::Key(_)).then(|| list.join(Step::Index(object.index)))
+    }
+
+    /// Whether `document` went from revision `then` to `now` by drag frames alone, each following the last (M6
+    /// T12): they moved numbers, and took no entry away.
+    pub(super) fn only_dragged(&self, document: AssetId, then: u64, now: u64) -> bool {
+        // Revisions only grow, so one between the chain's first and last is one of its frames.
+        self.dragged.is_some_and(|(dragged, first, last)| dragged == document && first <= then && now == last)
+    }
+
+    /// Whether a handle is held, of any zone.
+    pub(super) const fn holding(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The document the handle held is in, the zone's or a layer's, if one is held: what a drag's frame edits.
+    pub(super) fn drag_document(&self) -> Option<AssetId> {
+        self.drag.as_ref().map(|drag| drag.document)
+    }
+
+    /// Whether a handle of `zone` is held: a drag's frames are each a revision, and what's checked of the whole zone
+    /// waits for it to be let go (M6 T12).
+    pub(super) fn dragging(&self, zone: AssetId) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.zone == zone)
+    }
+
     /// Makes the objects and their index again if `zone`'s document or a layer of it has another revision since,
     /// or another layer is hidden, or it's another zone.
     fn follow(&mut self, documents: &DocumentSet, zone: Option<AssetId>) {
@@ -356,6 +491,11 @@ impl ZonePanel {
             return;
         }
         self.cache = ZoneCache::of(documents, made_of, layers);
+        if let Some(cache) = &self.cache {
+            self.made.objects += cache.all.objects.len() as u64;
+            self.made.handles += cache.built.handles as u64;
+            self.made.rows += cache.rows.len() as u64;
+        }
     }
 
     /// The gizmo's object in `zone`, of `documents`, from `selection`.
@@ -545,12 +685,13 @@ pub(super) fn zone_shown<'a>(
     let cache = panel.cache.as_ref().filter(|cache| cache.document == id);
     let marks = cache
         .map(|cache| ZoneMarks { objects: Arc::clone(&cache.objects), selected: cache.selected(selection) });
-    // The zone whole, its layers' lists after its own, as a cook reads it.
-    let document = match cache {
-        Some(cache) => cache.whole(documents)?,
-        None => file.last_good()?,
+    // The zone whole, its layers' lists after its own, as a cook reads it, and the zone's revision while that's
+    // all of it (M6 T12): with a layer open, no one revision says it's the same.
+    let (document, revision) = match cache {
+        Some(cache) => (cache.whole(documents)?, cache.whole.is_none().then(|| file.revision())),
+        None => (file.last_good()?, Some(file.revision())),
     };
-    Some(ZoneShown { id, stem, document, gizmo, marks, overlay: panel.overlay(id) })
+    Some(ZoneShown { id, stem, document, revision, gizmo, marks, overlay: panel.overlay(id) })
 }
 
 impl ZonePanel {
@@ -950,6 +1091,13 @@ impl Editor {
         }
     }
 
+    /// The keyed steps' looks the document's own sets of drag frames made since the editor started (M6 T12): the
+    /// share of a frame's [`walk::key_steps`] that is T12d's, not the editor's.
+    #[must_use]
+    pub fn drag_set_key_steps(&self) -> u64 {
+        self.zone.made.set_key_steps
+    }
+
     /// The current zone's objects, as the viewport marks them and a pick finds them, made again only when its
     /// document changes.
     pub fn zone_objects(&mut self) -> Option<Arc<ZoneObjects>> {
@@ -1188,11 +1336,13 @@ impl Editor {
         };
         let height = ui.text_style_height(&egui::TextStyle::Body).max(ui.spacing().interact_size.y);
         let (mut choose, mut toggled) = (None, None);
+        let mut built = 0;
         egui::ScrollArea::vertical().id_salt("zone").auto_shrink([false, false]).show_rows(
             ui,
             height,
             rows.len(),
             |ui, shown| {
+                built = shown.len();
                 for row in &rows[shown] {
                     let at = match *row {
                         Row::Kind(kind, count) => {
@@ -1259,6 +1409,7 @@ impl Editor {
                 }
             },
         );
+        self.zone.made.rows_shown += built as u64;
         if let Some((layer, shown)) = toggled {
             self.act(Command::ShowLayer { layer, shown });
         }
@@ -1396,7 +1547,7 @@ impl Editor {
         // The zone stays the current document, whichever of its documents the drag is in.
         self.go_to(zone);
         let held = sapphire_document::zone::hold(&mut self.documents, document).map(Arc::new);
-        self.zone.drag = Some(HandleDrag { zone, document, drag, label, held });
+        self.zone.drag = Some(HandleDrag { zone, document, drag, label, held, object: gripped.path });
     }
 
     /// Drags the handle held to where a ray from `from` toward `toward` points, setting each number it changes:
@@ -1425,7 +1576,11 @@ impl Editor {
             return;
         };
         let Some(document) = self.documents.any(held.document) else { return };
-        let changed = changed_numbers(whole, &numbers, document.registry());
+        // Its numbers read by its entry's place, where the objects are as of now (M6 T12): a keyed path looks
+        // through the list for each.
+        let plain = self.zone.plain(held.zone, held.document, document.revision(), &held.object);
+        let place = plain.as_ref().map(|plain| (&held.object, plain));
+        let changed = changed_numbers(whole, &numbers, document.registry(), place);
         if changed.is_empty() {
             return;
         }
@@ -1434,7 +1589,28 @@ impl Editor {
             self.begin_gesture_on(held.document, &held.label);
             self.go_to(held.zone);
         }
+        let Some(from) = self.documents.any(held.document).map(|document| document.revision()) else {
+            return;
+        };
+        let looked = walk::key_steps();
         let result = self.spell_each(held.document, &held.label, held.held.as_deref(), &changed);
+        self.zone.made.set_key_steps += walk::key_steps() - looked;
+        if result.is_ok() {
+            self.zone.moved(&self.documents, (held.zone, held.document), from, &held.object);
+            if let Some(to) = self.documents.any(held.document).map(|document| document.revision()) {
+                self.zone.dragged = match self.zone.dragged {
+                    Some((document, first, last)) if document == held.document && last == from => {
+                        Some((document, first, to))
+                    }
+                    _ => Some((held.document, from, to)),
+                };
+                // The properties pane shows the zone's own document, where a layer's entry isn't.
+                if held.document == held.zone {
+                    let plain = self.zone.plain(held.zone, held.zone, to, &held.object);
+                    self.properties.moved(held.zone, (from, to), &held.object, plain);
+                }
+            }
+        }
         self.after_property_edit(Some(held.document), result.map_err(|error| error.0));
     }
 
@@ -1461,7 +1637,7 @@ impl Editor {
             return None;
         }
         if let Some(part) = (groups.iter().flat_map(|(_, paths)| paths))
-            .find(|path| !matches!(path.steps().last(), Some(sapphire_document::Step::Key(_))))
+            .find(|path| !matches!(path.steps().last(), Some(Step::Key(_))))
         {
             self.refuse(format!("`{part}` is a part of an entry: select the entry to {what} it"));
             return None;
@@ -1667,7 +1843,7 @@ impl Editor {
         let mut changed: Vec<(AssetId, Vec<(PropertyPath, String)>)> = Vec::new();
         for (document, number) in numbers {
             let Some(open) = self.documents.any(document) else { continue };
-            let spelled = changed_numbers(value, std::slice::from_ref(&number), open.registry());
+            let spelled = changed_numbers(value, std::slice::from_ref(&number), open.registry(), None);
             match changed.iter_mut().find(|(each, _)| *each == document) {
                 Some((_, all)) => all.extend(spelled),
                 None if !spelled.is_empty() => changed.push((document, spelled)),
@@ -1751,16 +1927,24 @@ impl Editor {
 }
 
 /// Those of `numbers` that `zone` doesn't hold already, each spelled as the file would write it.
+/// `place` is an entry's keyed path and the same entry by its place in its list: a number under it is read by the
+/// place, so no list is looked through.
 fn changed_numbers(
     zone: &ZoneDocument,
     numbers: &[Number],
     registry: &bevy_reflect::TypeRegistry,
+    place: Option<(&PropertyPath, &PropertyPath)>,
 ) -> Vec<(PropertyPath, String)> {
+    let read = |path: &PropertyPath| match place {
+        Some((keyed, plain)) if path.steps().starts_with(keyed.steps()) => {
+            let under = &path.steps()[keyed.steps().len()..];
+            number_at(zone, &under.iter().fold(plain.clone(), |path, step| path.join(step.clone())))
+        }
+        _ => number_at(zone, path),
+    };
     numbers
         .iter()
-        .filter(|number| {
-            number_at(zone, &number.path).is_none_or(|now| now.to_bits() != number.value.to_bits())
-        })
+        .filter(|number| read(&number.path).is_none_or(|now| now.to_bits() != number.value.to_bits()))
         .filter_map(|number| Some((number.path.clone(), write::canonical(&number.value, registry).ok()?)))
         .collect()
 }

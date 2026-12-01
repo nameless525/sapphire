@@ -15,8 +15,10 @@ use egui_kittest::kittest::{By, Queryable};
 use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
+use sapphire_editor::gizmo::ViewCamera;
 use sapphire_editor::{Editor, Options};
 use sapphire_math::Vec3;
+use sapphire_render::CameraData;
 use sapphire_zone::{ZoneDocument, ZoneLayer};
 
 const ZONE: &str = r#"// A zone of the layers' tests: a post of its own, and two layers.
@@ -729,6 +731,91 @@ fn a_named_layer_opens_and_one_that_cant_holds_back_new_ids() {
         refused.as_ref().is_err_and(|why| why.contains("gone.zonelayer.ron")),
         "a layer not open holds back a new ID: {refused:?}"
     );
+}
+
+/// A drag's frames with layers open mark, pick and hold the gizmo as making it all anew does (M6 T12): the zone's
+/// own post, the dressing's gate while the dressing is hidden, the gate again once it shows, and the zone's own lamp
+/// with the dressing hidden (listed after the gate and the crate, so its place among what's marked isn't its place
+/// among them all), each dragged three frames with a pass after each, then the objects compared with an editor that
+/// opens the saved files. A quick path that followed a move with a layer open would leave the zone whole, and so
+/// the gizmo, where the post was, and would move the wrong mark for the lamp.
+#[test]
+fn a_drag_with_a_layer_open_marks_and_picks_as_making_it_anew_does() {
+    let files = Files::new("drag_anew");
+    let mut editor = files.editor();
+    let drag = |document: &str, entry: &str, at: Vec3| {
+        let frames: Vec<String> = (1..=3)
+            .map(|frame| {
+                format!(
+                    "DragTo({}), Idle(passes: 1, width: 64, height: 64)",
+                    ray_through(at + Vec3::X * (0.5 + frame as f32))
+                )
+            })
+            .collect();
+        format!(
+            r#"SelectObjects([(document: "{document}", path: "{entry}")]), Grab(handle: Move(X), {}), {}, End"#,
+            ray_through(at + Vec3::X * 0.5),
+            frames.join(", ")
+        )
+    };
+    let anew = |editor: &mut Editor, hidden: bool| {
+        files.run(editor, "SaveAll");
+        let mut fresh = files.editor();
+        if hidden {
+            files.run(&mut fresh, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#);
+        }
+        assert_eq!(editor.zone_objects(), fresh.zone_objects(), "marked as making it all anew marks");
+    };
+    let dressing = files.id_of(&files.dressing);
+    let camera = ViewCamera::of(&CameraData::look_at(EYE, Vec3::ZERO, Vec3::Y, 0.8, 1.6, 0.1));
+    let gizmo_at = |editor: &mut Editor| editor.gizmo_seen(&camera).expect("a gizmo").origin;
+
+    // The zone's own post, with both layers open: its gizmo goes with it.
+    files.run(&mut editor, &drag("z/square.zone.ron", r#"placements[\"post\"]"#, Vec3::new(0.0, 3.0, 0.0)));
+    assert_eq!(gizmo_at(&mut editor), Vec3::new(3.0, 3.0, 0.0), "the gizmo where the post went");
+    assert_eq!(files.zone().placements[0].at, [0.0, 3.0, 0.0], "not saved yet");
+    anew(&mut editor, false);
+    assert_eq!(files.zone().placements[0].at, [3.0, 3.0, 0.0], "dragged 3 m along X");
+    files.run(&mut editor, &pick_at(Vec3::new(3.0, 3.0, 0.0)));
+    assert_eq!(selected(&editor), [(files.id_of(&files.zone), r#"placements["post"]"#.to_owned())]);
+
+    // The dressing's gate, hidden: dragged where nothing marks or picks it.
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#);
+    files.run(
+        &mut editor,
+        &drag("z/dressing.zonelayer.ron", r#"placements[\"gate\"]"#, Vec3::new(6.0, 0.0, 0.0)),
+    );
+    anew(&mut editor, true);
+    assert_eq!(files.layer(&files.dressing).placements[0].at, [9.0, 0.0, 0.0], "dragged in the layer");
+    files.run(&mut editor, &pick_at(Vec3::new(9.0, 0.0, 0.0)));
+    assert!(editor.selection().is_empty(), "hidden, not picked: {:?}", selected(&editor));
+
+    // Shown again, and dragged on: marked and picked where it went.
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: true)"#);
+    files.run(
+        &mut editor,
+        &drag("z/dressing.zonelayer.ron", r#"placements[\"gate\"]"#, Vec3::new(9.0, 0.0, 0.0)),
+    );
+    anew(&mut editor, false);
+    files.run(&mut editor, &pick_at(Vec3::new(12.0, 0.0, 0.0)));
+    assert_eq!(selected(&editor), [(dressing, r#"placements["gate"]"#.to_owned())], "picked where it went");
+    files.run(&mut editor, &pick_at(Vec3::new(9.0, 0.0, 0.0)));
+    assert!(editor.selection().is_empty(), "and not where it was: {:?}", selected(&editor));
+
+    // The zone's own lamp, with the dressing hidden: marked, picked and held where it went.
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#);
+    files.run(&mut editor, &drag("z/square.zone.ron", r#"lights[\"lamp\"]"#, Vec3::new(0.0, 2.0, 6.0)));
+    assert_eq!(gizmo_at(&mut editor), Vec3::new(3.0, 2.0, 6.0), "the gizmo where the lamp went");
+    anew(&mut editor, true);
+    assert_eq!(files.zone().lights[0].position, [3.0, 2.0, 6.0], "dragged 3 m along X");
+    files.run(&mut editor, &pick_at(Vec3::new(3.0, 2.0, 6.0)));
+    assert_eq!(
+        selected(&editor),
+        [(files.id_of(&files.zone), r#"lights["lamp"]"#.to_owned())],
+        "where it went"
+    );
+    files.run(&mut editor, &pick_at(Vec3::new(0.0, 2.0, 6.0)));
+    assert!(editor.selection().is_empty(), "and not where it was: {:?}", selected(&editor));
 }
 
 /// Closing a zone closes what a step joined to it only if the author didn't open it (M6 T8b): a step across the

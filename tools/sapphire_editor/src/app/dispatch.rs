@@ -94,17 +94,39 @@ impl Editor {
     pub fn run(&mut self, command: Command) -> Result<(), String> {
         debug_assert!(CommandRegistry.get(command.name()).is_some(), "{} is registered", command.name());
         let troubles = self.troubles;
+        // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
+        // anything (M6 T12): a move under the snap's step isn't a frame.
+        let dragged = matches!(command, Command::DragTo { .. }).then(|| self.editing());
+        // What a drag's frame edits: the document its handle is in, the zone's or a layer's (M6 T8b).
+        let edits = self.zone.drag_document().or(self.current);
+        let revision = edits.and_then(|id| self.documents.any(id)).map(|document| document.revision());
+        // The pass after a command isn't at rest (M6 T12); a script's passes are what's measured at rest.
+        if !matches!(command, Command::Idle { .. }) {
+            self.ran_command();
+        }
         if self.depth == 0 {
             self.drawn_id = None;
             self.drawn_ids.clear();
-            // A merge from disk can put another entry where a selected one was: only an edit here re-keys.
-            if !matches!(command, Command::MineOnTop | Command::TakeFile) {
+            // A merge from disk can put another entry where a selected one was: only an edit here re-keys. A
+            // script's passes edit nothing of their own, and what a pass asks for stands as it runs (M6 T12).
+            // Nor does a drag's frame, which only moves numbers (M6 T12).
+            if !matches!(
+                command,
+                Command::MineOnTop | Command::TakeFile | Command::Idle { .. } | Command::DragTo { .. }
+            ) {
                 self.stand_selection();
             }
         }
         self.depth += 1;
         self.perform(&command);
         self.depth -= 1;
+        // A drag frame that moved nothing is judged on `perform`'s own edit (M6 T12); letting go of a zone family's
+        // redo below moves no revision.
+        if dragged == Some(true)
+            && edits.and_then(|id| self.documents.any(id)).map(|document| document.revision()) == revision
+        {
+            self.unedited();
+        }
         if self.depth == 0 {
             // A step a zone's document took lets go of its family's other redo now (M6 T8b).
             self.settle_history();
@@ -350,9 +372,11 @@ impl Editor {
             Command::MigrateZone => self.migrate_zone(),
             Command::SelectObjects(picked) => self.select_objects(picked),
             Command::PickInZone { from, toward, reach, adding } => {
-                self.pick_in_zone(*from, *toward, *reach, *adding);
+                self.timed_pick(|editor| editor.pick_in_zone(*from, *toward, *reach, *adding));
             }
-            Command::SelectInBox { view, from, to, adding } => self.select_in_box(view, *from, *to, *adding),
+            Command::SelectInBox { view, from, to, adding } => {
+                self.timed_pick(|editor| editor.select_in_box(view, *from, *to, *adding));
+            }
             Command::GizmoMode(mode) => self.set_gizmo_mode(*mode),
             Command::GizmoAxes(axes) => self.set_gizmo_axes(*axes),
             Command::Snap { grid, yaw } => self.set_steps(*grid, *yaw),
@@ -472,6 +496,7 @@ impl Editor {
             }
             Command::ClearOverrides(graph) => self.link.override_graph(graph, None),
             Command::WatchDeviceAudio(watched) => self.link.watch_audio(*watched),
+            Command::Idle { passes, width, height } => self.idle(*passes, *width, *height),
         }
     }
 

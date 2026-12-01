@@ -26,6 +26,13 @@ impl Default for AudioPanel {
     }
 }
 
+impl AudioPanel {
+    /// How many files the list has read (M6 T12).
+    pub(super) const fn files_read(&self) -> u64 {
+        self.list.files_read()
+    }
+}
+
 impl Editor {
     /// What the audio pane lists, as it last followed the set.
     #[must_use]

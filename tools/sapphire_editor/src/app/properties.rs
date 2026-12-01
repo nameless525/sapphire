@@ -15,7 +15,7 @@ use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_assets::ramp::Ramp;
 use sapphire_document::{
-    AnyDocument, DocumentSet, Outcome, PropertyKind, PropertyPath, Refused, Step, ZoneEditError,
+    AnyDocument, DocumentSet, Outcome, Property, PropertyKind, PropertyPath, Refused, Step, ZoneEditError,
     edit_with_colliders, walk, write, zone,
 };
 use sapphire_reflect::LinearRgb;
@@ -65,8 +65,19 @@ struct Leaf {
 /// The tree of one document's text.
 #[derive(Debug, Default)]
 pub(super) struct PropertiesPanel {
-    of: Option<(AssetId, String)>,
+    /// The document and the revision of its text the tree was made from (M6 T12): a revision says the text is the
+    /// same without comparing it, so a pass at rest makes nothing.
+    of: Option<(AssetId, u64)>,
     nodes: Vec<Node>,
+    /// The document's issues, and the document and revision they were checked at: checked again when it has
+    /// another, but not while a drag holds it, whose every frame is one (M6 T12); the issues of where it was let
+    /// go show when it is.
+    issues: (Option<(AssetId, u64)>, Vec<String>),
+    /// A drag's frames since the tree was made, which moved only what's at their path: the document, the revision
+    /// before the first and after the last (M6 T12). The tree is made again there alone.
+    moved: Option<(AssetId, u64, u64, PropertyPath, Option<PropertyPath>)>,
+    /// The tree's nodes ever made, a count a pass's share is the difference of.
+    pub made: u64,
     /// A field was just selected (M6 T6): the rows above it open as they're drawn, and its own scrolls into view,
     /// once.
     pub reveal: bool,
@@ -104,6 +115,26 @@ impl Asked {
     }
 }
 
+impl PropertiesPanel {
+    /// A drag's frame of `zone` moved only what's at `path`, from revision `from` to `to`: the tree is made again
+    /// there alone at the next pass, if it was made at `from` or at the first of the frames since. `plain` is `path`
+    /// with its entry by its place, if that's known.
+    pub(super) fn moved(
+        &mut self,
+        zone: AssetId,
+        (from, to): (u64, u64),
+        path: &PropertyPath,
+        plain: Option<PropertyPath>,
+    ) {
+        self.moved = match self.moved.take() {
+            Some((was, first, last, held, _)) if was == zone && last == from && held == *path => {
+                Some((zone, first, to, held, plain))
+            }
+            _ => Some((zone, from, to, path.clone(), plain)),
+        };
+    }
+}
+
 impl Editor {
     pub(super) fn properties_panel(&mut self, ui: &mut Ui) {
         self.end_coloring(ui);
@@ -126,7 +157,30 @@ impl Editor {
             ui.colored_label(Color32::from_rgb(255, 120, 110), format!("This can't be edited: {why}{at}"));
             return;
         }
-        for issue in document.issues().iter().take(8) {
+        let revision = document.revision();
+        if self.properties.of != Some((id, revision)) {
+            let of = self.properties.of;
+            let moved = self
+                .properties
+                .moved
+                .take()
+                .filter(|(zone, from, to, ..)| *zone == id && of == Some((id, *from)) && *to == revision);
+            let renewed = moved.and_then(|(.., path, plain)| {
+                renew(&mut self.properties.nodes, document, &path, plain.as_ref())
+            });
+            match renewed {
+                Some(made) => self.properties.made += made,
+                None => {
+                    self.properties.nodes = tree_of(document);
+                    self.properties.made += count(&self.properties.nodes);
+                }
+            }
+            self.properties.of = Some((id, revision));
+        }
+        if self.properties.issues.0 != Some((id, revision)) && !self.zone.dragging(id) {
+            self.properties.issues = (Some((id, revision)), document.issues());
+        }
+        for issue in self.properties.issues.1.iter().take(8) {
             ui.colored_label(Color32::from_rgb(255, 130, 115), issue);
         }
         if let Some((field, refusal)) = self.refused_field(id) {
@@ -135,12 +189,6 @@ impl Editor {
                 REFUSED,
                 format!("The cook refused this{at}: {}", refusal.message.replace('\n', ": ")),
             );
-        }
-        let fresh =
-            self.properties.of.as_ref().is_some_and(|(of, text)| *of == id && text == document.text());
-        if !fresh {
-            self.properties.nodes = tree_of(document);
-            self.properties.of = Some((id, document.text().to_owned()));
         }
         let nodes = std::mem::take(&mut self.properties.nodes);
         let mut asked = Vec::new();
@@ -448,44 +496,16 @@ pub(super) fn number_widget(
 fn tree_of(document: &dyn AnyDocument) -> Vec<Node> {
     let mut root = Vec::new();
     let Some(value) = document.value_reflect() else { return root };
-    let text = document.text();
+    // Every property's walk finds its entries through one index of the lists' keys (M6 T12): a keyed step alone
+    // looks through its list, which at a district's thousands of entries a property is thousands times thousands.
+    let mut keys = walk::KeyIndex::default();
     for property in document.properties() {
         let steps = property.path.steps();
-        let Some(node) = place_of(&mut root, value, &PropertyPath::root(), steps) else { continue };
-        let found = walk::get(value, &property.path).ok();
-        match property.kind {
-            PropertyKind::Option => {
-                let on = found.is_some_and(|value| !walk::is_none(value));
-                node.option = Some((property.path.clone(), on));
-            }
-            PropertyKind::List => node.list = true,
-            PropertyKind::Enum => {
-                node.ramp = found.is_some_and(|value| value.try_downcast_ref::<Ramp>().is_some());
-                let info = found.and_then(|value| value.get_represented_type_info());
-                let names = match info {
-                    Some(TypeInfo::Enum(info)) => {
-                        info.iter().map(|variant| variant.name().to_owned()).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                let now = found.and_then(walk::variant).unwrap_or_default().to_owned();
-                node.variant = Some((now, names));
-            }
-            PropertyKind::Leaf => {
-                let written = property.written.clone();
-                let literal = written
-                    .as_ref()
-                    .map(|span| text[span.clone()].to_owned())
-                    .or_else(|| found.and_then(|value| write::canonical(value, document.registry()).ok()));
-                if let Some(literal) = literal {
-                    node.leaf = Some(Leaf {
-                        literal,
-                        written: written.is_some(),
-                        number: found.and_then(number_kind),
-                    });
-                }
-            }
-        }
+        let Some(node) = place_of(&mut root, value, &mut keys, (&PropertyPath::root(), 0), steps) else {
+            continue;
+        };
+        let found = keys.get(value, &property.path).ok();
+        fill(node, &property, found, document);
     }
     for node in &mut root {
         mark_open(node);
@@ -514,27 +534,165 @@ fn is_linear_rgb(holder: &dyn PartialReflect, name: &str) -> bool {
     }
 }
 
+/// Makes the nodes at `path` and under it again from `document`, the rest of `nodes` kept as they are: what a drag's
+/// frame that moved only what's at `path` takes (M6 T12), where the whole tree is the district's every entry. Says
+/// how many nodes it made; `None`, with `nodes` as they were, if there's no node at `path` or the document can't say
+/// what's under it: the whole tree is then made again. `plain` is `path` with each entry by its place, if the caller
+/// knows it (a drag knows its object's): everything under `path` is then looked up from there, and no list above it
+/// is looked through, by key or by an index of its keys. It serves zone drags alone, whose types have no ramp and no
+/// linear-RGB field: before it serves typed edits, its test's fixture grows a `LinearRgb` field.
+fn renew(
+    nodes: &mut [Node],
+    document: &dyn AnyDocument,
+    path: &PropertyPath,
+    plain: Option<&PropertyPath>,
+) -> Option<u64> {
+    let value = document.value_reflect()?;
+    let plain = match plain {
+        Some(plain) => plain.clone(),
+        None => walk::positional(value, path).ok()?,
+    };
+    if plain.steps().len() != path.steps().len() {
+        return None;
+    }
+    let entry = walk::get(value, &plain).ok()?;
+    let properties = document.properties_under(&plain).ok()?;
+    // Down to the node at `path`: an entry of a list by its place, which the entries' nodes keep, so a list of
+    // thousands isn't looked through.
+    let find = |children: &[Node], (step, place): (&Step, &Step)| match place {
+        Step::Index(at) => Some(*at).filter(|at| children.get(*at).is_some_and(|child| child.step == *step)),
+        _ => children.iter().position(|child| child.step == *step),
+    };
+    let steps: Vec<(&Step, &Step)> =
+        path.steps().iter().zip(plain.steps()).filter(|(step, _)| **step != Step::Some).collect();
+    let (last, above) = steps.split_last()?;
+    let mut children = nodes;
+    for &step in above {
+        let at = find(children, step)?;
+        children = &mut children[at].children;
+    }
+    let at = find(children, *last)?;
+    let node = &mut children[at];
+    let below = path.clone();
+    // What's under `path`, looked up from its own value: only lists inside it are indexed.
+    let base = path.steps().len();
+    let mut keys = walk::KeyIndex::default();
+    let mut made = Node {
+        step: node.step.clone(),
+        label: node.label.clone(),
+        path: node.path.clone(),
+        option: None,
+        variant: None,
+        list: false,
+        leaf: None,
+        ramp: false,
+        rgb: node.rgb,
+        starts_open: false,
+        children: Vec::new(),
+    };
+    for property in &properties {
+        let Some(rest) = property.path.steps().get(base..) else { continue };
+        let found = keys.get(entry, &relative(rest)).ok();
+        let property = Property {
+            path: rest.iter().fold(below.clone(), |path, step| path.join(step.clone())),
+            kind: property.kind,
+            written: property.written.clone(),
+        };
+        let (above, rest) = match rest.split_first() {
+            Some((Step::Some, rest)) => (below.join(Step::Some), rest),
+            _ => (below.clone(), rest),
+        };
+        let at = if rest.is_empty() {
+            Some(&mut made)
+        } else {
+            place_of(&mut made.children, entry, &mut keys, (&above, base), rest)
+        };
+        if let Some(at) = at {
+            fill(at, &property, found, document);
+        }
+    }
+    mark_open(&mut made);
+    let count = 1 + count(&made.children);
+    *node = made;
+    Some(count)
+}
+
+/// Puts what `property` is, found in the document as `found`, on its node.
+fn fill(
+    node: &mut Node,
+    property: &Property,
+    found: Option<&dyn PartialReflect>,
+    document: &dyn AnyDocument,
+) {
+    match property.kind {
+        PropertyKind::Option => {
+            let on = found.is_some_and(|value| !walk::is_none(value));
+            node.option = Some((property.path.clone(), on));
+        }
+        PropertyKind::List => node.list = true,
+        PropertyKind::Enum => {
+            node.ramp = found.is_some_and(|value| value.try_downcast_ref::<Ramp>().is_some());
+            let info = found.and_then(|value| value.get_represented_type_info());
+            let names = match info {
+                Some(TypeInfo::Enum(info)) => info.iter().map(|variant| variant.name().to_owned()).collect(),
+                _ => Vec::new(),
+            };
+            let now = found.and_then(walk::variant).unwrap_or_default().to_owned();
+            node.variant = Some((now, names));
+        }
+        PropertyKind::Leaf => {
+            let written = property.written.clone();
+            let literal = written
+                .as_ref()
+                .map(|span| document.text()[span.clone()].to_owned())
+                .or_else(|| found.and_then(|value| write::canonical(value, document.registry()).ok()));
+            if let Some(literal) = literal {
+                node.leaf =
+                    Some(Leaf { literal, written: written.is_some(), number: found.and_then(number_kind) });
+            }
+        }
+    }
+}
+
+/// How many nodes `nodes` are, all the way down.
+fn count(nodes: &[Node]) -> u64 {
+    nodes.iter().map(|node| 1 + count(&node.children)).sum()
+}
+
 /// The node for `steps`, made if it isn't there. A `Some` is no place of its own: what's inside an `Option`
 /// shows at the `Option`.
+/// `document` is the value the path `above` is looked up in, past its first `base` steps: the document's, with `0`,
+/// or an entry's (as [`renew`] has it), with the entry's path's length.
 fn place_of<'t>(
     nodes: &'t mut Vec<Node>,
     document: &dyn PartialReflect,
-    above: &PropertyPath,
+    keys: &mut walk::KeyIndex,
+    (above, base): (&PropertyPath, usize),
     steps: &[Step],
 ) -> Option<&'t mut Node> {
     let (first, rest) = steps.split_first()?;
-    let holder = walk::get(document, above).ok();
+    // The properties come depth first, in the document's order (`walk::properties`), so a node already made is the
+    // last of its siblings (M6 T12): a list of thousands is never looked through, for an entry there or a new one.
+    let at = nodes.last().filter(|node| node.step == *first).map(|_| nodes.len() - 1);
+    // What holds a field, looked up only for a node to make: what the file calls it, and whether it's a colour.
+    let holder = match first {
+        Step::Field(_) if at.is_none() => {
+            keys.get(document, &relative(above.steps().get(base..).unwrap_or_default())).ok()
+        }
+        _ => None,
+    };
     let rgb = matches!(first, Step::Field(name) if holder.is_some_and(|holder| is_linear_rgb(holder, name)));
     let label = match first {
-        // As the file calls it.
-        Step::Field(name) => {
+        // As the file calls it: only for a node to make.
+        Step::Field(name) if at.is_none() => {
             holder.map_or(name.as_str(), |holder| walk::written_name(holder, name)).to_owned()
         }
+        Step::Field(_) => String::new(),
         Step::Key(name) => name.clone(),
         Step::Index(at) => at.to_string(),
         Step::Some => return None,
     };
-    let at = match nodes.iter().position(|node| node.step == *first) {
+    let at = match at {
         Some(at) => at,
         None => {
             nodes.push(Node {
@@ -566,8 +724,13 @@ fn place_of<'t>(
         node.path = below;
         Some(node)
     } else {
-        place_of(&mut node.children, document, &below, rest)
+        place_of(&mut node.children, document, keys, (&below, base), rest)
     }
+}
+
+/// A path of `steps`, from wherever they start.
+fn relative(steps: &[Step]) -> PropertyPath {
+    steps.iter().fold(PropertyPath::root(), |path, step| path.join(step.clone()))
 }
 
 #[cfg(test)]
@@ -592,6 +755,58 @@ mod tests {
     struct Fixture {
         choice: Option<Choice>,
         entries: Option<Vec<u32>>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Reflect, Serialize, Deserialize)]
+    #[reflect(Serialize, Deserialize)]
+    struct Entry {
+        id: String,
+        at: Option<(f32, f32)>,
+        choice: Choice,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Reflect, Serialize, Deserialize)]
+    #[reflect(Serialize, Deserialize)]
+    struct Entries {
+        entries: Vec<Entry>,
+    }
+
+    /// A drag's frame makes the tree again at its object alone (M6 T12), and that's the tree made whole.
+    #[test]
+    fn a_tree_made_again_at_one_entry_is_the_tree_made_whole() {
+        let text = "(entries: [(id: \"a\", at: Some((1.0, 2.0)), choice: First), (id: \"b\", choice: Second), \
+                    (id: \"c\", at: None, choice: First)])";
+        let mut document = Document::open(
+            text.to_owned(),
+            Schema::<Entries> {
+                parse: |text| ron::from_str(text).map_err(|error| error.to_string()),
+                check: |_| Vec::new(),
+                importer: None,
+            },
+            Arc::new(registry_of::<Entries>()),
+        );
+        let mut nodes = tree_of(&document);
+        let entries = PropertyPath::root().join(Step::Field("entries".to_owned()));
+        let b = entries.join(Step::Key("b".to_owned()));
+        document.set_text("move", &b.join(Step::Field("at".to_owned())), "Some((5.0, 6.0))").expect("set");
+        let made = renew(&mut nodes, &document, &b, None).expect("b's node");
+        assert_eq!(format!("{nodes:?}"), format!("{:?}", tree_of(&document)));
+        assert_eq!(made, count(&nodes[0].children[1..2]));
+        assert!(made < count(&nodes), "{made}");
+        document
+            .set_literal(
+                "move",
+                &entries.join(Step::Key("a".to_owned())).join(Step::Field("at".to_owned())),
+                "None",
+            )
+            .expect("set");
+        // With the entry's place given, as a drag gives it: the same tree.
+        let a = entries.join(Step::Key("a".to_owned()));
+        renew(&mut nodes, &document, &a, Some(&entries.join(Step::Index(0)))).expect("a's node");
+        assert_eq!(format!("{nodes:?}"), format!("{:?}", tree_of(&document)));
+        // A place that isn't the key's isn't followed.
+        assert_eq!(renew(&mut nodes, &document, &a, Some(&entries.join(Step::Index(2)))), None);
+        assert_eq!(renew(&mut nodes, &document, &entries.join(Step::Key("none".to_owned())), None), None);
     }
 
     #[test]
@@ -620,8 +835,11 @@ mod tests {
     #[test]
     fn equal_display_labels_keep_distinct_property_steps() {
         let mut nodes = Vec::new();
-        place_of(&mut nodes, &0_u32, &PropertyPath::root(), &[Step::Key("0".to_owned())]).expect("key");
-        place_of(&mut nodes, &0_u32, &PropertyPath::root(), &[Step::Index(0)]).expect("index");
+        let mut keys = walk::KeyIndex::default();
+        place_of(&mut nodes, &0_u32, &mut keys, (&PropertyPath::root(), 0), &[Step::Key("0".to_owned())])
+            .expect("key");
+        place_of(&mut nodes, &0_u32, &mut keys, (&PropertyPath::root(), 0), &[Step::Index(0)])
+            .expect("index");
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].label, nodes[1].label);
         assert_ne!(nodes[0].path, nodes[1].path);

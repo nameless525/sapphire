@@ -421,6 +421,17 @@ fn cs_relight(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(relit_atlas, at + sub_volume * i32(ATLAS_BLUE), channels[2]);
     let sky_visibility = vec4<f32>(visibility[0], visibility[1], visibility[2], visibility[3]);
     textureStore(relit_atlas, at + sub_volume * i32(ATLAS_VISIBILITY), sky_visibility);
+    // A walled cell's class above the flags (M6 E3), where the lookup reads it: worked out only
+    // for a cell that isn't open, whose lookup is the only one that reads it.
+    if AMBIENT_PROBE_CLASSES {
+        var kind = 0u;
+        if (flags & 2u) == 0u {
+            kind = cell_class(brick, local);
+        }
+        let classed = vec4<f32>(free, f32(flags | (kind << PROBE_CLASS_SHIFT)));
+        textureStore(relit_atlas, at + sub_volume * i32(ATLAS_DATA), classed);
+        return;
+    }
     textureStore(relit_atlas, at + sub_volume * i32(ATLAS_DATA), vec4<f32>(free, f32(flags)));
 }
 
@@ -453,6 +464,62 @@ fn cell_is_open(brick: u32, local: u32) -> bool {
         open = open && (bits & PROBE_VALID_BIT) != 0u && inside && all(free == vec3<u32>(31u));
     }
     return open;
+}
+
+// The class of the cell whose lowest corner is the brick's probe `local` (M6 E3, read by
+// `ambient.wgsl`'s `grid_lookup_by_class`), for a cell that isn't open: a wall across one axis,
+// with the four corners on one side of it in open space, inside the grid's bricks and seeing a
+// whole spacing toward the others along the two other axes. Its reach is how far from that side
+// a point lies while those four still see it along the axis (the least of their free distances
+// toward the far side) and the far side's four see it no more (their greatest free distance toward
+// it, plus the leak test's softness, an eighth of a spacing: under 4/31). Of the axes and sides that
+// qualify, the one that reaches furthest; 0 for none, or a corner on the edge of the kept bricks.
+// Bits 0–1: the axis + 1; bit 2: the side; bits 3–7: the reach in 31sts.
+fn cell_class(brick: u32, local: u32) -> u32 {
+    let lowest = vec3<u32>(local % 5u, (local / 5u) % 5u, local / 25u);
+    if any(lowest >= vec3<u32>(BRICK_CELLS)) {
+        return 0u;
+    }
+    // Each corner's free distances toward the cell, and the corners in open space.
+    var toward: array<vec3<u32>, 8>;
+    var valid = 0u;
+    for (var corner = 0u; corner < 8u; corner++) {
+        let offset = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+        let at = lowest + offset;
+        let probe = probe_words[brick * 125u + at.x + at.y * 5u + at.z * 25u];
+        let bits = probe_words[relight.offsets.x + probe];
+        if (bits & PROBE_EDGE_BIT) != 0u {
+            return 0u;
+        }
+        toward[corner] = (vec3<u32>(bits) >> (vec3<u32>(0u, 10u, 20u) + offset * 5u)) & vec3<u32>(31u);
+        valid |= select(0u, 1u << corner, (bits & PROBE_VALID_BIT) != 0u);
+    }
+    var kind = 0u;
+    var best = 0u;
+    for (var axis = 0u; axis < 3u; axis++) {
+        let along = vec3<u32>(axis) == vec3<u32>(0u, 1u, 2u);
+        for (var side = 0u; side < 2u; side++) {
+            var reach = 31u;
+            var beyond = 0u;
+            var open_side = true;
+            for (var corner = 0u; corner < 8u; corner++) {
+                let free = toward[corner];
+                if ((corner >> axis) & 1u) == side {
+                    let across = select(free, vec3<u32>(31u), along);
+                    open_side = open_side && (valid & (1u << corner)) != 0u && all(across == vec3<u32>(31u));
+                    reach = min(reach, free[axis]);
+                } else {
+                    beyond = max(beyond, free[axis]);
+                }
+            }
+            let limit = min(reach, 27u - min(beyond, 27u));
+            if open_side && limit > best {
+                best = limit;
+                kind = (axis + 1u) | (side << 2u) | (limit << 3u);
+            }
+        }
+    }
+    return kind;
 }
 
 // ---------------------------------------------------------------------------------------------

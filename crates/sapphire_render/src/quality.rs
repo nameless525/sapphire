@@ -591,6 +591,8 @@ impl QualityTier {
             effects_view_test: true,
             hold_scene: true,
             half_precision: self.half_precision,
+            probe_cell_classes: true,
+            measure_probe_paths: false,
         }
     }
 

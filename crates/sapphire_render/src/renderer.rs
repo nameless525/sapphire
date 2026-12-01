@@ -399,6 +399,21 @@ pub struct RenderSettings {
     /// reads the kill lines; a device without `shader_f16` takes it off whatever it asks, with a warning, and
     /// [`RenderStats::half_precision`] says what was taken.
     pub half_precision: HalfPrecision,
+    /// The probe grid's lookup through the relight's cell classes (M6 E3, the [`ambient`](crate::ambient)
+    /// module): on by default and on every tier. Off is that package's arm, set only by a dev sandbox's
+    /// `--probe-cell-classes off`: the lookup and the relight as they were before it, to the byte, for its
+    /// probe's before. Fixed for a renderer's life.
+    #[doc(hidden)]
+    pub probe_cell_classes: bool,
+    /// The probe grid's lookups by path (M6 E3): the environment's and foliage's pipelines take
+    /// `MEASURE_PROBE_PATHS`, so each opaque pixel that reads the grid per pixel writes its lookup's path into
+    /// scene colour's alpha, and the measurement counters ([`Self::measure_pixels`]'s, built for either) count
+    /// it into [`RenderStats::measured`]. Set only by a dev sandbox's `--measure-probe-paths`, never by a tier.
+    /// Apart from `measure_pixels` because the path in the alpha moves what reads scene colour's alpha as the
+    /// character mask where MSAA resolves an edge: the character pixel's counters and post's mask, so a run
+    /// with it on reads its probe rows alone.
+    #[doc(hidden)]
+    pub measure_probe_paths: bool,
 }
 
 impl RenderSettings {
@@ -432,6 +447,15 @@ impl RenderSettings {
     /// comes and goes has it built when it comes ([`Renderer::keep_scene_prepass`]).
     pub(crate) fn reads_scene_prepass(&self) -> bool {
         self.writes_velocity() || self.ambient_occlusion.gtao.is_some()
+    }
+
+    /// How the environment reads a probe grid (M6 E3): through the cell classes unless the arm asks
+    /// otherwise, its paths marked where the counters count them.
+    pub(crate) fn grid_reading(&self) -> crate::ambient::GridReading {
+        crate::ambient::GridReading {
+            classes: self.probe_cell_classes,
+            count_paths: self.measure_probe_paths,
+        }
     }
 }
 
@@ -477,6 +501,8 @@ impl Default for RenderSettings {
             effects_view_test: true,
             hold_scene: true,
             half_precision: HalfPrecision::Off,
+            probe_cell_classes: true,
+            measure_probe_paths: false,
         }
     }
 }
@@ -1300,7 +1326,7 @@ impl Renderer {
                                             frame_ref,
                                             sky.cube_view(),
                                             settings.ambient_occlusion,
-                                            settings.environment.probes,
+                                            (settings.environment.probes, settings.grid_reading()),
                                             settings.temporal,
                                             settings.reflections,
                                             environment_reflects,
@@ -1410,8 +1436,8 @@ impl Renderer {
         );
         let labels = gpu.label("").is_some();
         let ui = Ui::new(&device, color_format, settings.hold_scene, pipeline_builds.clone(), labels);
-        let measure =
-            settings.measure_pixels.then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
+        let measure = (settings.measure_pixels || settings.measure_probe_paths)
+            .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
         // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
         // format, its own or the prepass's alike, with F5's tie stencil where the main pass tests `Equal`.
         let unseen = settings.measure_occlusion.then(|| {

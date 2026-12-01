@@ -1,6 +1,6 @@
 // The measurement counters (M6 B6; `sapphire_render::measure`, m6-plan §3's "Measurement switches"): what the
 // character pixel's probes count on the GPU, in a dev sandbox's counted runs alone. Two compute passes, each
-// adding into four counters a frame, which the renderer reads back a few frames late:
+// adding into its counters a frame, which the renderer reads back a few frames late:
 //
 //   0: character pixels: the main view's pixels a listed character's surface or outline hull is nearest at,
 //      where the main pass's scene colour carries the character mask (alpha 0; under MSAA, under a half);
@@ -10,7 +10,12 @@
 //      where the frame upscales;
 //   3: flat upscale groups: of those, the groups each of whose pixels has its four nearest input texels equal,
 //      where the upscale's result is that texel exactly (m6-plan F1's exact flat path). A GPU runs a fragment
-//      shader in groups of its own choosing, 32 pixels wide on Apple's and most phones'; 8 × 4 tiles stand in.
+//      shader in groups of its own choosing, 32 pixels wide on Apple's and most phones'; 8 × 4 tiles stand in;
+//   4 to 8: probe-grid lookups by path (M6 E3): the main view's pixels whose opaque environment or foliage
+//      surface read the grid per pixel, by the path its alpha carries (`ambient.wgsl`'s `probe_lookup_path`,
+//      1 more than the path): an open cell, a walled cell its class serves, a walled cell read whole, a cell
+//      with a corner outside the kept bricks, and a point past the grid's box or in an empty brick, which the
+//      grid speaks for not at all. Under MSAA an edge's resolved alpha rounds to a path.
 //
 // It stands alone: no frame group, nothing shared with the scene's programs.
 
@@ -23,7 +28,7 @@ struct MeasureUniforms {
     output: vec4<u32>,
 }
 
-@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 4>;
+@group(0) @binding(0) var<storage, read_write> counts: array<atomic<u32>, 9>;
 @group(0) @binding(1) var<uniform> measure: MeasureUniforms;
 
 // The pixels' pass: the main pass's resolved scene colour and the character prepass's IDs, both at the scene's
@@ -40,6 +45,7 @@ const ID_ENTRY_MASK: u32 = 16383u;
 var<workgroup> characters: atomic<u32>;
 var<workgroup> hulls: atomic<u32>;
 var<workgroup> not_flat: atomic<u32>;
+var<workgroup> lookups: array<atomic<u32>, 5>;
 
 @compute @workgroup_size(8, 8)
 fn cs_measure_pixels(
@@ -48,17 +54,24 @@ fn cs_measure_pixels(
 ) {
     let size = textureDimensions(scene_color);
     if all(id.xy < size) {
-        if textureLoad(scene_color, id.xy, 0).a < 0.5 {
+        let alpha = textureLoad(scene_color, id.xy, 0).a;
+        if alpha < 0.5 {
             atomicAdd(&characters, 1u);
             if (textureLoad(character_ids, id.xy, 0).r & ID_ENTRY_MASK) == 0u {
                 atomicAdd(&hulls, 1u);
             }
+        }
+        if alpha > 1.5 {
+            atomicAdd(&lookups[min(u32(round(alpha)) - 2u, 4u)], 1u);
         }
     }
     workgroupBarrier();
     if index == 0u {
         atomicAdd(&counts[0], atomicLoad(&characters));
         atomicAdd(&counts[1], atomicLoad(&hulls));
+        for (var path = 0u; path < 5u; path++) {
+            atomicAdd(&counts[4u + path], atomicLoad(&lookups[path]));
+        }
     }
 }
 

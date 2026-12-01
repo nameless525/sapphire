@@ -73,7 +73,18 @@
 //! hardware filter: exact when a wall drops a whole face of the cell, and three fetches per
 //! channel instead of eight. The relight flags each open cell (all eight corners in open space,
 //! each seeing the others a full spacing away), whose lookup passes every test and so reads one
-//! corner's data instead of all eight: most of the air above open ground. The grid's irradiance
+//! corner's data instead of all eight: most of the air above open ground. Since M6 E3 it also
+//! classes each walled cell (`probes.wgsl`'s `cell_class`): a wall across one axis, the four corners on one side
+//! of it open and seeing a whole spacing along the other two, and how far from that side the leak
+//! test's every factor is 1 for those four and 0 for the far four. A point within that reach takes
+//! the near four's trilinear and facing weights from the one corner's data, the same weights the
+//! eight reads give, so the same light: a ground or a wall face alone in its cell. In the benchmark
+//! district at midday on E3a's floor, Desktop-High's fight reads 76% of its per-pixel lookups by class
+//! and its tour 61%, against 20% and 36% walled cells read whole and next to none at the kept bricks'
+//! edge (`--measure-probe-paths`; docs/m6-plan.md, E3's "As built"). The class rides in the probe data's flags
+//! (8 bits above the 3, a half float holding the sum exactly), so no texture, binding or format
+//! changed; a dev sandbox's `--probe-cell-classes off` builds the lookup and relight as they were.
+//! The grid's irradiance
 //! replaces the hemisphere's by the trilinear share of the cell's corners inside the kept bricks
 //! (the renderer marks the probes on the edge of an empty brick or of the grid at upload,
 //! `PROBE_EDGE_BIT`), so it fades into the hemisphere over the last cell before an empty brick
@@ -479,20 +490,44 @@ pub(crate) mod override_constant {
     pub const GTAO: &str = "GTAO";
     /// The environment's reflection probes (M5 L3, `reflections.wgsl`), which foliage doesn't read.
     pub const REFLECTION_PROBES: &str = "REFLECTION_PROBES";
+    /// The lookup through the relight's cell classes (M6 E3, `ambient.wgsl`'s `grid_lookup_by_class`): the
+    /// environment's and foliage's with a grid, and the relight's, which bakes the classes.
+    pub const CELL_CLASSES: &str = "AMBIENT_PROBE_CLASSES";
+    /// A counted run's lookup paths (M6 E3, the `measure` module's counters): the environment's and foliage's.
+    pub const MEASURE_PATHS: &str = "MEASURE_PROBE_PATHS";
 }
 
-/// The environment pipelines' ambient constants with `occlusion`, with a grid read the way
+/// How the environment reads a grid, past where ([`ProbeLookup`]) (M6 E3): through the relight's cell
+/// classes, which every tier does and only a dev sandbox's `--probe-cell-classes off` doesn't, and whether a
+/// counted run marks each lookup's path for the counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GridReading {
+    pub classes: bool,
+    pub count_paths: bool,
+}
+
+#[cfg(test)]
+impl GridReading {
+    /// Every tier's: through the classes, uncounted.
+    pub(crate) const SHIPPING: Self = Self { classes: true, count_paths: false };
+}
+
+/// The environment pipelines' ambient constants with `occlusion`, with a grid read where and how
 /// `grid` says, or without one (`None`), and with reflection probes read the way `probes` says
 /// (M5 L3): only those that are on, so a renderer without any builds the shader as it was before
-/// W5.
+/// W5, and one reading a grid without the classes as it was before M6 E3.
 pub(crate) fn constants(
     occlusion: &AmbientOcclusion,
-    grid: Option<ProbeLookup>,
+    grid: Option<(ProbeLookup, GridReading)>,
     probes: Option<ProbeMode>,
 ) -> Vec<(&'static str, f64)> {
+    let lookup = grid.map(|(lookup, _)| lookup);
+    let reading = grid.map(|(_, reading)| reading);
     let mut constants: Vec<(&'static str, f64)> = [
         (override_constant::PROBES, grid.is_some()),
-        (override_constant::PROBES_PER_VERTEX, grid == Some(ProbeLookup::PerVertex)),
+        (override_constant::PROBES_PER_VERTEX, lookup == Some(ProbeLookup::PerVertex)),
+        (override_constant::CELL_CLASSES, reading.is_some_and(|r| r.classes)),
+        (override_constant::MEASURE_PATHS, reading.is_some_and(|r| r.count_paths)),
         (override_constant::CAPSULE_AO, occlusion.capsules),
         (override_constant::GTAO, occlusion.gtao.is_some()),
     ]
@@ -685,6 +720,8 @@ pub(crate) struct Ambient {
     occlusion: AmbientOcclusion,
     /// Where the environment reads a grid.
     lookup: ProbeLookup,
+    /// How it reads one (M6 E3): the relight bakes the cell classes when the environment reads them.
+    reading: GridReading,
     /// Temporal AA resolves the frames, so GTAO's pattern moves every frame.
     temporal: bool,
     /// The frame's uniforms, which [`Self::split_for_record`] completes.
@@ -1053,19 +1090,24 @@ impl PipelineSet {
 }
 
 impl AmbientPipelines {
-    /// Builds `set` from `sources`, from one module, made only if `set` holds a pipeline.
+    /// Builds `set` from `sources`, from one module, made only if `set` holds a pipeline; the relight
+    /// baking the cell classes if `classes` (M6 E3).
     fn new(
         device: &wgpu::Device,
         layouts: &AmbientLayouts,
         builds: &PipelineBuilds,
         sources: &ShaderSources,
         set: PipelineSet,
+        classes: bool,
     ) -> Self {
         if set.is_empty() {
             return Self::default();
         }
         let module = shaders::module(device, Program::Ambient, sources);
-        let build_zeroing = |index: usize, entry_point: &str, zero_initialize_workgroup_memory: bool| {
+        // Only the relight takes the classes' constant: the characters' pass reads the grid as before
+        // (M6 E3), and a pipeline without it is built as before.
+        let classes: &[(&str, f64)] = if classes { &[(override_constant::CELL_CLASSES, 1.0)] } else { &[] };
+        let build_with = |index: usize, entry_point: &str, zeroing: bool, constants: &[(&str, f64)]| {
             builds.compute(
                 device,
                 PipelineFamily::Ambient,
@@ -1075,13 +1117,15 @@ impl AmbientPipelines {
                     module: &module,
                     entry_point: Some(entry_point),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        zero_initialize_workgroup_memory,
-                        ..Default::default()
+                        constants,
+                        zero_initialize_workgroup_memory: zeroing,
                     },
                     cache: builds.cache(),
                 },
             )
         };
+        let build_zeroing =
+            |index: usize, entry_point: &str, zeroing: bool| build_with(index, entry_point, zeroing, &[]);
         let build = |index: usize, entry_point: &str| build_zeroing(index, entry_point, true);
         Self {
             projection: set.projection.then(|| ProjectionPipelines {
@@ -1091,7 +1135,7 @@ impl AmbientPipelines {
             }),
             prefilter: set.prefilter.then(|| build(1, "cs_prefilter")),
             grid: set.grid.then(|| GridPipelines {
-                relight: build(2, "cs_relight"),
+                relight: build_with(2, "cs_relight", true, classes),
                 character: build(3, "cs_character_ambient"),
             }),
             occlusion: set.occlusion.then(|| OcclusionPipelines {
@@ -1483,7 +1527,7 @@ impl Ambient {
         frame_uniforms: &wgpu::Buffer,
         sky_cube: &wgpu::TextureView,
         occlusion: AmbientOcclusion,
-        lookup: ProbeLookup,
+        (lookup, reading): (ProbeLookup, GridReading),
         temporal: bool,
         reflections: ReflectionSettings,
         environment_reflects: bool,
@@ -1494,7 +1538,8 @@ impl Ambient {
         let ambient_layouts = AmbientLayouts::new(device, layouts);
         // GTAO runs every frame on the tiers that have it; the grid's light waits for a grid.
         let set = PipelineSet { occlusion: occlusion.gtao.is_some(), ..PipelineSet::default() };
-        let pipelines = AmbientPipelines::new(device, &ambient_layouts, builds, sources, set);
+        let pipelines =
+            AmbientPipelines::new(device, &ambient_layouts, builds, sources, set, reading.classes);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ambient uniforms"),
             size: size_of::<AmbientBlock>() as u64,
@@ -1545,6 +1590,7 @@ impl Ambient {
             device: device.clone(),
             occlusion,
             lookup,
+            reading,
             temporal,
             block,
             uniform_buffer,
@@ -1591,7 +1637,8 @@ impl Ambient {
     /// the grid while one is uploaded.
     pub(crate) fn constants(&self) -> Vec<(&'static str, f64)> {
         let probes = (self.shown.is_some() || self.probes_expected).then_some(self.probe_mode);
-        constants(&self.occlusion, (self.grid.is_some() || self.grid_expected).then_some(self.lookup), probes)
+        let grid = (self.grid.is_some() || self.grid_expected).then_some((self.lookup, self.reading));
+        constants(&self.occlusion, grid, probes)
     }
 
     /// Builds now what a grid's arrival would, for a load that says one's coming
@@ -2026,7 +2073,9 @@ impl Ambient {
     fn build_pipelines(&mut self, sources: &ShaderSources, set: PipelineSet) {
         let missing = set.without(self.pipelines.set());
         if !missing.is_empty() {
-            let built = AmbientPipelines::new(&self.device, &self.layouts, &self.builds, sources, missing);
+            let classes = self.reading.classes;
+            let built =
+                AmbientPipelines::new(&self.device, &self.layouts, &self.builds, sources, missing, classes);
             self.pipelines.add(built);
             self.stats.pipelines = self.pipelines.count();
         }
@@ -2065,7 +2114,10 @@ impl Ambient {
             return None;
         }
         let (device, layouts, builds) = (self.device.clone(), self.layouts.clone(), self.builds.clone());
-        Some(Box::new(move |sources, _| AmbientPipelines::new(&device, &layouts, &builds, sources, missing)))
+        let classes = self.reading.classes;
+        Some(Box::new(move |sources, _| {
+            AmbientPipelines::new(&device, &layouts, &builds, sources, missing, classes)
+        }))
     }
 
     /// Takes in the groups a warm-up built that aren't built yet.
@@ -2077,7 +2129,7 @@ impl Ambient {
     /// The constants the environment pipelines take once [`Self::expect_grid`] (if `grid`) and
     /// [`Self::expect_probes`] (if `probes`) have run, for a warm-up's mesh pipelines.
     pub(crate) fn constants_expecting(&self, grid: bool, probes: bool) -> Vec<(&'static str, f64)> {
-        let grid = (grid || self.grid.is_some() || self.grid_expected).then_some(self.lookup);
+        let grid = (grid || self.grid.is_some() || self.grid_expected).then_some((self.lookup, self.reading));
         let probes = (probes || self.shown.is_some() || self.probes_expected).then_some(self.probe_mode);
         constants(&self.occlusion, grid, probes)
     }
@@ -2086,8 +2138,8 @@ impl Ambient {
     /// frame thread: `shader_builds`), on the layouts they had: none if none were built.
     pub(crate) fn rebuild(&self) -> Step<AmbientPipelines> {
         let (device, layouts, builds) = (self.device.clone(), self.layouts.clone(), self.builds.clone());
-        let set = self.pipelines.set();
-        Box::new(move |sources, _| AmbientPipelines::new(&device, &layouts, &builds, sources, set))
+        let (set, classes) = (self.pipelines.set(), self.reading.classes);
+        Box::new(move |sources, _| AmbientPipelines::new(&device, &layouts, &builds, sources, set, classes))
     }
 
     /// The pipelines built so far, which a build off the frame thread checks it rebuilt all of
@@ -3080,13 +3132,30 @@ mod tests {
     fn constants_are_only_those_that_are_on() {
         assert!(constants(&AmbientOcclusion::OFF, None, None).is_empty(), "the shader as before W5");
         let all = AmbientOcclusion { capsules: true, gtao: Some(GtaoSettings::DESKTOP) };
-        let names = |lookup| -> Vec<&str> {
-            constants(&all, Some(lookup), None).iter().map(|(name, _)| *name).collect()
+        let names = |lookup, reading| -> Vec<&str> {
+            constants(&all, Some((lookup, reading)), None).iter().map(|(name, _)| *name).collect()
         };
-        assert_eq!(names(ProbeLookup::PerPixel), ["AMBIENT_PROBES", "CAPSULE_AO", "GTAO"]);
+        let shipping = GridReading::SHIPPING;
         assert_eq!(
-            names(ProbeLookup::PerVertex),
+            names(ProbeLookup::PerPixel, shipping),
+            ["AMBIENT_PROBES", "AMBIENT_PROBE_CLASSES", "CAPSULE_AO", "GTAO"]
+        );
+        assert_eq!(
+            names(ProbeLookup::PerVertex, shipping),
+            ["AMBIENT_PROBES", "AMBIENT_PROBES_PER_VERTEX", "AMBIENT_PROBE_CLASSES", "CAPSULE_AO", "GTAO"]
+        );
+        // M6 E3's arm builds the lookup as it was: the constants from before it, and nothing else.
+        let before = GridReading { classes: false, count_paths: false };
+        assert_eq!(names(ProbeLookup::PerPixel, before), ["AMBIENT_PROBES", "CAPSULE_AO", "GTAO"]);
+        assert_eq!(
+            names(ProbeLookup::PerVertex, before),
             ["AMBIENT_PROBES", "AMBIENT_PROBES_PER_VERTEX", "CAPSULE_AO", "GTAO"]
+        );
+        // A counted run marks the paths; without a grid neither constant is passed.
+        let counted = GridReading { classes: true, count_paths: true };
+        assert_eq!(
+            names(ProbeLookup::PerPixel, counted),
+            ["AMBIENT_PROBES", "AMBIENT_PROBE_CLASSES", "MEASURE_PROBE_PATHS", "CAPSULE_AO", "GTAO"]
         );
         let capsules = AmbientOcclusion { capsules: true, gtao: None };
         assert_eq!(constants(&capsules, None, None), [("CAPSULE_AO", 1.0)]);

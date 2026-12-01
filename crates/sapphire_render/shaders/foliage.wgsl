@@ -473,6 +473,10 @@ fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
     if PERMUTATION_ALPHA_TEST && shaded.alpha < foliage_materials[in.material].shading.x {
         discard;
     }
+    // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
+    if MEASURE_PROBE_PATHS {
+        return vec4<f32>(shaded.color, 1.0 + f32(probe_lookup_path));
+    }
     return vec4<f32>(shaded.color, 1.0);
 }
 

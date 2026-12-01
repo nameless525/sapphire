@@ -2197,6 +2197,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
+                // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
+                ambient::CELL_CLASSES,
+                ambient::MEASURE_PATHS,
                 // `reflections.wgsl`'s (M5 L3), included before the environment's own.
                 ambient::REFLECTION_PROBES,
                 "PERMUTATION_ALPHA_TEST",
@@ -2332,6 +2335,9 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
+                // `ambient.wgsl`'s: the lookup through the cell classes and its counter (M6 E3).
+                crate::ambient::override_constant::CELL_CLASSES,
+                crate::ambient::override_constant::MEASURE_PATHS,
                 // wind.wgsl's, before foliage's own (M6 Y1).
                 crate::wind::VOLUMES_CONSTANT,
                 "PERMUTATION_ALPHA_TEST",

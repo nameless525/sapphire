@@ -22,11 +22,16 @@
 //!   through hair, and the debug views' copies of them. The prepasses and the shadow casters don't shade
 //!   and keep theirs.
 //! - **Counters** ([`PixelCounter`], `measure.wgsl`): the main view's character pixels and hull pixels,
-//!   and the edge upscaler's 32-pixel groups and the wholly flat ones among them, counted on the GPU and
-//!   read back a few frames late ([`MeasuredPixels`]). Built only where
-//!   [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) asks, so no tier's frame
-//!   has their passes. The character triangles by pass are [`PassCounts`](crate::PassCounts)' in every
-//!   build.
+//!   the edge upscaler's 32-pixel groups and the wholly flat ones among them, and the probe grid's
+//!   per-pixel lookups by path (M6 E3: the environment's and foliage's pipelines take the
+//!   `MEASURE_PROBE_PATHS` constant alongside, and their opaque pixels carry the path in scene colour's
+//!   alpha, under [`RenderSettings::measure_probe_paths`](crate::RenderSettings::measure_probe_paths) alone),
+//!   counted on the GPU and read back a few frames late ([`MeasuredPixels`]). Built only where
+//!   [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) or `measure_probe_paths`
+//!   asks, so no tier's frame has their passes or the constant. The paths' counts are the resolved
+//!   pixels': under MSAA (Mobile-High's 4×) an edge's alpha resolves to a neighbouring path, and
+//!   alpha-to-coverage foliage (`fs_foliage_coverage`) writes none, so it isn't counted. The character triangles by pass are
+//!   [`PassCounts`](crate::PassCounts)' in every build.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -208,6 +213,18 @@ pub struct MeasuredPixels {
     pub upscale_groups: u32,
     /// Of those, the ones whose every pixel has its four nearest input texels equal: wholly flat.
     pub flat_upscale_groups: u32,
+    /// The main view's pixels whose opaque environment or foliage surface read the probe grid per pixel (M6 E3),
+    /// by the lookup's path: an open cell, read from one corner's data ...
+    pub probe_lookups_open: u32,
+    /// ... a walled cell its class serves, read from one corner's data too ...
+    pub probe_lookups_classed: u32,
+    /// ... a walled cell read whole, all eight corners' data and the leak test ...
+    pub probe_lookups_walled: u32,
+    /// ... a cell with a corner outside the kept bricks (the grid's edge, an empty brick's), read whole ...
+    pub probe_lookups_edge: u32,
+    /// ... and a point past the grid's box or in an empty brick, read whole for a weight of 0: the grid speaks
+    /// for nothing there.
+    pub probe_lookups_outside: u32,
 }
 
 /// `MeasureUniforms` in `measure.wgsl`.
@@ -233,7 +250,7 @@ impl MeasurePipelines {
 }
 
 /// The counters `measure.wgsl` adds into.
-const COUNTERS: usize = 4;
+const COUNTERS: usize = 9;
 const COUNTER_BYTES: u64 = (COUNTERS * size_of::<u32>()) as u64;
 /// Readbacks in flight at most; a frame finding none free goes uncounted.
 const READBACKS: usize = 3;
@@ -257,7 +274,8 @@ const PIXELS_PASS: &str = "measure pixels";
 const UPSCALE_PASS: &str = "measure upscale";
 
 /// The character pixel's counters (M6 B6): two compute passes over the frame, built with the renderer where
-/// [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) asks, and nowhere else. Their
+/// [`RenderSettings::measure_pixels`](crate::RenderSettings::measure_pixels) or
+/// [`RenderSettings::measure_probe_paths`](crate::RenderSettings::measure_probe_paths) asks, and nowhere else. Their
 /// readbacks follow the frame timer's: copied in the frame, mapped once [`Self::settle`] knows the frame ran,
 /// read at a later frame's [`Self::begin`].
 #[derive(Debug)]
@@ -415,13 +433,28 @@ impl PixelCounter {
                 if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
                     let counts: [u32; COUNTERS] =
                         bytemuck::pod_read_unaligned(&bytes[..COUNTER_BYTES as usize]);
-                    let [character_pixels, hull_pixels, upscale_groups, flat_upscale_groups] = counts;
+                    let [
+                        character_pixels,
+                        hull_pixels,
+                        upscale_groups,
+                        flat_upscale_groups,
+                        open,
+                        classed,
+                        walled,
+                        edge,
+                        outside,
+                    ] = counts;
                     self.latest = MeasuredPixels {
                         frame: readback.frame,
                         character_pixels,
                         hull_pixels,
                         upscale_groups,
                         flat_upscale_groups,
+                        probe_lookups_open: open,
+                        probe_lookups_classed: classed,
+                        probe_lookups_walled: walled,
+                        probe_lookups_edge: edge,
+                        probe_lookups_outside: outside,
                     };
                 }
             }

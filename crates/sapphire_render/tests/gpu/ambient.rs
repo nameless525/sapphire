@@ -4,7 +4,8 @@
 //! empty brick, Mobile-Low's per-vertex read, capsule AO's falloff, and GTAO's creases,
 //! stillness and symmetry, and the characters and lines it leaves out; nothing built or run for
 //! work nothing reads; and foliage (M1 W6) lit by all of it as the environment is, with GTAO
-//! seeing its cards as the prepass cuts them. Run with
+//! seeing its cards as the prepass cuts them; and the lookup through the relight's cell classes (M6 E3) on
+//! every tier, against its arm and the shaders from before it, with its counters by path. Run with
 //! `cargo test -p sapphire_render --test gpu ambient:: -- --ignored`.
 //!
 //! Scenes have no key light and no environment specular, so an environment pixel is its albedo
@@ -26,13 +27,15 @@ use sapphire_assets::mesh::{
 use sapphire_assets::probes::{BRICK_PROBES, BRICK_SIDE, EMPTY_BRICK, ProbeData, ProbeGrid};
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
+use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, AmbientOcclusion, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterGi,
     CharacterInstance, CharacterLighting, ColorGrade, DirectionalLight, EnvironmentSettings,
     EnvironmentSpecular, FramePacketRing, GtaoSettings, InstanceId, MaterialDrive, MaterialHandle,
-    MeshHandle, MeshInstance, Msaa, PostParams, ProbeKeys, ProbeLookup, RenderSettings, RenderStats,
-    Renderer, ShaderFile, ShaderSources, SkyGradient, SkySettings, ToneCurve, ViewData, Vignette,
+    MeasuredPixels, MeshHandle, MeshInstance, Msaa, PostParams, ProbeKeys, ProbeLookup, RenderSettings,
+    RenderStats, Renderer, ShaderFile, ShaderSources, SkyGradient, SkySettings, ToneCurve, ViewData,
+    Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -1324,4 +1327,152 @@ fn a_grid_relights_after_a_lost_graph() {
     harness.drop_a_frame();
     harness.set_grid(Some(&grid(&[6.0], 0.0, |_, _| blue, open)));
     assert_near(harness.render().at(point), ALBEDO * blue, "the new grid's first frame");
+}
+
+/// A grid that knows a ground at y = 0 and a wall 10 cm thick across x at 0.45 to 0.55 m, as the bake
+/// would measure them: probes under the ground are inside it and see up to it, holding red bounce no
+/// surface above may take; those over it see down to it; the probes either side of the wall see up to
+/// it, green bounce on its −x side and blue on its +x side.
+fn walled_grid() -> ProbeGrid {
+    let wall = (0.45, 0.55);
+    let x = |probe: Probe| ORIGIN.x + probe[0] as f32;
+    let y = |probe: Probe| ORIGIN.y + probe[1] as f32;
+    let bounce = move |probe: Probe, _| match (y(probe) < 0.0, x(probe) < 0.5) {
+        (true, _) => Vec3::new(1.0, 0.0, 0.0),
+        (false, true) => Vec3::new(0.0, 0.6, 0.1),
+        (false, false) => Vec3::new(0.0, 0.2, 0.5),
+    };
+    let free = move |probe: Probe| {
+        let mut free = [ProbeData::FULL; 6];
+        match y(probe) {
+            height if (-1.0..0.0).contains(&height) => free[2] = ProbeData::quantize(-height, 1.0),
+            height if (0.0..1.0).contains(&height) => free[3] = ProbeData::quantize(height, 1.0),
+            _ => {}
+        }
+        match x(probe) {
+            at if at == 0.0 => free[0] = ProbeData::quantize(wall.0 - at, 1.0),
+            at if at == 1.0 => free[1] = ProbeData::quantize(at - wall.1, 1.0),
+            _ => {}
+        }
+        free
+    };
+    let mut grid = grid(&[12.0], 0.0, bounce, free);
+    for (index, data) in (0..).zip(grid.probe_data.iter_mut()) {
+        let probe =
+            [index % BRICK_SIDE, (index / BRICK_SIDE) % BRICK_SIDE, index / (BRICK_SIDE * BRICK_SIDE)];
+        if y(probe) < 0.0 {
+            *data = ProbeData { free: free(probe), valid: false }.to_bits();
+        }
+    }
+    grid
+}
+
+/// The ground and the wall [`walled_grid`] knows, seen from above the wall's −x side.
+fn walled_scene(settings: RenderSettings) -> Harness {
+    let mut harness = Harness::new(settings);
+    harness.ground();
+    harness.environment(cuboid(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.05, 1.0, 2.0)));
+    harness.camera = Harness::looking(Vec3::new(-1.0, 4.0, 2.5), Vec3::new(0.5, 0.5, 0.0));
+    harness.set_grid(Some(&walled_grid()));
+    harness
+}
+
+/// The shaders as they were before M6 E3 on every path: the compiled-in sources with the branches on E3's
+/// constants taken out (the lookup's turn to `grid_lookup_by_class`, the relight's classed store and the
+/// counter's alpha), which leaves the lookup's and the relight's code from before it. What E3 adds beside them
+/// (its constants, the classed lookup, `cell_class`) is then called by nothing.
+fn sources_before_cell_classes() -> ShaderSources {
+    // Each branch from its first line through its closing brace.
+    let branches = [
+        (ShaderFile::Ambient, "    if AMBIENT_PROBE_CLASSES {\n        return grid_lookup_by_class("),
+        (ShaderFile::Probes, "    if AMBIENT_PROBE_CLASSES {\n        var kind = "),
+        (ShaderFile::Environment, "    if MEASURE_PROBE_PATHS && !PERMUTATION_TRANSPARENT {\n"),
+        (ShaderFile::Foliage, "    if MEASURE_PROBE_PATHS {\n"),
+    ];
+    let mut before = ShaderSources::compiled_in();
+    for (file, first) in branches {
+        let text = before.get(file).to_owned();
+        assert_eq!(text.matches(first).count(), 1, "{file:?} holds E3's branch once");
+        let start = text.find(first).expect("the branch");
+        let end = start + text[start..].find("\n    }\n").expect("its closing brace") + "\n    }\n".len();
+        before.set(file, format!("{}{}", &text[..start], &text[end..]));
+    }
+    before
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn cell_classes_read_the_lookup_they_stand_for_on_every_tier() {
+    // M6 E3: a walled cell's class reads one corner's data where the leak test's every factor is 1 or 0, so
+    // the lookup through the classes is the same function of the point as the lookup reading all eight. On
+    // each shipped tier (per pixel on three, per vertex on Mobile-Low): the arm (`--probe-cell-classes off`)
+    // draws the shaders from before E3 byte for byte; the frame through the classes is the arm's within a
+    // code value for the GPU's own reassociation; and the grid lights it, green on the wall's −x side, red
+    // nowhere.
+    let table = TierTable::shipped();
+    let before_sources = sources_before_cell_classes();
+    for tier in table.tiers() {
+        let scene = |probe_cell_classes: bool| {
+            walled_scene(RenderSettings { probe_cell_classes, ..tier.render_settings() })
+        };
+        let mut from_before = scene(false);
+        from_before.renderer.set_shader_sources(&before_sources).expect("the sources before E3 build");
+        let (classed, before) = (scene(true).settle(3), scene(false).settle(3));
+        let earlier = from_before.settle(3);
+        assert!(before.pixels == earlier.pixels, "{:?}: the arm draws the shaders from before E3", tier.id);
+        let worst = classed
+            .pixels
+            .iter()
+            .zip(&before.pixels)
+            .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)))
+            .max()
+            .expect("pixels");
+        let differ = classed.pixels.iter().zip(&before.pixels).filter(|(a, b)| a != b).count();
+        assert!(worst <= 1, "{:?}: {differ} pixels differ, by up to {worst}", tier.id);
+        // Mobile-Low reads at the ground's corners, 3 m out past the one brick, so its ground keeps the
+        // (black) hemisphere: its frames compare above, and the light shows where pixels read.
+        if tier.render_settings().environment.probes == ProbeLookup::PerPixel {
+            let ground = classed.at(Vec3::new(-0.5, 0.0, 0.5));
+            assert!(ground.y > 0.2 && ground.x < 0.02, "{:?}: the ground by the wall is {ground}", tier.id);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_counters_count_lookups_by_path() {
+    // M6 E3's counters (`--measure-probe-paths`): the scene's ground and wall read the grid per pixel. Inside the
+    // one brick's inner cells most walled lookups are in cells their class serves (a ground or a wall face
+    // alone in the cell), some where the ground meets the wall, read whole; the brick's outer cells, whose
+    // corners border no brick, are at an edge, and the ground running past the brick is outside the grid.
+    // Without the classes nothing is counted, since only the lookup through them marks its path, nor with the
+    // character pixel's counters alone, whose frames keep scene colour's alpha as it was.
+    let desktop = TierTable::shipped().get(TierId::DesktopHigh).render_settings();
+    let measured = |settings: RenderSettings| walled_scene(settings).settle(8).stats.measured;
+    let counted = measured(RenderSettings { measure_probe_paths: true, ..desktop });
+    let lookups = counted.probe_lookups_open
+        + counted.probe_lookups_classed
+        + counted.probe_lookups_walled
+        + counted.probe_lookups_edge
+        + counted.probe_lookups_outside;
+    assert!(counted.frame > 0, "a frame was read back: {counted:?}");
+    assert!(counted.probe_lookups_classed > counted.probe_lookups_walled, "most by class: {counted:?}");
+    assert!(counted.probe_lookups_walled > 0, "some where the ground meets the wall: {counted:?}");
+    assert!(counted.probe_lookups_edge > 0, "the brick's outer cells: {counted:?}");
+    assert!(counted.probe_lookups_outside > 0, "the ground past the grid's box: {counted:?}");
+    // The ground fills the frame's lower part and the wall stands over it; the sky reads nothing.
+    assert!(lookups > SIDE * SIDE / 4 && lookups < SIDE * SIDE, "{lookups} lookups: {counted:?}");
+    let none = |counted: MeasuredPixels| {
+        counted.probe_lookups_open
+            + counted.probe_lookups_classed
+            + counted.probe_lookups_walled
+            + counted.probe_lookups_edge
+            + counted.probe_lookups_outside
+            == 0
+    };
+    let unclassed =
+        measured(RenderSettings { measure_probe_paths: true, probe_cell_classes: false, ..desktop });
+    assert!(none(unclassed), "{unclassed:?}");
+    let characters = measured(RenderSettings { measure_pixels: true, ..desktop });
+    assert!(characters.frame > 0 && none(characters), "{characters:?}");
 }

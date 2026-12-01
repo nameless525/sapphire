@@ -677,5 +677,9 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     if !kept {
         discard;
     }
+    // A counted run's opaque pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
+    if MEASURE_PROBE_PATHS && !PERMUTATION_TRANSPARENT {
+        return vec4<f32>(final_color, 1.0 + f32(probe_lookup_path));
+    }
     return vec4<f32>(final_color, select(1.0, base.a, PERMUTATION_TRANSPARENT));
 }

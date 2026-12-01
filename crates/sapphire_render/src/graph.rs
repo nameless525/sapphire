@@ -95,8 +95,8 @@ const TYPICAL_ACCESSES: usize = 160;
 #[derive(Default)]
 pub struct FrameGraph<'f> {
     shape: Shape,
-    /// Per texture: the view of an imported one.
-    imports: Vec<Option<&'f wgpu::TextureView>>,
+    /// Per texture: the views of an imported one.
+    imports: Vec<Option<Import<'f>>>,
     /// Per pass.
     records: Vec<Option<RecordFn<'f>>>,
 }
@@ -105,6 +105,14 @@ impl std::fmt::Debug for FrameGraph<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FrameGraph").field("shape", &self.shape).finish_non_exhaustive()
     }
+}
+
+/// An imported texture's views: the one passes sample, and the one they draw into, which differ for a
+/// depth with a stencil (a sampled view of it holds one aspect, an attachment both).
+#[derive(Clone, Copy)]
+struct Import<'f> {
+    view: &'f wgpu::TextureView,
+    attachment: &'f wgpu::TextureView,
 }
 
 impl<'f> FrameGraph<'f> {
@@ -121,9 +129,26 @@ impl<'f> FrameGraph<'f> {
     /// Adds a texture the graph doesn't own, such as the swapchain image. Its contents
     /// outlive the frame, so passes that write it run. `view` must cover mip 0 of a 2D texture.
     pub fn import_texture(&mut self, name: &'static str, view: &'f wgpu::TextureView) -> TextureId {
-        let texture = view.texture();
+        self.import(name, Import { view, attachment: view })
+    }
+
+    /// Adds a depth with a stencil the graph doesn't own, as [`Self::import_texture`] does: `depth`, its
+    /// depth aspect alone, is what passes sample ([`PassContext::view`]), and `whole`, both aspects, what
+    /// they draw into ([`PassContext::attachment_view`]). Both views must be of one texture.
+    pub fn import_depth_stencil(
+        &mut self,
+        name: &'static str,
+        depth: &'f wgpu::TextureView,
+        whole: &'f wgpu::TextureView,
+    ) -> TextureId {
+        debug_assert_eq!(depth.texture(), whole.texture(), "`{name}`'s views are of one texture");
+        self.import(name, Import { view: depth, attachment: whole })
+    }
+
+    fn import(&mut self, name: &'static str, import: Import<'f>) -> TextureId {
+        let texture = import.view.texture();
         let id = self.shape.add_texture(name, (texture.width(), texture.height()), None);
-        self.imports.push(Some(view));
+        self.imports.push(Some(import));
         id
     }
 
@@ -197,17 +222,24 @@ pub struct PassContext<'a> {
     timestamps: Option<&'a PassTimestamps<'a>>,
 }
 
-/// An imported or pooled texture and its view.
-type Resolved<'a> = (&'a wgpu::Texture, &'a wgpu::TextureView);
+/// An imported or pooled texture, the view passes sample and the view they draw into.
+type Resolved<'a> = (&'a wgpu::Texture, &'a wgpu::TextureView, &'a wgpu::TextureView);
 
 impl<'a> PassContext<'a> {
     pub fn texture(&self, texture: TextureId) -> &'a wgpu::Texture {
         self.resolve(texture).0
     }
 
-    /// The default view: the whole texture, in its own format for transients.
+    /// The view passes sample: the whole texture, in its own format for transients; an imported depth
+    /// with a stencil's depth aspect ([`FrameGraph::import_depth_stencil`]).
     pub fn view(&self, texture: TextureId) -> &'a wgpu::TextureView {
         self.resolve(texture).1
+    }
+
+    /// The view a pass draws into: [`Self::view`], but for an imported depth with a stencil, whose view
+    /// holds both aspects.
+    pub fn attachment_view(&self, texture: TextureId) -> &'a wgpu::TextureView {
+        self.resolve(texture).2
     }
 
     /// The `timestamp_writes` for this pass's render pass, so GPU timing can time it on devices

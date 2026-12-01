@@ -440,6 +440,8 @@ struct Builder {
     layout: wgpu::PipelineLayout,
     /// The main pass's sample count.
     samples: u32,
+    /// The main pass's depth format (`pipelines::scene_depth_format`).
+    depth_format: wgpu::TextureFormat,
     /// Effects draw after temporal AA's resolve.
     after_resolve: bool,
     builds: PipelineBuilds,
@@ -490,7 +492,7 @@ impl Builder {
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
+            format: self.depth_format,
             depth_write_enabled: Some(false),
             depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
@@ -607,6 +609,7 @@ struct VfxMaker {
     frame_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
     samples: u32,
+    depth_format: wgpu::TextureFormat,
     after_resolve: bool,
     builds: PipelineBuilds,
 }
@@ -629,6 +632,7 @@ impl VfxMaker {
             device: device.clone(),
             layout,
             samples: self.samples,
+            depth_format: self.depth_format,
             after_resolve: self.after_resolve,
             builds: self.builds.clone(),
         };
@@ -908,6 +912,8 @@ pub(crate) struct Vfx {
     frame_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
     samples: u32,
+    /// The main pass's depth format (`pipelines::scene_depth_format`).
+    depth_format: wgpu::TextureFormat,
     after_resolve: bool,
     builds: PipelineBuilds,
     gpu: Option<Box<VfxGpu>>,
@@ -953,7 +959,7 @@ impl Vfx {
         gpu: &sapphire_rhi::GpuContext,
         frame_layout: &wgpu::BindGroupLayout,
         view_layout: &wgpu::BindGroupLayout,
-        samples: u32,
+        (samples, depth_format): (u32, wgpu::TextureFormat),
         after_resolve: bool,
         distortion: DistortionResolution,
         builds: &PipelineBuilds,
@@ -964,6 +970,7 @@ impl Vfx {
             frame_layout: frame_layout.clone(),
             view_layout: view_layout.clone(),
             samples,
+            depth_format,
             after_resolve,
             builds: builds.clone(),
             gpu: None,
@@ -1172,6 +1179,7 @@ impl Vfx {
             frame_layout: self.frame_layout.clone(),
             view_layout: self.view_layout.clone(),
             samples: self.samples,
+            depth_format: self.depth_format,
             after_resolve: self.after_resolve,
             builds: self.builds.clone(),
         }

@@ -27,6 +27,10 @@ pub struct GpuContextDesc {
     /// Reports no cube arrays ([`GpuCaps::cube_array_textures`]) where the adapter has them, so a test tries
     /// the read of devices without them (the iOS Simulator's) on any device.
     pub without_cube_arrays: bool,
+    /// Reports no 32-bit depth with a stencil ([`GpuCaps::depth32float_stencil8`]) where the adapter has it, so
+    /// a test tries a renderer that asks for the depth-equal main pass on a device without its tie bit, which
+    /// keeps its own depth (M6 F5).
+    pub without_depth_stencil: bool,
 }
 
 /// The GPU device the engine renders with: adapter, device, queue and probed capabilities.
@@ -205,6 +209,7 @@ fn open_device(
             caps.limits.max_texture_dimension_2d = caps.limits.max_texture_dimension_2d.min(side);
         }
         caps.cube_array_textures &= !context.without_cube_arrays;
+        caps.depth32float_stencil8 &= !context.without_depth_stencil;
         if let Some(reason) = rejection_reason(&adapter, &caps, surface) {
             tracing::info!(target: LOG_TARGET, adapter = %caps.adapter.name, %backend, reason, "skipping adapter");
             continue;

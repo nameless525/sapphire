@@ -127,10 +127,10 @@ impl GraphExecutor {
             .iter()
             .zip(&self.plan.slots)
             .map(|(import, slot)| match (import, slot) {
-                (Some(view), _) => Some((view.texture(), *view)),
+                (Some(import), _) => Some((import.view.texture(), import.view, import.attachment)),
                 (None, Some(slot)) => {
                     let texture = self.slot_textures[*slot];
-                    Some((pool.texture(texture), pool.view(texture)))
+                    Some((pool.texture(texture), pool.view(texture), pool.view(texture)))
                 }
                 (None, None) => None,
             })

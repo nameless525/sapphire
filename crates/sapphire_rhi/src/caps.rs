@@ -44,7 +44,8 @@ fn optional_features() -> Features {
         | Features::SHADER_F16
         | Features::PIPELINE_CACHE
         // 32-bit float depth with a stencil: the renderer's debug views' replays (M1 F5) keep the
-        // main pass's depth precision. Enabling it changes nothing else.
+        // main pass's depth precision, and the depth-equal main pass's tie bit (M6 F5) needs it, the
+        // scene's depth taking the format on a renderer that may test `Equal`.
         | Features::DEPTH32FLOAT_STENCIL8
 }
 
@@ -80,7 +81,8 @@ pub struct GpuCaps {
     pub shader_f16: bool,
     /// [`wgpu::PipelineCache`] is supported (Vulkan only in wgpu 30).
     pub pipeline_cache: bool,
-    /// `Depth32FloatStencil8` is supported: the renderer's debug views' replays use it.
+    /// `Depth32FloatStencil8` is supported: the renderer's debug views' replays use it, and the depth-equal
+    /// main pass's tie bit needs it (M6 F5: without it a renderer keeps its own depth).
     pub depth32float_stencil8: bool,
     /// Cube array textures (`TextureViewDimension::CubeArray`, WGSL `texture_cube_array`): the
     /// reflection probes' runtime array (M5 L0). Every desktop backend has them, and so does

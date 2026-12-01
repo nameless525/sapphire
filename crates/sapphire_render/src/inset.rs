@@ -145,17 +145,31 @@ impl InsetSettings {
     }
 
     /// The transient bytes a frame drawing an inset of scene size `scene` takes, at `samples` per
-    /// pixel: its scene color, and its main pass's depth and color under MSAA.
-    pub fn drawn_bytes(scene: (u32, u32), samples: u32) -> u64 {
+    /// pixel: its scene color, and its main pass's depth (in `depth`, the scene's depth format: with the
+    /// tie bit's stencil on a renderer that may test `Equal`, M6 F5) and color under MSAA.
+    pub fn drawn_bytes(scene: (u32, u32), samples: u32, depth: wgpu::TextureFormat) -> u64 {
         let pixels = u64::from(scene.0) * u64::from(scene.1);
         let color = bytes_per_pixel(SCENE_COLOR_FORMAT);
         let multisampled = if samples > 1 { color * u64::from(samples) } else { 0 };
-        pixels * (color + multisampled + bytes_per_pixel(DEPTH_FORMAT) * u64::from(samples))
+        pixels * (color + multisampled + depth_bytes(depth) * u64::from(samples))
     }
 }
 
 fn bytes_per_pixel(format: wgpu::TextureFormat) -> u64 {
     u64::from(format.block_copy_size(None).unwrap_or(4))
+}
+
+/// A depth format's bytes a pixel, as the transient pool that holds the inset's depth counts them
+/// ([`sapphire_rhi::TransientDesc::estimated_bytes`]: 32-bit depth with a stencil counts 8), so the two agree.
+fn depth_bytes(format: wgpu::TextureFormat) -> u64 {
+    let pixel = sapphire_rhi::TransientDesc {
+        width: 1,
+        height: 1,
+        format,
+        sample_count: 1,
+        usage: wgpu::TextureUsages::empty(),
+    };
+    pixel.estimated_bytes()
 }
 
 /// What the insets did in the last prepared frame (rule R9).
@@ -337,10 +351,11 @@ impl Insets {
         packet.insets.iter().any(|view| crate::post::focus::backdrop_blur(view.soft_backdrop) > 0.0)
     }
 
-    /// The last prepared frame's, with the transient bytes of `samples` per pixel.
-    pub(crate) fn stats(&self, samples: u32) -> InsetStats {
+    /// The last prepared frame's, with the transient bytes of `samples` per pixel and a depth in `depth`.
+    pub(crate) fn stats(&self, samples: u32, depth: wgpu::TextureFormat) -> InsetStats {
         let drawn = self.targets.iter().filter(|target| target.draw);
-        let drawn_bytes = drawn.map(|target| InsetSettings::drawn_bytes(target.scene_size, samples)).sum();
+        let drawn_bytes =
+            drawn.map(|target| InsetSettings::drawn_bytes(target.scene_size, samples, depth)).sum();
         InsetStats { drawn_bytes, ..self.stats }
     }
 
@@ -697,7 +712,10 @@ mod tests {
         // A 4-byte picture texel, and 4 bytes of depth and 4 of IDs per scene pixel.
         assert_eq!(InsetSettings::held_bytes((10, 10), (20, 20)), 400 + 400 * 8);
         // 8 bytes of scene color and 4 of depth, then 4× MSAA's color and depth.
-        assert_eq!(InsetSettings::drawn_bytes((10, 10), 1), 100 * 12);
-        assert_eq!(InsetSettings::drawn_bytes((10, 10), 4), 100 * (8 + 32 + 16));
+        assert_eq!(InsetSettings::drawn_bytes((10, 10), 1, DEPTH_FORMAT), 100 * 12);
+        assert_eq!(InsetSettings::drawn_bytes((10, 10), 4, DEPTH_FORMAT), 100 * (8 + 32 + 16));
+        // With the tie bit's stencil (M6 F5): 8 bytes of depth and stencil, as the transient pool counts them.
+        let stencil = wgpu::TextureFormat::Depth32FloatStencil8;
+        assert_eq!(InsetSettings::drawn_bytes((10, 10), 1, stencil), 100 * (8 + 8));
     }
 }

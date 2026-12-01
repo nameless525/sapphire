@@ -43,7 +43,7 @@ use super::{COLOR_MAX, VfxMaker, sane, sane_color};
 use crate::buffer::{self, GrowableBuffer};
 use crate::counts::PassCounts;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
-use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
+use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
 
@@ -176,6 +176,7 @@ pub(super) struct DecalBuilder {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     samples: u32,
+    depth_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
 }
 
@@ -224,7 +225,7 @@ impl DecalBuilder {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
+                    format: self.depth_format,
                     depth_write_enabled: Some(false),
                     depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
@@ -310,6 +311,7 @@ fn builder(maker: &VfxMaker) -> (DecalBuilder, wgpu::BindGroupLayout) {
         device: maker.device.clone(),
         layout,
         samples: maker.samples,
+        depth_format: maker.depth_format,
         builds: maker.builds.clone(),
     };
     (builder, buffers)

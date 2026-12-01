@@ -34,6 +34,53 @@ use crate::wind::{WindBuffer, WindSettings};
 /// the way out with an infinite far plane.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// The scene's depth where the main pass may test `Equal` against the scene prepass's (M6 F5,
+/// [`scene_depth_format`]): the same 32-bit float depth, with a stencil whose [`TIE_BIT`] keeps exact
+/// ties. Taken only where the device has it (`DEPTH32FLOAT_STENCIL8`, which `sapphire_rhi` enables
+/// wherever the adapter has it); elsewhere the main pass keeps its own depth.
+pub(crate) const TIE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32FloatStencil8;
+
+/// The stencil's bit that keeps a pixel for the first fragment that passes `Equal` there (M6 F5): the
+/// main pass clears it to 0, and each `Equal` twin passes only where it is 0 and sets it. Bit 0 alone,
+/// and the twins neither read nor write the others, but they are free only so far: the stencil exists
+/// only on a renderer whose main pass may test `Equal` (else the depth is [`DEPTH_FORMAT`]); the scene
+/// prepass and the main pass each clear all eight bits, so nothing the prepass writes reaches the main
+/// pass; and the twins compare against the pass's reference under this bit's mask, so a stencil
+/// reference set later in the main pass must keep bit 0 clear.
+pub(crate) const TIE_BIT: u32 = 1;
+
+/// The depth format of the scene prepass, the main pass and the insets' main passes, and so of every
+/// pipeline that draws in them (M6 F5): [`TIE_DEPTH_FORMAT`] on a renderer whose main pass may test
+/// `Equal` against the scene prepass's depth (`equal_depth`), else [`DEPTH_FORMAT`], as before. The
+/// shadow maps and the character prepass keep [`DEPTH_FORMAT`] either way.
+pub(crate) fn scene_depth_format(equal_depth: bool) -> wgpu::TextureFormat {
+    if equal_depth { TIE_DEPTH_FORMAT } else { DEPTH_FORMAT }
+}
+
+/// What a pass that draws into the scene's depth (`depth`, [`scene_depth_format`]'s) does with its
+/// stencil: nothing where it has none; else the tie bit cleared and kept as `store` keeps the depth,
+/// since a pass whose two aspects store differently costs wgpu a pass of its own to zero the other.
+pub(crate) fn tie_stencil_ops(
+    depth: wgpu::TextureFormat,
+    store: wgpu::StoreOp,
+) -> Option<wgpu::Operations<u32>> {
+    depth.has_stencil_aspect().then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store })
+}
+
+/// The stencil state of an `Equal` twin (M6 F5): it passes only where [`TIE_BIT`] is clear (the pass's
+/// stencil reference is 0) and sets the bit where it passes, so of the fragments tied exactly at a
+/// pixel's depth the first drawn keeps it, as under `Greater` with the pass's own depth. A fragment
+/// that discards writes nothing, as it wrote no depth.
+fn tie_stencil() -> wgpu::StencilState {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Equal,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op: wgpu::StencilOperation::Invert,
+    };
+    wgpu::StencilState { front: face, back: face, read_mask: TIE_BIT, write_mask: TIE_BIT }
+}
+
 /// The main pass's color: linear HDR light, unclamped, which post tone maps into the target.
 /// Alpha is kept for the character bloom mask (M1 C7).
 pub(crate) const SCENE_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -2405,8 +2452,9 @@ struct PipelineTarget {
     /// so without a probe grid or ambient occlusion it is the shader as it was without them.
     ambient: Vec<(&'static str, f64)>,
     /// The main pass may load the scene prepass's depth (M5 D10,
-    /// `RenderSettings::main_depth_from_prepass`): each surface that shares it, and its hull, is built
-    /// twice, the second testing `Equal`.
+    /// `RenderSettings::main_depth_from_prepass`, on a device with [`TIE_DEPTH_FORMAT`]): each surface
+    /// that shares it, and its hull, is built twice, the second testing `Equal` and keeping ties by the
+    /// stencil's [`TIE_BIT`] (M6 F5), and the scene's depth has that stencil ([`scene_depth_format`]).
     equal_depth: bool,
     /// The environment's surfaces are built for a wet frame (M5 L4, `environment::WET_CONSTANT`):
     /// off, they are the shader as it was without weather.
@@ -2420,6 +2468,12 @@ struct PipelineTarget {
 }
 
 impl PipelineTarget {
+    /// The scene's depth format ([`scene_depth_format`]), which every pipeline that draws in the scene
+    /// prepass or a main pass takes.
+    fn depth_format(&self) -> wgpu::TextureFormat {
+        scene_depth_format(self.equal_depth)
+    }
+
     /// The target a debug view's copies are built for: single-sampled, so they draw at the
     /// scene's size whatever the main pass's sample count (alpha-tested foliage then cuts out by
     /// its alpha test, as without MSAA), into the replay's own color target.
@@ -2440,9 +2494,14 @@ impl Pipelines {
     }
 
     /// Whether the main pass may load the scene prepass's depth (M5 D10): its surfaces that share it,
-    /// and their hulls, have their `Equal` twins.
+    /// and their hulls, have their `Equal` twins, which keep ties by the stencil (M6 F5).
     pub(crate) fn equal_depth(&self) -> bool {
         self.target.equal_depth
+    }
+
+    /// The format of the scene prepass's depth and the main passes' ([`scene_depth_format`]).
+    pub(crate) fn depth_format(&self) -> wgpu::TextureFormat {
+        self.target.depth_format()
     }
 
     /// Whether the scene prepass draws the characters' depth and IDs (M6 F4): its targets end with the
@@ -2730,7 +2789,15 @@ impl Pipelines {
             self.prepare_draws(device, format, &draws, on);
             let slot = format_index(format);
             let built = self.mesh[slot].as_ref().expect("prepared above").built_pieces();
-            let missing: Vec<Piece> = pieces.iter().copied().filter(|piece| !built.contains(piece)).collect();
+            // A shape taken from a renderer that tests `Equal` lists its twins; one that may not (another tier, or
+            // a device without the stencil) has no tie bit to build them on (M6 F5).
+            let equal = self.target.equal_depth;
+            let twin = |piece: &Piece| matches!(piece, Piece::EqualSurface(_) | Piece::EqualOutline(_));
+            let missing: Vec<Piece> = pieces
+                .iter()
+                .copied()
+                .filter(|piece| !built.contains(piece) && (equal || !twin(piece)))
+                .collect();
             let (target, modules) = (&self.target, &self.modules);
             let builds =
                 missing.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
@@ -3420,7 +3487,7 @@ fn build_scene_prepass(
     }
     target.build_prepass(
         device,
-        (name, sides.cull()),
+        (name, sides.cull(), target.depth_format()),
         &modules.prepass,
         &pass.buffers(format),
         &target.scene_prepass_targets(None),
@@ -3451,7 +3518,7 @@ fn build_shared_prepass(
     }
     target.build_prepass(
         device,
-        (name, sides.cull()),
+        (name, sides.cull(), target.depth_format()),
         &modules.prepass,
         &pass.buffers(format),
         &target.scene_prepass_targets(Some(character_prepass::shared_writes(hair))),
@@ -3522,7 +3589,7 @@ fn build_foliage_prepass(
     constants.push(target.velocity_constant());
     target.build_prepass(
         device,
-        ("foliage prepass", foliage::cull(coverage)),
+        ("foliage prepass", foliage::cull(coverage), target.depth_format()),
         &modules.foliage,
         &MeshPass::FoliagePrepass.buffers(format),
         &target.scene_prepass_targets(None),
@@ -3658,7 +3725,7 @@ fn build_outline_prepass(
     constants.push(target.velocity_constant());
     target.build_prepass(
         device,
-        (name, Some(wgpu::Face::Front)),
+        (name, Some(wgpu::Face::Front), target.depth_format()),
         &modules.outline,
         &pass.buffers(format),
         &target.scene_prepass_targets(None),
@@ -3693,7 +3760,7 @@ fn build_character_prepass(
     })];
     target.build_prepass(
         device,
-        (name, sides.cull()),
+        (name, sides.cull(), DEPTH_FORMAT),
         &modules.prepass,
         &buffers,
         &ids,
@@ -3785,14 +3852,15 @@ impl PipelineTarget {
         self.covered(Coverage::AlphaTest).filter(|_| masked).into_iter().collect()
     }
 
-    /// A prepass pipeline named `name` with `cull` faces culled, reverse-Z depth written, no
+    /// A prepass pipeline named `name` with `cull` faces culled, reverse-Z depth written in `depth`'s
+    /// format (the scene's, [`Self::depth_format`], or the character prepass's own), no
     /// multisampling (the targets are sampled by later passes), and `color_targets` written by
     /// the `fs_<entry>` entry point when there are any, on `layout` with its pipeline
     /// constants. `name` is the entry points' suffix with spaces as underscores.
     fn build_prepass(
         &self,
         device: &wgpu::Device,
-        (name, cull): (&'static str, Option<wgpu::Face>),
+        (name, cull, depth): (&'static str, Option<wgpu::Face>, wgpu::TextureFormat),
         module: &wgpu::ShaderModule,
         vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
         color_targets: &[Option<wgpu::ColorTargetState>],
@@ -3822,7 +3890,7 @@ impl PipelineTarget {
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
+                    format: depth,
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::Greater),
                     stencil: Default::default(),
@@ -3868,13 +3936,16 @@ impl PipelineTarget {
         // of invocations through a stand-in fragment stage that keeps every fragment.
         let mut topology = wgpu::PrimitiveTopology::TriangleList;
         let mut fragment = (pass.module, fs.as_str(), compilation_options.clone());
+        // An `Equal` twin keeps ties by the stencil's tie bit (M6 F5); nothing else touches it.
+        let twin = pass.depth_compare == wgpu::CompareFunction::Equal;
+        debug_assert!(!twin || self.equal_depth, "{}: a twin on a renderer without them", pass.name);
         let (depth_stencil, cull_mode, blend, write_mask) = match &self.replay {
             None => (
                 wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
+                    format: self.depth_format(),
                     depth_write_enabled: Some(pass.depth_write),
                     depth_compare: Some(pass.depth_compare),
-                    stencil: Default::default(),
+                    stencil: if twin { tie_stencil() } else { Default::default() },
                     bias: Default::default(),
                 },
                 pass.cull,

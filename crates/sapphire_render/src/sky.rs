@@ -149,7 +149,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::materials::{MaterialHandle, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
-use crate::pipelines::{DEPTH_FORMAT, FrameGroup, Layouts, SCENE_COLOR_FORMAT};
+use crate::pipelines::{FrameGroup, Layouts, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
 use crate::{CameraData, DirectionalLight, FramePacket, LOG_TARGET, RenderError};
@@ -401,6 +401,8 @@ struct Builder {
     layout: wgpu::PipelineLayout,
     /// The main pass's sample count.
     samples: u32,
+    /// The main pass's depth format (`pipelines::scene_depth_format`).
+    depth_format: wgpu::TextureFormat,
     cube_format: wgpu::TextureFormat,
     builds: PipelineBuilds,
 }
@@ -423,7 +425,7 @@ impl Builder {
         // A fullscreen triangle at the far plane, drawn after the opaque surfaces: `Equal`
         // against the cleared depth (0) shades only pixels no geometry covered.
         let depth = (!cube).then(|| wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
+            format: self.depth_format,
             depth_write_enabled: Some(false),
             depth_compare: Some(wgpu::CompareFunction::Equal),
             stencil: Default::default(),
@@ -678,14 +680,14 @@ impl SkyPipelines {
 }
 
 impl Sky {
-    /// The sky's pipelines (for the main pass's `samples`, built from `sources`), its uniforms
+    /// The sky's pipelines (for the main pass's `samples` and depth format, built from `sources`), its uniforms
     /// and cube, and the default sky material, uploaded into `materials`.
     pub(crate) fn new(
         gpu: &GpuContext,
         layouts: &Layouts,
         materials: &mut Materials,
         settings: SkySettings,
-        samples: u32,
+        (samples, depth_format): (u32, wgpu::TextureFormat),
         builds: &PipelineBuilds,
         sources: &ShaderSources,
     ) -> Result<Self, RenderError> {
@@ -742,6 +744,7 @@ impl Sky {
             device: device.clone(),
             layout,
             samples,
+            depth_format,
             cube_format: cube.format(),
             builds: builds.clone(),
         };

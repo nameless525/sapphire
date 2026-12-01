@@ -135,7 +135,7 @@ use crate::bind_cache::CachedBindGroup;
 use crate::counts::{Counter, PassCounts};
 use crate::graph::{FrameGraph, PassContext, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
-use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
+use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 
@@ -384,7 +384,10 @@ fn size_and_reciprocal((width, height): (u32, u32)) -> [f32; 4] {
 struct Persistent {
     /// Kept so the texture lives as long as its view.
     _texture: wgpu::Texture,
+    /// What passes sample: a depth with a stencil's depth aspect alone (M6 F5), else the whole texture.
     view: wgpu::TextureView,
+    /// What passes draw into: the whole texture.
+    whole: wgpu::TextureView,
     size: (u32, u32),
 }
 
@@ -409,8 +412,16 @@ impl Persistent {
             usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { _texture: texture, view, size: (width, height) }
+        let whole = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = if format.has_stencil_aspect() {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            })
+        } else {
+            whole.clone()
+        };
+        Self { _texture: texture, view, whole, size: (width, height) }
     }
 }
 
@@ -434,7 +445,8 @@ impl TemporalTextures {
         let view = |pair: &'f [Option<Persistent>; 2], slot: usize| {
             &pair[slot].as_ref().expect("`begin` makes this frame's textures").view
         };
-        let depth = graph.import_texture("kept depth", view(&self.depth, self.write));
+        let kept = self.depth[self.write].as_ref().expect("`begin` makes this frame's textures");
+        let depth = graph.import_depth_stencil("kept depth", &kept.view, &kept.whole);
         // After a reset nothing reads last frame's depth; this frame's stands in for the binding.
         let previous_depth = match &self.depth[read] {
             Some(previous) if !reset => graph.import_texture("previous kept depth", &previous.view),
@@ -563,6 +575,9 @@ const DISPLAY_PIPELINE: &str = "taa display";
 pub(crate) struct Temporal {
     textures: TemporalTextures,
     passes: TemporalPasses,
+    /// The kept depths' format: the scene's, with the main pass's tie bit where it may test `Equal`
+    /// against the prepass's (M6 F5, `pipelines::scene_depth_format`).
+    depth_format: wgpu::TextureFormat,
     /// Frames begun since the renderer was created: the jitter's index.
     frames: u64,
     stats: TemporalStats,
@@ -604,16 +619,17 @@ pub fn fade_turn(frame: u64) -> f32 {
 }
 
 impl Temporal {
-    /// Temporal AA with `outputs`' pipelines built from `sources`.
+    /// Temporal AA with `outputs`' pipelines built from `sources`, keeping depths in `depth_format`.
     pub(crate) fn new(
         device: &wgpu::Device,
         builds: &PipelineBuilds,
         sources: &ShaderSources,
-        outputs: ResolveOutputs,
+        (outputs, depth_format): (ResolveOutputs, wgpu::TextureFormat),
     ) -> Self {
         Self {
             textures: TemporalTextures::default(),
             passes: TemporalPasses::new(device, builds, sources, outputs),
+            depth_format,
             frames: 0,
             stats: TemporalStats { enabled: true, ..TemporalStats::default() },
             before: Before::default(),
@@ -656,7 +672,7 @@ impl Temporal {
         let depth = &mut textures.depth[textures.write];
         if depth.as_ref().is_none_or(|depth| depth.size != input) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-            *depth = Some(Persistent::new(device, "kept depth", input, DEPTH_FORMAT, usage));
+            *depth = Some(Persistent::new(device, "kept depth", input, self.depth_format, usage));
         }
         let reset = history_reset(textures.previous, resized, cut);
         self.before = Before { write, previous: textures.previous && !resized, frames, stats };

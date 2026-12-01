@@ -14,7 +14,7 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
     let sources = ShaderSources::compiled_in();
     let frame = layouts.frame(crate::pipelines::FrameGroup::World);
     let off = DistortionResolution::Off;
-    let mut vfx = Vfx::new(&gpu, frame, &layouts.view, 1, true, off, &builds);
+    let mut vfx = Vfx::new(&gpu, frame, &layouts.view, (1, DEPTH_FORMAT), true, off, &builds);
     let camera = CameraData::look_at(Vec3::Z * 5.0, Vec3::ZERO, Vec3::Y, 1.0, 1.0, 0.1);
     let active = VfxFrame {
         sprites: vec![VfxSprite {
@@ -94,8 +94,15 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
     };
     let active = VfxFrame { sprites: vec![sprite], ..VfxFrame::default() };
     for (after_resolve, pixels) in [(true, 200), (false, 50)] {
-        let mut vfx =
-            Vfx::new(&gpu, frame, &layouts.view, 1, after_resolve, DistortionResolution::Off, &builds);
+        let mut vfx = Vfx::new(
+            &gpu,
+            frame,
+            &layouts.view,
+            (1, DEPTH_FORMAT),
+            after_resolve,
+            DistortionResolution::Off,
+            &builds,
+        );
         vfx.prepare(&active, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
         assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
         assert_eq!(vfx.stats().pixels, pixels, "after the resolve: {after_resolve}");

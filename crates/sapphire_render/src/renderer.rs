@@ -66,6 +66,7 @@ use crate::pipelines::{
     Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
     MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, OUTLINES_FORMAT, Part, Pipelines,
     PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, VELOCITY_FORMAT, frame_binding,
+    scene_depth_format, tie_stencil_ops,
 };
 use crate::post::{
     DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants,
@@ -141,12 +142,9 @@ impl Msaa {
 /// the same expression). Under [`Self::FromPrepass`] the main pass loads that depth, read-only,
 /// instead of clearing its own: each such surface and outline hull tests `Equal` and writes
 /// nothing, so it shades only the pixels it owns, and everything else tests as before against
-/// the same values. Ties between draws keep today's winner: the main pass draws those surfaces,
-/// and then those hulls, in the reverse of [`Self::Own`]'s order, so where two tie exactly the
-/// one [`Self::Own`] draws first draws last. Ties between triangles of one draw can't be walked
-/// in reverse, so there the later triangle keeps the pixel where the earlier did: shipped content
-/// has such ties, and they move pixels by a few code values, so no tier takes it yet (the crate
-/// docs' "A depth-equal main pass").
+/// the same values. A stencil bit beside the depth keeps exact ties for the first fragment drawn, as
+/// [`Self::Own`] kept them (M6 F5); the Metal goldens still move with it (the crate docs' "A
+/// depth-equal main pass").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 pub enum MainDepth {
@@ -155,13 +153,13 @@ pub enum MainDepth {
     /// The default, and every tier's.
     #[default]
     Own,
-    /// The main pass loads the scene prepass's depth and tests `Equal` against it, where the frame
-    /// can: on a renderer with temporal AA and one sample (the desktop tiers), on every frame
-    /// whose main view draws no surface the prepass doesn't draw as the main pass keeps it (an
-    /// environment surface that alpha-tests, which the prepass draws uncut) and forms no main-view
-    /// runs ([`DrawRuns::EveryView`]). Any other frame draws as [`Self::Own`] does, byte for byte
-    /// ([`RenderStats::main_depth`] says which a frame took). Asked for alone (the sandbox's
-    /// `--main-depth prepass`).
+    /// The main pass loads the scene prepass's depth and tests `Equal` against it, with the stencil's tie
+    /// bit, where the frame can: on a renderer with temporal AA and one sample (the desktop tiers) on a
+    /// device with 32-bit depth and a stencil, on every frame whose main view draws no surface the prepass
+    /// doesn't draw as the main pass keeps it (an environment surface that alpha-tests, which the prepass
+    /// draws uncut). Any other frame draws as [`Self::Own`] does ([`RenderStats::main_depth`] says which a
+    /// frame took). A tier's or its GPU family's choice (`tiers.ron`), or the sandbox's `--main-depth
+    /// prepass`.
     FromPrepass,
 }
 
@@ -270,10 +268,11 @@ pub struct RenderSettings {
     /// 64 capsules instead of 16. It draws the same bytes as the plain loops with the same capsules.
     /// On by default; only tests and the bench turn it off, for comparisons.
     pub capsule_bins: bool,
-    /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's, keeps the
-    /// pass as it was; [`MainDepth::FromPrepass`], which a renderer takes only with temporal AA and
-    /// one sample ([`Self::main_depth_from_prepass`]) and a frame only where it can, tests `Equal`
-    /// against the scene prepass's.
+    /// Where the main pass's depth comes from (M5 D10): [`MainDepth::Own`], every tier's as shipped, keeps
+    /// the pass as it was; [`MainDepth::FromPrepass`], which a renderer takes only with temporal AA and
+    /// one sample ([`Self::main_depth_from_prepass`]) on a device with 32-bit depth and a stencil, and a
+    /// frame only where it can, tests `Equal` against the scene prepass's, keeping ties by the stencil
+    /// (M6 F5).
     pub main_depth: MainDepth,
     /// The measurement switches for the anime character pixel (M6 B6, the `measure` module): set only by
     /// a dev sandbox's flags, to price a term of the pixel, never by a tier. The default, every switch off,
@@ -331,9 +330,10 @@ impl RenderSettings {
 
     /// Whether the main pass may load the scene prepass's depth (M5 D10): asked for, and the prepass
     /// is single-sampled at the scene's size as the main pass is, and runs on every frame, which
-    /// temporal AA reads. A renderer that may builds each depth-writing surface's and hull's main
-    /// pass pipeline twice, the second testing `Equal` and writing nothing; one that may not builds
-    /// what it did before.
+    /// temporal AA reads. A renderer that may, on a device with 32-bit depth and a stencil (M6 F5), builds
+    /// each depth-writing surface's and hull's main pass pipeline twice, the second testing `Equal`, the
+    /// stencil's tie bit and writing no depth, and gives the scene's depth that stencil; one that may not
+    /// builds what it did before.
     pub fn main_depth_from_prepass(&self) -> bool {
         self.main_depth == MainDepth::FromPrepass && self.temporal && self.msaa.sample_count() == 1
     }
@@ -1048,6 +1048,19 @@ impl Renderer {
             return Err(RenderError::UnsupportedMsaa { format: DEPTH_FORMAT, samples });
         }
         settings.validate().map_err(|(field, problem)| RenderError::InvalidSettings { field, problem })?;
+        // The main pass tests `Equal` against the scene prepass's depth only where a stencil beside that depth keeps
+        // exact ties for the first fragment drawn (M6 F5): without `Depth32FloatStencil8` it keeps its own.
+        let equal_depth = settings.main_depth_from_prepass() && gpu.caps().depth32float_stencil8;
+        // Once a process: the device's caps don't change, and a tier change in place makes a renderer again.
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if settings.main_depth_from_prepass() && !equal_depth && !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                adapter = %gpu.caps().adapter.name,
+                "the main pass keeps its own depth: the device has no 32-bit depth with a stencil to keep ties by"
+            );
+        }
+        let depth_format = scene_depth_format(equal_depth);
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -1102,7 +1115,7 @@ impl Renderer {
                                 settings.temporal,
                                 settings.writes_velocity(),
                                 settings.reads_scene_prepass(),
-                                settings.main_depth_from_prepass(),
+                                equal_depth,
                                 settings.shares_characters(),
                             ),
                             crate::ambient::constants(&settings.ambient_occlusion, None, None),
@@ -1134,7 +1147,7 @@ impl Renderer {
                                                 device_ref,
                                                 builds,
                                                 shaders_ref,
-                                                settings.resolve_outputs,
+                                                (settings.resolve_outputs, depth_format),
                                             ))
                                         })
                                     },
@@ -1145,7 +1158,7 @@ impl Renderer {
                                             layouts_ref,
                                             &mut materials,
                                             settings.sky,
-                                            samples,
+                                            (samples, depth_format),
                                             builds,
                                             shaders_ref,
                                         )?;
@@ -1184,7 +1197,7 @@ impl Renderer {
             gpu,
             layouts.frame(FrameGroup::World),
             &layouts.view,
-            settings.msaa.sample_count(),
+            (settings.msaa.sample_count(), depth_format),
             settings.temporal,
             settings.distortion,
             builds,
@@ -3227,7 +3240,8 @@ impl Renderer {
                 });
             }
         }
-        self.stats.insets = self.insets.stats(self.settings.msaa.sample_count());
+        self.stats.insets =
+            self.insets.stats(self.settings.msaa.sample_count(), self.pipelines.depth_format());
         let unsupported_cards = if let Some((view, fog)) = main_view.zip(fog.as_ref()) {
             let materials = &self.materials;
             let params = |slot| materials.anime_character(slot);
@@ -3530,7 +3544,9 @@ impl Renderer {
         // Without MSAA the pass renders straight into scene color.
         let msaa_color =
             (samples > 1).then(|| graph.create_texture("msaa color", attachment(SCENE_COLOR_FORMAT)));
-        let (depth_desc, depth_store) = self.main_depth(attachment(DEPTH_FORMAT));
+        // The scene's depth: with a stencil where the main pass may test `Equal` against the prepass's (M6 F5).
+        let depth_format = self.pipelines.depth_format();
+        let (depth_desc, depth_store) = self.main_depth(attachment(depth_format));
         let scene_color = graph.create_texture(
             "scene color",
             TransientDesc {
@@ -3615,7 +3631,8 @@ impl Renderer {
             character_ids,
             depth: match temporal_targets {
                 Some(temporal) => temporal.depth,
-                None => graph.create_texture("prepass depth", prepass_target(DEPTH_FORMAT)),
+                // Never in the stencil's format: a renderer that may load the prepass's depth has temporal AA.
+                None => graph.create_texture("prepass depth", prepass_target(depth_format)),
             },
             normals: graph.create_texture("normals", prepass_target(NORMALS_FORMAT)),
             velocity: pipelines
@@ -3704,25 +3721,22 @@ impl Renderer {
             maps,
         });
         // Where the main pass takes its depth from (M5 D10, the crate docs' "A depth-equal main pass"):
-        // the scene prepass's, testing `Equal` against it, where the settings take it, the prepass's depth
-        // is temporal AA's (one sample, the scene's size, the same jittered view), the main view draws a
-        // call a draw (a run's instances can't be walked in reverse) and nothing in its list is uncut in
-        // the prepass (the environment's alpha-tested surfaces); else its own, as before.
+        // the scene prepass's, testing `Equal` against it with the stencil keeping ties (M6 F5), where the
+        // renderer may (the settings take it and the device has the stencil), the prepass's depth is temporal
+        // AA's (one sample, the scene's size, the same jittered view) and nothing in the main view's list is
+        // uncut in the prepass (the environment's alpha-tested surfaces); else its own, as before. Runs compose
+        // with it: the stencil keeps ties in the pass's own order, whatever draws them.
         let uncut = lists.list(Walk::Main).is_some_and(|list| {
             let variant = SurfaceVariant::UNCUT_IN_PREPASS;
             list.has(Source::Deformed, variant)
                 || PositionFormat::ALL.into_iter().any(|format| list.has(Source::Static(format), variant))
         });
-        let main_depth = if wants_prepass_depth
-            && temporal_targets.is_some()
-            && pipelines.equal_depth()
-            && !matches!(draw_runs, DrawRuns::EveryView | DrawRuns::EveryViewOpaque)
-            && !uncut
-        {
-            MainDepth::FromPrepass
-        } else {
-            MainDepth::Own
-        };
+        let main_depth =
+            if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !uncut {
+                MainDepth::FromPrepass
+            } else {
+                MainDepth::Own
+            };
         if wants_prepass_depth && stats.main_depth != main_depth {
             tracing::debug!(target: LOG_TARGET, ?main_depth, uncut, "the main pass's depth changed");
         }
@@ -4124,8 +4138,8 @@ impl Renderer {
             .read(targets.character_depth)
             .read(targets.character_ids)
             .write(scene_color);
-        // Its own depth, or the scene prepass's, which it reads: fog cards sample it in the same pass, so
-        // the pass loads it read-only and nothing in it writes depth (M5 D10).
+        // Its own depth, or the scene prepass's, which it reads: it loads that read-only and nothing in it
+        // writes depth (M5 D10); only the stencil's tie bit, which it clears (M6 F5).
         main = match depth {
             Some(depth) => main.write(depth),
             None => main.read(targets.depth),
@@ -4154,6 +4168,21 @@ impl Renderer {
                 }
                 None => (ctx.view(scene_color), None, wgpu::StoreOp::Store),
             };
+            // Where the cards sample the depth whose tie bit this pass writes (M6 F5), they draw in a render pass
+            // of their own after it, which loads the frame and holds the depth and stencil read-only: wgpu can't
+            // sample a texture while a pass writes any aspect of it. The two are timed as one, the start's
+            // timestamp on the first and the end's on the second.
+            let cards_apart = card_depth.is_some() && depth.is_none() && !card_draws.is_empty();
+            let timestamps = ctx.timestamp_writes().map(|writes| match cards_apart {
+                true => {
+                    let end = wgpu::RenderPassTimestampWrites {
+                        beginning_of_pass_write_index: None,
+                        ..writes.clone()
+                    };
+                    (wgpu::RenderPassTimestampWrites { end_of_pass_write_index: None, ..writes }, Some(end))
+                }
+                false => (writes, None),
+            });
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: labels.then_some(MAIN_PASS),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -4171,16 +4200,17 @@ impl Renderer {
                             load: wgpu::LoadOp::Clear(0.0),
                             store: depth_store,
                         }),
-                        stencil_ops: None,
+                        stencil_ops: tie_stencil_ops(depth_format, depth_store),
                     },
-                    // Read-only: the scene prepass's, as it wrote it.
+                    // The scene prepass's depth, read-only, as it wrote it, and the tie bit cleared: stored, as
+                    // a read-only depth is, so the two aspects store alike.
                     None => wgpu::RenderPassDepthStencilAttachment {
-                        view: ctx.view(targets.depth),
+                        view: ctx.attachment_view(targets.depth),
                         depth_ops: None,
-                        stencil_ops: None,
+                        stencil_ops: tie_stencil_ops(depth_format, wgpu::StoreOp::Store),
                     },
                 }),
-                timestamp_writes: ctx.timestamp_writes(),
+                timestamp_writes: timestamps.as_ref().map(|(begin, _)| begin.clone()),
                 ..Default::default()
             });
             bind(&mut pass);
@@ -4189,7 +4219,7 @@ impl Renderer {
                 main_pass_pipeline(pipelines, format, variant, set, main_depth).map(DrawThrough::One)
             };
             // Fog cards' scene group holds the depth they fade against.
-            let cards = Some((card_group, card_draws));
+            let cards = (card_group, card_draws);
             let sky = |pass: &mut wgpu::RenderPass<'_>| {
                 sky_draw.draw(pass);
                 view_draws.counter.add(&PassCounts::fullscreen());
@@ -4204,14 +4234,35 @@ impl Renderer {
             let decals = decals.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
             draw_main_pass_with_decals(
                 &mut pass,
-                (&pipeline, main_depth),
+                &pipeline,
                 &view_draws,
                 groups,
                 Some(&sky),
                 decals,
-                cards,
+                (!cards_apart).then_some(cards),
                 |_| true,
             );
+            if cards_apart {
+                drop(pass);
+                pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: labels.then_some("main pass fog cards"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.view(scene_color),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: ctx.attachment_view(targets.depth),
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: timestamps.and_then(|(_, end)| end),
+                    ..Default::default()
+                });
+                bind(&mut pass);
+                draw_cards(&mut pass, &pipeline, &view_draws, groups, &mut Bound::default(), cards);
+            }
             // Effects after everything: their mask, and without temporal AA their light.
             if let Some(vfx_main) = &vfx_main {
                 let drawn = vfx_main.draw(&mut pass, groups.frame.get(FrameGroup::World));
@@ -4258,7 +4309,7 @@ impl Renderer {
             );
             let inset_msaa = (samples > 1)
                 .then(|| graph.create_texture("inset msaa color", inset_attachment(SCENE_COLOR_FORMAT)));
-            let inset_depth = graph.create_texture("inset depth", inset_attachment(DEPTH_FORMAT));
+            let inset_depth = graph.create_texture("inset depth", inset_attachment(depth_format));
             let counter = counts.get(Counted::Inset(index));
             let draws = MeshDraws { stand, counter, walk: Walk::InsetCharacters(index), ..mesh_draws };
             let main_draws = MeshDraws { walk: Walk::InsetMain(index), ..draws };
@@ -4305,7 +4356,7 @@ impl Renderer {
                             load: wgpu::LoadOp::Clear(0.0),
                             store: wgpu::StoreOp::Discard,
                         }),
-                        stencil_ops: None,
+                        stencil_ops: tie_stencil_ops(depth_format, wgpu::StoreOp::Discard),
                     }),
                     timestamp_writes: ctx.timestamp_writes(),
                     ..Default::default()
@@ -5034,7 +5085,7 @@ pub(crate) fn draw_main_pass<'p>(
     cards: Option<(&wgpu::BindGroup, &[DrawRef])>,
     instance: impl Fn(Pick) -> bool + Copy,
 ) {
-    draw_main_pass_with_decals(pass, (pipeline, MainDepth::Own), draws, groups, sky, None, cards, instance);
+    draw_main_pass_with_decals(pass, pipeline, draws, groups, sky, None, cards, instance);
 }
 
 /// [`draw_main_pass`], with the frame's ground decals (M5 L7) drawn through `decals` right after the
@@ -5043,16 +5094,15 @@ pub(crate) fn draw_main_pass<'p>(
 /// groups 0 and 2; what follows binds its own again.
 ///
 /// Under [`MainDepth::FromPrepass`] (M5 D10), where `pipeline` gives the surfaces' and hulls' `Equal`
-/// twins and the pass loads the scene prepass's depth, the depth-writing surfaces and then the hulls draw
-/// in the reverse of their order: variants, then the skinned and morphed draws before each format's
-/// static ones, formats last to first, each group's draws last to first. Where draws tie at a pixel's
-/// depth the last that passes `Equal` keeps its color, as the first that passed `Greater` did, so each
-/// pixel keeps the surface it kept before. Decals, eyes through hair, the sky, transparent surfaces and
-/// fog cards, which write no depth, draw as before. The pass's own (`instance` takes every slot).
+/// twins and the pass loads the scene prepass's depth, everything draws in the same order: where draws or
+/// triangles tie at a pixel's depth, the first that passes `Equal` sets the stencil's tie bit and keeps the
+/// pixel (M6 F5), as the first that passed `Greater` did. Decals, eyes through hair, the sky, transparent
+/// surfaces and fog cards, which write no depth, draw as before. The pass's own (`instance` takes every
+/// slot).
 #[expect(clippy::too_many_arguments, reason = "the pass's shared state, then what draws in it")]
 pub(crate) fn draw_main_pass_with_decals<'p>(
     pass: &mut wgpu::RenderPass<'_>,
-    (pipeline, depth): (&MainPassPipeline<'p>, MainDepth),
+    pipeline: &MainPassPipeline<'p>,
     draws: &MeshDraws<'_>,
     groups: MeshGroups<'_>,
     sky: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>,
@@ -5061,28 +5111,15 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
     instance: impl Fn(Pick) -> bool + Copy,
 ) {
     let mut bound = Bound::default();
-    let reversed = depth == MainDepth::FromPrepass;
-    if reversed {
-        for variant in SurfaceVariant::DEPTH_WRITING.into_iter().rev() {
-            draw_main_reversed(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces);
-        }
-    } else {
-        for variant in SurfaceVariant::DEPTH_WRITING {
-            draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces, instance);
-        }
+    for variant in SurfaceVariant::DEPTH_WRITING {
+        draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces, instance);
     }
     if let Some(decals) = decals {
         decals(pass);
         bound = Bound::default();
     }
-    if reversed {
-        for variant in SurfaceVariant::OUTLINED.into_iter().rev() {
-            draw_main_reversed(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Outlines);
-        }
-    } else {
-        for variant in SurfaceVariant::OUTLINED {
-            draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Outlines, instance);
-        }
+    for variant in SurfaceVariant::OUTLINED {
+        draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Outlines, instance);
     }
     for variant in SurfaceVariant::DRAWS_THROUGH_HAIR {
         draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::ThroughHair, instance);
@@ -5098,16 +5135,33 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
         let set = DrawSet::Surfaces;
         draw_main(pass, pipeline, draws, groups, &mut bound, variant, set, instance);
     }
-    if let Some((group, order)) = cards.filter(|(_, order)| !order.is_empty()) {
-        bound.frame(pass, groups, FrameGroup::of(MaterialFamily::FogCard));
-        pass.set_bind_group(2, group, &[]);
-        let card = |format| match pipeline(format, SurfaceVariant::FOG_CARD, DrawSet::Surfaces) {
-            Some(DrawThrough::One(pipeline)) => pipeline,
-            Some(DrawThrough::Both(_)) => unreachable!("fog cards write no depth to draw after a count"),
-            None => panic!("built when a fog card draw was added"),
-        };
-        draws.draw_ordered(pass, MeshPass::Main, SurfaceVariant::FOG_CARD, order, card);
+    if let Some(cards) = cards {
+        draw_cards(pass, pipeline, draws, groups, &mut bound, cards);
     }
+}
+
+/// The fog cards, back to front in `order`, with their scene group `group`, which holds the depth they fade
+/// against: the main pass's last draws, or a pass of their own after it where the main pass writes the
+/// stencil of the depth they sample (M6 F5).
+fn draw_cards<'p>(
+    pass: &mut wgpu::RenderPass<'_>,
+    pipeline: &MainPassPipeline<'p>,
+    draws: &MeshDraws<'_>,
+    groups: MeshGroups<'_>,
+    bound: &mut Bound,
+    (group, order): (&wgpu::BindGroup, &[DrawRef]),
+) {
+    if order.is_empty() {
+        return;
+    }
+    bound.frame(pass, groups, FrameGroup::of(MaterialFamily::FogCard));
+    pass.set_bind_group(2, group, &[]);
+    let card = |format| match pipeline(format, SurfaceVariant::FOG_CARD, DrawSet::Surfaces) {
+        Some(DrawThrough::One(pipeline)) => pipeline,
+        Some(DrawThrough::Both(_)) => unreachable!("fog cards write no depth to draw after a count"),
+        None => panic!("built when a fog card draw was added"),
+    };
+    draws.draw_ordered(pass, MeshPass::Main, SurfaceVariant::FOG_CARD, order, card);
 }
 
 /// The main pass's own pipeline for `set` of `variant`'s draws in `format`, built when the draws
@@ -5180,43 +5234,6 @@ fn draw_main<'p>(
             DrawThrough::Both(pipelines) => {
                 draws.draw_deformed_through_where(pass, kind, variant, set, instance, &pipelines);
             }
-        }
-    }
-}
-
-/// [`draw_main`] of every draw in the reverse of its order (see [`draw_main_pass_with_decals`]): the
-/// skinned and morphed instances first, then the static meshes per format, last format first, each
-/// group's draws last to first, a call a draw.
-fn draw_main_reversed<'p>(
-    pass: &mut wgpu::RenderPass<'_>,
-    pipeline: &MainPassPipeline<'p>,
-    draws: &MeshDraws<'_>,
-    groups: MeshGroups<'_>,
-    bound: &mut Bound,
-    variant: SurfaceVariant,
-    set: DrawSet,
-) {
-    if !draws.has_any(variant) {
-        return;
-    }
-    bound.family(pass, groups, variant.shading);
-    let kind = variant.shading.main_pass();
-    let one = |through| match through {
-        DrawThrough::One(pipeline) => pipeline,
-        DrawThrough::Both(_) => unreachable!("the main pass draws each draw once"),
-    };
-    if draws.has_deformed(variant)
-        && let Some(through) = pipeline(PositionFormat::Float32, variant, set)
-    {
-        draws.set_pipeline(pass, one(through));
-        draws.draw_deformed_reversed(pass, kind, variant, set);
-    }
-    for format in PositionFormat::ALL.into_iter().rev() {
-        if draws.has_static(format, variant)
-            && let Some(through) = pipeline(format, variant, set)
-        {
-            draws.set_pipeline(pass, one(through));
-            draws.draw_static_reversed(pass, kind, format, variant, set);
         }
     }
 }
@@ -5323,10 +5340,13 @@ fn begin_prepass<'p>(
             },
         })
     });
+    // The scene prepass's depth has the main pass's tie bit beside it where that pass may test `Equal`
+    // (M6 F5): cleared and stored with the depth, which nothing here tests.
+    let format = ctx.texture(depth).format();
     let depth_stencil_attachment = Some(wgpu::RenderPassDepthStencilAttachment {
-        view: ctx.view(depth),
+        view: ctx.attachment_view(depth),
         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-        stencil_ops: None,
+        stencil_ops: tie_stencil_ops(format, wgpu::StoreOp::Store),
     });
     let timestamp_writes = ctx.timestamp_writes();
     ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

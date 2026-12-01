@@ -279,6 +279,7 @@ pub(super) struct MeshBuilder {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     samples: u32,
+    depth_format: wgpu::TextureFormat,
     after_resolve: bool,
     builds: PipelineBuilds,
 }
@@ -301,7 +302,7 @@ impl MeshBuilder {
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
+            format: self.depth_format,
             depth_write_enabled: Some(false),
             depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: Default::default(),
@@ -475,6 +476,7 @@ fn builder(maker: &VfxMaker) -> (MeshBuilder, MeshLayouts) {
         device: maker.device.clone(),
         layout,
         samples: maker.samples,
+        depth_format: maker.depth_format,
         after_resolve: maker.after_resolve,
         builds: maker.builds.clone(),
     };

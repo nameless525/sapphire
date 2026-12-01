@@ -1,24 +1,38 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 nameless525
 """The add-on's settings: the pipeline binary (a preference), and each scene's export path, content
-tree, outline normal source, hull preview and last check (`Scene.sapphire`).
+tree, outline normal source, hull preview and last check (`Scene.sapphire`), and each object's foliage
+bake (`Object.sapphire_foliage`).
 
-The scene's settings are a registered property, which Blender 5.2's glTF exporter would write into
-the scene's extras with the rest of its custom properties, local paths included: `register` adds
-the name to the exporter's list of properties it never writes."""
+Both are registered properties, which Blender 5.2's glTF exporter would write into the scene's and the
+objects' extras with the rest of their custom properties, local paths included: `register` adds their
+names to the exporter's list of properties it never writes."""
 
 import bpy
 from bpy.props import (
     BoolProperty,
     CollectionProperty,
+    EnumProperty,
     FloatProperty,
     IntProperty,
     PointerProperty,
     StringProperty,
 )
 
-# The name of the scene's settings, which the glTF exporter must not write.
+# The names of the scene's settings and of each object's foliage settings, which the glTF exporter must
+# not write.
 SCENE_SETTINGS = "sapphire"
+OBJECT_FOLIAGE = "sapphire_foliage"
+# The most clumps the foliage bake fits: the pipeline's `bake::foliage::MAX_CLUMPS`, which its test
+# `tests/blender_tree.rs` holds this equal to.
+MAX_CLUMPS = 64
+# The foliage bake's volumes (`NormalTransfer`), as the pipeline's `set-foliage --normals` names them.
+FOLIAGE_NORMALS = (
+    ("SPHERE", "Sphere", "Radial normals from one ellipsoid around the slots' vertices"),
+    ("CLUMPS", "Clumps", "Radial normals from a sphere per clump of cards: a painted cloud of blobs"),
+    ("HULL", "Hull", "The gradient of a smooth field over the clumps: one soft volume"),
+    ("UP", "Up", "Straight up: grass and ground cover light like the ground they stand on"),
+)
 
 
 class SapphirePreferences(bpy.types.AddonPreferences):
@@ -63,6 +77,50 @@ class SapphireMeasured(bpy.types.PropertyGroup):
     joints_limit: IntProperty()
     slots_limit: IntProperty()
     map_limit: IntProperty()
+
+
+class SapphireFoliageSlot(bpy.types.PropertyGroup):
+    """A material slot whose normals the foliage bake transfers (its `name`)."""
+
+
+class SapphireFoliage(bpy.types.PropertyGroup):
+    """An object's foliage bake (`foliage.py`), which each export writes into its file's sidecar."""
+
+    enabled: BoolProperty(
+        name="Foliage",
+        description=(
+            "Set this mesh's foliage bake in its exported file's sidecar on every export (sapphire_pipeline "
+            "set-foliage). Off: this mesh adds none, and a file with none leaves its sidecar as it is"
+        ),
+    )
+    normals: EnumProperty(
+        name="Normals", description="The volume the slots' normals come from", items=FOLIAGE_NORMALS, default="SPHERE"
+    )
+    count: IntProperty(
+        name="Clumps", description="How many clumps the cards are gathered into", min=1, max=MAX_CLUMPS, default=6
+    )
+    slots: CollectionProperty(
+        type=SapphireFoliageSlot,
+        name="Slots",
+        description="The material slots whose normals transfer: leaf cards, canopies, blades. None: every slot",
+    )
+    blend: FloatProperty(
+        name="Blend",
+        description="How much of the volume's normal replaces each card's own: 0.8 keeps a little of each card's facing",
+        min=0.0,
+        max=1.0,
+        default=0.8,
+    )
+    canopy_from: FloatProperty(
+        name="Canopy from",
+        description=(
+            "Pieces of the slots whose lowest point is below this share of the height are wood (a trunk in the "
+            "leaves' material): they keep their normals and never flutter. 0: every piece is foliage"
+        ),
+        min=0.0,
+        max=1.0,
+        default=0.0,
+    )
 
 
 class SapphireSettings(bpy.types.PropertyGroup):
@@ -132,7 +190,14 @@ class SapphireSettings(bpy.types.PropertyGroup):
     check_summary: StringProperty(name="Last check")
 
 
-CLASSES = (SapphirePreferences, SapphireFinding, SapphireMeasured, SapphireSettings)
+CLASSES = (
+    SapphirePreferences,
+    SapphireFinding,
+    SapphireMeasured,
+    SapphireFoliageSlot,
+    SapphireFoliage,
+    SapphireSettings,
+)
 
 
 def preferences(context):
@@ -151,15 +216,19 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.sapphire = PointerProperty(type=SapphireSettings)
+    bpy.types.Object.sapphire_foliage = PointerProperty(type=SapphireFoliage)
     black_list = _extras_black_list()
-    if SCENE_SETTINGS not in black_list:
-        black_list.append(SCENE_SETTINGS)
+    for name in (SCENE_SETTINGS, OBJECT_FOLIAGE):
+        if name not in black_list:
+            black_list.append(name)
 
 
 def unregister():
     black_list = _extras_black_list()
-    if SCENE_SETTINGS in black_list:
-        black_list.remove(SCENE_SETTINGS)
+    for name in (SCENE_SETTINGS, OBJECT_FOLIAGE):
+        if name in black_list:
+            black_list.remove(name)
+    del bpy.types.Object.sapphire_foliage
     del bpy.types.Scene.sapphire
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

@@ -1,16 +1,16 @@
 # The Blender add-on
 
-Sapphire's add-on for Blender 5.2 LTS lets you author a character's anime data in Blender, export it as the glTF file the engine's importer reads, and check it against the engine's budgets without leaving Blender. It lives in [`tools/blender/sapphire/`](../tools/blender/sapphire/) (MIT). Every rule it shows comes from the pipeline binary, so the add-on, the content tests and CI judge a character the same way.
+Sapphire's add-on for Blender 5.2 LTS lets you author a character's anime data in Blender, set how a tree or a plant bakes as foliage, export it as the glTF file the engine's importer reads, and check it against the engine's budgets without leaving Blender. It lives in [`tools/blender/sapphire/`](../tools/blender/sapphire/) (MIT). Every rule it shows comes from the pipeline binary, so the add-on, the content tests and CI judge a character the same way.
 
 The whole way from Blender to the screen, with the steps after the export (`new-character`, the masks and their sheet, ramps, `check`, the cook and a look-dev capture), is [m6-handoff.md](m6-handoff.md)'s recipe "An authored character, from Blender to a look-dev capture".
 
 ## Install
 
 1. Build the pipeline once: `cargo build -p sapphire_pipeline --profile tools` writes `target/tools/sapphire_pipeline`.
-2. Build the extension: `blender --factory-startup --command extension build --source-dir tools/blender/sapphire --output-dir <folder>` writes `sapphire-0.3.1.zip` there. In Blender: Edit > Preferences > Get Extensions > Install from Disk, and pick the zip.
+2. Build the extension: `blender --factory-startup --command extension build --source-dir tools/blender/sapphire --output-dir <folder>` writes `sapphire-0.4.0.zip` there. In Blender: Edit > Preferences > Get Extensions > Install from Disk, and pick the zip.
 3. In the add-on's preferences, set **Pipeline** to the binary (or set `$SAPPHIRE_PIPELINE`, or put `sapphire_pipeline` on the PATH).
 
-The panels are in the 3D view's sidebar (N) under **Sapphire**, in the order you work: Export, Material IDs, Data Color and Hull, Outline Normals, Masks, Check. The material settings are in the material properties, in a **Sapphire** panel.
+The panels are in the 3D view's sidebar (N) under **Sapphire**, in the order you work: Export, Foliage, Material IDs, Data Color and Hull, Outline Normals, Masks, Check. The material settings are in the material properties, in a **Sapphire** panel.
 
 ## What the engine reads, and where you set it
 
@@ -55,6 +55,22 @@ A rig may be turned and scaled any way, as an FBX's arrives (turned 90° about X
 Every export writes the add-on's version into the glTF scene's extras (`sapphire_addon`). **Re-export any character exported with the add-on before 0.3.1:** on a rig that isn't at the identity its outline normals were written in another space than its normals, so its outline grows the wrong way. Such a file carries no mark, and Check warns of it (`unmarked-export`); a file marked with a version known to export wrong is refused by the cook.
 
 The file is written under a hidden name beside it and renamed into place, so whatever watches the folder sees it whole.
+
+## Foliage
+
+A tree, a bush or grass draws as foliage when its sidecar bakes it (`foliage` in the mesh's import settings): the cook lights its leaves as soft volumes rather than single cards and gives every vertex the weights the wind sways it by. The **Foliage** panel sets that bake on the active mesh: each object keeps its own. Tick its header, and every export that writes the mesh then writes its settings into the exported file's sidecar, through the pipeline binary (`sapphire_pipeline set-foliage`, so set **Pipeline** as for Check):
+
+| Setting | What the bake does with it | In the sidecar |
+|---|---|---|
+| **Normals** | Where the leaves' normals come from: **Sphere**, one ellipsoid around them; **Clumps**, a sphere per clump of cards, a painted cloud of blobs; **Hull**, one soft volume over the clumps; **Up**, straight up, for grass and ground cover | `normals: Clumps(count: 6)` |
+| **Clumps** (Clumps and Hull) | How many clumps the cards are gathered into, 1 to 64 | the count |
+| **Slots** | The materials whose normals transfer: press each leaf material of the active object (pressed: picked). None picked: every slot | `slots: ["Leaves"]` |
+| **Blend** | How much of the volume's normal replaces each card's own, 0 to 1 (0.8 keeps a little of each card's facing) | `blend: 0.8` |
+| **Canopy from** | Pieces of the slots that start below this share of the height are wood (a trunk modelled in the leaves' material): they keep their normals and never flutter. 0: every piece is foliage | `canopy_from` |
+
+A file's sidecar holds one bake, so an export takes it from the meshes it writes: if none has the panel on, it leaves the sidecar alone (a rock exported from the same scene as a tree keeps its own); if those that do all set the same, that one goes in; if they set different ones, the export is refused before it writes anything, naming them, and you set them alike or export them to separate files. Only meshes have the panel and count: curves, surfaces and text, which the exporter also writes as meshes, give no foliage, so convert one to a mesh to bake it. The slots are kept sorted by name, so the order you pick them in changes nothing. The meshes that count are the ones the export writes, as Blender's exporter picks them, with two differences: with **Selected only**, the selection is the active view layer's in every scene, where the exporter asks each scene's own; and a mesh in a collection excluded from the view layer counts, though the exporter (which walks the view layer's evaluated scene) leaves it out, so untick its panel or move it. The pipeline cooks the exported file with the settings before it writes them, and again on every export even when the sidecar already holds them, so it refuses, in the bake's own words, what the cook would: a slot the file doesn't have, say, or one renamed since. Then the file is written and its sidecar isn't; the status bar gives the bake's reason, and the console the pipeline's whole account. It changes only the sidecar's `foliage`, keeping every other line as it was: comments (a `//` comment at the end of the last field's line stays there; a `/* … */` one there ends up after the new field), the commas as written and the file's line endings, CRLF included (in a file whose lines are mixed, a CRLF last field gives the new field CRLF lines too). Only a comment alone inside empty import settings (`Gltf(( /* … */ ))`) moves, to after the new field. A file with no sidecar yet gets a new one, as the cook would make it, with a new ID, to commit with it; if a running cook writes one first, the setting goes into that one. The panel has no preview: the clumps are worked out by the cook from the exported cards, so cook the export (or Send it to a running loop) to see them.
+
+Model a plant with its origin at its root and its cards as pieces of their own hanging off the wood: the bake sways it about its origin, and a card welded into its branch tears where the two move differently. The bake's own docs, in [`bake/foliage.rs`](../tools/sapphire_pipeline/src/bake/foliage.rs) (M1 W6), say the rest.
 
 ## Send: from Blender to the running game
 

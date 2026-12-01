@@ -6,6 +6,8 @@
   and the content tests apply them.
 - The face sheet: `sapphire_pipeline bake-map <face.facesdf.ron> <png> --sheet <angles>`, the face map lit
   at those angles beside the masks, red where it misses them.
+- The foliage bake: `sapphire_pipeline set-foliage <source> --normals <volume> ...`, the export's foliage
+  settings into its sidecar, checked as the bake checks them, every other byte of the sidecar kept.
 
 The binary is the add-on's preference, else `$SAPPHIRE_PIPELINE`, else `sapphire_pipeline` on the PATH."""
 
@@ -23,7 +25,29 @@ TIMEOUT = 600
 
 
 class PipelineError(Exception):
-    """The binary couldn't be found or run, or said something other than its report."""
+    """The binary couldn't be found or run, or said something other than its report. `reason` is the
+    line that says why, for a status bar; `account` the binary's whole account (an error's chain of causes)."""
+
+    def __init__(self, account, reason=None):
+        super().__init__(account)
+        self.account = account
+        self.reason = reason or account
+
+
+def _refusal(said, code):
+    """A `PipelineError` from what the binary printed when it exited with `code`, whole, with the line that
+    says why as its reason. A refusal prints anyhow's chain (`error: <context>`, then `Caused by:` and its
+    numbered causes), whose last cause is the bake's own words; a usage error (exit 2: a binary built before a
+    command, say) prints its error first and the usage after it; anything else, its first line."""
+    lines = [line.strip() for line in said.strip().splitlines() if line.strip()]
+    chained = code != 2 and "Caused by:" in lines
+    reason = (lines[-1] if chained else lines[0]) if lines else said.strip()
+    for prefix in ("error: ",):
+        reason = reason.removeprefix(prefix)
+    number, colon, rest = reason.partition(": ")
+    if colon and number.isdigit():
+        reason = rest
+    return PipelineError(said.strip(), reason)
 
 
 def binary(context):
@@ -86,6 +110,22 @@ def describe(report):
     verdict = "passes" if passes(report) else "fails"
     lines.append(f"the check {verdict}: {len(report['meshes'])} role mesh(es), {len(report['findings'])} finding(s)")
     return lines
+
+
+def set_foliage(pipeline, source, normals, slots, blend, canopy_from):
+    """Sets the foliage bake of the mesh source at `source` in its sidecar, every other byte of it kept:
+    `sapphire_pipeline set-foliage`. `normals` is its `--normals` (`clumps:6`), `slots` the slots' names.
+    Returns the binary's line saying what it did; what the bake refuses raises, its `reason` the bake's own
+    words and its `account` the binary's whole chain."""
+    arguments = [pipeline, "set-foliage", source, "--normals", normals]
+    for slot in slots:
+        arguments += ["--slot", slot]
+    arguments += ["--blend", repr(float(blend)), "--canopy-from", repr(float(canopy_from))]
+    finished = _run(arguments)
+    if finished.returncode != 0:
+        said = finished.stderr or finished.stdout or f"set-foliage exited with {finished.returncode}"
+        raise _refusal(said, finished.returncode)
+    return finished.stderr.strip()
 
 
 def face_sheet(pipeline, document, output, angles):

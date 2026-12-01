@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "sapphire"
-version = "0.3.1"
+version = "0.4.0"
 name = "Sapphire"
-tagline = "Author and export anime characters for the Sapphire engine"
+tagline = "Author and export anime characters and foliage for Sapphire"
 maintainer = "nameless525"
 type = "add-on"
 

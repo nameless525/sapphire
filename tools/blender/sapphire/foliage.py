@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 nameless525
+"""The foliage bake's settings (M6 G9): what the cook does to a tree, a bush or grass (M1 W6), set per object
+in the Foliage panel and written into the exported file's sidecar on every export, through the pipeline's
+`set-foliage`, which checks them as the bake does and keeps every other byte of the sidecar. The add-on
+writes no RON itself.
+
+- The normals' volume: Sphere, Clumps or Hull with a count of clumps (1 to 64), or Up.
+- The slots: the material slots whose normals transfer, picked from the object's materials. None picked:
+  every slot.
+- Blend (0 to 1) and Canopy from (0 to 1), as the sidecar's `blend` and `canopy_from`.
+
+A file's sidecar holds one foliage bake, so an export takes it from the meshes it writes: none with the
+panel on, and the sidecar is left as it is (a rock exported beside a tree keeps its own); one setting among
+them, and that one is written; meshes in one file with different settings, and the export is refused before
+it writes anything, naming them. There is no preview of the bake: its clumps are a k-means over the exported
+cards, welded as the cook welds them, which only the cook computes; cook the export to see them."""
+
+import bpy
+from bpy.props import StringProperty
+
+from . import pipeline
+
+# The panel's volumes as `set-foliage --normals` takes them; Clumps and Hull add their count.
+NORMALS = {"SPHERE": "sphere", "CLUMPS": "clumps", "HULL": "hull", "UP": "up"}
+
+
+class FoliageMismatch(ValueError):
+    """Meshes exported to one file set different foliage bakes."""
+
+
+def counted(normals):
+    """Whether the volume `normals` (a panel value) takes a count of clumps."""
+    return normals in ("CLUMPS", "HULL")
+
+
+def normals_argument(settings):
+    """An object's volume as `set-foliage --normals` takes it: `sphere`, `up`, `clumps:<N>` or `hull:<N>`."""
+    volume = NORMALS[settings.normals]
+    return f"{volume}:{settings.count}" if counted(settings.normals) else volume
+
+
+def slots(settings):
+    """The picked slots' names, sorted: the order they were picked in isn't part of the bake."""
+    return sorted(slot.name for slot in settings.slots)
+
+
+def toggle_slot(settings, name):
+    """Picks the slot `name`, or unpicks it if it was picked."""
+    for index, slot in enumerate(settings.slots):
+        if slot.name == name:
+            settings.slots.remove(index)
+            return
+    settings.slots.add().name = name
+
+
+def bake(settings):
+    """An object's foliage settings as `set-foliage` takes them, a tuple that compares equal for equal
+    settings: (normals, slots, blend, canopy_from); None with its panel off."""
+    if not settings.enabled:
+        return None
+    return (normals_argument(settings), tuple(slots(settings)), settings.blend, settings.canopy_from)
+
+
+def counts(obj):
+    """Whether `obj`'s panel counts towards its file's bake: a mesh's does. Curves, surfaces and text, which
+    the exporter also writes as meshes, have no panel and give no foliage."""
+    return obj.type == "MESH"
+
+
+def for_export(objects):
+    """The foliage bake a file holding `objects` gets: None if no mesh among them has its panel on, else the
+    one setting they share (as `bake` gives it). Raises `FoliageMismatch`, naming them, if they set different ones."""
+    found = {}
+    for obj in objects:
+        if counts(obj):
+            setting = bake(obj.sapphire_foliage)
+            if setting is not None:
+                found.setdefault(setting, []).append(obj.name)
+    if len(found) > 1:
+        named = "; ".join(f"{', '.join(names)}: {_said(setting)}" for setting, names in found.items())
+        raise FoliageMismatch(
+            f"the meshes in one file set different foliage bakes ({named}); set them alike or export them apart"
+        )
+    return next(iter(found), None)
+
+
+def _said(setting):
+    normals, picked, blend, canopy_from = setting
+    return f"{normals}, slots {', '.join(picked) or 'all'}, blend {blend:g}, canopy from {canopy_from:g}"
+
+
+def write(context, source, setting):
+    """Writes `setting` (as `for_export` gives it) into the sidecar of the exported `source`; returns what the
+    pipeline said it did. Raises `pipeline.PipelineError` with the bake's words if it refuses them."""
+    normals, picked, blend, canopy_from = setting
+    return pipeline.set_foliage(pipeline.binary(context), source, normals, picked, blend, canopy_from)
+
+
+class SAPPHIRE_OT_foliage_slot(bpy.types.Operator):
+    """Pick this material slot for the active object's foliage bake, or unpick it"""
+
+    bl_idname = "sapphire.foliage_slot"
+    bl_label = "Foliage Slot"
+    bl_options = {"REGISTER", "UNDO"}
+
+    slot: StringProperty(name="Slot", description="The material slot's name")
+
+    @classmethod
+    def poll(cls, context):
+        return context.active_object is not None
+
+    def execute(self, context):
+        toggle_slot(context.active_object.sapphire_foliage, self.slot)
+        return {"FINISHED"}
+
+
+CLASSES = (SAPPHIRE_OT_foliage_slot,)
+
+register, unregister = bpy.utils.register_classes_factory(CLASSES)

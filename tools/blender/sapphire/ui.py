@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 nameless525
 """The add-on's panels, in the 3D view's sidebar under "Sapphire", in the order an artist goes: export,
-material IDs, the data color and the hull, outline normals, masks, then Check. The material extras are in
-the material properties (`materials`). A new panel joins `PANELS`, in its place in that order."""
+the foliage bake the export writes into the sidecar, material IDs, the data color and the hull, outline
+normals, masks, then Check. The material extras are in the material properties (`materials`). A new panel
+joins `PANELS`, in its place in that order."""
 
 import bpy
 
-from . import mesh_data
+from . import foliage, mesh_data
 
 
 class _Sidebar:
@@ -37,6 +38,47 @@ class SAPPHIRE_PT_export(_Sidebar, bpy.types.Panel):
         # Send: into the content tree, which `cargo xtask content --watch` cooks on each change (M6 C4).
         layout.prop(settings, "content_root")
         layout.operator("sapphire.send", icon="FILE_REFRESH")
+
+
+class SAPPHIRE_PT_foliage(_Sidebar, bpy.types.Panel):
+    """The active object's foliage bake, which each export writes into its file's sidecar."""
+
+    bl_label = "Foliage"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        obj = context.active_object
+        if obj is not None and foliage.counts(obj):
+            self.layout.prop(obj.sapphire_foliage, "enabled", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        if obj is None or not foliage.counts(obj):
+            layout.label(text="Select a mesh: its foliage bake is its own", icon="INFO")
+            return
+        settings = obj.sapphire_foliage
+        column = layout.column()
+        column.active = settings.enabled
+        column.prop(settings, "normals")
+        if foliage.counted(settings.normals):
+            column.prop(settings, "count")
+        picked = foliage.slots(settings)
+        column.label(text="Slots: " + (", ".join(picked) if picked else "every slot"))
+        names = [slot.material.name for slot in obj.material_slots if slot.material is not None]
+        # Slots picked before a material was renamed or removed stay listed, so they can be unpicked here.
+        names += [name for name in picked if name not in names]
+        if names:
+            grid = column.grid_flow(columns=2, align=True)
+            for name in names:
+                grid.operator("sapphire.foliage_slot", text=name, depress=name in picked).slot = name
+        else:
+            column.label(text="This mesh has no materials to pick", icon="INFO")
+        column.prop(settings, "blend")
+        column.prop(settings, "canopy_from")
+        column.label(text="No preview: cook the export to see its clumps", icon="INFO")
+        if not settings.enabled:
+            layout.label(text="Off: this mesh adds no foliage bake to its file's sidecar")
 
 
 class SAPPHIRE_PT_material_ids(_Sidebar, bpy.types.Panel):
@@ -146,6 +188,7 @@ class SAPPHIRE_PT_check(_Sidebar, bpy.types.Panel):
 
 PANELS = (
     SAPPHIRE_PT_export,
+    SAPPHIRE_PT_foliage,
     SAPPHIRE_PT_material_ids,
     SAPPHIRE_PT_data_color,
     SAPPHIRE_PT_outline_normals,

@@ -12,6 +12,10 @@
   on a Blender that has none.
 - The hull preview's modifiers are switched off while it runs, so applying modifiers never exports them.
 
+When a mesh it writes has its foliage panel on, each export then sets that foliage bake in the file's
+sidecar through the pipeline (`foliage`), after the file is in place: the add-on writes no sidecar text
+itself. Meshes in one file with different settings are refused before anything is written.
+
 Every export marks its glTF scene's extras with the add-on's version (`sapphire_addon`), so the importer can
 tell this add-on's files from Blender's own and refuse a version known to export wrong (`gltf.rs`).
 
@@ -30,7 +34,7 @@ import bpy
 import numpy as np
 from bpy.props import StringProperty
 
-from . import mesh_data
+from . import foliage, mesh_data, pipeline
 
 # The add-on's version, from its manifest, and the glTF scene extras key that carries it.
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "blender_manifest.toml"), "rb") as _manifest:
@@ -389,7 +393,10 @@ class SAPPHIRE_OT_send(bpy.types.Operator):
 
 def _run(operator, context, write, done):
     """Runs `write(path, options)` for an operator with the scene's export settings, and reports the export's
-    warnings and `done`."""
+    warnings and `done`. When a mesh it writes has its foliage panel on, those settings then go into the
+    file's sidecar (`foliage.for_export`, `foliage.write`); meshes that set different ones are refused before
+    the file is written. Settings the bake refuses leave the file written and its sidecar as it was: the
+    operator says why on its first line, and prints the pipeline's whole account to the console."""
     settings = context.scene.sapphire
     path = operator.filepath or settings.export_path
     if not path:
@@ -402,6 +409,7 @@ def _run(operator, context, write, done):
         "apply_modifiers": settings.apply_modifiers,
     }
     try:
+        setting = foliage.for_export(exported_objects(settings.selected_only))
         written, warnings = write(path, options)
     except (ValueError, RuntimeError, mesh_data.MeshDataError) as error:
         operator.report({"ERROR"}, str(error))
@@ -409,6 +417,14 @@ def _run(operator, context, write, done):
     for warning in warnings:
         operator.report({"WARNING"}, warning)
     settings.export_path = path
+    if setting is not None:
+        try:
+            said = foliage.write(context, written, setting)
+        except pipeline.PipelineError as error:
+            print(f"Sapphire: wrote {written}, but not its foliage settings:\n{error.account}")
+            operator.report({"ERROR"}, f"wrote {written}, but not its foliage settings: {error.reason}")
+            return {"CANCELLED"}
+        operator.report({"INFO"}, said)
     operator.report({"INFO"}, done.format(written))
     return {"FINISHED"}
 

@@ -10,16 +10,18 @@ guide.
 - `materials`: the material extras, as custom properties.
 - `bake`: the mask bake (threshold masks for the face map, AO and material IDs for the ILM map), also
   run headless through `tools/blender/bake_character_masks.py`.
-- `check` and `pipeline`: Check and the face sheet, through the `sapphire_pipeline` binary, which holds
-  every rule.
+- `foliage`: the foliage bake's settings (M6 G9), written into the exported file's sidecar through the
+  pipeline on each export.
+- `check` and `pipeline`: Check, the face sheet and the foliage settings, through the `sapphire_pipeline`
+  binary, which holds every rule.
 
 Install it from a zip of this folder (Edit > Preferences > Get Extensions > Install from Disk), or
 import it from a checkout in a script and call `register()`."""
 
-from . import bake, check, export, materials, mesh_data, settings, ui
+from . import bake, check, export, foliage, materials, mesh_data, settings, ui
 
 # In registration order: settings first, the panels last.
-MODULES = (settings, export, mesh_data, materials, bake, check, ui)
+MODULES = (settings, export, mesh_data, materials, bake, check, foliage, ui)
 
 
 def register():

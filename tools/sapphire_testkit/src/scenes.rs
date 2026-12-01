@@ -723,8 +723,8 @@ mod tests {
         }
     }
 
-    /// The shard counts CI runs (lavapipe 5, WARP 8), one, and a few more.
-    const SHARD_COUNTS: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    /// The shard counts CI runs (lavapipe 5, WARP 12), one, and a few more.
+    const SHARD_COUNTS: [usize; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 12];
     const FAMILIES: [Option<Family>; 3] = [None, Some(Family::Lavapipe), Some(Family::Warp)];
 
     /// Each shard's scenes, by name, as `select` picks them.
@@ -794,9 +794,9 @@ mod tests {
 
     #[test]
     fn splitting_by_cost_shortens_ci_s_slowest_shard() {
-        // CI's split: lavapipe in 5, WARP in 8.
+        // CI's split: lavapipe in 5, WARP in 12.
         let scenes = committed_scenes();
-        for (family, count) in [(Family::Lavapipe, 5), (Family::Warp, 8)] {
+        for (family, count) in [(Family::Lavapipe, 5), (Family::Warp, 12)] {
             let costs = costs(&scenes, Some(family));
             let slowest = |slices: &[usize]| {
                 let mut loads = vec![0_u64; count];

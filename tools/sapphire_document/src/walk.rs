@@ -171,8 +171,27 @@ pub fn name_of(entry: &dyn PartialReflect) -> Option<&str> {
     text("id").or_else(|| text("name"))
 }
 
+thread_local! {
+    /// Entries keyed steps have looked at on this thread: see [`key_steps`].
+    static KEY_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many entries keyed steps have looked at on this thread to find the one each names (M6 T12): a keyed step is
+/// linear in its list, so this is what a district's thousands of entries cost a walk. It only grows: a caller
+/// reads it before and after the work it counts.
+#[must_use]
+pub fn key_steps() -> u64 {
+    KEY_STEPS.with(std::cell::Cell::get)
+}
+
+/// Counts `entries` looked at by a keyed step.
+pub(crate) fn count_key_steps(entries: usize) {
+    KEY_STEPS.with(|steps| steps.set(steps.get() + entries as u64));
+}
+
 /// The place of the one entry called `key`. `None` if none is, or more than one.
 fn place_of_key(list: &dyn List, key: &str) -> Option<usize> {
+    count_key_steps(list.len());
     let mut found = None;
     for (at, entry) in list.iter().enumerate() {
         if name_of(entry) == Some(key) {
@@ -183,6 +202,72 @@ fn place_of_key(list: &dyn List, key: &str) -> Option<usize> {
         }
     }
     found
+}
+
+/// Where each keyed entry of one value's lists is, made a list at a time as a walk first steps into it (M6 T12):
+/// what many walks through the same long lists take, each finding its entry by its key at once where a keyed step
+/// alone looks through the whole list. A district's Properties pane walks every one of its tens of thousands of
+/// properties, each through a list of thousands. It answers for the value it was first used on: one for another
+/// value, or for this one after an edit, is a new index.
+#[derive(Debug, Default)]
+pub struct KeyIndex {
+    /// Each list's entries by their keys, by the list's path: `None` for a key two entries share, which finds none,
+    /// as a keyed step does.
+    lists: std::collections::HashMap<PropertyPath, std::collections::HashMap<String, Option<usize>>>,
+}
+
+impl KeyIndex {
+    /// What's at `path` in `root`, as [`get`] finds it.
+    pub fn get<'v>(
+        &mut self,
+        root: &'v dyn PartialReflect,
+        path: &PropertyPath,
+    ) -> Result<&'v dyn PartialReflect, NoSuchPath> {
+        self.walk(root, path).map(|(at, _)| at)
+    }
+
+    /// `path` with each keyed step its entry's place, as [`positional`] has it.
+    pub fn positional(
+        &mut self,
+        root: &dyn PartialReflect,
+        path: &PropertyPath,
+    ) -> Result<PropertyPath, NoSuchPath> {
+        self.walk(root, path).map(|(_, plain)| plain)
+    }
+
+    fn walk<'v>(
+        &mut self,
+        root: &'v dyn PartialReflect,
+        path: &PropertyPath,
+    ) -> Result<(&'v dyn PartialReflect, PropertyPath), NoSuchPath> {
+        let mut at = root;
+        let mut plain = path.prefix(0);
+        for (taken, step) in path.steps().iter().enumerate() {
+            let (next, step) = match (through(at).reflect_ref(), step) {
+                (ReflectRef::List(items), Step::Key(key)) => {
+                    let keys = self.lists.entry(path.prefix(taken)).or_insert_with(|| {
+                        count_key_steps(items.len());
+                        let mut keys = std::collections::HashMap::new();
+                        for (place, entry) in items.iter().enumerate() {
+                            if let Some(name) = name_of(entry) {
+                                keys.entry(name.to_owned())
+                                    .and_modify(|found: &mut Option<usize>| *found = None)
+                                    .or_insert(Some(place));
+                            }
+                        }
+                        keys
+                    });
+                    let place = keys.get(key).copied().flatten();
+                    (place.and_then(|place| items.get(place)).map(through), place.map(Step::Index))
+                }
+                _ => (child(at, step), Some(step.clone())),
+            };
+            let (Some(next), Some(step)) = (next, step) else { return Err(no_such_path(path, taken)) };
+            at = next;
+            plain = plain.join(step);
+        }
+        Ok((at, plain))
+    }
 }
 
 /// How a path calls the entry at `at`: by its name if no other has it, or else by its place.
@@ -744,5 +829,46 @@ mod tests {
         }
         assert!(leaf_agrees(&true, "true"));
         assert!(!leaf_agrees(&true, "false"));
+    }
+
+    #[derive(bevy_reflect::Reflect, Debug)]
+    struct Entry {
+        id: String,
+        at: u32,
+    }
+
+    #[derive(bevy_reflect::Reflect, Debug)]
+    struct Holder {
+        entries: Vec<Entry>,
+    }
+
+    #[test]
+    fn a_key_index_finds_what_a_walk_finds_and_looks_through_a_list_once() {
+        let entry = |id: &str, at| Entry { id: id.to_owned(), at };
+        let holder =
+            Holder { entries: vec![entry("a", 0), entry("b", 1), entry("twice", 2), entry("twice", 3)] };
+        let path = |key: &str| {
+            PropertyPath::root()
+                .join(Step::Field("entries".to_owned()))
+                .join(Step::Key(key.to_owned()))
+                .join(Step::Field("at".to_owned()))
+        };
+        let mut index = KeyIndex::default();
+        let before = key_steps();
+        for key in ["a", "b", "twice", "none", "b"] {
+            let walked = get(&holder, &path(key)).ok().map(|found| found.try_downcast_ref::<u32>().copied());
+            let indexed =
+                index.get(&holder, &path(key)).ok().map(|found| found.try_downcast_ref::<u32>().copied());
+            assert_eq!(indexed, walked, "{key}");
+        }
+        let walked = 5 * holder.entries.len() as u64;
+        // The walks looked through the list once each; the index, once in all.
+        assert_eq!(key_steps() - before, walked + holder.entries.len() as u64);
+        assert_eq!(
+            index.get(&holder, &path("b")).ok().and_then(|found| found.try_downcast_ref::<u32>()),
+            Some(&1)
+        );
+        assert_eq!(index.positional(&holder, &path("b")).ok(), positional(&holder, &path("b")).ok());
+        assert_eq!(index.positional(&holder, &path("twice")).ok(), None);
     }
 }

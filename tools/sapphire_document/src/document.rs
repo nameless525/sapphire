@@ -1239,7 +1239,11 @@ fn external_step(label: &str, before: &str, after: &str) -> HistoryStep {
 fn place_in_list(items: &dyn bevy_reflect::list::List, step: &Step) -> Option<usize> {
     match step {
         Step::Index(at) => (*at < items.len()).then_some(*at),
-        Step::Key(key) => items.iter().position(|entry| walk::name_of(entry) == Some(key)),
+        Step::Key(key) => {
+            let found = items.iter().position(|entry| walk::name_of(entry) == Some(key));
+            walk::count_key_steps(found.map_or(items.len(), |at| at + 1));
+            found
+        }
         _ => None,
     }
 }

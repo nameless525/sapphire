@@ -1,13 +1,15 @@
 //! Voice limits through the real mixer (M6 U3): what the ranking keeps is what's heard, and a virtual voice
-//! comes back where it would have been, without a click. The rules themselves are tested against the mock, in
-//! `system.rs`.
+//! comes back where it would have been, without a click. Exit test 13's storm (M6 U16) keeps the conversation's
+//! line and the top priorities on every tier's caps and counts the rest. The rules themselves are tested against the
+//! mock, in `system.rs`.
 
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Bus, Cue, CueNode};
 use sapphire_assets::sound::DecodedSound;
+use sapphire_assets::voice::{VoiceLine, VoiceLines};
 use sapphire_audio::{
-    AudioFrame, AudioSystem, CueRequest, CueRng, CueTarget, Emitter, EmitterId, KiraBackend, Listener,
-    MAX_VOICES, OfflineOutput, VoiceCaps,
+    AudioFrame, AudioSystem, CueRequest, CueRng, CueTarget, Emitter, EmitterId, KiraBackend, LineKey,
+    Listener, MAX_VOICES, OfflineOutput, SpeechRequest, VoiceCaps,
 };
 use sapphire_math::Vec3;
 
@@ -228,4 +230,61 @@ fn a_virtual_loop_comes_back_in_place_without_a_click() {
     let before = &out[back * GAME_FRAME - GAME_FRAME..back * GAME_FRAME];
     let after = &out[back * GAME_FRAME + BUFFER + FADE..(back + 1) * GAME_FRAME + BUFFER + FADE];
     assert!(before.iter().all(|sample| sample.abs() < 1e-3) && after.iter().any(|sample| sample.abs() > 0.1));
+}
+
+/// Exit test 13's storm (M6 U16): on each tier's caps (`sapphire_stage::audio::voice_caps`), 200 requests in a frame
+/// (196 footsteps, then four roars of the top priority) beside the conversation's line, whose cue has no priority of
+/// its own: the line is spoken and heard, every roar is mixed, and every other request is counted, each started
+/// (real or waiting virtual) or ended by the caps, and none lost.
+#[test]
+fn a_storm_keeps_the_conversation_and_the_top_priorities_on_every_tier_and_counts_the_rest() {
+    const LINE: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000d3");
+    const LINE_HZ: f32 = 330.0;
+    const ROARS: usize = 4;
+    const REQUESTS: usize = 200;
+    let tiers = [
+        ("Desktop-High", 64, 256),
+        ("Desktop-Low", 48, 256),
+        ("Mobile-High", 40, 192),
+        ("Mobile-Low", 24, 128),
+    ];
+    let line = VoiceLine { key: "greet".to_owned(), cue: LINE };
+    let speech =
+        Some(SpeechRequest { line: LineKey::of("greet"), serial: 1, target: CueTarget::Flat, held: false });
+    let dt = GAME_FRAME as f32 / RATE as f32;
+    let mut storm = footsteps(REQUESTS - ROARS);
+    storm.extend([CueRequest::new(ROAR, CueTarget::Flat); ROARS]);
+    for (tier, real, virtual_voices) in tiers {
+        let mut system = mixer();
+        system.add_sound(LINE, &tone(LINE_HZ, 1.0));
+        system.add_cue(LINE, Cue { play: CueNode::one_of(vec![LINE]), bus: Bus::Voice, ..Cue::default() });
+        let lines = VoiceLines { locale: "en".to_owned(), lines: vec![line.clone()] };
+        system.add_voice_lines(&lines).expect("a line");
+        assert!(system.set_voice_language("en"));
+        system.set_voice_caps(VoiceCaps { real, virtual_voices });
+        let mut rng = CueRng::new(1);
+        system.update(
+            &AudioFrame { cues: &storm, speech, ..AudioFrame::new(dt, Listener::default()) },
+            &mut rng,
+        );
+        let mut heard = left(&system.backend_mut().output_mut().render(GAME_FRAME));
+
+        let stats = system.stats();
+        assert!(system.speaking().is_some(), "{tier}: the line is spoken");
+        let playing: Vec<_> = system.playing().collect();
+        let real_of = |cue| playing.iter().filter(|voice| voice.real && voice.cue == cue).count();
+        assert_eq!((real_of(LINE), real_of(ROAR)), (1, ROARS), "{tier}: the line and every roar are mixed");
+        assert_eq!(playing.iter().filter(|voice| voice.real).count(), usize::from(real), "{tier}: the cap's");
+        // Every request is a voice started or one the caps ended, counted: the line's start among them.
+        assert_eq!(stats.cues_played + stats.dropped_voice_limit, REQUESTS as u64 + 1, "{tier}: {stats:?}");
+        assert_eq!(stats.cues_played, u64::from(stats.voices + stats.virtual_voices), "{tier}: {stats:?}");
+        assert_eq!((stats.dropped_unknown, stats.dropped_no_output), (0, 0), "{tier}: {stats:?}");
+
+        for _ in 0..5 {
+            system.update(&AudioFrame { speech, ..AudioFrame::new(dt, Listener::default()) }, &mut rng);
+            heard.extend(left(&system.backend_mut().output_mut().render(GAME_FRAME)));
+        }
+        assert!(energy_at(&heard, LINE_HZ) > 0.05, "{tier}: the line, {}", energy_at(&heard, LINE_HZ));
+        assert!(energy_at(&heard, ROAR_HZ) > 0.1, "{tier}: the roars, {}", energy_at(&heard, ROAR_HZ));
+    }
 }

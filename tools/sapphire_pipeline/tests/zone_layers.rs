@@ -2,17 +2,24 @@
 //! contiguous run of each of its placements, instances and lights, so list order gives back the file's.
 //!
 //! - **It reads as the one file:** what the cook plans from, its layers appended, is the shipped document.
+//! - **Two branches dressing different layers merge with no conflict and plan,** through the merge driver's own
+//!   function, file by file as git hands it them; two branches editing entries on adjacent lines of one layer too,
+//!   which goes by path where a merge by lines would clash.
 //! - **It cooks to the same bytes as the one file,** every cooked file and every pack, through a whole cook of the
 //!   content tree twice (ignored: it needs `cargo xtask content`'s cache to run in minutes rather than an hour).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
 
+use sapphire_colliders::ColliderDocument;
+use sapphire_document::Kind;
+use sapphire_document::merge::{How, merge};
 use sapphire_pipeline::cook::{Cook, CookOptions, cook_dir};
+use sapphire_pipeline::meta::{self, SourceAsset, SourceTree};
 use sapphire_pipeline::pack::pack_cooked;
-use sapphire_pipeline::zone::{self, WholeZone};
+use sapphire_pipeline::zone::{self, WholeZone, ZonePlan};
 use sapphire_zone::ZoneDocument;
 
 struct TestDir(PathBuf);
@@ -150,6 +157,108 @@ fn the_lantern_ward_in_three_layers_reads_as_the_one_file() {
         assert!(layer.placements.len() < ward.placements.len());
     }
     assert_eq!(ZoneDocument { layers: Vec::new(), ..whole }, ward);
+}
+
+/// An edit of the ward's text in a layer: `from` replaced by `to`, once.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    text.replacen(from, to, 1)
+}
+
+/// Two branches dress different layers of the split ward, one adding, moving and deleting entries in the hub's
+/// layer, the other moving and deleting in the temple's; both move a different light of the rooms' layer. Each file
+/// merges through the driver with no conflict, and the merged ward reads, holds both branches' edits and plans.
+#[test]
+fn two_branches_dressing_different_layers_merge_with_no_conflict_and_plan() {
+    let dir = TestDir::new("merge");
+    let root = dir.0.join("content");
+    let (zone, base) = split(&fs::read_to_string(repository("content").join(WARD)).expect("the ward"));
+    let line = |layer: &str, id: &str| -> String {
+        layer.lines().find(|line| line.contains(&format!("(id: \"{id}\""))).expect(id).to_owned() + "\n"
+    };
+    let [hub, rooms, temple] = base.clone();
+    // Two lights on adjacent lines, which a merge by lines would call one clash.
+    let lines: Vec<&str> = rooms.lines().collect();
+    let at = lines.iter().position(|line| line.contains("(id: \"light-")).expect("a light of the rooms");
+    let (first_light, last_light) = (lines[at].to_owned() + "\n", lines[at + 1].to_owned() + "\n");
+    assert!(last_light.contains("(id: \"light-"), "two lights of the rooms on adjacent lines");
+    let unlit = |line: &str| line.replacen("at_night: true", "at_night: false", 1);
+    // Ours: a lane's placement in the hub moved and a copy of it added, a bench taken out; a light of the rooms unlit.
+    let lane = line(&hub, "placement-7");
+    let moved = lane.replace("(26.0, 3.3, 0.0)", "(26.5, 3.3, 0.0)");
+    let copy = lane.replace("placement-7", "ours-lane").replace("(26.0, 3.3, 0.0)", "(30.0, 3.3, 0.0)");
+    let ours = [
+        edited(&edited(&hub, &lane, &(moved + &copy)), &line(&hub, "placement-6"), ""),
+        edited(&rooms, &first_light, &unlit(&first_light)),
+        temple.clone(),
+    ];
+    // Theirs: a temple light raised and the temple's last placement taken out; another light of the rooms unlit.
+    let raised = line(&temple, "light-23");
+    let last_placement = temple.lines().rfind(|line| line.contains("(id: \"placement-")).expect("one");
+    let theirs = [
+        hub.clone(),
+        edited(&rooms, &last_light, &unlit(&last_light)),
+        edited(
+            &edited(&temple, &raised, &raised.replace("(-2.6, 6.2, -115.0)", "(-2.6, 6.4, -115.0)")),
+            &(last_placement.to_owned() + "\n"),
+            "",
+        ),
+    ];
+
+    let mut merged: Vec<String> = Vec::new();
+    for (at, layer) in LAYERS.iter().enumerate() {
+        let name = Path::new("content/zones/lantern_ward").join(layer);
+        let done = merge(&name, &base[at], &ours[at], &theirs[at]);
+        assert!(done.conflicts.is_empty(), "{layer}: {}", done.summary());
+        // The rooms, which both sides edited, go by path as a layer, which is how adjacent lines don't clash.
+        if at == 1 {
+            assert!(matches!(done.how, How::ByPath { kind: Kind::ZoneLayer, .. }), "{:?}", done.how);
+        }
+        merged.push(done.text);
+    }
+    let path = write_split(&root, &zone, &[merged[0].clone(), merged[1].clone(), merged[2].clone()]);
+    let read = read_whole(&root);
+    let whole = read.document();
+    let at =
+        |id: &str| whole.placements.iter().find(|placement| placement.id == id).map(|placement| placement.at);
+    assert_eq!(at("placement-7"), Some([26.5, 3.3, 0.0]), "ours moved it");
+    assert_eq!(at("ours-lane"), Some([30.0, 3.3, 0.0]), "ours added it");
+    assert_eq!(at("placement-6"), None, "ours took it out");
+    let light = |id: &str| whole.lights.iter().find(|light| light.id == id).expect(id).clone();
+    assert_eq!(light("light-23").position, [-2.6, 6.4, -115.0], "theirs moved it");
+    let shipped = shipped();
+    assert_eq!(whole.placements.len() + 1, shipped.placements.len(), "one added, two taken out, one by each");
+    let id_of = |line: &str| {
+        line.split("(id: \"").nth(1).and_then(|rest| rest.split('"').next()).expect("an ID").to_owned()
+    };
+    assert!(!light(&id_of(&first_light)).at_night, "ours unlit it");
+    assert!(!light(&id_of(&last_light)).at_night, "theirs unlit it");
+
+    // It plans as the cook would, against the shipped content's prefabs and meshes, each by its sidecar (the
+    // sources a cook generates beside some needn't be there).
+    let tree = SourceTree::scan(&repository("content")).expect("scanned");
+    let assets: Vec<SourceAsset> = (tree.sidecars.iter())
+        .filter_map(|sidecar| {
+            let meta = meta::read(sidecar).ok()?;
+            Some(SourceAsset { path: sidecar.with_extension(""), meta })
+        })
+        .collect();
+    let prefabs = zone::prefab_sources(assets.iter());
+    let sources: HashMap<_, _> = assets.iter().map(|asset| (asset.meta.id, asset.clone())).collect();
+    let id =
+        meta::read(&meta::sidecar_path(&repository("content").join(WARD))).expect("the ward's sidecar").id;
+    let plan = ZonePlan::new(id, read, &prefabs, &sources)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert!(plan.places().count() > 5);
+    // And its placements and instances still hold to the colliders they claim, as the cook holds them.
+    let colliders = repository("content").join("zones/lantern_ward/lantern_ward.colliders.ron");
+    let colliders = ColliderDocument::from_ron(&fs::read_to_string(colliders).expect("the ward's colliders"))
+        .expect("they read")
+        .cook()
+        .expect("they cook");
+    assert!(plan.has_claims());
+    zone::claims::check(&plan, colliders.to_cooked().expect("they write").as_slice())
+        .unwrap_or_else(|error| panic!("the merged ward's claims: {error}"));
 }
 
 /// Every file under `from`, copied to `to`.

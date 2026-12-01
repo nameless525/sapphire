@@ -35,7 +35,7 @@ use sapphire_tod::weather::WeatherDocument;
 use sapphire_vfx::EffectLibrary;
 use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::prefab::Assembly;
-use sapphire_zone::{FoliageDocument, TerrainDocument, ZoneDocument};
+use sapphire_zone::{FoliageDocument, TerrainDocument, ZoneDocument, ZoneLayer};
 
 use crate::binary::BinaryKind;
 use crate::journal::JournalEntry;
@@ -161,6 +161,18 @@ pub fn zone() -> Schema<ZoneDocument> {
         parse: |text| ZoneDocument::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
         importer: Some(ZONE_IMPORTER),
+    }
+}
+
+/// A zone's `.zonelayer.ron` (M6 T8b): more of its placements, instances and lights. Its checks are its parse's: its
+/// entries as a zone checks its own. Whether its IDs are unique across its zone, and the colliders it names the zone's,
+/// are its zone's cook's to say. No cook reads it as an asset, so its sidecar names no importer.
+#[must_use]
+pub fn zone_layer() -> Schema<ZoneLayer> {
+    Schema {
+        parse: |text| ZoneLayer::from_ron(text).map_err(|error| error.to_string()),
+        check: no_rules,
+        importer: None,
     }
 }
 
@@ -351,6 +363,7 @@ pub enum Kind {
     Timeline,
     Ui,
     Zone,
+    ZoneLayer,
     Material,
     EnvironmentMaterial,
     Ramp,
@@ -383,7 +396,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -391,6 +404,7 @@ impl Kind {
         Self::Timeline,
         Self::Ui,
         Self::Zone,
+        Self::ZoneLayer,
         Self::Material,
         Self::EnvironmentMaterial,
         Self::Ramp,
@@ -502,6 +516,7 @@ impl Kind {
             Self::Timeline => ".timeline.ron",
             Self::Ui => ".ui.ron",
             Self::Zone => ".zone.ron",
+            Self::ZoneLayer => ".zonelayer.ron",
             Self::Material | Self::EnvironmentMaterial | Self::Effects => return None,
             Self::Ramp => ".ramp.ron",
             Self::Assembly => ".assembly.ron",
@@ -528,6 +543,7 @@ impl Kind {
             Self::Timeline => "Timelines",
             Self::Ui => "Screens",
             Self::Zone => "Zones",
+            Self::ZoneLayer => "Zone layers",
             Self::Material => "Character materials",
             Self::EnvironmentMaterial => "Environment materials",
             Self::Ramp => "Ramps",
@@ -554,6 +570,7 @@ impl Kind {
             Self::Timeline => set.open(path, timeline(), Arc::new(registry_of::<TimelineDocument>())),
             Self::Ui => set.open(path, ui(), Arc::new(registry_of::<UiDocument>())),
             Self::Zone => set.open(path, zone(), Arc::new(registry_of::<ZoneDocument>())),
+            Self::ZoneLayer => set.open(path, zone_layer(), Arc::new(registry_of::<ZoneLayer>())),
             Self::Material => set.open(path, material(), Arc::new(registry_of::<AnimeCharacterMaterial>())),
             Self::EnvironmentMaterial => {
                 set.open(path, environment_material(), Arc::new(registry_of::<EnvironmentMaterial>()))
@@ -586,6 +603,7 @@ impl Kind {
             Self::Timeline => read(timeline(), text),
             Self::Ui => read(ui(), text),
             Self::Zone => read(zone(), text),
+            Self::ZoneLayer => read(zone_layer(), text),
             Self::Material => read(material(), text),
             Self::EnvironmentMaterial => read(environment_material(), text),
             Self::Ramp => read(ramp(), text),
@@ -619,6 +637,7 @@ impl Kind {
             Self::Timeline => value(timeline(), text),
             Self::Ui => value(ui(), text),
             Self::Zone => value(zone(), text),
+            Self::ZoneLayer => value(zone_layer(), text),
             Self::Material => value(material(), text),
             Self::EnvironmentMaterial => value(environment_material(), text),
             Self::Ramp => value(ramp(), text),
@@ -647,6 +666,7 @@ impl Kind {
             Self::Timeline => by_path(self, timeline(), base, ours, theirs),
             Self::Ui => by_path(self, ui(), base, ours, theirs),
             Self::Zone => by_path(self, zone(), base, ours, theirs),
+            Self::ZoneLayer => by_path(self, zone_layer(), base, ours, theirs),
             Self::Material => by_path(self, material(), base, ours, theirs),
             Self::EnvironmentMaterial => by_path(self, environment_material(), base, ours, theirs),
             Self::Ramp => by_path(self, ramp(), base, ours, theirs),
@@ -673,6 +693,7 @@ impl Kind {
             Self::Timeline => set.recover(entry, timeline(), Arc::new(registry_of::<TimelineDocument>())),
             Self::Ui => set.recover(entry, ui(), Arc::new(registry_of::<UiDocument>())),
             Self::Zone => set.recover(entry, zone(), Arc::new(registry_of::<ZoneDocument>())),
+            Self::ZoneLayer => set.recover(entry, zone_layer(), Arc::new(registry_of::<ZoneLayer>())),
             Self::Material => {
                 set.recover(entry, material(), Arc::new(registry_of::<AnimeCharacterMaterial>()))
             }
@@ -732,6 +753,8 @@ mod tests {
             (".ramp.ron", None),
             (".assembly.ron", None),
             (".zone.ron", Some(Kind::Zone)),
+            ("Market.ZoneLayer.ron", Some(Kind::ZoneLayer)),
+            ("market.zonelayer.ron.meta", None),
             ("hit.cue.ron.meta", None),
         ] {
             assert_eq!(Kind::of_text(Path::new(name), || None), kind, "{name}");

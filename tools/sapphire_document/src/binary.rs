@@ -587,6 +587,13 @@ impl BinaryDocument {
         self.redo.last().map(|held| held.id)
     }
 
+    /// [`Document::forget_redo_before`](crate::Document::forget_redo_before).
+    pub fn forget_redo_before(&mut self, step: StepId) {
+        if self.redo.iter().any(|held| held.id < step) {
+            self.redo.clear();
+        }
+    }
+
     /// Whether the step is in its undo (with `redo`, in its redo).
     #[must_use]
     pub fn holds(&self, id: StepId, redo: bool) -> bool {

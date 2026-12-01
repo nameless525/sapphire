@@ -66,6 +66,8 @@ pub trait FileDocument: Any {
     fn undo_id(&self) -> Option<StepId>;
     /// [`Document::redo_id`].
     fn redo_id(&self) -> Option<StepId>;
+    /// [`Document::forget_redo_before`].
+    fn forget_redo_before(&mut self, step: StepId);
     /// [`Document::holds`].
     fn holds(&self, id: StepId, redo: bool) -> bool;
     /// [`Document::mark`].
@@ -190,6 +192,10 @@ where
 
     fn redo_id(&self) -> Option<StepId> {
         Self::redo_id(self)
+    }
+
+    fn forget_redo_before(&mut self, step: StepId) {
+        Self::forget_redo_before(self, step);
     }
 
     fn holds(&self, id: StepId, redo: bool) -> bool {
@@ -375,6 +381,10 @@ impl FileDocument for BinaryDocument {
 
     fn redo_id(&self) -> Option<StepId> {
         Self::redo_id(self)
+    }
+
+    fn forget_redo_before(&mut self, step: StepId) {
+        Self::forget_redo_before(self, step);
     }
 
     fn holds(&self, id: StepId, redo: bool) -> bool {
@@ -799,6 +809,13 @@ impl DocumentSet {
         self.files.get(&id).map(|file| file.document.as_ref())
     }
 
+    /// Lets go of `id`'s redo if a step in it is older than `step` ([`Document::forget_redo_before`]).
+    pub fn forget_redo_before(&mut self, id: AssetId, step: StepId) {
+        if let Some(file) = self.files.get_mut(&id) {
+            file.document.forget_redo_before(step);
+        }
+    }
+
     /// A binary document (M6 T13a). `None` if it's a text.
     #[must_use]
     pub fn binary(&self, id: AssetId) -> Option<&BinaryDocument> {
@@ -844,6 +861,33 @@ impl DocumentSet {
     #[must_use]
     pub fn conflict(&self, id: AssetId) -> Option<&[u8]> {
         self.files.get(&id)?.conflict.as_deref()
+    }
+
+    /// Why [`Self::save`] of `id` would be refused as things stand, writing nothing: its text doesn't read, or its
+    /// file changed on disk under its edits. What a save of several documents as one asks of each before it
+    /// writes any (M6 T8b), so it writes all or none. It looks as a save does: a gesture under way ends, and what's
+    /// on disk is settled, so a change under edits is the conflict a save would have recorded, for the author to
+    /// settle, and one under no edits is taken. A document with no edits saves as it is.
+    pub fn can_save(&mut self, id: AssetId) -> Result<(), SetError> {
+        if self.gesture.is_some() {
+            self.end_gesture();
+        }
+        self.relocate_if_gone(id);
+        let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
+        file.document.end_gesture();
+        let path = file.path.clone();
+        if file.document.is_dirty() {
+            file.document.check().map_err(|why| SetError::DoesNotRead { path: path.clone(), why })?;
+        }
+        match fs::read(&path) {
+            Ok(on_disk) => settle(id, file, on_disk, None),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(SetError::Io { path, source }),
+        }
+        if file.conflict.is_some() {
+            return Err(SetError::ChangedOnDisk { path });
+        }
+        Ok(())
     }
 
     /// Looks at every file. A file mid-gesture waits, and so does one that's unreadable or not text just

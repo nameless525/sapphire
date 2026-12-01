@@ -83,12 +83,13 @@ fn the_kinds_say_the_importer_a_cook_would_give_them() {
         let cooker = to_ron(&AssetMeta::new(id, settings)).expect("writes");
         assert_eq!(identity::sidecar_text(id, importer), cooker, "{name}");
     }
-    // A day, a library of light rigs and a weather library are read by what names them or compiles them in, never
-    // cooked alone.
+    // A day, a library of light rigs, a weather library and a zone's layer (M6 T8b) are read by what names them or
+    // compiles them in, never cooked alone.
     for (name, importer) in [
         ("a_day.ron", kinds::day().importer),
         ("a_rigs.ron", kinds::light_rigs().importer),
         ("a.weather.ron", kinds::weather().importer),
+        ("a.zonelayer.ron", kinds::zone_layer().importer),
     ] {
         assert_eq!(importer, None, "{name}");
         assert!(ImportSettings::for_new_sidecar(Path::new(name)).is_none(), "{name}");
@@ -206,13 +207,17 @@ fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
         timeline, ui, zone,
     };
     type Rule = fn(&Path) -> bool;
-    let rules: [(Kind, &str, Rule); 16] = [
+    let rules: [(Kind, &str, Rule); 17] = [
         (Kind::Moves, ".moves.ron", moves::is_source),
         (Kind::Graph, ".animgraph.ron", anim_graph::is_source),
         (Kind::Cue, ".cue.ron", audio::is_cue_source),
         (Kind::Timeline, ".timeline.ron", timeline::is_source),
         (Kind::Ui, ".ui.ron", ui::is_source),
         (Kind::Zone, ".zone.ron", zone::is_source),
+        // A zone's layer is the zone's to read (M6 T8b), by the rule its check holds the zone's `layers` to.
+        (Kind::ZoneLayer, ".zonelayer.ron", |path| {
+            path.file_name().and_then(|name| name.to_str()).is_some_and(sapphire_zone::layers::is_layer_file)
+        }),
         (Kind::Ramp, ".ramp.ron", |path| MapKind::for_path(path) == Some(MapKind::Ramp)),
         (Kind::Assembly, ".assembly.ron", assembly::is_source),
         (Kind::Encounter, ".encounter.ron", encounter::is_source),

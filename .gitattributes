@@ -64,6 +64,7 @@ default_effects.ron merge=sapphire-document
 *.timeline.ron merge=sapphire-document
 *.ui.ron merge=sapphire-document
 *.zone.ron merge=sapphire-document
+*.zonelayer.ron merge=sapphire-document
 *.material.ron merge=sapphire-document
 *.ramp.ron merge=sapphire-document
 *.assembly.ron merge=sapphire-document

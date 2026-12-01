@@ -903,6 +903,18 @@ where
         self.redo.last().map(|held| held.id)
     }
 
+    /// Lets go of the redo if a step in it is older than `step`: a step of another document made since it was
+    /// undone, which a new step of this one's own would have cleared it for. Documents edited as one, like a
+    /// zone and its layers (M6 T8b), keep one history order this way.
+    pub fn forget_redo_before(&mut self, step: StepId) {
+        if self.redo.iter().any(|held| held.id < step) {
+            if self.saved_at.is_some_and(|saved| saved > self.undo.len()) {
+                self.saved_at = None;
+            }
+            self.redo.clear();
+        }
+    }
+
     /// Whether the step is in this document's undo (with `redo`, in its redo): not once undo or redo moved it to
     /// the other, the cap let it go, a new edit cleared the redo it was in, or a rebase laid it back as a step of
     /// its own.

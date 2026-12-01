@@ -375,6 +375,18 @@ fn every_property_of_a_foliage_document_undoes_to_the_same_bytes() {
     run("grove.foliage.ron", "crates/sapphire_zone/testdata/grove.foliage.ron", kinds::foliage(), false);
 }
 
+/// No shipped zone has layers yet (M6 T8b), so the fuzz runs on the zone crate's test layer, the Lantern Ward's Gate
+/// Square. A layer checks its entries as it reads, as a zone does, so a value it can't take is refused.
+#[test]
+fn every_property_of_a_zone_layer_undoes_or_is_refused() {
+    run(
+        "gate_square.zonelayer.ron",
+        "crates/sapphire_zone/testdata/gate_square.zonelayer.ron",
+        kinds::zone_layer(),
+        true,
+    );
+}
+
 /// No shipped zone stands on terrain yet (M6 W12a), so the fuzz runs on the editor's test hills. A terrain document
 /// checks its cells and tiles as it reads, so an edit that leaves a cell without a tile is refused. It is a few
 /// numbers and a tile a cell, and most edits to a cell are refused, so it is held to 50 edits rather than 200: about 70
@@ -559,6 +571,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::Timeline => open(&relative, kinds::timeline()).failure().cloned(),
             Kind::Ui => open(&relative, kinds::ui()).failure().cloned(),
             Kind::Zone => open(&relative, kinds::zone()).failure().cloned(),
+            Kind::ZoneLayer => open(&relative, kinds::zone_layer()).failure().cloned(),
             Kind::Material => open(&relative, kinds::material()).failure().cloned(),
             Kind::EnvironmentMaterial => open(&relative, kinds::environment_material()).failure().cloned(),
             Kind::Ramp => open(&relative, kinds::ramp()).failure().cloned(),
@@ -580,9 +593,10 @@ fn every_committed_document_opens_for_editing() {
     let missing: Vec<_> = Kind::ALL.into_iter().filter(|kind| !seen.contains(kind)).collect();
     assert_eq!(
         missing,
-        [Kind::Effects, Kind::Foliage, Kind::CueTable, Kind::Terrain],
-        "every kind but effects, foliage, cue tables and terrain, which the content has none of (no shipped zone grows \
-         plants yet, M6 G1a, or stands on terrain, M6 W12a; the cue table is compiled in, M6 T19)"
+        [Kind::Effects, Kind::ZoneLayer, Kind::Foliage, Kind::CueTable, Kind::Terrain],
+        "every kind but effects, zone layers, foliage, cue tables and terrain, which the content has none of (no \
+         shipped zone has layers yet, M6 T8b, grows plants, M6 G1a, or stands on terrain, M6 W12a; the cue table is \
+         compiled in, M6 T19)"
     );
     assert!(count >= 230, "{count}");
     // The district's ten prefabs, and the district's and the nature zone's days.

@@ -287,6 +287,7 @@ fn documents_of(kind: Kind) -> Vec<String> {
     let extra: &[&str] = match kind {
         Kind::Effects => &["crates/sapphire_vfx/default_effects.ron"],
         Kind::Foliage => &["crates/sapphire_zone/testdata/grove.foliage.ron"],
+        Kind::ZoneLayer => &["crates/sapphire_zone/testdata/gate_square.zonelayer.ron"],
         Kind::Terrain => &["crates/sapphire_zone/testdata/hills.terrain.ron"],
         Kind::CueTable => &["crates/sapphire_cues/default_cues.ron"],
         Kind::Day => &["crates/sapphire_world/default_day.ron"],
@@ -535,6 +536,7 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::Timeline => corpus(kind, kinds::timeline()),
             Kind::Ui => corpus(kind, kinds::ui()),
             Kind::Zone => corpus(kind, kinds::zone()),
+            Kind::ZoneLayer => corpus(kind, kinds::zone_layer()),
             Kind::Material => corpus(kind, kinds::material()),
             Kind::EnvironmentMaterial => corpus(kind, kinds::environment_material()),
             Kind::Ramp => corpus(kind, kinds::ramp()),

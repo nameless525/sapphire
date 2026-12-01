@@ -22,8 +22,15 @@
 //! entries' places, which an entry added or taken out would shift under the selection, so an edit of one that
 //! adds or takes out such an entry is refused until the document is migrated ([`migrate`]): its text written
 //! at version 2 with the IDs it already reads with, comments and layout kept, and nothing else changed.
+//!
+//! **Layers (M6 T8b):** a zone's placements, instances and lights may be in its layers, `.zonelayer.ron` documents
+//! it names ([`layers`]). Each function here takes the zone or one of its layers, whichever holds the entries it's
+//! asked about: a layer's entries take the zone's colliders with them as the zone's own do, an ID is unique across
+//! the zone and every layer of it open, and [`move_to_layer`] moves entries from one of a zone's documents to another,
+//! as one bound step of both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use bevy_reflect::{PartialReflect, Reflect, ReflectFromReflect, ReflectRef, TypeRegistry};
@@ -33,8 +40,8 @@ use sapphire_math::{Quat, Vec3, det};
 use sapphire_reflect::Versioned;
 use sapphire_zone::document::orientation;
 use sapphire_zone::{
-    AtmosphereVolume, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError, ZoneShape,
-    ZoneWindVolume,
+    AtmosphereVolume, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError, ZoneLayer,
+    ZoneShape, ZoneWindVolume,
 };
 
 use crate::document::{Document, Outcome, Refused};
@@ -43,6 +50,10 @@ use crate::layout::{self, Splice};
 use crate::path::{PropertyPath, Step};
 use crate::set::{AnyDocument, DocumentSet, SetError};
 use crate::{blank, text, walk, write};
+
+pub mod layers;
+
+pub use layers::{all_open, layers_of, move_to_layer, open_layers, taken_ids, zone_of};
 
 /// Why a zone's edit didn't land. Every text is as it was.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +85,125 @@ pub enum ZoneEditError {
     /// What a duplicate or a removal was asked of isn't an entry of one of the zone's lists, by its key.
     #[error("`{0}` isn't an entry of one of the zone's lists, by its ID or name")]
     NotAnEntry(String),
+    /// A layer the zone names couldn't be opened (M6 T8b).
+    #[error("the zone's layer {named:?} can't be opened: {error}")]
+    Layer { named: String, error: SetError },
+    /// A layer the zone names isn't open, so an edit that must know every ID and claim of the zone can't
+    /// (M6 T8b): open it, or fix what keeps it from opening.
+    #[error(
+        "the zone's layer {0:?} isn't open, and what it holds is part of what this edit must know: open it"
+    )]
+    NotOpen(String),
+    /// A move between two documents that aren't one zone and its layers (M6 T8b).
+    #[error("{0} isn't the zone or a layer of it open")]
+    NotOfTheZone(AssetId),
+    /// What's asked of a layer is in a list a layer doesn't have (M6 T8b).
+    #[error("`{0}` is in a list a layer doesn't have: a layer holds placements, instances and lights")]
+    NotInALayer(String),
+}
+
+/// A document of a zone's that holds placements, instances and lights (M6 T8b): the zone, or a layer of it.
+#[derive(Clone, Copy, Debug)]
+enum Dressing<'a> {
+    Zone(&'a ZoneDocument),
+    Layer(&'a ZoneLayer),
+}
+
+impl<'a> Dressing<'a> {
+    fn placements(self) -> &'a [Placement] {
+        match self {
+            Self::Zone(zone) => &zone.placements,
+            Self::Layer(layer) => &layer.placements,
+        }
+    }
+
+    fn instances(self) -> &'a [Instance] {
+        match self {
+            Self::Zone(zone) => &zone.instances,
+            Self::Layer(layer) => &layer.instances,
+        }
+    }
+
+    /// How many entries each list with IDs has, in [`IdList::ALL`]'s order: a layer has no volumes.
+    fn id_lengths(self) -> [usize; 5] {
+        match self {
+            Self::Zone(zone) => [
+                zone.placements.len(),
+                zone.instances.len(),
+                zone.lights.len(),
+                zone.volumes.len(),
+                zone.wind_volumes.len(),
+            ],
+            Self::Layer(layer) => [layer.placements.len(), layer.instances.len(), layer.lights.len(), 0, 0],
+        }
+    }
+
+    /// How many placements and instances it has.
+    fn lengths(self) -> (usize, usize) {
+        (self.placements().len(), self.instances().len())
+    }
+
+    /// How many IDs it has, and a hash of them in order and of its claims: whether an edit changed any, without
+    /// keeping them.
+    fn id_print(self) -> (usize, u64) {
+        let mut hasher = DefaultHasher::new();
+        let mut count = 0;
+        let mut add = |id: &str| {
+            id.hash(&mut hasher);
+            count += 1;
+        };
+        match self {
+            Self::Zone(zone) => zone.ids().for_each(|(_, _, id)| add(id)),
+            Self::Layer(layer) => layer.ids().for_each(|(_, _, id)| add(id)),
+        }
+        self.claims().for_each(|claim| claim.hash(&mut hasher));
+        (count, hasher.finish())
+    }
+
+    /// Each ID it has.
+    fn ids(self) -> Vec<&'a str> {
+        match self {
+            Self::Zone(zone) => zone.ids().map(|(_, _, id)| id).collect(),
+            Self::Layer(layer) => layer.ids().map(|(_, _, id)| id).collect(),
+        }
+    }
+
+    /// The name of each collider its placements and instances claim.
+    fn claims(self) -> impl Iterator<Item = &'a String> {
+        let placements = self.placements().iter().flat_map(|placement| placement.colliders.iter());
+        placements.chain(self.instances().iter().flat_map(|instance| instance.colliders.iter()))
+    }
+
+    /// Each placement and instance, by its list and its place in it.
+    fn placed(self) -> BTreeMap<(&'static str, usize), Placed> {
+        placed(self.placements(), self.instances())
+    }
+}
+
+/// A document's IDs and claims, by their print ([`Dressing::id_print`]).
+type Kept = ((usize, u64), Vec<String>, Vec<String>);
+
+thread_local! {
+    /// The IDs and claims the last edit through [`edit_with_colliders_from`] left, by their print (M6 T8b): what
+    /// the next starts from while the print is the same, so the frames of a drag copy them once. Only ever what a
+    /// print stands for, so a stale one is never used.
+    static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The document `id` as what it dresses its zone with, if it's a zone or a layer of one: whether its IDs are its
+/// entries' places (a version 1 zone), and its value, if it reads.
+fn dressing(set: &DocumentSet, id: AssetId) -> Option<(bool, Option<Dressing<'_>>)> {
+    if let Some(zone) = set.get::<ZoneDocument>(id) {
+        return Some((zone.written_version() == Some(1), zone.value().map(Dressing::Zone)));
+    }
+    let layer = set.get::<ZoneLayer>(id)?;
+    Some((false, layer.value().map(Dressing::Layer)))
+}
+
+/// The colliders' document the zone of `id` names, `id` being the zone or a layer of it open.
+fn colliders_named(set: &DocumentSet, id: AssetId) -> Option<AssetId> {
+    let zone = zone_of(set, id)?;
+    set.get::<ZoneDocument>(zone)?.value()?.colliders
 }
 
 /// Where something a zone places stands, how it's turned, and the colliders it names.
@@ -96,9 +226,9 @@ impl Placed {
     }
 }
 
-/// Each placement and instance, by its list and its place in it.
-fn placed(zone: &ZoneDocument) -> BTreeMap<(&'static str, usize), Placed> {
-    let placements = zone.placements.iter().enumerate().map(|(index, placement)| {
+/// Each of `placements` and `instances`, by its list and its place in it.
+fn placed(placements: &[Placement], instances: &[Instance]) -> BTreeMap<(&'static str, usize), Placed> {
+    let placements = placements.iter().enumerate().map(|(index, placement)| {
         let placed = Placed {
             at: placement.at,
             turn: placement.turn,
@@ -107,7 +237,7 @@ fn placed(zone: &ZoneDocument) -> BTreeMap<(&'static str, usize), Placed> {
         };
         (("placements", index), placed)
     });
-    let instances = zone.instances.iter().enumerate().map(|(index, instance)| {
+    let instances = instances.iter().enumerate().map(|(index, instance)| {
         let placed = Placed {
             at: instance.at,
             turn: instance.turn,
@@ -218,11 +348,11 @@ pub struct Held {
     entries: BTreeMap<String, ([f32; 3], Rotation)>,
 }
 
-/// The zone `zone` and its colliders as they are now, for a gesture to write from ([`Held`]); its colliders'
-/// document opened if it isn't. None if the zone doesn't read.
+/// The zone `zone`, or a layer of one, and the zone's colliders as they are now, for a gesture to write from
+/// ([`Held`]); its colliders' document opened if it isn't. None if it doesn't read.
 pub fn hold(set: &mut DocumentSet, zone: AssetId) -> Option<Held> {
-    let value = set.get::<ZoneDocument>(zone)?.value()?;
-    let (placed, colliders) = (placed(value), value.colliders);
+    let placed = dressing(set, zone)?.1?.placed();
+    let colliders = colliders_named(set, zone);
     let mut entries = BTreeMap::new();
     if let Some(colliders) = colliders
         && let Ok(id) = open_colliders(set, colliders)
@@ -233,22 +363,6 @@ pub fn hold(set: &mut DocumentSet, zone: AssetId) -> Option<Held> {
         }
     }
     Some(Held { placed, entries })
-}
-
-/// How many placements and instances a zone has.
-const fn lengths(zone: &ZoneDocument) -> (usize, usize) {
-    (zone.placements.len(), zone.instances.len())
-}
-
-/// How many entries each list with IDs has, in [`IdList::ALL`]'s order.
-fn id_lengths(zone: &ZoneDocument) -> [usize; 5] {
-    [
-        zone.placements.len(),
-        zone.instances.len(),
-        zone.lights.len(),
-        zone.volumes.len(),
-        zone.wind_volumes.len(),
-    ]
 }
 
 /// What an edit of a version 1 zone (`by_places`) was refused for: an entry of a list with IDs added or taken
@@ -272,9 +386,9 @@ fn shifted_places(refused: Refused, by_places: bool) -> ZoneEditError {
     shift.unwrap_or(ZoneEditError::Refused(refused))
 }
 
-/// Runs `edit` on the zone `zone`, and moves each collider a placement or instance it moved names by as far,
-/// as one edit (see the [module docs](self)): a step of its own under `label`, or part of the set's gesture.
-/// Refused, nothing changes.
+/// Runs `edit` on the zone `zone`, or a layer of one (M6 T8b), and moves each collider a placement or instance it
+/// moved names by as far, as one edit (see the [module docs](self)): a step of its own under `label`, or part of
+/// the set's gesture. Refused, nothing changes.
 pub fn edit_with_colliders(
     set: &mut DocumentSet,
     zone: AssetId,
@@ -293,28 +407,70 @@ pub fn edit_with_colliders_from(
     held: Option<&Held>,
     edit: impl FnOnce(&mut dyn AnyDocument) -> Result<Outcome, Refused>,
 ) -> Result<Outcome, ZoneEditError> {
-    let opened = set.get::<ZoneDocument>(zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let by_places = opened.written_version() == Some(1);
-    let before = opened.value().map(|zone| (placed(zone), lengths(zone), id_lengths(zone)));
+    let (by_places, value) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
+    let before = value.map(|value| (value.placed(), value.lengths(), value.id_lengths()));
+    // The IDs and claims as they were, as a count and a hash: whether the edit changed any, at one pass over them.
+    let had_ids = value.map(Dressing::id_print);
+    // And themselves, what an edit that changes them brings in or lets go of: kept from the last edit while they
+    // are what it left, so a drag, whose frames change none, copies them once.
+    let had_owned = had_ids.zip(value).map(|(print, value)| {
+        let kept = KEPT.take().filter(|(kept, _, _)| *kept == print);
+        kept.map_or_else(
+            || {
+                let ids: Vec<String> = value.ids().into_iter().map(str::to_owned).collect();
+                (ids, value.claims().cloned().collect::<Vec<String>>())
+            },
+            |(_, ids, claims)| (ids, claims),
+        )
+    });
     set.together(label, |set| {
         let document = set.edit(zone).ok_or(ZoneEditError::NotAZone(zone))?;
         let outcome = edit(document).map_err(|refused| shifted_places(refused, by_places))?;
         let Some((before, was_long, had)) = before else { return Ok(outcome) };
-        let Some(value) = set.get::<ZoneDocument>(zone).and_then(|document| document.value()) else {
-            return Ok(outcome);
-        };
+        let Some((_, Some(value))) = dressing(set, zone) else { return Ok(outcome) };
+        // An ID the edit brings in, typed or added, is none of the zone's other documents' (M6 T8b): an ID names
+        // one thing in the zone, its layers' too. Only once the IDs have changed, which is the rare edit, and only
+        // the IDs it hadn't: two documents that already share one, as a clean merge can leave them, refuse only
+        // the edit that brings in another. An edit that brings one in must know every layer's, and one that lets a
+        // collider go must know every layer's claims, so each asks that every layer is open.
+        let now = value.id_print();
+        if had_ids == Some(now) {
+            // Nothing changed: kept for the next edit, as it is.
+            if let Some((ids, claims)) = had_owned {
+                KEPT.set(Some((now, ids, claims)));
+            }
+        } else if had_ids.is_some() {
+            let (kept, claimed) = had_owned
+                .as_ref()
+                .map(|(ids, claims)| (ids.as_slice(), claims.as_slice()))
+                .unwrap_or_default();
+            let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
+            let new: Vec<&str> = value.ids().into_iter().filter(|id| !kept.contains(id)).collect();
+            let claims: HashSet<&String> = value.claims().collect();
+            let releases = claimed.iter().any(|name| !claims.contains(name));
+            if !new.is_empty() || releases {
+                all_open(set, zone)?;
+            }
+            if !new.is_empty() {
+                let others: HashSet<String> = layers::others_ids(set, zone).into_iter().collect();
+                if let Some(taken) = new.into_iter().find(|id| others.contains(*id)) {
+                    return Err(ZoneEditError::Taken(taken.to_owned()));
+                }
+            }
+        }
         let shifted = IdList::ALL
             .into_iter()
-            .zip(id_lengths(value).into_iter().zip(had))
+            .zip(value.id_lengths().into_iter().zip(had))
             .find(|(_, (now, was))| now != was);
         if let (true, Some((list, _))) = (by_places, shifted) {
             return Err(ZoneEditError::PlacesShift { list: list.field(), what: "adds to or takes from" });
         }
         // A placement added or taken out shifts the rest, so one place before and after needn't be one thing.
-        if lengths(value) != was_long {
+        if value.lengths() != was_long {
             return Ok(outcome);
         }
-        let (after, colliders) = (placed(value), value.colliders);
+        let after = value.placed();
+        let colliders = colliders_named(set, zone);
         let mut moves: BTreeMap<String, Carry> = BTreeMap::new();
         for (place, was) in &before {
             let Some(now) = after.get(place) else { continue };
@@ -393,10 +549,10 @@ fn entry_of(document: &dyn AnyDocument, name: &str) -> Option<([f32; 3], Rotatio
 }
 
 /// The zone `zone`'s colliders' document, opened if it isn't, if the zone names one: what a ray for the ground
-/// meets (M6 T9b), as the editor has it now.
+/// meets (M6 T9b), as the editor has it now. A layer's are its zone's (M6 T8b).
 pub fn colliders_of(set: &mut DocumentSet, zone: AssetId) -> Result<Option<AssetId>, ZoneEditError> {
-    let opened = set.get::<ZoneDocument>(zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let Some(colliders) = opened.value().and_then(|value| value.colliders) else { return Ok(None) };
+    dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
+    let Some(colliders) = colliders_named(set, zone) else { return Ok(None) };
     Ok(Some(open_colliders(set, colliders)?))
 }
 
@@ -414,7 +570,8 @@ pub struct Duplicated {
 /// and one with a name a fresh name (`gate-2`, the first number free). A copy of a placement or an instance names
 /// copies of its colliders, each with a fresh name and standing where its original does, so moving the copy takes
 /// its own. Refused for a path that isn't an entry, an ID of `ids` the zone has, and, in a version 1 zone, an
-/// entry of a list with IDs.
+/// entry of a list with IDs. `zone` may be a layer of a zone (M6 T8b): its copies are its own, and an ID is fresh
+/// across the zone and its layers.
 pub fn duplicate(
     set: &mut DocumentSet,
     zone: AssetId,
@@ -422,9 +579,11 @@ pub fn duplicate(
     entries: &[PropertyPath],
     ids: &[String],
 ) -> Result<Duplicated, ZoneEditError> {
-    let opened = set.get::<ZoneDocument>(zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let by_places = opened.written_version() == Some(1);
-    let colliders = opened.value().and_then(|value| value.colliders);
+    let (by_places, _) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
+    // Its copies' IDs and colliders' names are none of the zone's, every layer's too.
+    all_open(set, zone)?;
+    let colliders = colliders_named(set, zone);
+    let mut taken = taken_ids(set, zone);
     set.together(label, |set| {
         let mut made = Duplicated::default();
         let mut ids = ids.iter();
@@ -438,9 +597,10 @@ pub fn duplicate(
             if let (true, Some(with_ids)) = (by_places, with_ids) {
                 return Err(ZoneEditError::PlacesShift { list: with_ids.field(), what: "adds to" });
             }
-            let document = zone_document(set, zone)?;
-            let value =
-                document.value().ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
+            let document = set.any(zone).ok_or(ZoneEditError::NotAZone(zone))?;
+            let value = document
+                .value_reflect()
+                .ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
             let registry = document.registry();
             let entry = walk::get(value, path).map_err(Refused::from)?;
             let mut copy = concrete(entry, registry).ok_or_else(|| not_an_entry(path))?;
@@ -452,10 +612,11 @@ pub fn duplicate(
             let mut key = None;
             if with_ids.is_some() {
                 let id = match ids.next() {
-                    Some(id) if value.has_id(id) => return Err(ZoneEditError::Taken(id.clone())),
+                    Some(id) if taken.contains(id) => return Err(ZoneEditError::Taken(id.clone())),
                     Some(id) => id.clone(),
-                    None => new_id(value)?,
+                    None => new_id_among(&taken)?,
                 };
+                taken.push(id.clone());
                 assign_field(copy.as_mut(), "id", &id, registry)?;
                 made.ids.push(id.clone());
                 key = Some(id);
@@ -471,10 +632,10 @@ pub fn duplicate(
                 .unwrap_or_default();
             if let (Some(colliders), false) = (colliders, named.is_empty()) {
                 let renamed = copy_colliders(set, zone, colliders, &named, &mut copies)?;
-                let document = zone_document(set, zone)?;
+                let document = set.any(zone).ok_or(ZoneEditError::NotAZone(zone))?;
                 assign_field(copy.as_mut(), "colliders", &renamed, document.registry())?;
             }
-            zone_document(set, zone)?.insert(label, &list, at, copy.as_partial_reflect())?;
+            insert_into(set, zone, label, &list, at, copy.as_partial_reflect())?;
             made.paths.push(list.join(Step::Key(key)));
         }
         if let (Some(colliders), false) = (colliders, copies.is_empty()) {
@@ -501,18 +662,9 @@ fn copy_colliders(
     named: &[String],
     copies: &mut Vec<ColliderEntry>,
 ) -> Result<Vec<String>, ZoneEditError> {
-    // A name some placement or instance claims is taken, even where the document hasn't it.
-    let claimed: Vec<String> = set
-        .get::<ZoneDocument>(zone)
-        .and_then(Document::value)
-        .map(|zone| {
-            let placements = zone.placements.iter().flat_map(|placement| placement.colliders.iter());
-            placements
-                .chain(zone.instances.iter().flat_map(|instance| instance.colliders.iter()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    // A name some placement or instance of the zone or a layer of it claims is taken, even where the document
+    // hasn't it.
+    let claimed = layers::claimed(set, zone);
     let id = open_colliders(set, colliders)?;
     let document = set.get::<ColliderDocument>(id).ok_or(ZoneEditError::NotAZone(id))?;
     let value =
@@ -536,16 +688,16 @@ fn copy_colliders(
 
 /// Takes out each entry of the zone `zone` at `entries`, keyed paths as [`duplicate`] takes, as one edit (M6
 /// T9b), and each collider that only they named, so the colliders' document holds nothing for what's gone.
-/// Refused for a path that isn't an entry, and, in a version 1 zone, an entry of a list with IDs.
+/// Refused for a path that isn't an entry, and, in a version 1 zone, an entry of a list with IDs. `zone` may be a
+/// layer of a zone (M6 T8b): a collider an entry of the zone or another of its layers names stays.
 pub fn remove(
     set: &mut DocumentSet,
     zone: AssetId,
     label: &str,
     entries: &[PropertyPath],
 ) -> Result<(), ZoneEditError> {
-    let opened = set.get::<ZoneDocument>(zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let by_places = opened.written_version() == Some(1);
-    let colliders = opened.value().and_then(|value| value.colliders);
+    let (by_places, _) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
+    let colliders = colliders_named(set, zone);
     set.together(label, |set| {
         let mut named: Vec<String> = Vec::new();
         for path in entries {
@@ -555,26 +707,23 @@ pub fn remove(
             {
                 return Err(ZoneEditError::PlacesShift { list: with_ids.field(), what: "takes from" });
             }
-            let document = zone_document(set, zone)?;
-            let value =
-                document.value().ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
+            let document = set.any(zone).ok_or(ZoneEditError::NotAZone(zone))?;
+            let value = document
+                .value_reflect()
+                .ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
             let entry = walk::get(value, path).map_err(Refused::from)?;
             if let Some(names) =
                 field_of(entry, "colliders").and_then(|field| field.try_downcast_ref::<Vec<String>>())
             {
                 named.extend(names.iter().cloned());
             }
-            document.remove(label, path)?;
+            set.edit(zone).ok_or(ZoneEditError::NotAZone(zone))?.remove_entry(label, path)?;
         }
         let Some(colliders) = colliders.filter(|_| !named.is_empty()) else { return Ok(()) };
-        // What something that stays still names, stays.
-        let left = zone_document(set, zone)?.value().cloned();
-        let still_named = |name: &String| {
-            left.as_ref().is_some_and(|zone| {
-                zone.placements.iter().any(|placement| placement.colliders.contains(name))
-                    || zone.instances.iter().any(|instance| instance.colliders.contains(name))
-            })
-        };
+        // What something that stays still names, stays, in the zone or any layer of it, so every layer is read.
+        all_open(set, zone)?;
+        let left = layers::claimed(set, zone);
+        let still_named = |name: &String| left.contains(name);
         named.sort_unstable();
         named.dedup();
         let id = open_colliders(set, colliders)?;
@@ -605,11 +754,21 @@ fn not_an_entry(path: &PropertyPath) -> ZoneEditError {
     ZoneEditError::NotAnEntry(path.to_string())
 }
 
-/// The zone `zone`, to edit as part of the set's step.
-fn zone_document(set: &mut DocumentSet, zone: AssetId) -> Result<&mut Document<ZoneDocument>, ZoneEditError> {
-    set.edit(zone)
-        .and_then(|open| open.as_any_mut().downcast_mut::<Document<ZoneDocument>>())
-        .ok_or(ZoneEditError::NotAZone(zone))
+/// Puts `value` at `at` in `list` of the zone `zone`, or a layer of one, as part of the set's step.
+fn insert_into(
+    set: &mut DocumentSet,
+    zone: AssetId,
+    label: &str,
+    list: &PropertyPath,
+    at: usize,
+    value: &dyn PartialReflect,
+) -> Result<Outcome, ZoneEditError> {
+    let open = set.edit(zone).ok_or(ZoneEditError::NotAZone(zone))?.as_any_mut();
+    if let Some(zone) = open.downcast_mut::<Document<ZoneDocument>>() {
+        return Ok(zone.insert(label, list, at, value)?);
+    }
+    let layer = open.downcast_mut::<Document<ZoneLayer>>().ok_or(ZoneEditError::NotAZone(zone))?;
+    Ok(layer.insert(label, list, at, value)?)
 }
 
 /// The colliders' document `id`, to edit as part of the set's step.
@@ -685,11 +844,20 @@ pub fn version_of(source: &str) -> Option<u32> {
 /// An ID no entry of `zone` has: eight hexadecimal digits, drawn at random, and again while one has it (the
 /// `sapphire_zone::ids` module).
 pub fn new_id(zone: &ZoneDocument) -> Result<String, ZoneEditError> {
+    fresh_id(|id| zone.has_id(id))
+}
+
+/// An ID none of `taken` is (M6 T8b): what an entry of a zone with layers takes, `taken` being [`taken_ids`].
+pub fn new_id_among(taken: &[String]) -> Result<String, ZoneEditError> {
+    fresh_id(|id| taken.iter().any(|taken| taken == id))
+}
+
+fn fresh_id(taken: impl Fn(&str) -> bool) -> Result<String, ZoneEditError> {
     loop {
         let mut bytes = [0_u8; 4];
         getrandom::fill(&mut bytes).map_err(|error| ZoneEditError::Entropy(error.to_string()))?;
         let id = format!("{:08x}", u32::from_le_bytes(bytes));
-        if !zone.has_id(&id) {
+        if !taken(&id) {
             return Ok(id);
         }
     }
@@ -712,14 +880,40 @@ pub fn add_entry(
     id: Option<&str>,
 ) -> Result<(Outcome, String), ZoneEditError> {
     let zone = document.value().ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
+    let taken: Vec<String> = zone.ids().map(|(_, _, id)| id.to_owned()).collect();
+    add_entry_among(document, label, list, id, &taken)
+}
+
+/// [`add_entry`] in a zone or a layer of one (M6 T8b), its ID none of `taken`: [`taken_ids`] of the zone, so an ID
+/// is unique across the zone and its layers. A layer holds placements, instances and lights alone.
+pub fn add_entry_among(
+    document: &mut dyn AnyDocument,
+    label: &str,
+    list: IdList,
+    id: Option<&str>,
+    taken: &[String],
+) -> Result<(Outcome, String), ZoneEditError> {
+    let path = PropertyPath::root().join(Step::Field(list.field().to_owned()));
+    let open = document.as_any();
+    let layered = !open.is::<Document<ZoneDocument>>();
+    if layered && matches!(list, IdList::Volumes | IdList::WindVolumes) {
+        return Err(ZoneEditError::NotInALayer(path.to_string()));
+    }
+    let at = match (open.downcast_ref::<Document<ZoneDocument>>(), open.downcast_ref::<Document<ZoneLayer>>())
+    {
+        (Some(zone), _) => zone.value().map(|zone| zone.ids().filter(|(of, _, _)| *of == list).count()),
+        (None, Some(layer)) => {
+            layer.value().map(|layer| layer.ids().filter(|(of, _, _)| *of == list).count())
+        }
+        (None, None) => return Err(Refused::ReadOnly("it isn't a zone or a zone's layer".to_owned()).into()),
+    };
+    let at = at.ok_or_else(|| Refused::ReadOnly("the zone doesn't read".to_owned()))?;
     let id = match id {
-        Some(id) if zone.has_id(id) => return Err(ZoneEditError::Taken(id.to_owned())),
+        Some(id) if taken.iter().any(|taken| taken == id) => return Err(ZoneEditError::Taken(id.to_owned())),
         Some(id) => id.to_owned(),
-        None => new_id(zone)?,
+        None => new_id_among(taken)?,
     };
     let given = id.clone();
-    let path = PropertyPath::root().join(Step::Field(list.field().to_owned()));
-    let at = zone.ids().filter(|(of, _, _)| *of == list).count();
     let entry: Box<dyn PartialReflect> = match list {
         IdList::Placements => Box::new(Placement { id, ..Placement::default() }),
         IdList::Instances => Box::new(Instance { id, ..Instance::default() }),
@@ -745,7 +939,16 @@ pub fn add_entry(
             kind: WindKind::Directional { velocity: [1.0, 0.0, 0.0] },
         }),
     };
-    Ok((document.insert(label, &path, at, entry.as_ref())?, given))
+    let open = document.as_any_mut();
+    let outcome = match open.downcast_mut::<Document<ZoneDocument>>() {
+        Some(zone) => zone.insert(label, &path, at, entry.as_ref())?,
+        None => {
+            let layer = open.downcast_mut::<Document<ZoneLayer>>();
+            let layer = layer.ok_or_else(|| Refused::ReadOnly("it isn't a zone's layer".to_owned()))?;
+            layer.insert(label, &path, at, entry.as_ref())?
+        }
+    };
+    Ok((outcome, given))
 }
 
 /// Why a zone's text couldn't be migrated. Nothing's written.

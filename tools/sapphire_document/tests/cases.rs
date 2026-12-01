@@ -259,8 +259,9 @@ fn floats_keep_their_spelling_until_they_change_and_take_the_shortest_that_reads
         (1.0_f32, "1.0"),
         (0.1, "0.1"),
         (1.0 / 3.0, "0.33333334"),
-        (1e-5, "0.00001"),
-        (1e20, "100000000000000000000.0"),
+        // Under 1e-4 and from 1e16 up in exponent notation, as ron 0.12.3 writes them.
+        (1e-5, "1e-5"),
+        (1e20, "1e20"),
         (-0.5, "-0.5"),
     ] {
         let mut document = sample("(share: 2)");

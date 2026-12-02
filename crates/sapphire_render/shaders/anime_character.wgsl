@@ -10,8 +10,10 @@
 // - the control (ILM) map in A7's layout (`sapphire_assets::character_maps`): R specular mask,
 //   G shadow bias, B specular threshold, filtered; A the material ID, read unfiltered from level
 //   0 through the nearest sampler, which picks the pixel's region of the per-ID parameters.
-//   Without a control map the region is the vertex's material ID (its flags) and the bias
-//   neutral.
+//   Without a control map, as where the cook folded one that held one value a region into the
+//   material (M6 K4), the region is the vertex's material ID (its flags) and R, G and B are the
+//   region's own (`control_regions`), by default no shift and a highlight wherever the region's
+//   color says.
 //
 // The light split. N·L is scaled in half-Lambert space by the occlusion (vertex AO × the cast
 // shadow), so occluded and shadowed points move toward the shadow side rather than darkening;
@@ -209,8 +211,8 @@
 //   strength on the lit or the shadow side of the split. Added in the key light's color, or
 //   multiplying the albedo.
 // - **Stylized specular** (`character_specular`): the region's highlight, Blinn or minimal GGX on
-//   N·H toward the key light (`specular_shape`), cut at 1 − the control map's B (0.5 without
-//   one) with the material's softness or a pixel, × the control map's R (1 without one), on the
+//   N·H toward the key light (`specular_shape`), cut at 1 − the control map's B (the region's
+//   own without one) with the material's softness or a pixel, × the control map's R, on the
 //   lit side, in the region's color tinted by the albedo as the material says.
 // - **The reflection add** (`reflection_add`): where metallic (the region's × the mask's G) is
 //   above `layer_mask::REFLECTS`, the sky's light along the reflected view ray × the albedo:
@@ -331,8 +333,9 @@ override MEASURE_UNLIT_HULLS: bool = false;
 // Outline hulls take the shadow path before M6 P2: the cascades' tent and the received slots, both
 // computed, one selected (outline.wgsl), not the cascades' one read.
 override MEASURE_HULL_SHADOW_BOTH: bool = false;
-// The control map is never read, as if unbound: each pixel takes its vertex's region and the neutral
-// mask, bias and threshold (m6-plan K4's probe; surfaces and hulls).
+// The control map is never read, as if unbound: each pixel takes its vertex's region and the region's
+// own mask, bias and threshold, the neutral ones unless authored or folded (m6-plan K4's probe;
+// surfaces and hulls).
 override MEASURE_CONTROL_UNBOUND: bool = false;
 
 // The layers (M1 C7). The reflection add's gate: from `layer_mask::REFLECTS` up, over this much
@@ -1264,20 +1267,24 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     }
     surface.view_dir = safe_normalize(view.position.xyz - in.world_position);
     surface.occlusion = in.occlusion;
-    var region = in.vertex_material_id;
-    // Without a control map the highlight shows wherever its region's color says (M1 C7).
-    surface.specular_mask = 1.0;
-    surface.shadow_bias = SHADOW_BIAS_NEUTRAL;
-    surface.specular_threshold = 0.5;
+    // Regions past the material's count are zero; validated materials have at least one.
+    let last_region = max(modes.y, 1u) - 1u;
+    var region = min(in.vertex_material_id, last_region);
     if material_has_texture(modes, CHARACTER_CONTROL) && !MEASURE_CONTROL_UNBOUND {
         let control = sample_material(control_map, swizzles, CHARACTER_CONTROL, uv);
         surface.specular_mask = control.r;
         surface.shadow_bias = control.g;
         surface.specular_threshold = control.b;
-        region = control_material_id(swizzles, in.uv);
+        region = min(control_material_id(swizzles, in.uv), last_region);
+    } else {
+        // The region's own values (M6 K4): those the cook folded from a control map that held one
+        // value a region, or as authored, by default a mask of 1 (the highlight shows wherever its
+        // region's color says, M1 C7) and the neutral bias and threshold.
+        let control = materials[material].control_regions[region];
+        surface.specular_mask = control.x;
+        surface.shadow_bias = control.y;
+        surface.specular_threshold = control.z;
     }
-    // Regions past the material's count are zero; validated materials have at least one.
-    region = min(region, max(modes.y, 1u) - 1u);
     surface.region = materials[material].regions[region];
     surface.split = materials[material].split.xy;
 

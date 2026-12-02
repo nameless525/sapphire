@@ -27,7 +27,7 @@ use super::common::{
 use super::{MaterialDocument, MaterialError, MaterialFamily, MaterialFlags, TextureSlot, TextureUsage};
 use crate::AssetId;
 use crate::character_maps::ramp::{self, Half};
-use crate::character_maps::{MATERIAL_IDS, MaterialId, eye_mask, layer_mask};
+use crate::character_maps::{MATERIAL_IDS, MaterialId, eye_mask, ilm, layer_mask};
 use crate::texture::Swizzle;
 
 /// An anime character material, as a document:
@@ -62,6 +62,9 @@ use crate::texture::Swizzle;
 /// - **Regions:** up to [`AnimeCharacterParams::MAX_REGIONS`] sets of per-region parameters,
 ///   picked per pixel by the control map's alpha (its material ID), or without a control map
 ///   by the vertex's material ID (`sapphire_assets::mesh::VertexFlags`).
+/// - **The control fold** (M6 K4): a control map whose R, G and B each hold one value a region
+///   cooks into the regions' own values ([`CharacterRegion::specular_mask`], `shadow_bias` and
+///   `specular_threshold`) and is left unbound, unless [`Self::control_fold`] is off.
 /// - **Surface:** body, face, hair or eye. Faces, hair and eyes are static permutation bits of
 ///   the anime character shader, each with settings of its own.
 /// - **Rim:** the depth-offset rim ([`Rim`]), which each region scales, widens and masks.
@@ -96,6 +99,14 @@ pub struct AnimeCharacterMaterial {
     /// G shadow bias (0.5 neutral, at least 0.95 always lit, at most 0.05 always shadowed),
     /// B specular threshold, A material ID, which picks the region.
     pub control_map: Option<AssetId>,
+    /// Whether the cook may fold the control map into the material (M6 K4): where its R, G and B
+    /// each hold one value a region, the cooked material leaves the map unbound and carries each
+    /// region's values ([`CharacterRegion::specular_mask`], `shadow_bias`, `specular_threshold`),
+    /// and each pixel's region is its vertex's material ID. A mesh whose vertices' IDs disagree
+    /// with the map refuses the cook's audit; `false` keeps the map bound. Written only when
+    /// false.
+    #[serde(skip_serializing_if = "is_true")]
+    pub control_fold: bool,
     /// Tangent-space normal map (X, Y).
     pub normal_map: Option<AssetId>,
     pub light_split: LightSplit,
@@ -135,6 +146,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 impl Versioned for AnimeCharacterMaterial {
     /// 2: the depth-offset rim (M1 C5). [`Rim::width`] became the depth offset in pixels, and
     /// what it was, the Fresnel extent, is [`Rim::fresnel`]; version 1 documents load with their
@@ -154,6 +169,7 @@ impl Default for AnimeCharacterMaterial {
             base_color_map: None,
             alpha: AlphaMode::default(),
             control_map: None,
+            control_fold: true,
             normal_map: None,
             light_split: LightSplit::default(),
             diffuse: DiffuseMode::default(),
@@ -719,6 +735,22 @@ pub struct CharacterRegion {
     pub specular_color: [f32; 3],
     /// Highlight size: the Blinn exponent (at least 1), or the GGX roughness (0 to 1).
     pub specular_size: f32,
+    /// What the control map's R, G and B say over the region when the material has no control map
+    /// (M6 K4): the cook writes them where it folds a map that holds one value a region
+    /// ([`AnimeCharacterMaterial::control_fold`]), and a document may author them for a material
+    /// without one. A control map, while bound, says them per texel instead. The highlight's mask,
+    /// 0 to 1: 1 lets it show wherever the region's color says. Written only below 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub specular_mask: f32,
+    /// The shadow bias, 0 to 1 (`character_maps::ilm`): 0.5 is neutral, a higher bias lights
+    /// more, at least 0.95 is always lit and at most 0.05 always in shadow. Written only when it
+    /// isn't 0.5.
+    #[serde(skip_serializing_if = "is_half")]
+    pub shadow_bias: f32,
+    /// The highlight's threshold, 0 to 1: it shows where its shape passes 1 − this. Written only
+    /// when it isn't 0.5.
+    #[serde(skip_serializing_if = "is_half")]
+    pub specular_threshold: f32,
     /// Tints the rim light.
     #[reflect(@LinearRgb)]
     pub rim_color: [f32; 3],
@@ -769,6 +801,10 @@ fn is_one(value: &f32) -> bool {
     *value == 1.0
 }
 
+fn is_half(value: &f32) -> bool {
+    *value == 0.5
+}
+
 /// The least share of a glass region's pixels its reflection is spread over (M5 L11): a region
 /// that draws `opacity` of its pixels shows its reflection divided by `max(opacity, this)`, so
 /// what the dither averages to is the whole reflection over the glass's own share and what lies
@@ -793,6 +829,9 @@ impl Default for CharacterRegion {
             subsurface_color: [1.0; 3],
             specular_color: [0.0; 3],
             specular_size: 32.0,
+            specular_mask: 1.0,
+            shadow_bias: ilm::NEUTRAL[ilm::SHADOW_BIAS],
+            specular_threshold: ilm::NEUTRAL[ilm::SPECULAR_THRESHOLD],
             rim_color: [1.0; 3],
             rim_strength: 1.0,
             rim_width: 1.0,
@@ -1386,10 +1425,11 @@ fn ramp(from: f32, to: f32, x: f32) -> f32 {
 }
 
 /// The anime character family's GPU block (WGSL `AnimeCharacterParams`,
-/// `shaders/materials.wgsl` in `sapphire_render`). 1584 bytes: a 128-byte header, the regions,
+/// `shaders/materials.wgsl` in `sapphire_render`). 1872 bytes: a 128-byte header, the regions,
 /// then outlines v2's settings (M1 C4), then the rim's, the hair shadow's and the
 /// eyes-through-hair settings and the regions' rim settings (M1 C5), then the layers' settings
-/// and the regions' layers (M1 C7), each after the last so every earlier offset holds.
+/// and the regions' layers (M1 C7), the dissolve (M5 L11) and the regions' control values (M6
+/// K4), each after the last so every earlier offset holds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct AnimeCharacterParams {
@@ -1460,6 +1500,10 @@ pub struct AnimeCharacterParams {
     pub dissolve: [f32; 4],
     /// rgb: the dissolve edge's glow × intensity; w: zero.
     pub dissolve_edge: [f32; 4],
+    /// Per region (M6 K4), what the shader takes without a control map: x the highlight's mask, y
+    /// the shadow bias, z the highlight's threshold ([`CharacterRegion::specular_mask`],
+    /// `shadow_bias`, `specular_threshold`); w zero.
+    pub control_regions: [[f32; 4]; AnimeCharacterParams::MAX_REGIONS],
 }
 
 /// One region's layers in [`AnimeCharacterParams`] (M1 C7; WGSL `CharacterLayerRegion`). 64
@@ -1522,6 +1566,7 @@ impl GpuBlock for AnimeCharacterParams {
             .chain(c7)
             .chain(layer_regions)
             .chain([self.dissolve, self.dissolve_edge])
+            .chain(self.control_regions)
             .flatten()
             .all(f32::is_finite)
     }
@@ -1700,8 +1745,10 @@ impl AnimeCharacterMaterial {
         let (outline, curve) = (&self.outline, &self.outline.curve);
         let mut regions = [AnimeCharacterRegion::default(); AnimeCharacterParams::MAX_REGIONS];
         let mut rim_regions = [[0.0; 4]; AnimeCharacterParams::MAX_REGIONS];
-        for (rim, region) in rim_regions.iter_mut().zip(&self.regions) {
+        let mut control_regions = [[0.0; 4]; AnimeCharacterParams::MAX_REGIONS];
+        for ((rim, control), region) in rim_regions.iter_mut().zip(&mut control_regions).zip(&self.regions) {
             *rim = [region.rim_strength, region.rim_width, region.rim_overlap, 0.0];
+            *control = [region.specular_mask, region.shadow_bias, region.specular_threshold, 0.0];
         }
         flags |= self.layer_flags();
         let mut layer_regions = [CharacterLayerRegion::default(); AnimeCharacterParams::MAX_REGIONS];
@@ -1768,6 +1815,7 @@ impl AnimeCharacterMaterial {
             layer_regions,
             dissolve: [dissolve.scale, dissolve.edge, 0.0, 0.0],
             dissolve_edge: rgb_w(dissolve.edge_color, 0.0),
+            control_regions,
         }
     }
 
@@ -1846,6 +1894,9 @@ impl MaterialDocument for AnimeCharacterMaterial {
             color(&field("subsurface_color"), &region.subsurface_color)?;
             color(&field("specular_color"), &region.specular_color)?;
             non_negative(&field("specular_size"), region.specular_size)?;
+            unit(&field("specular_mask"), region.specular_mask)?;
+            unit(&field("shadow_bias"), region.shadow_bias)?;
+            unit(&field("specular_threshold"), region.specular_threshold)?;
             color(&field("rim_color"), &region.rim_color)?;
             non_negative(&field("rim_strength"), region.rim_strength)?;
             non_negative(&field("rim_width"), region.rim_width)?;
@@ -2013,6 +2064,7 @@ impl From<v1::AnimeCharacterMaterial> for AnimeCharacterMaterial {
             base_color_map: old.base_color_map,
             alpha: old.alpha,
             control_map: old.control_map,
+            control_fold: true,
             normal_map: old.normal_map,
             light_split: old.light_split,
             diffuse: old.diffuse,

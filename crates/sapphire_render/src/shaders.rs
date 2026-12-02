@@ -1594,6 +1594,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     layer_regions,
                     dissolve,
                     dissolve_edge,
+                    control_regions,
                 }),
             ),
             (

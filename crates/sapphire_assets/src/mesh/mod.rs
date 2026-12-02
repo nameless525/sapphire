@@ -138,7 +138,9 @@ pub struct Mesh {
 }
 
 impl Versioned for Mesh {
-    /// 16: embedded materials of `Material::VERSION` 12 (M5 L11's see-through regions, glass and
+    /// 17: embedded materials of `Material::VERSION` 13 (M6 K4's per-region control values, which
+    /// every anime character block carries). 16: embedded materials of `Material::VERSION` 12 (M5
+    /// L11's see-through regions, glass and
     /// dissolve, which every anime character block carries). 15: meshes carry an optional
     /// authored geometry identity. 14: the skeleton left the mesh
     /// for an asset of its own (M2 N1): a [`Skin`] names it and
@@ -161,13 +163,13 @@ impl Versioned for Mesh {
     /// from alpha to G, whose byte holds [`VertexFlags`] now. 3 added material slots (M1 A3); 2
     /// embedded M0's fixed 64-byte material parameters; 1 was M0's flat `SPMS` layout of 48-byte
     /// float vertices.
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 17;
 }
 
 // Meshes embed generated materials, so a new material block layout or packing is a new mesh
-// format too, unless it can't change a block an importer generates (`Material::VERSION` 12).
+// format too, unless it can't change a block an importer generates (`Material::VERSION` 13).
 const _: () = assert!(
-    Mesh::VERSION == 16 && Material::VERSION == 12,
+    Mesh::VERSION == 17 && Material::VERSION == 13,
     "Material::VERSION changed: bump Mesh::VERSION with it, then update this pair"
 );
 

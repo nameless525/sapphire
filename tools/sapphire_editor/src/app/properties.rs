@@ -286,6 +286,12 @@ impl Editor {
         }
         if let Some(leaf) = &node.leaf {
             self.leaf_widget(ui, id, node, leaf);
+            if self.said_by_control_map(id, &node.path) {
+                ui.label(RichText::new("from the control map").weak()).on_hover_text(
+                    "The material names a control map, which says this value: bound, the map's texels; folded at the \
+                     cook, the map's value is written here. An edit draws nothing while the map is named (M6 K4).",
+                );
+            }
         }
         if node.rgb
             && let Some(values) = self.rgb_of(id, &node.path)
@@ -322,6 +328,15 @@ impl Editor {
         let field = egui::Id::unique(("property value", id, node.path.to_string()));
         let at = TypedAt::Property { document: id, path: node.path.clone(), label: node.label.clone() };
         self.text_field(ui, field, at, &leaf.literal);
+    }
+
+    /// Whether the field at `path` in the document `id` is a region's control value its material's control map
+    /// says instead ([`said_by_control_map`]).
+    fn said_by_control_map(&self, id: AssetId, path: &PropertyPath) -> bool {
+        self.documents
+            .any(id)
+            .and_then(|document| document.value_reflect())
+            .is_some_and(|root| said_by_control_map(root, path))
     }
 
     /// The colour of three numbers at `path` in the document `id`, as it reads now.
@@ -525,6 +540,24 @@ fn mark_open(node: &mut Node) -> bool {
 }
 
 /// Whether the field `name` of `holder` is a colour in linear light ([`LinearRgb`]).
+/// Whether `path` in `document` names an anime character region's highlight mask, shadow bias or highlight
+/// threshold while its material names a control map (M6 K4): the map says them, per texel while it's bound and
+/// written over them where the cook folds it, so the document's own values draw nothing.
+fn said_by_control_map(document: &dyn PartialReflect, path: &PropertyPath) -> bool {
+    let steps = path.steps();
+    let [.., Step::Field(list), Step::Index(_) | Step::Key(_), Step::Field(name)] = steps else {
+        return false;
+    };
+    if list != "regions" || !matches!(name.as_str(), "specular_mask" | "shadow_bias" | "specular_threshold") {
+        return false;
+    }
+    let control_map = path.prefix(steps.len() - 3).join(Step::Field("control_map".to_owned()));
+    walk::get(document, &control_map)
+        .ok()
+        .and_then(|value| value.try_downcast_ref::<Option<AssetId>>())
+        .is_some_and(Option::is_some)
+}
+
 fn is_linear_rgb(holder: &dyn PartialReflect, name: &str) -> bool {
     match holder.get_represented_type_info() {
         Some(TypeInfo::Struct(info)) => {
@@ -769,6 +802,34 @@ mod tests {
     #[reflect(Serialize, Deserialize)]
     struct Entries {
         entries: Vec<Entry>,
+    }
+
+    /// A region's control values say they come from the control map where the material names one (M6 K4),
+    /// and no other field does.
+    #[test]
+    fn a_region_s_control_values_follow_the_control_map() {
+        use sapphire_assets::material::{AnimeCharacterMaterial, CharacterRegion};
+
+        let field = |name: &str| {
+            PropertyPath::default()
+                .join(Step::Field("regions".to_owned()))
+                .join(Step::Index(1))
+                .join(Step::Field(name.to_owned()))
+        };
+        let mut material = AnimeCharacterMaterial {
+            regions: vec![CharacterRegion::default(); 2],
+            ..AnimeCharacterMaterial::default()
+        };
+        assert!(!said_by_control_map(&material, &field("shadow_bias")), "no map: the region's own");
+        material.control_map = Some(AssetId::from_bytes([5; 16]));
+        for name in ["specular_mask", "shadow_bias", "specular_threshold"] {
+            assert!(said_by_control_map(&material, &field(name)), "{name}");
+        }
+        assert!(!said_by_control_map(&material, &field("rim_width")));
+        assert!(!said_by_control_map(
+            &material,
+            &PropertyPath::default().join(Step::Field("control_map".to_owned()))
+        ));
     }
 
     /// A drag's frame makes the tree again at its object alone (M6 T12), and that's the tree made whole.

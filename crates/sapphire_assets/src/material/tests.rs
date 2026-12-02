@@ -326,7 +326,7 @@ fn cooked_materials_that_break_the_format_are_rejected() {
         let error = Material::read(&material.to_cooked().unwrap()).unwrap_err();
         assert!(expected(&error), "{error}");
     };
-    check(|m| m.params.push(0), |e| matches!(e, MaterialError::ParamsSize { found: 1745, .. }));
+    check(|m| m.params.push(0), |e| matches!(e, MaterialError::ParamsSize { found: 1873, .. }));
     check(
         |m| m.family = MaterialFamily::Sky,
         |e| matches!(e, MaterialError::ParamsSize { expected: 96, .. }),
@@ -375,7 +375,7 @@ fn swizzles_pack_two_slots_to_a_word() {
 #[test]
 fn gpu_blocks_have_their_documented_sizes() {
     let sizes = MaterialFamily::ALL.map(MaterialFamily::params_size);
-    assert_eq!(sizes, [1744, 144, 160, 96, 80]);
+    assert_eq!(sizes, [1872, 144, 160, 96, 80]);
     assert!(sizes.iter().all(|size| size % 16 == 0), "WGSL storage arrays stride by 16");
     assert_eq!(size_of::<AnimeCharacterRegion>(), 96);
     for family in MaterialFamily::ALL {
@@ -811,6 +811,57 @@ fn layers_pack_after_the_rim_settings_and_set_their_flags() {
     let dissolve = rim_regions + 8 * 16 + 5 * 16 + 8 * 64;
     assert_eq!(std::mem::offset_of!(AnimeCharacterParams, dissolve), dissolve);
     assert_eq!(material.material_flags(), MaterialFlags::OUTLINE | MaterialFlags::LAYERS, "the layers' bit");
+}
+
+/// The regions' control values (M6 K4): a vector a region after the dissolve's, each region's highlight mask,
+/// shadow bias and highlight threshold, by default the values the shader took without a map. Documents leave
+/// the defaults out and read them where they're missing, and a material cooked before them is refused with
+/// the way out.
+#[test]
+fn regions_carry_their_control_values_after_the_dissolve() {
+    let offset = std::mem::offset_of!(AnimeCharacterParams, control_regions);
+    assert_eq!(offset, std::mem::offset_of!(AnimeCharacterParams, dissolve) + 2 * 16, "after the dissolve's");
+    assert_eq!(offset + 8 * 16, size_of::<AnimeCharacterParams>(), "last in the block");
+    let swizzles = [Swizzle::IDENTITY; 8];
+    let params = AnimeCharacterMaterial::default().gpu_params(&swizzles);
+    assert_eq!(params.control_regions[0], [1.0, 0.5, 0.5, 0.0], "the shader's values without a map");
+    assert_eq!(params.control_regions[1], [0.0; 4], "unused regions stay zero");
+    let folded = CharacterRegion {
+        specular_mask: 0.2,
+        shadow_bias: 0.6,
+        specular_threshold: 0.4,
+        ..CharacterRegion::default()
+    };
+    let document = AnimeCharacterMaterial {
+        regions: vec![CharacterRegion::default(), folded],
+        ..AnimeCharacterMaterial::default()
+    };
+    let params = document.gpu_params(&swizzles);
+    assert_eq!(params.control_regions[..3], [[1.0, 0.5, 0.5, 0.0], [0.2, 0.6, 0.4, 0.0], [0.0; 4]]);
+
+    // The defaults aren't written, and a document without them reads them.
+    let text = to_ron(&AnimeCharacterMaterial::default()).unwrap();
+    for field in ["specular_mask", "shadow_bias", "specular_threshold", "control_fold"] {
+        assert!(!text.contains(field), "{field} in {text}");
+    }
+    let read: AnimeCharacterMaterial = from_ron(&text).unwrap();
+    assert_eq!(read, AnimeCharacterMaterial::default());
+    let opted_out = AnimeCharacterMaterial { control_fold: false, ..document.clone() };
+    let text = to_ron(&opted_out).unwrap();
+    assert!(text.contains("control_fold: false") && text.contains("shadow_bias: 0.6"), "{text}");
+    assert_eq!(from_ron::<AnimeCharacterMaterial>(&text).unwrap(), opted_out);
+    // Each is a fraction, as the map's channel was.
+    let mut wide = document.clone();
+    wide.regions[1].shadow_bias = 1.5;
+    let error = wide.validate().unwrap_err().to_string();
+    assert!(error.contains("regions[1].shadow_bias"), "{error}");
+
+    // A material cooked before them holds a shorter block: stale, and the error says to recook it.
+    let mut bytes = Material::from_document(&document, &swizzles).unwrap().to_cooked().unwrap();
+    bytes[16] = 12;
+    let error = Material::read(&bytes).unwrap_err();
+    assert!(matches!(error, MaterialError::Cooked(CookedError::Stale { found: 12, current: 13 })), "{error}");
+    assert!(error.to_string().contains("recook it"), "{error}");
 }
 
 #[test]

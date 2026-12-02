@@ -104,6 +104,11 @@ struct AnimeCharacterParams {
     dissolve: vec4<f32>,
     // rgb: the dissolve edge's glow × intensity.
     dissolve_edge: vec4<f32>,
+    // Per region (M6 K4), what the anime character shader takes without a control map, or with
+    // one the cook folded into these: x the highlight's mask, y the shadow bias, z the
+    // highlight's threshold (`CharacterRegion::specular_mask`, `shadow_bias`,
+    // `specular_threshold`).
+    control_regions: array<vec4<f32>, 8>,
 }
 
 // Texture slots (`AnimeCharacterMaterial::TEXTURE_SLOTS`).

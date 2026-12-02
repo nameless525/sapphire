@@ -588,6 +588,7 @@ fn compare(member: &AnimeCharacterMaterial, standing: &AnimeCharacterMaterial) -
         base_color_map,
         alpha,
         control_map,
+        control_fold: _,
         normal_map,
         light_split,
         diffuse,

@@ -5,7 +5,7 @@
 //!
 //! | Family | Document | GPU block | Texture slots | Shaders |
 //! |---|---|---|---|---|
-//! | Anime character | [`AnimeCharacterMaterial`] | [`AnimeCharacterParams`], 1584 B | base color, control, normal, ramp, face shadow, surface mask, matcap, expression | the anime character shader, its outlines and its eyes through hair (C1 grows it) |
+//! | Anime character | [`AnimeCharacterMaterial`] | [`AnimeCharacterParams`], 1872 B | base color, control, normal, ramp, face shadow, surface mask, matcap, expression | the anime character shader, its outlines and its eyes through hair (C1 grows it) |
 //! | Environment (stylized GGX) | [`EnvironmentMaterial`] | [`EnvironmentParams`], 144 B | base color, normal, mask, terminator band, emission | the environment shader (M1 W4), on meshes beside the anime character family |
 //! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 160 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
 //! | Sky | [`SkyMaterial`] | [`SkyParams`], 96 B | moon, stars, Milky Way, clouds, cirrus, nebula | the sky (W2), which reads the block on the CPU |
@@ -352,6 +352,10 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 13: the anime character family's regions carry their control values (M6 K4): a vector a
+    /// region after the dissolve's (the highlight's mask, the shadow bias, the highlight's
+    /// threshold), which the shader reads without a control map and the cook fills where it folds
+    /// one. Meshes bump with it: an importer's generated block grows.
     /// 12: the anime character family's see-through regions, glass and dissolve (M5 L11): each
     /// region's layers gain a vector (how much the dither leaves out, the glass's strength), the
     /// block two after them (the dissolve's noise scale and edge, the edge's glow), and `modes.x`
@@ -380,7 +384,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 13;
 }
 
 /// What one texture slot binds.

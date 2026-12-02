@@ -1019,8 +1019,7 @@ mod tests {
 
     /// The packages whose plan row names B9 among what it waits on but that no run here settles, each with why:
     /// what it reads is its own, or another package's.
-    const LEFT_OUT: [(&str, &str); 14] = [
-        ("P7", "its own half-precision spike"),
+    const LEFT_OUT: [(&str, &str); 13] = [
         ("X3", "the phone session"),
         ("Z1", "the exit run"),
         ("W3", "its own probe, added in its pull request"),
@@ -1120,6 +1119,26 @@ mod tests {
             probe.variants.iter().map(|variant| (variant.name.as_str(), variant.args.as_slice())).collect();
         let separate = ["--resolve-outputs".to_owned(), "separate".to_owned()];
         assert_eq!(arms, [("inline", &[][..]), ("separate", &separate[..])]);
+    }
+
+    /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on
+    /// the two phone tiers, the shipping frame against each half-precision arm.
+    #[test]
+    fn the_half_precision_probes_are_the_party_fight_and_the_fight_that_ships() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        for (name, unit) in [("half-precision", "party-kinds"), ("half-precision-ships", "fight-ships")] {
+            let (probe, base) = (probes.run(name).unwrap(), batch.run(unit).unwrap());
+            assert_eq!((&probe.args, probe.frames), (&base.args, base.frames), "{name}");
+            assert_eq!(probe.tiers, ["mobile-high", "mobile-low"], "{name}");
+            let arms: Vec<(&str, Vec<&str>)> = probe
+                .variants
+                .iter()
+                .map(|variant| (variant.name.as_str(), variant.args.iter().map(String::as_str).collect()))
+                .collect();
+            let arm = |name: &'static str| (name, vec!["--half-precision", name]);
+            assert_eq!(arms, [("off", vec![]), arm("upscaler"), arm("character"), arm("both")], "{name}");
+        }
     }
 
     /// M6 E1's probe is B5's fight that ships by its exact arguments too, on Desktop-Low and Mobile-Low (which culls

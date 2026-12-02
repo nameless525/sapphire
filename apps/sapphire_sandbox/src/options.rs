@@ -11,10 +11,10 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
-    CullingThresholds, DebugView, DrawRuns, EffectScale, FoliageSettings, HullShadow, InsetSettings,
-    LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
-    MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs, ShadowSettings, Upscaler, Weather,
-    Wind,
+    CullingThresholds, DebugView, DrawRuns, EffectScale, FoliageSettings, HalfPrecision, HullShadow,
+    InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
+    MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs, ShadowSettings,
+    Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -100,6 +100,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
   --character-prepass <how>      separate (two passes, before F4) or shared
+  --half-precision <arm>         off, upscaler, character or both: programs in half
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -713,6 +714,11 @@ pub(crate) struct Options {
     /// before M6 F7 (`RenderSettings::hold_scene`), so a timed run prices the hold; `on`, the default, holds the
     /// last frame drawn under the screen, the shipping frame.
     pub hold_off: bool,
+    /// `--half-precision off|upscaler|character|both` (`dev` builds): which programs build in half precision (M6 P7,
+    /// `RenderSettings::half_precision`) in place of the tier's, every tier's being `off`: the edge upscale, the
+    /// anime character's colour assembly, or both, on a device with `shader_f16`. `off` is the shipping frame, byte
+    /// for byte; the arms are for the timed sitting's kill lines and the goldens' comparison.
+    pub half_precision: Option<HalfPrecision>,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1252,6 +1258,7 @@ impl Options {
             measure_separate_prepasses: self.separate_prepasses,
             effects_view_test: !self.effects_view_test_off,
             hold_scene: !self.hold_off,
+            half_precision: self.half_precision.unwrap_or(tier.half_precision),
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -2181,6 +2188,19 @@ impl Options {
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
+                }
+                "--half-precision" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices programs in half precision against the shipping ones, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    let arm = value(name)?;
+                    options.half_precision =
+                        Some(HalfPrecision::ALL.into_iter().find(|arm_| arm_.name() == arm).ok_or_else(
+                            || format!("{name} expects off, upscaler, character or both, got {arm:?}"),
+                        )?);
                 }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
@@ -5639,11 +5659,11 @@ mod tests {
     }
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass` and E1's `--effects-view-test`) sets its one switch in a dev
-    /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test` and P7's `--half-precision`) sets
+    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 17] = [
+        let flags: [&[&str]; 18] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5661,6 +5681,7 @@ mod tests {
             &["--character-prepass", "separate"],
             &["--effects-view-test", "off"],
             &["--hold-under-menus", "off"],
+            &["--half-precision", "both"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5672,6 +5693,7 @@ mod tests {
                 && !plain.separate_prepasses
                 && !plain.effects_view_test_off
                 && !plain.hold_off
+                && plain.half_precision.is_none()
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5689,7 +5711,8 @@ mod tests {
                 + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
                 + usize::from(options.separate_prepasses)
                 + usize::from(options.effects_view_test_off)
-                + usize::from(options.hold_off);
+                + usize::from(options.hold_off)
+                + usize::from(options.half_precision.is_some());
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5737,6 +5760,18 @@ mod tests {
             );
             assert_eq!(outputs(&["--resolve-outputs=separate"]), ResolveOutputs::Separate);
             assert!(parse(&["--resolve-outputs", "copied"]).unwrap_err().contains("inline or separate"));
+            // M6 P7: each arm by its name, in place of the tier's; the tiers' own is off, and anything else refused.
+            let tier = RenderSettings::default();
+            assert_eq!(tier.half_precision, HalfPrecision::Off);
+            for arm in HalfPrecision::ALL {
+                let (options, _) = parse(&["--half-precision", arm.name()]).expect("an arm");
+                assert_eq!(options.render_settings_quietly(tier).half_precision, arm);
+            }
+            let (plain, _) = parse(&[]).expect("no flags");
+            assert_eq!(plain.render_settings_quietly(tier).half_precision, HalfPrecision::Off);
+            assert!(
+                parse(&["--half-precision", "half"]).unwrap_err().contains("upscaler, character or both")
+            );
         }
     }
 

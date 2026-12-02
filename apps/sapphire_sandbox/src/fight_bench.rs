@@ -74,8 +74,8 @@ use sapphire_platform::{AppInitError, CoreKind};
 use sapphire_render::graph::GpuTimings;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CHARACTER_PREPASS, DISTORTION_PASS, MAIN_PASS, MainDepth, PREPASSES, UI_PASS, ambient, post, shadows,
-    temporal, vfx,
+    CHARACTER_PREPASS, DISTORTION_PASS, HalfPrecision, MAIN_PASS, MainDepth, PREPASSES, UI_PASS, ambient,
+    post, shadows, temporal, vfx,
 };
 use sapphire_rhi::wgpu;
 use sapphire_time::{Stopwatch, TICK_HZ};
@@ -142,6 +142,9 @@ struct GpuTimes {
     post: Option<Duration>,
     vfx: Option<Duration>,
     ui: Option<Duration>,
+    /// The phones' edge upscale alone (M5 L14's EASU pass, `post::UPSCALE_EDGE_PASS`), not its sharpen, which
+    /// carries the interface on a phone's frame (M6 F1): M6 P7's spike is priced against it.
+    upscale: Option<Duration>,
     /// When the frame's GPU work started (`GpuTimings::start`), when its span reads: with [`Self::end`], what an
     /// overlapped phase's reading takes (M6 B7).
     start: Option<Duration>,
@@ -191,6 +194,8 @@ impl GpuTimes {
             // None on a phone's frame below scale 1, whose interface draws in the upscaler's sharpen pass (M6 F1);
             // a dev build's `--measure-unfolded-overlays` keeps its pass, for this row.
             ui: sum(&[UI_PASS]),
+            // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
+            upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             start: timings.every_timed_pass.then_some(timings.start).flatten(),
             end: timings.every_timed_pass.then(|| timings.end()).flatten(),
         }
@@ -290,6 +295,9 @@ struct Traced {
     /// Whether its main pass tested `Equal` against the scene prepass's depth (M5 D10, `--main-depth prepass`),
     /// which the renderer falls back from, saying nothing, where it can't (M6 B9: F5's probes read it).
     main_depth_from_prepass: bool,
+    /// Which programs the renderer built in half precision (M6 P7, `--half-precision`): the arm asked for, or off on a
+    /// device without `shader_f16`, so a timed run of an arm says it ran.
+    half_precision: HalfPrecision,
     gpu: GpuTimes,
     /// Post work of this submitted frame, used when its delayed timestamps arrive.
     bloom_chain: bool,
@@ -350,7 +358,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 43] = [
+const ROWS: [Row; 44] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -422,6 +430,8 @@ const ROWS: [Row; 43] = [
     gpu_row("gpu post under screen effects", |t| t.gpu.post.filter(|_| t.layers > 0), low(700, 2_500))
         .proposing(800, 1_200),
     gpu_row("gpu ui", |t| t.gpu.ui, low(300, 1_000)).proposing(200, 500),
+    // The phones' edge upscale alone (M6 P7's spike): §3.3 has no row for it, so it is read and judged on nothing.
+    gpu_row("gpu upscale", |t| t.gpu.upscale, UNBUDGETED),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),
@@ -1075,6 +1085,7 @@ impl Run<'_> {
             post_first_use: stats.post.first_use_builds,
             draws: stats.draws,
             main_depth_from_prepass: stats.main_depth == MainDepth::FromPrepass,
+            half_precision: stats.half_precision,
             gpu: GpuTimes::default(),
             bloom_chain: stats.post.bloom_chain,
             bloom_levels: self.bloom_levels,
@@ -1207,6 +1218,7 @@ fn report(run: &Run<'_>, options: &Options, (width, height): (u32, u32), rate: u
             timed_frames = frames().filter(|frame| frame.gpu.timed).count(),
             post_first_use = frames().map(|frame| frame.post_first_use).max().unwrap_or(0),
             main_depth_prepass = frames().filter(|frame| frame.main_depth_from_prepass).count(),
+            half_precision = frames().next_back().map_or(HalfPrecision::Off, |frame| frame.half_precision).name(),
             mix_us_p50 = format_args!(
                 "{:.1}",
                 spread(frames().map(|frame| (frame.mix, frame.tick))).map_or(0.0, |spread| micros(spread.p50))
@@ -1590,6 +1602,7 @@ mod tests {
             post_first_use: 0,
             draws: 0,
             main_depth_from_prepass: false,
+            half_precision: HalfPrecision::Off,
             gpu: GpuTimes::default(),
             bloom_chain: false,
             bloom_levels: 0,
@@ -1673,6 +1686,7 @@ mod tests {
                                 || arg.starts_with("--character-prepass")
                                 || arg.starts_with("--effects-view-test")
                                 || arg.starts_with("--hold-under-menus")
+                                || arg.starts_with("--half-precision")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

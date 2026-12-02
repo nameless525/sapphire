@@ -645,6 +645,12 @@
 //!   is put back under the screens, and nothing of the world's is recorded after; or the world is drawn under it
 //!   every frame (`off`, the path before F7). The hold's first frame is the same to the byte, so a timed pair
 //!   prices what the held frames skip.
+//! - `--half-precision off|upscaler|character|both`: which programs build in half precision (M6 P7's arms), in
+//!   place of the tier's (every tier's is `off`): the phones' edge upscale (`upscaler`, the spike), the anime
+//!   character's colour assembly (`character`, the prototype) or both, on a device with `shader_f16`; elsewhere
+//!   every arm is `off`, with a warning. `off` is the shipping frame, byte for byte. The fight bench's `fight phase`
+//!   line gives `half_precision`, the arm the renderer took. The arms move pixels by a code value or so: they are
+//!   for the timed sitting's kill lines (`bench/probes.ron`'s `half-precision`) and the goldens' comparison.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxFrame, VfxShape, VfxSprite};
+use sapphire_look::{VfxFrame, VfxShape, VfxSprite, VfxStats};
 use sapphire_time::Stopwatch;
 
 use crate::curve::Curve;
 use crate::document::MAX_RATE;
 use crate::{
-    Effect, EffectId, EffectLibrary, EmitterDesc, Facing, Light, MAX_EMITTERS, Motion, OwnerId, OwnerSteps,
-    Placement, Shape, Sim, Source, Spawn, TrailCore, TrailDesc, VfxBudget, VfxWorld,
+    Effect, EffectHandle, EffectId, EffectLibrary, EmitterDesc, Facing, Light, MAX_EMITTERS, Motion, OwnerId,
+    OwnerSteps, Placement, Shape, Sim, Source, Spawn, TrailCore, TrailDesc, VfxBudget, VfxWorld,
 };
 
 mod events;
@@ -983,6 +983,26 @@ fn bad_sockets_are_ignored() {
     assert!(frame_of(&mut world).ribbon_points.is_empty(), "one sample draws no strip");
 }
 
+/// A new budget (a tier's change) ends every effect, and no handle given before it names an effect started after,
+/// in a slot of the same place or one a smaller budget dropped and a larger made again (M6 N9).
+#[test]
+fn a_new_budget_invalidates_every_handle_given_before_it() {
+    let budget = VfxBudget { max_effects: 3, ..VfxBudget::DESKTOP_LOW };
+    let mut world = world_of(vec![burst(4)], budget);
+    let spawn =
+        |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    let before: Vec<EffectHandle> = (0..3).map(|_| spawn(&mut world)).collect();
+    world.set_budget(VfxBudget { max_effects: 1, ..budget });
+    let between = spawn(&mut world);
+    world.set_budget(budget);
+    let after: Vec<EffectHandle> = (0..3).map(|_| spawn(&mut world)).collect();
+    for handle in before.iter().chain([&between]) {
+        assert!(!world.is_playing(*handle), "{handle:?} names nothing after the change");
+        assert!(!after.contains(handle), "{handle:?} is none of the new");
+    }
+    assert!(after.iter().all(|&handle| world.is_playing(handle)));
+}
+
 #[test]
 fn starting_over_matches_a_fresh_world_and_invalidates_handles() {
     let budget = VfxBudget { max_effects: 3, max_particles: 8, ..VfxBudget::DESKTOP_LOW };
@@ -1158,7 +1178,62 @@ fn a_stateless_emitter_moves_no_cpu_spark() {
     assert_eq!(stats.particles as usize, alone.len());
     let (after, stats) = sprites(vec![effect("motes", vec![motes()]), effect("sparks", vec![sparks()])]);
     assert_eq!(after, alone, "after an effect of stateless emitters");
-    assert_eq!(stats.effects, 1, "the stateless effect has nothing for the CPU to play");
+    assert_eq!(stats.effects, 2, "the stateless effect keeps its place while its motes may show (M6 N9)");
+}
+
+/// M6 N9, N8a's note: an effect of stateless emitters keeps its place until nothing of it can show, which the GPU
+/// draws it for: its delay, its births' end and its longest life; stopped early, its stop and its longest life; an
+/// endless one until it's stopped, then its longest life. One beside a CPU emitter waits for both.
+#[test]
+fn a_stateless_effect_lasts_until_its_last_particle_could() {
+    let motes = |spawn| EmitterDesc { sim: Sim::Stateless, delay: 0.25, ..dots("motes", spawn) };
+    let effect = |name: &str, emitters| Effect {
+        name: name.to_owned(),
+        emitters,
+        trail: None,
+        mark: false,
+        meshes: Vec::new(),
+        decals: Vec::new(),
+    };
+    let rate = motes(Spawn::Rate { per_second: 30.0, duration: 0.5 });
+    let endless = motes(Spawn::Rate { per_second: 30.0, duration: 0.0 });
+    let sparks = dots("sparks", Spawn::Burst { count: 4 });
+    let library = vec![
+        effect("rate", vec![rate.clone()]),
+        effect("endless", vec![endless]),
+        effect("mixed", vec![rate, EmitterDesc { lifetime: (2.5, 2.5), ..sparks }]),
+    ];
+    // The ticks an effect spawned at tick 0 and stopped at `stop`, if it is, plays for.
+    let lasts = |name: &str, stop: Option<u32>| {
+        let mut world = world_of(library.clone(), VfxBudget::DESKTOP_HIGH);
+        let id = world.library().find(name).expect("an effect");
+        let handle = world.spawn(id, OwnerId::WORLD, Placement::default()).expect("spawned");
+        for tick in 1..=600 {
+            if stop == Some(tick) {
+                world.stop(handle);
+            }
+            world.advance(&ALL_RUN);
+            if !world.is_playing(handle) {
+                return Some(tick);
+            }
+        }
+        None
+    };
+    // Its delay, 15 ticks, its half second of births, 30, and its longest life, 60.
+    assert!(
+        lasts("rate", None).is_some_and(|ticks| (104..=106).contains(&ticks)),
+        "{:?}",
+        lasts("rate", None)
+    );
+    // Stopped 10 ticks after its births began: then its longest life.
+    let early = lasts("rate", Some(25)).expect("it ends");
+    assert!((84..=86).contains(&early), "{early}");
+    assert_eq!(lasts("endless", None), None, "an endless one plays on");
+    let stopped = lasts("endless", Some(200)).expect("it ends once stopped");
+    assert!((259..=261).contains(&stopped), "{stopped}");
+    // Beside sparks living 2.5 s, the sparks last longer: the effect ends with them.
+    let mixed = lasts("mixed", None).expect("it ends");
+    assert!(mixed >= 145, "{mixed}");
 }
 
 /// M6 N8a's sources on the CPU: each births its particles within its shape, turned by the placement.
@@ -1278,4 +1353,79 @@ fn each_effects_bound_holds_what_it_draws_and_none_of_anothers() {
         }
     }
     assert!(held.iter().all(|&held| held > 0), "every kind of thing drawn: {held:?}");
+}
+
+/// M6 N9: two worlds write one frame, combat's then the world's own appended after it, and the frame is the two
+/// frames each writes alone, end to end: the second's bounds after the first's, each thing owned by its own effect's
+/// bound, so the renderer culls each world's effects as it would alone. The first's stats stay the frame's, the
+/// second's caps are its own, and a list the first left without owners stays without them.
+#[test]
+fn a_second_world_appends_its_effects_owned_by_its_own_bounds() {
+    let library = EffectLibrary::default_effects();
+    let count = library.effects().len() as u16;
+    let play = |offset: f32, owner: OwnerId| {
+        let mut world = VfxWorld::new(EffectLibrary::default_effects(), VfxBudget::WORLD_DESKTOP_HIGH, 11);
+        let handles: Vec<_> = (0..count)
+            .filter_map(|index| {
+                let at = Vec3::new(f32::from(index) * 100.0, 0.0, offset);
+                Some((world.spawn(EffectId(index), owner, Placement::at(at))?, at))
+            })
+            .collect();
+        (world, handles)
+    };
+    let (mut combat, combat_handles) = play(0.0, OwnerId(1));
+    let (mut ambience, world_handles) = play(500.0, OwnerId::WORLD);
+    let (mut together, mut alone) = (VfxFrame::default(), VfxFrame::default());
+    for tick in 0..30 {
+        for (world, handles) in [(&mut combat, &combat_handles), (&mut ambience, &world_handles)] {
+            world.advance(&ALL_RUN);
+            for (handle, at) in handles {
+                let swing = Vec3::new(tick as f32 * 0.05, 0.0, 0.0);
+                world.sample_trail(*handle, *at + swing, *at + swing + Vec3::Y, 0.0);
+            }
+        }
+        combat.write_frame(&mut together, 0.5);
+        let stats = together.stats;
+        let own = ambience.append_frame(&mut together, 0.5);
+        assert_eq!(together.stats, stats, "the frame's stats are the first writer's");
+        combat.write_frame(&mut alone, 0.5);
+        let first = alone.clone();
+        ambience.write_frame(&mut alone, 0.5);
+        let second = alone.clone();
+        // Its drop counters ran on through both writes, so what it holds and what it wrote are compared.
+        let wrote = |stats: VfxStats| {
+            let VfxStats { effects, particles, ribbons, ribbon_points, meshes, decals, distortions, .. } =
+                stats;
+            [effects, particles, ribbons, ribbon_points, meshes, decals, distortions]
+        };
+        assert_eq!(wrote(own), wrote(second.stats), "the second world's stats are what it wrote alone");
+        assert_eq!(together.effects, [&first.effects[..], &second.effects[..]].concat(), "tick {tick}");
+        assert_eq!(together.sprites, [&first.sprites[..], &second.sprites[..]].concat());
+        assert_eq!(together.ribbon_points, [&first.ribbon_points[..], &second.ribbon_points[..]].concat());
+        assert_eq!(together.meshes, [&first.meshes[..], &second.meshes[..]].concat());
+        assert_eq!(together.decals, [&first.decals[..], &second.decals[..]].concat());
+        assert_eq!(together.distortions, [&first.distortions[..], &second.distortions[..]].concat());
+        let offset = first.effects.len() as u16;
+        let shifted = |owners: &[u16]| owners.iter().map(|owner| owner + offset).collect::<Vec<u16>>();
+        let (both, one, two) = (&together.owners, &first.owners, &second.owners);
+        assert_eq!(both.sprites, [&one.sprites[..], &shifted(&two.sprites)[..]].concat());
+        assert_eq!(both.ribbon_points, [&one.ribbon_points[..], &shifted(&two.ribbon_points)[..]].concat());
+        assert_eq!(both.meshes, [&one.meshes[..], &shifted(&two.meshes)[..]].concat());
+        assert_eq!(both.decals, [&one.decals[..], &shifted(&two.decals)[..]].concat());
+        assert_eq!(both.distortions, [&one.distortions[..], &shifted(&two.distortions)[..]].concat());
+        if tick > 4 {
+            assert!(
+                !two.sprites.is_empty() && !one.ribbon_points.is_empty() && !two.ribbon_points.is_empty()
+            );
+        }
+    }
+    // A first writer that left its sprites without owners: the list stays short of them, so nothing of it is
+    // culled by the second world's bounds.
+    combat.write_frame(&mut together, 0.5);
+    together.owners.sprites.clear();
+    let unowned = together.sprites.len();
+    ambience.append_frame(&mut together, 0.5);
+    assert!(unowned > 0 && together.sprites.len() > unowned);
+    assert_eq!(together.owners.sprites.len(), together.sprites.len() - unowned, "still short of the list");
+    assert_eq!(sapphire_look::VfxOwners::of(&together.owners.sprites, together.sprites.len()), None);
 }

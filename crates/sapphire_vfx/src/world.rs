@@ -115,6 +115,8 @@ struct Slot {
     step: f32,
     /// No more emission or samples; it ends when what it holds has.
     stopped: bool,
+    /// Its age when it was stopped, which a stateless emitter's last particle is counted from (M6 N9).
+    stopped_at: f32,
     /// Live particles it spawned.
     particles: u32,
     emitters: [EmitterState; MAX_EMITTERS],
@@ -149,6 +151,7 @@ impl Slot {
             age: 0.0,
             step: 0.0,
             stopped: false,
+            stopped_at: 0.0,
             particles: 0,
             emitters: [EmitterState::default(); MAX_EMITTERS],
             trail: None,
@@ -213,6 +216,9 @@ pub struct VfxWorld {
     /// Marks spawned so far (M4 A5, [`Effect::mark`]): their streams, apart from the others'.
     marks: u64,
     slots: Vec<Slot>,
+    /// The generation its slots started at: 0, or past every one a handle was given before the last
+    /// [`Self::set_budget`], so none of those names an effect started since (M6 N9).
+    first_generation: u32,
     /// Slots not in use, the next last.
     free_slots: Vec<u16>,
     /// Slots in use, in the order their effects started: what a cap keeps of equal priority, whichever slot an
@@ -255,6 +261,7 @@ impl VfxWorld {
             spawned: 0,
             marks: 0,
             slots: vec![Slot::new(); usize::from(effects)],
+            first_generation: 0,
             free_slots: (0..effects).rev().collect(),
             by_age: Vec::with_capacity(usize::from(effects)),
             particles: Vec::with_capacity(budget.max_particles as usize),
@@ -282,15 +289,22 @@ impl VfxWorld {
     }
 
     /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: every
-    /// effect playing ends, as with [`Self::clear`], and the seeded sequence goes on. Allocates, so a game calls
-    /// it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
+    /// effect playing ends, as with [`Self::clear`], and the seeded sequence goes on. Old handles stay invalid, as
+    /// after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever slots
+    /// there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
+    /// calls it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
     pub fn set_budget(&mut self, budget: VfxBudget) {
         if budget == self.budget {
             return;
         }
-        let fresh = Self::new(self.library.clone(), budget, self.seed);
+        let given = self.slots.iter().map(|slot| slot.generation).fold(self.first_generation, u32::max);
+        let first_generation = given.wrapping_add(1);
+        let mut fresh = Self::new(self.library.clone(), budget, self.seed);
+        for slot in &mut fresh.slots {
+            slot.generation = first_generation;
+        }
         let (spawned, marks, wind) = (self.spawned, self.marks, self.wind);
-        *self = Self { spawned, marks, wind, ..fresh };
+        *self = Self { spawned, marks, wind, first_generation, ..fresh };
     }
 
     /// Replaces the effects (a reload), ending every effect playing: their places in the library
@@ -478,14 +492,24 @@ impl VfxWorld {
     /// Stops `handle`'s effect: no more emission or samples, and it ends when its particles and its
     /// trail have.
     pub fn stop(&mut self, handle: EffectHandle) {
-        if let Some(slot) = self.slot_mut(handle) {
+        if let Some(slot) = self.slot_mut(handle)
+            && !slot.stopped
+        {
             slot.stopped = true;
+            slot.stopped_at = slot.age;
         }
     }
 
     /// Whether `handle`'s effect still plays.
     pub fn is_playing(&self, handle: EffectHandle) -> bool {
         self.slot(handle).is_some()
+    }
+
+    /// Whether another effect would find a place: one spawned with none is dropped, and counted
+    /// (`VfxStats::dropped_effects`). What waits for room asks first, so it's counted once (M6 N9).
+    #[must_use]
+    pub fn has_room(&self) -> bool {
+        !self.free_slots.is_empty()
     }
 
     /// Adds a sample of the two sockets to `handle`'s trail: `base` the blade's base, say, and `tip`
@@ -780,7 +804,8 @@ impl VfxWorld {
                 // Without one: an effect whose trail didn't fit plays out as if it had none.
                 None => slot.stopped || emitters_done(effect, slot, &links[usize::from(slot.effect)]),
             } && meshes_done(effect, slot)
-                && decals_done(effect, slot, budget);
+                && decals_done(effect, slot, budget)
+                && stateless_done(effect, slot);
             if !done {
                 continue;
             }
@@ -808,14 +833,38 @@ impl VfxWorld {
     /// once `frame` has held as much.
     pub fn write_frame(&mut self, frame: &mut VfxFrame, alpha: f32) {
         profiling::scope!("VfxWorld::write_frame");
+        frame.clear();
+        frame.stats = self.write_after(frame, alpha);
+    }
+
+    /// As [`Self::write_frame`], after what another world has written to `frame` this frame, which it keeps (M6 N9:
+    /// the world's own effects after combat's): its bounds go after the frame's [`VfxFrame::effects`] and its things
+    /// after the frame's, each owned by its own bound's place, so the renderer culls both worlds' effects as it would
+    /// each alone (M6 E1). A list the first writer left without owners stays without them, drawn whole, as it was.
+    /// Its caps are its own budget's, whatever the frame held. Leaves [`VfxFrame::stats`] the first writer's, and
+    /// returns its own: what it holds, and what it appended this frame. Allocates nothing once `frame` has held as
+    /// much.
+    pub fn append_frame(&mut self, frame: &mut VfxFrame, alpha: f32) -> VfxStats {
+        profiling::scope!("VfxWorld::append_frame");
+        // Nothing playing leaves the frame as it was, without passing over the first writer's bounds again.
+        if self.by_age.is_empty() && self.particles.is_empty() {
+            return self.stats();
+        }
+        self.write_after(frame, alpha)
+    }
+
+    /// Writes this world's things after what `frame` holds, its bounds after the frame's, and returns its stats.
+    fn write_after(&mut self, frame: &mut VfxFrame, alpha: f32) -> VfxStats {
         // Written so that NaN draws the previous state, as `presented_ticks` does.
         let unplayed = 1.0 - if alpha >= 0.0 { alpha.min(1.0) } else { 0.0 };
-        frame.clear();
-        // One bound a live effect, in the order they started (M6 E1): what each draws below is owned by its place.
+        let first = Written::of(frame);
+        // One bound a live effect, in the order they started (M6 E1), after any the frame holds: what each draws
+        // below is owned by its place. The budgets keep the places of two worlds' effects far under `u16::MAX`.
+        let base = frame.effects.len();
         for (place, &index) in self.by_age.iter().enumerate() {
-            self.slots[usize::from(index)].drawn = place as u16;
+            self.slots[usize::from(index)].drawn = (base + place) as u16;
         }
-        frame.effects.resize(self.by_age.len(), VfxBound::EMPTY);
+        frame.effects.resize(base + self.by_age.len(), VfxBound::EMPTY);
         frame.sprites.reserve(self.particles.len());
         frame.owners.sprites.reserve(self.particles.len());
         for particle in &self.particles {
@@ -834,30 +883,34 @@ impl VfxWorld {
             };
             let index = usize::from(trail);
             let start = index * MAX_TRAIL_SAMPLES;
+            let before = frame.ribbon_points.len();
             let drawn = write_ribbon(
                 desc,
                 self.rings[index],
                 &self.samples[start..start + MAX_TRAIL_SAMPLES],
                 slot.age - unplayed * slot.step,
-                self.budget,
+                (self.budget, first.ribbon_points),
                 &mut frame.ribbon_points,
                 &mut self.dropped_ribbon_points,
             );
-            frame.owners.ribbon_points.resize(frame.ribbon_points.len(), slot.drawn);
+            // One owner a point it wrote, so a list another writer left without owners stays short of them.
+            let wrote = frame.ribbon_points.len() - before;
+            frame.owners.ribbon_points.extend(std::iter::repeat_n(slot.drawn, wrote));
             ribbons += u32::from(drawn);
         }
         self.write_meshes(frame, unplayed);
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
         frame.bound_effects();
-        frame.stats = VfxStats {
+        let wrote = Written::of(frame).since(first);
+        VfxStats {
             ribbons,
-            ribbon_points: frame.ribbon_points.len() as u32,
-            meshes: frame.meshes.len() as u32,
-            decals: frame.decals.len() as u32,
-            distortions: frame.distortions.len() as u32,
+            ribbon_points: wrote.ribbon_points as u32,
+            meshes: wrote.meshes as u32,
+            decals: wrote.decals as u32,
+            distortions: wrote.distortions as u32,
             ..self.stats()
-        };
+        }
     }
 
     /// The live effects' mesh layers, by the budget: past [`VfxBudget::max_meshes`] the highest priority
@@ -1082,6 +1135,35 @@ fn owed_particles(emitter: &EmitterDesc, state: &mut EmitterState, age: f32, ste
     }
 }
 
+/// How many of each thing a frame holds: what a world appends after another's is the difference (M6 N9).
+#[derive(Clone, Copy)]
+struct Written {
+    ribbon_points: usize,
+    meshes: usize,
+    decals: usize,
+    distortions: usize,
+}
+
+impl Written {
+    fn of(frame: &VfxFrame) -> Self {
+        Self {
+            ribbon_points: frame.ribbon_points.len(),
+            meshes: frame.meshes.len(),
+            decals: frame.decals.len(),
+            distortions: frame.distortions.len(),
+        }
+    }
+
+    fn since(self, first: Self) -> Self {
+        Self {
+            ribbon_points: self.ribbon_points - first.ribbon_points,
+            meshes: self.meshes - first.meshes,
+            decals: self.decals - first.decals,
+            distortions: self.distortions - first.distortions,
+        }
+    }
+}
+
 /// The live slots in the order their effects started, the oldest first: [`VfxWorld`]'s `by_age` over its slots.
 #[derive(Clone, Copy)]
 struct ByAge<'a> {
@@ -1169,7 +1251,19 @@ fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
     effect.meshes.iter().all(|layer| slot.age >= layer.end())
 }
 
-/// Whether every emitter of `effect` has nothing left to emit.
+/// Whether every stateless emitter of `effect` (M6 N8a) can show nothing more: its effect keeps its place until its
+/// delay, its births' end or its stop and its longest life have gone by (M6 N9), what the GPU draws it for. An
+/// endless one plays until it's stopped. Allocates nothing.
+fn stateless_done(effect: &Effect, slot: &Slot) -> bool {
+    let stopped = slot.stopped.then_some(slot.stopped_at);
+    effect
+        .emitters
+        .iter()
+        .filter_map(EmitterDesc::stateless)
+        .all(|form| form.last_age(stopped).is_some_and(|last| slot.age >= last))
+}
+
+/// Whether every CPU emitter of `effect` has nothing left to emit.
 fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
     effect.emitters.iter().zip(&slot.emitters).enumerate().all(|(place, (emitter, state))| {
         match emitter.spawn {
@@ -1327,15 +1421,15 @@ fn sprite(particle: &Particle, emitter: &EmitterDesc, behind: f32, floor: Option
 }
 
 /// Appends the strip of a trail's samples up to the effect's `age` to `points`, smoothed between them,
-/// its look by each point's age then, as far as the budget's cap leaves room: a ribbon over it loses its
-/// oldest stretches. A frame that falls between two samples ends the strip there, on the spline the next
-/// frame will draw, so the head stays with the blade. Returns whether it drew.
+/// its look by each point's age then, as far as the budget's cap leaves room past `first`, where this world's
+/// points begin: a ribbon over it loses its oldest stretches. A frame that falls between two samples ends the strip
+/// there, on the spline the next frame will draw, so the head stays with the blade. Returns whether it drew.
 fn write_ribbon(
     desc: &TrailDesc,
     ring: TrailRing,
     samples: &[TrailSample],
     age: f32,
-    budget: VfxBudget,
+    (budget, first): (VfxBudget, usize),
     points: &mut Vec<VfxRibbonPoint>,
     dropped: &mut u64,
 ) -> bool {
@@ -1360,7 +1454,7 @@ fn write_ribbon(
     }
     let subdivisions = budget.trail_subdivisions.max(1) as usize;
     let wanted = stretches * subdivisions + 1;
-    let room = (budget.max_ribbon_points as usize).saturating_sub(points.len());
+    let room = (budget.max_ribbon_points as usize).saturating_sub(points.len() - first);
     if room < 2 {
         *dropped += wanted as u64;
         return false;

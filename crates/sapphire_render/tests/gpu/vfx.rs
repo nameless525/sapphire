@@ -1022,9 +1022,11 @@ fn a_frame_with_no_effects_builds_nothing() {
 }
 
 /// Writes `effects` into `frame` as `sapphire_vfx` does (M6 E1): each effect's sprites and ribbon points owned by
-/// its place, and each bound round its own.
+/// its place, and each bound round its own. After what the frame holds, as a second world appends its own after the
+/// first's (M6 N9): its places after the first's.
 fn owned(frame: &mut VfxFrame, effects: &[(&[VfxSprite], &[VfxRibbonPoint])]) {
-    for (place, (sprites, points)) in effects.iter().enumerate() {
+    for (sprites, points) in effects {
+        let place = frame.effects.len();
         frame.effects.push(VfxBound::EMPTY);
         frame.sprites.extend_from_slice(sprites);
         frame.owners.sprites.extend(sprites.iter().map(|_| place as u16));
@@ -1108,6 +1110,40 @@ fn an_effect_partly_in_view_draws_whole() {
         assert_eq!(kept.pixels, whole.pixels, "{path}: the frame without the test");
         let (wall, at_edge) = (kept.linear((0, SIDE / 2)), kept.linear((SIDE - 1, SIDE / 2)));
         assert!(at_edge.x > wall.x + 0.1, "{path}: the edge's light, {at_edge} over {wall}");
+    }
+}
+
+/// M6 N9: one frame from two worlds, combat's written first and the world's appended after it, as `VfxWorld`'s
+/// `append_frame` does, its places after combat's. An on-screen combat effect beside an off-screen world effect (a
+/// sprite and a trail, both beside the view) draws as combat's alone, byte for byte, the world's culled; and the
+/// other way about, an off-screen combat effect beside an on-screen world effect draws as the world's alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_off_screen_world_effect_and_an_on_screen_combat_effect_draw_as_each_alone() {
+    let on_screen = [dot(Vec3::new(0.0, 0.0, -4.0), 0.5, Vec3::new(0.6, 0.3, 0.1))];
+    let beside = [dot(Vec3::new(12.0, 0.0, -4.0), 1.0, Vec3::ONE)];
+    // At 4 m the view's side is at x = 4: the trail runs from 11 to 13, wholly past it, as one box with the sprite.
+    let trail = strip(-4.0, Vec3::ONE, Vec3::ONE).map(|mut point| {
+        point.base.x += 12.0;
+        point.tip.x += 12.0;
+        point
+    });
+    let off_screen: (&[VfxSprite], &[VfxRibbonPoint]) = (&beside, &trail);
+    let shown: (&[VfxSprite], &[VfxRibbonPoint]) = (&on_screen, &[]);
+    for (path, settings) in paths() {
+        for (combat, world, alone) in [(shown, off_screen, shown), (off_screen, shown, shown)] {
+            let [mut by_itself, mut tested, _] = view_test_harnesses(settings);
+            let expected = by_itself.render(|packet| owned(&mut packet.vfx, &[alone]));
+            let both = tested.render(|packet| {
+                owned(&mut packet.vfx, &[combat]);
+                owned(&mut packet.vfx, &[world]);
+                assert_eq!(packet.vfx.effects.len(), 2, "{path}: a bound each, the world's after combat's");
+            });
+            let stats = tested.renderer.stats().vfx;
+            assert_eq!((stats.effects_tested, stats.effects_culled), (2, 1), "{path}");
+            assert_eq!((stats.sprites, stats.ribbon_points), (1, 0), "{path}: the one in view alone");
+            assert_eq!(both.pixels, expected.pixels, "{path}: as the one in view would draw alone");
+        }
     }
 }
 

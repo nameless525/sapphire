@@ -469,6 +469,21 @@ impl StatelessEmitter {
         self.timing[2] <= 0.0
     }
 
+    /// The age by which an instance stopped at `stopped`, or never, holds its last particle (M6 N9, N8a's note): its
+    /// delay, then its births' end or its stop, whichever comes first, and the longest life after that. `None` while
+    /// an endless one plays on. What keeps an instance's place in its world until nothing of it can show.
+    #[must_use]
+    pub fn last_age(&self, stopped: Option<f32>) -> Option<f32> {
+        let [_, _, end, delay] = self.timing;
+        let births = match (end > 0.0, stopped) {
+            (true, Some(stop)) => end.min(stop - delay),
+            (true, None) => end,
+            (false, Some(stop)) => stop - delay,
+            (false, None) => return None,
+        };
+        Some(delay + births.max(0.0) + self.lifetime_speed[1])
+    }
+
     /// An instance's age, `age` seconds of its owner's clock, and the age it was `stopped` at if it was, as
     /// `f32`s it can carry for good ([`StatelessInstance::at_age`], [`StatelessInstance::stopped_at`]).
     ///

@@ -6,7 +6,8 @@
 //! lies along Z. Flat faces carry hard normals, so a bevel catches the light as a clean band, and every
 //! triangle's UVs lie in one cell of a row of [`CELLS`] swatches, as the warrior's do, so a part's cell
 //! says what it is and V runs down its gradient. V follows the blade's length, which lets its gradient
-//! run from hilt to tip.
+//! run from hilt to tip. Each vertex carries its part's material ID as `_MATERIAL_ID`, the ID its cell
+//! paints in the control map (M6 K4).
 
 use glam::Vec3;
 use sapphire_assets::character_maps::{MaterialId, ilm};
@@ -100,6 +101,7 @@ impl Builder {
             self.geometry.positions.push(corner.to_array());
             self.geometry.normals.push(normal.to_array());
             self.geometry.uvs.push(uv(part, corner.y));
+            self.geometry.material_ids.push(f32::from(part.id().get()));
         }
         for index in 1..corners.len() as u32 - 1 {
             self.geometry.indices.extend([first, first + index, first + index + 1]);
@@ -387,6 +389,10 @@ mod tests {
         for triangle in mesh.indices.as_chunks::<3>().0 {
             let parts = triangle.map(|index| part_at(mesh.vertices[index as usize].uv[0]));
             assert!(parts.iter().all(|&part| part == parts[0]), "a triangle across {parts:?}");
+        }
+        // Each vertex's material ID is its part's, the control map's under its UV (M6 K4).
+        for vertex in &mesh.vertices {
+            assert_eq!(vertex.flags.material_id(), part_at(vertex.uv[0]).id(), "{:?}", vertex.uv);
         }
         assert!(mesh.indices.len() / 3 < 300, "{} triangles", mesh.indices.len() / 3);
     }

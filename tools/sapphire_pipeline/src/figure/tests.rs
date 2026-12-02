@@ -135,6 +135,11 @@ fn the_model_imports_with_its_skeleton_at_rest() {
     }
     let names: Vec<&str> = mesh.materials.iter().map(|slot| slot.name.as_str()).collect();
     assert_eq!(names, ["small"]);
+    // Each vertex's material ID is its region's cell, the ID the control map paints under its UV (M6 K4).
+    for vertex in &mesh.vertices {
+        let cell = (vertex.uv[0] * figure.regions.len() as f32) as u8;
+        assert_eq!(vertex.flags.material_id().get(), cell, "{:?}", vertex.uv);
+    }
 }
 
 #[test]

@@ -5,7 +5,9 @@
 //! within themselves (each vertex's normal is the area-weighted sum of its faces') unless `faceted`;
 //! the ends of a shell and the sides of a slab always shade flat, as a cut edge does. Every triangle's
 //! UVs lie in its region's cell of its material's maps: U at the cell's middle, or across the cell
-//! where the figure's maps unwrap it, and V down the cell as the spec says.
+//! where the figure's maps unwrap it, and V down the cell as the spec says. Every vertex carries its
+//! region's cell as its `_MATERIAL_ID`, the ID the control map's alpha paints there (M6 K4), so a
+//! material whose control map the cook folds away still shades each region as its own.
 
 use std::f32::consts::TAU;
 
@@ -720,6 +722,7 @@ pub(crate) fn build(figure: &Figure) -> Result<Built, FigureError> {
                 geometry.positions.push(position.to_array());
                 geometry.normals.push(flip(normal).to_array());
                 geometry.uvs.push([u, v.clamp(0.002, 0.998)]);
+                geometry.material_ids.push(cell);
                 influence_set.joints.push(joint);
                 influence_set.weights.push(weight);
             }

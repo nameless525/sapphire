@@ -55,7 +55,8 @@
 //!   enemy uses KayKit's (`hips`, `upperarm.l`, `handslot.r`, ...), so the pack's clips retarget onto
 //!   it by sidecar and anything that finds the warrior's joints by name finds these.
 //! - **Regions,** at most [`MAX_REGIONS`] a material, are a material's regions in order: a region's
-//!   index among its material's is its material ID. Each paints a cell of its material's maps.
+//!   index among its material's is its material ID. Each paints a cell of its material's maps, and
+//!   its shapes' vertices carry the ID as `_MATERIAL_ID` (M6 K4).
 //! - **Shapes** each belong to one region and are skinned to the `bones` they name ([`Shape`]).
 //!   `mirror` adds a copy across X with `.l` and `.r` swapped in its bones' names. A bone ending in
 //!   `*` names every joint whose name starts with what comes before it.

@@ -16,6 +16,7 @@ use game_ui::menus::{
 };
 use game_ui::screen::{ScreenStack, StackSetup};
 use sapphire_assets::AssetId;
+use sapphire_assets::ui::UiDocument;
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueWalk, DialogueWorld, EffectId};
 use sapphire_platform::{AppInitError, Timestamp};
 use sapphire_render::Renderer;
@@ -99,6 +100,10 @@ pub struct ScreenOptions {
     /// The title's version label (0.1.0): this build's, `v0.1.0`, or `--ui-version`'s, which a golden pins so
     /// it stays still when the version moves. A menu's model shows it; empty shows none.
     pub version: String,
+    /// `--ui-under <screen>[,<screen>…]`: the game's screens under it, the bottom first, each on its kind's
+    /// sample, as the game opens one from another (M6 F7: `--ui-game graphics --ui-under pause,settings` is
+    /// three deep, for the hold's probe).
+    pub under: Vec<String>,
 }
 
 /// `--ui-text`'s size, by its name in the settings (`normal`, `large`, `larger`).
@@ -158,7 +163,15 @@ impl ScreenOptions {
             subtitle: None,
             fight_lines: false,
             version: crate::options::build_version().label(),
+            under: Vec::new(),
         }
+    }
+
+    /// Whether it holds the scene under it (M6 F7): a modal screen, as its row in the game's `screens` says, which
+    /// the game shows over a paused fight. The boot screen isn't a menu.
+    #[must_use]
+    pub fn holds(&self, screens: &MenuDocument) -> bool {
+        screens.screens.iter().any(|screen| screen.name == self.screen && screen.modal)
     }
 
     /// Its document and the model it reads, from the game's `screens`, which have to have it. `--ui-dialogue`
@@ -197,13 +210,61 @@ impl ScreenOptions {
             return Ok((stack, false));
         }
         let (id, model) = self.find(screens).map_err(AppInitError::msg)?;
-        let assets = content.load_screens(&[id], renderer, gpu)?;
+        let under = self.under(screens).map_err(AppInitError::msg)?;
+        let ids: Vec<AssetId> = under.iter().map(|&(id, _)| id).chain([id]).collect();
+        let mut assets = content.load_screens(&ids, renderer, gpu)?;
         let inset =
             assets.documents.iter().any(|document| document.nodes.iter().any(|node| node.inset.is_some()));
         let walks = self.walks().map_err(AppInitError::msg)?;
         let dialogue = walks.map(|id| content.load_dialogue(id, renderer, gpu)).transpose()?;
-        let stack = self.stack(assets, atlas, dialogue.as_deref(), model).map_err(AppInitError::msg)?;
+        let below =
+            assets.documents.drain(..under.len()).zip(under.iter().map(|&(_, model)| model)).collect();
+        let mut stack = self.stack(assets, atlas, dialogue.as_deref(), model).map_err(AppInitError::msg)?;
+        self.put_under(&mut stack, below).map_err(AppInitError::msg)?;
         Ok((stack, inset))
+    }
+
+    /// `--ui-under`'s screens, the bottom first: each one's document and the model it reads.
+    fn under(&self, screens: &MenuDocument) -> Result<Vec<(AssetId, ScreenModel)>, String> {
+        let found = |name: &String| {
+            let screen = screens.screens.iter().find(|screen| screen.name == *name);
+            let screen = screen.ok_or_else(|| {
+                format!("--ui-under: `{name}` isn't one of the game's screens: {}", screens.names())
+            })?;
+            Ok((screen.document, screen.model))
+        };
+        self.under.iter().map(found).collect()
+    }
+
+    /// Stands `below`, `--ui-under`'s documents and models, the bottom first, under the rest of `stack`, each
+    /// on its kind's sample and opened at the clock's start, but over a plain backdrop (`--ui-plain`).
+    fn put_under(
+        &self,
+        stack: &mut ScreenStack,
+        below: Vec<(UiDocument, ScreenModel)>,
+    ) -> Result<(), String> {
+        let start = Timestamp::from_nanos(0);
+        let plain = usize::from(self.plain);
+        for (at, (document, model)) in below.into_iter().enumerate() {
+            let model = self.sample(model);
+            stack
+                .insert_at(plain + at, &document, model, start)
+                .map_err(|error| format!("--ui-under: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// `model`'s sample, as these flags show it: a menu says what text size it's drawn at, and the build's
+    /// version, as the app hands it.
+    fn sample(&self, model: ScreenModel) -> Box<dyn PartialReflect> {
+        if model != ScreenModel::Menu {
+            return model.sample();
+        }
+        let settings = PlayerSettings { text_size: self.text, ..PlayerSettings::default() };
+        let mut menu = MenuModel::of(&settings, true, false, true);
+        menu.version.clone_from(&self.version);
+        menu.shows_version = !self.version.is_empty();
+        Box::new(menu)
     }
 
     /// The cooked dialogue it walks, if any, which `Content::load_dialogue` gives. Fails for a name the
@@ -240,15 +301,7 @@ impl ScreenOptions {
                     hud.follow_subtitle_look(subtitles);
                     Box::new(hud)
                 }
-                // A menu says what text size it's drawn at, and the build's version, as the app hands it.
-                None if model == ScreenModel::Menu => {
-                    let settings = PlayerSettings { text_size: self.text, ..PlayerSettings::default() };
-                    let mut menu = MenuModel::of(&settings, true, false, true);
-                    menu.version.clone_from(&self.version);
-                    menu.shows_version = !self.version.is_empty();
-                    Box::new(menu)
-                }
-                None => model.sample(),
+                None => self.sample(model),
             },
         };
         self.stack_on(assets, atlas, model)

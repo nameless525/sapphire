@@ -1110,6 +1110,36 @@
                 timed: false,
                 settles: ["J7", "J7b"],
             ),
+            // F7: the scene held under modal screens (`on`, the default: the frame the pause first drew is put back
+            // under the screens and nothing of the world is recorded) against the world drawn under them every frame
+            // (`off`, the path before F7; `--hold-under-menus`, `dev` builds alone), on B5's fight that ships by its
+            // exact arguments with the pause open for the whole run: one screen deep, and three (graphics over
+            // settings over pause, `--ui-under`). The shipped screens' roots are translucent, so every screen draws
+            // either way and the arms differ by the world's passes alone. F7's kill line reads `gpu frame`'s p50, p95
+            // and worst, on and off, at each depth.
+            (
+                name: "hold-under-menus",
+                about: "the fight that ships under the pause, one and three screens deep, the scene held against drawn",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-low", "desktop-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "one-on", args: ["--ui-game", "pause"]),
+                    (name: "one-off", args: ["--ui-game", "pause", "--hold-under-menus", "off"]),
+                    (name: "three-on", args: ["--ui-game", "graphics", "--ui-under", "pause,settings"]),
+                    (
+                        name: "three-off",
+                        args: ["--ui-game", "graphics", "--ui-under", "pause,settings", "--hold-under-menus", "off"],
+                    ),
+                ],
+                rows: ["cpu frame", "gpu frame", "gpu ui", "render"],
+                settles: ["F7"],
+            ),
         ],
     ),
 )

@@ -500,6 +500,7 @@ impl App for SandboxApp {
             let (stack, inset) =
                 shown.load(&screens, &mut content, &mut renderer.renderer, &device.gpu, atlas)?;
             show.screen = Some(stack);
+            show.screen_holds = shown.holds(&screens);
             if inset {
                 scene.spawn_showcase(scene.character(), 0);
             }

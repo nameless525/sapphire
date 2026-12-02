@@ -709,6 +709,10 @@ pub(crate) struct Options {
     /// before M6 E1 (`RenderSettings::effects_view_test`), so a timed run prices the test and the skip it makes;
     /// `on`, the default, is the shipping frame. The frame is the same to the byte either way.
     pub effects_view_test_off: bool,
+    /// `--hold-under-menus on|off` (`dev` builds): `off` draws the world under a modal screen every frame, as
+    /// before M6 F7 (`RenderSettings::hold_scene`), so a timed run prices the hold; `on`, the default, holds the
+    /// last frame drawn under the screen, the shipping frame.
+    pub hold_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1247,6 +1251,7 @@ impl Options {
             resolve_outputs: self.resolve_outputs,
             measure_separate_prepasses: self.separate_prepasses,
             effects_view_test: !self.effects_view_test_off,
+            hold_scene: !self.hold_off,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
                 supersample: self.inset_supersample.unwrap_or(tier.inset.supersample),
@@ -1306,6 +1311,7 @@ impl Options {
         let mut hud_paused = false;
         let mut hud_energy = None;
         let (mut ui_game, mut ui_time, mut ui_walk) = (None, None, Vec::new());
+        let mut ui_under: Vec<String> = Vec::new();
         let (mut ui_locale, mut ui_scale, mut ui_pseudo) = (None, None, false);
         let (mut ui_turn, mut ui_spin, mut ui_dialogue) = (None, None, None);
         let (mut ui_text, mut ui_subtitle) = (None, None);
@@ -1600,6 +1606,14 @@ impl Options {
                 }
                 // Which screens there are is the content's menus document's, read when the screen loads.
                 "--ui-game" => ui_game = Some(value("--ui-game")?),
+                // Which screens there are is the content's menus document's too.
+                "--ui-under" => {
+                    let names = value("--ui-under")?;
+                    ui_under = names.split(',').map(str::to_owned).collect();
+                    if ui_under.iter().any(String::is_empty) {
+                        return Err(format!("--ui-under expects <screen>[,<screen>...], got {names:?}"));
+                    }
+                }
                 "--ui-turn" => {
                     let across: f32 = number(&value("--ui-turn")?, "--ui-turn")?;
                     if !across.is_finite() {
@@ -2155,6 +2169,19 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
+                "--hold-under-menus" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the scene held under a modal screen against it drawn, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.hold_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
                         "on" => true,
@@ -2492,10 +2519,11 @@ impl Options {
             || ui_spin.is_some()
             || ui_dialogue.is_some()
             || ui_text.is_some()
-            || ui_subtitle.is_some();
+            || ui_subtitle.is_some()
+            || !ui_under.is_empty();
         if ui_game.is_none() && companions {
             return Err("--ui-locale, --ui-scale, --ui-pseudo, --ui-plain, --ui-time, --ui-walk, --ui-turn, --ui-spin, \
-                        --ui-dialogue, --ui-text and --ui-subtitle need --ui-game"
+                        --ui-dialogue, --ui-text, --ui-subtitle and --ui-under need --ui-game"
                 .to_owned());
         }
         options.ui_screen = ui_game.map(|screen| {
@@ -2514,6 +2542,7 @@ impl Options {
                 subtitle: ui_subtitle.as_ref().map(|(subtitles, _)| subtitles.clone()),
                 fight_lines: ui_subtitle.as_ref().is_some_and(|(_, fight)| *fight),
                 version: options.ui_version.clone().unwrap_or(shown.version),
+                under: ui_under,
                 ..shown
             }
         });
@@ -4201,8 +4230,17 @@ mod tests {
         let (options, _) = parse(&["--ui-game", "character", "--ui-turn", "0.25"]).unwrap();
         let shown = ScreenOptions { turn: 0.25, ..ScreenOptions::of("character") };
         assert_eq!(options.ui_screen, Some(shown));
+        // Screens under the shown one, the bottom first (M6 F7's probe, three deep).
+        let (options, _) = parse(&["--ui-game", "graphics", "--ui-under", "pause,settings"]).unwrap();
+        let shown = ScreenOptions {
+            under: vec!["pause".to_owned(), "settings".to_owned()],
+            ..ScreenOptions::of("graphics")
+        };
+        assert_eq!(options.ui_screen, Some(shown));
         for args in [
             &["--ui-locale", "ja"][..],
+            &["--ui-under", "pause"],
+            &["--ui-game", "graphics", "--ui-under", "pause,"],
             &["--ui-turn", "0.5"],
             &["--ui-game", "character", "--ui-turn", "inf"],
             &["--ui-scale", "2"],
@@ -5605,7 +5643,7 @@ mod tests {
     /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 16] = [
+        let flags: [&[&str]; 17] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5622,6 +5660,7 @@ mod tests {
             &["--resolve-outputs", "separate"],
             &["--character-prepass", "separate"],
             &["--effects-view-test", "off"],
+            &["--hold-under-menus", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5632,6 +5671,7 @@ mod tests {
                 && plain.resolve_outputs == ResolveOutputs::Inline
                 && !plain.separate_prepasses
                 && !plain.effects_view_test_off
+                && !plain.hold_off
         );
         for flag in flags {
             let parsed = parse(flag);
@@ -5648,7 +5688,8 @@ mod tests {
                 + usize::from(options.measure_unfolded_overlays)
                 + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
                 + usize::from(options.separate_prepasses)
-                + usize::from(options.effects_view_test_off);
+                + usize::from(options.effects_view_test_off)
+                + usize::from(options.hold_off);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5661,6 +5702,12 @@ mod tests {
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");
+            // M6 F7: `on`, the shipping hold, is the default; off draws the world under a modal screen.
+            assert!(!parse(&["--hold-under-menus", "on"]).expect("on").0.hold_off);
+            assert!(parse(&["--hold-under-menus", "some"]).unwrap_err().contains("on or off"));
+            let (options, _) = parse(&["--hold-under-menus=off"]).expect("off");
+            assert!(!options.render_settings_quietly(RenderSettings::default()).hold_scene);
+            assert!(RenderSettings::default().hold_scene, "on by default");
         }
         if cfg!(feature = "dev") {
             let switches = |args: &[&str]| parse(args).expect("good arguments").0.character_switches;

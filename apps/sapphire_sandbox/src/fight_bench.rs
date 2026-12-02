@@ -1672,6 +1672,7 @@ mod tests {
                                 || arg.starts_with("--resolve-outputs")
                                 || arg.starts_with("--character-prepass")
                                 || arg.starts_with("--effects-view-test")
+                                || arg.starts_with("--hold-under-menus")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

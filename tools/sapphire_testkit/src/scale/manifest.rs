@@ -1137,6 +1137,24 @@ mod tests {
         assert_eq!(arms, [("on", &[][..]), ("off", &off[..])]);
     }
 
+    /// M6 F7's probe is B5's fight that ships by its exact arguments too, under the pause one screen deep and three,
+    /// each with the scene held against drawn, on the two tiers its kill line names.
+    #[test]
+    fn the_hold_under_menus_probe_is_the_fight_that_ships_under_the_pause() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, ships) = (probes.run("hold-under-menus").unwrap(), batch.run("fight-ships").unwrap());
+        assert_eq!((&probe.args, probe.frames), (&ships.args, ships.frames));
+        assert_eq!(probe.tiers, ["mobile-low", "desktop-high"]);
+        let names: Vec<&str> = probe.variants.iter().map(|variant| variant.name.as_str()).collect();
+        assert_eq!(names, ["one-on", "one-off", "three-on", "three-off"]);
+        for variant in &probe.variants {
+            let off = variant.args.windows(2).any(|pair| pair == ["--hold-under-menus", "off"]);
+            assert_eq!(off, variant.name.ends_with("off"), "{}", variant.name);
+            assert_eq!(variant.args.iter().any(|arg| arg == "--ui-under"), variant.name.starts_with("three"));
+        }
+    }
+
     /// Each probe of the party fight or the district's stands on the batch's unit by its exact arguments, so its
     /// base arm is the batch's row: `party-kinds` and `district-fight`, at night with the probes pinned off.
     #[test]

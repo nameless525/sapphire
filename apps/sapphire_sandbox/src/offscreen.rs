@@ -653,8 +653,13 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         // Last of what stands, so `--view` holds whatever framing the scene chose.
         options.apply_to(scene).map_err(AppInitError::msg)?;
         let show = &mut **show;
-        let ShownFight { fight: Fight { show: fight, .. }, hud: shown_hud, screen: shown_screen, .. } =
-            &mut *show;
+        let ShownFight {
+            fight: Fight { show: fight, .. },
+            hud: shown_hud,
+            screen: shown_screen,
+            screen_holds,
+            ..
+        } = &mut *show;
         if let Some(vfx) = options.vfx {
             scene.play_vfx(vfx, sapphire_stage::vfx::budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
@@ -688,6 +693,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             let atlas = shown_hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
             let (stack, inset) = shown.load(&screens, content, renderer, gpu, atlas)?;
             *shown_screen = Some(stack);
+            *screen_holds = shown.holds(&screens);
             if inset {
                 scene.spawn_showcase(scene.character(), 0);
             }

@@ -233,7 +233,9 @@
 //!   sample (M3 Q2b, Z5e); with no name, the Lantern Ward guide's. `--ui-text normal|large|larger` sets the
 //!   player's text size, and `--ui-subtitle <size>:<background>` (`small` to `larger`, `off` to `solid`),
 //!   with `--ui-game hud`, has the sample say a cutscene's line in subtitles of that look (M4 A2), or with
-//!   `:fight` after it two of a fight's voice lines at once, stacked (M4 A8).
+//!   `:fight` after it two of a fight's voice lines at once, stacked (M4 A8). `--ui-under <screen>[,<screen>...]`
+//!   opens those screens under it, the bottom first, each on its sample, as the game stacks settings over the
+//!   pause (M6 F7's probe, three deep).
 //! - `--hud fixed|live`: the combat HUD (`hud.rs`, M2 I2) over whatever the scene draws. `fixed` is
 //!   one frozen frame on a made-up clock, a hit landing with both thumbs down, as the `hud-*` golden
 //!   scenes capture it; `live` runs the touch zones on real touches, with a stand-in for gameplay,
@@ -638,6 +640,11 @@
 //!   default and the shipping frame, M6 E1), and a frame whose effects all miss it has no pass after the resolve
 //!   and no display frame, or every effect draws wherever it is (`off`, the path before E1). The frame is the same
 //!   to the byte, so a timed pair prices the test and the skip.
+//! - `--hold-under-menus on|off`: whether a modal screen over the scene (`--ui-game` naming one, which a fight's
+//!   pause is) holds the scene under it (`on`, the default and the shipping frame, M6 F7): the frame it first drew
+//!   is put back under the screens, and nothing of the world's is recorded after; or the world is drawn under it
+//!   every frame (`off`, the path before F7). The hold's first frame is the same to the byte, so a timed pair
+//!   prices what the held frames skip.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

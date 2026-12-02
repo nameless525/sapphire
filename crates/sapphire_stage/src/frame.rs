@@ -904,6 +904,8 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.renderer.set_debug_view(debug_view);
         self.renderer.set_cull_pose(self.cull_pose);
         self.renderer.set_color_vision(sapphire_render::color_vision::COLOR_VISION.get());
+        // So a frame held under a modal screen after a resize or a rotation draws whole (M6 F7).
+        self.renderer.set_target_size((width, height));
         if self.capture_textures != CaptureTextures::Stream {
             // It waits for reads by design, as no game frame does: aside from play (exit test 2's count).
             let _aside = sapphire_core::frame_loads::Aside::begin();

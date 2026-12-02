@@ -189,6 +189,8 @@ impl Renderer {
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
+        // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
+        self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
         self.sky.share_default_material(&next.sky);
         // Made by the first frame that shows one again: they're a development build's.

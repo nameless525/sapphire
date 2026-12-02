@@ -64,6 +64,14 @@ pub trait SceneShow {
     /// Draws its interface over a frame of `size`, once the frame's characters are listed.
     fn draw_interface(&mut self, _size: (u32, u32), _list: &mut UiDrawList) {}
 
+    /// Whether the frame it just drew an interface for holds the scene under it (M6 F7,
+    /// [`FramePacket::hold_scene`](sapphire_render::FramePacket::hold_scene)): asked after
+    /// [`Self::draw_interface`], so a screen opened or closed there counts. A game holds while a modal screen is
+    /// up over a paused fight, where nothing but ambient motion would move.
+    fn holds_scene(&self) -> bool {
+        false
+    }
+
     /// Hands `visit` each 3D inset its interface just drew (M3 U6), for [`Scene::frame_packet`] to shoot its
     /// showcases into ([`crate::showcase`]). A show that draws insets also declares
     /// [`PipelineInventory::insets`].

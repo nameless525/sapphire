@@ -7,7 +7,8 @@
 //! # A frame with no UI costs nothing
 //!
 //! Nothing here exists until a frame's list has quads and something for them to read: no pipeline,
-//! texture or buffer, and no pass in the graph. The first such frame builds the one pipeline, on the calling thread,
+//! texture or buffer, and no pass in the graph. The first such frame builds its pipelines (the quads' and, with
+//! the scene's hold armed, the held frame's: M6 F7, "The held frame" below), on the calling thread,
 //! as a new material variant's are, unless a load's inventory declared it (M3 K1), and uploads the atlas; those stay. A frame with an empty list
 //! after that adds no pass either. `tests/gpu/ui.rs` holds both by counting pipelines.
 //!
@@ -96,8 +97,19 @@
 //! warm-up declares nothing more for it. One stays on the GPU while anything but this renderer holds
 //! its [`Arc`], so a title that comes and goes uploads once, and goes once its face is let go.
 //!
+//! # The held frame
+//!
+//! Under a modal screen the renderer can hold the scene (M6 F7, the `held` module): the frame post drew last,
+//! kept in a texture of the target's format, which this pass puts back whole, with no blending, before its
+//! quads, in place of loading what the frame drew. A second pipeline from the same program (`vs_held`,
+//! `fs_held`), built beside the quads' where the renderer may hold ([`RenderSettings::hold_scene`]), so a
+//! held frame builds nothing. The quads blend over it as over a load, so a held frame is the frame it holds
+//! under this frame's interface, to the bit.
+//!
 //! `ui.wgsl` is a program of its own ([`ShaderFile::Ui`](crate::ShaderFile::Ui)): an edit rebuilds
-//! the one pipeline, once built, on the layout it had (`shader_builds`).
+//! its pipelines, once built, on the layouts they had (`shader_builds`).
+//!
+//! [`RenderSettings::hold_scene`]: crate::RenderSettings::hold_scene
 
 use std::collections::BTreeMap;
 use std::mem::size_of;
@@ -278,7 +290,8 @@ pub struct UiStats {
     pub quads: u32,
     /// Quads the last prepared frame left out, past what a buffer holds.
     pub quads_over_limit: u32,
-    /// Pipelines built: 0 until a frame draws quads, then 1.
+    /// Pipelines built: 0 until a frame draws quads, then 1, and 2 where the held frame's is built with it
+    /// (M6 F7).
     pub pipelines: u32,
     /// The atlas's size on the GPU, its one level.
     pub atlas_bytes: u64,
@@ -362,6 +375,8 @@ struct UiDraw {
 struct Built {
     pipeline: wgpu::RenderPipeline,
     pipeline_layout: wgpu::PipelineLayout,
+    /// What puts the held frame back (M6 F7), where the renderer may hold one.
+    held: Option<HeldPipeline>,
     group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
@@ -377,11 +392,28 @@ struct Built {
     fields: Vec<AtlasOnGpu>,
 }
 
+/// The held frame's pipeline and what it reads: one texture, its group 0 (`ui.wgsl`'s `ui_held`).
+#[derive(Debug)]
+struct HeldPipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::PipelineLayout,
+    group_layout: wgpu::BindGroupLayout,
+}
+
+/// The pipelines new sources rebuild ([`Ui::rebuild`]): the quads', and the held frame's where it's built.
+#[derive(Debug)]
+pub(crate) struct UiPipelines {
+    quads: wgpu::RenderPipeline,
+    held: Option<wgpu::RenderPipeline>,
+}
+
 /// The interface's GPU half. See the module docs.
 #[derive(Debug)]
 pub(crate) struct Ui {
     device: wgpu::Device,
     color_format: wgpu::TextureFormat,
+    /// Whether the held frame's pipeline is built with the quads' (M6 F7).
+    holds: bool,
     builds: PipelineBuilds,
     labels: bool,
     built: Option<Box<Built>>,
@@ -421,15 +453,19 @@ impl UiUploads<'_> {
 }
 
 impl Ui {
+    /// The interface for a target of `color_format`, building the held frame's pipeline with its own where it
+    /// `holds` (M6 F7).
     pub(crate) fn new(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
+        holds: bool,
         builds: PipelineBuilds,
         labels: bool,
     ) -> Self {
         Self {
             device: device.clone(),
             color_format,
+            holds,
             builds,
             labels,
             built: None,
@@ -466,9 +502,9 @@ impl Ui {
         }
     }
 
-    /// Builds the pipeline and what it reads unless they're built: a prewarm's, or the first list that draws or
-    /// uploads a glyph page. Atlas quads and glyph pages draw through this one pipeline, so there's nothing else
-    /// to declare for either.
+    /// Builds the pipelines and what they read unless they're built: a prewarm's, or the first list that draws or
+    /// uploads a glyph page. Atlas quads and glyph pages draw through the quads' pipeline, so there's nothing else
+    /// to declare for either; the held frame's (M6 F7) is built with it where the hold is armed.
     pub(crate) fn build(&mut self, sources: &ShaderSources) {
         if self.built.is_some() {
             return;
@@ -490,8 +526,8 @@ impl Ui {
     /// Takes in what a warm-up made, unless it was made meanwhile.
     pub(crate) fn adopt(&mut self, warmed: WarmedUi) {
         if self.built.is_none() {
+            self.stats.pipelines = 1 + u32::from(warmed.0.held.is_some());
             self.built = Some(warmed.0);
-            self.stats.pipelines = 1;
         }
     }
 
@@ -500,6 +536,7 @@ impl Ui {
             device: self.device.clone(),
             labels: self.labels,
             color_format: self.color_format,
+            holds: self.holds,
             builds: self.builds.clone(),
             max_bytes: self.max_bytes,
         }
@@ -511,6 +548,7 @@ struct UiMaker {
     device: wgpu::Device,
     labels: bool,
     color_format: wgpu::TextureFormat,
+    holds: bool,
     builds: PipelineBuilds,
     max_bytes: u64,
 }
@@ -573,6 +611,28 @@ impl UiMaker {
             immediate_size: 0,
         });
         let pipeline = build_pipeline(device, &pipeline_layout, maker.color_format, &maker.builds, sources);
+        let held = maker.holds.then(|| {
+            let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: maker.labels.then_some(HELD_LABEL),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: maker.labels.then_some(HELD_LABEL),
+                bind_group_layouts: &[Some(&group_layout)],
+                immediate_size: 0,
+            });
+            let pipeline = build_held_pipeline(device, &layout, maker.color_format, &maker.builds, sources);
+            HeldPipeline { pipeline, layout, group_layout }
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: maker.labels.then_some("ui"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -596,6 +656,7 @@ impl UiMaker {
         WarmedUi(Box::new(Built {
             pipeline,
             pipeline_layout,
+            held,
             group_layout,
             sampler,
             uniforms,
@@ -759,17 +820,25 @@ impl Ui {
     /// What draws this frame's interface over a target of `size` pixels, if it draws: in a pass of its own
     /// ([`UiOverlay::record`]) or at the end of the frame's last ([`Overlays`](crate::overlays::Overlays)).
     /// Inset runs read `pictures`: by inset, its group ([`Self::picture_group`]) and its picture in the graph.
-    /// Its draws count in `counter`, if there is one, a quad of two triangles each.
+    /// Its draws count in `counter`, if there is one, a quad of two triangles each. Over a held frame
+    /// (`held`, M6 F7: its group, [`Self::held_group`], and its texture in the graph) it draws whether or not
+    /// it has quads, and puts the held frame back first, in place of what the target holds.
     pub(crate) fn overlay<'f>(
         &'f self,
         size: (u32, u32),
         pictures: [Option<UiPicture<'f>>; MAX_INSETS],
         counter: Option<&'f Counter>,
+        held: Option<UiHeld<'f>>,
     ) -> Option<UiOverlay<'f>> {
-        let built = self.built.as_deref().filter(|_| !self.quads.is_empty())?;
+        let built = self.built.as_deref()?;
+        let held = held.filter(|_| built.held.is_some());
+        if held.is_none() && self.quads.is_empty() {
+            return None;
+        }
         Some(UiOverlay {
             built,
-            draws: &self.draws,
+            held,
+            draws: if self.quads.is_empty() { &[] } else { &self.draws },
             // A mask is in points, a scissor in the target's pixels.
             viewport: self.uniforms.points_to_clip.map(|to_clip| 2.0 / to_clip),
             size,
@@ -779,12 +848,31 @@ impl Ui {
         })
     }
 
-    /// The pipeline to build from new sources (shader hot reload, off the frame thread:
-    /// `shader_builds`), if it was built, for [`Self::set_pipeline`].
-    pub(crate) fn rebuild(&self) -> Option<Step<wgpu::RenderPipeline>> {
-        let layout = self.built.as_ref()?.pipeline_layout.clone();
+    /// A group reading `frame`, the held frame's texture (M6 F7), for [`Self::overlay`]: `None` unless the
+    /// held frame's pipeline is built.
+    pub(crate) fn held_group(&self, frame: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
+        let held = self.built.as_deref()?.held.as_ref()?;
+        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: self.labels.then_some(HELD_LABEL),
+            layout: &held.group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(frame),
+            }],
+        }))
+    }
+
+    /// The pipelines to build from new sources (shader hot reload, off the frame thread:
+    /// `shader_builds`), if they were built, for [`Self::set_pipelines`].
+    pub(crate) fn rebuild(&self) -> Option<Step<UiPipelines>> {
+        let built = self.built.as_ref()?;
+        let layout = built.pipeline_layout.clone();
+        let held = built.held.as_ref().map(|held| held.layout.clone());
         let (device, format, builds) = (self.device.clone(), self.color_format, self.builds.clone());
-        Some(Box::new(move |sources, _| build_pipeline(&device, &layout, format, &builds, sources)))
+        Some(Box::new(move |sources, _| UiPipelines {
+            quads: build_pipeline(&device, &layout, format, &builds, sources),
+            held: held.map(|layout| build_held_pipeline(&device, &layout, format, &builds, sources)),
+        }))
     }
 
     /// Whether the pipeline is built: with the first frame that draws quads.
@@ -792,9 +880,17 @@ impl Ui {
         self.built.is_some()
     }
 
-    pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
+    /// Whether the held frame's pipeline is built (M6 F7): with the quads', where the renderer may hold.
+    pub(crate) fn holds(&self) -> bool {
+        self.built.as_ref().is_some_and(|built| built.held.is_some())
+    }
+
+    pub(crate) fn set_pipelines(&mut self, pipelines: UiPipelines) {
         if let Some(built) = &mut self.built {
-            built.pipeline = pipeline;
+            built.pipeline = pipelines.quads;
+            if let (Some(held), Some(pipeline)) = (&mut built.held, pipelines.held) {
+                held.pipeline = pipeline;
+            }
         }
     }
 
@@ -856,6 +952,49 @@ fn build_pipeline(
         },
     )
 }
+
+/// The held frame's pipeline (M6 F7): one triangle over the target, unblended, every channel written.
+fn build_held_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    builds: &PipelineBuilds,
+    sources: &ShaderSources,
+) -> wgpu::RenderPipeline {
+    let module = shaders::module(device, Program::Ui, sources);
+    builds.render(
+        device,
+        PipelineFamily::Ui,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(HELD_LABEL),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_held"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_held"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: builds.cache(),
+        },
+    )
+}
+
+/// The held frame's pipeline, group and layouts, by name.
+const HELD_LABEL: &str = "ui held frame";
 
 /// The most bytes of quads a frame can draw: a buffer, bound whole for storage.
 fn max_quad_bytes(limits: &wgpu::Limits) -> u64 {
@@ -1020,6 +1159,8 @@ fn scissor_of(mask: [f32; 4], viewport: [f32; 2], size: (u32, u32)) -> [u32; 4] 
 /// The interface's draws over one frame ([`Ui::overlay`]).
 pub(crate) struct UiOverlay<'f> {
     built: &'f Built,
+    /// The held frame it puts back first (M6 F7).
+    held: Option<UiHeld<'f>>,
     draws: &'f [UiDraw],
     /// The list's viewport, in points.
     viewport: [f32; 2],
@@ -1031,16 +1172,27 @@ pub(crate) struct UiOverlay<'f> {
 }
 
 impl<'f> UiOverlay<'f> {
-    /// The insets' pictures it reads, which the pass it draws in declares.
+    /// The textures it reads besides the target, which the pass it draws in declares: the insets' pictures and
+    /// the held frame.
     pub(crate) fn reads(&self) -> impl Iterator<Item = TextureId> + '_ {
-        self.pictures.iter().flatten().map(|picture| picture.texture)
+        let pictures = self.pictures.iter().flatten().map(|picture| picture.texture);
+        pictures.chain(self.held.map(|held| held.texture))
     }
 
-    /// Adds its pass over `target`, which keeps what's there and blends over it.
+    /// Adds its pass over `target`, which keeps what's there and blends over it; or, over a held frame, which
+    /// it puts back in place of what's there.
     pub(crate) fn record(self, graph: &mut FrameGraph<'f>, target: TextureId) {
-        let mut pass = graph.add_pass(UI_PASS).read(target);
-        for picture in self.reads() {
-            pass = pass.read(picture);
+        let mut pass = graph.add_pass(UI_PASS);
+        // What the target holds is the frame's, unless the held frame is put back over the whole of it.
+        let load = match self.held {
+            Some(_) => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+            None => {
+                pass = pass.read(target);
+                wgpu::LoadOp::Load
+            }
+        };
+        for texture in self.reads() {
+            pass = pass.read(texture);
         }
         pass.write(target).record(move |ctx| {
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1049,7 +1201,7 @@ impl<'f> UiOverlay<'f> {
                     view: ctx.view(target),
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 timestamp_writes: ctx.timestamp_writes(),
                 ..Default::default()
@@ -1060,11 +1212,24 @@ impl<'f> UiOverlay<'f> {
 
     /// Draws into `pass`, over whatever it drew before, and leaves its scissor on the whole target.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let Self { built, draws, viewport, size, ref pictures, counter, .. } = *self;
+        let Self { built, held, draws, viewport, size, ref pictures, counter, .. } = *self;
+        let mut counts = PassCounts::default();
+        if let (Some(held), Some(pipeline)) = (held, &built.held) {
+            pass.set_pipeline(&pipeline.pipeline);
+            pass.set_bind_group(0, held.group, &[]);
+            pass.draw(0..3, 0..1);
+            // One call of one triangle, counted as every call is (M6 B4).
+            counts = PassCounts::fullscreen();
+        }
+        if draws.is_empty() {
+            if let Some(counter) = counter {
+                counter.add(&counts);
+            }
+            return;
+        }
         pass.set_pipeline(&built.pipeline);
         pass.set_bind_group(1, &built.quads_group, &[]);
         let mut scissor = None;
-        let mut counts = PassCounts::default();
         for draw in draws {
             let wanted = draw.mask.map(|mask| scissor_of(mask, viewport, size));
             if wanted != scissor {
@@ -1101,6 +1266,14 @@ impl<'f> UiOverlay<'f> {
             counter.add(&counts);
         }
     }
+}
+
+/// The held frame (M6 F7), as [`Ui::overlay`] reads it: its group ([`Ui::held_group`]) and its texture in the
+/// graph.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UiHeld<'f> {
+    pub group: &'f wgpu::BindGroup,
+    pub texture: TextureId,
 }
 
 /// An inset's picture, as [`Ui::overlay`] reads it.
@@ -1338,8 +1511,13 @@ mod tests {
 
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        let mut ui =
-            Ui::new(gpu.device(), wgpu::TextureFormat::Rgba8UnormSrgb, PipelineBuilds::new(None), false);
+        let mut ui = Ui::new(
+            gpu.device(),
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            false,
+            PipelineBuilds::new(None),
+            false,
+        );
         ui.limit_quads(4);
         let atlas =
             UiAtlas { width: 1, height: 1, spread: 6.0, format: UiFieldFormat::Single, texels: vec![255] };

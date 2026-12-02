@@ -105,7 +105,7 @@ impl GraphExecutor {
     /// device gives it no staging buffer.
     pub fn execute(&mut self, gpu: &GpuContext, graph: FrameGraph<'_>) -> Result<(), GraphError> {
         profiling::scope!("FrameGraph::execute");
-        let FrameGraph { shape, imports, mut records } = graph;
+        let FrameGraph { shape, imports, mut records, held } = graph;
         // The compile's span (M6 J6): culling, the reads' check and the slots, every frame, read before an error
         // returns so a graph that can't run still says what checking it took.
         let stopwatch = Stopwatch::start();
@@ -117,7 +117,15 @@ impl GraphExecutor {
         }
         self.frames += 1;
 
-        self.pool.begin_frame();
+        // A held frame's graph (M6 F7, `FrameGraph::mark_held`) ages nothing: a hold longer than the pool's
+        // patience would otherwise expire it and leave the next whole frame to make every texture again. Every
+        // other graph ages it, one with no transients too. Either frees every texture again, so a held graph that
+        // asks for one (a capture's discarded target) reuses the last frame's rather than making one each frame.
+        if held {
+            self.pool.begin_unaged_frame();
+        } else {
+            self.pool.begin_frame();
+        }
         self.slot_textures.clear();
         for desc in &self.plan.slot_descs {
             self.slot_textures.push(self.pool.acquire(gpu, desc));

@@ -42,7 +42,7 @@ impl InterfaceScreen {
         let device = gpu.device();
         let builds = PipelineBuilds::new(gpu.pipeline_cache());
         let labels = gpu.label("").is_some();
-        let mut ui = Ui::new(device, color_format, builds.clone(), labels);
+        let mut ui = Ui::new(device, color_format, false, builds.clone(), labels);
         {
             // The screen's load, not a first use.
             let _warming = builds.warming();
@@ -95,7 +95,7 @@ impl InterfaceScreen {
                 uploads.finish_and_recall_on_submit(ctx.encoder);
             });
         }
-        if let Some(ui) = ui.overlay(size, std::array::from_fn::<_, MAX_INSETS, _>(|_| None), None) {
+        if let Some(ui) = ui.overlay(size, std::array::from_fn::<_, MAX_INSETS, _>(|_| None), None, None) {
             ui.record(graph, target);
         }
     }

@@ -99,6 +99,8 @@ pub struct FrameGraph<'f> {
     imports: Vec<Option<Import<'f>>>,
     /// Per pass.
     records: Vec<Option<RecordFn<'f>>>,
+    /// Whether it is a held frame's ([`Self::mark_held`]).
+    held: bool,
 }
 
 impl std::fmt::Debug for FrameGraph<'_> {
@@ -123,7 +125,17 @@ impl<'f> FrameGraph<'f> {
             shape: Shape::with_capacity(TYPICAL_TEXTURES, TYPICAL_PASSES, TYPICAL_ACCESSES),
             imports: Vec::with_capacity(TYPICAL_TEXTURES),
             records: Vec::with_capacity(TYPICAL_PASSES),
+            held: false,
         }
+    }
+
+    /// Marks it as a held frame's (M6 F7): executing it doesn't age the executor's transient pool, so a hold
+    /// however long leaves the next whole frame every texture it had, though it frees them for reuse as any
+    /// frame does ([`TransientPool::begin_unaged_frame`](sapphire_rhi::TransientPool::begin_unaged_frame)).
+    /// Every other graph ages the pool, one with no transients too: a run of frames with no view lets go of what
+    /// the views used.
+    pub fn mark_held(&mut self) {
+        self.held = true;
     }
 
     /// Adds a texture the graph doesn't own, such as the swapchain image. Its contents
@@ -162,6 +174,11 @@ impl<'f> FrameGraph<'f> {
     /// Width and height of `texture`.
     pub fn size(&self, texture: TextureId) -> (u32, u32) {
         self.shape.textures[texture.index()].size
+    }
+
+    /// How many passes it has, culled or not.
+    pub fn passes(&self) -> usize {
+        self.records.len()
     }
 
     /// Adds a pass. Passes run in the order they are added.

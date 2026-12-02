@@ -3303,7 +3303,10 @@ impl Scene {
         if let Some(size) = target_size {
             let soft_backdrop = self.soft_backdrop;
             let mut extract = self.ecs.world_mut().resource_mut::<RenderExtract>();
-            show.draw_interface(size, &mut extract.packet_mut().ui);
+            let packet = extract.packet_mut();
+            show.draw_interface(size, &mut packet.ui);
+            // Whether the scene is held under it (M6 F7): the renderer decides whether it can be.
+            packet.hold_scene = show.holds_scene();
             // The insets it drew, each from its own camera, after the characters they show are listed.
             let (mut extract, rigs, showcases, stands) = self
                 .frame_insets

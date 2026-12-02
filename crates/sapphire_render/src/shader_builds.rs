@@ -106,6 +106,7 @@ use crate::shaders::{self, Program, ShaderError, ShaderSources};
 use crate::shadows::ShadowPipelines;
 use crate::sky::SkyPipelines;
 use crate::temporal::TemporalPipelines;
+use crate::ui::UiPipelines;
 use crate::unseen::UnseenPipelines;
 use crate::vfx::VfxPipelines;
 
@@ -184,7 +185,8 @@ pub(crate) struct Built {
     /// Debug draw's pipeline, once a frame had lines.
     pub debug_draw: bool,
     pub vfx: u32,
-    /// The interface's pipeline, once a frame drew quads.
+    /// The interface's pipelines (the quads' and, where the renderer may hold the scene, the held frame's), once
+    /// a frame drew quads.
     pub ui: bool,
 }
 
@@ -207,7 +209,7 @@ pub(crate) struct Job {
     pub debug_views: Option<Step<RebuiltViews>>,
     pub debug_draw: Option<Step<wgpu::RenderPipeline>>,
     pub vfx: Option<Step<VfxPipelines>>,
-    pub ui: Option<Step<wgpu::RenderPipeline>>,
+    pub ui: Option<Step<UiPipelines>>,
     /// The character pixel's counters (M6 B6), where a dev sandbox counts them.
     pub measure: Option<Step<MeasurePipelines>>,
     /// The unseen draws' tests (M6 J7), where a dev sandbox counts them.
@@ -227,7 +229,7 @@ pub(crate) struct Rebuilt {
     pub debug_views: Option<RebuiltViews>,
     pub debug_draw: Option<wgpu::RenderPipeline>,
     pub vfx: Option<VfxPipelines>,
-    pub ui: Option<wgpu::RenderPipeline>,
+    pub ui: Option<UiPipelines>,
     pub measure: Option<MeasurePipelines>,
     pub unseen: Option<UnseenPipelines>,
     pub update: ShaderUpdate,

@@ -49,6 +49,9 @@ pub struct MemoryLedger {
     /// The streamed sounds' cooked Ogg Vorbis bytes the mixer holds (M6 U8b,
     /// `sapphire_audio::StreamStats::encoded_bytes`), its one copy of them: the asset server lets its own go.
     pub audio_encoded: u64,
+    /// The held frame's picture (M6 F7, [`HoldStats::bytes`](crate::HoldStats::bytes)): the display's size at
+    /// 4 bytes a pixel while a modal screen holds the scene, else 0.
+    pub held_frame: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -80,6 +83,7 @@ impl MemoryLedger {
             decoded_waiting: assets.decoded_waiting,
             audio_decoded,
             audio_encoded,
+            held_frame: render.hold.bytes,
             process,
         }
     }
@@ -95,7 +99,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 13] = [
+pub const LEDGER_ROWS: [LedgerRow; 14] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -120,6 +124,7 @@ pub const LEDGER_ROWS: [LedgerRow; 13] = [
         name: "Streamed audio, cooked",
         read: |ledger| ledger.audio_encoded,
     },
+    LedgerRow { field: "held_frame_mib", name: "Held frame", read: |ledger| ledger.held_frame },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -140,6 +145,7 @@ mod tests {
         assets.decoded_waiting = 7_000;
         let render = RenderStats {
             mesh_pool_bytes: 11_000,
+            hold: crate::HoldStats { bytes: 43_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -168,6 +174,7 @@ mod tests {
                 ("decoded_waiting_mib", 7_000),
                 ("audio_decoded_mib", 37_000),
                 ("audio_encoded_mib", 41_000),
+                ("held_frame_mib", 43_000),
                 ("process_mib", 31_000),
             ]
         );

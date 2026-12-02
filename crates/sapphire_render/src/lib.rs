@@ -983,6 +983,7 @@ pub mod foliage;
 mod frame;
 mod gpu_types;
 pub mod graph;
+mod held;
 pub mod inset;
 mod interface_screen;
 mod levels;
@@ -1040,6 +1041,7 @@ pub use frame::{
     LocalLight, MaterialDrive, MeshInstance, PacketRange, ShadowRole, SkinnedInstance, ViewData, Weather,
     Wind, WindField, WindVolume,
 };
+pub use held::{HELD_CLEAR_PASS, HoldStats};
 pub use inset::{InsetSettings, InsetStats, MAX_INSETS};
 pub use interface_screen::InterfaceScreen;
 pub use lights::capsule_bins::{BINNED_CAPSULES, CapsuleBinStats, UNBINNED_CAPSULES};
@@ -1069,9 +1071,9 @@ pub use levels::{LevelSettings, LevelStats, LevelsMode};
 pub use mip_streaming::{DEFAULT_MIP_BUDGET, MipStreamingStats};
 pub use raise_staging::{RaiseLanding, RaiseStaging, gate as staging_gate};
 pub use renderer::{
-    CHARACTER_PREPASS, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa, PREPASSES, PrepassTargets, RenderError,
-    RenderSettings, RenderStats, RenderTimings, Renderer, SCENE_PREPASS, ShaderUpdate, TierBuild,
-    TierRefused, scaled_size,
+    CHARACTER_PREPASS, HELD_UPLOADS_PASS, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa, PREPASSES,
+    PrepassTargets, RenderError, RenderSettings, RenderStats, RenderTimings, Renderer, SCENE_PREPASS,
+    ShaderUpdate, TierBuild, TierRefused, scaled_size,
 };
 pub use sapphire_look::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,

@@ -190,6 +190,13 @@ pub struct FramePacket {
     pub insets: Vec<InsetView>,
     /// The instances the insets draw, back to back: each [`InsetView::instances`] is a range of it.
     pub inset_instances: Vec<InstanceId>,
+    /// Hold the scene under the interface (M6 F7, the renderer's `held` module): the world as the frame
+    /// that took the hold drew it, not drawn again, with this frame's interface over it. A game asks while a
+    /// modal screen is up over a paused fight; the renderer draws the frame whole where it can't hold
+    /// ([`RenderSettings::hold_scene`](crate::RenderSettings::hold_scene) off, an inset drawing, a debug view),
+    /// and the frame that asks first is drawn whole too. Its instance deltas, poses and the rest still apply,
+    /// for the frame that ends the hold. False, the default, draws every frame.
+    pub hold_scene: bool,
 }
 
 impl FramePacket {
@@ -255,6 +262,7 @@ impl FramePacket {
             ui,
             insets,
             inset_instances,
+            hold_scene,
         } = self;
         *number = frame;
         views.clear();
@@ -287,6 +295,7 @@ impl FramePacket {
         ui.reset();
         insets.clear();
         inset_instances.clear();
+        *hold_scene = false;
     }
 
     /// Adds inset view `view`, drawing `instances`, which draw nowhere else this frame: appends them to
@@ -338,6 +347,7 @@ impl Default for FramePacket {
             ui: UiDrawList::default(),
             insets: Vec::new(),
             inset_instances: Vec::new(),
+            hold_scene: false,
         }
     }
 }

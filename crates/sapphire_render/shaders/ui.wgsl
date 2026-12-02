@@ -223,3 +223,21 @@ fn fs_ui(in: UiVertex) -> @location(0) vec4<f32> {
     }
     return shaded * (cut * swept);
 }
+
+// The held frame (M6 F7, `held.rs`): under a modal screen, the last frame post drew, put back whole before
+// the interface draws over it, in the interface's own pass. Its own pipeline and group 0, which hold this
+// texture alone, of the target's format: a load decodes it and the target's write encodes it again, which
+// gives back every code exactly, so a held frame shows what was drawn to the bit.
+@group(0) @binding(3) var ui_held: texture_2d<f32>;
+
+// One triangle over the whole target.
+@vertex
+fn vs_held(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(corner * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+}
+
+@fragment
+fn fs_held(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(ui_held, vec2<i32>(position.xy), 0);
+}

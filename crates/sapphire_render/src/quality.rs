@@ -575,6 +575,7 @@ impl QualityTier {
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,
             effects_view_test: true,
+            hold_scene: true,
         }
     }
 

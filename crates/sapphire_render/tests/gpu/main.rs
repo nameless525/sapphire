@@ -19,6 +19,7 @@ mod face;
 mod fog;
 mod foliage;
 mod graph;
+mod held;
 mod hot_reload;
 mod inventory;
 mod layers;

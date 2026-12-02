@@ -44,6 +44,7 @@ use crate::fog::{FogAdmission, FogCards, FogStats, GpuFog};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
+use crate::held::{HELD_CLEAR_PASS, Hold, HoldStats};
 use crate::inset::{
     INSET_CHARACTER_PASS, INSET_MAIN_PASS, InsetBindings, InsetDraw, InsetFrame, InsetSettings, InsetStats,
     Insets, MAX_INSETS,
@@ -87,7 +88,7 @@ use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
 use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
 use crate::texture::{GpuTexture, TextureError};
-use crate::ui::{Ui, UiPicture, UiStats};
+use crate::ui::{Ui, UiHeld, UiPicture, UiStats};
 use crate::unseen::{UnseenCounter, UnseenDraws};
 use crate::vfx::distortion::{self, DistortionResolution};
 use crate::vfx::{self, AfterResolveTargets, Vfx, VfxParts, VfxRenderStats};
@@ -325,6 +326,14 @@ pub struct RenderSettings {
     /// is the same to the byte either way: the bound holds everything an effect draws.
     #[doc(hidden)]
     pub effects_view_test: bool,
+    /// Holding the scene under modal screens (M6 F7, the `held` module): a frame whose packet asks
+    /// ([`FramePacket::hold_scene`]) puts the last frame post drew back under its interface and records no pass
+    /// of the world's, and the held frame's pipeline is built with the interface's. On by default and on every
+    /// tier; off, set only by a dev sandbox's `--hold-under-menus off`, no packet holds and nothing of it is
+    /// built: every frame is drawn as before F7, to price the hold. A held frame is the frame it holds to the
+    /// bit, under this frame's interface.
+    #[doc(hidden)]
+    pub hold_scene: bool,
 }
 
 impl RenderSettings {
@@ -401,6 +410,7 @@ impl Default for RenderSettings {
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,
             effects_view_test: true,
+            hold_scene: true,
         }
     }
 }
@@ -563,6 +573,9 @@ const SCENE_PREPASS_READ: &str =
 /// surfaces, their outlines and the sky, forward lit. The overlay and the bench time it against
 /// spec §3.3's "Forward opaque" row (3.5 ms on Desktop-Low, 8 ms on Mobile-Low).
 pub const MAIN_PASS: &str = "main";
+
+/// The frame graph pass that writes a held frame's uploads (M6 F7): the interface's alone.
+pub const HELD_UPLOADS_PASS: &str = "held uploads";
 
 /// What the renderer's own CPU work took last frame, by span: readings for the bench's CPU table, kept apart from
 /// [`RenderStats`]' counters, which compare exactly (M6 E1, J6). Each is two clock reads around its work, and
@@ -756,6 +769,10 @@ pub struct RenderStats {
     /// frame read back, a few frames late. All zero where it isn't built.
     #[doc(hidden)]
     pub unseen: UnseenDraws,
+    /// What holding the scene under a modal screen did on the last recorded frame (M6 F7, the `held` module):
+    /// whether it held or took the held picture, frames held in a row, the passes a held frame recorded and the
+    /// picture's bytes.
+    pub hold: HoldStats,
 }
 
 /// What new shader sources rebuilt ([`Renderer::request_shader_sources`],
@@ -953,6 +970,8 @@ pub struct Renderer {
     measure: Option<Box<PixelCounter>>,
     /// The unseen draws' counter (M6 J7), where [`RenderSettings::measure_occlusion`] asks.
     unseen: Option<Box<UnseenCounter>>,
+    /// The scene held under modal screens (M6 F7). Boxed: most frames hold nothing.
+    hold: Box<Hold>,
     /// What each pass of the frame recorded last submits, added as its passes record
     /// ([`RenderStats::passes`]): zeroed at each [`Self::record`].
     counts: PassCounters,
@@ -1296,7 +1315,8 @@ impl Renderer {
             post_variants = ?settings.post_variants,
             "renderer created"
         );
-        let ui = Ui::new(&device, color_format, pipeline_builds.clone(), gpu.label("").is_some());
+        let labels = gpu.label("").is_some();
+        let ui = Ui::new(&device, color_format, settings.hold_scene, pipeline_builds.clone(), labels);
         let measure =
             settings.measure_pixels.then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
         // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
@@ -1361,6 +1381,7 @@ impl Renderer {
             frame_ran: AtomicBool::new(false),
             measure,
             unseen,
+            hold: Box::default(),
             counts: PassCounters::default(),
             view_lists: Box::default(),
             run_records,
@@ -2625,7 +2646,7 @@ impl Renderer {
             self.vfx.set_pipelines(vfx);
         }
         if let Some(ui) = ui {
-            self.ui.set_pipeline(ui);
+            self.ui.set_pipelines(ui);
         }
         if let (Some(pipelines), Some(counter)) = (measure, self.measure.as_mut()) {
             counter.set_pipelines(pipelines);
@@ -3098,6 +3119,12 @@ impl Renderer {
                 "a packet named a mesh this renderer doesn't hold, or has freed: its instances draw nothing"
             );
         }
+        // A held frame (M6 F7, the `held` module) draws nothing of the world, so it prepares nothing of it: its
+        // instance deltas, just applied, wait for the next frame that draws, as a lost frame's do.
+        if self.hold.holds_unprepared(self.holds_without_world(packet)) {
+            self.prepare_held(queue, packet);
+            return;
+        }
         self.materials.prepare();
         self.wind.prepare(packet);
         self.skinning.prepare(device, queue, packet, self.scene.slots_mut(), self.meshes.records());
@@ -3189,7 +3216,8 @@ impl Renderer {
             self.characters.receive(self.shadows.received());
         }
 
-        // The interface's pipeline with its first quads. On a lost device nothing draws.
+        // The interface's pipelines (the held frame's too, where it may hold) with its first quads. On a lost device
+        // nothing draws.
         if !self.device_lost {
             self.checked_build(|renderer| renderer.ui.prepare_pipeline(&packet.ui, &renderer.shaders));
             self.ui.prepare(queue, &packet.ui);
@@ -3377,6 +3405,19 @@ impl Renderer {
             || debug_draw::stats_without_pass(&packet.debug),
             |draw| draw.stats(packet.debug.stats),
         );
+        // The scene held under a modal screen (M6 F7, the `held` module): where the packet asks and the frame can
+        // be held as it is, with the interface's pass to put it back, no inset drawing, and nothing of a
+        // development build's drawing over the world.
+        let asks = packet.hold_scene && self.settings.hold_scene;
+        let holds = self.prepared.is_some()
+            && !self.device_lost
+            && self.ui.holds()
+            && self.stats.insets.drawn == 0
+            && self.debug_view == DebugView::Off
+            && self.debug_draw.as_ref().is_none_or(|draw| !draw.has_lines())
+            && self.color_vision_draw.is_none();
+        self.hold.follow(asks, holds);
+        self.stats.hold = self.hold.stats();
     }
 
     /// Finds out whether the last prepared frame ran, before anything of this frame is prepared.
@@ -3395,6 +3436,7 @@ impl Renderer {
         if let Some(unseen) = &mut self.unseen {
             unseen.settle(ran);
         }
+        self.hold.settle(ran);
         if ran {
             self.pending_cut = false;
             return;
@@ -3467,6 +3509,13 @@ impl Renderer {
     /// uploaded by the next recorded one. Returns `None`, adding nothing, without a prepared
     /// view, for an empty target, or once [`Self::prepare`] found the device lost.
     ///
+    /// **A held frame** (M6 F7, [`FramePacket::hold_scene`], the `held` module) records the frame's
+    /// interface half alone: the interface's uploads and its pass, with the insets' pictures it shows, over
+    /// the picture the hold's first frame took, which that frame drew whole and had post write in place of
+    /// the target. It returns `None`, since nothing of the world is recorded, and the world's owners take the
+    /// frame as one that never ran, as above. Where its packet shows no inset, [`Self::prepare`] prepared
+    /// nothing of the world for it either, and `record` asks for no prepared view.
+    ///
     /// A graph that is dropped, that the executor rejects or that it skips on a lost device loses
     /// the frame alone: the next [`Self::prepare`] finds out, and the next frame that runs uploads
     /// and skins all the lost one would have and carries on from the last frame that ran. A
@@ -3496,11 +3545,27 @@ impl Renderer {
         if !self.device_lost {
             self.meshes.end_uploads(&self.queue);
         }
-        debug_assert!(self.prepared.is_some(), "record() needs a prepare() of a packet with a main view");
+        debug_assert!(
+            self.prepared.is_some() || self.hold.unprepared(),
+            "record() needs a prepare() of a packet with a main view"
+        );
         // A texture raised after `prepare` is bound already: its copies go ahead of this frame's.
         self.mip_streaming.submit(&self.queue);
         // This frame's passes count afresh as they record; a frame that never runs counts nothing.
         self.counts.reset();
+        // A held frame that prepared nothing of the world (M6 F7): the interface over the held picture, or, on a
+        // target of another size no one said before `prepare` (`Self::set_target_size`), over black, the next
+        // frame preparing the world and taking the picture again. Either way the target is written.
+        if self.hold.unprepared() {
+            let output = graph.size(target);
+            if output.0 == 0 || output.1 == 0 {
+                return None;
+            }
+            if !self.hold.holds(output) {
+                self.hold.retake();
+            }
+            return self.record_held(graph, target, output);
+        }
         let PreparedFrame { camera, mut constants, wind } = self.prepared.take()?;
         let cut = self.pending_cut;
         let output = graph.size(target);
@@ -3509,6 +3574,13 @@ impl Renderer {
         if output.0 == 0 || output.1 == 0 || self.device_lost {
             return None;
         }
+        // Under a modal screen (M6 F7): the held picture under the interface, or this frame drawn whole, its
+        // picture taken.
+        if self.hold.holds(output) {
+            return self.record_held(graph, target, output);
+        }
+        let takes = self.hold.take(&self.device, &self.ui, output, self.color_format);
+        self.stats.hold = self.hold.stats();
         // The scene renders at the render scale; the views, attachments, prepass targets and
         // bloom follow it, and only post's final pass (or temporal AA's resolve, which
         // upsamples) writes the target's size.
@@ -3562,7 +3634,8 @@ impl Renderer {
         self.stats.skinning = self.skinning.stats();
         let draw_runs = self.settings.draw_runs;
         let wants_prepass_depth = self.settings.main_depth_from_prepass();
-        let fold_overlays = !self.settings.measure_unfolded_overlays;
+        // The frame that takes the held picture draws the interface in its own pass, over it.
+        let fold_overlays = !self.settings.measure_unfolded_overlays && !takes;
         let separate_outputs = self.settings.resolve_outputs == ResolveOutputs::Separate;
 
         // Cleared on load and resolved or discarded on store, so tile-based GPUs (Apple, Mali,
@@ -3636,6 +3709,7 @@ impl Renderer {
             ref frame_ran,
             ref mut measure,
             ref mut unseen,
+            ref hold,
             ref counts,
             ref ui,
             ref mut insets,
@@ -4509,7 +4583,14 @@ impl Renderer {
         // Light shafts (M5 L13) read the same depth where the frame writes it anyway: under temporal AA, or while
         // GTAO runs (Mobile-High). They never make the prepass run.
         let shaft_depth = (temporal_targets.is_some() || gtao_runs).then_some(targets.depth);
-        let inputs = PostInputs { input: resolved, scene_color, depth, target, distortion, shaft_depth };
+        // A hold's first frame (M6 F7): post writes the held picture, which the interface's pass puts back.
+        let held = hold
+            .picture()
+            .filter(|_| takes)
+            .map(|(view, group)| UiHeld { group, texture: graph.import_texture("held frame", view) });
+        let post_target = held.map_or(target, |held| held.texture);
+        let inputs =
+            PostInputs { input: resolved, scene_color, depth, target: post_target, distortion, shaft_depth };
         let (insets, counter) = (inset_resolves.into_iter().flatten(), counts.get(Counted::Post));
         // The interface, over the frame and any debug view (M2 I2); then debug draws, over all of it; the
         // overlay draws over them.
@@ -4520,7 +4601,7 @@ impl Renderer {
             });
         }
         let overlays = Overlays::new(
-            ui.overlay(output, pictures, Some(counts.get(Counted::Ui))),
+            ui.overlay(output, pictures, Some(counts.get(Counted::Ui)), held),
             debug_draw.map(|draw| draw.overlay(targets.depth, labels, counts.get(Counted::Debug))),
         );
         // On a frame that upscales they draw in the sharpen's pass (M6 F1, the `overlays` module), unless a debug
@@ -4561,6 +4642,114 @@ impl Renderer {
             vision.record(graph, target, shown, labels, counts.get(Counted::Post));
         }
         Some(targets)
+    }
+
+    /// Whether `packet` could hold with nothing of the world prepared (M6 F7): it asks, the arm is on, the
+    /// interface can put the picture back, and nothing that needs the world shows: no inset (whether one redraws
+    /// is the world's preparation's to say), debug view, debug lines or colour-vision view.
+    fn holds_without_world(&self, packet: &FramePacket) -> bool {
+        packet.hold_scene
+            && self.settings.hold_scene
+            && !self.device_lost
+            && self.ui.holds()
+            && packet.insets.is_empty()
+            && packet.debug.lines.is_empty()
+            && self.debug_view == DebugView::Off
+            && self.color_vision.dichromacy().is_none()
+    }
+
+    /// A held frame's preparation (M6 F7, [`Self::prepare`]): the interface's alone. Nothing of the world is
+    /// culled, packed, shadowed, lit or uploaded, and nothing is prepared for [`Self::record`] to draw.
+    fn prepare_held(&mut self, queue: &wgpu::Queue, packet: &FramePacket) {
+        profiling::scope!("Renderer::prepare_held");
+        self.prepared = None;
+        self.checked_build(|renderer| renderer.ui.prepare_pipeline(&packet.ui, &renderer.shaders));
+        self.ui.prepare(queue, &packet.ui);
+        self.stats.ui = self.ui.stats();
+        self.hold.follow_unprepared();
+        self.stats.hold = self.hold.stats();
+    }
+
+    /// A held frame's passes (M6 F7, [`Self::record`]): the interface's uploads, then its pass over the held
+    /// picture, with the insets' pictures it shows. Nothing of the world's is recorded, and the frame doesn't
+    /// count as one that ran. On a target of another size than the picture, which no one said before `prepare`
+    /// ([`Self::set_target_size`]), the interface draws over black instead ([`HELD_CLEAR_PASS`]), once: the next
+    /// frame prepares the world and takes the picture again.
+    fn record_held<'f>(
+        &'f mut self,
+        graph: &mut FrameGraph<'f>,
+        target: TextureId,
+        output: (u32, u32),
+    ) -> Option<PrepassTargets> {
+        profiling::scope!("Renderer::record_held");
+        let holds = self.hold.holds(output);
+        if holds {
+            self.hold.held();
+        }
+        self.stats.hold = self.hold.stats();
+        graph.mark_held();
+        let first = graph.passes();
+        let Self {
+            ref ui,
+            ref hold,
+            ref mut insets,
+            ref mut uploads,
+            ref counts,
+            ref mut stats,
+            first_inset_view,
+            view_stride,
+            labels,
+            ..
+        } = *self;
+        // No inset draws on a held frame (`prepare`): those it shows hold their pictures.
+        let shown = insets.split_for_record(first_inset_view, view_stride).shown;
+        let mut pictures: [Option<UiPicture<'f>>; MAX_INSETS] = [None; MAX_INSETS];
+        for (picture, shown) in pictures.iter_mut().zip(shown) {
+            *picture = shown.and_then(|shown| {
+                let group = shown.group?;
+                Some(UiPicture {
+                    inset: shown.inset,
+                    group,
+                    texture: graph.import_texture("inset picture", shown.picture),
+                })
+            });
+        }
+        let ui_upload = ui.uploads();
+        graph.add_pass(HELD_UPLOADS_PASS).side_effect().weight(pass_weight::MAP).record(move |ctx| {
+            if let Some(ui_upload) = &ui_upload {
+                ui_upload.write(uploads, ctx.encoder);
+            }
+            uploads.finish_and_recall_on_submit(ctx.encoder);
+        });
+        let held = holds.then(|| {
+            let (view, group) = hold.picture().expect("a held frame has its picture");
+            UiHeld { group, texture: graph.import_texture("held frame", view) }
+        });
+        if held.is_none() {
+            graph.add_pass(HELD_CLEAR_PASS).write(target).record(move |ctx| {
+                ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: labels.then_some(HELD_CLEAR_PASS),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ctx.view(target),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    timestamp_writes: ctx.timestamp_writes(),
+                    ..Default::default()
+                });
+            });
+        }
+        let overlay = ui.overlay(output, pictures, Some(counts.get(Counted::Ui)), held);
+        match overlay {
+            Some(overlay) => overlay.record(graph, target),
+            None => debug_assert!(!holds, "the held frame's pipeline is built"),
+        }
+        stats.hold.passes = u32::try_from(graph.passes() - first).unwrap_or(u32::MAX);
+        None
     }
 
     /// Builds what submeshes with `keys`, all in `format`, draw through and isn't built: the one way from a
@@ -4830,6 +5019,15 @@ impl Renderer {
     /// (dynamic resolution moves in 5% steps).
     pub fn set_render_scale(&mut self, scale: f32) {
         self.render_scale = clamp_render_scale(scale);
+    }
+
+    /// Says the size of the target the next [`Self::record`] draws to, before [`Self::prepare`], which reads it
+    /// once (M6 F7, the `held` module): a frame held under a modal screen whose picture is of another size, as
+    /// after a resize or a rotation under a pause menu, then prepares the world and draws whole, taking the
+    /// picture again. A stage says it every frame. A held frame no one said it of finds the size changed only at
+    /// `record`, with nothing of the world prepared, and draws its interface over black that once.
+    pub fn set_target_size(&mut self, size: (u32, u32)) {
+        self.hold.expect_target(size);
     }
 
     /// Scales every material's outline LOD cutoff (M1 C4, `OutlineCurve::cutoff`) from the next

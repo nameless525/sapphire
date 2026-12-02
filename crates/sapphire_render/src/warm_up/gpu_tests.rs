@@ -208,10 +208,12 @@ fn a_warm_up_built_from_shaders_replaced_meanwhile_starts_again() {
 fn a_blocking_prewarm_after_the_first_frame_is_a_hitch() {
     let mut harness = Harness::new();
     let built = harness.renderer.prewarm(&PipelineInventory { ui: true, ..PipelineInventory::default() });
-    assert_eq!(built, 1);
+    // The quads' pipeline and the held frame's (M6 F7), which the interface builds with its own wherever the
+    // renderer may hold the scene (`RenderSettings::hold_scene`, on by default): two builds, one wait.
+    assert_eq!(built, 2);
     let pipelines = harness.renderer.stats().pipelines;
     assert_eq!((pipelines.frame_waits, pipelines.frame_thread_builds, pipelines.hitches()), (1, 0, 1));
-    assert_eq!(pipelines.warmed_off_frame, 1, "built off the frame, though the frame waited");
+    assert_eq!(pipelines.warmed_off_frame, 2, "built off the frame, though the frame waited");
 }
 
 #[test]

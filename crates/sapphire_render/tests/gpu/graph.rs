@@ -431,3 +431,65 @@ fn waiting_on_a_submission_two_frames_back_reads_its_timings() {
         eprintln!("the most frames one begin read: {most}");
     }
 }
+
+/// A held frame's graph (M6 F7) ages nothing in the pool, however long the hold, and one that asks for a transient
+/// reuses the pool's; any other graph ages it, one with no transients too, so a run of frames with no view lets
+/// go of what the last view used.
+#[test]
+#[ignore = "needs a GPU"]
+fn only_a_held_graph_leaves_the_pool_unaged() {
+    let gpu = gpu();
+    let target_texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: USAGE,
+        view_formats: &[],
+    });
+    let target_view = target_texture.create_view(&Default::default());
+    let mut executor = GraphExecutor::new();
+    let mut graph = FrameGraph::new();
+    let target = graph.import_texture("target", &target_view);
+    let source = graph.create_texture("source", desc());
+    clear(&mut graph, "clear source", source, wgpu::Color::GREEN);
+    copy(&mut graph, "to target", source, target);
+    executor.execute(&gpu, graph).expect("a valid graph");
+    assert_eq!(executor.stats().pool.textures, 1);
+
+    // Longer than the pool keeps an unused texture.
+    let frames = 90;
+    let only_the_target = |held: bool| {
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &target_view);
+        clear(&mut graph, "clear target", target, wgpu::Color::BLUE);
+        if held {
+            graph.mark_held();
+        }
+        graph
+    };
+    for _ in 0..frames {
+        executor.execute(&gpu, only_the_target(true)).expect("a valid graph");
+    }
+    let pool = executor.stats().pool;
+    assert_eq!((pool.textures, pool.evicted), (1, 0), "a hold ages nothing");
+    // A held graph that asks for a transient, as a capture's discarded target is, reuses the one there each frame.
+    for _ in 0..frames {
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &target_view);
+        let source = graph.create_texture("source", desc());
+        clear(&mut graph, "clear source", source, wgpu::Color::GREEN);
+        copy(&mut graph, "to target", source, target);
+        graph.mark_held();
+        executor.execute(&gpu, graph).expect("a valid graph");
+    }
+    let pool = executor.stats().pool;
+    assert_eq!((pool.textures, pool.created, pool.evicted), (1, 1, 0), "held frames make no texture");
+    for _ in 0..frames {
+        executor.execute(&gpu, only_the_target(false)).expect("a valid graph");
+    }
+    let pool = executor.stats().pool;
+    assert_eq!((pool.textures, pool.evicted), (0, 1), "a graph with no transients still ages the pool");
+}

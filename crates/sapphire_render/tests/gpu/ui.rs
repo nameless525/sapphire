@@ -1,6 +1,6 @@
 //! The on-screen interface (M2 I2, the `ui` module): a frame with no quads builds and draws nothing,
-//! the first with quads builds one pipeline, a widget's pixels land where its anchors put them at
-//! every aspect ratio and inside any insets, colors land on their codes, edits to `ui.wgsl` rebuild
+//! the first with quads builds its pipelines (the quads' and the held frame's, M6 F7), a widget's
+//! pixels land where its anchors put them at every aspect ratio and inside any insets, colors land on their codes, edits to `ui.wgsl` rebuild
 //! it, a new renderer brings its atlas along and gets its glyph pages filled again, and debug draw's
 //! lines stay visible over it. They need
 //! a GPU: run with `cargo test -p
@@ -236,18 +236,22 @@ fn the_first_quads_build_nothing_only_when_the_inventory_declared_them() {
     cold.draw(None);
     let before = cold.renderer.stats().pipelines.first_use_builds;
     cold.draw(Some(&quads));
-    assert_eq!(cold.renderer.stats().pipelines.first_use_builds, before + 1);
+    assert_eq!(
+        cold.renderer.stats().pipelines.first_use_builds,
+        before + 2,
+        "the quads' and the held frame's"
+    );
     assert!(cold.renderer.first_use_report().to_string().contains("ui: "));
 
     let mut warmed = Harness::new((64, 64));
     let inventory = PipelineInventory { ui: true, ..PipelineInventory::default() };
-    assert_eq!(warmed.renderer.prewarm(&inventory), 1);
+    assert_eq!(warmed.renderer.prewarm(&inventory), 2);
     assert_eq!(warmed.renderer.prewarm(&inventory), 0);
     warmed.draw(None);
     let before = warmed.renderer.stats().pipelines.first_use_builds;
     warmed.draw(Some(&quads));
     assert_eq!(warmed.renderer.stats().pipelines.first_use_builds, before);
-    assert_eq!(warmed.renderer.stats().ui.pipelines, 1);
+    assert_eq!(warmed.renderer.stats().ui.pipelines, 2);
 
     let mut glyphs = UiDrawList { viewport: [64.0, 64.0], page_size: 64, ..UiDrawList::default() };
     upload_block(&mut glyphs, 0, (0, 0), (4, 4), 255);
@@ -257,7 +261,7 @@ fn the_first_quads_build_nothing_only_when_the_inventory_declared_them() {
     cold.draw(Some(&glyphs));
     assert_eq!(
         cold.renderer.stats().pipelines.first_use_builds,
-        before + 1,
+        before + 2,
         "a page's first upload builds it"
     );
     let mut warmed = Harness::new((64, 64));
@@ -302,26 +306,26 @@ fn a_frame_with_no_quads_builds_nothing_and_adds_no_pass() {
     assert!(!harness.drew_ui_pass());
     assert_eq!(pipelines(&harness.gpu), before);
 
-    // The first quads build its one pipeline, and upload its atlas once.
+    // The first quads build its pipelines, and upload its atlas once.
     let quads = list((64, 64), |painter| {
         let disc = painter.sprites().disc;
         painter.sprite(disc, Vec2::splat(32.0), Vec2::splat(20.0), 0.0, Paint::fill([255; 4]));
     });
     harness.draw(Some(&quads));
     assert!(harness.drew_ui_pass());
-    assert_eq!(pipelines(&harness.gpu), before + 1, "one pipeline, on the first draw");
+    assert_eq!(pipelines(&harness.gpu), before + 2, "the quads' and the held frame's, on the first draw");
     let stats = harness.renderer.stats().ui;
-    assert_eq!((stats.pipelines, stats.quads, stats.atlas_uploads), (1, 1, 1));
+    assert_eq!((stats.pipelines, stats.quads, stats.atlas_uploads), (2, 1, 1));
     assert_eq!(stats.atlas_bytes, quads.atlas.as_ref().unwrap().texels.len() as u64);
 
     // Later frames build and upload nothing, and an empty frame goes back to no pass.
     harness.draw(Some(&quads));
-    assert_eq!(pipelines(&harness.gpu), before + 1);
+    assert_eq!(pipelines(&harness.gpu), before + 2);
     assert_eq!(harness.renderer.stats().ui.atlas_uploads, 1);
     harness.draw(None);
     assert!(!harness.drew_ui_pass());
     assert_eq!(harness.renderer.stats().ui.quads, 0);
-    assert_eq!(pipelines(&harness.gpu), before + 1);
+    assert_eq!(pipelines(&harness.gpu), before + 2);
 }
 
 #[test]
@@ -921,14 +925,14 @@ fn split_field() -> Arc<UiAtlas> {
     Arc::new(UiAtlas { width: 16, height: 16, spread: 4.0, format: UiFieldFormat::Multi, texels })
 }
 
-/// Field quads draw through the interface's one pipeline, so a renderer that declared it builds nothing
+/// Field quads draw through the interface's quad pipeline, so a renderer that declared it builds nothing
 /// for them; the field goes up once, however many frames name it, and comes down once nothing does.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_field_draws_by_its_median_through_the_one_pipeline_and_goes_up_once() {
     let mut harness = Harness::new((32, 32));
     let inventory = PipelineInventory { ui: true, ..PipelineInventory::default() };
-    assert_eq!(harness.renderer.prewarm(&inventory), 1);
+    assert_eq!(harness.renderer.prewarm(&inventory), 2);
     harness.draw(None);
     let builds = harness.renderer.stats().pipelines.first_use_builds;
     let alive = pipelines(&harness.gpu);
@@ -1026,7 +1030,7 @@ fn glyph_pages_fill_from_the_list_s_uploads_and_draw_in_order_with_the_atlas() {
 
     let pixels = harness.draw(Some(&ui));
     let stats = harness.renderer.stats().ui;
-    assert_eq!(pipelines(&harness.gpu), before + 1, "pages share the interface's one pipeline");
+    assert_eq!(pipelines(&harness.gpu), before + 2, "pages share the interface's pipelines");
     assert_eq!((stats.pages, stats.page_uploads, stats.draws, stats.quads), (2, 2, 3, 3));
     assert_eq!(stats.page_upload_bytes, 2 * 16 * 16);
     assert_eq!(pixels.at(16, 16), [255, 255, 255, 255], "full coverage is the color's exact code");

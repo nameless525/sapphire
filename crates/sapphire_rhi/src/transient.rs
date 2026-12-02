@@ -125,6 +125,13 @@ impl TransientPool {
         self.slots.begin_frame();
     }
 
+    /// Starts a frame that doesn't count toward any texture's age (a held frame's, M6 F7): every texture is free
+    /// again, as at [`Self::begin_frame`], and none is released, so however many such frames run, the next
+    /// [`Self::begin_frame`] finds the pool as the last frame before them left it.
+    pub fn begin_unaged_frame(&mut self) {
+        self.slots.free_all();
+    }
+
     /// A texture matching `desc` for the rest of the frame: one not yet acquired this frame,
     /// or a new one.
     pub fn acquire(&mut self, gpu: &GpuContext, desc: &TransientDesc) -> TransientTexture {
@@ -229,10 +236,15 @@ impl<K: PartialEq + Copy, T> SlotPool<K, T> {
         self.count(released[1], true, false);
         self.give_up_spares();
         self.stats.evicted += (before - self.slots.len()) as u64;
+        self.free_all();
+        self.stats.textures = self.slots.len();
+    }
+
+    /// Frees every slot for the frame starting, ageing none.
+    fn free_all(&mut self) {
         for slot in &mut self.slots {
             slot.in_use = false;
         }
-        self.stats.textures = self.slots.len();
     }
 
     /// Releases the longest-unused textures until the ones the last frame didn't use weigh no
@@ -323,6 +335,22 @@ mod tests {
         assert_eq!(pool.stats.textures, 1, "key 2 went unused and was evicted");
         assert_eq!((pool.stats.created, pool.stats.evicted), (2, 1));
         assert_eq!((pool.stats.bytes, pool.stats.peak_bytes), (100, 300), "its bytes went with it");
+    }
+
+    /// An unaged frame frees what the last frame used, so the same request reuses it, and however many run, none
+    /// ages a slot toward its eviction (M6 F7's held frames).
+    #[test]
+    fn unaged_frames_free_everything_and_evict_nothing() {
+        let mut pool = pool();
+        pool.begin_frame();
+        let a = pool.acquire(&1, false, || 'a');
+        pool.acquire(&2, false, || 'b');
+        for _ in 0..2 * EVICT_AFTER_FRAMES {
+            pool.free_all();
+            assert_eq!(pool.acquire(&1, false, || 'x'), a, "free again, never made anew");
+        }
+        pool.begin_frame();
+        assert_eq!((pool.stats.textures, pool.stats.created, pool.stats.evicted), (2, 2, 0), "key 2 kept");
     }
 
     #[test]

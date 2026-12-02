@@ -1261,6 +1261,16 @@ impl SceneShow for GameShow {
         self.shown.fight.show.cutin_shot()
     }
 
+    /// Under the pause and the screens it opens (M6 F7): a modal screen over the paused fight, which stands
+    /// still, so only ambient motion would move under it. A conversation's panel is modal too, but its world
+    /// moves on under it; and the title's scene lives under the title, with no fight open.
+    fn holds_scene(&self) -> bool {
+        self.fight_open
+            && self.controls.is_paused()
+            && !self.panel.is_up()
+            && self.menus.as_deref().is_some_and(GameMenus::is_modal)
+    }
+
     fn inset_shots(&self, visit: &mut dyn FnMut(sapphire_stage::InsetShot<'_>)) {
         self.shown.inset_shots(visit);
         if let Some(menus) = &self.menus {
@@ -1490,9 +1500,11 @@ mod tests {
     #[test]
     fn the_pause_follows_whoever_asks_and_back_goes_one_screen_at_a_time() {
         let (mut show, mut clock) = fight();
+        assert!(!show.holds_scene(), "the fight under the HUD moves");
         press(&mut show, &mut clock, Scancode::ESCAPE);
         assert!(show.controls.is_paused(), "the key is combat's while no menu's up");
         assert!(is_open(&show, MenuScreen::PAUSE));
+        assert!(show.holds_scene(), "the paused fight holds under the pause (M6 F7)");
 
         // Settings over the pause: back leaves it, and the fight stays paused.
         show.menus.as_mut().unwrap().open(MenuScreen::named("settings"));
@@ -1500,12 +1512,13 @@ mod tests {
         press(&mut show, &mut clock, Scancode::ESCAPE);
         frame(&mut show, &mut clock);
         assert!(!is_open(&show, MenuScreen::named("settings")) && is_open(&show, MenuScreen::PAUSE));
-        assert!(show.controls.is_paused());
+        assert!(show.controls.is_paused() && show.holds_scene());
 
         // Back from the pause resumes.
         press(&mut show, &mut clock, Scancode::ESCAPE);
         frame(&mut show, &mut clock);
         assert!(!show.controls.is_paused() && !is_open(&show, MenuScreen::PAUSE));
+        assert!(!show.holds_scene(), "and the world's drawn again");
 
         // What pauses from outside: focus going, say.
         show.controls.set_paused(true);

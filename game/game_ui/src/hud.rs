@@ -594,6 +594,9 @@ pub struct ShownFight {
     /// What a game's flow asks of the wipe while no trip does, and the real time it's had since the wipe
     /// last took it (M3 G1): see [`Self::ask_wipe`].
     pub flow_wipe: (Option<WipeAsk>, f32),
+    /// Whether [`Self::screen`] is modal, as the game's pause over its paused fight is, and so holds the scene
+    /// under it (M6 F7, [`SceneShow::holds_scene`]): the sandbox sets it for a game's modal screen.
+    pub screen_holds: bool,
 }
 
 impl ShownFight {
@@ -763,6 +766,10 @@ impl SceneShow for ShownFight {
 
     fn cutin_shot(&self) -> Option<sapphire_stage::cutin::CutInShot<'_>> {
         self.fight.show.cutin_shot()
+    }
+
+    fn holds_scene(&self) -> bool {
+        self.screen_holds && self.screen.is_some()
     }
 
     fn inset_shots(&self, visit: &mut dyn FnMut(sapphire_stage::InsetShot<'_>)) {

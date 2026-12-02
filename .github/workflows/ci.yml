@@ -135,8 +135,11 @@ jobs:
     # 6 for audio, then the output-path check cut off 4 minutes in (#293, 2026-11-12). With a cache the
     # whole job takes about 32 (#292). It ran out of 90 twice on a branch whose lock file gained a dependency
     # of `sapphire_zone` (#479, 2026-11-27): the cache matched only in part, so the build took 51 minutes and
-    # the tests were cut off 38 minutes in, where `main`'s own run built in 24 and tested in 35.
-    timeout-minutes: 120
+    # the tests were cut off 38 minutes in, where `main`'s own run built in 24 and tested in 35. By 2026-12-01
+    # `main`'s own run built in 39 and tested in 41, and #571's ran out of 120 in the output-path check after
+    # building in 41 and testing in 69: 20 of those minutes were the weather library's document fuzz, since held
+    # to a budget a file, and 7 the probe bake's tests. 150 leaves the build as it now is half an hour of room.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

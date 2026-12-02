@@ -127,10 +127,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
-    DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, InsetSettings,
-    LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE,
-    MainDepth, Msaa, PostEffectSettings, PostVariants, ReflectionSettings, RenderSettings, ResolveOutputs,
-    ShadowSettings, SkySettings, Upscaler, WindSettings, scaled_size,
+    DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, HalfPrecision,
+    InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
+    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, ReflectionSettings, RenderSettings,
+    ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE,
+    scaled_size,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -333,26 +334,33 @@ pub struct QualityTier {
     /// 32-bit depth and a stencil. A table without it keeps its own.
     #[serde(default)]
     pub main_depth: MainDepth,
-    /// The main pass's choices for particular GPUs (M6 F5): the first entry whose rule the device meets
-    /// sets [`Self::main_depth`] and [`Self::opaque_runs`] in place of the tier's own, so Apple's GPUs and
-    /// the others can differ within one tier. A table without it has none.
+    /// The choices for particular GPUs (M6 F5, P7): the first entry whose rule the device meets sets
+    /// [`Self::main_depth`] and [`Self::opaque_runs`] in place of the tier's own, and [`Self::half_precision`]
+    /// where it names one, so Apple's GPUs and the others can differ within one tier. A table without it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub by_gpu: Vec<GpuMainPass>,
+    pub by_gpu: Vec<GpuChoice>,
     /// Light shafts from a low sun (M5 L13, [`RenderSettings::shafts`]). A table without it draws none.
     #[serde(default)]
     pub shafts: bool,
+    /// Which programs build in half precision (M6 P7, [`RenderSettings::half_precision`]): the edge upscale, the
+    /// anime character's colour assembly, both or neither, on a device with `shader_f16` (elsewhere none). A table
+    /// without it builds none, as every shipped tier does until the timed sitting reads the kill lines.
+    #[serde(default)]
+    pub half_precision: HalfPrecision,
     /// The thermal ladder's rungs, from the top (M4 T2, [`ladder`]). A tier without them answers
     /// neither heat nor dynamic resolution's pressure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ladder: Vec<Rung>,
 }
 
-/// A tier's main pass on the GPUs a rule names (M6 F5, [`QualityTier::by_gpu`]): Apple silicon, say,
-/// whose hidden-surface removal already takes the opaque overdraw a depth-equal pass saves elsewhere.
+/// A tier's choices on the GPUs a rule names ([`QualityTier::by_gpu`]): the main pass's depth and runs (M6 F5), for
+/// Apple silicon, say, whose hidden-surface removal already takes the opaque overdraw a depth-equal pass saves
+/// elsewhere, and which programs build in half precision (M6 P7). A rule tells GPUs apart by kind and graphics API
+/// alone: Apple's from Android's, but not an Adreno from a Mali.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(deny_unknown_fields)]
 #[type_path = "sapphire::render"]
-pub struct GpuMainPass {
+pub struct GpuChoice {
     /// The GPUs it is for, matched as a tier's `select_when` rules match a device: by kind and graphics
     /// API (an integrated GPU on Metal is Apple silicon), never by OS.
     pub when: TierRule,
@@ -360,6 +368,10 @@ pub struct GpuMainPass {
     pub main_depth: MainDepth,
     /// In place of the tier's [`QualityTier::opaque_runs`].
     pub opaque_runs: bool,
+    /// In place of the tier's [`QualityTier::half_precision`] where given (M6 P7); `None`, or left out, keeps the
+    /// tier's own, so an entry written for the main pass alone changes nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub half_precision: Option<HalfPrecision>,
 }
 
 /// The scene's size relative to the output.
@@ -524,13 +536,15 @@ fn draw_runs(opaque_runs: bool) -> DrawRuns {
 
 impl QualityTier {
     /// What a renderer for this tier is created with on `device`: [`Self::render_settings`], with the main pass
-    /// the first of [`Self::by_gpu`] whose rule `device` meets chooses (M6 F5).
+    /// (M6 F5) and the half-precision arm (M6 P7, where it names one) the first of [`Self::by_gpu`] whose rule
+    /// `device` meets chooses.
     pub fn render_settings_on(&self, device: &DeviceProfile) -> RenderSettings {
         let settings = self.render_settings();
         match self.by_gpu.iter().find(|choice| choice.when.matches(device)) {
             Some(choice) => RenderSettings {
                 main_depth: choice.main_depth,
                 draw_runs: draw_runs(choice.opaque_runs),
+                half_precision: choice.half_precision.unwrap_or(settings.half_precision),
                 ..settings
             },
             None => settings,
@@ -576,6 +590,7 @@ impl QualityTier {
             measure_separate_prepasses: false,
             effects_view_test: true,
             hold_scene: true,
+            half_precision: self.half_precision,
         }
     }
 
@@ -685,6 +700,14 @@ impl QualityTier {
             && !taken.main_depth_from_prepass()
         {
             return invalid("main_depth", "takes the prepass's depth only with temporal AA and one sample");
+        }
+        // The half upscale, the tier's or a GPU family's, only where the tier upscales along edges (M6 P7).
+        let halves = |arm: HalfPrecision| arm.upscaler();
+        if (halves(self.half_precision)
+            || self.by_gpu.iter().filter_map(|choice| choice.half_precision).any(halves))
+            && !self.upscaler.edge()
+        {
+            return invalid("half_precision", HALF_UPSCALE_NEEDS_EDGE);
         }
         Ok(())
     }
@@ -1645,8 +1668,12 @@ mod tests {
         let apple =
             TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
         let tiers = edited(TierId::DesktopHigh, |tier| {
-            tier.by_gpu =
-                vec![GpuMainPass { when: apple, main_depth: MainDepth::FromPrepass, opaque_runs: true }];
+            tier.by_gpu = vec![GpuChoice {
+                when: apple,
+                main_depth: MainDepth::FromPrepass,
+                opaque_runs: true,
+                half_precision: None,
+            }];
         });
         let text = TierTable::new(tiers).expect("valid").to_ron().expect("write");
         let read_back = TierTable::from_ron(&text).expect("read back");
@@ -1672,11 +1699,74 @@ mod tests {
         assert_eq!(
             phone(|tier| {
                 let when = TierRule { gpus: vec![GpuKind::Integrated], backends: vec![], min_ram_mib: 0 };
-                tier.by_gpu =
-                    vec![GpuMainPass { when, main_depth: MainDepth::FromPrepass, opaque_runs: true }];
+                tier.by_gpu = vec![GpuChoice {
+                    when,
+                    main_depth: MainDepth::FromPrepass,
+                    opaque_runs: true,
+                    half_precision: None,
+                }];
             }),
             "main_depth"
         );
+    }
+
+    /// M6 P7: a GPU family's entry may name its half-precision arm, which the first matching GPU takes in place of
+    /// the tier's; one that names none keeps the tier's own, and any other GPU the tier's. A half upscale is refused
+    /// on a tier that doesn't upscale along edges, the tier's own or a family's.
+    #[test]
+    fn a_gpu_family_may_choose_its_half_precision() {
+        let apple =
+            TierRule { gpus: vec![GpuKind::Integrated], backends: vec![GpuBackend::Metal], min_ram_mib: 0 };
+        let choice = |half_precision| GpuChoice {
+            when: apple.clone(),
+            main_depth: MainDepth::Own,
+            opaque_runs: true,
+            half_precision,
+        };
+        let tiers = edited(TierId::MobileHigh, |tier| {
+            tier.half_precision = HalfPrecision::Upscaler;
+            tier.by_gpu = vec![choice(Some(HalfPrecision::Character))];
+        });
+        let text = TierTable::new(tiers).expect("valid").to_ron().expect("write");
+        let read_back = TierTable::from_ron(&text).expect("read back");
+        let tier = read_back.get(TierId::MobileHigh);
+        let iphone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Metal, 8);
+        let android = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Vulkan, 8);
+        assert_eq!(tier.render_settings_on(&iphone).half_precision, HalfPrecision::Character);
+        assert_eq!(
+            tier.render_settings_on(&android).half_precision,
+            HalfPrecision::Upscaler,
+            "the tier's own"
+        );
+        // An entry written for the main pass alone keeps the tier's arm, and writes no half precision.
+        let tiers = edited(TierId::MobileHigh, |tier| {
+            tier.half_precision = HalfPrecision::Both;
+            tier.by_gpu = vec![choice(None)];
+        });
+        let table = TierTable::new(tiers).expect("valid");
+        let text = table.to_ron().expect("write");
+        assert_eq!(text.matches("half_precision").count(), TierId::ALL.len(), "the tiers' alone: {text}");
+        assert_eq!(
+            table.get(TierId::MobileHigh).render_settings_on(&iphone).half_precision,
+            HalfPrecision::Both
+        );
+        // The desktops upscale with temporal AA, never along edges: a half upscale there would build nothing.
+        let desktop = |edit: fn(&mut QualityTier)| invalid_field(edited(TierId::DesktopHigh, edit));
+        assert_eq!(desktop(|tier| tier.half_precision = HalfPrecision::Upscaler), "half_precision");
+        assert_eq!(
+            desktop(|tier| {
+                let when = TierRule { gpus: vec![GpuKind::Integrated], backends: vec![], min_ram_mib: 0 };
+                tier.by_gpu = vec![GpuChoice {
+                    when,
+                    main_depth: MainDepth::Own,
+                    opaque_runs: false,
+                    half_precision: Some(HalfPrecision::Both),
+                }];
+            }),
+            "half_precision"
+        );
+        let character = edited(TierId::DesktopHigh, |tier| tier.half_precision = HalfPrecision::Character);
+        assert!(TierTable::new(character).is_ok(), "the character's arm needs no upscale");
     }
 
     #[test]

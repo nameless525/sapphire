@@ -118,10 +118,15 @@ pub enum ShaderFile {
     /// Stateless particles' closed form (M6 N8a), the one include the effects' stateless draw (N8b) and
     /// falling weather (W6) read. No program includes it until one of them lands.
     ProceduralParticles,
+    /// The half type, `h16`, as `f32` (M6 P7): first in every program that names it (`Precision::Full`).
+    PrecisionFull,
+    /// The half type as `f16`, with `enable f16`, in [`Self::PrecisionFull`]'s place in a program built in half
+    /// (`Precision::Half`).
+    PrecisionHalf,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -157,6 +162,8 @@ impl ShaderFile {
         Self::Measure,
         Self::Wind,
         Self::ProceduralParticles,
+        Self::PrecisionFull,
+        Self::PrecisionHalf,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -197,6 +204,8 @@ impl ShaderFile {
             Self::Measure => "measure.wgsl",
             Self::Wind => "wind.wgsl",
             Self::ProceduralParticles => "procedural_particles.wgsl",
+            Self::PrecisionFull => "precision_full.wgsl",
+            Self::PrecisionHalf => "precision_half.wgsl",
         }
     }
 
@@ -243,6 +252,8 @@ impl ShaderFile {
             Self::Measure => include_str!("../shaders/measure.wgsl"),
             Self::Wind => include_str!("../shaders/wind.wgsl"),
             Self::ProceduralParticles => include_str!("../shaders/procedural_particles.wgsl"),
+            Self::PrecisionFull => include_str!("../shaders/precision_full.wgsl"),
+            Self::PrecisionHalf => include_str!("../shaders/precision_half.wgsl"),
         }
     }
 
@@ -324,6 +335,7 @@ impl Program {
         match self {
             Self::Sky => &[F::Frame, F::Materials, F::Sky],
             Self::AnimeCharacter => &[
+                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
@@ -343,6 +355,7 @@ impl Program {
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
             Self::Outline => &[
+                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
@@ -355,7 +368,9 @@ impl Program {
             Self::Clusters => &[F::Frame, F::Materials, F::Lights, F::Clusters],
             Self::Prepass => &[F::Frame, F::Materials, F::Prepass],
             Self::Skinning => &[F::Skinning],
-            Self::Post => &[F::Post, F::Focus, F::PostDistortion, F::PostUpscale, F::PostShafts],
+            Self::Post => {
+                &[F::PrecisionFull, F::Post, F::Focus, F::PostDistortion, F::PostUpscale, F::PostShafts]
+            }
             Self::Temporal => &[F::Temporal],
             Self::Shadows => &[F::Frame, F::Materials, F::Shadows],
             Self::Foliage => &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Wind, F::Foliage],
@@ -377,6 +392,7 @@ impl Program {
         use ShaderFile as F;
         match (self, read) {
             (Self::AnimeCharacter, ProbeRead::CubeArray) => &[
+                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
@@ -395,6 +411,7 @@ impl Program {
                 F::Environment,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
+                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
@@ -435,6 +452,20 @@ impl Program {
         }
     }
 
+    /// The programs built in half precision where a renderer takes it (M6 P7, [`Precision::Half`]): the anime
+    /// character's surfaces, whose colour assembly names `h16`, and post's, whose edge upscale does. The outlines'
+    /// program names it too, through the character's file, and is always built [`Precision::Full`].
+    pub(crate) const HALF: [Self; 2] = [Self::AnimeCharacter, Self::Post];
+
+    /// Its module's label built in half (M6 P7).
+    pub(crate) const fn half_name(self) -> &'static str {
+        match self {
+            Self::AnimeCharacter => "anime character in half",
+            Self::Post => "post in half",
+            _ => self.name(),
+        }
+    }
+
     /// Whether the mesh pipelines (`pipelines::Pipelines`) are built from it.
     pub(crate) const fn is_mesh(self) -> bool {
         matches!(
@@ -460,6 +491,35 @@ pub struct ShaderSources {
     /// How the programs that read reflection probes read their cubes: the device's choice, which a renderer
     /// stamps on the sources it's given ([`Self::reading`]). Not compared: it's the device's, not the text's.
     read: ProbeRead,
+}
+
+/// What a program's half type, `h16`, is (M6 P7): the file first in each program that names it, chosen when the
+/// program is assembled, since naga refuses `enable f16` on a device without `shader_f16` (as it refuses a cube
+/// array on a device without them, [`ProbeRead`]). One source, two programs: a program built [`Self::Full`] is the
+/// program every device built before half precision, its conversions to and from `h16` converting nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Precision {
+    /// `h16` is `f32` (`precision_full.wgsl`): every device's, and every program's unless a renderer takes half.
+    #[default]
+    Full,
+    /// `h16` is `f16` (`precision_half.wgsl`): only [`Program::HALF`]'s, and only on a device with `shader_f16`
+    /// whose settings ask for it ([`crate::HalfPrecision`]).
+    Half,
+}
+
+impl Precision {
+    /// `file` in a program of this precision: the half type's own file swapped, every other file itself.
+    const fn file(self, file: ShaderFile) -> ShaderFile {
+        match (self, file) {
+            (Self::Half, ShaderFile::PrecisionFull) => ShaderFile::PrecisionHalf,
+            _ => file,
+        }
+    }
+
+    /// The precision of a program built in half where `half` says so.
+    pub(crate) const fn of(half: bool) -> Self {
+        if half { Self::Half } else { Self::Full }
+    }
 }
 
 /// Sources are equal when their files are.
@@ -541,29 +601,40 @@ impl ShaderSources {
         ShaderFile::ALL.into_iter().all(|file| self.get(file) == file.compiled_in())
     }
 
-    /// The source of `program`: its files, joined by newlines.
+    /// The source of `program` in full precision: its files, joined by newlines.
+    #[cfg(test)]
     pub(crate) fn program(&self, program: Program) -> String {
+        self.program_at(program, Precision::Full)
+    }
+
+    /// The source of `program` built at `precision` (M6 P7): its files, the half type's as `precision` says,
+    /// joined by newlines.
+    pub(crate) fn program_at(&self, program: Program, precision: Precision) -> String {
         let files = program.files_reading(self.read);
         let mut source = String::with_capacity(files.iter().map(|&file| self.get(file).len() + 1).sum());
         for (index, &file) in files.iter().enumerate() {
             if index > 0 {
                 source.push('\n');
             }
-            source.push_str(self.get(file));
+            source.push_str(self.get(precision.file(file)));
         }
         source
     }
 
-    /// Whether `program`'s files differ between these sources and `other`.
+    /// Whether `program`'s files differ between these sources and `other`, the half type's in either precision.
     pub(crate) fn differs(&self, other: &Self, program: Program) -> bool {
-        program.files_reading(self.read).iter().any(|&file| self.get(file) != other.get(file))
+        program.files_reading(self.read).iter().any(|&file| {
+            [Precision::Full, Precision::Half]
+                .into_iter()
+                .any(|at| self.get(at.file(file)) != other.get(at.file(file)))
+        })
     }
 
-    /// The file and line (1-based) of line `line` of `program`'s source, which joins its files.
-    fn locate(&self, program: Program, line: u32) -> (ShaderFile, u32) {
-        let files = program.files_reading(self.read);
+    /// The file and line (1-based) of line `line` of `program`'s source at `precision`, which joins its files.
+    fn locate(&self, program: Program, precision: Precision, line: u32) -> (ShaderFile, u32) {
+        let mut files = program.files_reading(self.read).iter().map(|&file| precision.file(file));
         let mut first = 1;
-        for &file in files {
+        for file in files.clone() {
             // Each file starts on a line of its own: the newline that joins it to the next adds
             // one line beyond those the file's own newlines end.
             let lines = self.get(file).matches('\n').count() as u32 + 1;
@@ -572,7 +643,7 @@ impl ShaderSources {
             }
             first += lines;
         }
-        let last = *files.last().expect("every program has files");
+        let last = files.next_back().expect("every program has files");
         (last, line.saturating_sub(first) + 1)
     }
 }
@@ -600,22 +671,41 @@ pub enum ShaderError {
 
 /// Checks `program`'s source in `sources` as wgpu will compile it, with naga and no optional
 /// capabilities (every shader must run on every supported device) but the cube arrays of sources that read
-/// reflection probes through them ([`ProbeRead`]), and returns the module.
+/// reflection probes through them ([`ProbeRead`]), and returns the module. A program built in half where a
+/// renderer takes it ([`Program::HALF`], M6 P7) is checked in half too, with `shader_f16`, so an edit that only
+/// one precision refuses is refused whichever a renderer builds.
 pub(crate) fn validate(program: Program, sources: &ShaderSources) -> Result<naga::Module, ShaderError> {
-    let source = sources.program(program);
+    let module = validate_at(program, sources, Precision::Full)?;
+    if Program::HALF.contains(&program) {
+        validate_at(program, sources, Precision::Half)?;
+    }
+    Ok(module)
+}
+
+/// [`validate`] of `program` built at `precision`: in half with naga's `SHADER_FLOAT16`, which a device with
+/// `shader_f16` has.
+pub(crate) fn validate_at(
+    program: Program,
+    sources: &ShaderSources,
+    precision: Precision,
+) -> Result<naga::Module, ShaderError> {
+    let source = sources.program_at(program, precision);
     let invalid = |location: Option<naga::SourceLocation>, message: String, report: String| {
         let (line, column) = location.map_or((1, 1), |at| (at.line_number, at.line_position));
-        let (file, line) = sources.locate(program, line);
+        let (file, line) = sources.locate(program, precision, line);
         ShaderError::Invalid { file, line, column, message, report }
     };
     let module = naga::front::wgsl::parse_str(&source).map_err(|error| {
         let report = error.emit_to_string_with_path(&source, program.name());
         invalid(error.location(&source), error.message().to_owned(), report)
     })?;
-    let capabilities = match sources.read {
+    let mut capabilities = match sources.read {
         ProbeRead::Faces => naga::valid::Capabilities::empty(),
         ProbeRead::CubeArray => naga::valid::Capabilities::CUBE_ARRAY_TEXTURES,
     };
+    if precision == Precision::Half {
+        capabilities |= naga::valid::Capabilities::SHADER_FLOAT16;
+    }
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
         .validate(&module)
         .map_err(|error| {
@@ -635,9 +725,28 @@ pub(crate) fn validate(program: Program, sources: &ShaderSources) -> Result<naga
 /// timings read a little high. wgpu's bounds and integer division checks stay on everywhere; they
 /// cost about 1%.
 pub(crate) fn module(device: &wgpu::Device, program: Program, sources: &ShaderSources) -> wgpu::ShaderModule {
+    module_at(device, program, sources, Precision::Full)
+}
+
+/// [`module`] of `program` built at `precision` (M6 P7): in half only on a device with `shader_f16`, which wgpu
+/// refuses it without.
+pub(crate) fn module_at(
+    device: &wgpu::Device,
+    program: Program,
+    sources: &ShaderSources,
+    precision: Precision,
+) -> wgpu::ShaderModule {
+    debug_assert!(
+        precision == Precision::Full || device.features().contains(wgpu::Features::SHADER_F16),
+        "a half program on a device without shader_f16"
+    );
+    let label = match precision {
+        Precision::Full => program.name(),
+        Precision::Half => program.half_name(),
+    };
     let desc = wgpu::ShaderModuleDescriptor {
-        label: Some(program.name()),
-        source: wgpu::ShaderSource::Wgsl(sources.program(program).into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(sources.program_at(program, precision).into()),
     };
     if !sources.is_compiled_in() {
         return device.create_shader_module(desc);
@@ -1068,6 +1177,8 @@ mod tests {
     fn programs_join_their_files_as_they_always_have() {
         let sources = ShaderSources::compiled_in();
         let character = concat!(
+            include_str!("../shaders/precision_full.wgsl"),
+            "\n",
             include_str!("../shaders/frame.wgsl"),
             "\n",
             include_str!("../shaders/materials.wgsl"),
@@ -1093,6 +1204,8 @@ mod tests {
             )
         );
         let post = concat!(
+            include_str!("../shaders/precision_full.wgsl"),
+            "\n",
             include_str!("../shaders/post.wgsl"),
             "\n",
             include_str!("../shaders/focus.wgsl"),
@@ -1108,12 +1221,99 @@ mod tests {
         // (N8b's draw, W6's weather) haven't landed, which `the_stateless_include_validates_alone` checks.
         for file in ShaderFile::ALL {
             let reads = [ProbeRead::Faces, ProbeRead::CubeArray];
-            let used =
-                |program: &Program| reads.iter().any(|&read| program.files_reading(read).contains(&file));
+            let at = [Precision::Full, Precision::Half];
+            let used = |program: &Program| {
+                reads.iter().any(|&read| {
+                    program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
+                })
+            };
             assert_eq!(Program::ALL.iter().any(used), file != ShaderFile::ProceduralParticles, "{file}");
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
         }
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);
+    }
+
+    /// M6 P7: a program built in half is the program built in full with the half type's file swapped, and nothing
+    /// else; it validates with `shader_f16` alone, and names `f16` where the full one names `f32` and no `f16`.
+    #[test]
+    fn a_half_program_is_the_full_one_with_its_half_type_swapped() {
+        let (full_type, half_type) =
+            (ShaderFile::PrecisionFull.compiled_in(), ShaderFile::PrecisionHalf.compiled_in());
+        let names_f16 = |module: &naga::Module| {
+            module.types.iter().any(|(_, ty)| match ty.inner {
+                naga::TypeInner::Scalar(scalar) | naga::TypeInner::Vector { scalar, .. } => {
+                    scalar == naga::Scalar::F16
+                }
+                _ => false,
+            })
+        };
+        for read in [ProbeRead::Faces, ProbeRead::CubeArray] {
+            let sources = ShaderSources::compiled_in().reading(read);
+            for program in Program::ALL {
+                let full = sources.program_at(program, Precision::Full);
+                assert_eq!(full, sources.program(program), "{}", program.name());
+                let half = sources.program_at(program, Precision::Half);
+                let names_h16 = program.files().contains(&ShaderFile::PrecisionFull);
+                assert_eq!(full.starts_with(full_type), names_h16, "{}", program.name());
+                if !names_h16 {
+                    assert_eq!(half, full, "{} names no half type", program.name());
+                    continue;
+                }
+                assert_eq!(half, full.replacen(full_type, half_type, 1), "{}", program.name());
+                let module = validate_at(program, &sources, Precision::Full).expect("full validates");
+                assert!(!names_f16(&module), "{} in full names f16", program.name());
+                if Program::HALF.contains(&program) {
+                    let module = validate_at(program, &sources, Precision::Half).expect("half validates");
+                    assert!(names_f16(&module), "{} in half names no f16", program.name());
+                    // Without the capability naga refuses it, as wgpu does on a device without `shader_f16`.
+                    let parsed = naga::front::wgsl::parse_str(&half).expect("parses");
+                    let plain = naga::valid::Capabilities::CUBE_ARRAY_TEXTURES;
+                    let refused = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), plain)
+                        .validate(&parsed)
+                        .is_err();
+                    assert!(refused, "{} in half validated without shader_f16", program.name());
+                }
+            }
+        }
+        // An error in the half type's file is found in it, in the precision whose program has it.
+        let mut sources = ShaderSources::compiled_in();
+        sources.set(ShaderFile::PrecisionHalf, half_type.replace("alias h16 = f16;", "alias h16 = f16"));
+        match super::validate(Program::Post, &sources) {
+            Err(ShaderError::Invalid { file, .. }) => assert_eq!(file, ShaderFile::PrecisionHalf),
+            other => panic!("expected an error in precision_half.wgsl, got {other:?}"),
+        }
+        assert!(
+            validate_at(Program::Post, &sources, Precision::Full).is_ok(),
+            "the full program has no half file"
+        );
+        assert!(sources.differs(&ShaderSources::compiled_in(), Program::AnimeCharacter));
+        assert!(!sources.differs(&ShaderSources::compiled_in(), Program::Sky));
+    }
+
+    /// M6 P7: a device without `shader_f16` takes every arm as off, so every program it builds is the one built in
+    /// full, byte for byte, and no half program is ever assembled for it.
+    #[test]
+    fn a_device_without_half_floats_builds_every_program_in_full() {
+        use crate::HalfPrecision;
+        let sources = ShaderSources::compiled_in();
+        for arm in HalfPrecision::ALL {
+            let taken = arm.on(false);
+            assert_eq!(taken, HalfPrecision::Off, "{arm:?}");
+            assert!(!taken.character() && !taken.upscaler());
+            for (program, half) in
+                [(Program::AnimeCharacter, taken.character()), (Program::Post, taken.upscaler())]
+            {
+                let built = sources.program_at(program, Precision::of(half));
+                assert_eq!(built, sources.program(program), "{arm:?}: {}", program.name());
+                assert!(!built.contains("enable f16"), "{arm:?}: {}", program.name());
+            }
+            // A device with them takes the arm as asked.
+            assert_eq!(arm.on(true), arm);
+        }
+        assert_eq!(
+            HalfPrecision::ALL.map(|arm| (arm.upscaler(), arm.character())),
+            [(false, false), (true, false), (false, true), (true, true)]
+        );
     }
 
     #[test]
@@ -1268,6 +1468,18 @@ mod tests {
                         match super::validate(program, &sources) {
                             Ok(module) => specialize(program, &module, capabilities),
                             Err(error) => panic!("{} reading probes as {read:?}: {error}", program.name()),
+                        }
+                    }
+                    // The programs built in half (M6 P7), with `shader_f16`.
+                    for program in Program::HALF {
+                        match validate_at(program, &sources, Precision::Half) {
+                            Ok(module) => {
+                                let half = capabilities | naga::valid::Capabilities::SHADER_FLOAT16;
+                                specialize(program, &module, half);
+                            }
+                            Err(error) => {
+                                panic!("{} in half reading probes as {read:?}: {error}", program.name())
+                            }
                         }
                     }
                 }
@@ -2693,21 +2905,25 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             }
         }
         let character = |shading: Shading| matches!(shading, Shading::Character(_));
+        // The character's surfaces in half too (M6 P7), with `shader_f16`.
+        let half = validate_at(Program::AnimeCharacter, &ShaderSources::compiled_in(), Precision::Half)
+            .expect("the character's program validates in half");
         let passes = [
-            (Program::AnimeCharacter, surfaces(character)),
-            (Program::Environment, environment),
-            (Program::Outline, outlines),
-            (Program::Foliage, foliage),
+            (Program::AnimeCharacter, Precision::Full, surfaces(character)),
+            (Program::AnimeCharacter, Precision::Half, surfaces(character)),
+            (Program::Environment, Precision::Full, environment),
+            (Program::Outline, Precision::Full, outlines),
+            (Program::Foliage, Precision::Full, foliage),
         ];
-        for (program, variants) in passes {
+        for (program, precision, variants) in passes {
             let name = program.name();
-            let module = validate(program);
-            let info = naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .expect("validated above");
+            let (module, capabilities) = match precision {
+                Precision::Full => (validate(program), naga::valid::Capabilities::empty()),
+                Precision::Half => (half.clone(), naga::valid::Capabilities::SHADER_FLOAT16),
+            };
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+                .validate(&module)
+                .expect("validated above");
             // Every permutation constant the module declares, by name.
             let overrides: Vec<&str> =
                 module.overrides.iter().filter_map(|(_, o)| o.name.as_deref()).collect();

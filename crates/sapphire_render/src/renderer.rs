@@ -165,6 +165,66 @@ pub enum MainDepth {
     FromPrepass,
 }
 
+/// Which programs a renderer builds in half precision (M6 P7, [`RenderSettings::half_precision`]): their half type,
+/// `h16`, as `f16` rather than `f32`, where the shaders say what is colour and what weighs it. Positions, depths,
+/// texture coordinates and their derivatives stay `f32` in every arm. Only a device with `shader_f16` builds a half
+/// program ([`Self::on`]); elsewhere every arm builds what [`Self::Off`] builds, byte for byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum HalfPrecision {
+    /// Every program in `f32`, as before M6 P7: the default, and every tier's until the timed sitting reads the
+    /// kill lines (m6-plan P7).
+    #[default]
+    Off,
+    /// The phones' edge upscale (M5 L14's EASU pass) in half: the spike.
+    Upscaler,
+    /// The anime character's colour assembly in half: the prototype.
+    Character,
+    /// Both.
+    Both,
+}
+
+impl HalfPrecision {
+    /// Every arm, in the order the sandbox's `--half-precision` names them.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Upscaler, Self::Character, Self::Both];
+
+    /// Whether the edge upscale is built in half.
+    pub const fn upscaler(self) -> bool {
+        matches!(self, Self::Upscaler | Self::Both)
+    }
+
+    /// Whether the anime character's surfaces are built in half.
+    pub const fn character(self) -> bool {
+        matches!(self, Self::Character | Self::Both)
+    }
+
+    /// The arm that builds the edge upscale in half where `upscaler` says, and the character where `character`.
+    pub const fn of(upscaler: bool, character: bool) -> Self {
+        match (upscaler, character) {
+            (false, false) => Self::Off,
+            (true, false) => Self::Upscaler,
+            (false, true) => Self::Character,
+            (true, true) => Self::Both,
+        }
+    }
+
+    /// What a device takes of this: itself where it has `shader_f16`, else [`Self::Off`], since wgpu refuses a
+    /// program that enables `f16` on a device without it (WARP and lavapipe may lack it; every Metal device has it).
+    pub const fn on(self, shader_f16: bool) -> Self {
+        if shader_f16 { self } else { Self::Off }
+    }
+
+    /// Its name, as the sandbox's `--half-precision` and the logs give it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Upscaler => "upscaler",
+            Self::Character => "character",
+            Self::Both => "both",
+        }
+    }
+}
+
 /// What a renderer is created with, fixed for its lifetime: the parts of a quality tier that
 /// build pipelines and buffers. Apps take them from the active tier
 /// ([`QualityTier::render_settings`](crate::quality::QualityTier::render_settings)) and make a new
@@ -334,6 +394,11 @@ pub struct RenderSettings {
     /// bit, under this frame's interface.
     #[doc(hidden)]
     pub hold_scene: bool,
+    /// Which programs build in half precision (M6 P7, [`HalfPrecision`]): the phones' edge upscale, the anime
+    /// character's colour assembly, both or neither. Off by default and on every tier until the timed sitting
+    /// reads the kill lines; a device without `shader_f16` takes it off whatever it asks, with a warning, and
+    /// [`RenderStats::half_precision`] says what was taken.
+    pub half_precision: HalfPrecision,
 }
 
 impl RenderSettings {
@@ -411,9 +476,14 @@ impl Default for RenderSettings {
             measure_separate_prepasses: false,
             effects_view_test: true,
             hold_scene: true,
+            half_precision: HalfPrecision::Off,
         }
     }
 }
+
+/// Why a setting that builds the edge upscale in half is refused where the frame doesn't upscale along edges.
+pub(crate) const HALF_UPSCALE_NEEDS_EDGE: &str =
+    "builds the edge upscale in half only where the upscaler is `Edge`";
 
 impl RenderSettings {
     /// Checks every setting with a range, returning the field and what is wrong. A tier's table runs these
@@ -430,7 +500,12 @@ impl RenderSettings {
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
         self.inset.validate()?;
-        self.upscaler.validate()
+        self.upscaler.validate()?;
+        // M6 P7: the half upscale is the edge upscale's, so a frame that upscales otherwise would build nothing.
+        if self.half_precision.upscaler() && !self.upscaler.edge() {
+            return Err(("half_precision", HALF_UPSCALE_NEEDS_EDGE));
+        }
+        Ok(())
     }
 }
 
@@ -700,6 +775,10 @@ pub struct RenderStats {
     /// [`RenderSettings::main_depth`]): [`MainDepth::FromPrepass`] where it tested `Equal` against the
     /// scene prepass's, else [`MainDepth::Own`].
     pub main_depth: MainDepth,
+    /// Which programs the renderer built in half precision (M6 P7, [`RenderSettings::half_precision`]): what its
+    /// settings asked for where the device has `shader_f16`, else [`HalfPrecision::Off`]. Read from the pipelines
+    /// it holds, so it follows a tier change in place.
+    pub half_precision: HalfPrecision,
     /// The static instances the last recorded frame's main view tested and culled, and the
     /// surface draws its main pass drew ([`RenderSettings::view_culling`]).
     pub view_culling: ViewCullingStats,
@@ -1096,6 +1175,17 @@ impl Renderer {
             );
         }
         let depth_format = scene_depth_format(equal_depth);
+        // Half precision (M6 P7) only where the device has `shader_f16`: elsewhere every program is built as with
+        // it off, and the stats say so. Warned once a process, as above.
+        let half = settings.half_precision.on(gpu.caps().shader_f16);
+        static HALF_WARNED: AtomicBool = AtomicBool::new(false);
+        if half != settings.half_precision && !HALF_WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                asked = settings.half_precision.name(),
+                "the device has no shader_f16: every program builds in 32-bit precision"
+            );
+        }
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }
@@ -1131,6 +1221,7 @@ impl Renderer {
                             settings.upscaler.without_temporal(settings.temporal),
                             settings.shafts && settings.reads_scene_prepass(),
                             settings.post_variants,
+                            half.upscaler(),
                             builds,
                             shaders_ref,
                         )
@@ -1155,6 +1246,7 @@ impl Renderer {
                             ),
                             crate::ambient::constants(&settings.ambient_occlusion, None, None),
                             &settings.character_switches,
+                            half.character(),
                         )
                     },
                 )
@@ -1313,6 +1405,7 @@ impl Renderer {
             foliage = ?settings.foliage,
             ambient_occlusion = ?settings.ambient_occlusion,
             post_variants = ?settings.post_variants,
+            half_precision = half.name(),
             "renderer created"
         );
         let labels = gpu.label("").is_some();
@@ -4877,6 +4970,7 @@ impl Renderer {
             vfx: self.vfx.stats(),
             passes: self.counts.read(),
             state_changes: self.counts.read_changes(),
+            half_precision: HalfPrecision::of(self.post.half_upscale(), self.pipelines.half_character()),
             ..self.stats
         }
     }

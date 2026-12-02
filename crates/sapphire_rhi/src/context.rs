@@ -31,6 +31,9 @@ pub struct GpuContextDesc {
     /// a test tries a renderer that asks for the depth-equal main pass on a device without its tie bit, which
     /// keeps its own depth (M6 F5).
     pub without_depth_stencil: bool,
+    /// Creates the device without `shader_f16` ([`GpuCaps::shader_f16`]) where the adapter has it, so a test tries
+    /// what a device without 16-bit floats in shaders builds (M6 P7: WARP and lavapipe may lack them) on any device.
+    pub without_shader_f16: bool,
 }
 
 /// The GPU device the engine renders with: adapter, device, queue and probed capabilities.
@@ -210,6 +213,10 @@ fn open_device(
         }
         caps.cube_array_textures &= !context.without_cube_arrays;
         caps.depth32float_stencil8 &= !context.without_depth_stencil;
+        if context.without_shader_f16 {
+            caps.features.remove(wgpu::Features::SHADER_F16);
+            caps.shader_f16 = false;
+        }
         if let Some(reason) = rejection_reason(&adapter, &caps, surface) {
             tracing::info!(target: LOG_TARGET, adapter = %caps.adapter.name, %backend, reason, "skipping adapter");
             continue;

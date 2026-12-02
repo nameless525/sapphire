@@ -20,7 +20,7 @@ use crate::inset::{INSET_FORMAT, INSET_RESOLVE_PASS};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Cancel;
-use crate::shaders::BuildOn;
+use crate::shaders::{self, BuildOn, Precision, Program, ShaderSources};
 
 /// A set of post's switches, the pipeline-overridable constants of `post.wgsl` that pick each
 /// frame's variants (the module docs' "Variants"): the variants of a set are every combination of
@@ -277,6 +277,36 @@ impl Slot {
     }
 }
 
+/// Post's program as its pipelines are built from it: `post.wgsl`'s module, and, where the edge upscale is built in
+/// half precision (M6 P7, [`crate::HalfPrecision::upscaler`]), the same program built in half, which that pass
+/// alone is built from. Every other pass, the sharpen after it among them, is built from the first.
+#[derive(Clone, Debug)]
+pub(crate) struct Modules {
+    full: wgpu::ShaderModule,
+    half: Option<wgpu::ShaderModule>,
+}
+
+impl Modules {
+    /// Post's program from `sources`, and in half too where `half_upscale` says so (a device with `shader_f16`).
+    pub(super) fn new(device: &wgpu::Device, sources: &ShaderSources, half_upscale: bool) -> Self {
+        let half = half_upscale.then(|| shaders::module_at(device, Program::Post, sources, Precision::Half));
+        Self { full: shaders::module(device, Program::Post, sources), half }
+    }
+
+    /// Whether the edge upscale is built in half.
+    pub(crate) fn half_upscale(&self) -> bool {
+        self.half.is_some()
+    }
+
+    /// The module `slot` is built from.
+    fn of(&self, slot: Slot) -> &wgpu::ShaderModule {
+        match (slot, &self.half) {
+            (Slot::Upscale(UpscalePass::Edge), Some(half)) => half,
+            _ => &self.full,
+        }
+    }
+}
+
 /// What post's pipelines are built with, but `post.wgsl`'s module: their layouts (which the
 /// passes' bind groups use too), the formats they write and the tier's effect settings.
 #[derive(Clone, Debug)]
@@ -293,7 +323,8 @@ pub(super) struct Builder {
 impl Builder {
     /// Pipeline `slot` from `module` (`post.wgsl`): bloom passes write the bloom format, the fused
     /// pass the output's, its effect variants with the tier's effect settings.
-    fn build(&self, module: &wgpu::ShaderModule, slot: Slot) -> wgpu::RenderPipeline {
+    fn build(&self, modules: &Modules, slot: Slot) -> wgpu::RenderPipeline {
+        let module = modules.of(slot);
         let switch = |on: bool| if on { 1.0 } else { 0.0 };
         let (fullscreen, two) = ("vs_fullscreen", &self.layouts.two);
         match slot {
@@ -501,14 +532,14 @@ impl Pipelines {
     pub(super) fn build(
         &mut self,
         builder: &Builder,
-        module: &wgpu::ShaderModule,
+        modules: &Modules,
         slots: impl IntoIterator<Item = Slot>,
     ) -> u32 {
         let mut built = 0;
         for slot in slots {
             let pipeline = &mut self.slots[slot.index()];
             if pipeline.is_none() {
-                *pipeline = Some(builder.build(module, slot));
+                *pipeline = Some(builder.build(modules, slot));
                 built += 1;
             }
         }
@@ -519,12 +550,12 @@ impl Pipelines {
     pub(super) fn build_all(
         &mut self,
         builder: &Builder,
-        module: &wgpu::ShaderModule,
+        modules: &Modules,
         slots: impl IntoIterator<Item = Slot>,
         on: BuildOn,
     ) -> u32 {
         let missing: Vec<Slot> = slots.into_iter().filter(|&slot| self.get(slot).is_none()).collect();
-        let builds = missing.iter().map(|&slot| move || builder.build(module, slot)).collect();
+        let builds = missing.iter().map(|&slot| move || builder.build(modules, slot)).collect();
         for (slot, pipeline) in missing.iter().zip(on.run(builds)) {
             self.slots[slot.index()] = Some(pipeline);
         }
@@ -540,12 +571,12 @@ impl Pipelines {
         }
     }
 
-    /// Every pipeline built here, built again from `module`, unless `cancel` is set first: then
+    /// Every pipeline built here, built again from `modules`, unless `cancel` is set first: then
     /// what it returns is to be thrown away.
-    pub(super) fn rebuilt(&self, builder: &Builder, module: &wgpu::ShaderModule, cancel: &Cancel) -> Self {
+    pub(super) fn rebuilt(&self, builder: &Builder, modules: &Modules, cancel: &Cancel) -> Self {
         let mut rebuilt = Self::default();
         let built = Slot::all().chain(Slot::others()).filter(|&slot| self.get(slot).is_some());
-        rebuilt.build(builder, module, built.take_while(|_| !cancel.is_set()));
+        rebuilt.build(builder, modules, built.take_while(|_| !cancel.is_set()));
         rebuilt
     }
 }

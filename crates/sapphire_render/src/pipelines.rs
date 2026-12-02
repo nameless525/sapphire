@@ -26,7 +26,7 @@ use crate::lights::{GpuLight, capsule_bins};
 use crate::measure::CharacterSwitches;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::shader_builds::{Cancel, Step};
-use crate::shaders::{self, BuildOn, ProbeRead, Program, ShaderSources};
+use crate::shaders::{self, BuildOn, Precision, ProbeRead, Program, ShaderSources};
 use crate::shadows::{self as shadow, ShadowSettings, ShadowUniforms};
 use crate::wind::{WindBuffer, WindSettings};
 
@@ -2462,6 +2462,9 @@ struct PipelineTarget {
     /// The measurement switches' constants (M6 B6, `measure::CharacterSwitches::constants`), which the
     /// anime character family's main-pass pipelines take: none at the shipping default.
     character_switches: Vec<(&'static str, f64)>,
+    /// The anime character's program is built in half precision (M6 P7, `RenderSettings::half_precision`, on a
+    /// device with `shader_f16`): every pipeline of its, the debug views' copies among them, is built from it.
+    half_character: bool,
     /// A debug view's copy ([`Pipelines::build_replay`]): what it is built for. `None` for the
     /// renderer's own pipelines.
     replay: Option<ReplayTarget>,
@@ -2472,6 +2475,12 @@ impl PipelineTarget {
     /// prepass or a main pass takes.
     fn depth_format(&self) -> wgpu::TextureFormat {
         scene_depth_format(self.equal_depth)
+    }
+
+    /// The precision `program`, a mesh program, is built at (M6 P7): the anime character's in half where these
+    /// say so, every other in full.
+    fn precision(&self, program: Program) -> Precision {
+        Precision::of(self.half_character && program == Program::AnimeCharacter)
     }
 
     /// The target a debug view's copies are built for: single-sampled, so they draw at the
@@ -2502,6 +2511,11 @@ impl Pipelines {
     /// The format of the scene prepass's depth and the main passes' ([`scene_depth_format`]).
     pub(crate) fn depth_format(&self) -> wgpu::TextureFormat {
         self.target.depth_format()
+    }
+
+    /// Whether the anime character's surfaces are built in half precision (M6 P7).
+    pub(crate) fn half_character(&self) -> bool {
+        self.target.half_character
     }
 
     /// Whether the scene prepass draws the characters' depth and IDs (M6 F4): its targets end with the
@@ -2541,6 +2555,7 @@ impl Pipelines {
         ),
         ambient: Vec<(&'static str, f64)>,
         character_switches: &CharacterSwitches,
+        half_character: bool,
     ) -> Self {
         let characters = layouts.frame(FrameGroup::Characters);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2634,6 +2649,7 @@ impl Pipelines {
             equal_depth,
             wet: false,
             character_switches: character_switches.constants(),
+            half_character,
             replay: None,
         };
         let programs = [
@@ -2644,7 +2660,10 @@ impl Pipelines {
             Program::Prepass,
             Program::Foliage,
         ];
-        let builds = programs.map(|program| move || shaders::module(device, program, sources)).to_vec();
+        let precision = |program| Precision::of(half_character && program == Program::AnimeCharacter);
+        let builds = programs
+            .map(|program| move || shaders::module_at(device, program, sources, precision(program)))
+            .to_vec();
         let mut built = BuildOn::Jobs.run(builds).into_iter();
         let mut next = move || built.next().expect("one for each program");
         let modules = MeshModules {
@@ -2836,7 +2855,8 @@ impl Pipelines {
     ) -> (Self, u32) {
         let mut modules = self.modules.clone();
         for &program in changed.iter().filter(|program| program.is_mesh()) {
-            *modules.get_mut(program) = shaders::module(device, program, sources);
+            *modules.get_mut(program) =
+                shaders::module_at(device, program, sources, self.target.precision(program));
         }
         let (target, mut built) = (&self.target, 0);
         let mut rebuild =

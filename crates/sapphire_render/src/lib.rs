@@ -298,7 +298,7 @@
 //! "Ties"), yet the Metal goldens still move with it taken (below, "What still moves"). Every tier
 //! keeps its own depth
 //! ([`MainDepth::Own`]) until the timed sitting chooses per GPU family: a tier's `main_depth` and its
-//! `by_gpu` choices in `tiers.ron` ([`quality::GpuMainPass`]). The sandbox's `--main-depth prepass` takes it.
+//! `by_gpu` choices in `tiers.ron` ([`quality::GpuChoice`]). The sandbox's `--main-depth prepass` takes it.
 //!
 //! - **Where:** asked for, with temporal AA and one sample, so the prepass's depth is temporal AA's, at
 //!   the scene's size and through the same jittered view as the main pass's
@@ -1071,9 +1071,9 @@ pub use levels::{LevelSettings, LevelStats, LevelsMode};
 pub use mip_streaming::{DEFAULT_MIP_BUDGET, MipStreamingStats};
 pub use raise_staging::{RaiseLanding, RaiseStaging, gate as staging_gate};
 pub use renderer::{
-    CHARACTER_PREPASS, HELD_UPLOADS_PASS, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa, PREPASSES,
-    PrepassTargets, RenderError, RenderSettings, RenderStats, RenderTimings, Renderer, SCENE_PREPASS,
-    ShaderUpdate, TierBuild, TierRefused, scaled_size,
+    CHARACTER_PREPASS, HELD_UPLOADS_PASS, HalfPrecision, MAIN_PASS, MIN_RENDER_SCALE, MainDepth, Msaa,
+    PREPASSES, PrepassTargets, RenderError, RenderSettings, RenderStats, RenderTimings, Renderer,
+    SCENE_PREPASS, ShaderUpdate, TierBuild, TierRefused, scaled_size,
 };
 pub use sapphire_look::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,

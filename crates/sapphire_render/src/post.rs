@@ -324,7 +324,7 @@ use crate::overlays::Overlays;
 use crate::pipeline_builds::PipelineBuilds;
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
-use crate::shaders::{self, BuildOn, Program, ShaderSources};
+use crate::shaders::{BuildOn, ShaderSources};
 use crate::{CameraData, RenderError, bind_cache};
 pub(crate) use effects::{COLOR_EFFECTS_CONSTANT, GpuEffects, LENS_EFFECTS_CONSTANT, RADIAL_TAPS_CONSTANT};
 pub use effects::{DrawnEffects, MAX_RADIAL_BLUR_TAPS, PostEffectSettings};
@@ -351,7 +351,7 @@ pub use upscale::{
     EDGE_PASS as UPSCALE_EDGE_PASS, PASSES as UPSCALE_PASSES, SHARPEN_PASS as UPSCALE_SHARPEN_PASS, Upscaler,
 };
 pub use variants::PostVariants;
-use variants::{Builder, Pipelines, Slot};
+use variants::{Builder, Modules, Pipelines, Slot};
 
 /// The longest bloom chain: ½ down to 1/64 of the target.
 pub const MAX_BLOOM_LEVELS: u32 = 6;
@@ -562,9 +562,9 @@ pub(crate) struct PostShape {
 pub(crate) struct PostProcess {
     /// What the pipelines are built with, the passes' layouts among it.
     builder: Builder,
-    /// `post.wgsl`'s module, from the shader sources the renderer builds with: pipelines built
-    /// later (a prewarm, a frame's first use) come from it too.
-    module: wgpu::ShaderModule,
+    /// `post.wgsl`'s module, from the shader sources the renderer builds with, and its half one where the edge
+    /// upscale is built in half (M6 P7): pipelines built later (a prewarm, a frame's first use) come from them too.
+    module: Modules,
     pipelines: Pipelines,
     /// The switches whose variants are built ahead of the frames: the renderer's settings' and
     /// every prewarm's since.
@@ -628,7 +628,7 @@ pub(crate) struct PostProcess {
 /// ([`PostProcess::rebuild`]).
 #[derive(Debug)]
 pub(crate) struct RebuiltPipelines {
-    module: wgpu::ShaderModule,
+    module: Modules,
     pipelines: Pipelines,
 }
 
@@ -778,6 +778,11 @@ struct Fullscreen<'f> {
 }
 
 impl PostProcess {
+    /// Whether the edge upscale is built in half precision (M6 P7).
+    pub(crate) fn half_upscale(&self) -> bool {
+        self.module.half_upscale()
+    }
+
     /// Creates post-processing, writing `output_format` (the target's), with `bloom_levels` and
     /// the tier's `effects`, and builds the pipelines of `variants` (the module docs' "Building
     /// the variants"). `distortion` says the tier has bends (M5 L6), and `upscaler` how a smaller frame reaches
@@ -797,6 +802,7 @@ impl PostProcess {
         upscaler: Upscaler,
         shafts: bool,
         variants: PostVariants,
+        half_upscale: bool,
         builds: &PipelineBuilds,
         sources: &ShaderSources,
     ) -> Result<Self, RenderError> {
@@ -946,7 +952,7 @@ impl PostProcess {
             effects,
             builds: builds.clone(),
         };
-        let module = shaders::module(device, Program::Post, sources);
+        let module = Modules::new(device, sources, half_upscale && upscaler.edge());
         let bloom_levels = bloom_levels.min(MAX_BLOOM_LEVELS);
         let mut pipelines = Pipelines::default();
         // The upscaler's with the variants: a phone's frames are below scale 1 from the first (`upscale`).
@@ -1334,8 +1340,9 @@ impl PostProcess {
     /// from the new module.
     pub(crate) fn rebuild(&self) -> Step<RebuiltPipelines> {
         let (builder, built) = (self.builder.clone(), self.pipelines.clone());
+        let half_upscale = self.module.half_upscale();
         Box::new(move |sources, cancel| {
-            let module = shaders::module(&builder.device, Program::Post, sources);
+            let module = Modules::new(&builder.device, sources, half_upscale);
             let pipelines = built.rebuilt(&builder, &module, cancel);
             RebuiltPipelines { module, pipelines }
         })

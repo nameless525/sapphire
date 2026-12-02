@@ -312,6 +312,7 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         settings.upscaler,
         settings.shafts,
         settings.post_variants,
+        false,
         &crate::pipeline_builds::PipelineBuilds::new(None),
         &ShaderSources::compiled_in(),
     )

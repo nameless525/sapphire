@@ -82,10 +82,12 @@
 //   temporal AA and one sample (the desktops have both); on a device without 32-bit depth and a stencil the main
 //   pass keeps its own, with a warning. It composes with `opaque_runs`. Left out,
 //   every tier is `Own` until the timed sitting reads `bench/probes.ron`'s `main-depth-stencil-*` runs.
-// - `by_gpu` (M6 F5): a GPU family's main pass within a tier, `(when: <a select_when rule>, main_depth: ...,
-//   opaque_runs: ...)`, the first whose rule the device meets in place of the tier's `main_depth` and
-//   `opaque_runs` (Apple silicon is an integrated GPU on Metal, whose hidden-surface removal already takes opaque
-//   overdraw). None yet.
+// - `by_gpu` (M6 F5, P7; `sapphire_render::quality::GpuChoice`): a GPU family's choices within a tier,
+//   `(when: <a select_when rule>, main_depth: ..., opaque_runs: ...)` and optionally `half_precision: ...`, the
+//   first whose rule the device meets in place of the tier's `main_depth`, `opaque_runs` and, where it names one,
+//   `half_precision` (Apple silicon is an integrated GPU on Metal, whose hidden-surface removal already takes
+//   opaque overdraw). A rule tells GPUs apart by kind and graphics API: Apple's from Android's, not an Adreno from
+//   a Mali. None yet.
 // - `upscaler` (M5 L14, `sapphire_render::post`'s `upscale` module): how a frame below render scale 1
 //   reaches the output where no temporal AA upsamples it. The phones take `Edge`: post's fused pass writes
 //   the scene's size, then an edge-adaptive upscale and a sharpen (after FSR 1's two passes) take it to the
@@ -97,6 +99,11 @@
 //   the scene prepass's depth and never make it run: the desktops' TAA keeps it; Mobile-High's GTAO writes it,
 //   so shedding GTAO sheds them too. Mobile-Low has neither and draws none. The ladder sheds them first of its
 //   in-place rung, as an accent the look keeps without.
+// - `half_precision` (M6 P7, `sapphire_render::HalfPrecision`): `Off`, `Upscaler` (the edge upscale's colour in
+//   16-bit floats), `Character` (the anime character's colour assembly) or `Both`, built only on a device with
+//   `shader_f16` (every Metal device; elsewhere a warning, and every program in 32-bit). `Upscaler` and `Both`
+//   only on a tier whose `upscaler` is `Edge`: the table refuses them elsewhere. Left out, every tier is `Off`
+//   until the timed sitting reads `bench/probes.ron`'s `half-precision` runs against the row's kill lines.
 // - `ladder` (M4 T2, spec §6.3): the rungs the tier gives up when the device runs hot or dynamic
 //   resolution can't hold its budget at its floor, each holding the ones above it, and taken back
 //   after a hold (`sapphire_render::quality::ladder`). They spend what the look can spare first (M4

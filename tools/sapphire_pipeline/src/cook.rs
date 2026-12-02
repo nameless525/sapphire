@@ -2744,9 +2744,9 @@ impl<'a> Assets<'a> {
     fn referenced(&self, id: AssetId) -> Option<Referenced<'a>> {
         let index = *self.by_id.get(&id)?;
         let planned = &self.plan[index];
-        let class = match &planned.part {
-            Part::MergedMap { kind, .. } => Some(*kind),
-            _ => TextureKind::of(&planned.asset.meta.importer),
+        let (class, map) = match &planned.part {
+            Part::MergedMap { kind, .. } => (Some(*kind), None),
+            _ => (TextureKind::of(&planned.asset.meta.importer), Some(&planned.asset)),
         };
         Some(Referenced {
             source: &planned.asset.path,
@@ -2756,6 +2756,7 @@ impl<'a> Assets<'a> {
                 .get(index)
                 .and_then(Option::as_ref)
                 .map(|asset| (asset.output.as_path(), asset.key)),
+            map,
         })
     }
 
@@ -4643,7 +4644,8 @@ fn cook_merged_map(
 }
 
 /// A merge group's material (M5 L15), as cooked bytes: its standing member's document over the atlases,
-/// once every member's ramp and matcap are found to be its.
+/// once every member's ramp and matcap are found to be its, with its control map folded in where every
+/// member's folds alike (M6 K4).
 fn cook_merged_material(
     path: &Path,
     id: AssetId,
@@ -4656,10 +4658,11 @@ fn cook_merged_material(
     let plans = merge::plan(settings, cook, &lookup).map_err(merge_error(path))?;
     let (plan, layout) = merge_group(path, plans, group, cook, &lookup)?;
     plan.check_shared_maps(&lookup).map_err(merge_error(path))?;
-    let document = AnyMaterialDocument::AnimeCharacter(plan.document(id, &layout));
     let material_error = |source: MaterialCookError| {
         merge_error(path)(MergeError::Material { group: group.to_owned(), source: Box::new(source) })
     };
+    let document =
+        AnyMaterialDocument::AnimeCharacter(plan.material(id, &layout, &lookup).map_err(material_error)?);
     document.validate().map_err(|error| material_error(error.into()))?;
     material::cook(&document, |id| assets.referenced(id)).map_err(material_error)
 }
@@ -6714,6 +6717,159 @@ mod tests {
         fs::remove_file(&output).unwrap();
         scratch.cook_with(Cook::Desktop, false);
         assert!(fs::read(&output).unwrap() == first);
+    }
+
+    /// A body whose control map holds one value a region cooks without it (M6 K4): each region's values, the
+    /// map's bytes over 255, in its block and the slot unbound, the same bytes a second time. One that opts out
+    /// (`control_fold: false`), or whose map's shadow bias varies within a region, keeps its map.
+    #[test]
+    fn a_control_map_of_one_value_a_region_folds_into_its_material() {
+        use sapphire_assets::character_maps::{MaterialId, ilm};
+        use sapphire_assets::material::{AnimeCharacterParams, CharacterRegion};
+
+        use crate::texture::IlmSettings;
+
+        const CONTROL: &str = "a1b2c3d4-0000-4000-8000-000000000005";
+        const BODY: &str = "a1b2c3d4-0000-4000-8000-000000000006";
+        // R, G and B of each region: region 0 on the map's left half, region 1 on its right.
+        const VALUES: [[u8; 3]; 2] = [[200, 150, 100], [50, 100, 220]];
+        let scratch = Scratch::new("cook_control_fold");
+        let write_control = |varies: bool| {
+            let path = scratch.source().join("body/control.png");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let image = ::image::RgbaImage::from_fn(16, 16, |x, y| {
+                let region = (x / 8) as u8;
+                let [r, mut g, b] = VALUES[usize::from(region)];
+                if varies && region == 1 {
+                    g += (y % 2) as u8 * 40;
+                }
+                let id = ilm::encode_material_id(MaterialId::new(region).unwrap());
+                ::image::Rgba([r, g, b, (id * 255.0).round() as u8])
+            });
+            image.save_with_format(&path, ::image::ImageFormat::Png).unwrap();
+            let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
+            write_sidecar(&path, CONTROL, ImportSettings::Texture(settings));
+        };
+        write_control(false);
+        scratch.add_texture("body/albedo.png", ALBEDO, TextureClass::Color(ColorSettings::default()), 1);
+        let body = AnimeCharacterMaterial {
+            base_color_map: Some(id(ALBEDO)),
+            control_map: Some(id(CONTROL)),
+            regions: vec![CharacterRegion::default(); 2],
+            ..AnimeCharacterMaterial::default()
+        };
+        let path = scratch.add_material("body/body.material.ron", BODY, &body);
+        let cooked = || {
+            let report = scratch.cook();
+            let material = Material::from_cooked(&read_aligned(&asset(&report, &path).output)).unwrap();
+            let params: AnimeCharacterParams = bytemuck::pod_read_unaligned(&material.params);
+            (material.textures[AnimeCharacterMaterial::CONTROL], params.control_regions)
+        };
+        let unorm = |byte: u8| f32::from(byte) / 255.0;
+        let folded = VALUES.map(|[r, g, b]| [unorm(r), unorm(g), unorm(b), 0.0]);
+        let (control, regions) = cooked();
+        assert_eq!(control, TextureBinding::UNBOUND, "folded, the map is left unbound");
+        assert_eq!(regions[..3], [folded[0], folded[1], [0.0; 4]]);
+        // Deterministic: without a cache, a second cook writes the same bytes.
+        let output = scratch.out().join("body/body.smat");
+        let first = fs::read(&output).unwrap();
+        fs::remove_file(&output).unwrap();
+        scratch.cook_with(Cook::Desktop, false);
+        assert!(fs::read(&output).unwrap() == first);
+
+        // Opted out, the map stays, and the regions keep their documents' values.
+        let kept = [[1.0, 0.5, 0.5, 0.0]; 2];
+        scratch.add_material(
+            "body/body.material.ron",
+            BODY,
+            &AnimeCharacterMaterial { control_fold: false, ..body.clone() },
+        );
+        let (control, regions) = cooked();
+        assert_eq!(control.texture, Some(id(CONTROL)));
+        assert_eq!(regions[..2], kept);
+        // A bias that varies within region 1 keeps the map too.
+        scratch.add_material("body/body.material.ron", BODY, &body);
+        write_control(true);
+        let (control, regions) = cooked();
+        assert_eq!(control.texture, Some(id(CONTROL)));
+        assert_eq!(regions[..2], kept);
+    }
+
+    /// A mesh whose vertices carry no region IDs, bound to a material whose control map folds, is refused by
+    /// the cook's audit and by the content check, naming the slot and the way out (M6 K4); the document's own
+    /// `control_fold: false` lets both pass.
+    #[test]
+    fn a_folding_material_on_a_mesh_without_region_ids_is_refused_until_it_opts_out() {
+        use sapphire_assets::character_maps::{MaterialId, ilm};
+        use sapphire_assets::material::CharacterRegion;
+
+        use crate::content_check::{self, Options};
+        use crate::texture::IlmSettings;
+
+        const CONTROL: &str = "a1b2c3d4-0000-4000-8000-000000000007";
+        const BODY: &str = "a1b2c3d4-0000-4000-8000-000000000008";
+        const MANNEQUIN: &str = "a1b2c3d4-0000-4000-8000-000000000009";
+        let scratch = Scratch::new("cook_fold_refused");
+        // Region 1 everywhere, one value: the map folds, and the mannequin's vertices, all region 0, disagree.
+        let path = scratch.source().join("body/control.png");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let region = ilm::encode_material_id(MaterialId::new(1).unwrap());
+        ::image::RgbaImage::from_pixel(
+            16,
+            16,
+            ::image::Rgba([200, 150, 100, (region * 255.0).round() as u8]),
+        )
+        .save_with_format(&path, ::image::ImageFormat::Png)
+        .unwrap();
+        let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
+        write_sidecar(&path, CONTROL, ImportSettings::Texture(settings));
+        let body = AnimeCharacterMaterial {
+            control_map: Some(id(CONTROL)),
+            regions: vec![CharacterRegion::default(); 2],
+            ..AnimeCharacterMaterial::default()
+        };
+        scratch.add_material("body/body.material.ron", BODY, &body);
+        let mannequin = scratch.add_mannequin("body/mannequin.glb");
+        let mut mesh = MeshSettings::default();
+        mesh.materials.insert("Hair".into(), id(BODY));
+        write_sidecar(&mannequin, MANNEQUIN, ImportSettings::Gltf(mesh));
+
+        let checked_out = scratch.dir.path().join("checked");
+        let check = || {
+            let source = scratch.source();
+            let options = Options {
+                source: &source,
+                out: &checked_out,
+                cook: Cook::Desktop,
+                cache: None,
+                locked: true,
+            };
+            content_check::content_check(&options, &[]).unwrap().problems
+        };
+        let audited = || {
+            let report = scratch.cook_with(Cook::Desktop, false);
+            audit::audit(&scratch.source(), &scratch.out(), Cook::Desktop, None, &report)
+        };
+        let Err(audit::AuditError::Invalid { path, why }) = audited() else {
+            panic!("the audit refuses the slot")
+        };
+        assert_eq!(path.file_name(), mannequin.file_name());
+        assert!(why.contains("slot `Hair`") && why.contains("control_fold: false"), "{why}");
+        let problems = check();
+        let refused: Vec<_> =
+            problems.iter().filter(|problem| problem.message.contains("slot `Hair`")).collect();
+        assert_eq!(refused.len(), 1, "the content check refuses it too: {problems:?}");
+        assert_eq!(refused[0].document.file_name(), mannequin.file_name());
+
+        // The document's own opt-out keeps its map bound, and both pass.
+        scratch.add_material(
+            "body/body.material.ron",
+            BODY,
+            &AnimeCharacterMaterial { control_fold: false, ..body },
+        );
+        assert!(audited().is_ok());
+        let problems = check();
+        assert!(problems.iter().all(|problem| !problem.message.contains("slot `Hair`")), "{problems:?}");
     }
 
     /// Every cook's audit (M6 K1) lands beside its cooked files, and a second cook, served from the cache or

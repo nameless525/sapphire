@@ -1,8 +1,9 @@
-use sapphire_assets::character_maps::MaterialId;
+use sapphire_assets::character_maps::{MaterialId, ilm};
 use sapphire_assets::mesh::{Lod, Submesh, Vertex};
 
 use super::*;
 use crate::import::image::ChannelLayout;
+use crate::material::fold::SAME_VALUE;
 use crate::test_util::material;
 
 /// A `width` × `height` map, each texel `texel(x, y)`.
@@ -29,7 +30,7 @@ fn control() -> SourceImage {
 #[test]
 fn channels_read_as_constant_per_region_or_varying() {
     let control = control();
-    let regions = Regions::of(&control);
+    let regions = RegionIds::of(&control);
     let audit = channels(&control, Some(&regions), &[0, 1, 2]);
     assert_eq!(
         audit.regions,
@@ -56,7 +57,7 @@ fn channels_read_as_constant_per_region_or_varying() {
 #[test]
 fn a_map_of_another_size_reads_the_control_maps_regions_by_nearest_texel() {
     let control = control();
-    let regions = Regions::of(&control);
+    let regions = RegionIds::of(&control);
     // Twice as wide and tall: its left half is region 0, as the control map's is.
     let layers = image(16, 8, |x, _| [if x < 8 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0]);
     let audit = channels(&layers, Some(&regions), &[0]);
@@ -101,7 +102,7 @@ fn mesh(triangles: &[[([f32; 2], u8); 3]]) -> ImportedMesh {
 
 #[test]
 fn triangles_disagree_where_they_cover_another_regions_texels_or_split_and_straddle_two_regions() {
-    let regions = Regions::of(&control());
+    let regions = RegionIds::of(&control());
     let mesh = mesh(&[
         // Inside the left half, ID 0: agrees.
         [([0.05, 0.1], 0), ([0.4, 0.1], 0), ([0.05, 0.9], 0)],
@@ -135,7 +136,7 @@ fn a_slot_tiling_past_its_wraps_isnt_held_to_its_control_map() {
     let wide =
         SourceImage::new(2048, 2048, ChannelLayout::Rgba, vec![[0.0, 0.0, 0.0, encoded(0)]; 2048 * 2048])
             .unwrap();
-    let regions = Regions::of(&wide);
+    let regions = RegionIds::of(&wide);
     let tiling = mesh(&[[([0.0, 0.0], 0), ([8.0, 0.0], 0), ([0.0, 8.0], 3)]]);
     let triangles: Vec<[u32; 3]> = tiling.indices.as_chunks::<3>().0.to_vec();
     assert_eq!(
@@ -145,7 +146,7 @@ fn a_slot_tiling_past_its_wraps_isnt_held_to_its_control_map() {
     );
     assert_eq!(agreement(&tiling, &triangles, None).tiling, None, "without a map, nothing to tile");
     // Two repeats exactly is held: a slot spans at most `MAX_WRAPS` on each axis.
-    let small = Regions::of(&control());
+    let small = RegionIds::of(&control());
     let within = mesh(&[[([0.0, 0.0], 0), ([MAX_WRAPS, 0.0], 0), ([0.0, 0.5], 0)]]);
     let triangles: Vec<[u32; 3]> = within.indices.as_chunks::<3>().0.to_vec();
     let held = agreement(&within, &triangles, Some(&small));
@@ -157,6 +158,138 @@ fn a_slot_tiling_past_its_wraps_isnt_held_to_its_control_map() {
     assert_eq!(past.tiling, Some([0.5, 0.25 + MAX_WRAPS]));
     let slot = TilingSlot { source: "a/body.glb".to_owned(), slot: "skin".to_owned(), span: [0.5, 2.25] };
     assert_eq!(slot.to_string(), "a/body.glb#skin spans 0.50 x 2.25 repeats");
+}
+
+/// A folded material draws a pixel in the region the shader picks from its vertices' ID, and the bound map
+/// in the one it picks from its texel's, each past the material's last region taken as the last (M6 K4): so
+/// the refusal's count is of triangles whose picked regions differ, where K1's counts the IDs as painted.
+#[test]
+fn a_fold_is_held_to_the_regions_the_shader_picks_with_an_id_past_the_last_taken_as_it() {
+    // The map's left half is ID 0, its right half 3.
+    let regions = RegionIds::of(&control());
+    let painted = mesh(&[
+        // ID 0 over the left half: agrees whatever the regions.
+        [([0.05, 0.1], 0), ([0.4, 0.1], 0), ([0.05, 0.9], 0)],
+        // ID 0 over the right half's 3.
+        [([0.6, 0.1], 0), ([0.95, 0.1], 0), ([0.6, 0.9], 0)],
+        // Split between 0 and 3 over the left half.
+        [([0.05, 0.1], 0), ([0.4, 0.1], 0), ([0.05, 0.9], 3)],
+        // ID 5 over the right half's 3.
+        [([0.6, 0.1], 5), ([0.95, 0.1], 5), ([0.6, 0.9], 5)],
+    ]);
+    let triangles: Vec<[u32; 3]> = painted.indices.as_chunks::<3>().0.to_vec();
+    assert_eq!(agreement(&painted, &triangles, Some(&regions)).disagreeing, 3, "K1's, as painted");
+    assert_eq!(unfolding(&painted, &triangles, &regions, 7), 3, "eight regions: every ID is its own");
+    // Four regions: 5 is 3, the right half's; two: 3 and 5 are both 1, so 0 still differs from them.
+    assert_eq!(unfolding(&painted, &triangles, &regions, 3), 2);
+    assert_eq!(unfolding(&painted, &triangles, &regions, 1), 2);
+    // One region: every ID, the vertices' and the map's, is region 0, so a fold draws what the map does.
+    assert_eq!(unfolding(&painted, &triangles, &regions, 0), 0);
+    // ID 2 over the left half's 0, with two regions: 1 against 0.
+    let past = mesh(&[[([0.05, 0.1], 2), ([0.4, 0.1], 2), ([0.05, 0.9], 2)]]);
+    let triangles: Vec<[u32; 3]> = past.indices.as_chunks::<3>().0.to_vec();
+    assert_eq!(unfolding(&past, &triangles, &regions, 1), 1);
+    assert_eq!(unfolding(&past, &triangles, &regions, 0), 0);
+}
+
+/// A member of a merge group that folds draws with the group's material, the standing member's document, whose
+/// shader takes an ID past its last region as its last (M5 L15, M6 K4): so a one-region member's triangles of
+/// ID 2 draw region 2 of three folded, where its own map (all ID 0) draws region 0 bound, and are refused.
+/// Unmerged, the same triangles draw with the member's own one-region material, region 0 either way, and pass;
+/// so do the member's triangles of ID 0, merged.
+#[test]
+fn a_merged_member_is_held_to_the_regions_of_its_groups_material() {
+    use crate::meta::{AssetMeta, MeshSettings};
+    use crate::test_util::TempDir;
+    use crate::texture::{IlmSettings, TextureClass, TextureSettings};
+    use sapphire_assets::material::CharacterRegion;
+
+    let dir = TempDir::new("audit_merged_fold");
+    let mut sources = HashMap::new();
+    let mut add = |name: &str, bytes: Vec<u8>, importer: ImportSettings| {
+        let id = AssetId::from_bytes([sources.len() as u8 + 1; 16]);
+        let path = dir.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        sources.insert(id, SourceAsset { path, meta: AssetMeta::new(id, importer) });
+        id
+    };
+    // A 12-texel square control map of `regions` vertical stripes, each its ID and region 0 the same values.
+    let control = |regions: u32| {
+        let image = ::image::RgbaImage::from_fn(12, 12, |x, _| {
+            let region = x * regions / 12;
+            let alpha = (encoded(region as u8) * 255.0).round() as u8;
+            ::image::Rgba([200 - region as u8 * 50, 150, 100 + region as u8 * 40, alpha])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::from(image).write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let ilm = || ImportSettings::Texture(TextureSettings::from(TextureClass::Ilm(IlmSettings::default())));
+    let one = add("one.png", control(1), ilm());
+    let three = add("three.png", control(3), ilm());
+    let mut document = |name: &str, map: AssetId, regions: usize| {
+        let document = AnimeCharacterMaterial {
+            control_map: Some(map),
+            regions: vec![CharacterRegion::default(); regions],
+            ..AnimeCharacterMaterial::default()
+        };
+        let bytes = crate::bench::document_bytes(&document);
+        add(&format!("{name}.material.ron"), bytes, ImportSettings::Material(Default::default()))
+    };
+    let (a, b) = (document("a", one, 1), document("b", three, 3));
+    let refs: HashMap<AssetId, &SourceAsset> = sources.iter().map(|(id, source)| (*id, source)).collect();
+    let tree = Tree { sources: &refs, cook: Cook::Desktop };
+    let bindings: BTreeMap<String, AssetId> = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+    let settings = |merged: bool| MeshSettings {
+        materials: bindings.clone(),
+        merge: merged
+            .then(|| merge::MergeGroup {
+                name: "body".to_owned(),
+                slots: vec!["a".to_owned(), "b".to_owned()],
+                cooks: merge::Cooks::Every,
+            })
+            .into_iter()
+            .collect(),
+        ..MeshSettings::default()
+    };
+    // Slot `a`: one triangle of `id` anywhere on its map; slot `b`: one triangle on each of its stripes 0 and
+    // 2, of their IDs.
+    let mesh_of = |id: u8| {
+        let mut mesh = mesh(&[
+            [([0.1, 0.1], id), ([0.9, 0.1], id), ([0.1, 0.9], id)],
+            [([0.02, 0.1], 0), ([0.3, 0.1], 0), ([0.02, 0.9], 0)],
+            [([0.7, 0.1], 2), ([0.98, 0.1], 2), ([0.7, 0.9], 2)],
+        ]);
+        mesh.materials = vec![material("a"), material("b")];
+        mesh.lods[0].submeshes = vec![
+            Submesh { first_index: 0, index_count: 3, material: 0 },
+            Submesh { first_index: 3, index_count: 6, material: 1 },
+        ];
+        mesh
+    };
+    let source = Path::new("figures/merged.glb");
+    let audit = |id: u8, merged: bool| {
+        let groups = merge_groups(source, &settings(merged), &tree).unwrap();
+        let slots = slot_records(&mesh_of(id), &bindings, &groups, &tree).unwrap();
+        let verdict = refuse_unagreeing_folds(source, &slots, &tree).map_err(|error| error.to_string());
+        let held: Vec<_> = slots.iter().map(|slot| (slot.folds, slot.unfolding)).collect();
+        (merged_records(&groups), held, verdict)
+    };
+
+    let (records, slots, verdict) = audit(2, true);
+    assert_eq!(records, [MergedAudit { group: "body".to_owned(), fold: ControlFold::Folded }]);
+    assert_eq!(slots, [(true, Some(1)), (true, Some(0))], "slot a's ID 2 draws region 2, its map 0");
+    let error = verdict.unwrap_err();
+    assert!(error.contains("slot `a`") && error.contains("1 of its 1 triangles"), "{error}");
+
+    let (_, slots, verdict) = audit(0, true);
+    assert_eq!(slots, [(true, Some(0)), (true, Some(0))], "ID 0 draws region 0 either way");
+    assert!(verdict.is_ok(), "{verdict:?}");
+
+    let (records, slots, verdict) = audit(2, false);
+    assert!(records.is_empty());
+    assert_eq!(slots, [(true, Some(0)), (true, Some(0))], "its own one region: ID 2 draws region 0");
+    assert!(verdict.is_ok(), "{verdict:?}");
 }
 
 /// The cooked levels are held to the audit's chain by triangles, vertices and error to the bit, on each
@@ -221,12 +354,14 @@ fn the_report_reads_back_as_written() {
             levels: vec![CookedLevel { triangles: 12, vertices: 8, error: 0.0 }],
             chain: None,
             slots: Vec::new(),
+            merged: Vec::new(),
         }],
         tiling: Vec::new(),
     };
     let text = audit.to_ron().unwrap();
-    assert!(text.starts_with("(\n    type: \"sapphire::pipeline::CookAudit\",\n    version: 1,"), "{text}");
+    assert!(text.starts_with("(\n    type: \"sapphire::pipeline::CookAudit\",\n    version: 2,"), "{text}");
     assert!(!text.contains("tiling"), "written only when a slot tiles: {text}");
+    assert!(!text.contains("merged"), "written only when a mesh merges a control map: {text}");
     assert_eq!(CookAudit::from_ron(&text).unwrap(), audit);
     let tiling = CookAudit {
         tiling: vec![TilingSlot {
@@ -245,4 +380,44 @@ fn the_report_reads_back_as_written() {
 fn names_are_relative_with_forward_slashes() {
     let root = Path::new("root");
     assert_eq!(relative(&root.join("a").join("b.png"), root), "a/b.png");
+}
+
+/// A slot whose material's cook folds its control map (M6 K4) must agree with the map to the triangle, since the
+/// folded material takes each pixel's region from its vertices: one that disagrees, or tiles past what the audit
+/// can hold to the map, is refused, naming the mesh, the slot and the way out. One that agrees passes, and so
+/// does one whose material keeps its map (its map varies, or `control_fold: false`, so it doesn't fold).
+#[test]
+fn a_folded_material_on_triangles_that_disagree_with_its_map_is_refused() {
+    let sources = HashMap::new();
+    let tree = Tree { sources: &sources, cook: Cook::Desktop };
+    let slot = |unfolding: Option<u32>, folds: bool| SlotRecord {
+        slot: "body".to_owned(),
+        material: None,
+        control: None,
+        triangles: 12,
+        split: 0,
+        disagreeing: unfolding,
+        straddling: unfolding.map(|_| 0),
+        tiling: unfolding.is_none().then_some([8.0, 8.0]),
+        folds,
+        unfolding,
+    };
+    let source = Path::new("figures/lancer.glb");
+    assert!(refuse_unagreeing_folds(source, &[slot(Some(0), true)], &tree).is_ok(), "every triangle agrees");
+    assert!(refuse_unagreeing_folds(source, &[slot(Some(5), false)], &tree).is_ok(), "the map stays bound");
+    assert!(refuse_unagreeing_folds(source, &[slot(None, false)], &tree).is_ok(), "the map stays bound");
+    let error = refuse_unagreeing_folds(source, &[slot(Some(0), true), slot(Some(5), true)], &tree)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "figures/lancer.glb",
+        "slot `body`",
+        "5 of its 12 triangles",
+        "`_MATERIAL_ID`",
+        "`control_fold: false`",
+    ] {
+        assert!(error.contains(part), "{part:?} in {error}");
+    }
+    let error = refuse_unagreeing_folds(source, &[slot(None, true)], &tree).unwrap_err().to_string();
+    assert!(error.contains("more than") && error.contains("`control_fold: false`"), "{error}");
 }

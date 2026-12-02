@@ -511,6 +511,81 @@ fn control_ids_stay_within_each_member_s_regions() {
     }
 }
 
+/// A group folds its control maps into its material only whole (M6 K4): every member's map one value a
+/// region, and members that draw a region alike on its values. A member whose map varies, or whose values
+/// for a shared region differ, keeps every member's, and the verdict names why.
+#[test]
+fn a_group_folds_its_control_maps_only_whole() {
+    let mut tree = Tree::new("merge_control_fold");
+    let colors: Vec<AssetId> =
+        (0..2).map(|seed| tree.color(&format!("c{seed}"), 64, seed, color_settings())).collect();
+    // A map of `regions` vertical stripes, each its ID and the values `value(region)`, G alternating by row
+    // in the last stripe where `varies`.
+    let mut control = |name: &str, regions: u32, value: &dyn Fn(u32) -> [u8; 3], varies: bool| {
+        let image = ::image::RgbaImage::from_fn(64, 64, |x, y| {
+            let region = x * regions / 64;
+            let [r, mut g, b] = value(region);
+            if varies && region == regions - 1 {
+                g = g.wrapping_add((y % 2) as u8 * 40);
+            }
+            let id = ilm_encoding::encode_material_id(MaterialId::new(region as u8).unwrap());
+            ::image::Rgba([r, g, b, (id * 255.0).round() as u8])
+        });
+        let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
+        tree.add(&format!("{name}.png"), &png(image.into()), ImportSettings::Texture(settings))
+    };
+    let values = |region: u32| -> [u8; 3] { [[200, 150, 100], [50, 100, 220]][region as usize] };
+    let standing = control("standing", 2, &values, false);
+    let alike = control("alike", 1, &values, false);
+    let other = control("other", 1, &|_: u32| [10u8, 20, 30], false);
+    let varies = control("varies", 1, &values, true);
+    let document = |color, control, regions| AnimeCharacterMaterial {
+        control_map: Some(control),
+        ..body(color, regions)
+    };
+    let a = tree.material("a", &document(colors[0], standing, 2));
+    let members = [("alike", alike), ("other", other), ("varies", varies)]
+        .map(|(name, map)| tree.material(name, &document(colors[1], map, 1)));
+    let unorm = |[r, g, b]: [u8; 3]| Some([r, g, b].map(|byte| f32::from(byte) / 255.0));
+    let lookup = tree.lookup();
+    let verdicts: Vec<_> = members
+        .iter()
+        .map(|&b| {
+            plan(&settings_of(&[a, b]), Cook::Desktop, &lookup)
+                .unwrap()
+                .remove(0)
+                .control_fold(&lookup)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(verdicts[0], Ok(vec![unorm(values(0)), unorm(values(1))]), "alike: the group folds");
+    assert_eq!(verdicts[1], Err(fold::Kept::Differs(0)), "region 0 drawn two ways");
+    assert_eq!(verdicts[2], Err(fold::Kept::Member("b".to_owned())), "b's map varies");
+
+    // The merged material as the cook writes it (`cook_merged_material`): where the group folds alike, its
+    // control slot is unbound and each region holds the members' bytes over 255; where it doesn't, the atlas
+    // stays bound and the regions keep the standing member's document.
+    let mesh = AssetId::from_bytes([7; 16]);
+    let merged = |b: AssetId| {
+        let group = plan(&settings_of(&[a, b]), Cook::Desktop, &lookup).unwrap().remove(0);
+        let layout = group.layout(Cook::Desktop, &lookup).unwrap();
+        group.material(mesh, &layout, &lookup).unwrap()
+    };
+    let folded = merged(members[0]);
+    assert_eq!(folded.control_map, None, "the whole group folds: the atlas is unbound");
+    let held: Vec<[f32; 3]> = folded
+        .regions
+        .iter()
+        .map(|region| [region.specular_mask, region.shadow_bias, region.specular_threshold])
+        .collect();
+    let bytes = |region: u32| values(region).map(|byte| f32::from(byte) / 255.0);
+    assert_eq!(held, [bytes(0), bytes(1)]);
+    AnyMaterialDocument::AnimeCharacter(folded).validate().unwrap();
+    let kept = merged(members[1]);
+    assert!(kept.control_map.is_some(), "region 0 drawn two ways keeps the atlas");
+    assert_eq!(kept.regions, body(colors[0], 2).regions);
+}
+
 /// On a phone a colour map of 6x6 blocks and a control map of 4x4 ones align to both at every exact level, the
 /// least common multiple of the two: a tile on it lays out and cooks to whole blocks of each, and a tile on one
 /// block's alignment alone refuses the group with its reason, never a panic in the cook.

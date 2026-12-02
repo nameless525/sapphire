@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use sapphire_document::Kind;
 use sapphire_document::problem::{self, Problem};
 
+use crate::audit::{self, AuditError};
 use crate::check::{self, CheckError, Severity};
 use crate::cook::{self, Cook, CookOptions};
 use crate::refusal::{self, Refusal};
@@ -114,11 +115,26 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         options.out,
         &CookOptions { cook: options.cook, cache: options.cache, locked: options.locked, editor: false },
     );
-    if let Err(error) = cooked {
-        // Every refusal the record holds: a zone's navigation names each point it refuses (M6 T11).
-        for refusal in Refusal::of_cook(&error).all() {
-            let document = refusal.source.clone().unwrap_or_else(|| options.source.to_owned());
-            found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
+    match cooked {
+        Err(error) => {
+            // Every refusal the record holds: a zone's navigation names each point it refuses (M6 T11).
+            for refusal in Refusal::of_cook(&error).all() {
+                let document = refusal.source.clone().unwrap_or_else(|| options.source.to_owned());
+                found.push(Problem::cook(&document, refusal.field.as_deref(), &refusal.message));
+            }
+        }
+        // What the cook's audit refuses (M6 K4: a slot whose folded material its triangles disagree with),
+        // on the document it names.
+        Ok(report) => {
+            if let Err(error) =
+                audit::refusals(options.source, options.out, options.cook, options.cache, &report)
+            {
+                let (document, message) = match &error {
+                    AuditError::Invalid { path, why } => (path.as_path(), why.clone()),
+                    _ => (options.source, refusal::chain(&error)),
+                };
+                found.push(Problem::cook(document, None, &message));
+            }
         }
     }
     // Each tool names a document as it found it; the walk's name is the one printed, and one fault is one row.

@@ -44,6 +44,15 @@
 //! The atlas stays within the cook's limit ([`atlas_limit`]) once its cap is met, or the group is
 //! refused. Atlases cook whole: none splits levels above a tail for the streamer.
 //!
+//! # The control fold
+//!
+//! The merged material folds its control map into its regions (M6 K4, [`fold`]) only as a whole: each
+//! member's own map must fold, by its own document, and members that draw a region must fold it to the
+//! same values ([`GroupPlan::control_fold`]). Otherwise the control atlas stays bound, as before. The
+//! atlas still cooks either way, and a folded group's material doesn't reference it. Members needn't agree
+//! on `control_fold`: one member's `false` keeps its own map, so the group keeps its atlas
+//! ([`fold::Kept::Member`]) and still merges.
+//!
 //! # Names
 //!
 //! Names are resolved at cook time, and the cooked mesh's format doesn't change: the merged slot
@@ -72,7 +81,7 @@ use crate::cache::{Dependency, Stage};
 use crate::character_maps::{self, MapError, MapSettings};
 use crate::cook::Cook;
 use crate::import::image::{self, ChannelLayout, SourceFormat, SourceImage};
-use crate::material::{self, MaterialCookError, TextureKind};
+use crate::material::{self, MaterialCookError, TextureKind, fold};
 use crate::mesh::ImportedMesh;
 use crate::meta::{self, ImportSettings, MeshSettings, SourceAsset};
 use crate::texture::{self, CookedTexture, MaxSize, TextureClass, TextureError, TextureSettings};
@@ -825,6 +834,47 @@ impl GroupPlan {
         }
         document.dissolve.scale *= layout.scale();
         document
+    }
+
+    /// The merged material's document as the cook writes it: [`Self::document`], with the control map folded
+    /// into its regions where the whole group folds alike (M6 K4, [`Self::control_fold`]). An error is a
+    /// member's map whose source makes no image.
+    pub fn material(
+        &self,
+        mesh: AssetId,
+        layout: &Layout,
+        lookup: &Lookup<'_>,
+    ) -> Result<AnimeCharacterMaterial, MaterialCookError> {
+        let document = self.document(mesh, layout);
+        if document.control_map.is_some()
+            && let Ok(values) = self.control_fold(lookup)?
+        {
+            return Ok(fold::folded(&document, &values));
+        }
+        Ok(document)
+    }
+
+    /// How the group's control map folds into its material (M6 K4, [`fold::together`]): by each member's
+    /// own map, as its source makes it, every member folding and alike where two draw a region. An error
+    /// is a member's map whose source makes no image.
+    pub fn control_fold(
+        &self,
+        lookup: &Lookup<'_>,
+    ) -> Result<Result<fold::Values, fold::Kept>, MaterialCookError> {
+        let mut verdicts = Vec::with_capacity(self.members.len());
+        for member in &self.members {
+            let Some(source) = member.document.control_map.and_then(lookup) else {
+                return Ok(Err(fold::Kept::Member(member.slot.clone())));
+            };
+            let image = fold::source_image(source)
+                .map_err(|why| MaterialCookError::ControlMap { path: source.path.clone(), why })?;
+            let verdict = match image {
+                Some(image) => fold::verdict(&member.document, &image),
+                None => Err(fold::Kept::Member(member.slot.clone())),
+            };
+            verdicts.push((member.slot.as_str(), verdict));
+        }
+        Ok(fold::together(verdicts))
     }
 
     /// Checks that every member's ramp and matcap are the standing member's asset, or the same texels.

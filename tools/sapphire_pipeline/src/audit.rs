@@ -46,7 +46,6 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use bevy_reflect::TypePath;
-use sapphire_assets::character_maps::ilm;
 use sapphire_assets::material::{
     AnimeCharacterMaterial, AnyMaterialDocument, CharacterSurface, Material, MaterialFamily, MaterialFlags,
 };
@@ -58,33 +57,33 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{Cache, CacheError, CacheKey, Stage};
-use crate::character_maps;
 use crate::cook::{self, Cook, CookError, CookReport, CookedAsset};
 use crate::import::image::SourceImage;
 use crate::material;
+use crate::material::fold::{self, Kept, RegionIds};
+use crate::merge;
 use crate::mesh::ImportedMesh;
 use crate::meta::{ImportSettings, SourceAsset};
 use crate::optimize::{self, ChainAudit};
-use crate::procedural::ProceduralTexture;
-use crate::texture;
 use crate::{bake, bake::foliage};
 
 /// The report's file name, beside a cook's cooked files.
 pub const FILE_NAME: &str = "cook_audit.ron";
 
 /// The audit, as cache keys know it. Bump the version whenever what it reports changes for the same cook.
-/// 2: a slot tiling past [`MAX_WRAPS`] isn't held to its control map, and the report lists it with its span
-/// ([`CookAudit::tiling`]); the whole report is kept as its text (M6 backfill).
-pub const AUDITOR: Stage = Stage { name: "audit", version: 2 };
+/// 5: a member of a merge group on the cook folds where its group does, held to the regions of the group's
+/// material, which it draws with (M6 K4). 4: a folded slot held to the regions the shader picks, an ID past the material's last region its last, the
+/// vertices' and the map's alike (`unfolding`, M6 K4). 3: each anime character material's and merge group's
+/// control fold, and a mesh slot that binds a folded material refused unless its triangles agree with the map
+/// (M6 K4). 2: a slot tiling past [`MAX_WRAPS`]
+/// isn't held to its control map, and the report lists it with its span ([`CookAudit::tiling`]); the whole
+/// report is kept as its text (M6 backfill).
+pub const AUDITOR: Stage = Stage { name: "audit", version: 5 };
 
 /// How many of its control map's repeats a slot's UVs may span on either axis for its triangles to be held
 /// to the map's regions. Character UVs lie within one; past this the slot tiles, and testing each texel
 /// centre a triangle's box covers would grow with the square of the span.
 pub const MAX_WRAPS: f32 = 2.0;
-
-/// How far a channel's values may spread and still count as one value: half an 8-bit step, finer than any
-/// cooked map holds.
-pub const SAME_VALUE: f32 = 0.5 / 255.0;
 
 /// Meshes and materials audited at once, at most: as many as a cook's workers.
 const WORKERS: usize = 4;
@@ -131,8 +130,8 @@ impl fmt::Display for TilingSlot {
 }
 
 impl Versioned for CookAudit {
-    /// 1: M6 K1.
-    const VERSION: u32 = 1;
+    /// 2: each anime character material's control fold, and each mesh's merge groups' (M6 K4). 1: M6 K1.
+    const VERSION: u32 = 2;
 
     fn upgrade<D: Decoder>(version: u32, _data: D) -> Result<Self, VersionError<D::Error>> {
         Err(VersionError::TooOld { found: version, oldest: Self::VERSION })
@@ -223,6 +222,35 @@ pub struct CharacterAudit {
     /// The layer mask (R matcap, G metallic, B emission, A stocking density), by the control map's
     /// regions where the material has one.
     pub layer_mask: Option<MapChannels>,
+    /// Whether its cook folds the control map into its regions (M6 K4), and why not where it doesn't;
+    /// `None` without a control map the tree makes.
+    pub fold: Option<ControlFold>,
+}
+
+/// Whether a control map folds into its material (M6 K4, [`fold`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlFold {
+    /// The cooked material carries the map's values a region and leaves it unbound.
+    Folded,
+    /// The cooked material binds it, for this reason.
+    Kept(Kept),
+}
+
+impl ControlFold {
+    fn of(verdict: &Result<fold::Values, Kept>) -> Self {
+        match verdict {
+            Ok(_) => Self::Folded,
+            Err(kept) => Self::Kept(kept.clone()),
+        }
+    }
+}
+
+/// A merge group's material (M5 L15), whose control map folds by its members' own (M6 K4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergedAudit {
+    pub group: String,
+    pub fold: ControlFold,
 }
 
 /// One map's channels, read at its source's size.
@@ -258,7 +286,7 @@ pub struct ChannelAudit {
     pub regions: Vec<RegionRange>,
 }
 
-/// How a channel's values lie over its map, each within [`SAME_VALUE`].
+/// How a channel's values lie over its map, each within [`fold::SAME_VALUE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChannelShape {
     /// One value everywhere.
@@ -289,6 +317,10 @@ pub struct MeshAudit {
     pub chain: Option<ChainAudit>,
     /// Each material slot of LOD0 as imported, by name.
     pub slots: Vec<SlotAudit>,
+    /// Its merge groups on this cook whose material has a control map, by name: written only when it has
+    /// one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<MergedAudit>,
 }
 
 /// One cooked level.
@@ -388,6 +420,21 @@ pub fn write(
     cook::write_atomically(&path, text.as_bytes())
         .map_err(|source| AuditError::Write { path: path.clone(), source: Box::new(source) })?;
     Ok(Audited { path, written: Written::Written, audit })
+}
+
+/// The audit's refusals alone (M6 K4), for a check that cooks without writing the report: the content check
+/// runs it, and with it the editor's problems pane and the pre-commit hook, so a slot whose folded material
+/// its triangles disagree with is refused there too and not first at a cook. With a `cache` it reads and
+/// keeps what [`write()`] does.
+pub fn refusals(
+    source_root: &Path,
+    out_root: &Path,
+    cook: Cook,
+    cache: Option<&Path>,
+    report: &CookReport,
+) -> Result<(), AuditError> {
+    let cache = cache.map(Cache::new);
+    whole(source_root, out_root, cook, cache.as_ref(), report).map(drop)
 }
 
 /// The whole report, from the cache where it has it.
@@ -514,6 +561,7 @@ pub fn audit(
             see_through: character.see_through,
             control: character.control.map(|(id, channels)| channels.named(name_of(id))),
             layer_mask: character.layer_mask.map(|(id, channels)| channels.named(name_of(id))),
+            fold: character.fold,
         });
         materials.push(MaterialAudit {
             source,
@@ -551,6 +599,7 @@ pub fn audit(
             levels: record.levels,
             chain: record.chain,
             slots,
+            merged: record.merged,
         });
     }
     materials.sort_by(|a, b| a.source.cmp(&b.source));
@@ -723,6 +772,7 @@ struct CharacterRecord {
     see_through: u32,
     control: Option<(AssetId, Channels)>,
     layer_mask: Option<(AssetId, Channels)>,
+    fold: Option<ControlFold>,
 }
 
 /// [`MapChannels`] without the map's name.
@@ -773,11 +823,15 @@ fn character_record(
 ) -> Result<CharacterRecord, AuditError> {
     let control =
         material.control_map.map(|id| Ok::<_, AuditError>((id, source_image(id, tree)?))).transpose()?;
-    let regions = control.as_ref().and_then(|(_, image)| image.as_ref()).map(Regions::of);
+    let regions = control.as_ref().and_then(|(_, image)| image.as_ref()).map(RegionIds::of);
     let control_channels = control.as_ref().and_then(|(id, image)| {
         let image = image.as_ref()?;
         Some((*id, channels(image, regions.as_ref(), &[0, 1, 2])))
     });
+    let fold = control
+        .as_ref()
+        .and_then(|(_, image)| image.as_ref())
+        .map(|image| ControlFold::of(&fold::verdict(material, image)));
     let layer_mask = match material.layer_mask {
         Some(id) => {
             source_image(id, tree)?.map(|image| (id, channels(&image, regions.as_ref(), &[0, 1, 2, 3])))
@@ -796,57 +850,19 @@ fn character_record(
         see_through: material.regions.iter().filter(|region| region.sees_through()).count() as u32,
         control: control_channels,
         layer_mask,
+        fold,
     })
 }
 
-/// The image the texture `id` cooks from, as its source makes it: `None` for an asset that isn't a
-/// texture source of this tree.
+/// The image the texture `id` cooks from, as its source makes it ([`fold::source_image`]): `None` for an
+/// asset that isn't a texture source of this tree.
 fn source_image(id: AssetId, tree: &Tree<'_>) -> Result<Option<SourceImage>, AuditError> {
     let Some(source) = tree.sources.get(&id) else { return Ok(None) };
-    let path = &source.path;
-    let invalid = |why: String| AuditError::Invalid { path: path.clone(), why };
-    let read = || fs::read(path).map_err(|error| AuditError::Read { path: path.clone(), source: error });
-    Ok(match &source.meta.importer {
-        ImportSettings::Texture(settings) => {
-            Some(texture::import(path, &read()?, settings).map_err(|error| invalid(error.to_string()))?)
-        }
-        ImportSettings::CharacterMap(settings, _) => Some(
-            character_maps::generate(path, &read()?, settings)
-                .map_err(|error| invalid(error.to_string()))?
-                .image,
-        ),
-        ImportSettings::ProceduralTexture(settings) => Some(
-            ProceduralTexture::read(&read()?)
-                .map_err(|error| invalid(error.to_string()))?
-                .rasterize(settings.map),
-        ),
-        _ => None,
-    })
-}
-
-/// The material ID of each texel of a control map, from its alpha.
-struct Regions {
-    width: u32,
-    height: u32,
-    ids: Vec<u8>,
-}
-
-impl Regions {
-    fn of(control: &SourceImage) -> Self {
-        let ids = control.pixels.iter().map(|pixel| ilm::decode_material_id(pixel[3]).get()).collect();
-        Self { width: control.width, height: control.height, ids }
-    }
-
-    /// The ID at texel `(x, y)` of a map `width` × `height` laid over the control map, by nearest texel.
-    fn at(&self, x: u32, y: u32, width: u32, height: u32) -> u8 {
-        let x = (u64::from(x) * u64::from(self.width) / u64::from(width)) as usize;
-        let y = (u64::from(y) * u64::from(self.height) / u64::from(height)) as usize;
-        self.ids[y * self.width as usize + x]
-    }
+    fold::source_image(source).map_err(|why| AuditError::Invalid { path: source.path.clone(), why })
 }
 
 /// `image`'s `channels` (0 to 3 for R to A), each by `regions` where there are some.
-fn channels(image: &SourceImage, regions: Option<&Regions>, channels: &[usize]) -> Channels {
+fn channels(image: &SourceImage, regions: Option<&RegionIds>, channels: &[usize]) -> Channels {
     let (width, height) = (image.width, image.height);
     let region_of = |index: usize| {
         regions.map(|regions| regions.at(index as u32 % width, index as u32 / width, width, height))
@@ -870,9 +886,9 @@ fn channels(image: &SourceImage, regions: Option<&Regions>, channels: &[usize]) 
                     *range = (range.0.min(value), range.1.max(value));
                 }
             }
-            let shape = if max - min <= SAME_VALUE {
+            let shape = if fold::one_value(min, max) {
                 ChannelShape::Constant
-            } else if !ranges.is_empty() && ranges.values().all(|(min, max)| max - min <= SAME_VALUE) {
+            } else if !ranges.is_empty() && ranges.values().all(|&(min, max)| fold::one_value(min, max)) {
                 ChannelShape::PerRegion
             } else {
                 ChannelShape::Varies
@@ -902,6 +918,7 @@ struct MeshRecord {
     slots: Vec<SlotRecord>,
     /// The importer's own materials, for slots the sidecar doesn't bind, by slot name.
     generated: Vec<(String, AlphaKind)>,
+    merged: Vec<MergedAudit>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -915,6 +932,12 @@ struct SlotRecord {
     straddling: Option<u32>,
     /// Its UVs' span where it passes [`MAX_WRAPS`] with a control map.
     tiling: Option<[f32; 2]>,
+    /// Whether the material it draws with folds its control map (M6 K4): its own, or its merge group's where
+    /// it merges on the cook.
+    folds: bool,
+    /// Where it folds and its triangles are held to the map, how many of them the folded material draws in
+    /// another region than the bound map would ([`unfolding`]).
+    unfolding: Option<u32>,
 }
 
 fn mesh_record(
@@ -925,7 +948,13 @@ fn mesh_record(
     let levels = cooked_levels(asset)?;
     // A source's own mesh: its cells and other parts aren't what its importer reads.
     let Some(source) = source.filter(|source| source.meta.id == asset.id) else {
-        return Ok(MeshRecord { levels, chain: None, slots: Vec::new(), generated: Vec::new() });
+        return Ok(MeshRecord {
+            levels,
+            chain: None,
+            slots: Vec::new(),
+            generated: Vec::new(),
+            merged: Vec::new(),
+        });
     };
     let path = &source.path;
     let settings = source.meta.importer.mesh().expect("filtered on mesh importers");
@@ -937,7 +966,10 @@ fn mesh_record(
         Ok(mesh_as_optimized(&mut mesh, settings, path).map(|()| mesh))
     })
     .map_err(cook_error)??;
-    let slots = slot_records(&mesh, &settings.materials, tree)?;
+    let groups = merge_groups(path, settings, tree)?;
+    let slots = slot_records(&mesh, &settings.materials, &groups, tree)?;
+    refuse_unagreeing_folds(&asset.source, &slots, tree)?;
+    let merged = merged_records(&groups);
     let generated = mesh
         .materials
         .iter()
@@ -962,7 +994,7 @@ fn mesh_record(
         );
         return Err(AuditError::Invalid { path: asset.output.clone(), why });
     }
-    Ok(MeshRecord { levels, chain: Some(chain), slots, generated })
+    Ok(MeshRecord { levels, chain: Some(chain), slots, generated, merged })
 }
 
 /// Each level a `cook` keeps of a mesh of `lod0` triangles whose chain the audit built: LOD0 (the vertices
@@ -1033,29 +1065,40 @@ fn cooked_levels(asset: &CookedAsset) -> Result<Vec<CookedLevel>, AuditError> {
 }
 
 /// Each material slot of `mesh`'s LOD0, with the material `bindings` gives it and how its triangles agree
-/// with that material's control map.
+/// with that material's control map. A member of one of `groups` (the mesh's merge groups on the audit's
+/// cook) draws with its group's material, so it folds where the group does and its IDs are held to the
+/// regions the group's material has ([`unfolding`]).
 fn slot_records(
     mesh: &ImportedMesh,
     bindings: &BTreeMap<String, AssetId>,
+    groups: &[MergedGroup],
     tree: &Tree<'_>,
 ) -> Result<Vec<SlotRecord>, AuditError> {
     let mut records = Vec::with_capacity(mesh.materials.len());
     for (index, slot) in mesh.materials.iter().enumerate() {
         let material = bindings.get(&slot.name).copied();
-        let control = match material.and_then(|id| tree.sources.get(&id)) {
+        let document = match material.and_then(|id| tree.sources.get(&id)) {
             Some(source) if matches!(source.meta.importer, ImportSettings::Material(_)) => {
                 let bytes = fs::read(&source.path)
                     .map_err(|error| AuditError::Read { path: source.path.clone(), source: error })?;
                 match material::read(&bytes) {
-                    Ok(AnyMaterialDocument::AnimeCharacter(character)) => character.control_map,
+                    Ok(AnyMaterialDocument::AnimeCharacter(character)) => Some(character),
                     _ => None,
                 }
             }
             _ => None,
         };
-        let regions = match control {
-            Some(id) => source_image(id, tree)?.as_ref().map(Regions::of),
+        let control = document.as_ref().and_then(|document| document.control_map);
+        let image = match control {
+            Some(id) => source_image(id, tree)?,
             None => None,
+        };
+        let regions = image.as_ref().map(RegionIds::of);
+        let group = groups.iter().find(|group| group.has(&slot.name));
+        let folds = match (&document, &image, group) {
+            (Some(_), Some(_), Some(group)) => group.fold.is_ok(),
+            (Some(document), Some(image), None) => fold::verdict(document, image).is_ok(),
+            _ => false,
         };
         let triangles: Vec<[u32; 3]> = mesh.lods[0]
             .submeshes
@@ -1068,6 +1111,17 @@ fn slot_records(
             })
             .collect();
         let agreement = agreement(mesh, &triangles, regions.as_ref());
+        let unfolding = match (&document, &regions) {
+            (Some(document), Some(regions)) if folds && agreement.held => {
+                // The regions of the material the slot draws with: its group's, the standing member's, where
+                // it merges. A member's map names only its own regions (`merge::Reason::ControlId`), so only
+                // its vertices can reach past them, and the group's shader takes those as its own.
+                let drawn = group.map_or(document.regions.len(), MergedGroup::regions);
+                let last = u8::try_from(drawn.max(1) - 1).unwrap_or(u8::MAX);
+                Some(unfolding(mesh, &triangles, regions, last))
+            }
+            _ => None,
+        };
         records.push(SlotRecord {
             slot: slot.name.clone(),
             material,
@@ -1077,10 +1131,100 @@ fn slot_records(
             disagreeing: agreement.held.then_some(agreement.disagreeing),
             straddling: agreement.held.then_some(agreement.straddling),
             tiling: agreement.tiling,
+            folds,
+            unfolding,
         });
     }
     records.sort_by(|a, b| a.slot.cmp(&b.slot));
     Ok(records)
+}
+
+/// Refuses a slot of the mesh at `source` that draws with a material whose cook folds its control map (M6
+/// K4), its own or its merge group's, unless every triangle agrees with the map, by the regions the shader
+/// picks ([`unfolding`]): a folded material shades each pixel by its vertices' region IDs, and a mesh without
+/// `_MATERIAL_ID` would draw region 0 everywhere.
+fn refuse_unagreeing_folds(source: &Path, slots: &[SlotRecord], tree: &Tree<'_>) -> Result<(), AuditError> {
+    let name = |id: Option<AssetId>| {
+        id.and_then(|id| tree.sources.get(&id))
+            .map_or_else(String::new, |source| source.path.display().to_string())
+    };
+    // The first slot that doesn't agree is refused; the rest wait for the next cook.
+    if let Some(slot) = slots.iter().find(|slot| slot.folds && slot.unfolding != Some(0)) {
+        let how = match slot.unfolding {
+            Some(count) => {
+                format!("{count} of its {} triangles disagree with the map's regions", slot.triangles)
+            }
+            None => format!(
+                "its UVs span more than {MAX_WRAPS} of the map's repeats, so nothing shows they agree"
+            ),
+        };
+        let why = format!(
+            "slot `{}` binds {}, whose cook folds its control map {} into its regions, but {how}: a folded \
+             material takes each pixel's region from its vertices' `_MATERIAL_ID`, so give the mesh the IDs the \
+             map paints, or set `control_fold: false` on the material",
+            slot.slot,
+            name(slot.material),
+            name(slot.control),
+        );
+        return Err(AuditError::Invalid { path: source.to_owned(), why });
+    }
+    Ok(())
+}
+
+/// One of a mesh's merge groups on the audit's cook (M5 L15), with its control fold as its cook decides it:
+/// by its members' own maps (M6 K4).
+struct MergedGroup {
+    plan: merge::GroupPlan,
+    fold: Result<fold::Values, Kept>,
+}
+
+impl MergedGroup {
+    /// Whether the slot named `slot` is one of its members.
+    fn has(&self, slot: &str) -> bool {
+        self.plan.members.iter().any(|member| member.slot == slot)
+    }
+
+    /// How many regions its material has: the standing member's, whose document it is.
+    fn regions(&self) -> usize {
+        self.plan.members[self.plan.standing].document.regions.len()
+    }
+
+    /// Whether its material binds a control map: all its members' do, or none (`merge::Reason::Differs`).
+    fn has_control(&self) -> bool {
+        self.plan.members.iter().any(|member| member.document.control_map.is_some())
+    }
+}
+
+/// The merge groups of the mesh at `path` on the audit's cook, each with its control fold.
+fn merge_groups(
+    path: &Path,
+    settings: &crate::meta::MeshSettings,
+    tree: &Tree<'_>,
+) -> Result<Vec<MergedGroup>, AuditError> {
+    if !merge::merges(settings, tree.cook) {
+        return Ok(Vec::new());
+    }
+    let invalid = |why: String| AuditError::Invalid { path: path.to_owned(), why };
+    let lookup = |id| tree.sources.get(&id).copied();
+    let plans = merge::plan(settings, tree.cook, &lookup).map_err(|error| invalid(error.to_string()))?;
+    plans
+        .into_iter()
+        .map(|plan| {
+            let fold = plan.control_fold(&lookup).map_err(|error| invalid(error.to_string()))?;
+            Ok(MergedGroup { plan, fold })
+        })
+        .collect()
+}
+
+/// The control fold of each of `groups` whose material has a control map (M5 L15, M6 K4).
+fn merged_records(groups: &[MergedGroup]) -> Vec<MergedAudit> {
+    let mut merged: Vec<MergedAudit> = groups
+        .iter()
+        .filter(|group| group.has_control())
+        .map(|group| MergedAudit { group: group.plan.name.clone(), fold: ControlFold::of(&group.fold) })
+        .collect();
+    merged.sort_by(|a, b| a.group.cmp(&b.group));
+    merged
 }
 
 /// How a slot's triangles agree with their region IDs.
@@ -1104,7 +1248,7 @@ struct Agreement {
 /// they span at most [`MAX_WRAPS`] of its repeats: a triangle covers each texel whose centre lies in it in UV
 /// space (edges included, UVs wrapping as a repeating sampler's do), or, covering none, the texel under its
 /// centroid.
-fn agreement(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: Option<&Regions>) -> Agreement {
+fn agreement(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: Option<&RegionIds>) -> Agreement {
     let span = uv_span(mesh, triangles);
     let within = span.iter().all(|&repeats| repeats <= MAX_WRAPS);
     let tiling = (regions.is_some() && !within).then_some(span);
@@ -1123,6 +1267,25 @@ fn agreement(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: Option<&Regio
     agreement
 }
 
+/// How many of `triangles` of `mesh` a folded material draws in another region than its bound control map
+/// `regions` would (M6 K4): split, or covering a texel of another region, once each ID is the region the
+/// shader picks for it, one past `last` (the material's last region) clamped to it, the vertices' and the
+/// map's alike, as the fold groups the map's texels (`fold::fold`). So IDs past the material's regions on
+/// both sides agree, and only a pixel that would draw another region's values counts. Covered as
+/// [`agreement`] covers.
+fn unfolding(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: &RegionIds, last: u8) -> u32 {
+    let last = last.min(VertexFlags::MATERIAL_ID_MASK);
+    // The IDs `covered_ids` found, each past `last` taken as `last`.
+    let picked = |covered: u8| (covered & !(u8::MAX << last)) | (u8::from(covered >> last != 0) << last);
+    let unfolds = |triangle: &[u32; 3]| {
+        let vertices = triangle.map(|index| &mesh.vertices[index as usize]);
+        let ids = vertices.map(|vertex| (vertex.flags.bits() & VertexFlags::MATERIAL_ID_MASK).min(last));
+        let covered = picked(covered_ids(regions, vertices.map(|vertex| vertex.uv)));
+        ids[0] != ids[1] || ids[1] != ids[2] || covered & !(1 << ids[0]) != 0
+    };
+    triangles.iter().filter(|triangle| unfolds(triangle)).count() as u32
+}
+
 /// How many repeats of a map `triangles`' UVs span, across then down: at most [`MAX_WRAPS`] on each axis
 /// keeps testing each texel centre their boxes cover within a few times the map's texels a triangle.
 fn uv_span(mesh: &ImportedMesh, triangles: &[[u32; 3]]) -> [f32; 2] {
@@ -1135,7 +1298,7 @@ fn uv_span(mesh: &ImportedMesh, triangles: &[[u32; 3]]) -> [f32; 2] {
 }
 
 /// The IDs of `regions` a triangle at `uvs` covers, a bit each.
-fn covered_ids(regions: &Regions, uvs: [[f32; 2]; 3]) -> u8 {
+fn covered_ids(regions: &RegionIds, uvs: [[f32; 2]; 3]) -> u8 {
     let (width, height) = (regions.width as f32, regions.height as f32);
     let points = uvs.map(|[u, v]| [u * width, v * height]);
     let id_at = |x: i64, y: i64| {

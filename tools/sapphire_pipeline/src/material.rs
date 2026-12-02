@@ -12,7 +12,9 @@
 //!    control slot only ILM maps, so a data map can't arrive sRGB-decoded);
 //! 3. reads each texture's cooked KTX2 for the swizzle its shaders must apply (and checks
 //!    that a ramp has A7's rows);
-//! 4. packs the family's GPU block, and reads the cooked bytes back through the runtime's checks.
+//! 4. folds an anime character material's control map into its regions where the map holds one value a
+//!    region ([`fold`], M6 K4), leaving its slot unbound;
+//! 5. packs the family's GPU block, and reads the cooked bytes back through the runtime's checks.
 //!
 //! Steps 1 and 2 run on every cook, before the cache is consulted: each referenced texture is a
 //! [`Dependency::Asset`] of the material's cache key, by the texture's own key, so editing,
@@ -33,8 +35,11 @@ use serde::{Deserialize, Serialize};
 use crate::cache::{CacheKey, Dependency, Stage};
 use crate::character_maps::MapKind;
 use crate::meta::ImportSettings;
+use crate::meta::SourceAsset;
 use crate::procedural::SurfaceMap;
 use crate::texture::TextureClass;
+
+pub mod fold;
 
 /// Reading the document, as cache keys know it. Bump the version whenever its output changes
 /// for the same file.
@@ -43,9 +48,10 @@ pub const IMPORTER: Stage = Stage { name: "material", version: 1 };
 /// Validation, texture checks and packing. Bump the version whenever they change output for the
 /// same document and textures.
 ///
-/// 2: the anime character family packs its through-hair cosines through `sapphire_math::det` (M4
-/// C3).
-pub const COOKER: Stage = Stage { name: "smat", version: 2 };
+/// 3: the anime character family folds a control map that holds one value a region into the
+/// material (M6 K4, [`fold`]). 2: the anime character family packs its through-hair cosines
+/// through `sapphire_math::det` (M4 C3).
+pub const COOKER: Stage = Stage { name: "smat", version: 3 };
 
 /// What a material source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".material.ron";
@@ -188,6 +194,9 @@ pub struct Referenced<'a> {
     pub class: Option<TextureKind>,
     /// Its cooked file and cache key, once cooked: textures cook before materials.
     pub cooked: Option<(&'a Path, CacheKey)>,
+    /// The source whose importer makes the map, which the control fold reads ([`fold::source_image`]);
+    /// `None` for a merge group's atlas, which folds by its members' own maps.
+    pub map: Option<&'a SourceAsset>,
 }
 
 /// Errors from cooking a material.
@@ -219,6 +228,8 @@ pub enum MaterialCookError {
         rows = ramp::ROWS
     )]
     RampRows { height: u32 },
+    #[error("the control map {} doesn't make an image to fold: {why}", path.display())]
+    ControlMap { path: PathBuf, why: String },
     #[error("failed to read the cooked texture {}", path.display())]
     ReadTexture {
         path: PathBuf,
@@ -278,6 +289,8 @@ pub fn cook<'a>(
     document: &AnyMaterialDocument,
     lookup: impl Fn(AssetId) -> Option<Referenced<'a>>,
 ) -> Result<Vec<u8>, MaterialCookError> {
+    let folded = fold_control(document, &lookup)?.map(AnyMaterialDocument::AnimeCharacter);
+    let document = folded.as_ref().unwrap_or(document);
     let slots = document.family().texture_slots();
     let mut swizzles = vec![Swizzle::IDENTITY; slots.len()];
     for (slot, id) in bound_slots(document) {
@@ -297,6 +310,23 @@ pub fn cook<'a>(
     // The runtime's checks, so a cook never writes a material the renderer would refuse.
     Material::read(&bytes)?;
     Ok(bytes.into_vec())
+}
+
+/// An anime character `document` with its control map folded into its regions, where it folds ([`fold`]):
+/// the map checked against its slot first, as every bound map is. A merge group's atlas isn't folded here:
+/// its cook folds the group by its members' maps.
+fn fold_control<'a>(
+    document: &AnyMaterialDocument,
+    lookup: &impl Fn(AssetId) -> Option<Referenced<'a>>,
+) -> Result<Option<AnimeCharacterMaterial>, MaterialCookError> {
+    let AnyMaterialDocument::AnimeCharacter(material) = document else { return Ok(None) };
+    let Some(id) = material.control_map.filter(|_| material.control_fold) else { return Ok(None) };
+    texture(document, AnimeCharacterMaterial::CONTROL, id, lookup)?;
+    let Some(source) = lookup(id).and_then(|referenced| referenced.map) else { return Ok(None) };
+    let image = fold::source_image(source)
+        .map_err(|why| MaterialCookError::ControlMap { path: source.path.clone(), why })?;
+    let values = image.and_then(|image| fold::verdict(material, &image).ok());
+    Ok(values.map(|values| fold::folded(material, &values)))
 }
 
 /// The slots that bind a texture, with its ID.

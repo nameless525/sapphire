@@ -35,6 +35,13 @@
 // Both passes work on perceptual values, the square root of linear light (gamma 2), as FSR 1 asks: its edge
 // weights and its sharpen's limits assume a roughly even response. The upscale writes them at 10 bits a channel,
 // and the sharpen squares them back into the target.
+//
+// Half precision (M6 P7's spike): the upscale's colour and what weighs it are `h16` (precision_full.wgsl), the texels
+// from their square roots on, their lumas, the votes, the kernel's weights, its sum and the clamp: bounded values,
+// 0 to 1 in the output's range or small weights, as FSR 1's own half path takes them. Positions, the fraction's
+// source, texture coordinates and the edge's direction stay `f32` (a near-flat gradient's square underflows in
+// half). Built in half only where the tier asks for it on a device with `shader_f16`; elsewhere `h16` is `f32` and
+// the pass is the one it was.
 
 // Mirrors `post::upscale::UpscaleUniforms`.
 struct UpscaleUniforms {
@@ -59,9 +66,9 @@ const RCAS_STRONGEST: f32 = 0.1875;
 
 // The input texel `offset` texels from the one whose center is at `center`, held inside the input, as perceptual
 // light.
-fn easu_texel(center: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
+fn easu_texel(center: vec2<f32>, offset: vec2<f32>) -> vec3<h16> {
     let linear = textureSampleLevel(texture0, upscale_nearest, center + offset * upscale.texel.xy, 0.0).rgb;
-    return sqrt(max(linear, vec3<f32>(0.0)));
+    return sqrt(max(vec3<h16>(linear), vec3<h16>(0.0)));
 }
 
 // The pixel `offset` pixels from the one whose center is at `center`, held inside the frame.
@@ -70,7 +77,7 @@ fn rcas_pixel(center: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
 }
 
 // FSR 1's cheap luma, twice the true one's scale: green, half red, half blue.
-fn easu_luma(color: vec3<f32>) -> f32 {
+fn easu_luma(color: vec3<h16>) -> h16 {
     return color.b * 0.5 + (color.r * 0.5 + color.g);
 }
 
@@ -78,23 +85,23 @@ fn easu_luma(color: vec3<f32>) -> f32 {
 // analysis): `w` is its bilinear weight, `up`, `left`, `center`, `right` and `down` the lumas of the cross
 // round it. xy: its weighted gradient, the edge's normal; z: its weighted length, how much like a single edge
 // the cross looks on each axis (1 where the step is all on one side of the center, 0 where it is noise or flat).
-fn easu_vote(w: f32, up: f32, left: f32, center: f32, right: f32, down: f32) -> vec3<f32> {
+fn easu_vote(w: h16, up: h16, left: h16, center: h16, right: h16, down: h16) -> vec3<h16> {
     let across_x = right - left;
     let across_y = down - up;
     // The steeper half of each axis's step over the whole step; a flat axis has neither, and reads 0.
     let steeper_x = max(abs(right - center), abs(center - left));
     let steeper_y = max(abs(down - center), abs(center - up));
-    let length_x = saturate(abs(across_x) / max(steeper_x, 1e-6));
-    let length_y = saturate(abs(across_y) / max(steeper_y, 1e-6));
-    return vec3<f32>(across_x, across_y, length_x * length_x + length_y * length_y) * w;
+    let length_x = saturate(abs(across_x) / max(steeper_x, H16_GUARD));
+    let length_y = saturate(abs(across_y) / max(steeper_y, H16_GUARD));
+    return vec3<h16>(across_x, across_y, length_x * length_x + length_y * length_y) * w;
 }
 
 // One tap of FSR 1's kernel: a windowed lobe, stretched along the edge and squeezed across it. `offset` is
 // the texel's center from the position, in input texels; `direction` the edge's normal, unit length; `scale`
 // how far the kernel reaches along and across; `lobe` the negative lobe's depth; `reach` the squared distance
 // past which the window holds at its last value.
-fn easu_weight(offset: vec2<f32>, direction: vec2<f32>, scale: vec2<f32>, lobe: f32, reach: f32) -> f32 {
-    let rotated = vec2<f32>(
+fn easu_weight(offset: vec2<h16>, direction: vec2<h16>, scale: vec2<h16>, lobe: h16, reach: h16) -> h16 {
+    let rotated = vec2<h16>(
         offset.x * direction.x + offset.y * direction.y,
         offset.y * direction.x - offset.x * direction.y,
     ) * scale;
@@ -125,7 +132,7 @@ fn easu_weight(offset: vec2<f32>, direction: vec2<f32>, scale: vec2<f32>, lobe: 
 fn fs_upscale_edge(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let place = in.position.xy * upscale.easu.xy + upscale.easu.zw;
     let floor_place = floor(place);
-    let f = place - floor_place;
+    let f = vec2<h16>(place - floor_place);
     // Texel f's center, in texture coordinates.
     let origin = (floor_place + 0.5) * upscale.texel.xy;
     //     b c
@@ -145,7 +152,7 @@ fn fs_upscale_edge(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let n = easu_texel(origin, vec2<f32>(0.0, 2.0));
     let o = easu_texel(origin, vec2<f32>(1.0, 2.0));
     if all(ff == g) && all(ff == j) && all(ff == k) {
-        return vec4<f32>(ff, 1.0);
+        return vec4<f32>(vec3<f32>(ff), 1.0);
     }
     let lb = easu_luma(b);
     let lc = easu_luma(c);
@@ -164,29 +171,31 @@ fn fs_upscale_edge(in: FullscreenVaryings) -> @location(0) vec4<f32> {
         + easu_vote(f.x * (1.0 - f.y), lc, lf, lg, lh, lk)
         + easu_vote((1.0 - f.x) * f.y, lf, li, lj, lk, ln)
         + easu_vote(f.x * f.y, lg, lj, lk, ll, lo);
-    let gradient2 = dot(votes.xy, votes.xy);
+    let gradient = vec2<f32>(votes.xy);
+    let gradient2 = dot(gradient, gradient);
     let flat = gradient2 < EASU_FLAT;
-    let direction = select(votes.xy * inverseSqrt(max(gradient2, EASU_FLAT)), vec2<f32>(1.0, 0.0), flat);
+    let direction = select(gradient * inverseSqrt(max(gradient2, EASU_FLAT)), vec2<f32>(1.0, 0.0), flat);
     // Agreement, 0 to 1: each vote's two axes sum to at most 2.
     let agreement = (votes.z * 0.5) * (votes.z * 0.5);
     // A diagonal edge reaches √2 further along itself before it leaves the square of taps.
     let stretch = 1.0 / max(abs(direction.x), abs(direction.y));
-    let scale = vec2<f32>(1.0 + (stretch - 1.0) * agreement, 1.0 - 0.5 * agreement);
+    let scale = vec2<h16>(1.0 + (h16(stretch) - 1.0) * agreement, 1.0 - 0.5 * agreement);
     // From a soft kernel on flat ground to a sharper one across an edge.
     let lobe = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * agreement;
     let reach = 1.0 / lobe;
-    let wb = easu_weight(vec2<f32>(0.0, -1.0) - f, direction, scale, lobe, reach);
-    let wc = easu_weight(vec2<f32>(1.0, -1.0) - f, direction, scale, lobe, reach);
-    let we = easu_weight(vec2<f32>(-1.0, 0.0) - f, direction, scale, lobe, reach);
-    let wff = easu_weight(vec2<f32>(0.0, 0.0) - f, direction, scale, lobe, reach);
-    let wg = easu_weight(vec2<f32>(1.0, 0.0) - f, direction, scale, lobe, reach);
-    let wh = easu_weight(vec2<f32>(2.0, 0.0) - f, direction, scale, lobe, reach);
-    let wi = easu_weight(vec2<f32>(-1.0, 1.0) - f, direction, scale, lobe, reach);
-    let wj = easu_weight(vec2<f32>(0.0, 1.0) - f, direction, scale, lobe, reach);
-    let wk = easu_weight(vec2<f32>(1.0, 1.0) - f, direction, scale, lobe, reach);
-    let wl = easu_weight(vec2<f32>(2.0, 1.0) - f, direction, scale, lobe, reach);
-    let wn = easu_weight(vec2<f32>(0.0, 2.0) - f, direction, scale, lobe, reach);
-    let wo = easu_weight(vec2<f32>(1.0, 2.0) - f, direction, scale, lobe, reach);
+    let along = vec2<h16>(direction);
+    let wb = easu_weight(vec2<h16>(0.0, -1.0) - f, along, scale, lobe, reach);
+    let wc = easu_weight(vec2<h16>(1.0, -1.0) - f, along, scale, lobe, reach);
+    let we = easu_weight(vec2<h16>(-1.0, 0.0) - f, along, scale, lobe, reach);
+    let wff = easu_weight(vec2<h16>(0.0, 0.0) - f, along, scale, lobe, reach);
+    let wg = easu_weight(vec2<h16>(1.0, 0.0) - f, along, scale, lobe, reach);
+    let wh = easu_weight(vec2<h16>(2.0, 0.0) - f, along, scale, lobe, reach);
+    let wi = easu_weight(vec2<h16>(-1.0, 1.0) - f, along, scale, lobe, reach);
+    let wj = easu_weight(vec2<h16>(0.0, 1.0) - f, along, scale, lobe, reach);
+    let wk = easu_weight(vec2<h16>(1.0, 1.0) - f, along, scale, lobe, reach);
+    let wl = easu_weight(vec2<h16>(2.0, 1.0) - f, along, scale, lobe, reach);
+    let wn = easu_weight(vec2<h16>(0.0, 2.0) - f, along, scale, lobe, reach);
+    let wo = easu_weight(vec2<h16>(1.0, 2.0) - f, along, scale, lobe, reach);
     let sum = b * wb + c * wc + e * we + ff * wff + g * wg + h * wh + i * wi + j * wj + k * wk + l * wl + n * wn
         + o * wo;
     let weights = wb + wc + we + wff + wg + wh + wi + wj + wk + wl + wn + wo;
@@ -195,7 +204,7 @@ fn fs_upscale_edge(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     // The kernel's weights sum well above zero wherever it is used; the guard keeps a pathological sum from
     // dividing by nothing, which the clamp then holds in range.
     let color = clamp(sum / max(weights, 1e-4), lowest, highest);
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(vec3<f32>(color), 1.0);
 }
 
 // The sharpen (FSR 1's RCAS), over the upscale's output: a negative lobe over the four neighbours, as strong as

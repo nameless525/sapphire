@@ -11,7 +11,8 @@
 
 use glam::{Mat4, Quat, Vec3};
 use sapphire_render::quality::{TierId, TierTable};
-use sapphire_render::{FrameCounts, Msaa, PassCounts, RenderSettings, SkyGradient, Upscaler};
+use sapphire_render::{FrameCounts, HalfPrecision, Msaa, PassCounts, RenderSettings, SkyGradient, Upscaler};
+use sapphire_rhi::GpuContextDesc;
 use sapphire_testkit::look::Edge;
 
 use super::vfx::{Frame, Harness};
@@ -76,7 +77,12 @@ impl Scene {
     }
 
     fn harness(self, upscaler: Upscaler) -> Harness {
-        let mut harness = Harness::sized(settings(upscaler), SIZE);
+        self.harness_on(&GpuContextDesc::default(), settings(upscaler))
+    }
+
+    /// Its harness on a device made as `device` says, drawing with `settings`.
+    fn harness_on(self, device: &GpuContextDesc, settings: RenderSettings) -> Harness {
+        let mut harness = Harness::sized_on(device, settings, SIZE);
         let line = 4.0 / PIXELS_PER_METRE;
         match self {
             Self::Flat(_) => {}
@@ -345,5 +351,59 @@ fn its_passes_count_apart_and_build_with_the_renderer_alone() {
     for tier in TierTable::shipped().tiers() {
         let phone = matches!(tier.id, TierId::MobileHigh | TierId::MobileLow);
         assert_eq!(tier.render_settings().upscaler.edge(), phone, "{}", tier.id);
+    }
+}
+
+/// The most any pixel of `frame` differs from `reference`'s in any channel, in code values, and how many differ.
+fn difference(frame: &Frame, reference: &Frame) -> (i32, usize) {
+    frame.pixels.iter().zip(&reference.pixels).fold((0, 0), |(worst, count), (a, b)| {
+        let off = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap_or(0);
+        (worst.max(off), count + usize::from(off > 0))
+    })
+}
+
+/// M6 P7's spike: the edge upscale built in half (`--half-precision upscaler`) draws every scene within a code value
+/// of the one built in full at each phone floor, a flat field to the code; the renderer says it took the arm, and
+/// the frame at scale 1, which doesn't upscale, is the full one's. A device without `shader_f16` takes every arm as
+/// off and draws the full frame to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_half_upscale_stays_within_a_code_of_the_full_one() {
+    let half = RenderSettings { half_precision: HalfPrecision::Upscaler, ..settings(EDGE) };
+    let scenes = [Scene::LineOnWall, Scene::LineOnSky, Scene::TwoTone, Scene::Flat(0.25)];
+    for scene in scenes {
+        let mut full = scene.harness(EDGE);
+        let mut halved = scene.harness_on(&GpuContextDesc::default(), half);
+        if !halved.gpu.caps().shader_f16 {
+            eprintln!("this device has no shader_f16: nothing to compare");
+            assert_eq!(halved.renderer.stats().half_precision, HalfPrecision::Off);
+            return;
+        }
+        assert_eq!(halved.renderer.stats().half_precision, HalfPrecision::Upscaler);
+        assert_eq!(full.renderer.stats().half_precision, HalfPrecision::Off);
+        let (one, one_halved) = (scene.shot(&mut full, 1.0), scene.shot(&mut halved, 1.0));
+        assert!(one.pixels == one_halved.pixels, "{scene:?}: at scale 1 nothing upscales");
+        for (floor, scale) in FLOORS {
+            let (reference, frame) = (scene.shot(&mut full, scale), scene.shot(&mut halved, scale));
+            let (worst, count) = difference(&frame, &reference);
+            eprintln!("{scene:?} at {floor}: {count} pixels differ, by at most {worst} code values");
+            let bound = if matches!(scene, Scene::Flat(_)) { 0 } else { 1 };
+            assert!(worst <= bound, "{scene:?} at {floor}: {worst} code values off the full upscale");
+            assert_eq!(halved.renderer.stats().passes, full.renderer.stats().passes, "{scene:?} at {floor}");
+        }
+        assert_eq!(halved.renderer.stats().post.first_use_builds, 0, "{scene:?}: built with the renderer");
+    }
+    // Without `shader_f16`: every arm off, the full frame to the byte.
+    let without = GpuContextDesc { without_shader_f16: true, ..GpuContextDesc::default() };
+    let scene = Scene::TwoTone;
+    let mut full = scene.harness(EDGE);
+    let reference = scene.shot(&mut full, FLOORS[1].1);
+    for arm in HalfPrecision::ALL {
+        let mut harness =
+            scene.harness_on(&without, RenderSettings { half_precision: arm, ..settings(EDGE) });
+        assert!(!harness.gpu.caps().shader_f16);
+        assert_eq!(harness.renderer.stats().half_precision, HalfPrecision::Off, "{arm:?}");
+        let frame = scene.shot(&mut harness, FLOORS[1].1);
+        assert!(frame.pixels == reference.pixels, "{arm:?} without shader_f16 draws the full frame");
     }
 }

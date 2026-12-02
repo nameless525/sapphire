@@ -189,8 +189,13 @@ impl Harness {
 
     /// One drawing to a target `size` wide and high, the camera's 90° its height (M5 L6).
     pub(super) fn sized(settings: RenderSettings, size: (u32, u32)) -> Self {
+        Self::sized_on(&GpuContextDesc::default(), settings, size)
+    }
+
+    /// [`Self::sized`] on a device made as `device` says: one without `shader_f16`, say (M6 P7).
+    pub(super) fn sized_on(device: &GpuContextDesc, settings: RenderSettings, size: (u32, u32)) -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
-        let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+        let gpu = Arc::new(GpuContext::new(&instance, device, None).expect("device"));
         let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,

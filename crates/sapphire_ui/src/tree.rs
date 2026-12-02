@@ -70,7 +70,8 @@ use std::any::TypeId;
 
 use sapphire_assets::font::Font;
 use sapphire_assets::ui::{
-    UiBindTarget, UiColor, UiDocument, UiLayout, UiLook, UiModel, UiScrollAxis, UiTextStyle, UiValueKind,
+    UiBindTarget, UiColor, UiDocument, UiFill, UiLayout, UiLook, UiModel, UiScrollAxis, UiShape, UiTextStyle,
+    UiValueKind,
 };
 use sapphire_loc::{Arg, Localizer};
 use sapphire_look::{UiDrawList, UiPageState, UiTreeStats};
@@ -540,6 +541,38 @@ impl UiTree {
     #[must_use]
     pub fn opacity(&self, node: UiNodeId) -> f32 {
         self.nodes[node.0 as usize].final_opacity
+    }
+
+    /// Whether the last [`Self::draw`] covered the whole frame with its root's opaque fill (M6 F7): a plain
+    /// rectangle of one opaque colour or a gradient between two, unslanted, uncut and wholly opaque, over the
+    /// frame on whole pixels. Whatever drew under it shows nowhere, so a stack of screens can leave it out.
+    #[must_use]
+    pub fn covers_frame(&self) -> bool {
+        let Some(root) = self.nodes.first().filter(|root| root.parent.is_none()) else { return false };
+        let Some(look) = self.look_of(0) else { return false };
+        let opaque = match look.fill {
+            UiFill::Color(color) => color[3] == u8::MAX,
+            UiFill::Gradient { from, to, .. } => from[3] == u8::MAX && to[3] == u8::MAX,
+        };
+        let frame = Rect::new(Vec2::ZERO, self.size);
+        let covers = |rect: Rect| {
+            rect.min.x <= frame.min.x
+                && rect.min.y <= frame.min.y
+                && rect.max.x >= frame.max.x
+                && rect.max.y >= frame.max.y
+        };
+        let mask = root
+            .own_mask
+            .is_none_or(|[x0, y0, x1, y1]| covers(Rect::new(Vec2::new(x0, y0), Vec2::new(x1, y1))));
+        root.visible
+            && root.final_opacity >= 1.0
+            && root.fill >= 1.0
+            && opaque
+            && look.shape == UiShape::Rect
+            && look.slant == 0.0
+            && mask
+            && covers(paint::snapped(root.rect, self.scale))
+            && covers(root.screen)
     }
 
     /// `node`'s name.

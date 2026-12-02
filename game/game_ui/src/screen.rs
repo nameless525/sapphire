@@ -150,6 +150,17 @@ impl ScreenStack {
         self.push_under(&backdrop, Box::new(NoModel), at)
     }
 
+    /// Puts `document` at `index`, counting from the bottom, over those under it and under the rest.
+    pub fn insert_at(
+        &mut self,
+        index: usize,
+        document: &UiDocument,
+        model: Box<dyn PartialReflect>,
+        at: Timestamp,
+    ) -> Result<(), String> {
+        self.insert(index.min(self.screens.len()), document, model, at, Vec::new())
+    }
+
     fn insert(
         &mut self,
         index: usize,
@@ -357,8 +368,20 @@ impl ScreenStack {
             }
             let frame = UiFrame { metrics, now: self.now, loc: &self.loc, model: Some(model) };
             screen.tree.update(&frame, &mut self.fonts);
+        }
+        // What a screen's opaque backdrop covers shows nowhere (M6 F7): the screens under the topmost one whose
+        // root covers the frame aren't drawn. Laid out all the same, so their state goes on as if they were.
+        let first = self.covered();
+        for screen in &mut self.screens[first..] {
             screen.tree.draw(&mut self.fonts, &self.atlas, list);
         }
+    }
+
+    /// How many screens, from the bottom, the last laid out frame leaves undrawn: those under the topmost one
+    /// whose backdrop covers the frame ([`UiTree::covers_frame`]).
+    #[must_use]
+    pub fn covered(&self) -> usize {
+        self.screens.iter().rposition(|screen| screen.tree.covers_frame()).unwrap_or(0)
     }
 
     /// Turns the insets of every screen on it as a drag `across` that share of their width would (M3 U6,
@@ -392,4 +415,52 @@ impl ScreenStack {
 
 fn new_tree(document: &UiDocument) -> Result<UiTree, String> {
     UiTree::new(document).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A screen whose root is filled with `alpha`, and a panel on it.
+    fn screen(alpha: u8) -> UiDocument {
+        UiDocument::from_document(&format!(
+            r#"(
+    type: "sapphire::assets::UiDocument",
+    version: 2,
+    data: (nodes: [
+        (name: "root", look: (fill: Color((20, 30, 40, {alpha})))),
+        (name: "panel", parent: "root", layout: (width: Percent(50), height: Percent(50)),
+            look: (fill: Color((200, 90, 60, 255)))),
+    ]),
+)"#
+        ))
+        .expect("it reads")
+    }
+
+    /// The quads `stack` draws in a frame.
+    fn quads(stack: &mut ScreenStack) -> usize {
+        let mut list = UiDrawList::default();
+        stack.draw((320, 180), &mut list);
+        list.quads.len()
+    }
+
+    /// Screens under one whose backdrop covers the frame aren't drawn (M6 F7); under a translucent one they are.
+    #[test]
+    fn an_opaque_backdrop_hides_the_screens_under_it_and_a_translucent_one_does_not() {
+        let table = StringTable { locale: "en".to_owned(), ..StringTable::default() };
+        let setup = StackSetup { locale: "en".to_owned(), pseudo: false, scale: 1.0 };
+        let mut stack = ScreenStack::new(vec![table], Vec::new(), Atlas::paint(), setup).expect("a stack");
+        let at = Timestamp::from_nanos(0);
+        stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
+        let one = quads(&mut stack);
+        assert!(one > 0);
+        assert_eq!(stack.covered(), 0);
+        stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
+        assert_eq!((stack.covered(), quads(&mut stack)), (0, 2 * one), "a translucent screen hides nothing");
+        stack.push(&screen(255), Box::new(NoModel), at, Vec::new()).expect("pushed");
+        stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
+        assert_eq!((stack.covered(), quads(&mut stack)), (2, 2 * one), "the two under the opaque one");
+        stack.push_plain_under(at).expect("pushed");
+        assert_eq!(stack.covered(), 3, "the plain backdrop is under them too");
+    }
 }

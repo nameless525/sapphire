@@ -453,11 +453,12 @@
             // Exit test 2 where §1 says its counters run beside this Mac (M5 Z2): `counted-streaming`'s walk on the
             // Simulator and the emulator, `cargo xtask bench-scale device --platform ios-sim|android`, one round a
             // phone tier, paced as it is. Their bundles carry the `ci` district (the budget's is gigabytes), whose
-            // phone tree with the shipped mobile cook holds 28,932,504 bytes (27.6 MiB) of textures whole on both
-            // phones (`texture pool bytes`, tests/counts/district-ci.txt). Its pool is 28 MiB, the orchestrator's
-            // ruling (M5 Z2): it holds the views' worst ask, 28,903,381 bytes, and the whole too, so its walk proves
-            // the streamer's waits and uploads on a device, not a binding pool, which the batch's walk proves on
-            // this Mac.
+            // phone tree with the shipped mobile cook holds 27,882,552 bytes (26.6 MiB) of textures whole on both
+            // phones (`texture pool bytes`, tests/counts/district-ci.txt). Its pool is 27 MiB, the smallest whole
+            // MiB that holds the views' worst ask, 27,854,725 bytes, and the whole too, the orchestrator's ruling
+            // (M5 Z2; 28 MiB until M6 K4's control fold left 1,048,656 bytes of the figures' maps out), so its walk
+            // proves the streamer's waits and uploads on a device, not a binding pool, which the batch's walk
+            // proves on this Mac.
             (
                 name: "device-streaming",
                 about: "the tour's counts on a device, a frame in seven drawn, the ci district's streamer binding",
@@ -468,8 +469,8 @@
                     "--no-probe-grid", "--no-reflection-probes",
                 ],
                 tier_args: {
-                    "mobile-high": ["--texture-pool", "28", "--bench-pace", "60"],
-                    "mobile-low": ["--texture-pool", "28", "--bench-pace", "30"],
+                    "mobile-high": ["--texture-pool", "27", "--bench-pace", "60"],
+                    "mobile-low": ["--texture-pool", "27", "--bench-pace", "30"],
                 },
                 tiers: ["mobile-high", "mobile-low"],
                 frames: Lap,

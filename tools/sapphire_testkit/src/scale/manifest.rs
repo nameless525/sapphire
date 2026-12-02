@@ -941,9 +941,9 @@ mod tests {
     }
 
     /// The devices' walk is `counted-streaming`'s, paced as it is, under the `ci` district's pool on the phone
-    /// tiers alone: 28 MiB, the orchestrator's ruling (M5 Z2), which holds the views' worst ask of 28,903,381
-    /// bytes and is within a MiB of the 28,932,504 its phone tree holds whole (tests/counts/district-ci.txt's
-    /// `texture pool bytes` on the phones).
+    /// tiers alone: 27 MiB, the smallest whole MiB that holds the views' worst ask of 27,854,725 bytes and the
+    /// 27,882,552 its phone tree holds whole (tests/counts/district-ci.txt's `texture pool bytes` on the
+    /// phones), the orchestrator's ruling (M5 Z2; 28 MiB before M6 K4's control fold).
     #[test]
     fn the_devices_walk_counted_streamings_walk_under_half_the_ci_districts_textures() {
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
@@ -961,8 +961,8 @@ mod tests {
                 .expect("the ci walk's whole textures on the phone");
             let pool: u64 = device.tier_args[tier][1].parse().unwrap();
             assert_eq!(device.tier_args[tier][0], "--texture-pool");
-            assert_eq!(pool, 28, "{tier}: the device rows' pool");
-            assert!(pool << 20 >= 28_903_381, "{tier}: it holds the views' worst ask");
+            assert_eq!(pool, 27, "{tier}: the device rows' pool");
+            assert!(pool << 20 >= 27_854_725, "{tier}: it holds the views' worst ask");
             assert_eq!(whole >> 20, pool - 1, "{tier}: within a MiB of the whole");
             assert_eq!(device.pace(tier), counted.pace(tier), "{tier}: paced as the batch's walk");
         }

@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: da490e061197adb3 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 9546c3aa7e1c4e8f (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 07ae3b5267c84d87 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 4d450825327412fb (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # reported in counts.txt, not held (the order cells arrive in is timing):
@@ -74,6 +74,7 @@ desktop-high-dusk | lod0 draws | p50 335 p95 608 worst 676 total 202944
 desktop-high-dusk | lod1+ draws | p50 478 p95 942 worst 1349 total 268928
 desktop-high-dusk | longest run | p50 3 p95 3 worst 3 total 1427
 desktop-high-dusk | main character triangles | p50 123124 p95 218300 worst 237116 total 70478360
+desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 1064
 desktop-high-dusk | main draws | p50 242 p95 427 worst 469 total 133867
 desktop-high-dusk | main draws above level 0 | p50 205 p95 383 worst 436 total 112837
 desktop-high-dusk | main instances | p50 242 p95 427 worst 469 total 133867
@@ -134,7 +135,7 @@ desktop-high-dusk | spring chains in wind | not exercised
 desktop-high-dusk | spring entries | not exercised
 desktop-high-dusk | spring rigs in wind | not exercised
 desktop-high-dusk | spring rigs stepped | not exercised
-desktop-high-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
+desktop-high-dusk | streamed texture bytes | p50 49175770 p95 49175770 worst 49175770 total 26161509640
 desktop-high-dusk | streamed texture pool | not exercised
 desktop-high-dusk | temporal draws | not exercised
 desktop-high-dusk | texture bytes raised | not exercised
@@ -142,8 +143,8 @@ desktop-high-dusk | texture bytes wanted | not exercised
 desktop-high-dusk | texture levels lowered | not exercised
 desktop-high-dusk | texture levels raised | not exercised
 desktop-high-dusk | texture lowers waiting | not exercised
-desktop-high-dusk | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
-desktop-high-dusk | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
+desktop-high-dusk | texture pool bytes | p50 49203884 p95 49203884 worst 49203884 total 26176466288
+desktop-high-dusk | texture tail bytes | p50 4263130 p95 4263130 worst 4263130 total 2267985160
 desktop-high-dusk | textures in debt | not exercised
 desktop-high-dusk | triangles | p50 1796940 p95 2514164 worst 3369681 total 959169003
 desktop-high-dusk | ui draws | not exercised
@@ -214,6 +215,7 @@ desktop-high-night | lod0 draws | p50 263 p95 517 worst 589 total 172443
 desktop-high-night | lod1+ draws | p50 470 p95 961 worst 1365 total 267399
 desktop-high-night | longest run | p50 3 p95 3 worst 3 total 1325
 desktop-high-night | main character triangles | p50 123124 p95 218300 worst 237116 total 70478360
+desktop-high-night | main control map draws | p50 2 p95 2 worst 2 total 1064
 desktop-high-night | main draws | p50 242 p95 427 worst 469 total 133867
 desktop-high-night | main draws above level 0 | p50 205 p95 383 worst 436 total 112837
 desktop-high-night | main instances | p50 242 p95 427 worst 469 total 133867
@@ -274,7 +276,7 @@ desktop-high-night | spring chains in wind | not exercised
 desktop-high-night | spring entries | not exercised
 desktop-high-night | spring rigs in wind | not exercised
 desktop-high-night | spring rigs stepped | not exercised
-desktop-high-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
+desktop-high-night | streamed texture bytes | p50 49175770 p95 49175770 worst 49175770 total 26161509640
 desktop-high-night | streamed texture pool | not exercised
 desktop-high-night | temporal draws | not exercised
 desktop-high-night | texture bytes raised | not exercised
@@ -282,8 +284,8 @@ desktop-high-night | texture bytes wanted | not exercised
 desktop-high-night | texture levels lowered | not exercised
 desktop-high-night | texture levels raised | not exercised
 desktop-high-night | texture lowers waiting | not exercised
-desktop-high-night | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
-desktop-high-night | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
+desktop-high-night | texture pool bytes | p50 49203884 p95 49203884 worst 49203884 total 26176466288
+desktop-high-night | texture tail bytes | p50 4263130 p95 4263130 worst 4263130 total 2267985160
 desktop-high-night | textures in debt | not exercised
 desktop-high-night | triangles | p50 1651406 p95 2649618 worst 3415358 total 895199964
 desktop-high-night | ui draws | not exercised
@@ -354,6 +356,7 @@ desktop-low-dusk | lod0 draws | p50 287 p95 418 worst 459 total 152093
 desktop-low-dusk | lod1+ draws | p50 532 p95 1138 worst 1456 total 308137
 desktop-low-dusk | longest run | p50 3 p95 3 worst 3 total 1393
 desktop-low-dusk | main character triangles | p50 135836 p95 218300 worst 237116 total 72529952
+desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 1064
 desktop-low-dusk | main draws | p50 242 p95 430 worst 469 total 134775
 desktop-low-dusk | main draws above level 0 | p50 205 p95 387 worst 436 total 114271
 desktop-low-dusk | main instances | p50 242 p95 430 worst 469 total 134775
@@ -414,7 +417,7 @@ desktop-low-dusk | spring chains in wind | not exercised
 desktop-low-dusk | spring entries | not exercised
 desktop-low-dusk | spring rigs in wind | not exercised
 desktop-low-dusk | spring rigs stepped | not exercised
-desktop-low-dusk | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
+desktop-low-dusk | streamed texture bytes | p50 49175770 p95 49175770 worst 49175770 total 26161509640
 desktop-low-dusk | streamed texture pool | not exercised
 desktop-low-dusk | temporal draws | not exercised
 desktop-low-dusk | texture bytes raised | not exercised
@@ -422,8 +425,8 @@ desktop-low-dusk | texture bytes wanted | not exercised
 desktop-low-dusk | texture levels lowered | not exercised
 desktop-low-dusk | texture levels raised | not exercised
 desktop-low-dusk | texture lowers waiting | not exercised
-desktop-low-dusk | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
-desktop-low-dusk | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
+desktop-low-dusk | texture pool bytes | p50 49203884 p95 49203884 worst 49203884 total 26176466288
+desktop-low-dusk | texture tail bytes | p50 4263130 p95 4263130 worst 4263130 total 2267985160
 desktop-low-dusk | textures in debt | not exercised
 desktop-low-dusk | triangles | p50 1640910 p95 2821349 worst 3164971 total 909522081
 desktop-low-dusk | ui draws | not exercised
@@ -494,6 +497,7 @@ desktop-low-night | lod0 draws | p50 225 p95 331 worst 372 total 122702
 desktop-low-night | lod1+ draws | p50 522 p95 1057 worst 1474 total 299375
 desktop-low-night | longest run | p50 3 p95 3 worst 3 total 1305
 desktop-low-night | main character triangles | p50 135836 p95 218300 worst 237116 total 72529952
+desktop-low-night | main control map draws | p50 2 p95 2 worst 2 total 1064
 desktop-low-night | main draws | p50 242 p95 430 worst 469 total 134775
 desktop-low-night | main draws above level 0 | p50 205 p95 387 worst 436 total 114271
 desktop-low-night | main instances | p50 242 p95 430 worst 469 total 134775
@@ -554,7 +558,7 @@ desktop-low-night | spring chains in wind | not exercised
 desktop-low-night | spring entries | not exercised
 desktop-low-night | spring rigs in wind | not exercised
 desktop-low-night | spring rigs stepped | not exercised
-desktop-low-night | streamed texture bytes | p50 50224426 p95 50224426 worst 50224426 total 26719394632
+desktop-low-night | streamed texture bytes | p50 49175770 p95 49175770 worst 49175770 total 26161509640
 desktop-low-night | streamed texture pool | not exercised
 desktop-low-night | temporal draws | not exercised
 desktop-low-night | texture bytes raised | not exercised
@@ -562,8 +566,8 @@ desktop-low-night | texture bytes wanted | not exercised
 desktop-low-night | texture levels lowered | not exercised
 desktop-low-night | texture levels raised | not exercised
 desktop-low-night | texture lowers waiting | not exercised
-desktop-low-night | texture pool bytes | p50 50253836 p95 50253836 worst 50253836 total 26735040752
-desktop-low-night | texture tail bytes | p50 5311786 p95 5311786 worst 5311786 total 2825870152
+desktop-low-night | texture pool bytes | p50 49203884 p95 49203884 worst 49203884 total 26176466288
+desktop-low-night | texture tail bytes | p50 4263130 p95 4263130 worst 4263130 total 2267985160
 desktop-low-night | textures in debt | not exercised
 desktop-low-night | triangles | p50 1551203 p95 2423594 worst 3218853 total 833001579
 desktop-low-night | ui draws | not exercised
@@ -634,6 +638,7 @@ mobile-high-dusk | lod0 draws | p50 278 p95 662 worst 745 total 183560
 mobile-high-dusk | lod1+ draws | p50 292 p95 504 worst 593 total 149450
 mobile-high-dusk | longest run | p50 3 p95 3 worst 3 total 1278
 mobile-high-dusk | main character triangles | p50 65360 p95 116736 worst 127536 total 38734544
+mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 1064
 mobile-high-dusk | main draws | p50 194 p95 301 worst 315 total 105217
 mobile-high-dusk | main draws above level 0 | p50 136 p95 246 worst 277 total 69550
 mobile-high-dusk | main instances | p50 231 p95 403 worst 444 total 125127
@@ -694,7 +699,7 @@ mobile-high-dusk | spring chains in wind | not exercised
 mobile-high-dusk | spring entries | not exercised
 mobile-high-dusk | spring rigs in wind | not exercised
 mobile-high-dusk | spring rigs stepped | not exercised
-mobile-high-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
+mobile-high-dusk | streamed texture bytes | p50 27854725 p95 27854725 worst 27854725 total 14818713700
 mobile-high-dusk | streamed texture pool | not exercised
 mobile-high-dusk | temporal draws | not exercised
 mobile-high-dusk | texture bytes raised | not exercised
@@ -702,8 +707,8 @@ mobile-high-dusk | texture bytes wanted | not exercised
 mobile-high-dusk | texture levels lowered | not exercised
 mobile-high-dusk | texture levels raised | not exercised
 mobile-high-dusk | texture lowers waiting | not exercised
-mobile-high-dusk | texture pool bytes | p50 28932504 p95 28932504 worst 28932504 total 15392092128
-mobile-high-dusk | texture tail bytes | p50 3913685 p95 3913685 worst 3913685 total 2082080420
+mobile-high-dusk | texture pool bytes | p50 27882552 p95 27882552 worst 27882552 total 14833517664
+mobile-high-dusk | texture tail bytes | p50 2865029 p95 2865029 worst 2865029 total 1524195428
 mobile-high-dusk | textures in debt | not exercised
 mobile-high-dusk | triangles | p50 730023 p95 1317874 worst 1509357 total 421746444
 mobile-high-dusk | ui draws | not exercised
@@ -774,6 +779,7 @@ mobile-high-night | lod0 draws | p50 255 p95 658 worst 773 total 171479
 mobile-high-night | lod1+ draws | p50 293 p95 504 worst 597 total 149718
 mobile-high-night | longest run | p50 2 p95 3 worst 3 total 1216
 mobile-high-night | main character triangles | p50 65360 p95 116736 worst 127536 total 38734544
+mobile-high-night | main control map draws | p50 2 p95 2 worst 2 total 1064
 mobile-high-night | main draws | p50 194 p95 301 worst 315 total 105217
 mobile-high-night | main draws above level 0 | p50 136 p95 246 worst 277 total 69550
 mobile-high-night | main instances | p50 231 p95 403 worst 444 total 125127
@@ -834,7 +840,7 @@ mobile-high-night | spring chains in wind | not exercised
 mobile-high-night | spring entries | not exercised
 mobile-high-night | spring rigs in wind | not exercised
 mobile-high-night | spring rigs stepped | not exercised
-mobile-high-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
+mobile-high-night | streamed texture bytes | p50 27854725 p95 27854725 worst 27854725 total 14818713700
 mobile-high-night | streamed texture pool | not exercised
 mobile-high-night | temporal draws | not exercised
 mobile-high-night | texture bytes raised | not exercised
@@ -842,8 +848,8 @@ mobile-high-night | texture bytes wanted | not exercised
 mobile-high-night | texture levels lowered | not exercised
 mobile-high-night | texture levels raised | not exercised
 mobile-high-night | texture lowers waiting | not exercised
-mobile-high-night | texture pool bytes | p50 28932504 p95 28932504 worst 28932504 total 15392092128
-mobile-high-night | texture tail bytes | p50 3913685 p95 3913685 worst 3913685 total 2082080420
+mobile-high-night | texture pool bytes | p50 27882552 p95 27882552 worst 27882552 total 14833517664
+mobile-high-night | texture tail bytes | p50 2865029 p95 2865029 worst 2865029 total 1524195428
 mobile-high-night | textures in debt | not exercised
 mobile-high-night | triangles | p50 676553 p95 1288161 worst 1554165 total 408939359
 mobile-high-night | ui draws | not exercised
@@ -914,6 +920,7 @@ mobile-low-dusk | lod0 draws | p50 190 p95 493 worst 543 total 137934
 mobile-low-dusk | lod1+ draws | p50 157 p95 271 worst 322 total 83116
 mobile-low-dusk | longest run | p50 3 p95 3 worst 3 total 1285
 mobile-low-dusk | main character triangles | p50 68224 p95 116736 worst 134080 total 38883760
+mobile-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 1064
 mobile-low-dusk | main draws | p50 193 p95 296 worst 309 total 104742
 mobile-low-dusk | main draws above level 0 | p50 140 p95 251 worst 282 total 71768
 mobile-low-dusk | main instances | p50 231 p95 403 worst 444 total 125187
@@ -974,7 +981,7 @@ mobile-low-dusk | spring chains in wind | not exercised
 mobile-low-dusk | spring entries | not exercised
 mobile-low-dusk | spring rigs in wind | not exercised
 mobile-low-dusk | spring rigs stepped | not exercised
-mobile-low-dusk | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
+mobile-low-dusk | streamed texture bytes | p50 27854725 p95 27854725 worst 27854725 total 14818713700
 mobile-low-dusk | streamed texture pool | not exercised
 mobile-low-dusk | temporal draws | not exercised
 mobile-low-dusk | texture bytes raised | not exercised
@@ -982,8 +989,8 @@ mobile-low-dusk | texture bytes wanted | not exercised
 mobile-low-dusk | texture levels lowered | not exercised
 mobile-low-dusk | texture levels raised | not exercised
 mobile-low-dusk | texture lowers waiting | not exercised
-mobile-low-dusk | texture pool bytes | p50 28932504 p95 28932504 worst 28932504 total 15392092128
-mobile-low-dusk | texture tail bytes | p50 3913685 p95 3913685 worst 3913685 total 2082080420
+mobile-low-dusk | texture pool bytes | p50 27882552 p95 27882552 worst 27882552 total 14833517664
+mobile-low-dusk | texture tail bytes | p50 2865029 p95 2865029 worst 2865029 total 1524195428
 mobile-low-dusk | textures in debt | not exercised
 mobile-low-dusk | triangles | p50 473355 p95 918148 worst 980638 total 288864365
 mobile-low-dusk | ui draws | not exercised
@@ -1054,6 +1061,7 @@ mobile-low-night | lod0 draws | p50 163 p95 497 worst 549 total 124050
 mobile-low-night | lod1+ draws | p50 153 p95 270 worst 328 total 82483
 mobile-low-night | longest run | p50 2 p95 3 worst 3 total 1215
 mobile-low-night | main character triangles | p50 68224 p95 116736 worst 134080 total 38883760
+mobile-low-night | main control map draws | p50 2 p95 2 worst 2 total 1064
 mobile-low-night | main draws | p50 193 p95 296 worst 309 total 104742
 mobile-low-night | main draws above level 0 | p50 140 p95 251 worst 282 total 71768
 mobile-low-night | main instances | p50 231 p95 403 worst 444 total 125187
@@ -1114,7 +1122,7 @@ mobile-low-night | spring chains in wind | not exercised
 mobile-low-night | spring entries | not exercised
 mobile-low-night | spring rigs in wind | not exercised
 mobile-low-night | spring rigs stepped | not exercised
-mobile-low-night | streamed texture bytes | p50 28903381 p95 28903381 worst 28903381 total 15376598692
+mobile-low-night | streamed texture bytes | p50 27854725 p95 27854725 worst 27854725 total 14818713700
 mobile-low-night | streamed texture pool | not exercised
 mobile-low-night | temporal draws | not exercised
 mobile-low-night | texture bytes raised | not exercised
@@ -1122,8 +1130,8 @@ mobile-low-night | texture bytes wanted | not exercised
 mobile-low-night | texture levels lowered | not exercised
 mobile-low-night | texture levels raised | not exercised
 mobile-low-night | texture lowers waiting | not exercised
-mobile-low-night | texture pool bytes | p50 28932504 p95 28932504 worst 28932504 total 15392092128
-mobile-low-night | texture tail bytes | p50 3913685 p95 3913685 worst 3913685 total 2082080420
+mobile-low-night | texture pool bytes | p50 27882552 p95 27882552 worst 27882552 total 14833517664
+mobile-low-night | texture tail bytes | p50 2865029 p95 2865029 worst 2865029 total 1524195428
 mobile-low-night | textures in debt | not exercised
 mobile-low-night | triangles | p50 421727 p95 939578 worst 1037263 total 270391546
 mobile-low-night | ui draws | not exercised
@@ -1194,6 +1202,7 @@ nature-desktop-high-dusk | lod0 draws | p50 1050 p95 1647 worst 1873 total 11711
 nature-desktop-high-dusk | lod1+ draws | not exercised
 nature-desktop-high-dusk | longest run | p50 50 p95 442 worst 500 total 131114
 nature-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
+nature-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-desktop-high-dusk | main draws | p50 437 p95 491 worst 512 total 446441
 nature-desktop-high-dusk | main draws above level 0 | not exercised
 nature-desktop-high-dusk | main instances | p50 451 p95 508 worst 528 total 463001
@@ -1334,6 +1343,7 @@ nature-desktop-low-dusk | lod0 draws | p50 1046 p95 1587 worst 1783 total 115466
 nature-desktop-low-dusk | lod1+ draws | not exercised
 nature-desktop-low-dusk | longest run | p50 86 p95 403 worst 439 total 122511
 nature-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 80616240
+nature-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-desktop-low-dusk | main draws | p50 437 p95 491 worst 512 total 446441
 nature-desktop-low-dusk | main draws above level 0 | not exercised
 nature-desktop-low-dusk | main instances | p50 451 p95 508 worst 528 total 463001
@@ -1474,6 +1484,7 @@ nature-mobile-high-dusk | lod0 draws | p50 519 p95 780 worst 866 total 594665
 nature-mobile-high-dusk | lod1+ draws | not exercised
 nature-mobile-high-dusk | longest run | p50 19 p95 201 worst 215 total 66735
 nature-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 48117120
+nature-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-mobile-high-dusk | main draws | p50 236 p95 287 worst 308 total 255408
 nature-mobile-high-dusk | main draws above level 0 | not exercised
 nature-mobile-high-dusk | main instances | p50 238 p95 291 worst 312 total 257804
@@ -1614,6 +1625,7 @@ nature-mobile-low-dusk | lod0 draws | p50 287 p95 483 worst 525 total 352801
 nature-mobile-low-dusk | lod1+ draws | not exercised
 nature-mobile-low-dusk | longest run | p50 15 p95 161 worst 172 total 62739
 nature-mobile-low-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 48117120
+nature-mobile-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-mobile-low-dusk | main draws | p50 236 p95 287 worst 308 total 255293
 nature-mobile-low-dusk | main draws above level 0 | not exercised
 nature-mobile-low-dusk | main instances | p50 238 p95 291 worst 312 total 257685

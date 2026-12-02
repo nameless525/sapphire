@@ -106,6 +106,7 @@ use crate::shaders::{self, Program, ShaderError, ShaderSources};
 use crate::shadows::ShadowPipelines;
 use crate::sky::SkyPipelines;
 use crate::temporal::TemporalPipelines;
+use crate::unseen::UnseenPipelines;
 use crate::vfx::VfxPipelines;
 
 /// One owner's pipelines built again from new sources: a closure that owns what it builds them
@@ -209,6 +210,8 @@ pub(crate) struct Job {
     pub ui: Option<Step<wgpu::RenderPipeline>>,
     /// The character pixel's counters (M6 B6), where a dev sandbox counts them.
     pub measure: Option<Step<MeasurePipelines>>,
+    /// The unseen draws' tests (M6 J7), where a dev sandbox counts them.
+    pub unseen: Option<Step<UnseenPipelines>>,
 }
 
 /// What a build built, for `Renderer::swap_pipelines`.
@@ -226,6 +229,7 @@ pub(crate) struct Rebuilt {
     pub vfx: Option<VfxPipelines>,
     pub ui: Option<wgpu::RenderPipeline>,
     pub measure: Option<MeasurePipelines>,
+    pub unseen: Option<UnseenPipelines>,
     pub update: ShaderUpdate,
 }
 
@@ -265,6 +269,7 @@ impl Job {
             vfx,
             ui,
             measure,
+            unseen,
         } = self;
         for &program in &changed {
             if cancel.is_set() {
@@ -290,6 +295,7 @@ impl Job {
         let vfx = run(vfx, &sources, cancel);
         let ui = run(ui, &sources, cancel);
         let measure = run(measure, &sources, cancel);
+        let unseen = run(unseen, &sources, cancel);
         if cancel.is_set() {
             return None;
         }
@@ -308,7 +314,8 @@ impl Job {
             + u32::from(debug_draw.is_some())
             + vfx.as_ref().map_or(0, VfxPipelines::count)
             + u32::from(ui.is_some())
-            + if measure.is_some() { MeasurePipelines::COUNT } else { 0 };
+            + if measure.is_some() { MeasurePipelines::COUNT } else { 0 }
+            + if unseen.is_some() { UnseenPipelines::COUNT } else { 0 };
         Some(Ok(Rebuilt {
             mesh: mesh.map(|(mesh, _)| mesh),
             sky,
@@ -323,6 +330,7 @@ impl Job {
             vfx,
             ui,
             measure,
+            unseen,
             update: ShaderUpdate { programs: changed.len() as u32, pipelines },
         }))
     }

@@ -88,6 +88,7 @@ use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
 use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiPicture, UiStats};
+use crate::unseen::{UnseenCounter, UnseenDraws};
 use crate::vfx::distortion::{self, DistortionResolution};
 use crate::vfx::{self, AfterResolveTargets, Vfx, VfxParts, VfxRenderStats};
 use crate::view_cull::{
@@ -286,6 +287,14 @@ pub struct RenderSettings {
     /// timed run leaves it off.
     #[doc(hidden)]
     pub measure_pixels: bool,
+    /// The unseen draws' counter (M6 J7, the `unseen` module): of the main view's depth-writing surface
+    /// draws, those no sample of which survives the frame's finished depth, tested with an occlusion query
+    /// each in a depth-only pass after the main pass and read back a few frames late
+    /// ([`RenderStats::unseen`]). A measurement switch in B6's style, set only by a dev sandbox's
+    /// `--measure-occlusion`: off by default and on every tier; on, it builds a pipeline per vertex layout,
+    /// adds the pass and stores the main pass's depth, so a timed run leaves it off.
+    #[doc(hidden)]
+    pub measure_occlusion: bool,
     /// The interface and debug draw in passes of their own on a frame that upscales along edges, rather than in
     /// the sharpen's (M6 F1, the `overlays` module): a measurement switch in B6's style, set only by a dev
     /// sandbox's `--measure-unfolded-overlays`, so the phones' `gpu ui` row reads again and the upscaler's time
@@ -387,6 +396,7 @@ impl Default for RenderSettings {
             main_depth: MainDepth::default(),
             character_switches: CharacterSwitches::SHIPPING,
             measure_pixels: false,
+            measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,
@@ -742,6 +752,10 @@ pub struct RenderStats {
     /// read back, a few frames late. All zero where they aren't built.
     #[doc(hidden)]
     pub measured: MeasuredPixels,
+    /// What the unseen draws' counter counted (M6 J7, [`RenderSettings::measure_occlusion`]): the newest
+    /// frame read back, a few frames late. All zero where it isn't built.
+    #[doc(hidden)]
+    pub unseen: UnseenDraws,
 }
 
 /// What new shader sources rebuilt ([`Renderer::request_shader_sources`],
@@ -937,6 +951,8 @@ pub struct Renderer {
     frame_ran: AtomicBool,
     /// The character pixel's counters (M6 B6), where [`RenderSettings::measure_pixels`] asks.
     measure: Option<Box<PixelCounter>>,
+    /// The unseen draws' counter (M6 J7), where [`RenderSettings::measure_occlusion`] asks.
+    unseen: Option<Box<UnseenCounter>>,
     /// What each pass of the frame recorded last submits, added as its passes record
     /// ([`RenderStats::passes`]): zeroed at each [`Self::record`].
     counts: PassCounters,
@@ -1283,6 +1299,12 @@ impl Renderer {
         let ui = Ui::new(&device, color_format, pipeline_builds.clone(), gpu.label("").is_some());
         let measure =
             settings.measure_pixels.then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
+        // Tested against the main pass's depth, so built for its format and samples (M6 J7): the scene's depth
+        // format, its own or the prepass's alike, with F5's tie stencil where the main pass tests `Equal`.
+        let unseen = settings.measure_occlusion.then(|| {
+            let depth = (depth_format, samples);
+            Box::new(UnseenCounter::new(&device, &layouts, depth, &pipeline_builds, &shaders))
+        });
         let mut renderer = Self {
             builds: ShaderBuilds::default(),
             warm_ups: WarmUps::default(),
@@ -1338,6 +1360,7 @@ impl Renderer {
             pending_cut: false,
             frame_ran: AtomicBool::new(false),
             measure,
+            unseen,
             counts: PassCounters::default(),
             view_lists: Box::default(),
             run_records,
@@ -2470,6 +2493,9 @@ impl Renderer {
             measure: has(Program::Measure)
                 .then(|| self.measure.as_deref().map(|measure| measure.rebuild(device)))
                 .flatten(),
+            unseen: has(Program::Shadows)
+                .then(|| self.unseen.as_deref().map(|unseen| unseen.rebuild(device)))
+                .flatten(),
             changed,
         }
     }
@@ -2562,6 +2588,7 @@ impl Renderer {
             vfx,
             ui,
             measure,
+            unseen,
             update,
         } = rebuilt;
         if let Some(mesh) = mesh {
@@ -2601,6 +2628,9 @@ impl Renderer {
             self.ui.set_pipeline(ui);
         }
         if let (Some(pipelines), Some(counter)) = (measure, self.measure.as_mut()) {
+            counter.set_pipelines(pipelines);
+        }
+        if let (Some(pipelines), Some(counter)) = (unseen, self.unseen.as_mut()) {
             counter.set_pipelines(pipelines);
         }
         self.edited_shaders = !sources.is_compiled_in();
@@ -3298,6 +3328,7 @@ impl Renderer {
         self.stats.post = self.post.stats();
         self.stats.measured =
             self.measure.as_deref().map_or_else(MeasuredPixels::default, PixelCounter::latest);
+        self.stats.unseen = self.unseen.as_deref().map_or_else(UnseenDraws::default, UnseenCounter::latest);
         self.stats.lights = self.lights.stats();
         self.stats.characters = self.characters.lit();
         self.stats.ignored_characters = self.characters.ignored();
@@ -3360,6 +3391,9 @@ impl Renderer {
         let ran = self.frame_ran.swap(false, Ordering::Relaxed);
         if let Some(measure) = &mut self.measure {
             measure.settle(ran);
+        }
+        if let Some(unseen) = &mut self.unseen {
+            unseen.settle(ran);
         }
         if ran {
             self.pending_cut = false;
@@ -3601,6 +3635,7 @@ impl Renderer {
             ref color_vision_draw,
             ref frame_ran,
             ref mut measure,
+            ref mut unseen,
             ref counts,
             ref ui,
             ref mut insets,
@@ -3917,6 +3952,11 @@ impl Renderer {
         let view_draws = MeshDraws { counter: counts.get(Counted::Main), walk: Walk::Main, ..mesh_draws };
         let scene_draws =
             MeshDraws { counter: counts.get(Counted::ScenePrepass), walk: Walk::ScenePrepass, ..view_draws };
+        // The unseen draws' counter (M6 J7) lists the main view's draws it tests this frame.
+        let unseen = unseen.as_deref_mut().map(|counter| {
+            counter.begin(&view_draws);
+            &*counter
+        });
         // The main view and the mesh pool's indices. The main pass binds each family's frame and
         // scene groups in turn (`draw_main_pass`).
         let bind = move |pass: &mut wgpu::RenderPass<'_>| {
@@ -4269,6 +4309,12 @@ impl Renderer {
                 view_draws.counter.add(&drawn);
             }
         });
+        // The unseen draws' pass (M6 J7), over the depth the main pass finished with: its own, or the scene
+        // prepass's it tested `Equal` against.
+        if let Some(counter) = unseen {
+            let groups = (view_bind_group, &scene_bind_groups[0]);
+            counter.add_pass(graph, view_draws, groups, depth.unwrap_or(targets.depth), labels);
+        }
 
         // The insets that draw this frame (M3 U6), each through its own character prepass and main pass
         // into a scene of its own, which post resolves into its picture. Their instances stand in
@@ -4583,20 +4629,25 @@ impl Renderer {
     }
 
     /// The main pass's depth, a transient, and how it is stored: kept in tile memory and
-    /// discarded.
+    /// discarded, but stored where the unseen draws' pass reads it after (M6 J7).
     #[cfg(not(test))]
     fn main_depth(&self, desc: TransientDesc) -> (TransientDesc, wgpu::StoreOp) {
-        (desc, wgpu::StoreOp::Discard)
-    }
-
-    /// The main pass's depth, a transient, and how it is stored: stored and copyable when a test
-    /// reads it.
-    #[cfg(test)]
-    fn main_depth(&self, desc: TransientDesc) -> (TransientDesc, wgpu::StoreOp) {
-        if !self.readable_depth {
+        if self.unseen.is_none() {
             return (desc, wgpu::StoreOp::Discard);
         }
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        (TransientDesc { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, ..desc }, wgpu::StoreOp::Store)
+    }
+
+    /// The main pass's depth, a transient, and how it is stored: stored where the unseen draws' pass
+    /// reads it after (M6 J7), and stored and copyable when a test reads it.
+    #[cfg(test)]
+    fn main_depth(&self, desc: TransientDesc) -> (TransientDesc, wgpu::StoreOp) {
+        if !self.readable_depth && self.unseen.is_none() {
+            return (desc, wgpu::StoreOp::Discard);
+        }
+        let copied =
+            if self.readable_depth { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | copied;
         (TransientDesc { usage, ..desc }, wgpu::StoreOp::Store)
     }
 

@@ -1014,6 +1014,7 @@ mod sky;
 pub mod temporal;
 pub mod texture;
 mod ui;
+mod unseen;
 pub mod vfx;
 mod view_cull;
 mod warm_up;
@@ -1060,6 +1061,7 @@ pub use post::{
     PostEffectSettings, PostEffects, PostParams, PostStats, PostVariants, RadialBlur, SHAFT_MARCH_PASS,
     SHAFT_MASK_PASS, SHAFT_PASSES, SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, shaft_taps,
 };
+pub use unseen::UnseenDraws;
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of
 // its own, beneath the renderer and time of day, so tools that light by it link neither.

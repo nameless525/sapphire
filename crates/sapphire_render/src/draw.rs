@@ -115,7 +115,9 @@ pub(crate) struct MeshDraws<'a> {
     pub runs: bool,
     /// Per instance slot, the level the main view's family draws it at (M5 D4, D5): what the
     /// ordered draws of a skinned or morphed instance draw at, since only that much of it is
-    /// skinned. `None` draws level 0.
+    /// skinned. `None` draws level 0. The same slots hold how far each instance stands from the main
+    /// view's camera ([`Culled::band`], M6 J7), what every pass splits its far draws by; `None` counts
+    /// none far.
     pub levels: Option<Culled<'a>>,
 }
 
@@ -223,6 +225,89 @@ impl MeshDraws<'_> {
     fn ordered_level(&self, slot: u32) -> u8 {
         self.levels.map_or(0, |levels| levels.level(slot))
     }
+
+    /// Counts one mesh draw of the instance in `slot`, `indices` indices at `level`, an outline hull or not, in
+    /// `counts`: its call, its triangles and level ([`PassCounts::mesh_call`]), and among the far draws by its
+    /// instance's band (M6 J7). Every single draw a mesh walk makes counts through here (a run counts its call
+    /// once and its instances' bands one by one, [`Self::count_far`]), so what else a draw is counted by goes here.
+    fn count_draw(&self, counts: &mut PassCounts, slot: u32, indices: u32, level: u8, hull: bool) {
+        counts.mesh_call(1, indices, level, hull);
+        self.count_far(counts, slot, indices);
+    }
+
+    /// Counts the instance in `slot`, drawn with `indices` indices, among `counts`' far draws by its band (M6
+    /// J7): a run's instances one by one.
+    fn count_far(&self, counts: &mut PassCounts, slot: u32, indices: u32) {
+        if let Some(levels) = self.levels {
+            counts.far(levels.band(slot), indices / 3);
+        }
+    }
+}
+
+/// One of a view list's surface draws as a measurement walks it (M6 J7's unseen draws, the `unseen` module):
+/// its group, its entry, its instance's slot and the triangles it draws at the entry's level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ListedDraw {
+    pub source: Source,
+    pub variant: SurfaceVariant,
+    pub entry: Entry,
+    pub slot: u32,
+    pub triangles: u32,
+}
+
+impl MeshDraws<'_> {
+    /// Each surface draw of `variant` from `source` in this pass's list, in its order, as [`ListedDraw`]s: a
+    /// skinned or morphed instance only if its outputs were placed, as the passes draw them.
+    pub(crate) fn listed_surfaces(
+        &self,
+        source: Source,
+        variant: SurfaceVariant,
+    ) -> impl Iterator<Item = ListedDraw> + '_ {
+        let entries = self.listed().map_or(&[][..], |list| list.group(source, variant, DrawSet::Surfaces));
+        entries.iter().filter_map(move |&entry| {
+            let (slot, indices) = match source {
+                Source::Static(format) => {
+                    let command =
+                        self.list.commands[format_index(format)][variant.index()].get(entry.at as usize)?;
+                    (command.slot, self.indices(command, entry.level))
+                }
+                Source::Deformed => {
+                    let command = self.list.deformed[variant.index()].get(entry.at as usize)?;
+                    self.skinned.get(command.slot)?;
+                    (command.slot, self.deformed_indices(command, entry.level))
+                }
+            };
+            Some(ListedDraw { source, variant, entry, slot, triangles: indices.len() as u32 / 3 })
+        })
+    }
+
+    /// Draws `draw`, one of [`Self::listed_surfaces`], with the streams `kind` reads, through the pipeline
+    /// already set, binding its streams and material unless `bound` holds them: counted nowhere, for a
+    /// measurement's pass (M6 J7). The index buffer must be bound.
+    pub(crate) fn draw_listed(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        kind: MeshPass,
+        draw: &ListedDraw,
+        bound: &mut Bound,
+    ) {
+        let level = draw.entry.level;
+        match draw.source {
+            Source::Static(format) => {
+                let commands = &self.list.commands[format_index(format)][draw.variant.index()];
+                if let Some(command) = commands.get(draw.entry.at as usize) {
+                    let indices = self.indices(command, level);
+                    self.draw_command(pass, kind, format, command, indices, bound);
+                }
+            }
+            Source::Deformed => {
+                if let Some(command) = self.list.deformed[draw.variant.index()].get(draw.entry.at as usize) {
+                    let indices = self.deformed_indices(command, level);
+                    self.draw_deformed_command(pass, kind, command, indices, bound);
+                }
+            }
+        }
+    }
 }
 
 impl MeshDraws<'_> {
@@ -314,6 +399,9 @@ impl MeshDraws<'_> {
                 self.draw_from(pass, records, run.record, run.count, indices);
                 counts.considered += run.count;
                 counts.mesh_call(run.count, count, level, hull);
+                for entry in entries {
+                    self.count_far(&mut counts, commands[entry.at as usize].slot, count);
+                }
             }
             self.counter.add(&counts.of_characters(variant.is_character()));
             self.count_changes(&bound.changes);
@@ -324,13 +412,13 @@ impl MeshDraws<'_> {
             let count = indices.len() as u32;
             if pipelines.is_empty() {
                 self.draw_command(pass, kind, format, command, indices.clone(), bound);
-                counts.mesh_call(1, count, level, hull);
+                self.count_draw(counts, command.slot, count, level, hull);
             }
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
                 bound.changes.pipelines += 1;
                 self.draw_command(pass, kind, format, command, indices.clone(), bound);
-                counts.mesh_call(1, count, level, hull);
+                self.count_draw(counts, command.slot, count, level, hull);
             }
         };
         // The view's own: listed, in order, and tested already, but for a debug replay's pick of
@@ -447,13 +535,13 @@ impl MeshDraws<'_> {
             let count = indices.len() as u32;
             if pipelines.is_empty() && self.draw_deformed_command(pass, kind, command, indices.clone(), bound)
             {
-                counts.mesh_call(1, count, level, hull);
+                self.count_draw(counts, command.slot, count, level, hull);
             }
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
                 bound.changes.pipelines += 1;
                 if self.draw_deformed_command(pass, kind, command, indices.clone(), bound) {
-                    counts.mesh_call(1, count, level, hull);
+                    self.count_draw(counts, command.slot, count, level, hull);
                 }
             }
         };
@@ -552,7 +640,7 @@ impl MeshDraws<'_> {
                     if let Some(command) = commands.get(index as usize).filter(|c| self.stands_here(c.slot)) {
                         self.draw_command(pass, kind, format, command, command.indices.clone(), &mut bound);
                         counts.considered += 1;
-                        counts.mesh_call(1, command.indices.len() as u32, 0, false);
+                        self.count_draw(&mut counts, command.slot, command.indices.len() as u32, 0, false);
                     }
                 }
                 DrawRef::Deformed { index } => {
@@ -568,7 +656,7 @@ impl MeshDraws<'_> {
                         let indices = self.deformed_indices(command, level);
                         let count = indices.len() as u32;
                         if self.draw_deformed_command(pass, kind, command, indices, &mut bound) {
-                            counts.mesh_call(1, count, level, false);
+                            self.count_draw(&mut counts, command.slot, count, level, false);
                         }
                     }
                 }
@@ -628,7 +716,7 @@ enum Streams {
 
 /// What a run of draws has bound, so the next draw rebinds only what differs, and what it changed.
 #[derive(Debug, Default)]
-struct Bound {
+pub(crate) struct Bound {
     streams: Option<Streams>,
     material: Option<MaterialHandle>,
     changes: StateChanges,

@@ -14,9 +14,10 @@ use sapphire_assets::mesh::{
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, CullingMode, DebugView, DirectionalLight,
-    FramePacketRing, InstanceId, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings,
-    Renderer, SkyGradient, ToneCurve, ViewCullingStats, ViewData, Vignette, Wind,
+    AmbientLight, BloomParams, CameraData, ColorGrade, CullingMode, DebugView, DirectionalLight, DrawRuns,
+    FramePacketRing, InstanceId, MainDepth, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
+    RenderSettings, RenderStats, Renderer, SkyGradient, ToneCurve, UnseenDraws, ViewCullingStats, ViewData,
+    Vignette, Wind,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -104,13 +105,14 @@ fn square(half: f32, swaying: bool) -> Mesh {
 }
 
 /// What the scenes draw with: three environment materials (warm, cool, and a blended green
-/// glass) and a swaying foliage card.
+/// glass), a swaying foliage card, and an alpha-tested grey whose cutoff keeps it whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Warm,
     Cool,
     Glass,
     Card,
+    Cut,
 }
 
 /// One frame: where the camera is, whether it cut there, and the debug view shown.
@@ -131,13 +133,13 @@ fn shot(eye: Vec3, target: Vec3) -> Shot {
 }
 
 /// Draws `instances` (kind, transform) through `shots` under `settings`, in a wind along −x
-/// where `wind`: each frame's pixels and culling counts. Fails on any validation error.
+/// where `wind`: each frame's pixels and the renderer's stats after it. Fails on any validation error.
 fn render(
     settings: RenderSettings,
     instances: &[(Kind, Mat4)],
     shots: &[Shot],
     wind: bool,
-) -> Vec<(Vec<u8>, ViewCullingStats)> {
+) -> Vec<(Vec<u8>, RenderStats)> {
     let gpu = GpuContext::new(
         &GpuInstance::new(&GpuInstanceDesc::default()).expect("instance"),
         &GpuContextDesc::default(),
@@ -153,6 +155,7 @@ fn render(
         material(cook(&environment(Vec3::new(0.2, 0.5, 0.8), AlphaMode::Opaque))),
         material(cook(&environment(Vec3::new(0.2, 0.9, 0.3), AlphaMode::Blend))),
         material(cook(&leaves(Vec3::new(0.9, 0.1, 0.1)))),
+        material(cook(&environment(Vec3::splat(0.6), AlphaMode::Mask { cutoff: 0.25 }))),
     ];
     let mut mesh = |mesh: Mesh, material: MaterialHandle| -> MeshHandle {
         let bytes = mesh.to_cooked().expect("cook");
@@ -163,6 +166,7 @@ fn render(
         mesh(square(0.1, false), materials[1]),
         mesh(square(0.1, false), materials[2]),
         mesh(square(0.25, true), materials[3]),
+        mesh(square(0.1, false), materials[4]),
     ];
     let mut added: Vec<MeshInstance> = instances
         .iter()
@@ -217,7 +221,7 @@ fn render(
         executor.execute(&gpu, graph).expect("a valid graph");
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
-        frames.push((read(&gpu, &target), renderer.stats().view_culling));
+        frames.push((read(&gpu, &target), renderer.stats()));
     }
     frames
 }
@@ -319,9 +323,13 @@ fn same_with_and_without(
     shots: &[Shot],
     wind: bool,
 ) -> Vec<(Vec<u8>, ViewCullingStats)> {
-    let culled = render(settings(CullingMode::On), instances, shots, wind);
+    let culled: Vec<(Vec<u8>, ViewCullingStats)> = render(settings(CullingMode::On), instances, shots, wind)
+        .into_iter()
+        .map(|(pixels, stats)| (pixels, stats.view_culling))
+        .collect();
     let whole = render(settings(CullingMode::Off), instances, shots, wind);
     for (frame, ((culled, stats), (whole, off))) in culled.iter().zip(&whole).enumerate() {
+        let off = &off.view_culling;
         assert_eq!(off.tested + off.culled, 0, "culling off tests nothing");
         let differ = culled.chunks(4).zip(whole.chunks(4)).filter(|(a, b)| a != b).count();
         assert!(differ == 0, "frame {frame}: {differ} pixels differ with culling ({stats:?})");
@@ -445,4 +453,102 @@ fn foliage_the_wind_carries_into_view_is_drawn() {
         frames[0].1,
         ViewCullingStats { tested: 2, culled: 1, drawn: 1, ..ViewCullingStats::default() }
     );
+}
+
+/// M6 J7: the unseen draws' counter (`measure_occlusion`) tests each of the main view's depth-writing draws against
+/// the depth the main pass finished with. A camera at the origin looks down −z at a wall 2 m ahead: a box 70 m
+/// behind it is unseen, and one beside the wall and one 107 m off to the left aren't, under MSAA, under temporal
+/// AA, and under temporal AA with the main pass testing `Equal` against the scene prepass's depth and its tie
+/// stencil (M6 F5) under each kind of runs, so the counter's pipelines take that depth's format, and on such a
+/// renderer's frame that keeps its own depth (an alpha-tested square in view, which the prepass draws uncut). A
+/// box just
+/// past the view's right edge, which the view test's padding keeps, is unseen and covers no sample at all. The
+/// far split counts the two boxes past 64 m in the main pass, whatever the counter. With the counter off, no
+/// pixel moves.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_box_behind_a_wall_counts_unseen_and_one_beside_it_doesnt() {
+    let scaled = |scale: f32, at: Vec3| Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(scale));
+    let instances = [
+        // The wall, 1 m square, standing on y = -0.5 across the view's middle.
+        (Kind::Warm, scaled(5.0, Vec3::new(0.0, -0.5, -2.0))),
+        // 2 m square, 70 m out behind the wall: 68.6 m past the camera at its nearest.
+        (Kind::Cool, scaled(10.0, Vec3::new(0.0, -1.0, -70.0))),
+        // 0.2 m square, beside the wall's right edge.
+        (Kind::Cool, scaled(1.0, Vec3::new(0.75, -0.1, -2.0))),
+        // 2 m square, 107.7 m out to the left, clear of the wall.
+        (Kind::Warm, scaled(10.0, Vec3::new(-40.0, -1.0, -100.0))),
+        // 0.2 m square 5 m out, its near side 2.4 pixels past the view's right edge, inside the padding.
+        (Kind::Cool, scaled(1.0, Vec3::new(5.0 * (FOV * 0.5).tan() + 0.1414 + 0.05, -0.1, -5.0))),
+    ];
+    let shots: Vec<Shot> = (0..6).map(|_| shot(Vec3::ZERO, Vec3::NEG_Z)).collect();
+    let counted = |settings: RenderSettings| RenderSettings { measure_occlusion: true, ..settings };
+    let taa = jittered(CullingMode::On);
+    // The main pass tests `Equal` against the prepass's depth, whose format carries F5's tie stencil, only on a
+    // device with 32-bit depth and a stencil; elsewhere it keeps its own.
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let ties = GpuContext::new(&instance, &GpuContextDesc::default(), None)
+        .expect("device")
+        .caps()
+        .depth32float_stencil8;
+    let prepass = if ties { MainDepth::FromPrepass } else { MainDepth::Own };
+    let from_prepass = |draw_runs| RenderSettings { main_depth: MainDepth::FromPrepass, draw_runs, ..taa };
+    // 0.2 m square beside the wall's left edge, below the far box: seen, 2 m out.
+    let mut with_cut = instances.to_vec();
+    with_cut.push((Kind::Cut, scaled(1.0, Vec3::new(-0.75, -0.4, -2.0))));
+    let arms = [
+        ("msaa", settings(CullingMode::On), MainDepth::Own, &instances[..]),
+        ("temporal", RenderSettings { main_depth: MainDepth::Own, ..taa }, MainDepth::Own, &instances[..]),
+        ("from the prepass, the shadows' runs", from_prepass(DrawRuns::Shadows), prepass, &instances[..]),
+        ("from the prepass, every view's runs", from_prepass(DrawRuns::EveryView), prepass, &instances[..]),
+        (
+            "from the prepass, every view's opaque runs",
+            from_prepass(DrawRuns::EveryViewOpaque),
+            prepass,
+            &instances[..],
+        ),
+        (
+            "from the prepass, its own on a cut",
+            from_prepass(DrawRuns::EveryView),
+            MainDepth::Own,
+            &with_cut[..],
+        ),
+    ];
+    for (arm, plain, depth, instances) in arms {
+        let off = render(plain, instances, &shots, false);
+        let on = render(counted(plain), instances, &shots, false);
+        for (frame, ((pixels, stats), (counted_pixels, counted_stats))) in off.iter().zip(&on).enumerate() {
+            assert!(pixels == counted_pixels, "{arm}, frame {frame}: the counter moves no pixel");
+            assert_eq!(
+                stats.unseen,
+                UnseenDraws::default(),
+                "{arm}, frame {frame}: nothing counted when off"
+            );
+            assert_eq!(counted_stats.main_depth, depth, "{arm}, frame {frame}");
+            for stats in [stats, counted_stats] {
+                assert_eq!(stats.passes.main.far_draws, [2, 2, 0], "{arm}, frame {frame}");
+                assert_eq!(stats.passes.main.far_triangles, [4, 4, 0], "{arm}, frame {frame}");
+            }
+        }
+        let (_, last) = on.last().expect("frames");
+        assert!(last.unseen.frame > 0, "{arm}: a frame read back by the last: {:?}", last.unseen);
+        // The cut square is tested, and seen.
+        let tested = instances.len() as u32;
+        assert_eq!(
+            last.unseen,
+            UnseenDraws {
+                frame: last.unseen.frame,
+                tested,
+                tested_triangles: 2 * u64::from(tested),
+                unseen: 2,
+                unseen_triangles: 4,
+                unseen_far: 1,
+                unseen_far_triangles: 2,
+                uncovered: 1,
+                uncovered_triangles: 2,
+                untested: 0,
+            },
+            "{arm}"
+        );
+    }
 }

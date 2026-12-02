@@ -79,6 +79,13 @@
 //! a part at last frame; each part then draws the coarsest of its own levels within its
 //! character's ([`part_level`]). [`ViewCull::drawn`] gives skinning the finest level any view drew
 //! an instance at, whose prefix it skins. Every other character draws level 0.
+//!
+//! # How far, for the counts (M6 J7)
+//!
+//! The same chunks give each instance of the world's view its band ([`far_band`]): how many of
+//! `counts::FAR_METERS` its bounds lie wholly past from the main view's camera, which every pass's
+//! counts read ([`Culled::band`]) to split its draws by distance, the shadows' too. It changes
+//! nothing drawn; an inset's instances, and anything untested, are band 0.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -88,6 +95,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounds::{Sphere, max_stretch};
 use crate::characters::CharacterTable;
+use crate::counts::FAR_METERS;
 use crate::inset::MAX_INSETS;
 use crate::levels::{self, LevelSettings, LevelStats, LevelsMode};
 use crate::mesh_pool::MeshRecord;
@@ -430,6 +438,9 @@ pub(crate) struct SlotCull {
     whole: bool,
     /// The finest level any view drew it at last frame ([`DrawnBy::finest`]).
     finest: u8,
+    /// How many of `counts::FAR_METERS` its bounds lie wholly past from the main view's camera this frame
+    /// (M6 J7, [`far_band`]): 0 in an inset, or where it isn't tested.
+    band: u8,
     /// The character it is a part of, if that character chooses its level by error (M5 D5,
     /// [`CharacterDetail::ByError`]): its body's group, whose level every part takes ([`NO_GROUP`]
     /// if not).
@@ -532,6 +543,20 @@ impl Culled<'_> {
     pub(crate) fn whole(&self, slot: u32) -> bool {
         self.slots.get(slot as usize).is_none_or(|cull| cull.whole)
     }
+
+    /// How many of `counts::FAR_METERS` `slot`'s bounds lie wholly past from the main view's camera this
+    /// frame (M6 J7, [`far_band`]): 0 past the slots.
+    pub(crate) fn band(&self, slot: u32) -> u8 {
+        self.slots.get(slot as usize).map_or(0, |cull| cull.band)
+    }
+}
+
+/// How many of `counts::FAR_METERS` `sphere` lies wholly past from `camera` (M6 J7): its nearest point's
+/// distance, which is 0 or less where the camera is inside it, against each in turn.
+pub(crate) fn far_band(camera: Vec3, sphere: &Sphere) -> u8 {
+    let gap = sphere.center.distance(camera) - sphere.radius;
+    // False for NaN: bounds that aren't finite count as near.
+    FAR_METERS.iter().filter(|&&meters| gap > meters).count() as u8
 }
 
 /// What a frame's verdicts are worked out from.
@@ -730,7 +755,7 @@ impl ViewCull {
             let end = start + chunk.len();
             let (mut counts, mut counted_draws, mut seen, mut switches) = ([0u32; 3], 0, 0, [0u32; 2]);
             for cull in chunk.iter_mut() {
-                cull.verdict = Verdict::Drawn;
+                (cull.verdict, cull.band) = (Verdict::Drawn, 0);
             }
             let within = candidates[first..].iter().take_while(|candidate| (candidate.slot as usize) < end);
             for candidate in within {
@@ -902,7 +927,8 @@ impl ViewCull {
     }
 
     /// The frame's levels of detail for the main view's family, whatever the culling mode
-    /// ([`Culled::level`]).
+    /// ([`Culled::level`]), and its bands by distance from the main view's camera ([`Culled::band`], M6 J7),
+    /// what every pass's far draws are split by.
     pub(crate) fn levels(&self) -> Culled<'_> {
         Culled { slots: &self.slots }
     }
@@ -960,6 +986,10 @@ fn verdict<M: Fn(&MeshRecord) -> f32>(
     }
     let record = inputs.meshes.get(candidate.mesh.index())?;
     let bounds = inputs.slots.world_bounds(slot, inputs.meshes)?;
+    // The world's instances by their distance from the main view's camera, for the counts (M6 J7).
+    if stand == 0 {
+        cull.band = far_band(view.position, &bounds);
+    }
     let stretch = max_stretch(transform);
     let mut sphere = bounds;
     if candidate.foliage && record.foliage.is_some() {

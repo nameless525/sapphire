@@ -316,6 +316,62 @@ fn every_kind_of_instance_is_tested_by_its_bounds() {
     assert_eq!(culling.stats(), ViewCullingStats { drawn: 10, ..ViewCullingStats::default() });
 }
 
+/// The far split's bands (M6 J7) on a synthetic list: an instance's band is how many of `FAR_METERS` its
+/// bounds' nearest point lies past from the main view's camera, ahead of it or behind, in view or culled, in
+/// every culling mode; one that isn't tested (a projective transform) is near.
+#[test]
+fn each_instance_is_banded_by_its_nearest_point_from_the_camera() {
+    let meshes = meshes();
+    let ahead = |meters: f32| Mat4::from_translation(Vec3::NEG_Z * meters);
+    let projective =
+        Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(0.0, 0.0, 1.0, 0.5), Vec4::new(0.0, 0.0, 200.0, 1.0));
+    // A unit sphere: its nearest point is a meter nearer than its center.
+    let instances = [
+        place(0, 0, ahead(10.0)),
+        // 32.5 m to its center is 31.5 to its nearest point, within 32; 33.5 is past it.
+        place(1, 0, ahead(32.5)),
+        place(2, 0, ahead(33.5)),
+        place(3, 0, ahead(100.0)),
+        // Past 128 m, and three times the size: 140 m less its 3 m radius is 137.
+        place(4, 0, ahead(140.0) * Mat4::from(Affine3A::from_scale(Vec3::splat(3.0)))),
+        // Behind the camera, out of view: banded the same.
+        place(5, 0, Mat4::from_translation(Vec3::Z * 70.0)),
+        place(6, 2, ahead(500.0)),
+        place(7, 0, projective),
+    ];
+    let (slots, list) = scene(&meshes, &instances);
+    let mut culling = ViewCull::default();
+    for mode in [CullingMode::On, CullingMode::FrustumOnly, CullingMode::Off] {
+        cull(
+            &mut culling,
+            (mode, CullingThresholds::NONE),
+            &camera(),
+            &meshes,
+            (&slots, &list),
+            &[],
+            0.0,
+            &[],
+        );
+        let bands: Vec<u8> = (0..8).map(|slot| culling.levels().band(slot)).collect();
+        assert_eq!(bands, [0, 0, 1, 2, 3, 2, 3, 0], "{mode:?}");
+        assert_eq!(verdicts(&culling, 8)[5] == Verdict::Frustum, mode.frustum(), "{mode:?}");
+    }
+    // Banded from the camera's place this frame: walked 70 m on, the one behind is within 1 m of it.
+    cull(
+        &mut culling,
+        (CullingMode::On, CullingThresholds::NONE),
+        &camera_at(Vec3::Z * 70.0),
+        &meshes,
+        (&slots, &list),
+        &[],
+        0.0,
+        &[],
+    );
+    assert_eq!(culling.levels().band(5), 0);
+    assert_eq!(culling.levels().band(0), 2, "80 m less its radius");
+    assert_eq!(far_band(Vec3::ZERO, &Sphere { center: Vec3::NAN, radius: 1.0 }), 0, "not finite: near");
+}
+
 #[test]
 fn a_facing_fog_card_is_held_by_its_turn_about_its_origin() {
     // A card mesh whose bounds sit 3 m along x from its origin: facing the camera, its quad turns

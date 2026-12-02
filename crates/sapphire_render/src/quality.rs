@@ -570,6 +570,7 @@ impl QualityTier {
             // A dev sandbox's alone (M6 B6).
             character_switches: CharacterSwitches::SHIPPING,
             measure_pixels: false,
+            measure_occlusion: false,
             measure_unfolded_overlays: false,
             resolve_outputs: ResolveOutputs::Inline,
             measure_separate_prepasses: false,

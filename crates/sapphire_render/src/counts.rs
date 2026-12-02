@@ -28,6 +28,11 @@
 //! - **State changes** (M5 D1, [`StateChanges`]): the pipelines the mesh passes set, the materials they
 //!   bind and the vertex buffers they bind for meshes' streams, the whole frame's together. What an
 //!   order of each view's draws buys is exact here, where time is noisy.
+//! - **The far world** (M6 J7, [`PassCounts::far_draws`] and [`PassCounts::far_triangles`]): of a pass's
+//!   mesh draws, those whose instance's bounds lie wholly past each of [`FAR_METERS`] from the main view's
+//!   camera, and their triangles, whatever view the pass draws: what a far impostor, a cluster hierarchy
+//!   or a coarser cell could take, which no culling does. Each instance of a run counts by its own
+//!   bounds, as [`PassCounts::levels`] counts it.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -38,6 +43,13 @@ use crate::view_cull::Verdict;
 /// The levels of detail [`PassCounts::levels`] tells apart: LOD0 and the cook's three coarser levels
 /// (spec §5.27). A deeper level counts in the last.
 pub const MESH_LEVELS: usize = 4;
+
+/// The distances from the main view's camera, in meters, that [`PassCounts::far_draws`] counts mesh draws
+/// wholly past (M6 J7), nearest first: 64 m is m6-plan J7's line, and the two beside it show the curve.
+pub const FAR_METERS: [f32; 3] = [32.0, 64.0, 128.0];
+
+/// Of [`FAR_METERS`], the index of 64 m: what the bench's frame rows and the unseen draws split by.
+pub const PAST_64_M: usize = 1;
 
 /// What one pass submitted in a frame, or the frame's sum ([`FrameCounts::total`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,6 +93,11 @@ pub struct PassCounts {
     /// Mesh instances by the level of detail they drew, LOD0 first. They sum to the pass's mesh
     /// instances.
     pub levels: [u32; MESH_LEVELS],
+    /// Of the mesh instances drawn, those whose bounds lie wholly past each of [`FAR_METERS`] from the
+    /// main view's camera (M6 J7): the first counts past 32 m, so it holds the second's.
+    pub far_draws: [u32; FAR_METERS.len()],
+    /// Their triangles, as [`Self::far_draws`] counts them.
+    pub far_triangles: [u64; FAR_METERS.len()],
 }
 
 impl PassCounts {
@@ -103,6 +120,17 @@ impl PassCounts {
         self.triangles += u64::from(instances) * u64::from(indices / 3);
         self.outline_draws += u32::from(outline);
         self.levels[usize::from(level).min(MESH_LEVELS - 1)] += instances;
+    }
+
+    /// One mesh instance drawn of `triangles`, `band` of [`FAR_METERS`] from the main view's camera: past the
+    /// first `band` of them (M6 J7, the `view_cull` module's band). Counted beside [`Self::mesh_call`], an
+    /// instance at a time, so a run's instances count each by its own bounds.
+    pub(crate) fn far(&mut self, band: u8, triangles: u32) {
+        let past = usize::from(band).min(FAR_METERS.len());
+        for (draws, sum) in self.far_draws[..past].iter_mut().zip(&mut self.far_triangles[..past]) {
+            *draws += 1;
+            *sum += u64::from(triangles);
+        }
     }
 
     /// These counts, a group of draws of one surface variant's, with their triangles counted as characters'
@@ -144,6 +172,8 @@ impl PassCounts {
         for (level, other) in levels.iter_mut().zip(other.levels) {
             *level += other;
         }
+        let far_draws = std::array::from_fn(|band| self.far_draws[band] + other.far_draws[band]);
+        let far_triangles = std::array::from_fn(|band| self.far_triangles[band] + other.far_triangles[band]);
         Self {
             draws: self.draws + other.draws,
             instances: self.instances + other.instances,
@@ -157,6 +187,8 @@ impl PassCounts {
             culled_by_distance: self.culled_by_distance + other.culled_by_distance,
             culled_by_size: self.culled_by_size + other.culled_by_size,
             levels,
+            far_draws,
+            far_triangles,
         }
     }
 }
@@ -363,6 +395,8 @@ pub(crate) struct Counter {
     culled_by_distance: AtomicU32,
     culled_by_size: AtomicU32,
     levels: [AtomicU32; MESH_LEVELS],
+    far_draws: [AtomicU32; FAR_METERS.len()],
+    far_triangles: [AtomicU64; FAR_METERS.len()],
 }
 
 impl Counter {
@@ -398,6 +432,14 @@ impl Counter {
         for (counter, &value) in self.levels.iter().zip(&counts.levels) {
             add(counter, value);
         }
+        for (counter, &value) in self.far_draws.iter().zip(&counts.far_draws) {
+            add(counter, value);
+        }
+        for (counter, &value) in self.far_triangles.iter().zip(&counts.far_triangles) {
+            if value != 0 {
+                counter.fetch_add(value, Ordering::Relaxed);
+            }
+        }
     }
 
     fn read(&self) -> PassCounts {
@@ -415,6 +457,8 @@ impl Counter {
             culled_by_distance: read(&self.culled_by_distance),
             culled_by_size: read(&self.culled_by_size),
             levels: self.levels.each_ref().map(read),
+            far_draws: self.far_draws.each_ref().map(read),
+            far_triangles: self.far_triangles.each_ref().map(|counter| counter.load(Ordering::Relaxed)),
         }
     }
 
@@ -437,6 +481,10 @@ impl Counter {
         self.triangles.store(0, Ordering::Relaxed);
         self.character_triangles.store(0, Ordering::Relaxed);
         self.levels.iter().for_each(zero);
+        self.far_draws.iter().for_each(zero);
+        for counter in &self.far_triangles {
+            counter.store(0, Ordering::Relaxed);
+        }
     }
 }
 
@@ -567,6 +615,31 @@ mod tests {
         counts.mesh_call(3, 12, 0, false);
         assert_eq!((counts.draws, counts.instances, counts.triangles), (5, 7, 41));
         assert_eq!((counts.levels, counts.mesh_instances()), ([5, 0, 1, 1], 7));
+    }
+
+    /// The far split (M6 J7) counts a draw past every distance its band is beyond, so past 32 m holds past
+    /// 64 m, which holds past 128 m; a band past the last counts in all three; it sums through a pass's
+    /// counter and a frame's total, and starts over at zero.
+    #[test]
+    fn far_draws_count_past_each_distance_their_band_is_beyond() {
+        let mut counts = PassCounts::default();
+        // Bands 0 to 4 of a list's draws, triangles 1, 10, 100, 1,000 and 10,000.
+        for (band, triangles) in [(0, 1), (1, 10), (2, 100), (3, 1_000), (9, 10_000)] {
+            counts.mesh_call(1, triangles * 3, 0, false);
+            counts.far(band, triangles);
+        }
+        assert_eq!(counts.far_draws, [4, 3, 2]);
+        assert_eq!(counts.far_triangles, [11_110, 11_100, 11_000]);
+        assert!(counts.far_draws.iter().all(|&far| far <= counts.mesh_instances()));
+        let counters = PassCounters::default();
+        counters.get(Counted::Main).add(&counts);
+        counters.get(Counted::Cascade(2)).add(&counts);
+        let frame = counters.read();
+        assert_eq!(frame.main.far_draws, [4, 3, 2]);
+        assert_eq!(frame.total().far_draws, [8, 6, 4]);
+        assert_eq!(frame.shadows().far_triangles, [11_110, 11_100, 11_000]);
+        counters.reset();
+        assert_eq!(counters.read(), FrameCounts::default());
     }
 
     /// Counting a frame allocates nothing: adding a pass's counts, reading them and starting over.

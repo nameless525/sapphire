@@ -1478,9 +1478,11 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     // matcap, the stockings' sheen, the reflection add and the glow add light. All of it is taken
     // here, in one branch on the flags, compiled out of the variants without the layers, and the
     // light is added below with the rest, so only the sum and the glow's luminance stay live
-    // through the lighting.
+    // through the lighting. The sum is in half where the program is (M6 P7): see "The light's sum
+    // in half" below.
     let layer_flags = select(0u, modes.x & CHARACTER_FLAG_LAYERS, PERMUTATION_LAYERS);
-    var layer_light = vec3<f32>(0.0);
+    let radiance = vec3<h16>(key_radiance);
+    var layer_light = vec3<h16>(0.0);
     var glow = 0.0;
     if layer_flags != 0u {
         var layer_mask = vec4<f32>(1.0);
@@ -1495,7 +1497,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             surface.albedo = mix(surface.albedo, materials[material].stocking_color.rgb, stockings);
             let along_v = materials[material].stocking_weave.y > 0.5;
             let direction = fabric_direction(surface.normal, position_dx, position_dy, uv, along_v);
-            layer_light += stocking_sheen(material, surface, direction, key_direction, key_radiance, lit, stockings);
+            let sheen = stocking_sheen(material, surface, direction, key_direction, key_radiance, lit, stockings);
+            layer_light += vec3<h16>(sheen);
         }
         var footprint: LayerFootprint;
         if (layer_flags & (CHARACTER_FLAG_SPECULAR | CHARACTER_FLAG_MATCAP)) != 0u {
@@ -1510,27 +1513,27 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             if materials[material].layer_regions[region].surface.w > 0.5 {
                 surface.albedo *= mix(vec3<f32>(1.0), sampled, saturate(strength));
             } else {
-                layer_light += sampled * strength * key_radiance;
+                layer_light += vec3<h16>(sampled) * h16(strength) * radiance;
             }
         }
         // The light that reads the albedo, after both have changed it.
         if (layer_flags & CHARACTER_FLAG_SPECULAR) != 0u {
-            layer_light += character_specular(material, surface, footprint, lit, key_radiance);
+            layer_light += vec3<h16>(character_specular(material, surface, footprint, lit, key_radiance));
         }
         if (layer_flags & CHARACTER_FLAG_REFLECTION) != 0u {
             let reflects = materials[material].layer_regions[region].surface;
-            layer_light += reflection_add(surface, reflects.x * layer_mask.g, reflects.y, in.character);
+            layer_light += vec3<h16>(reflection_add(surface, reflects.x * layer_mask.g, reflects.y, in.character));
         }
         if (layer_flags & CHARACTER_FLAG_GLASS) != 0u {
             let glass = materials[material].layer_regions[region];
-            layer_light += glass_add(surface, glass.surface.y, glass.see_through.xy, in.character);
+            layer_light += vec3<h16>(glass_add(surface, glass.surface.y, glass.see_through.xy, in.character));
         }
         if (layer_flags & CHARACTER_FLAG_EMISSION) != 0u {
             // Scaled by the character's drive (M5 L11), 1 as authored.
             let emission = materials[material].layer_regions[region].emission.rgb;
             let scale = characters[in.character].drive.levels.y;
             let emitted = emission * (layer_mask.b * breath(material, in.instance)) * scale;
-            layer_light += emitted;
+            layer_light += vec3<h16>(emitted);
             glow = dot(emitted, LUMINANCE);
         }
     }
@@ -1548,15 +1551,25 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     }
 
     surface.shade = surface.albedo * shade_tint(surface, material, x, width);
-    let diffuse = mix(surface.shade, surface.albedo, lit) * key_radiance;
-    let ambient = surface.albedo * character_gi(surface, rig, characters[in.character].ambient, in.world_position);
+    // The light's sum in half (M6 P7's prototype): the colour assembled from here on, the layers' light, the rim's
+    // and the highlights, is `h16` (precision_full.wgsl), each term's own work staying `f32`. Positions, depths,
+    // texture coordinates, their derivatives and the shadows' coordinates are never `h16`. In a program built in
+    // full, as every tier's is until the timed sitting keeps it, these conversions convert nothing.
+    let albedo = vec3<h16>(surface.albedo);
+    let shade = vec3<h16>(surface.shade);
+    let lit_share = h16(lit);
+    let diffuse = mix(shade, albedo, lit_share) * radiance;
+    let ambient = albedo * vec3<h16>(character_gi(surface, rig, characters[in.character].ambient, in.world_position));
     // The layers' light first: zero without them, which leaves the sum as it was.
-    var color = layer_light + diffuse + ambient + rim_light(rim, key_direction, surface.view_dir, lit) * key_radiance;
+    var color =
+        layer_light + diffuse + ambient + vec3<h16>(rim_light(rim, key_direction, surface.view_dir, lit)) * radiance;
     // A uniform branch: frames without local lights skip them.
     if frame.lights.y != LIGHT_LISTS_NONE && !MEASURE_NO_LOCAL_LIGHTS {
         let list = light_list(in.clip_position, in.instance);
         let geometric = in.world_normal;
-        color += local_lighting(surface, rig.key_radiance.w, list, in.world_position, geometric, derivatives, rim);
+        color += vec3<h16>(
+            local_lighting(surface, rig.key_radiance.w, list, in.world_position, geometric, derivatives, rim),
+        );
     }
     if PERMUTATION_HAIR {
         // The highlight band (surface.y wide) in its color × strength (surface.x), where the mask
@@ -1564,13 +1577,13 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         let params = materials[material].surface;
         let band = light_step(1.0 - params.y, band_width, band_input) * hair_mask.r;
         let strength = params.x * band * mix(HAIR_HIGHLIGHT_SHADOW, 1.0, lit);
-        color += materials[material].surface_color.rgb * key_radiance * strength;
+        color += vec3<h16>(materials[material].surface_color.rgb) * radiance * h16(strength);
     }
     // The shadow side in its own hue (M1 C8), where the character's style gives it a share: its
     // tone lit by `shade_light` rather than the key light. Added as the difference, so without a
     // share the sum is exactly what it was.
     if characters[in.character].style.shade.w > 0.0 {
-        color += (1.0 - lit) * surface.shade * (shade_light(in.character, key_radiance) - key_radiance);
+        color += (1.0 - lit_share) * shade * (vec3<h16>(shade_light(in.character, key_radiance)) - radiance);
     }
     // The rim's own light (M1 C8), where the character's style gives it a share: the rim's light
     // gate and back-light weighting from a light held around the camera, blended with the key
@@ -1580,32 +1593,32 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         let camera_rim = characters[in.character].style.camera_rim;
         let held = rim_light(rim, camera_rim.xyz, surface.view_dir, camera_rim_lit(surface, camera_rim.xyz));
         let keyed = rim_light(rim, key_direction, surface.view_dir, lit);
-        color += (held - keyed) * key_radiance * camera_rim.w;
+        color += vec3<h16>(held - keyed) * radiance * h16(camera_rim.w);
     }
     // Light through thin hair (M1 C8), where the material gives it a strength: see the top of
     // this file. Added last, as above.
     if PERMUTATION_HAIR && materials[material].surface.w > 0.0 {
         let behind = saturate(dot(-key_direction, surface.view_dir));
         let through = pow(behind, materials[material].surface_color.w) * hair_mask.a * key_visibility;
-        color += surface.albedo * key_radiance * (materials[material].surface.w * through);
+        color += albedo * radiance * h16(materials[material].surface.w * through);
     }
     if PERMUTATION_FACE {
         // The face highlight brightens the lit tone, fading in from the shadow's edge over the
         // material's reveal (surface.w), by its strength (surface.z).
         let reveal = smoothstep(0.0, max(materials[material].surface.w, MIN_FACE_EDGE), face_lit_margin);
         let highlight = face_highlight * reveal * lit * materials[material].surface.z;
-        color += surface.albedo * key_radiance * highlight;
+        color += albedo * radiance * h16(highlight);
         // The nose line is drawn, not lit: the region's outline color over everything, where
         // the mask × the turn passes the material's threshold (surface.y).
         let edge = max(materials[material].surface.y, nose_line_width);
         let line = smoothstep(edge - nose_line_width, edge + nose_line_width, nose_line);
-        color = mix(color, surface.region.outline.rgb, line);
+        color = mix(color, vec3<h16>(surface.region.outline.rgb), h16(line));
     }
     if PERMUTATION_EYE && PERMUTATION_TRANSPARENT {
         // A highlight glints (M1 C6): brighter, and its soft edge fills out, so a white one that
         // tone mapping already holds at white still swells.
         let sparkle = highlight_sparkle(material, in.instance);
-        color *= sparkle;
+        color *= h16(sparkle);
         base.a = saturate(base.a * sparkle);
     }
     // The dissolve's edge (M5 L11): unlit, in the material's edge color. Added last, so a
@@ -1613,22 +1626,23 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     var edge_light = vec3<f32>(0.0);
     if edge > 0.0 {
         edge_light = materials[material].dissolve_edge.rgb * edge;
-        color += edge_light;
+        color += vec3<h16>(edge_light);
     }
+    let summed = vec3<f32>(color);
     var shaded: ShadedCharacter;
-    shaded.color = color;
+    shaded.color = summed;
     shaded.alpha = base.a;
     // An eye's layers draw through by their coverage (M1 C6).
     shaded.through_hair = select(always_lit, select(1.0, base.a, PERMUTATION_TRANSPARENT), PERMUTATION_EYE);
     shaded.glow = 0.0;
     if (layer_flags & CHARACTER_FLAG_EMISSION) != 0u {
-        let share = glow / max(dot(color, LUMINANCE), 1e-6);
+        let share = glow / max(dot(summed, LUMINANCE), 1e-6);
         shaded.glow = saturate(materials[material].layers.w * share);
     }
     // The edge blooms whole as the world's light, and the flash (M5 L11) goes over everything,
     // not glowing: both on branches a still character skips.
     if edge > 0.0 {
-        shaded.glow = saturate(shaded.glow + dot(edge_light, LUMINANCE) / max(dot(color, LUMINANCE), 1e-6));
+        shaded.glow = saturate(shaded.glow + dot(edge_light, LUMINANCE) / max(dot(summed, LUMINANCE), 1e-6));
     }
     let flash = characters[in.character].drive.flash;
     if flash.w > 0.0 {

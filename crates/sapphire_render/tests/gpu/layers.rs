@@ -33,9 +33,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBloom, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, HeadBasis, InstanceId, MaterialDrive,
-    MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette,
+    CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, HalfPrecision, HeadBasis, InstanceId,
+    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderSettings, RenderStats,
+    Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -1239,4 +1239,58 @@ fn the_drive_scales_emission_and_flashes_over_the_surface() {
     assert_near(harness.render().at(center), [0.2, 0.1, 0.4], "the flash alone, unlit");
     let frame = harness.render();
     assert_eq!(frame.stats.faded_characters, 0, "neither cuts a pixel");
+}
+
+/// M6 P7's prototype: the anime character's colour assembly built in half (`--half-precision character`) shades a
+/// ball in each layer within a code value of the one built in full, under a key light, the sky's ambient and its
+/// rim, and the renderer says it took the arm. A device without `shader_f16` builds it in full: nothing to compare.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_half_colour_assembly_stays_within_a_code_of_the_full_one() {
+    let materials = [
+        ("flat", flat([0.8, 0.6, 0.5])),
+        ("highlight", highlight(SpecularModel::Blinn, 0.3)),
+        ("metal", metal([0.8, 0.6, 0.4], 1.0, 0.2)),
+        ("stockings", stockinged(1.0, [0.4, 0.4, 0.5], 0.5)),
+        ("glowing", glowing([0.3, 0.6, 0.1], Emission { period: 0.0, depth: 0.5, bloom: 1.0 })),
+    ];
+    for (name, material) in materials {
+        let [full, half] = [HalfPrecision::Off, HalfPrecision::Character].map(|arm| {
+            let mut harness = Harness::with(RenderSettings {
+                msaa: Msaa::Off,
+                half_precision: arm,
+                ..RenderSettings::default()
+            });
+            harness.sky = SkyGradient {
+                zenith: Vec3::new(0.2, 0.35, 0.9),
+                horizon: Vec3::new(0.7, 0.75, 0.8),
+                ground: Vec3::new(0.3, 0.25, 0.2),
+            };
+            harness.ambient = AmbientLight {
+                sky: Vec3::new(0.3, 0.3, 0.35),
+                ground: Vec3::new(0.1, 0.1, 0.1),
+                intensity: 0.5,
+            };
+            ball(&mut harness, &material);
+            harness.characters[0].lighting.key.intensity = 0.6;
+            (harness.render(), harness.gpu.caps().shader_f16)
+        });
+        let ((full, _), (half, shader_f16)) = (full, half);
+        assert_eq!(full.stats.half_precision, HalfPrecision::Off);
+        if !shader_f16 {
+            eprintln!("this device has no shader_f16: nothing to compare");
+            assert_eq!(half.stats.half_precision, HalfPrecision::Off);
+            return;
+        }
+        assert_eq!(half.stats.half_precision, HalfPrecision::Character, "{name}");
+        let (worst, count) = full.pixels.iter().zip(&half.pixels).fold((0, 0), |(worst, count), (a, b)| {
+            let off = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap_or(0);
+            (worst.max(off), count + usize::from(off > 0))
+        });
+        // The ball's pixels: those unlike the corner's, the sky's.
+        let ball = full.pixels.iter().filter(|pixel| **pixel != full.pixels[0]).count();
+        eprintln!("{name}: {count} of the ball's {ball} pixels differ, by at most {worst} code values");
+        assert!(ball > 1000, "{name}: the ball is drawn");
+        assert!(worst <= 1, "{name}: {worst} code values off the full colour assembly");
+    }
 }

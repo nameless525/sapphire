@@ -96,6 +96,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-material-read <how>  two-levels, fractional or whole
   --measure-control-unbound      Control maps never read
   --measure-pixels               Count character, hull and flat upscale pixels
+  --measure-occlusion            Count the main view's draws the depth hides
   --measure-unfolded-overlays    Interface and lines in own passes when upscaled
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
   --character-prepass <how>      separate (two passes, before F4) or shared
@@ -688,6 +689,9 @@ pub(crate) struct Options {
     /// `--measure-pixels` (`dev` builds): count the character and hull pixels and the edge upscaler's flat groups
     /// (M6 B6, `RenderSettings::measure_pixels`), for a counted run, never a timed one.
     pub measure_pixels: bool,
+    /// `--measure-occlusion` (`dev` builds): count the main view's draws no sample of which survives the
+    /// frame's depth (M6 J7, `RenderSettings::measure_occlusion`), for a counted run, never a timed one.
+    pub measure_occlusion: bool,
     /// `--measure-unfolded-overlays` (`dev` builds): on a frame that upscales along edges, the interface and debug
     /// draw keep passes of their own rather than drawing in the sharpen's (M6 F1,
     /// `RenderSettings::measure_unfolded_overlays`), so a timed run reads the phones' `gpu ui` row and the upscaler
@@ -1238,6 +1242,7 @@ impl Options {
             capsule_bins: self.capsule_bins.unwrap_or(tier.capsule_bins),
             character_switches: self.character_switches,
             measure_pixels: self.measure_pixels,
+            measure_occlusion: self.measure_occlusion,
             measure_unfolded_overlays: self.measure_unfolded_overlays,
             resolve_outputs: self.resolve_outputs,
             measure_separate_prepasses: self.separate_prepasses,
@@ -2092,6 +2097,15 @@ impl Options {
                         "off" => CharacterCleanups::Off,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
+                }
+                "--measure-occlusion" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} counts the draws the depth hides, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.measure_occlusion = true;
                 }
                 "--measure-unfolded-overlays" => {
                     if cfg!(not(feature = "dev")) {
@@ -5591,7 +5605,7 @@ mod tests {
     /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 15] = [
+        let flags: [&[&str]; 16] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5603,6 +5617,7 @@ mod tests {
             &["--measure-material-read", "whole"],
             &["--measure-control-unbound"],
             &["--measure-pixels"],
+            &["--measure-occlusion"],
             &["--measure-unfolded-overlays"],
             &["--resolve-outputs", "separate"],
             &["--character-prepass", "separate"],
@@ -5612,6 +5627,7 @@ mod tests {
         assert!(
             plain.character_switches.is_shipping()
                 && !plain.measure_pixels
+                && !plain.measure_occlusion
                 && !plain.measure_unfolded_overlays
                 && plain.resolve_outputs == ResolveOutputs::Inline
                 && !plain.separate_prepasses
@@ -5628,6 +5644,7 @@ mod tests {
             assert!(unknown.is_empty(), "{flag:?}");
             let on = usize::from(!options.character_switches.is_shipping())
                 + usize::from(options.measure_pixels)
+                + usize::from(options.measure_occlusion)
                 + usize::from(options.measure_unfolded_overlays)
                 + usize::from(options.resolve_outputs != ResolveOutputs::Inline)
                 + usize::from(options.separate_prepasses)

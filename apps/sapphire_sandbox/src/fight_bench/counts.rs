@@ -30,7 +30,7 @@ use std::time::Duration;
 use sapphire_assets::{AssetBudgets, AssetKind, AssetStats};
 use sapphire_platform::CoreKind;
 use sapphire_render::graph::GraphStats;
-use sapphire_render::{FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges};
+use sapphire_render::{FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws};
 use sapphire_stage::TextureStreamingStats;
 
 use super::{Phase, Traced, spread};
@@ -179,6 +179,10 @@ pub(crate) struct Counted {
     pub hull_pixels: u32,
     pub upscale_groups: u32,
     pub flat_upscale_groups: u32,
+    /// The unseen draws' counter (M6 J7, `RenderStats::unseen`, a dev sandbox's `--measure-occlusion`): the
+    /// newest frame the GPU counted, a few frames before this one, as the character pixel's. 0 where it isn't
+    /// built.
+    pub unseen: UnseenDraws,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
@@ -355,6 +359,7 @@ impl Counted {
             hull_pixels: render.measured.hull_pixels,
             upscale_groups: render.measured.upscale_groups,
             flat_upscale_groups: render.measured.flat_upscale_groups,
+            unseen: render.unseen,
             effect_pixels: render.vfx.pixels,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
@@ -476,9 +481,10 @@ const CAPSULES: &str = "capsules by cluster";
 const CHARACTER_PIXEL: &str = "the character pixel";
 const EFFECTS: &str = "effects";
 const RAGDOLLS: &str = "ragdolls";
+const FAR_WORLD: &str = "the far world";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 16] = [
+const GROUPS: [&str; 17] = [
     FRAME,
     PASSES,
     CULLING,
@@ -495,6 +501,7 @@ const GROUPS: [&str; 16] = [
     CHARACTER_PIXEL,
     EFFECTS,
     RAGDOLLS,
+    FAR_WORLD,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
@@ -502,8 +509,8 @@ const GROUPS: [&str; 16] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
-/// ragdolls' (M6 A10), powered reactions' among them (M6 A12).
-pub(crate) const COUNT_ROWS: [CountRow; 133] = [
+/// ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far world's (M6 J7).
+pub(crate) static COUNT_ROWS: [CountRow; 160] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -735,6 +742,40 @@ pub(crate) const COUNT_ROWS: [CountRow; 133] = [
     row(RAGDOLLS, "powered refused", |c| u64::from(c.ragdolls_powered_refused)),
     row(RAGDOLLS, "powered late", |c| u64::from(c.ragdolls_powered_late)),
     row(RAGDOLLS, "powered forced", |c| u64::from(c.ragdolls_powered_forced)),
+    // The far world (M6 J7): of each pass's mesh draws (an instance's submesh, a run's instances one by one, so
+    // `main mesh draws` is their whole), those whose instance lies wholly past 32, 64 and 128 m from the main
+    // view's camera, and their triangles: what a far impostor could take. Then what a dev sandbox's
+    // `--measure-occlusion` counts on the GPU: the main view's depth-writing surface draws it tested against the
+    // frame's finished depth, those no sample of which survived it (what an occlusion test could take), those of
+    // them past 64 m, those of them that covered no sample at all (off screen inside the view test's padding, or
+    // between the samples), and the surface draws it left untested (foliage's).
+    row(FAR_WORLD, "main mesh draws", |c| u64::from(c.passes.main.mesh_instances())),
+    row(FAR_WORLD, "main draws past 32 m", |c| u64::from(c.passes.main.far_draws[0])),
+    row(FAR_WORLD, "main draws past 64 m", |c| u64::from(c.passes.main.far_draws[1])),
+    row(FAR_WORLD, "main draws past 128 m", |c| u64::from(c.passes.main.far_draws[2])),
+    row(FAR_WORLD, "main triangles past 32 m", |c| c.passes.main.far_triangles[0]),
+    row(FAR_WORLD, "main triangles past 64 m", |c| c.passes.main.far_triangles[1]),
+    row(FAR_WORLD, "main triangles past 128 m", |c| c.passes.main.far_triangles[2]),
+    row(FAR_WORLD, "scene prepass draws past 64 m", |c| u64::from(c.passes.scene_prepass.far_draws[1])),
+    row(FAR_WORLD, "scene prepass triangles past 64 m", |c| c.passes.scene_prepass.far_triangles[1]),
+    row(FAR_WORLD, "shadow mesh draws", |c| u64::from(c.passes.shadows().mesh_instances())),
+    row(FAR_WORLD, "shadow draws past 32 m", |c| u64::from(c.passes.shadows().far_draws[0])),
+    row(FAR_WORLD, "shadow draws past 64 m", |c| u64::from(c.passes.shadows().far_draws[1])),
+    row(FAR_WORLD, "shadow draws past 128 m", |c| u64::from(c.passes.shadows().far_draws[2])),
+    row(FAR_WORLD, "shadow triangles past 32 m", |c| c.passes.shadows().far_triangles[0]),
+    row(FAR_WORLD, "shadow triangles past 64 m", |c| c.passes.shadows().far_triangles[1]),
+    row(FAR_WORLD, "shadow triangles past 128 m", |c| c.passes.shadows().far_triangles[2]),
+    row(FAR_WORLD, "draws past 64 m", |c| u64::from(c.passes.total().far_draws[1])),
+    row(FAR_WORLD, "triangles past 64 m", |c| c.passes.total().far_triangles[1]),
+    row(FAR_WORLD, "unseen draws tested", |c| u64::from(c.unseen.tested)),
+    row(FAR_WORLD, "unseen triangles tested", |c| c.unseen.tested_triangles),
+    row(FAR_WORLD, "unseen draws", |c| u64::from(c.unseen.unseen)),
+    row(FAR_WORLD, "unseen triangles", |c| c.unseen.unseen_triangles),
+    row(FAR_WORLD, "unseen draws past 64 m", |c| u64::from(c.unseen.unseen_far)),
+    row(FAR_WORLD, "unseen triangles past 64 m", |c| c.unseen.unseen_far_triangles),
+    row(FAR_WORLD, "uncovered draws", |c| u64::from(c.unseen.uncovered)),
+    row(FAR_WORLD, "uncovered triangles", |c| c.unseen.uncovered_triangles),
+    row(FAR_WORLD, "draws untested for unseen", |c| u64::from(c.unseen.untested)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

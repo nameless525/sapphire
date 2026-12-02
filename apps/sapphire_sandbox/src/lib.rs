@@ -613,6 +613,12 @@
 //!   `hull pixels`, `upscale groups` and `flat upscale groups`. It builds two compute pipelines and adds their
 //!   passes, so it is for a counted run (`--draw-every`), never a timed one. A frame's reading arrives a few
 //!   frames late, so a row's spread is the pixel's and its total isn't a sum of frames.
+//! - `--measure-occlusion`: counts, on the GPU, the main view's depth-writing surface draws no sample of which
+//!   survives the frame's finished depth (M6 J7), as the bench's count rows `unseen draws`, `unseen triangles`
+//!   and the rest of the far world's group: each draw is drawn again, depth-tested with no writes, inside an
+//!   occlusion query of its own, and once more untested, so `uncovered draws` counts those that covered no
+//!   sample at all. It builds two pipelines per vertex layout, adds a pass and stores the main pass's depth, so
+//!   it is for a counted run, never a timed one; a frame's reading arrives a few frames late.
 //! - `--measure-unfolded-overlays`: on a frame that upscales along edges (the phones), the interface and debug
 //!   draw keep passes of their own rather than drawing in `upscale sharpen`'s (M6 F1), so the bench's
 //!   `gpu_ui_us`, the fight bench's `gpu ui` row and the upscaler's own time read apart, for §3.3's rows. The

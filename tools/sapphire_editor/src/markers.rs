@@ -18,7 +18,7 @@
 //!
 //! **A kind is added in one place:** a variant of [`ObjectKind`] (its name, color and list) and its arm in
 //! [`ZoneObjects::of`], which says where its handles are and what it draws. The kinds whose packages haven't
-//! landed (fog volumes, effect placements, ambience emitters) each become one of those. What the cook makes
+//! landed (fog volumes, ambience emitters) each become one of those, as placed effects did (M6 N9). What the cook makes
 //! of a zone's navigation, its colliders and its refusals are drawn beside these, in [`crate::overlay`] (M6 T11).
 
 use std::f32::consts::TAU;
@@ -65,11 +65,13 @@ pub enum ObjectKind {
     AmbientPost,
     /// A line the zone's ambient characters walk (M5 C10).
     AmbientWalk,
+    /// One of its placed effects (M6 N9), which the world's own effects play.
+    Effect,
 }
 
 impl ObjectKind {
     /// Every kind, in the order the pane lists them.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Placement,
         Self::Instance,
         Self::Light,
@@ -88,6 +90,7 @@ impl ObjectKind {
         Self::Room,
         Self::AmbientPost,
         Self::AmbientWalk,
+        Self::Effect,
     ];
 
     /// What the pane calls a list of them.
@@ -112,6 +115,7 @@ impl ObjectKind {
             Self::Room => "Rooms",
             Self::AmbientPost => "Ambient posts",
             Self::AmbientWalk => "Ambient walks",
+            Self::Effect => "Effects",
         }
     }
 
@@ -137,6 +141,7 @@ impl ObjectKind {
             Self::Room => "a room",
             Self::AmbientPost => "an ambient post",
             Self::AmbientWalk => "an ambient walk",
+            Self::Effect => "an effect",
         }
     }
 
@@ -165,6 +170,7 @@ impl ObjectKind {
             Self::WaterBody | Self::WaterProbe => "water",
             Self::Room => "rooms",
             Self::AmbientPost | Self::AmbientWalk => "ambient",
+            Self::Effect => "effects",
         }
     }
 
@@ -190,6 +196,7 @@ impl ObjectKind {
             Self::Room => Color::rgb(220, 170, 90),
             Self::AmbientPost => Color::rgb(120, 230, 180),
             Self::AmbientWalk => Color::rgb(70, 190, 140),
+            Self::Effect => Color::rgb(255, 160, 60),
         }
     }
 }
@@ -376,6 +383,17 @@ impl ZoneObject {
                 let shapes = polyline(&points, walk.closed);
                 (&walk.name, points, shapes)
             }
+            ObjectKind::Effect => {
+                let placed = document.effects.get(index)?;
+                let at = Vec3::from(placed.position);
+                // A ball where it emits, and its up, which its orientation turns.
+                let up = placed.orientation() * Vec3::Y;
+                let shapes = vec![
+                    Shape::Sphere { center: at, radius: POINT_SIZE },
+                    Shape::Arrow { from: at, to: at + up },
+                ];
+                (&placed.id, vec![at], shapes)
+            }
         };
         // A place that isn't a number is no place: the zone's checks refuse it, and nothing can be shown there.
         let (handles, shapes) = if handles.iter().all(|handle| handle.is_finite()) {
@@ -408,6 +426,7 @@ impl ObjectKind {
             Self::Room => document.rooms.len(),
             Self::AmbientPost => document.ambient.as_ref().map_or(0, |ambient| ambient.posts.len()),
             Self::AmbientWalk => document.ambient.as_ref().map_or(0, |ambient| ambient.walks.len()),
+            Self::Effect => document.effects.len(),
         }
     }
 }
@@ -731,6 +750,7 @@ mod tests {
                 r#"rooms["cellar"]"#,
                 r#"ambient?.posts["well"]"#,
                 r#"ambient?.walks["lap"]"#,
+                r#"effects["embers"]"#,
             ]
         );
         for object in &objects.objects {

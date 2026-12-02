@@ -4443,6 +4443,11 @@ mod zone_picks {
         a_click_picks(ObjectKind::AmbientWalk, "lap");
     }
 
+    #[test]
+    fn a_click_picks_an_effect() {
+        a_click_picks(ObjectKind::Effect, "embers");
+    }
+
     /// A pick a script asks for with a ray or a reach that isn't a number, or a box with a corner that isn't, is
     /// refused; a reach as wide as can be picks as the widest does, and the pick ends.
     #[test]
@@ -4575,7 +4580,7 @@ mod zone_picks {
         let (dir, mut editor) = every_kind();
         let first = editor.zone_objects().expect("the zone reads");
         let built = editor.zone_index_built().expect("built");
-        assert_eq!((built.handles, first.objects.len()), (24, 18), "every handle of every object");
+        assert_eq!((built.handles, first.objects.len()), (25, 19), "every handle of every object");
         let (camera, rect) = view();
         let at = camera.to_screen(Vec3::new(12.0, 0.0, 8.0), rect).expect("in view");
         run(&mut editor, &dir, &click_at(at, false));

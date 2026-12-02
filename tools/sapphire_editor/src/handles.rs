@@ -353,6 +353,14 @@ impl Grip {
                 positioned(&mut grip, volume.position);
                 grip.shape(&field("shape"), &volume.shape);
             }
+            ObjectKind::Effect => {
+                let placed = document.effects.get(index)?;
+                positioned(&mut grip, placed.position);
+                // A yaw where it has one, as a spawner's: a whole rotation has no handle of its own.
+                if placed.rotation.is_none() {
+                    grip.yawed(field("turn"), placed.turn);
+                }
+            }
             ObjectKind::WeatherRegion => {
                 let region = document.weather_plan.as_ref()?.regions.get(index)?;
                 positioned(&mut grip, region.position);

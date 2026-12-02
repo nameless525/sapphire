@@ -89,6 +89,7 @@ impl Small {
                 wind_volumes: Vec::new(),
                 surfaces: None,
                 sounds: Default::default(),
+                effects: Vec::new(),
             },
         };
         let encounter = format!(

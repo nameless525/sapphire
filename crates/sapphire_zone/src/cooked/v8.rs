@@ -120,6 +120,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             wind_volumes: Vec::new(),
             surfaces: None,
             sounds: crate::sounds::CookedZoneSounds::default(),
+            effects: Vec::new(),
         },
     })
 }

@@ -301,6 +301,7 @@ impl SyntheticZone {
                 wind_volumes: Vec::new(),
                 surfaces: None,
                 sounds: Default::default(),
+                effects: Vec::new(),
             },
         };
         dress(&mut zone.presentation);

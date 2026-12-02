@@ -27,6 +27,7 @@ use crate::document::{
     MAX_ENTRIES, MIN_EXTENT, ZoneError, check_color, check_finite, check_name, check_points, check_position,
     check_positive, check_scale, check_spot,
 };
+use crate::effects::CookedEffect;
 use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
@@ -53,6 +54,7 @@ mod v16;
 mod v17;
 mod v18;
 mod v19;
+mod v20;
 mod v8;
 mod v9;
 
@@ -78,8 +80,9 @@ impl Versioned for Zone {
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
-    /// 20: sounds, in the presentation's (M6 U7). Versions 8 to 19 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 20;
+    /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). Versions 8 to
+    /// 20 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 21;
 }
 
 impl Versioned for ZoneSimulation {
@@ -281,6 +284,9 @@ pub struct ZonePresentation {
     pub surfaces: Option<CookedSurfaces>,
     /// Its ambience (M6 U7), each list by ascending ID: the [`sounds`](crate::sounds) module.
     pub sounds: CookedZoneSounds,
+    /// Its placed effects (M6 N9), in order of their places, the backdrop's first, then each in the document's
+    /// order: the [`effects`](crate::effects) module.
+    pub effects: Vec<CookedEffect>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -401,11 +407,11 @@ impl Zone {
     /// no rooms and no weather plan, version 9 as one with no rooms and no plan, version 10 as one with no plan,
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
-    /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors and version
-    /// 19 as one with no sounds, each with the digest it had (cooker rule 2, for one release); none of them has
-    /// sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none before 16
-    /// terrain, none before 15 a river's reading, none before 14 a water surface's mesh, and none before 13
-    /// atmosphere volumes. Any other version is
+    /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
+    /// as one with no sounds and version 20 as one with no placed effects, each with the digest it had (cooker rule
+    /// 2, for one release); none of them has placed effects, none before 20 sounds, none before 19 anchors, none
+    /// before 18 surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
+    /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
         let found = sapphire_serialize::cooked::schema_version::<Self>(bytes)?;
@@ -425,6 +431,7 @@ impl Zone {
             v17::VERSION => v17::read(bytes)?,
             v18::VERSION => v18::read(bytes)?,
             v19::VERSION => v19::read(bytes)?,
+            v20::VERSION => v20::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -957,6 +964,7 @@ impl ArchivedZone {
         crate::wind_volumes::validate(presentation)?;
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
+        crate::effects::validate(presentation)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -3121,5 +3129,116 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&sounding.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// [`document`] with placed effects (M6 N9): two in the gate's cell, one by the well in a cell that holds
+    /// nothing else, and one in the backdrop.
+    fn effect_zone() -> Zone {
+        let mut document = document();
+        let placed = |id: &str, effect: &str, position: [f32; 3]| crate::effects::EffectPlacement {
+            id: id.to_owned(),
+            effect: effect.to_owned(),
+            position,
+            looped: true,
+            ..crate::effects::EffectPlacement::default()
+        };
+        document.effects = vec![
+            placed("brazier", "ember_drift", [41.0, 1.0, -8.0]),
+            crate::effects::EffectPlacement {
+                turn: 90.0,
+                hours: Some(crate::sounds::Hours { from: 18.0, to: 6.0 }),
+                looped: false,
+                ..placed("dust", "dust_puff", [40.0, 0.0, -10.0])
+            },
+            placed("well", "ember_drift", [10.0, 0.5, 100.0]),
+            crate::effects::EffectPlacement {
+                backdrop: true,
+                ..placed("far", "ember_drift", [900.0, 0.0, 900.0])
+            },
+        ];
+        cook(&document)
+    }
+
+    /// Placed effects are presentation: each cooks into its place, a cell that holds nothing else made for one, the
+    /// backdrop's first, its turn and window kept; and the digest is the zone's without them.
+    #[test]
+    fn placed_effects_cook_into_their_places_and_leave_the_digest_alone() {
+        let zone = effect_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("reads");
+        let presentation = &read.presentation;
+        let names = |range: std::ops::Range<usize>| -> Vec<&str> {
+            presentation.effects[range].iter().map(|effect| effect.effect.as_str()).collect()
+        };
+        assert_eq!(names(presentation.effects_of(None)), ["ember_drift"], "the backdrop's");
+        let gate = presentation.cells.iter().position(|cell| cell.coord() == CellCoord { x: 1, z: -1 });
+        let gate = gate.expect("the gate's cell") as u32;
+        assert_eq!(names(presentation.effects_of(Some(gate))), ["ember_drift", "dust_puff"], "in order");
+        let well = presentation.cells.iter().position(|cell| cell.coord() == CellCoord { x: 0, z: 3 });
+        let well = well.expect("a cell made for the well's effect");
+        let contents = &presentation.cells[well].contents;
+        assert!(contents.mesh.is_none() && contents.instances().is_empty() && contents.lights().is_empty());
+        assert_eq!(contents.bounds().min, [10.0, 0.5, 100.0], "its bounds are its effect's point");
+        assert_eq!(names(presentation.effects_of(Some(well as u32))), ["ember_drift"]);
+        let dust = &presentation.effects[presentation.effects_of(Some(gate)).end - 1];
+        assert_eq!(dust.hours(), Some(crate::sounds::Hours { from: 18.0, to: 6.0 }));
+        assert!(!dust.looped);
+        let turned = glam::Quat::from_array(dust.rotation()) * glam::Vec3::X;
+        assert!(turned.distance(-glam::Vec3::Z) < 1e-5, "a quarter turn about +Y: {turned}");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&bytes), digest(&zone_without_effects(&zone)), "the digest it has without them");
+    }
+
+    /// `zone` cooked with no effects: what its document cooks to without them.
+    fn zone_without_effects(zone: &Zone) -> AlignedVec {
+        let mut bare = zone.clone();
+        bare.presentation.effects.clear();
+        bare.to_cooked().expect("write")
+    }
+
+    /// What a reader can't trust of a cooked zone's effects is refused: a place it hasn't, an order a range can't
+    /// take, a point outside its cell, a turn that isn't one, a window that isn't one and a name that's empty.
+    #[test]
+    fn a_tampered_effect_is_refused() {
+        type Tamper = fn(&mut Vec<CookedEffect>);
+        let cases: [(&str, Tamper); 6] = [
+            ("in cell", |effects| effects[1].cell = Some(999)),
+            ("order", |effects| effects.swap(0, 1)),
+            ("outside its cell", |effects| effects[1].position[0] += 64.0),
+            ("unit length", |effects| effects[1].rotation = [0.0; 4]),
+            ("hours", |effects| effects[1].hours = Some(crate::sounds::Hours { from: 3.0, to: 30.0 })),
+            ("empty", |effects| effects[1].effect.clear()),
+        ];
+        for (expected, tamper) in cases {
+            let mut tampered = effect_zone();
+            tamper(&mut tampered.presentation.effects);
+            let bytes = tampered.to_cooked().expect("write");
+            let message = Zone::read(&bytes).expect_err(expected).to_string();
+            assert!(message.contains("effect") && message.contains(expected), "{expected}: {message}");
+        }
+    }
+
+    /// Version 20 bytes, as M6 U7 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no placed effects whose bytes are those it had at this version, its sounds kept, and
+    /// whose digest is the one it had.
+    #[test]
+    fn a_version_20_zone_upgrades_to_one_without_placed_effects() {
+        let current = sound_zone();
+        let old = v20::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 20") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 20 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let placed = effect_zone();
+        let dropped = Zone::upgrade(&v20::write(&placed)).expect("reads").expect("rewritten");
+        assert!(Zone::read(&dropped).expect("read").presentation.effects.is_empty(), "no effects");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&placed.to_cooked().expect("write")), "the digest it had");
     }
 }

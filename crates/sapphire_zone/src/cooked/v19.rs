@@ -113,6 +113,7 @@ impl From<PresentationV19> for ZonePresentation {
             wind_volumes,
             surfaces,
             sounds: CookedZoneSounds::default(),
+            effects: Vec::new(),
         }
     }
 }
@@ -145,6 +146,7 @@ impl From<ZonePresentation> for PresentationV19 {
             wind_volumes,
             surfaces,
             sounds: _,
+            effects: _,
         } = presentation;
         Self {
             cell_size,

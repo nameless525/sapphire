@@ -546,6 +546,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
         surfaces: None,
         anchors: Vec::new(),
         sounds: None,
+        effects: Vec::new(),
         layers: Vec::new(),
     }
     .with_place_ids();

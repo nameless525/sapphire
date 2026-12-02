@@ -1149,6 +1149,7 @@ fn archive(
             wind_volumes: Vec::new(),
             surfaces: None,
             sounds: Default::default(),
+            effects: Vec::new(),
         },
     };
     Ok(zone.to_cooked()?)

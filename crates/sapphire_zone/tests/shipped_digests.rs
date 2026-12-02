@@ -58,6 +58,7 @@ fn digest(stem: &str) -> u64 {
             wind_volumes: Vec::new(),
             surfaces: None,
             sounds: Default::default(),
+            effects: Vec::new(),
         },
     };
     let bytes = zone.to_cooked().expect("writes");

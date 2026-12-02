@@ -192,6 +192,13 @@
 //! ninth), which the cook writes into the `.szone`'s presentation by ascending ID: no file is read and no key moves.
 //! A zone without them cooks as it did but for the cooked version (17), and keeps its digest.
 //!
+//! # Placed effects
+//!
+//! A document's `effects` (M6 N9) are plain values the document's check refuses by field, which the cook writes into
+//! the `.szone`'s presentation by place, backdrop first: an effect is named in the world's library, never referenced,
+//! so no file is read and nothing becomes a dependency. A zone without them cooks as it did but for the cooked
+//! version (21), and keeps its digest.
+//!
 //! # What it doesn't do
 //!
 //! The coplanar check runs within an assembly and not between placements, so two prefabs fighting in

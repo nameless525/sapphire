@@ -388,6 +388,7 @@ fn document(cells: u32, kinds: &[&str]) -> ZoneDocument {
         surfaces: None,
         anchors: Vec::new(),
         sounds: None,
+        effects: Vec::new(),
         layers: Vec::new(),
     }
 }

@@ -40,8 +40,8 @@ use sapphire_math::{Quat, Vec3, det};
 use sapphire_reflect::Versioned;
 use sapphire_zone::document::orientation;
 use sapphire_zone::{
-    AtmosphereVolume, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError, ZoneLayer,
-    ZoneShape, ZoneWindVolume,
+    AtmosphereVolume, EffectPlacement, IdList, Instance, Light, Placement, WindKind, ZoneDocument, ZoneError,
+    ZoneLayer, ZoneShape, ZoneWindVolume,
 };
 
 use crate::document::{Document, Outcome, Refused};
@@ -866,12 +866,17 @@ fn fresh_id(taken: impl Fn(&str) -> bool) -> Result<String, ZoneEditError> {
 /// The radius a wind volume [`add_entry`] adds starts with, in metres.
 pub const NEW_WIND_RADIUS: f32 = 4.0;
 
+/// The effect a placed effect [`add_entry`] adds starts as (M6 N9): embers drifting on the wind, looped, an effect
+/// of the compiled-in library the world plays.
+pub const NEW_EFFECT: &str = "ember_drift";
+
 /// Adds a new entry to the end of `list`, one of the zone's lists with IDs, called `id`, or by an ID of its own
 /// ([`new_id`]) when that's `None`: what an inspector's "add" does there, and what a recorded one replays, with
 /// the ID it drew. A placement, an instance or a light starts as its type's `Default` (at the origin, unscaled,
 /// a placement naming no prefab yet); an atmosphere volume, which has no look to start from, as its type's blank
 /// ([`crate::blank`]); a wind volume (M6 Y1b), which needs a name and a strength, as a draught of 1 blowing +X
-/// through a sphere of [`NEW_WIND_RADIUS`] m, named by its ID. What else it starts as is for a person to fill in,
+/// through a sphere of [`NEW_WIND_RADIUS`] m, named by its ID; a placed effect (M6 N9) as [`NEW_EFFECT`] at the
+/// origin, looped. What else it starts as is for a person to fill in,
 /// and the zone's checks may refuse it, as they would any edit. Returns the entry's ID.
 pub fn add_entry(
     document: &mut Document<ZoneDocument>,
@@ -886,6 +891,8 @@ pub fn add_entry(
 
 /// [`add_entry`] in a zone or a layer of one (M6 T8b), its ID none of `taken`: [`taken_ids`] of the zone, so an ID
 /// is unique across the zone and its layers. A layer holds placements, instances and lights alone.
+///
+/// A zone's placed effects aren't a layer's (M6 N9): like its sounds and volumes, they're the zone's own list.
 pub fn add_entry_among(
     document: &mut dyn AnyDocument,
     label: &str,
@@ -896,7 +903,7 @@ pub fn add_entry_among(
     let path = PropertyPath::root().join(Step::Field(list.field().to_owned()));
     let open = document.as_any();
     let layered = !open.is::<Document<ZoneDocument>>();
-    if layered && matches!(list, IdList::Volumes | IdList::WindVolumes) {
+    if layered && matches!(list, IdList::Volumes | IdList::WindVolumes | IdList::Effects) {
         return Err(ZoneEditError::NotInALayer(path.to_string()));
     }
     let at = match (open.downcast_ref::<Document<ZoneDocument>>(), open.downcast_ref::<Document<ZoneLayer>>())
@@ -937,6 +944,12 @@ pub fn add_entry_among(
             shape: ZoneShape::Sphere { radius: NEW_WIND_RADIUS },
             falloff: sapphire_zone::wind_volumes::DEFAULT_WIND_FALLOFF,
             kind: WindKind::Directional { velocity: [1.0, 0.0, 0.0] },
+        }),
+        IdList::Effects => Box::new(EffectPlacement {
+            id,
+            effect: NEW_EFFECT.to_owned(),
+            looped: true,
+            ..EffectPlacement::default()
         }),
     };
     let open = document.as_any_mut();

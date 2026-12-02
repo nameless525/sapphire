@@ -10,7 +10,8 @@
 //!
 //! - **The document** ([`document`]): `.zone.ron`, [`ZoneDocument`], and its checks, which name the
 //!   field.
-//! - **IDs** ([`ids`], M6 T8a): what its placements, instances, lights, atmosphere and wind volumes are called, which
+//! - **IDs** ([`ids`], M6 T8a): what its placements, instances, lights, atmosphere and wind volumes and placed
+//!   effects are called, which
 //!   an editor selects them by and the cook never reads.
 //! - **The grid** ([`grid`]): which [`Place`] a position is in, and how far past it a place's content
 //!   may reach.
@@ -46,6 +47,9 @@
 //! - **Sounds** ([`sounds`], M6 U7): a zone's ambience, looped emitters at points, looped beds over a
 //!   [`ZoneShape`] and scatterers of seeded one-shots, each by a cue and an optional window of hours, in
 //!   [`ZonePresentation`] alone.
+//! - **Placed effects** ([`effects`], M6 N9): effects of the world's library a zone places, each in its cell (or
+//!   the backdrop), looped or once and in an optional window of hours, which the world plays while their place is
+//!   active, in [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -91,6 +95,7 @@ pub mod atmosphere;
 pub mod built;
 pub mod cooked;
 pub mod document;
+pub mod effects;
 pub mod encounter;
 pub mod foliage;
 pub mod grid;
@@ -131,6 +136,7 @@ pub use document::{
     Checkpoint, Exit, Instance, Light, LightShape, Placement, Spawner, Spline, Split, Trigger, Volume,
     ZoneDocument, ZoneError, ZoneGeometry, ZoneNavigation,
 };
+pub use effects::{ArchivedCookedEffect, CookedEffect, EffectPlacement, MAX_EFFECTS};
 pub use encounter::{
     ArchivedCookedWave, ArchivedEncounter, ArchivedWaveStart, CookedWave, ENCOUNTER_EXTENSION, Encounter,
     EncounterDocument, MAX_FACTION, MAX_TOKENS, MAX_WAVE_SPAWNS, MAX_WAVES, Wave, WaveStart,

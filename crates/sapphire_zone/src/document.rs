@@ -70,6 +70,8 @@
 //!         surfaces: Some((kinds: [(name: "stone"), (name: "grass", print: Some((shape: 1, shade: (0.85, 0.9, 0.8), lifetime: 20.0)))], colliders: [(collider: "crate_0", surface: "stone")])),
 //!         // What its places sound like on their own (the `sounds` module): looped emitters, beds over places and scatterers of one-shots.
 //!         sounds: Some((beds: [(name: "gate_wind", position: (3.2, 4.0, -20.0), shape: Sphere(radius: 12.0), edge: 6.0, cue: "4a1c2f0e-0b6d-4d43-9a57-3c41e6a8b201")])),
+//!         // Effects the world plays while their cells are in (the `effects` module): embers over the gate's brazier.
+//!         effects: [(id: "5b0e7a13", effect: "ember_drift", position: (3.2, 1.1, -20.0), looped: true)],
 //!     ),
 //! )
 //! ```
@@ -80,8 +82,8 @@
 //!
 //! **Stable IDs:** a spawner's, trigger's, checkpoint's, spline's or exit's name is its identity. Its ID
 //! is the name's hash ([`Name`]), which no other entry's addition or order can change, so a replay and
-//! a save can name it. A placement, an instance, a light or an atmosphere volume has an `id` instead (M6
-//! T8a, version 2): unique across the four lists, made on insert, what an editor selects it by however the
+//! a save can name it. A placement, an instance, a light, an atmosphere volume, a wind volume or a placed effect has
+//! an `id` instead (M6 T8a, version 2): unique across those lists, made on insert, what an editor selects it by however the
 //! lists shift. The cook never reads it, since nothing about them that the simulation can see survives cook:
 //! the [`ids`] module.
 //!
@@ -116,6 +118,7 @@ use crate::cooked::{
     CookedSpline, CookedTrigger, CookedVolume, CookedZoneFoliage, PlaceContents, Zone, ZoneCell,
     ZonePresentation, ZoneSimulation,
 };
+use crate::effects::{self, EffectPlacement};
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
 use crate::layers;
@@ -246,6 +249,10 @@ pub struct ZoneDocument {
     /// scatterers of one-shots, each by one of the content's cues, as presentation alone: the [`sounds`] module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<ZoneSounds>,
+    /// Its placed effects (M6 N9): ambience the world plays while each one's place is active, as presentation alone:
+    /// the [`effects`] module. At most [`effects::MAX_EFFECTS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectPlacement>,
     /// Its layers (M6 T8b): `.zonelayer.ron` documents, each a path from this document's directory, holding more of
     /// its placements, instances and lights, which a cook appends to its own in this order: the [`layers`] module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -777,6 +784,7 @@ impl ZoneDocument {
         if let Some(sounds) = &self.sounds {
             sounds::check(sounds)?;
         }
+        effects::check(&self.effects)?;
         if self.foliage.is_some() && self.colliders.is_none() {
             let problem = "plants stand on the zone's colliders, and it names no `colliders`";
             return Err(ZoneError::invalid("foliage", problem));
@@ -1089,8 +1097,16 @@ impl ZoneDocument {
             let place = self.place_of(light.position, light.backdrop);
             lights.entry(place).or_default().push(index);
         }
-        let places: BTreeSet<Place> =
-            geometry.meshes.keys().chain(instances.keys()).chain(lights.keys()).copied().collect();
+        let mut effects: BTreeMap<Place, Vec<usize>> = BTreeMap::new();
+        for (index, placed) in self.effects.iter().enumerate() {
+            let place = self.place_of(placed.position, placed.backdrop);
+            effects.entry(place).or_default().push(index);
+        }
+        let places: BTreeSet<Place> = (geometry.meshes.keys().chain(instances.keys()))
+            .chain(lights.keys())
+            .chain(effects.keys())
+            .copied()
+            .collect();
         let weather_plan = match (&self.weather_plan, geometry.weather) {
             (Some(plan), Some(text)) => Some(weather::cook(plan, text)),
             (None, None) => None,
@@ -1136,6 +1152,7 @@ impl ZoneDocument {
                 .map(|table| surfaces::cook(table, self.colliders.is_some(), self.terrain.is_some()))
                 .transpose()?,
             sounds: sounds::cook(self.sounds.as_ref())?,
+            effects: Vec::with_capacity(self.effects.len()),
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for place in places {
@@ -1182,7 +1199,17 @@ impl ZoneDocument {
                 grow(sphere, format!("lights[{index}]"))?;
                 presentation.lights.push(light.cooked());
             }
-            let bounds = bounds.expect("a place has a mesh, an instance or a light");
+            // An effect's place is its point: its cell is active as the focus nears it, whatever it puts out.
+            let cell = match place {
+                Place::Backdrop => None,
+                Place::Cell(_) => Some(presentation.cells.len() as u32),
+            };
+            for &index in effects.get(&place).map_or(&[][..], Vec::as_slice) {
+                let placed = &self.effects[index];
+                grow(Bounds { min: placed.position, max: placed.position }, format!("effects[{index}]"))?;
+                presentation.effects.push(placed.cooked(cell));
+            }
+            let bounds = bounds.expect("a place has a mesh, an instance, a light or an effect");
             let contents = PlaceContents {
                 mesh: mesh.map(|(id, _)| id),
                 bounds_min: bounds.min,

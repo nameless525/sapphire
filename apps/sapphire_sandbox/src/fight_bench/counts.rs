@@ -510,7 +510,7 @@ const GROUPS: [&str; 17] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 160] = [
+pub(crate) static COUNT_ROWS: [CountRow; 161] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -695,6 +695,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 160] = [
     row(CHARACTER_PIXEL, "character prepass triangles", |c| c.passes.character_prepass.character_triangles),
     row(CHARACTER_PIXEL, "scene prepass character triangles", |c| c.passes.scene_prepass.character_triangles),
     row(CHARACTER_PIXEL, "shadow character triangles", |c| c.passes.shadows().character_triangles),
+    // The main pass's character draws whose material binds a control map (M6 K4): a figure whose cook folded
+    // its map into its regions binds none, so the row shows which of a scene's figures the fold reached.
+    row(CHARACTER_PIXEL, "main control map draws", |c| u64::from(c.passes.main.control_draws)),
     row(CHARACTER_PIXEL, "character pixels", |c| u64::from(c.character_pixels)),
     row(CHARACTER_PIXEL, "hull pixels", |c| u64::from(c.hull_pixels)),
     row(CHARACTER_PIXEL, "upscale groups", |c| u64::from(c.upscale_groups)),

@@ -66,6 +66,10 @@ pub struct PassCounts {
     /// Of [`Self::triangles`], the anime character family's (M6 B6): its surfaces', eyes' and outline
     /// hulls', whether skinned or static.
     pub character_triangles: u64,
+    /// Of [`Self::draws`], the anime character family's whose material binds a control map (M6 K4), surfaces'
+    /// and outline hulls' both: a material whose cook folded its map into its regions binds none, so the
+    /// count falls as the fold reaches a scene's figures. A run counts one, as in [`Self::draws`].
+    pub control_draws: u32,
     /// Of [`Self::draws`], outline hulls.
     pub outline_draws: u32,
     /// Mesh draws the pass looked at: those of its set (surfaces, hulls, eyes through hair) standing in
@@ -179,6 +183,7 @@ impl PassCounts {
             instances: self.instances + other.instances,
             triangles: self.triangles + other.triangles,
             character_triangles: self.character_triangles + other.character_triangles,
+            control_draws: self.control_draws + other.control_draws,
             outline_draws: self.outline_draws + other.outline_draws,
             considered: self.considered + other.considered,
             culled_by_frustum: self.culled_by_frustum + other.culled_by_frustum,
@@ -387,6 +392,7 @@ pub(crate) struct Counter {
     instances: AtomicU32,
     triangles: AtomicU64,
     character_triangles: AtomicU64,
+    control_draws: AtomicU32,
     outline_draws: AtomicU32,
     considered: AtomicU32,
     culled_by_frustum: AtomicU32,
@@ -422,6 +428,7 @@ impl Counter {
         if counts.character_triangles != 0 {
             self.character_triangles.fetch_add(counts.character_triangles, Ordering::Relaxed);
         }
+        add(&self.control_draws, counts.control_draws);
         add(&self.outline_draws, counts.outline_draws);
         add(&self.considered, counts.considered);
         add(&self.culled_by_frustum, counts.culled_by_frustum);
@@ -449,6 +456,7 @@ impl Counter {
             instances: read(&self.instances),
             triangles: self.triangles.load(Ordering::Relaxed),
             character_triangles: self.character_triangles.load(Ordering::Relaxed),
+            control_draws: read(&self.control_draws),
             outline_draws: read(&self.outline_draws),
             considered: read(&self.considered),
             culled_by_frustum: read(&self.culled_by_frustum),
@@ -468,6 +476,7 @@ impl Counter {
             &self.pipelines,
             &self.draws,
             &self.instances,
+            &self.control_draws,
             &self.outline_draws,
             &self.considered,
             &self.culled_by_frustum,
@@ -649,10 +658,12 @@ mod tests {
         let mut counts = PassCounts::default();
         let ((), allocated) = sapphire_core::alloc::count_in_scope(|| {
             counts.mesh_call(1, 36, 0, true);
+            counts.control_draws += 1;
             counters.get(Counted::Main).add(&counts);
             counters.get(Counted::Cascade(1)).add(&PassCounts::fullscreen());
             counters.changes().add(&StateChanges { pipelines: 1, materials: 2, vertex_buffers: 3 });
             assert_eq!(counters.read().total().draws, 2);
+            assert_eq!(counters.read().main.control_draws, 1);
             assert_eq!(counters.read_changes().vertex_buffers, 3);
             counters.reset();
             assert_eq!(counters.read_changes(), StateChanges::default());

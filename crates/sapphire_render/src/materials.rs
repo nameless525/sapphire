@@ -33,8 +33,8 @@
 
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
-    AnimeCharacterParams, ArchivedMaterial, FogCardParams, FoliageParams, MaterialFamily, MaterialFlags,
-    TextureUsage,
+    AnimeCharacterMaterial, AnimeCharacterParams, ArchivedMaterial, FogCardParams, FoliageParams,
+    MaterialFamily, MaterialFlags, TextureUsage,
 };
 use sapphire_rhi::wgpu;
 
@@ -79,6 +79,11 @@ fn character_modes(material: &ArchivedMaterial) -> Option<[u32; 4]> {
 /// layer, 0 for anything else ([`MaterialRecord::layer`]).
 fn layer(material: &ArchivedMaterial) -> u32 {
     character_modes(material).map_or(0, AnimeCharacterParams::eye_layer)
+}
+
+/// Whether `material` is an anime character's that binds a control map ([`MaterialRecord::control`]).
+fn binds_control(material: &ArchivedMaterial) -> bool {
+    character_modes(material).is_some_and(|modes| modes[0] & (1 << AnimeCharacterMaterial::CONTROL) != 0)
 }
 
 /// Whether `material` reads the reflection cube ([`MaterialRecord::reflects`]).
@@ -137,6 +142,9 @@ pub(crate) struct MaterialRecord {
     /// An anime character material with the reflection add (M1 C7), which reads the reflection
     /// cube: the ambient pass prefilters it while one draws.
     pub reflects: bool,
+    /// An anime character material that binds a control map (M6 K4), whose draws count in
+    /// [`PassCounts::control_draws`](crate::PassCounts::control_draws).
+    pub control: bool,
     /// Group 3: `None` once it's freed, which lets go of its textures.
     group: Option<Group3>,
     /// Its handle's generation: another names nothing.
@@ -357,6 +365,7 @@ impl Materials {
             (slot, replaced)
         };
         let (flags, layer, reflects) = (material.flags(), layer(material), reflects(material));
+        let control = binds_control(material);
         self.uploads += 1;
         let (epoch, upload) = (self.epoch, self.uploads);
         let index = self.free_records.pop().map_or(self.records.len(), |index| index as usize);
@@ -367,6 +376,7 @@ impl Materials {
             flags,
             layer,
             reflects,
+            control,
             group: Some(group),
             generation,
             uses: 0,
@@ -463,6 +473,7 @@ impl Materials {
         record.flags = material.flags();
         record.layer = layer(material);
         record.reflects = reflects(material);
+        record.control = binds_control(material);
         self.families[record.family.index()].write(record.slot, material.params());
         self.write_tops(handle.index());
         Ok(())

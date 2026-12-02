@@ -729,6 +729,83 @@ fn the_control_maps_shadow_bias_offsets_n_dot_l_and_locks_the_side() {
     }
 }
 
+/// The unit square as two halves side by side, each its own quad whose vertices carry its region's ID: 0 on
+/// the left, 1 on the right.
+fn halves() -> Mesh {
+    let mut vertices = Vec::new();
+    for (region, left) in [(0u8, -1.0f32), (1, 0.0)] {
+        let flags = VertexFlags::with_material_id(MaterialId::new(region).expect("an ID"));
+        for (x, y) in [(left, -1.0), (left + 1.0, -1.0), (left + 1.0, 1.0), (left, 1.0)] {
+            vertices.push(Vertex {
+                position: [x, y, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                outline_normal: [0.0, 0.0, 1.0],
+                uv: [(x + 1.0) * 0.5, (1.0 - y) * 0.5],
+                color: [255; 3],
+                flags,
+            });
+        }
+    }
+    mesh_of(&vertices, vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7])
+}
+
+/// A control map that holds one value a region (M6 K4) draws as the cook's fold of it does: the map gone, and
+/// each region's own specular mask, shadow bias and threshold in its place, the IDs from the vertices. The
+/// halves' biases light one and shadow the other, so the frames agree on something that shows.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_folded_control_map_draws_as_the_map_did() {
+    let mut harness = Harness::new(64);
+    // The light from behind and to the side: N·L -0.6, lit only by a bias that adds more.
+    harness.sun_from(Vec3::new(0.8, 0.0, -0.6));
+    // R, G and B a region: the left half's bias lights it, the right's shadows it.
+    let values = [[0.6, 1.0, 0.3], [0.4, 0.0, 0.8]];
+    // Sixteen texels across, eight a region, so the filtered channels are each region's own a texel in.
+    let texel = |x: u32| {
+        let region = x as usize / 8;
+        let [r, g, b] = values[region];
+        [r, g, b, ilm::encode_material_id(MaterialId::new(region as u8).expect("an ID"))]
+    };
+    let control = half_texture(&harness, (16, 1), |x, _| texel(x), 1, [0.0; 4]);
+    let shaded = vec![CharacterRegion { shade_color: [0.25; 3], ..CharacterRegion::default() }; 2];
+    let mapped =
+        AnimeCharacterMaterial { control_map: Some(id(CONTROL)), regions: shaded.clone(), ..plain() };
+    let material = harness.material(&mapped, &[(CONTROL, &control)]).expect("material");
+    let mesh = harness.mesh(&halves(), material);
+    harness.add(mesh, Mat4::IDENTITY);
+    let with_map = harness.render();
+    let map_counts = harness.renderer.stats().passes.main;
+
+    // The cook's fold: each region's values as the map holds them (here in half floats), and no map.
+    let stored = |value: f32| f16::from_f32(value).to_f32();
+    let mut folded = AnimeCharacterMaterial { regions: shaded, ..plain() };
+    for (region, [r, g, b]) in folded.regions.iter_mut().zip(values) {
+        region.specular_mask = stored(r);
+        region.shadow_bias = stored(g);
+        region.specular_threshold = stored(b);
+    }
+    harness.update(material, &folded, &[]);
+    let without = harness.render();
+    let folded_counts = harness.renderer.stats().passes.main;
+
+    // Away from the square's edges and the seam, where the map's filtering reaches the next texel over.
+    for (columns, half) in [(8..24, "left"), (40..56, "right")] {
+        for y in 8..56 {
+            for x in columns.clone() {
+                let (map, fold) = (with_map.pixels[y * 64 + x], without.pixels[y * 64 + x]);
+                let close = map.iter().zip(fold).all(|(&a, b)| a.abs_diff(b) <= 1);
+                assert!(close, "{half} half at ({x}, {y}): {map:?} with the map, {fold:?} folded");
+            }
+        }
+    }
+    let (left, right) = (with_map.linear(16, 32), with_map.linear(48, 32));
+    assert!(left[0] > right[0] + 0.2, "the left half lit, the right shadowed: {left:?}, {right:?}");
+    // The main pass's draws are the same calls, and only the map's bind a control map.
+    assert_eq!(map_counts.draws, folded_counts.draws);
+    assert!(map_counts.control_draws > 0, "{map_counts:?}");
+    assert_eq!(folded_counts.control_draws, 0, "{folded_counts:?}");
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn normal_maps_turn_the_split_in_world_space() {

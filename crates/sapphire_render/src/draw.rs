@@ -226,13 +226,30 @@ impl MeshDraws<'_> {
         self.levels.map_or(0, |levels| levels.level(slot))
     }
 
-    /// Counts one mesh draw of the instance in `slot`, `indices` indices at `level`, an outline hull or not, in
-    /// `counts`: its call, its triangles and level ([`PassCounts::mesh_call`]), and among the far draws by its
+    /// Counts one mesh draw of the instance in `slot` with `material`, `indices` indices at `level`, an outline
+    /// hull or not, in `counts`: its call, its triangles and level ([`PassCounts::mesh_call`]), among the control
+    /// map draws where its material binds one ([`Self::count_control`], M6 K4), and among the far draws by its
     /// instance's band (M6 J7). Every single draw a mesh walk makes counts through here (a run counts its call
-    /// once and its instances' bands one by one, [`Self::count_far`]), so what else a draw is counted by goes here.
-    fn count_draw(&self, counts: &mut PassCounts, slot: u32, indices: u32, level: u8, hull: bool) {
+    /// and its control map once and its instances' bands one by one, [`Self::count_far`]), so what else a draw is
+    /// counted by goes here.
+    fn count_draw(
+        &self,
+        counts: &mut PassCounts,
+        slot: u32,
+        material: MaterialHandle,
+        indices: u32,
+        level: u8,
+        hull: bool,
+    ) {
         counts.mesh_call(1, indices, level, hull);
+        self.count_control(counts, material);
         self.count_far(counts, slot, indices);
+    }
+
+    /// Counts a mesh draw call with `material` among `counts`' control map draws
+    /// ([`PassCounts::control_draws`]) where the material binds a control map (M6 K4): a run's call once.
+    fn count_control(&self, counts: &mut PassCounts, material: MaterialHandle) {
+        counts.control_draws += u32::from(self.materials[material.index()].control);
     }
 
     /// Counts the instance in `slot`, drawn with `indices` indices, among `counts`' far draws by its band (M6
@@ -399,6 +416,7 @@ impl MeshDraws<'_> {
                 self.draw_from(pass, records, run.record, run.count, indices);
                 counts.considered += run.count;
                 counts.mesh_call(run.count, count, level, hull);
+                self.count_control(&mut counts, command.material);
                 for entry in entries {
                     self.count_far(&mut counts, commands[entry.at as usize].slot, count);
                 }
@@ -412,13 +430,13 @@ impl MeshDraws<'_> {
             let count = indices.len() as u32;
             if pipelines.is_empty() {
                 self.draw_command(pass, kind, format, command, indices.clone(), bound);
-                self.count_draw(counts, command.slot, count, level, hull);
+                self.count_draw(counts, command.slot, command.material, count, level, hull);
             }
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
                 bound.changes.pipelines += 1;
                 self.draw_command(pass, kind, format, command, indices.clone(), bound);
-                self.count_draw(counts, command.slot, count, level, hull);
+                self.count_draw(counts, command.slot, command.material, count, level, hull);
             }
         };
         // The view's own: listed, in order, and tested already, but for a debug replay's pick of
@@ -535,13 +553,13 @@ impl MeshDraws<'_> {
             let count = indices.len() as u32;
             if pipelines.is_empty() && self.draw_deformed_command(pass, kind, command, indices.clone(), bound)
             {
-                self.count_draw(counts, command.slot, count, level, hull);
+                self.count_draw(counts, command.slot, command.material, count, level, hull);
             }
             for pipeline in pipelines {
                 pass.set_pipeline(pipeline);
                 bound.changes.pipelines += 1;
                 if self.draw_deformed_command(pass, kind, command, indices.clone(), bound) {
-                    self.count_draw(counts, command.slot, count, level, hull);
+                    self.count_draw(counts, command.slot, command.material, count, level, hull);
                 }
             }
         };
@@ -640,7 +658,14 @@ impl MeshDraws<'_> {
                     if let Some(command) = commands.get(index as usize).filter(|c| self.stands_here(c.slot)) {
                         self.draw_command(pass, kind, format, command, command.indices.clone(), &mut bound);
                         counts.considered += 1;
-                        self.count_draw(&mut counts, command.slot, command.indices.len() as u32, 0, false);
+                        self.count_draw(
+                            &mut counts,
+                            command.slot,
+                            command.material,
+                            command.indices.len() as u32,
+                            0,
+                            false,
+                        );
                     }
                 }
                 DrawRef::Deformed { index } => {
@@ -656,7 +681,7 @@ impl MeshDraws<'_> {
                         let indices = self.deformed_indices(command, level);
                         let count = indices.len() as u32;
                         if self.draw_deformed_command(pass, kind, command, indices, &mut bound) {
-                            self.count_draw(&mut counts, command.slot, count, level, false);
+                            self.count_draw(&mut counts, command.slot, command.material, count, level, false);
                         }
                     }
                 }

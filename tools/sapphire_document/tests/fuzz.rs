@@ -23,13 +23,22 @@ use support::{Random, Tally, another_value, open, tile, value_of};
 const CHOICES_PER_PROPERTY: usize = 8;
 
 /// Whether to try everything: `SAPPHIRE_DOCUMENT_FUZZ=full`, some 22,000 edits and minutes of a debug build.
-/// By default each test takes every seventh property, so `cargo test` stays quick and still covers each kind.
+/// By default each test takes every seventh property (fewer on a long file, [`PROPERTIES_A_FILE`]), so `cargo test`
+/// stays quick and still covers each kind.
 fn full() -> bool {
     std::env::var_os("SAPPHIRE_DOCUMENT_FUZZ").is_some_and(|value| value == "full")
 }
 
-fn stride() -> usize {
-    if full() { 1 } else { 7 }
+/// The most properties (or lists) one file's walk takes by default, spread evenly over it. An edit reads the whole
+/// file again, so a file's walk costs its length times its properties: the weather library's 3,600 properties at
+/// every seventh took 20 minutes of Windows' tests on CI (M6 Y8). A file with fewer than seven times this many is
+/// walked at every seventh, as before.
+const PROPERTIES_A_FILE: usize = 150;
+
+/// The step through a file's `count` properties or lists: every one in a full run, else every seventh, wider on a
+/// file too long for [`PROPERTIES_A_FILE`].
+fn stride(count: usize) -> usize {
+    if full() { 1 } else { count.div_ceil(PROPERTIES_A_FILE).max(7) }
 }
 
 /// How many edits a random run makes before undoing them all.
@@ -85,7 +94,7 @@ where
     let mut tally = Tally::default();
     let properties = document.properties();
     assert!(!properties.is_empty());
-    for property in properties.iter().step_by(stride()) {
+    for property in properties.iter().step_by(stride(properties.len())) {
         for choice in 0..CHOICES_PER_PROPERTY {
             let value = value_of(&document, property);
             let Some(new) = another_value(value, property.kind, document.registry(), choice) else {
@@ -144,7 +153,7 @@ where
             }
             Err(refused) => panic!("{path}: {refused}"),
         };
-    for list in lists.iter().step_by(stride()) {
+    for list in lists.iter().step_by(stride(lists.len())) {
         let length = list_length(value_of(&document, list));
         for at in 0..length {
             let entry = document.entry_path(&list.path, at).expect("an entry");
@@ -405,12 +414,28 @@ fn shipped(kind: Kind, extra: &[&str]) -> Vec<String> {
 /// Each shipped document of a kind T4 added, fuzzed whole: every property edit undoes to its bytes, and each
 /// edit the kind's reading refuses leaves the text as it was. A small file has little to edit, so the kind's
 /// files are held to the fuzz's floor together.
+///
+/// A document whose values equal one already walked fuzzes as that one did, so it is walked once: the benchmark
+/// keeps copies of shipped documents beside its zones (its weather library, its days) under a header of their own,
+/// and two of Wren's ramps have the values of ramps walked before them.
 fn every_shipped<T>(kind: Kind, extra: &[&str], schema: Schema<T>, may_refuse: bool)
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    let edits: usize =
-        shipped(kind, extra).iter().map(|relative| fuzz(relative, relative, schema, may_refuse)).sum();
+    let mut walked: Vec<T> = Vec::new();
+    let mut edits = 0;
+    let mut documents = shipped(kind, extra);
+    // What ships first, so it's a benchmark's copy that's left.
+    documents.sort_by_key(|relative| relative.starts_with("bench/"));
+    for relative in documents {
+        let value = open(&relative, schema).value().cloned();
+        if value.as_ref().is_some_and(|value| walked.contains(value)) {
+            println!("{relative}: the values of a document walked already");
+            continue;
+        }
+        edits += fuzz(&relative, &relative, schema, may_refuse);
+        walked.extend(value);
+    }
     assert!(edits > 200, "{kind:?}: the fuzz did too little");
 }
 

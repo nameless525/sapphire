@@ -346,11 +346,15 @@
 //!   same 25 pixels). It isn't ties: with the
 //!   bit's test and write turned off, `environment-day` and `lookdev-move-dash` capture byte for byte what
 //!   they do with it on. The pixels lie on silhouettes and scattered inside characters where their own
-//!   surfaces overlap. The cause isn't found: instanced calls' gradients are excluded (the run kept
-//!   [`DrawRuns::EveryView`], so both depths issue the same calls); likelier, untested, under `Equal` every
-//!   occluded lane of a quad is killed before it shades where under `Greater` one under a later occluder
-//!   ran, so helper lanes at those edges take other values. So depth-equal isn't settled: spec §5.12's F5
-//!   note lists what a family's flip needs first. The `render::depth_equal` scenes read every byte alike.
+//!   surfaces overlap. Nor is it `Equal`, a fragment's depth, the stencil's format or the twins (M6 F5b):
+//!   the twins testing `GreaterEqual` (read-only, as a pass can't write the depth it samples), or without
+//!   the bit, draw the pass's bytes, and a renderer built for it that keeps its own depth draws the
+//!   shipped bytes; a quad's killed lanes are whole on Metal (`render::killed_fragments`). At one frame
+//!   the pixels move by a half-float step or two, which temporal AA carries: they move with which
+//!   fragments the pass runs, by elimination (the pass's depth state is not separated from it), and no
+//!   shader fix is known (unproven), so a GPU family that takes the pass re-baselines what it moves (spec
+//!   §5.12's F5b note). The `render::depth_equal`
+//!   scenes read every byte alike.
 //! - **What it can't count:** the fragments a tie turned away. wgpu's occlusion queries are boolean on
 //!   Metal and no pipeline statistic counts stencil failures, so the stats say which depth a frame took,
 //!   and the `render::depth_equal` GPU tests hold that the frame is the same.

@@ -364,7 +364,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 48] = [
+const ROWS: [Row; 49] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -409,6 +409,13 @@ const ROWS: [Row; 48] = [
     cpu_row("draw list", |t| (!t.timed.draw_list.is_zero()).then_some(t.timed.draw_list), UNBUDGETED),
     cpu_row("draw list patched", |t| t.timed.draw_list_by(true), UNBUDGETED),
     cpu_row("draw list rebuilt", |t| t.timed.draw_list_by(false), UNBUDGETED),
+    // Of `render`, a zone's terrain's quadtree walks (M6 W13a), the main view's and the cascades', in `prepare`:
+    // only the frames that drew terrain.
+    cpu_row(
+        "terrain quadtree",
+        |t| (!t.timed.terrain_quadtree.is_zero()).then_some(t.timed.terrain_quadtree),
+        UNBUDGETED,
+    ),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),
@@ -1727,6 +1734,7 @@ mod tests {
                                 || arg.starts_with("--far-proxies")
                                 || arg == "--water"
                                 || arg == "--foliage-field"
+                                || arg == "--terrain"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

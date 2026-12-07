@@ -30,8 +30,10 @@ use std::time::Duration;
 use sapphire_assets::{AssetBudgets, AssetKind, AssetStats};
 use sapphire_platform::CoreKind;
 use sapphire_render::graph::GraphStats;
+use sapphire_render::terrain::TerrainStats;
 use sapphire_render::{
-    DrawListChange, FieldStats, FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws,
+    DrawListChange, FieldStats, FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges,
+    UnseenDraws,
 };
 use sapphire_stage::TextureStreamingStats;
 
@@ -218,6 +220,9 @@ pub(crate) struct Counted {
     pub textured_sprites: u32,
     pub effect_atlas_bytes: u64,
     pub effect_atlas_layers: u32,
+    /// A zone's terrain (M6 W13a, `RenderStats::terrain`): the main view's patches by level, the shadow cascades'
+    /// patches, and its pages resident and uploaded this frame, a quarter counting as a patch. Zero without one.
+    pub terrain: TerrainStats,
     /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
     /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
     pub world_effects: u32,
@@ -436,6 +441,7 @@ impl Counted {
             water_underside_draws: render.water.underside_draws,
             water_pixels: render.water.bound_pixels,
             water_info_bytes: render.water.info_bytes,
+            terrain: TerrainStats { quadtree_us: 0, ..render.terrain },
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -462,6 +468,9 @@ pub(crate) struct Timed {
     pub graph_compile: Option<Duration>,
     pub draw_list: Duration,
     pub draw_list_change: DrawListChange,
+    /// A zone's terrain's quadtree walks, the main view's and the cascades' (M6 W13a, `TerrainStats::quadtree_us`):
+    /// the CPU table's `terrain quadtree`, zero without terrain.
+    pub terrain_quadtree: Duration,
 }
 
 impl Timed {
@@ -476,6 +485,7 @@ impl Timed {
             graph_compile: (!stage.lose_frames).then_some(timings.graph_compile),
             draw_list: timings.draw_list,
             draw_list_change: timings.draw_list_change,
+            terrain_quadtree: Duration::from_micros(u64::from(stage.renderer.stats().terrain.quadtree_us)),
         }
     }
 
@@ -579,9 +589,10 @@ const RAGDOLLS: &str = "ragdolls";
 const FAR_WORLD: &str = "the far world";
 const WATER: &str = "water";
 const FOLIAGE_FIELD: &str = "the foliage field";
+const TERRAIN: &str = "terrain";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 20] = [
+const GROUPS: [&str; 21] = [
     FRAME,
     PASSES,
     CULLING,
@@ -602,6 +613,7 @@ const GROUPS: [&str; 20] = [
     FAR_WORLD,
     WATER,
     FOLIAGE_FIELD,
+    TERRAIN,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
@@ -610,8 +622,8 @@ const GROUPS: [&str; 20] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
-/// world's (M6 J7), the water's (M6 W3b) and the foliage field's (M6 G2a).
-pub(crate) static COUNT_ROWS: [CountRow; 206] = [
+/// world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's terrain's (M6 W13a).
+pub(crate) static COUNT_ROWS: [CountRow; 218] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -952,6 +964,22 @@ pub(crate) static COUNT_ROWS: [CountRow; 206] = [
         u64::from(c.foliage_field.caster_draws_over_cap)
     }),
     row(FOLIAGE_FIELD, "field cull microseconds", |c| c.foliage_field.cull_time.as_micros() as u64),
+    // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
+    // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
+    // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU
+    // table's `terrain quadtree`.
+    row(TERRAIN, "terrain patches", |c| u64::from(c.terrain.patches_drawn())),
+    row(TERRAIN, "terrain patches at level 0", |c| u64::from(c.terrain.patches[0])),
+    row(TERRAIN, "terrain patches at level 1", |c| u64::from(c.terrain.patches[1])),
+    row(TERRAIN, "terrain patches at level 2", |c| u64::from(c.terrain.patches[2])),
+    row(TERRAIN, "terrain patches at level 3", |c| u64::from(c.terrain.patches[3])),
+    row(TERRAIN, "terrain patches at level 4", |c| u64::from(c.terrain.patches[4])),
+    row(TERRAIN, "terrain patches at level 5", |c| u64::from(c.terrain.patches[5])),
+    row(TERRAIN, "terrain patches at level 6", |c| u64::from(c.terrain.patches[6])),
+    row(TERRAIN, "terrain patches at level 7", |c| u64::from(c.terrain.patches[7])),
+    row(TERRAIN, "terrain cast patches", |c| u64::from(c.terrain.cast_patches)),
+    row(TERRAIN, "terrain pages resident", |c| u64::from(c.terrain.pages_resident)),
+    row(TERRAIN, "terrain pages uploaded", |c| u64::from(c.terrain.pages_uploaded)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

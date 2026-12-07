@@ -1450,6 +1450,31 @@
                 rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu shadows", "main draws", "main instances"],
                 settles: ["G2"],
             ),
+            // W13a: the nature zone's ground drawn as terrain against its cooked cell meshes, on `nature-walk`'s
+            // exact arguments and its lap on every tier. `draw` (the default) draws the CDLOD terrain from its
+            // pages, coarse levels in the far cascades, and places the cell meshes undrawn; `meshes` (`--terrain
+            // meshes`, `dev` builds alone) draws the cell meshes as `nature-walk` does and sets no terrain. The
+            // cell meshes are coarser than the terrain (a cell of 64 m at 8 quads a side on `ci`, 16 on `budget`,
+            // no LODs): the nearest fair baseline the cook makes, not the same density. The kill line (W13's row):
+            // `draw` over 2x its row after one round and the cell meshes cheaper; terrain then ships as cooked
+            // meshes on W12's data. The count rows say what each arm drew.
+            (
+                name: "terrain",
+                about: "the nature walk with its ground drawn as terrain against the cooked cell meshes",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "draw", args: ["--terrain", "draw"]),
+                    (name: "meshes", args: ["--terrain", "meshes"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
+                settles: ["W13"],
+            ),
         ],
     ),
 )

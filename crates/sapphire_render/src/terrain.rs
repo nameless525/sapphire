@@ -290,6 +290,11 @@ pub struct TerrainStats {
     pub pages_uploaded: u32,
     /// The quadtree's walks, the main view's and the cascades', in microseconds.
     pub quadtree_us: u32,
+    /// What it holds on the GPU (the page array, the coarse map, the page table, the instance, index and uniform
+    /// buffers) and on the CPU (every tile's heights and control words, [`TerrainTiles`]), in bytes: the memory
+    /// ledger's terrain rows.
+    pub gpu_bytes: u64,
+    pub cpu_bytes: u64,
 }
 
 impl TerrainStats {

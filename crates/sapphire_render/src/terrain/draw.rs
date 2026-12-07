@@ -112,6 +112,8 @@ pub struct TerrainFrame {
     casts: Vec<(usize, Range<u32>)>,
     eye: [f32; 3],
     stats: TerrainStats,
+    /// Every tile's heights and control words, in bytes ([`TerrainStats::cpu_bytes`]).
+    cpu_bytes: u64,
 }
 
 impl TerrainFrame {
@@ -121,7 +123,11 @@ impl TerrainFrame {
         tiles.validate()?;
         let tree = Quadtree::new(tiles.shape, settings, |cell| tiles.tile(cell).heights.as_slice())?;
         let pages = Pages::new(tiles.shape, &settings)?;
+        let cpu_bytes = (tiles.tiles.iter())
+            .map(|tile| (size_of_val(tile.heights.as_slice()) + size_of_val(tile.control.as_slice())) as u64)
+            .sum();
         Ok(Self {
+            cpu_bytes,
             tiles,
             tree,
             pages,
@@ -244,6 +250,8 @@ impl TerrainFrame {
             pages_resident: self.pages.resident(),
             pages_uploaded: uploads.len() as u32,
             quadtree_us: stopwatch.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
+            gpu_bytes: 0,
+            cpu_bytes: self.cpu_bytes,
         };
         uploads
     }
@@ -366,6 +374,8 @@ pub(crate) struct TerrainGpu {
     instance_count: u32,
     /// A page's texels on their way to the page array, kept so an upload allocates once.
     texels: Vec<[u16; 2]>,
+    /// Its textures', uniforms' and indices' bytes, which don't change: the instance buffer's are added.
+    fixed_bytes: u64,
 }
 
 impl TerrainGpu {
@@ -453,6 +463,17 @@ impl TerrainGpu {
             mapped_at_creation: false,
         });
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&quarter));
+        // Both formats are 4 bytes a texel, uncompressed.
+        let fixed_bytes = [&pages, &coarse_map, &table]
+            .iter()
+            .map(|texture| {
+                let size = texture.size();
+                let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+                u64::from(size.width) * u64::from(size.height) * u64::from(size.depth_or_array_layers) * texel
+            })
+            .sum::<u64>()
+            + uniforms.size()
+            + indices.size();
         let view = |texture: &wgpu::Texture, dimension| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(dimension),
@@ -497,6 +518,7 @@ impl TerrainGpu {
             instances: instance_buffer(device, 256),
             instance_count: 0,
             texels: Vec::new(),
+            fixed_bytes,
         })
     }
 
@@ -526,6 +548,11 @@ impl TerrainGpu {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
         }
         self.instance_count = frame.main;
+    }
+
+    /// What it holds on the GPU, in bytes ([`TerrainStats::gpu_bytes`]).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.fixed_bytes + self.instances.size()
     }
 
     /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here.
@@ -616,7 +643,7 @@ impl TerrainDraw {
             self.frame.prepare_casts(cascades);
         }
         self.gpu.upload(device, queue, &self.frame, &uploads);
-        self.frame.stats()
+        TerrainStats { gpu_bytes: self.gpu.bytes(), ..self.frame.stats() }
     }
 
     /// Draws cascade `index`'s quarters through the caster pipeline, if it casts any: what it submitted.

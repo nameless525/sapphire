@@ -60,6 +60,13 @@ pub struct MemoryLedger {
     /// W3a's budget 4 MiB a zone on the desktops and 1 MiB on the phones) and their meshes'
     /// vertices and indices ([`WaterStats::mesh_bytes`](crate::WaterStats::mesh_bytes), 12 MiB and 3 MiB).
     pub water: u64,
+    /// A zone's terrain on the renderer (M6 W13a, [`TerrainStats`](crate::terrain::TerrainStats)): on the GPU its
+    /// page array, coarse map, page table and buffers; on the CPU every tile's heights and control words, which
+    /// the renderer keeps to page from. The asset server's resident bytes hold the same tiles again, cooked, for
+    /// as long as the zone holds them (the stage's `ZoneTerrain`, which gives them to the renderer again on a hot
+    /// reload or a new renderer).
+    pub terrain_gpu: u64,
+    pub terrain_cpu: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -94,6 +101,8 @@ impl MemoryLedger {
             held_frame: render.hold.bytes,
             effects_atlas: render.vfx.atlas_bytes,
             water: render.water.info_bytes + render.water.mesh_bytes,
+            terrain_gpu: render.terrain.gpu_bytes,
+            terrain_cpu: render.terrain.cpu_bytes,
             process,
         }
     }
@@ -109,7 +118,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 16] = [
+pub const LEDGER_ROWS: [LedgerRow; 18] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -137,6 +146,8 @@ pub const LEDGER_ROWS: [LedgerRow; 16] = [
     LedgerRow { field: "held_frame_mib", name: "Held frame", read: |ledger| ledger.held_frame },
     LedgerRow { field: "effects_atlas_mib", name: "Effects atlases", read: |ledger| ledger.effects_atlas },
     LedgerRow { field: "water_mib", name: "Water surfaces", read: |ledger| ledger.water },
+    LedgerRow { field: "terrain_gpu_mib", name: "Terrain, GPU", read: |ledger| ledger.terrain_gpu },
+    LedgerRow { field: "terrain_cpu_mib", name: "Terrain, CPU", read: |ledger| ledger.terrain_cpu },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -160,6 +171,11 @@ mod tests {
             hold: crate::HoldStats { bytes: 43_000, ..Default::default() },
             vfx: crate::VfxRenderStats { atlas_bytes: 47_000, ..Default::default() },
             water: crate::WaterStats { info_bytes: 40_000, mesh_bytes: 9_000, ..Default::default() },
+            terrain: crate::terrain::TerrainStats {
+                gpu_bytes: 53_000,
+                cpu_bytes: 59_000,
+                ..Default::default()
+            },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -191,6 +207,8 @@ mod tests {
                 ("held_frame_mib", 43_000),
                 ("effects_atlas_mib", 47_000),
                 ("water_mib", 49_000),
+                ("terrain_gpu_mib", 53_000),
+                ("terrain_cpu_mib", 59_000),
                 ("process_mib", 31_000),
             ]
         );

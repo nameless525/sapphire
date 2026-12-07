@@ -686,6 +686,11 @@
 //!   a view, kind and level, or builds and draws nothing (`off`). Unset, the tier's: on. Until a zone places its
 //!   scatter sets (G2b), the stand of `--foliage field` is what it draws: in the field, or with `off` as entities
 //!   at the same packed yaw and scale, the `foliage-field` probe's two arms.
+//! - `--terrain draw|meshes`: a zone with terrain draws its ground as its terrain (`draw`, the default, M6 W13a),
+//!   the meshes its tiles name as their stand-ins placed undrawn, or as those meshes with no terrain on the
+//!   renderer (`meshes`): the measure m6-plan's W13 row asks for first (`bench/probes.ron`'s `terrain`). The nature
+//!   zone's stand-ins are its cell meshes, 8 squares a side on `ci` and 16 on `budget`, coarser than the terrain's
+//!   finest level; see the row's As built.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

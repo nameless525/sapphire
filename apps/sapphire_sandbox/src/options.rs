@@ -30,7 +30,6 @@ use game_combat::combat_views::CombatViews;
 use game_flow::flow::FlowCommand;
 use game_ui::hud::{HudMode, HudOptions};
 use sapphire_render::RaiseStaging;
-use sapphire_stage::StreamerWalk;
 use sapphire_stage::anim_graph::GraphScript;
 use sapphire_stage::animate::{ClearanceSchedule, SpringEntry};
 use sapphire_stage::audio::CueOption;
@@ -42,6 +41,7 @@ use sapphire_stage::rims::RimLayout;
 use sapphire_stage::scene::{self, CharacterLods, Fade, Scene};
 use sapphire_stage::studio::StudioLayout;
 use sapphire_stage::vfx::VfxShow;
+use sapphire_stage::{StreamerWalk, ZoneGround};
 
 pub(crate) const USAGE: &str = "\
 Usage: sapphire_sandbox [options]
@@ -109,6 +109,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --half-precision <arm>         off, upscaler, character or both: programs in half
   --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
   --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
+  --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
 
 The texture streamer's CPU (dev builds; M6 J4):
@@ -768,6 +769,11 @@ pub(crate) struct Options {
     /// `--foliage-field on|off` (`dev` builds): whether the foliage field draws the plants placed in it (M6 G2a,
     /// `FieldSettings::enabled`), the bench's `field` and `entities` arms. `None`, the default, is the tier's (on).
     pub foliage_field: Option<bool>,
+    /// `--terrain draw|meshes` (`dev` builds): a zone with terrain draws its ground as its terrain (`draw`, the
+    /// default) or as the meshes its tiles name as their stand-ins (the benchmark's cell meshes of the same
+    /// land), with no terrain on the renderer (`meshes`):
+    /// the measure m6-plan's W13 row asks for first (M6 W13a, `sapphire_stage::ZoneGround`).
+    pub terrain: ZoneGround,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1254,6 +1260,7 @@ impl Options {
         if self.no_water {
             content.without_water();
         }
+        content.set_zone_ground(self.terrain);
         for pack in &self.mount {
             content.mount_pack(pack)?;
         }
@@ -2392,6 +2399,19 @@ impl Options {
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     });
+                }
+                "--terrain" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices a zone's terrain against cell meshes, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.terrain = match value(name)?.as_str() {
+                        "draw" => ZoneGround::Terrain,
+                        "meshes" => ZoneGround::Meshes,
+                        other => return Err(format!("{name} expects draw or meshes, got {other:?}")),
+                    };
                 }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
@@ -5926,11 +5946,12 @@ mod tests {
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
-    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list` and G2a's `--foliage-field`) sets its
-    /// one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field` and W13a's
+    /// `--terrain`) sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev`
+    /// refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 24] = [
+        let flags: [&[&str]; 25] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5953,6 +5974,7 @@ mod tests {
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
             &["--foliage-field", "off"],
+            &["--terrain", "meshes"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
         ];
@@ -5971,6 +5993,7 @@ mod tests {
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
                 && plain.foliage_field.is_none()
+                && plain.terrain == ZoneGround::Terrain
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
         );
@@ -6000,6 +6023,7 @@ mod tests {
                 + usize::from(options.measure_probe_paths)
                 + usize::from(options.far_proxies.is_some())
                 + usize::from(options.foliage_field.is_some())
+                + usize::from(options.terrain != ZoneGround::Terrain)
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild);
             assert_eq!(on, 1, "{flag:?} sets one thing");

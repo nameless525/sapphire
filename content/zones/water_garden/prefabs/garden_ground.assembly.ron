@@ -1,0 +1,27 @@
+// A prefab: the water garden's ground, 48 m square, its top at 0, with the pond's basin stepped down from a
+// shelf on its south side to its deep north end, and the brook's channel across it from west to east.
+// `water_garden.colliders.ron` holds the same boxes, the bed the water's cook reads; here the inner ones are a
+// centimetre short of their neighbours, since an assembly's pieces can't share a face.
+(
+    type: "sapphire::pipeline::Assembly",
+    version: 1,
+    data: (
+        kits: {},
+        slots: [(name: "paving", tile: (1.0, 1.0))],
+        surfaces: [],
+        place: [
+            // The ground about the pond and the brook, 3 m deep.
+            (piece: "#box", at: (0.0, -1.5, -20.0), scale: (48.0, 3.0, 8.0), slot: Some("paving")),
+            (piece: "#box", at: (-16.0, -1.5, -9.0), scale: (16.0, 3.0, 13.98), slot: Some("paving")),
+            (piece: "#box", at: (16.0, -1.5, -9.0), scale: (16.0, 3.0, 13.98), slot: Some("paving")),
+            (piece: "#box", at: (0.0, -1.5, 2.0), scale: (48.0, 3.0, 8.0), slot: Some("paving")),
+            (piece: "#box", at: (0.0, -1.5, 17.0), scale: (48.0, 3.0, 14.0), slot: Some("paving")),
+            // The pond's bed: a shelf 0.3 m down, then 1 m, then 2.5 m to its north end.
+            (piece: "#box", at: (0.0, -1.8, -3.0), scale: (15.98, 3.0, 1.98), slot: Some("paving")),
+            (piece: "#box", at: (0.0, -2.5, -6.0), scale: (15.98, 3.0, 3.98), slot: Some("paving")),
+            (piece: "#box", at: (0.0, -4.0, -12.0), scale: (15.98, 3.0, 7.98), slot: Some("paving")),
+            // The brook's channel, 0.8 m down.
+            (piece: "#box", at: (0.0, -2.3, 8.0), scale: (48.0, 3.0, 3.98), slot: Some("paving")),
+        ],
+    ),
+)

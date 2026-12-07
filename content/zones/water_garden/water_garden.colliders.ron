@@ -1,0 +1,19 @@
+// The water garden's static collision: its ground's boxes (`prefabs/garden_ground.assembly.ron`), which are also the
+// bed its water's cook reads under the pond and the brook.
+(
+    type: "sapphire::colliders::ColliderDocument",
+    version: 1,
+    data: (
+        colliders: [
+            (name: "north", shape: Box(half_extents: (24.0, 1.5, 4.0)), position: (0.0, -1.5, -20.0)),
+            (name: "west", shape: Box(half_extents: (8.0, 1.5, 7.0)), position: (-16.0, -1.5, -9.0)),
+            (name: "east", shape: Box(half_extents: (8.0, 1.5, 7.0)), position: (16.0, -1.5, -9.0)),
+            (name: "middle", shape: Box(half_extents: (24.0, 1.5, 4.0)), position: (0.0, -1.5, 2.0)),
+            (name: "south", shape: Box(half_extents: (24.0, 1.5, 7.0)), position: (0.0, -1.5, 17.0)),
+            (name: "pond_shelf", shape: Box(half_extents: (8.0, 1.5, 1.0)), position: (0.0, -1.8, -3.0)),
+            (name: "pond_middle", shape: Box(half_extents: (8.0, 1.5, 2.0)), position: (0.0, -2.5, -6.0)),
+            (name: "pond_deep", shape: Box(half_extents: (8.0, 1.5, 4.0)), position: (0.0, -4.0, -12.0)),
+            (name: "brook_bed", shape: Box(half_extents: (24.0, 1.5, 2.0)), position: (0.0, -2.3, 8.0)),
+        ],
+    ),
+)

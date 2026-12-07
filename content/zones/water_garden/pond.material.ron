@@ -1,0 +1,24 @@
+// The water garden's pond (M6 W3b): the water family's look as a document, a bright sea-glass shelf, a clear teal
+// middle and a deep blue past two metres, reflecting less than the renderer's own so the bands read from the bank,
+// with the sun's glint painted in three warm steps.
+(
+    type: "sapphire::render::WaterMaterial",
+    version: 1,
+    data: (
+        bands: (
+            bed: (0.45, 0.75, 0.62),
+            middle: (0.06, 0.52, 0.56),
+            middle_depth: 0.6,
+            deep: (0.02, 0.16, 0.4),
+            deep_depth: 2.0,
+            softness: 0.3,
+        ),
+        clear_depth: 2.2,
+        foam: (color: (0.92, 0.98, 0.97), width: 0.4, softness: 0.25),
+        ripple_strength: 0.3,
+        roughness: 0.08,
+        reflection: 0.6,
+        sparkles: (size: 0.12, threshold: 0.8, intensity: 6.0),
+        highlight: (color: (1.0, 0.96, 0.86), intensity: 2.0, size: 1.6, steps: 3),
+    ),
+)

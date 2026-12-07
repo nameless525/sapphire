@@ -1,0 +1,23 @@
+// The water garden's brook (M6 W3b): a shallow running stream, a pale green bed band over its channel's floor and a
+// bright jade body, a wide foam line along its banks and a soft glint, so it reads as water in the low light of dusk.
+(
+    type: "sapphire::render::WaterMaterial",
+    version: 1,
+    data: (
+        bands: (
+            bed: (0.5, 0.78, 0.6),
+            middle: (0.1, 0.6, 0.55),
+            middle_depth: 0.4,
+            deep: (0.04, 0.3, 0.42),
+            deep_depth: 1.2,
+            softness: 0.25,
+        ),
+        clear_depth: 1.0,
+        foam: (color: (0.95, 1.0, 0.98), width: 0.6, softness: 0.3),
+        ripple_strength: 0.45,
+        roughness: 0.12,
+        reflection: 0.5,
+        sparkles: (size: 0.1, threshold: 0.78, intensity: 5.0),
+        highlight: (color: (1.0, 0.9, 0.78), intensity: 1.5, size: 2.0, steps: 2),
+    ),
+)

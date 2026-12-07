@@ -10,10 +10,10 @@
 use std::path::Path;
 
 use sapphire_serialize::AssetId;
-use sapphire_zone::{CookedAtmosphere, Zone, ZoneDocument, ZonePresentation};
+use sapphire_zone::{CookedAtmosphere, CookedWaterSurface, Zone, ZoneDocument, ZonePresentation};
 
 /// Each shipped zone's stem and its digest.
-const SHIPPED: [(&str, u64); 7] = [
+const SHIPPED: [(&str, u64); 8] = [
     ("editor_zone", 0x5292_74c3_7411_9c4b),
     ("lantern_ward", 0xefea_6520_9028_3267),
     ("proving_ground", 0xe0b8_b6b1_e8a0_5dcc),
@@ -21,6 +21,7 @@ const SHIPPED: [(&str, u64); 7] = [
     ("square", 0x6aa4_6f3d_757e_3880),
     ("square_street", 0xa7dd_8f25_a39b_ec08),
     ("town", 0x1d90_7ced_8e28_2c90),
+    ("water_garden", 0x9fd0_8bf8_ae9d_a25c),
 ];
 
 fn digest(stem: &str) -> u64 {
@@ -33,6 +34,24 @@ fn digest(stem: &str) -> u64 {
     for exit in &mut simulation.exits {
         exit.pack = "a_pack".to_owned();
     }
+    // The reader takes a surface for each water body (M6 W2): the cook's, naming nothing.
+    let water = simulation
+        .water
+        .iter()
+        .map(|volume| {
+            let body =
+                document.water.iter().find(|body| body.name == volume.name).expect("cooked from these");
+            let shore_margin = body.shore_margin;
+            CookedWaterSurface {
+                id: volume.id,
+                material: None,
+                probe: None,
+                shore_margin,
+                mesh: None,
+                river: None,
+            }
+        })
+        .collect();
     let zone = Zone {
         simulation,
         presentation: ZonePresentation {
@@ -50,7 +69,7 @@ fn digest(stem: &str) -> u64 {
             wind: None,
             weather: None,
             fog: None,
-            water: Vec::new(),
+            water,
             rooms: Vec::new(),
             weather_plan: None,
             foliage: None,

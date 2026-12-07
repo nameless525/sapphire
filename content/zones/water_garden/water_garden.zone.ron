@@ -1,0 +1,43 @@
+// The water garden (M6 W3b): a small zone for the water surface's golden scenes and the "How to add a water body"
+// recipe (docs/m6-handoff.md), with no Rust of its own. Its ground (`prefabs/garden_ground.assembly.ron`) is 48 m
+// of paving with a pond's basin stepped from a 0.3 m shelf to 2.5 m at its north end, and a brook's channel 0.8 m
+// deep across it from west to east; `water_garden.colliders.ron` holds the same boxes, which the water's cook
+// reads as each body's bed. The pond and the brook each draw with their own material (`pond.material.ron`,
+// `brook.material.ron`; a body naming none draws with the renderer's own look), and each reflects the probe the
+// cook places over it. Its pack is `zone_water_garden`; its
+// paving is the town's material.
+(
+    type: "sapphire::zone::ZoneDocument",
+    version: 2,
+    data: (
+        grid: (cell_size: 16.0),
+        placements: [
+            // The ground, the pond's basin and the brook's channel.
+            (id: "placement-0", prefab: "467e16dd-dcf3-4c8a-aefc-8c61d80386b0", at: (0.0, 0.0, 0.0), backdrop: true),
+        ],
+        colliders: Some("b251e407-e21e-495a-bc05-a5630af90edd"),
+        water: [
+            (
+                name: "pond",
+                shape: Lake(outline: [(-8.0, -16.0), (8.0, -16.0), (8.0, -2.0), (-8.0, -2.0)], height: 0.0),
+                material: Some("2f7cf494-795f-417c-90cd-e25afad018ce"),
+            ),
+            (
+                name: "brook",
+                shape: River(points: [
+                    (at: (-24.0, 0.0, 8.0), width: 4.0, speed: 0.8),
+                    (at: (24.0, 0.0, 8.0), width: 4.0, speed: 0.8),
+                ]),
+                material: Some("1c3b1949-a61b-47bf-87e3-8d9aaf068937"),
+            ),
+        ],
+        spawners: [
+            // On the paving south of the brook, facing north across it to the pond.
+            (name: "player_start", position: (0.0, 0.0, 13.0), yaw_degrees: 180.0, spawns: "player"),
+            // Between the brook and the pond, facing the pond's shelf.
+            (name: "pond_shore", position: (0.0, 0.0, 1.0), yaw_degrees: 180.0, spawns: "player"),
+            // On the brook's south bank, looking along it to the east.
+            (name: "brook_bank", position: (-10.0, 0.0, 11.0), yaw_degrees: 120.0, spawns: "player"),
+        ],
+    ),
+)

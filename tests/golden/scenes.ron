@@ -4902,6 +4902,40 @@
                        "--capture-step", "1", "--shadows", "off", "--ao", "off", "--weather-state", "storm",
                        "--strike", "1.37,0.2,400", "--precipitation", "off"],
             ),
+            // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
+            // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the
+            // middle and deep bands as the basin steps down, foam along the shore, the ripples, the sun's sparkles
+            // and the probe the cook placed over it, with the scene prepass's depth thinning the water at the bank.
+            // Metal only.
+            (
+                name: "water-lake-day",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32"],
+            ),
+            // The brook at dusk on Desktop-Low from its south bank, looking along it: the renderer's own look (the
+            // brook names no material), its ripples scrolling and the low sun's light on it. Metal only.
+            (
+                name: "water-river-dusk",
+                ticks: 90,
+                args: ["--zone", "water_garden:brook_bank", "--time-of-day", "18.5", "--tier", "desktop-low",
+                       "--ao", "off", "--capture-frames", "32"],
+            ),
+            // The pond at noon on Mobile-High: the bed's cooked depth alone, the probe without its box, no sparkles
+            // and no bed band. Metal only.
+            (
+                name: "water-lake-mobile-high",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-high",
+                       "--ao", "off", "--capture-frames", "32"],
+            ),
+            // The pond at noon on Mobile-Low: one ripple layer and the sky alone. Metal only.
+            (
+                name: "water-lake-mobile-low",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32"],
+            ),
         ],
     ),
 )

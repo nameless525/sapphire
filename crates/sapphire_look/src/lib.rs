@@ -39,6 +39,9 @@
 //! - **The wind** ([`wind`], M1 W6, M6 Y1): one field every reader samples ([`WindField`]): the global
 //!   wind ([`Wind`]), turbulence and local volumes ([`WindVolume`]), and its one sampler, which the
 //!   renderer's `wind.wgsl` mirrors operation for operation.
+//! - **The waves on water** ([`water`], M6 H1a): the one wave model, at most four Gerstner waves and two detail
+//!   normals ([`water::WaveSet`]) scaled by the sea's share ([`water::SeaState`]), and its twin on the CPU
+//!   ([`water::ResolvedWaves`]), which the renderer's `waves.wgsl` mirrors operation for operation.
 //! - **The on-screen interface's draw list** ([`ui`], M2 I2): quads over a distance field atlas
 //!   ([`UiDrawList`], [`UiQuad`], [`UiAtlas`]), so `sapphire_ui` writes straight into the packet
 //!   with no edge to the renderer, and the renderer draws them with no edge to `sapphire_ui`.
@@ -60,6 +63,7 @@ pub mod post;
 pub mod sky;
 pub mod ui;
 pub mod vfx;
+pub mod water;
 pub mod weather;
 pub mod wind;
 

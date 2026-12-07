@@ -362,6 +362,23 @@ fn a_field_cell_holds_the_heights_whole_and_a_bit_a_hole() {
 }
 
 #[test]
+fn a_field_of_tiles_is_each_cells_field_in_the_order_given() {
+    // The cook and a zone built in code (M6 W13a) both make their field here, so it must be exactly the cells
+    // `field_cell` makes, at the source spacing over the document's range.
+    let (west, east) = (sloped(17), sloped(17));
+    let cells = [(CellCoord { x: -1, z: 0 }, &west), (CellCoord { x: 0, z: 0 }, &east)];
+    let field = CookedTerrainField::of_tiles(17, HeightRange { min: -4.0, max: 60.0 }, cells);
+    let expected = CookedTerrainField {
+        spacing: SPACING,
+        side: 17,
+        height_min: -4.0,
+        height_max: 60.0,
+        cells: cells.iter().map(|(cell, tile)| field_cell(*cell, tile)).collect(),
+    };
+    assert_eq!(field, expected);
+}
+
+#[test]
 fn a_cooked_tile_reads_back_and_refuses_a_spare_bit() {
     let tile = TerrainTile::of(CellCoord { x: 1, z: 2 }, halve(&sloped(17)), MOBILE_STEP, -5.0, 45.0);
     assert_eq!(tile.spacing, 2.0);

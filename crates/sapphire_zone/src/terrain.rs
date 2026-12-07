@@ -483,6 +483,25 @@ pub struct CookedFieldCell {
 }
 
 impl CookedTerrainField {
+    /// The field of a terrain's source `tiles`, each `side` samples a side, by ascending cell, over `heights`:
+    /// every cell's heights whole and its holes ([`field_cell`]). What the zone's cook writes into its
+    /// simulation half, and what a zone built in code makes of the same tiles (M6 W13a), so the two are the same
+    /// bytes. Seams and each tile's checks are the caller's ([`check_seams`], [`TileFile::check`]).
+    #[must_use]
+    pub fn of_tiles<'a>(
+        side: u32,
+        heights: HeightRange,
+        tiles: impl IntoIterator<Item = (CellCoord, &'a TileFile)>,
+    ) -> Self {
+        Self {
+            spacing: SPACING,
+            side,
+            height_min: heights.min,
+            height_max: heights.max,
+            cells: tiles.into_iter().map(|(cell, tile)| field_cell(cell, tile)).collect(),
+        }
+    }
+
     /// The ground's height at world `(x, z)` in metres, on the triangle of its square that holds it
     /// ([`SQUARE_TRIANGLES`], a cell's −X −Z corner at its coordinate times its size, as the collision world
     /// stands it), its corners by [`metres`]; `None` over a hole or off the terrain. The cook's navmesh checks

@@ -28,6 +28,7 @@ mod merge;
 mod mip_copies;
 mod outline;
 mod panics;
+mod precipitation;
 mod procedural_particles;
 mod reflections;
 mod render;

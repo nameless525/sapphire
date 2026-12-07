@@ -1007,6 +1007,7 @@ mod panics;
 mod pipeline_builds;
 mod pipelines;
 pub mod post;
+pub mod precipitation;
 pub mod quality;
 mod renderer;
 mod retire;
@@ -1067,6 +1068,7 @@ pub use post::{
     PostEffectSettings, PostEffects, PostParams, PostStats, PostVariants, RadialBlur, SHAFT_MARCH_PASS,
     SHAFT_MASK_PASS, SHAFT_PASSES, SpeedLines, ToneCurve, UPSCALE_PASSES, Upscaler, Vignette, shaft_taps,
 };
+pub use precipitation::{PrecipitationFrame, PrecipitationSettings, PrecipitationStats, ShelterMap};
 pub use unseen::UnseenDraws;
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of

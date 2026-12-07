@@ -54,6 +54,7 @@ use sapphire_look::{
 // its wind (M6 Y1).
 pub use sapphire_look::{Weather, Wind, WindField, WindVolume};
 
+use crate::precipitation::PrecipitationFrame;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
 
 /// Packets in a [`FramePacketRing`]: one extracting, one rendering, one spare.
@@ -124,6 +125,10 @@ pub struct FramePacket {
     /// turbulence and the volumes alive this frame, strongest first. A tier's GPU readers take the
     /// first of them (`WindSettings::volumes`). The default is calm.
     pub wind: WindField,
+    /// What falls this frame and the shelter it falls past (M6 W6, the [`precipitation`](crate::precipitation)
+    /// module): the weather frame's layers, resolved by the stage, and the exposure map about the camera. The
+    /// default has nothing falling and no shelter, which draws nothing.
+    pub precipitation: PrecipitationFrame,
     /// Time of day's curve for the character rig's key light: the world resolves each
     /// character's [`CharacterLighting`] from it, so the renderer reads it only through
     /// [`Self::characters`].
@@ -246,6 +251,7 @@ impl FramePacket {
             shadow_tint,
             weather,
             wind,
+            precipitation,
             character_light,
             day_night,
             emission_scale,
@@ -278,6 +284,7 @@ impl FramePacket {
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
         *wind = WindField::default();
+        precipitation.clear();
         *character_light = CharacterLight::default();
         *day_night = 0.0;
         *emission_scale = 1.0;
@@ -332,6 +339,7 @@ impl Default for FramePacket {
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
             wind: WindField::default(),
+            precipitation: PrecipitationFrame::default(),
             character_light: CharacterLight::default(),
             day_night: 0.0,
             emission_scale: 1.0,

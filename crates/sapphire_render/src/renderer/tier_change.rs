@@ -37,6 +37,9 @@ struct Held {
     effects: Option<crate::vfx::VfxParts>,
     /// The sky's variants, as bits.
     sky: u8,
+    /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
+    /// at the end of the main pass on one without, so a tier's own is built.
+    precipitation: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
 }
@@ -166,6 +169,7 @@ impl Renderer {
             ambient: self.ambient.held(),
             effects: self.vfx.held(),
             sky: self.sky.ready(),
+            precipitation: self.precipitation.is_some(),
             shader_rebuilds: self.stats.shader_rebuilds,
         }
     }
@@ -190,6 +194,7 @@ impl Renderer {
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
+        swap(&mut self.precipitation, &mut next.precipitation);
         // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
         self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
@@ -243,6 +248,9 @@ fn build(
         next.vfx.build(&next.shaders, parts, on);
     }
     next.sky.build_ready(held.sky, on);
+    if held.precipitation {
+        next.make_precipitation();
+    }
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);
     }

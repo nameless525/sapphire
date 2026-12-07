@@ -116,17 +116,19 @@ pub enum ShaderFile {
     /// file: foliage's today.
     Wind,
     /// Stateless particles' closed form (M6 N8a), the one include the effects' stateless draw (N8b) and
-    /// falling weather (W6) read. No program includes it until one of them lands.
+    /// falling weather (W6) read.
     ProceduralParticles,
     /// The half type, `h16`, as `f32` (M6 P7): first in every program that names it (`Precision::Full`).
     PrecisionFull,
     /// The half type as `f16`, with `enable f16`, in [`Self::PrecisionFull`]'s place in a program built in half
     /// (`Precision::Half`).
     PrecisionHalf,
+    /// Falling rain and snow (M6 W6), after the wind's and the stateless particles' includes.
+    Precipitation,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -164,6 +166,7 @@ impl ShaderFile {
         Self::ProceduralParticles,
         Self::PrecisionFull,
         Self::PrecisionHalf,
+        Self::Precipitation,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -206,6 +209,7 @@ impl ShaderFile {
             Self::ProceduralParticles => "procedural_particles.wgsl",
             Self::PrecisionFull => "precision_full.wgsl",
             Self::PrecisionHalf => "precision_half.wgsl",
+            Self::Precipitation => "precipitation.wgsl",
         }
     }
 
@@ -254,6 +258,7 @@ impl ShaderFile {
             Self::ProceduralParticles => include_str!("../shaders/procedural_particles.wgsl"),
             Self::PrecisionFull => include_str!("../shaders/precision_full.wgsl"),
             Self::PrecisionHalf => include_str!("../shaders/precision_half.wgsl"),
+            Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
         }
     }
 
@@ -302,10 +307,12 @@ pub(crate) enum Program {
     Ui,
     /// The character pixel's counters (M6 B6), built only where a dev sandbox counts them.
     Measure,
+    /// Falling rain and snow (M6 W6).
+    Precipitation,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -327,6 +334,7 @@ impl Program {
         Self::VfxDistortion,
         Self::Ui,
         Self::Measure,
+        Self::Precipitation,
     ];
 
     /// Its files, in order.
@@ -383,6 +391,9 @@ impl Program {
             Self::VfxDistortion => &[F::VfxDistortion],
             Self::Ui => &[F::Ui],
             Self::Measure => &[F::Measure],
+            Self::Precipitation => {
+                &[F::Frame, F::Materials, F::Wind, F::ProceduralParticles, F::Precipitation]
+            }
         }
     }
 
@@ -449,6 +460,7 @@ impl Program {
             Self::VfxDistortion => "vfx distortion",
             Self::Ui => "ui",
             Self::Measure => "measure",
+            Self::Precipitation => "precipitation",
         }
     }
 
@@ -961,7 +973,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 21] = [
+    const PASSES: [(Program, &[&str]); 22] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1082,6 +1094,7 @@ mod tests {
         (Program::VfxDistortion, &["vs_vfx_distortion", "fs_vfx_distortion"]),
         (Program::Ui, &["vs_ui", "fs_ui"]),
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
+        (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1217,8 +1230,7 @@ mod tests {
             include_str!("../shaders/post_shafts.wgsl")
         );
         assert_eq!(sources.program(Program::Post), post);
-        // Every file is in a program, and found by its name: but for the stateless include, whose readers
-        // (N8b's draw, W6's weather) haven't landed, which `the_stateless_include_validates_alone` checks.
+        // Every file is in a program, and found by its name.
         for file in ShaderFile::ALL {
             let reads = [ProbeRead::Faces, ProbeRead::CubeArray];
             let at = [Precision::Full, Precision::Half];
@@ -1227,7 +1239,7 @@ mod tests {
                     program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
                 })
             };
-            assert_eq!(Program::ALL.iter().any(used), file != ShaderFile::ProceduralParticles, "{file}");
+            assert!(Program::ALL.iter().any(used), "{file}");
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
         }
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);
@@ -1489,7 +1501,7 @@ mod tests {
         assert!(parsed.is_ok(), "a program didn't validate");
     }
 
-    /// The stateless include (M6 N8a) stands alone until N8b's draw or W6's weather includes it: with a
+    /// The stateless include (M6 N8a) validates alone, as N8b's draw will include it beside W6's weather: with a
     /// compute entry point evaluating a particle, it validates with no optional capability, its structs are
     /// the size of `sapphire_look`'s, and its constants are the CPU's.
     #[test]
@@ -1749,6 +1761,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Ui, "UiUniforms", size_of::<crate::ui::UiUniforms>()),
             (Program::Ui, "UiQuad", size_of::<crate::ui::GpuUiQuad>()),
             (Program::Measure, "MeasureUniforms", size_of::<crate::measure::MeasureUniforms>()),
+            (Program::Precipitation, "FrameUniforms", size_of::<FrameUniforms>()),
+            (Program::Precipitation, "ViewUniforms", size_of::<ViewUniforms>()),
+            (Program::Precipitation, "WindUniforms", size_of::<WindBuffer>()),
+            (Program::Precipitation, "PrecipitationLayer", size_of::<crate::precipitation::GpuLayer>()),
         ];
         let mut layouts = std::collections::HashMap::new();
         for (program, name, rust_size) in expected {

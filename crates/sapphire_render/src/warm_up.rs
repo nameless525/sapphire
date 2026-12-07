@@ -62,6 +62,7 @@ use crate::debug_draw::DebugDraw;
 use crate::pipeline_builds::PipelineInventory;
 use crate::pipelines::Pipelines;
 use crate::post::WarmedPost;
+use crate::precipitation::PrecipitationDraw;
 use crate::shader_builds::{Cancel, Step, scope_error};
 use crate::shaders::ShaderSources;
 use crate::skinning::SkinningPass;
@@ -138,6 +139,7 @@ pub(crate) struct Warmed {
     pub ui: Option<WarmedUi>,
     pub sky: Option<SkyPipelines>,
     pub debug_draw: Option<DebugDraw>,
+    pub precipitation: Option<PrecipitationDraw>,
 }
 
 /// One owner's built pipelines, as a step returns them: boxed, as their sizes differ by a kilobyte.
@@ -151,6 +153,7 @@ enum Part {
     Ui(WarmedUi),
     Sky(Box<SkyPipelines>),
     DebugDraw(Box<DebugDraw>),
+    Precipitation(Box<PrecipitationDraw>),
 }
 
 /// A warm-up: each owner's step, for the sources the renderer builds from.
@@ -168,6 +171,7 @@ pub(crate) struct Job {
     pub ui: Option<Step<WarmedUi>>,
     pub sky: Option<Step<SkyPipelines>>,
     pub debug_draw: Option<Step<DebugDraw>>,
+    pub precipitation: Option<Step<PrecipitationDraw>>,
 }
 
 type PartStep = Box<dyn FnOnce(&ShaderSources, &Cancel) -> Part + Send>;
@@ -191,6 +195,7 @@ impl Job {
             ui,
             sky,
             debug_draw,
+            precipitation,
         } = self;
         let parts = [
             part(mesh, |built| Part::Mesh(Box::new(built))),
@@ -202,6 +207,7 @@ impl Job {
             part(ui, Part::Ui),
             part(sky, |built| Part::Sky(Box::new(built))),
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
+            part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
         ];
         (sources, device, edited, parts.into_iter().flatten().collect())
     }
@@ -218,6 +224,7 @@ impl Job {
             self.ui.is_some(),
             self.sky.is_some(),
             self.debug_draw.is_some(),
+            self.precipitation.is_some(),
         ];
         has.into_iter().filter(|&has| has).count() as u32
     }
@@ -264,6 +271,7 @@ impl Job {
                 Part::Ui(ui) => warmed.ui = Some(ui),
                 Part::Sky(sky) => warmed.sky = Some(*sky),
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
+                Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
             }
         }
         Some(Ok(warmed))

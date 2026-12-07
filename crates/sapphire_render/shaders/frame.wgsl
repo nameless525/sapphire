@@ -1255,3 +1255,36 @@ fn shadow_visibility(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     }
     return visibility;
 }
+
+// The shelter's exposure (M6 W6; `sapphire_render::precipitation`, whose docs have the design): the
+// heights of the highest static occluder over the ground, cooked per cell and published about the
+// camera as one `R16Uint` map, `shelter` its place: xy the world's x and z at its first texel's
+// corner, z texels per meter, w texels a side (0: no map, everywhere open). A texel holds
+// `SHELTER_ZERO + height × SHELTER_UNITS_PER_METER`, rounded up, and 0 where nothing stands. Every reader
+// of the exposure (falling weather, rain on surfaces, wet characters, foliage's and the cover's
+// snow) goes through these two, binding the map and its place as it likes.
+const SHELTER_ZERO: f32 = 32768.0;
+const SHELTER_UNITS_PER_METER: f32 = 32.0;
+// What an open texel reads as: below anything a zone holds.
+const SHELTER_OPEN: f32 = -1.0e30;
+
+// The occluder's top over the world's `xz`, in meters: SHELTER_OPEN where nothing stands, or off the map.
+fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f32 {
+    let at = floor((xz - shelter.xy) * shelter.z);
+    let size = shelter.w;
+    var height = SHELTER_OPEN;
+    if all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(size)) {
+        let units = textureLoad(map, vec2<u32>(at), 0).r;
+        height = select(SHELTER_OPEN, (f32(units) - SHELTER_ZERO) / SHELTER_UNITS_PER_METER, units != 0u);
+    }
+    return height;
+}
+
+// Whether `position` is under the open sky (1) or below an occluder (0), along a fall of `slant`
+// meters across for each meter down: one step back up the slant to the occluder's height, so rain
+// driven under an eave on its lee side reaches the wall. `slant` 0 asks straight up.
+fn shelter_exposure(map: texture_2d<u32>, shelter: vec4<f32>, position: vec3<f32>, slant: vec2<f32>) -> f32 {
+    let above = shelter_height(map, shelter, position.xz);
+    let back = position.xz - slant * max(above - position.y, 0.0);
+    return select(1.0, 0.0, position.y < shelter_height(map, shelter, back));
+}

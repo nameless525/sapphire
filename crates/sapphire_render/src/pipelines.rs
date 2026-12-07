@@ -2385,7 +2385,8 @@ impl MeshModules {
             | Program::VfxDecal
             | Program::VfxDistortion
             | Program::Ui
-            | Program::Measure => unreachable!("not a mesh program"),
+            | Program::Measure
+            | Program::Precipitation => unreachable!("not a mesh program"),
         }
     }
 

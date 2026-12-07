@@ -129,9 +129,9 @@ use crate::{
     AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
     DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, HalfPrecision,
     InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
-    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, ReflectionSettings, RenderSettings,
-    ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE,
-    scaled_size,
+    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
+    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WindSettings,
+    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -297,6 +297,10 @@ pub struct QualityTier {
     /// [`RenderSettings::wind`]). A table without it gets the desktop tiers' every volume.
     #[serde(default)]
     pub wind: WindSettings,
+    /// How much rain and snow fall (M6 W6, [`RenderSettings::precipitation`]). A table without it gets
+    /// Desktop-High's.
+    #[serde(default)]
+    pub precipitation: PrecipitationSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -582,6 +586,7 @@ impl QualityTier {
             post_variants: PostVariants::COMPOSITING,
             foliage: self.foliage,
             wind: self.wind,
+            precipitation: self.precipitation,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -691,6 +696,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.wind.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.precipitation.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {
@@ -1881,6 +1889,7 @@ mod tests {
                 shafts: true,
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
+                precipitation: tier.precipitation,
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");

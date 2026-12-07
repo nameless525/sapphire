@@ -73,6 +73,9 @@ use crate::post::{
     DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants,
     SunOnScreen, Upscaler,
 };
+use crate::precipitation::{
+    DrawInputs, FrameLayers, PrecipitationDraw, PrecipitationSettings, PrecipitationStats, ShelterTexture,
+};
 use crate::quality::{OptionalPass, OptionalPasses};
 use crate::raise_staging::{RaiseLanding, Taken};
 use crate::retire::FrameFence;
@@ -277,6 +280,9 @@ pub struct RenderSettings {
     /// How many of the wind field's volumes the tier's readers take (M6 Y1, the [`wind`](crate::wind)
     /// module): the GPU's loop is a pipeline constant every reader of the air takes.
     pub wind: WindSettings,
+    /// How much rain and snow fall (M6 W6, the [`precipitation`](crate::precipitation) module): drops a layer
+    /// draws at its full density, and whether rain splashes.
+    pub precipitation: PrecipitationSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -480,6 +486,7 @@ impl Default for RenderSettings {
             post_variants: PostVariants::COMPOSITING,
             foliage: FoliageSettings::default(),
             wind: WindSettings::default(),
+            precipitation: PrecipitationSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -850,6 +857,8 @@ pub struct RenderStats {
     pub debug_view: DebugViewStats,
     /// The frame's debug draws (M2 T1, [`FramePacket::debug`]).
     pub debug_draw: DebugDrawPassStats,
+    /// The frame's rain and snow and the shelter's map (M6 W6, [`FramePacket::precipitation`]).
+    pub precipitation: PrecipitationStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -994,6 +1003,11 @@ pub struct Renderer {
     /// Debug draw's pipeline and buffers, made by the first frame with lines: `None` until then,
     /// so a renderer that never draws any builds nothing for them.
     debug_draw: Option<Box<DebugDraw>>,
+    /// Falling rain and snow's pipeline and the frame's layers (M6 W6), made when a load declares them or by the
+    /// first frame with drops: `None` until then, so a renderer whose weather never falls builds nothing for them.
+    precipitation: Option<Box<PrecipitationDraw>>,
+    /// The shelter's exposure map, which every reader of it binds (M6 W6): 2 bytes until a stage hands it a map.
+    shelter: ShelterTexture,
     labels: bool,
     layouts: Layouts,
     pipelines: Pipelines,
@@ -1405,6 +1419,7 @@ impl Renderer {
         );
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
+        let shelter = ShelterTexture::new(&device, gpu.queue());
         let scene_bind_groups =
             create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind);
         let skinning = Skinning::new(&device);
@@ -1464,6 +1479,8 @@ impl Renderer {
             color_vision: ColorVision::Off,
             color_vision_draw: None,
             debug_draw: None,
+            precipitation: None,
+            shelter,
             labels: gpu.label("").is_some(),
             layouts,
             pipelines,
@@ -2623,6 +2640,10 @@ impl Renderer {
             debug_draw: has(Program::DebugDraw)
                 .then(|| self.debug_draw.as_ref().map(|draw| draw.rebuild()))
                 .flatten(),
+            // None until declared or a frame had drops.
+            precipitation: has(Program::Precipitation)
+                .then(|| self.precipitation.as_ref().map(|draw| draw.rebuild()))
+                .flatten(),
             // Only those built so far: none before the first effect, and the meshes' none before the first
             // effect mesh.
             vfx: self.vfx.rebuild(
@@ -2655,6 +2676,7 @@ impl Renderer {
             ambient: self.ambient.pipelines_built(),
             debug_views: self.debug_views.as_ref().map(|views| views.pipelines_built()),
             debug_draw: self.debug_draw.is_some(),
+            precipitation: self.precipitation.is_some(),
             vfx: self.vfx.pipelines_built(),
             ui: self.ui.pipeline_built(),
         }
@@ -2727,6 +2749,7 @@ impl Renderer {
             ambient,
             debug_views,
             debug_draw,
+            precipitation,
             vfx,
             ui,
             measure,
@@ -2761,6 +2784,9 @@ impl Renderer {
             views.set_pipelines(debug);
         }
         if let (Some(pipeline), Some(draw)) = (debug_draw, self.debug_draw.as_mut()) {
+            draw.set_pipeline(pipeline);
+        }
+        if let (Some(pipeline), Some(draw)) = (precipitation, self.precipitation.as_mut()) {
             draw.set_pipeline(pipeline);
         }
         if let Some(vfx) = vfx {
@@ -2981,6 +3007,8 @@ impl Renderer {
                 Box::new(move |sources, _| DebugDraw::new(&device, color_format, sources, &builds));
             step
         });
+        let precipitation =
+            (inventory.precipitation && self.precipitation.is_none()).then(|| self.precipitation_step());
         WarmUpJob {
             sources: self.shaders.clone(),
             device: device.clone(),
@@ -3011,6 +3039,7 @@ impl Renderer {
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
             sky: self.sky.warm(&inventory.sky, &self.materials, on),
             debug_draw,
+            precipitation,
         }
     }
 
@@ -3037,8 +3066,18 @@ impl Renderer {
                 return self.start_waiting_warm_up();
             }
         };
-        let WarmedParts { mesh: warmed_mesh, shadows, ambient, skinning, post, vfx, ui, sky, debug_draw } =
-            warmed;
+        let WarmedParts {
+            mesh: warmed_mesh,
+            shadows,
+            ambient,
+            skinning,
+            post,
+            vfx,
+            ui,
+            sky,
+            debug_draw,
+            precipitation,
+        } = warmed;
         if let Some(casters) = shadows {
             self.shadows.adopt_casters(casters);
         }
@@ -3062,6 +3101,9 @@ impl Renderer {
         }
         if let Some(draw) = debug_draw {
             self.debug_draw.get_or_insert_with(|| Box::new(draw));
+        }
+        if let Some(draw) = precipitation {
+            self.precipitation.get_or_insert_with(|| Box::new(draw));
         }
         // The mesh set is taken whole, or not at all if something was built into it meanwhile.
         if let Some(pipelines) = warmed_mesh.filter(|pipelines| pipelines.fingerprint() != mesh) {
@@ -3157,6 +3199,9 @@ impl Renderer {
             }
             if inventory.wet_surfaces {
                 renderer.pipelines.keep_wet_surfaces(&renderer.device, on);
+            }
+            if inventory.precipitation {
+                renderer.make_precipitation();
             }
         });
         self.prewarmed_keys.extend(inventory.meshes.iter().copied());
@@ -3551,6 +3596,34 @@ impl Renderer {
             || debug_draw::stats_without_pass(&packet.debug),
             |draw| draw.stats(packet.debug.stats),
         );
+        // Rain and snow (M6 W6): the shelter's map when the stage hands a new one, then a comparison while
+        // nothing falls.
+        self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref());
+        let falls = packet
+            .precipitation
+            .layers
+            .iter()
+            .flatten()
+            .any(|layer| self.settings.precipitation.drops(layer) > 0);
+        if falls && packet.main_view().is_some() {
+            self.checked_build(|renderer| renderer.make_precipitation());
+            let frame = FrameLayers {
+                layers: &packet.precipitation.layers,
+                settings: self.settings.precipitation,
+                place: self.shelter.place(),
+            };
+            let draw = self.precipitation.as_mut().expect("made above");
+            draw.prepare(&self.queue, &frame);
+        } else if let Some(draw) = &mut self.precipitation {
+            draw.skip();
+        }
+        let shelter_bytes = self.shelter.bytes();
+        self.stats.precipitation = self
+            .precipitation
+            .as_ref()
+            .map_or(PrecipitationStats { shelter_bytes, ..PrecipitationStats::default() }, |draw| {
+                draw.stats(shelter_bytes)
+            });
         // The scene held under a modal screen (M6 F7, the `held` module): where the packet asks and the frame can
         // be held as it is, with the interface's pass to put it back, no inset drawing, and nothing of a
         // development build's drawing over the world.
@@ -3626,6 +3699,26 @@ impl Renderer {
         self.make_debug_draw();
         let draw = self.debug_draw.as_mut().expect("made above");
         draw.prepare(&self.device, &self.queue, lines);
+    }
+
+    /// Makes falling weather's pass state (M6 W6), with its pipeline, unless it's made.
+    fn make_precipitation(&mut self) {
+        if self.precipitation.is_none() {
+            let draw = self.precipitation_step()(&self.shaders, &Cancel::default());
+            self.precipitation = Some(Box::new(draw));
+        }
+    }
+
+    /// What builds falling weather's pass state from a frame's sources: after temporal AA's resolve where the
+    /// renderer has it, at the end of the main pass otherwise.
+    fn precipitation_step(&self) -> Step<PrecipitationDraw> {
+        let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
+        let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
+        let target = (self.settings.msaa.sample_count(), self.pipelines.depth_format());
+        let after_resolve = self.settings.temporal;
+        Box::new(move |sources, _| {
+            PrecipitationDraw::new(&device, (&layouts.0, &layouts.1), target, after_resolve, sources, &builds)
+        })
     }
 
     /// Makes the debug lines' pass state, with its pipeline, unless it's made.
@@ -3851,6 +3944,8 @@ impl Renderer {
             ref mut uploads,
             ref mut debug_views,
             ref debug_draw,
+            ref precipitation,
+            ref shelter,
             ref color_vision_draw,
             ref frame_ran,
             ref mut measure,
@@ -4061,12 +4156,18 @@ impl Renderer {
             Some(draw) => (Some(draw.main), draw.after, draw.decals, draw.distortion),
             None => (None, None, None, None),
         };
+        // The frame's rain and snow (M6 W6), if anything falls: after the resolve under temporal AA, at the end of
+        // the main pass without it.
+        let falling = precipitation.as_deref().filter(|draw| draw.has_drops());
+        let falls_after = falling.filter(|draw| draw.after_resolve());
+        let falls_in_main = falling.filter(|draw| !draw.after_resolve());
+        let fall_inputs = DrawInputs { wind: wind.buffer(), shelter: shelter.view() };
         // Whether anything draws after temporal AA's resolve this frame (M6 F6): the one predicate both the
         // resolve's display frame and post's `effects` hook below go by, so a frame that draws after the resolve
-        // always has a frame other than the history to draw on. The effects are all of it today; whatever else
-        // draws there (W6's precipitation, N4b's and N8b's particles) joins this predicate, never a test of its
-        // own (`vfx::AfterResolveTargets`).
-        let draws_after_resolve = vfx_after.is_some();
+        // always has a frame other than the history to draw on. The effects and the precipitation (M6 W6) are all
+        // of it today; whatever else draws there (N4b's and N8b's particles) joins this predicate, never a test of
+        // its own (`vfx::AfterResolveTargets`).
+        let draws_after_resolve = vfx_after.is_some() || falls_after.is_some();
         // A debug view draws through the main view without temporal AA's jitter or the fade's
         // turn, so it holds still (M1 F5), into single-sampled targets. Boxed, so the uploads'
         // pass doesn't grow by a view while none shows.
@@ -4528,6 +4629,11 @@ impl Renderer {
                 let drawn = vfx_main.draw(&mut pass, groups.frame.get(FrameGroup::World));
                 view_draws.counter.add(&drawn);
             }
+            // And falling weather over them (M6 W6), without temporal AA.
+            if let Some(draw) = falls_in_main {
+                let drawn = draw.draw_main(&mut pass, groups.frame.get(FrameGroup::World), &fall_inputs);
+                view_draws.counter.add(&drawn);
+            }
         });
         // The unseen draws' pass (M6 J7), over the depth the main pass finished with: its own, or the scene
         // prepass's it tested `Equal` against.
@@ -4704,6 +4810,17 @@ impl Renderer {
                 graph.add_pass(vfx::PASS).read(frame).read(targets.depth).write(frame).record(move |ctx| {
                     let frame = frame_bind_groups.get(FrameGroup::World);
                     let drawn = after.record(ctx, pass, frame, view_bind_group, labels);
+                    counts.get(Counted::Temporal).add(&drawn);
+                });
+            }
+            // Rain and snow over the effects (M6 W6), in a pass of their own.
+            if let Some(draw) = falls_after {
+                let pass = AfterResolveTargets { frame, depth: targets.depth };
+                let mut add = graph.add_pass(crate::precipitation::PASS);
+                add = add.read(frame).read(targets.depth).write(frame);
+                add.record(move |ctx| {
+                    let groups = (frame_bind_groups.get(FrameGroup::World), view_bind_group);
+                    let drawn = draw.record_after(ctx, pass, groups, &fall_inputs, labels);
                     counts.get(Counted::Temporal).add(&drawn);
                 });
             }

@@ -4758,12 +4758,13 @@
             // their cell is in and only from 17:00 to 19:30, drifting up off the yard beside the start at 18:00. A
             // placed effect starts at the first step after the frame that streams its cell in, so the frames step
             // a tick apart: the first places them and they play the 59 ticks to the capture. Every scene before it
-            // stands the proving ground at another hour, so none plays them. Metal only.
+            // stands the proving ground at another hour, so none plays them.
             (
                 name: "world-effect-embers",
                 ticks: 90,
                 args: ["--zone", "proving_ground:player_start", "--time-of-day", "18", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "60", "--capture-step", "1"],
+                ci_seconds: (lavapipe: 12.1, warp: 40.1),
             ),
         ],
     ),

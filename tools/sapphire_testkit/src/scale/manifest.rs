@@ -1139,6 +1139,27 @@ mod tests {
         assert_eq!(arms, [("on", &on[..]), ("off", &[][..])]);
     }
 
+    /// M6 J6b's probes are B5's fight that ships and B4's tour at midday by their exact arguments and frames, on
+    /// every tier, the patched draw list against the list rebuilt for every change.
+    #[test]
+    fn the_kept_draw_list_probes_are_the_fight_that_ships_and_the_tour_at_midday() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        for (name, unit) in [("kept-draw-list-fight", "fight-ships"), ("kept-draw-list-tour", "tour-day")] {
+            let (probe, walked) = (probes.run(name).unwrap(), batch.run(unit).unwrap());
+            assert_eq!((&probe.args, probe.frames), (&walked.args, walked.frames), "{name}");
+            assert!(probe.tiers.is_empty(), "{name}: every tier");
+            let arms: Vec<(&str, &[String])> = probe
+                .variants
+                .iter()
+                .map(|variant| (variant.name.as_str(), variant.args.as_slice()))
+                .collect();
+            let arm = |name: &str| ["--draw-list".to_owned(), name.to_owned()];
+            assert_eq!(arms, [("patch", &arm("patch")[..]), ("rebuild", &arm("rebuild")[..])], "{name}");
+            assert_eq!(probe.settles, ["J6b"], "{name}");
+        }
+    }
+
     /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on
     /// the two phone tiers, the shipping frame against each half-precision arm.
     #[test]
@@ -1242,9 +1263,11 @@ mod tests {
             let (probe, of) = (probes.run(probe).unwrap(), batch.run(of).unwrap());
             assert_eq!((&probe.args, probe.frames), (&of.args, of.frames), "{}", probe.name);
         }
-        // Every probe in the district but the fight that ships pins the probe grid and the reflection probes off,
-        // and M6 E3's, which price the grid's lookup and so read it as B4's `-probes` units' `both` arm does.
-        for run in &probes.runs {
+        // Every probe in the district but the fight that ships and the tour at midday (J6b's, by J6's walks) pins the
+        // probe grid and the reflection probes off, and M6 E3's, which price the grid's lookup and so read it as B4's
+        // `-probes` units' `both` arm does.
+        let day = &batch.run("tour-day").unwrap().args;
+        for run in probes.runs.iter().filter(|run| run.args != *day) {
             let zone = run.args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("district"));
             let fight = run.args.iter().any(|arg| arg.ends_with("/district-encounter.sreplay"));
             let reads_the_grid = run.settles == ["E3"];

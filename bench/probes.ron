@@ -1372,6 +1372,40 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
                 settles: ["W6"],
             ),
+            // J6b: the kept draw list (`patch`, the default: an instance added, removed or given another mesh patches
+            // the list in place and uploads the records that changed) against the list rebuilt whole for every change
+            // (`rebuild`, the path before J6b; `--draw-list`, `dev` builds alone), on J6's two walks by their exact
+            // arguments: B5's fight that ships, whose spawns and deaths change the list, and the tour at midday, whose
+            // cells and crowd do. J6b's kill line reads `draw list` (the frames that built the list, patched or whole)
+            // at p95 and worst on every tier, and whether a build is the larger part of the worst `render` frame;
+            // `draw list patched` and `draw list rebuilt` say which.
+            (
+                name: "kept-draw-list-fight",
+                about: "the fight that ships with its draw list patched against rebuilt for every change",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Count(1600),
+                read: [Cpu],
+                variants: [(name: "patch", args: ["--draw-list", "patch"]), (name: "rebuild", args: ["--draw-list", "rebuild"])],
+                rows: ["draw list", "draw list patched", "draw list rebuilt", "render"],
+                settles: ["J6b"],
+            ),
+            (
+                name: "kept-draw-list-tour",
+                about: "the tour at midday with its draw list patched against rebuilt for every change",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "13", "--mount", "zone_proving_hub",
+                    "--ambient", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                frames: Lap,
+                read: [Cpu],
+                variants: [(name: "patch", args: ["--draw-list", "patch"]), (name: "rebuild", args: ["--draw-list", "rebuild"])],
+                rows: ["draw list", "draw list patched", "draw list rebuilt", "render"],
+                settles: ["J6b"],
+            ),
         ],
     ),
 )

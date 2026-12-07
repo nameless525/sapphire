@@ -15,7 +15,7 @@
         areas: [
             (
                 name: "forest",
-                about: "the forest block, 1,024 m square (1.05 km²): today's trees densely, until G6a's and G2b's forest",
+                about: "the forest block, 1,024 m square (1.05 km²): G6a's trees and G6b's cover and grass, its foliage document's (G2b)",
                 ground: "forest_floor",
                 forest: true,
             ),

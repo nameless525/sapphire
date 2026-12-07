@@ -8,6 +8,8 @@ use sapphire_synthetic_zone::nature::land::from_outline;
 use sapphire_zone::terrain::{CookedTerrainField, TileFile};
 use sapphire_zone::water::WaterShape;
 
+use sapphire_zone::foliage::FoliageDocument;
+
 use super::*;
 
 /// The repository's `bench/nature/`.
@@ -221,12 +223,77 @@ fn a_preset_scatters_trees_and_grass() {
             assert!(land.water_reach(at) > WATER_CLEAR, "{preset}: {at:?}");
             let [x, z] = simulation::CLEARING;
             assert!((at[0] - x).abs().max((at[1] - z).abs()) > simulation::FLAT_HALF, "{preset}: {at:?}");
+            // The forest block's plants are its foliage document's (M6 G2b).
+            assert!(!nature.areas.iter().any(|area| area.forest && area.contains(at)), "{preset}: {at:?}");
         }
         counted.push((tree_count, tuft_count));
     }
     let [(ci_trees, ci_grass), (budget_trees, budget_grass)] = counted[..] else { unreachable!() };
-    assert!(ci_trees > 1000 && budget_trees > 3 * ci_trees, "{ci_trees} against {budget_trees}");
+    assert!(ci_trees > 300 && budget_trees > 2 * ci_trees, "{ci_trees} against {budget_trees}");
     assert!(ci_grass > 500 && budget_grass > 3 * ci_grass, "{ci_grass} against {budget_grass}");
+}
+
+/// The forest block is a foliage document the zone names (M6 G2b): every species of the trees part at every age
+/// the zone lists, as trees, and G6b's plants and grass clumps as cover, each a model the parts make; placed on the
+/// forest's rectangle alone, clear of the walks and the water; checked as the cook checks it; the same bytes each
+/// time it's generated, and `budget`'s cover and grass four times `ci`'s.
+#[test]
+fn the_forest_is_a_foliage_document_the_zone_names() {
+    use sapphire_zone::foliage::{Avoid, FoliageModel};
+    let nature = document();
+    let (sources, zone) = generated(Preset::Ci);
+    assert_eq!(zone.foliage, Some(asset_id(PART, forest::FOREST)));
+    let source = &sources[forest::FOREST];
+    assert!(matches!(source.sidecar, Some((ImportSettings::Foliage(_), true))));
+    assert_eq!(source.bytes, generated(Preset::Ci).0[forest::FOREST].bytes, "the same bytes again");
+    let read: FoliageDocument =
+        sapphire_serialize::from_ron(std::str::from_utf8(&source.bytes).unwrap()).unwrap();
+    assert_eq!(read, forest::document(&nature, *nature.presets.get(Preset::Ci)));
+    read.check().unwrap();
+    let trees = read.kinds.iter().filter(|kind| matches!(kind.model, FoliageModel::Tree(_))).count();
+    assert_eq!(trees, 12, "four species at three ages");
+    assert_eq!(read.kinds.len(), 12 + 6 + 2);
+    assert_eq!(read.rules.len(), 18);
+    let grass: Vec<&str> = read.grass.iter().map(|rule| rule.kind.as_str()).collect();
+    assert_eq!(grass, ["meadow_grass_clump", "tall_grass_clump"]);
+    for kind in &read.kinds {
+        let (part, mesh) = match kind.model {
+            FoliageModel::Tree(mesh) => ("trees", mesh),
+            FoliageModel::Cover(mesh) => ("cover", mesh),
+        };
+        let species = kind.name.rsplit_once('_').unwrap().0;
+        assert_eq!(mesh, asset_id(part, &format!("{species}/{}.glb", kind.name)), "{}", kind.name);
+        assert!(kind.trunk.is_none(), "{}", kind.name);
+    }
+    let forest = nature.areas[0].land();
+    assert_eq!(
+        read.layers[0].outlines,
+        [vec![forest.min, [forest.max[0], forest.min[1]], forest.max, [forest.min[0], forest.max[1]]]]
+    );
+    for avoid in read.rules.iter().map(|rule| &rule.avoid).chain(read.grass.iter().map(|rule| &rule.avoid)) {
+        assert!(avoid.iter().any(|avoid| matches!(avoid, Avoid::Water { .. })));
+        assert!(
+            avoid.iter().any(
+                |avoid| matches!(avoid, Avoid::Splines { names, .. } if names.contains(&WALK.to_owned()))
+            )
+        );
+    }
+    // No two trees stand inside each other, nor the cover in a tree: each keeps off the trees placed before it.
+    let tree_names: Vec<&str> = read.kinds[..12].iter().map(|kind| kind.name.as_str()).collect();
+    for (index, rule) in read.rules.iter().enumerate() {
+        let clear: Vec<&str> = (rule.avoid.iter())
+            .flat_map(|avoid| match avoid {
+                Avoid::Kinds { kinds, distance } if *distance >= 2.0 => {
+                    kinds.iter().map(String::as_str).collect()
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(clear, tree_names[..index.min(12)], "{}", rule.name);
+    }
+    let budget = forest::document(&nature, *nature.presets.get(Preset::Budget));
+    assert!((budget.grass[0].per_m2 - 4.0 * read.grass[0].per_m2).abs() < 1e-6);
+    assert!(budget.rules[0].per_100m2 > 3.0 * read.rules[0].per_100m2, "the trees at 12 m against 24 m");
 }
 
 /// The look: the day and the weather plan's states ride beside the zone, the plan rains from 19:00, the probe

@@ -1,0 +1,149 @@
+//! The nature zone's forest (M6 G2b): its forest block's trees, cover and grass as a foliage document
+//! (`forest.foliage.ron`), which the zone names and the scatter cook places in each cell the block reaches, in
+//! place of W1's tree instances.
+//!
+//! - **The layer** is each forest area's rectangle (`forest`).
+//! - **The kinds** are G6a's species at each age the zone's `trees` list (trees, held for the whole zone as its
+//!   resident kinds), then G6b's plants: the bush and the fern at both sizes, the two flowers, and the two grass
+//!   clumps, which are the field's grass (a grass rule places them). G6b's rocks are environment-family props, not
+//!   field kinds, so they aren't here.
+//! - **The rules:** each tree kind a share of W1's forest density (one tree on a square `forest_spacing` a side,
+//!   on average), no two of a kind nearer than half that, and none within `TRUNK_CLEAR` (2 m) of an earlier
+//!   kind's tree, so no two stand inside each other; the cover under them, as clear of their trunks; and the grass
+//!   after every rule. All keep off the walks' corridors and the water as W1's scatter did. How dense the cover and
+//!   grass stand follows the preset's `grass_spacing`: the `budget` preset's 3 m is the densities below, `ci`'s 6 m
+//!   a quarter.
+//!
+//! Trees have no trunk: a species' spec names no trunk radius, and W1's trees collided with nothing, so the
+//! simulation half is the same either way.
+
+use sapphire_zone::foliage::{
+    Avoid, Cluster, FoliageDocument, FoliageKind, FoliageLayer, FoliageModel, FoliageRule, GrassRule,
+};
+
+use super::{BenchNature, NatureScale, WATER_CLEAR};
+use crate::bench::{asset_id, cover, trees};
+
+/// The document's file, in the part's output.
+pub const FOREST: &str = "forest.foliage.ron";
+
+/// The layer the forest's rules place on.
+const LAYER: &str = "forest";
+
+/// G6b's plants the forest places, by species and variant, each a rule's: plants a hundred square metres at the
+/// `budget` preset's density, and the closest two stand.
+const COVER: [(&str, &str, f32, f32); 6] = [
+    ("bush", "small", 1.0, 2.0),
+    ("bush", "large", 0.5, 3.0),
+    ("fern", "small", 3.0, 1.0),
+    ("fern", "large", 1.5, 1.5),
+    ("daisy", "clump", 2.0, 0.75),
+    ("starflower", "clump", 2.0, 0.75),
+];
+
+/// G6b's grass clumps, by species: clumps a square metre at the `budget` preset's density.
+const GRASS: [(&str, f32); 2] = [("meadow_grass", 0.25), ("tall_grass", 0.05)];
+
+/// The `grass_spacing` the densities above are for.
+const DENSITY_SPACING: f32 = 3.0;
+
+/// How far across the ground a tree keeps from another kind's, and the cover from every tree: no species' spec
+/// names a trunk radius, and 2 m clears the widest trunk the trees are drawn with.
+const TRUNK_CLEAR: f32 = 2.0;
+
+/// The forest block's foliage document at `scale`, the same on every cook.
+pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
+    let outlines = (nature.areas.iter().filter(|area| area.forest))
+        .map(|area| {
+            let land = area.land();
+            let ([x0, z0], [x1, z1]) = (land.min, land.max);
+            vec![[x0, z0], [x1, z0], [x1, z1], [x0, z1]]
+        })
+        .collect();
+    let corridors: Vec<String> =
+        nature.walks.iter().filter(|walk| walk.corridor).map(|walk| walk.name.clone()).collect();
+    let avoid = vec![
+        Avoid::Splines { names: corridors, distance: nature.corridor },
+        Avoid::Water { distance: WATER_CLEAR },
+    ];
+    let mut kinds = Vec::new();
+    let mut rules = Vec::new();
+    let tree_kinds: Vec<(String, String)> = (nature.trees.iter())
+        .flat_map(|kind| kind.ages.iter().map(|age| (kind.species.clone(), age.clone())))
+        .collect();
+    // One tree a square `forest_spacing` a side, shared by every kind.
+    let per_100m2 = 100.0 / (scale.forest_spacing * scale.forest_spacing * tree_kinds.len() as f32);
+    let tree_names: Vec<String> =
+        tree_kinds.iter().map(|(species, age)| format!("{species}_{age}")).collect();
+    let clear_of = |kinds: &[String]| {
+        let trees =
+            (!kinds.is_empty()).then(|| Avoid::Kinds { kinds: kinds.to_vec(), distance: TRUNK_CLEAR });
+        avoid.iter().cloned().chain(trees).collect::<Vec<_>>()
+    };
+    for (index, (species, age)) in tree_kinds.iter().enumerate() {
+        let name = tree_names[index].clone();
+        let mesh = asset_id(trees::PART, &format!("{species}/{species}_{age}.glb"));
+        kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Tree(mesh), trunk: None });
+        rules.push(FoliageRule {
+            name: name.clone(),
+            kind: name,
+            on: vec![LAYER.to_owned()],
+            per_100m2,
+            spacing: scale.forest_spacing / 2.0,
+            slope_degrees: [0.0, 35.0],
+            height: None,
+            cluster: None,
+            avoid: clear_of(&tree_names[..index]),
+            scale: [0.85, 1.15],
+            seed: index as u32,
+        });
+    }
+    let ratio = DENSITY_SPACING / scale.grass_spacing;
+    let density = ratio * ratio;
+    let cluster = Some(Cluster { scale: 24.0, contrast: 0.6 });
+    for (species, variant, per_100m2, spacing) in COVER {
+        let name = format!("{species}_{variant}");
+        let mesh = asset_id(cover::PART, &format!("{species}/{species}_{variant}.glb"));
+        kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Cover(mesh), trunk: None });
+        rules.push(FoliageRule {
+            name: name.clone(),
+            kind: name,
+            on: vec![LAYER.to_owned()],
+            per_100m2: per_100m2 * density,
+            spacing,
+            slope_degrees: [0.0, 40.0],
+            height: None,
+            cluster,
+            avoid: clear_of(&tree_names),
+            scale: [0.8, 1.25],
+            seed: 0,
+        });
+    }
+    let grass = GRASS
+        .into_iter()
+        .map(|(species, per_m2)| {
+            let name = format!("{species}_clump");
+            let mesh = asset_id(cover::PART, &format!("{species}/{name}.glb"));
+            kinds.push(FoliageKind { name: name.clone(), model: FoliageModel::Cover(mesh), trunk: None });
+            GrassRule {
+                name: name.clone(),
+                kind: name,
+                on: vec![LAYER.to_owned()],
+                per_m2: per_m2 * density,
+                slope_degrees: [0.0, 45.0],
+                height: None,
+                cluster,
+                avoid: avoid.clone(),
+                scale: [0.8, 1.3],
+                seed: 0,
+            }
+        })
+        .collect();
+    FoliageDocument {
+        kinds,
+        layers: vec![FoliageLayer { name: LAYER.to_owned(), outlines }],
+        rules,
+        grass,
+        strokes: Vec::new(),
+    }
+}

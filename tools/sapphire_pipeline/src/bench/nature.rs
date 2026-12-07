@@ -30,13 +30,16 @@
 //! - **Cell meshes** of the same land (`terrain/tile_<x>_<z>.glb`, an instance each, `tile_quads` a side): what
 //!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
 //!   ground of the area its middle stands in.
-//! - **The named areas** (`areas`): the forest block (1 km², grown with today's trees until G2b fills it), the
+//! - **The named areas** (`areas`): the forest block (1 km², its plants a foliage document's since G2b), the
 //!   coast, the cave, the valley and the frozen pond, each plain ground shaped as its row asks with a stone
 //!   marker at its middle: the placeholders later packages fill, each in its own pull request. The valley's
 //!   bowl holds mist (`fog_volumes`, M6 V2): ten fog volumes, more than any tier draws, so a frame's nearest
 //!   choose.
 //! - **Trees** (`trees`): the trees part's species at their ages (`bench/trees/`, by ID), instances on a jittered
-//!   grid, dense in the forest block and sparse over the meadow, clear of water, the clearing and the walks.
+//!   grid sparse over the meadow, clear of water, the clearing and the walks.
+//! - **The forest** (M6 G2b, [`forest`], `forest.foliage.ron`): the forest block's trees, G6b's cover and its
+//!   grass as a foliage document the zone names, which the scatter cook places in the block's cells and the
+//!   foliage field draws.
 //! - **Grass** (`grass`): one generated tuft of blades with W6's foliage stream (blades lit as the ground, by
 //!   `NormalTransfer::Up`), instanced on a jittered grid near the walks and about the clearing. G1a's scatter cook
 //!   takes this over.
@@ -91,6 +94,7 @@ use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_
 use crate::bake::foliage::{FoliageSettings, NormalTransfer};
 use crate::colliders::ColliderSettings;
 use crate::cook::Cook;
+use crate::foliage::FoliageDocumentSettings;
 use crate::gltf_writer::{Geometry, GltfWriter};
 use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
@@ -362,11 +366,8 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 .map(move |age| asset_id(super::trees::PART, &format!("{0}/{0}_{age}.glb", kind.species)))
         })
         .collect();
+    // The forest's are its foliage document's (M6 G2b, [`forest`]), which the scatter cook places.
     let mut trees = Vec::new();
-    for (index, area) in nature.areas.iter().enumerate().filter(|(_, area)| area.forest) {
-        let land = area.land();
-        trees.extend(scatter(land.min, land.max, scale.forest_spacing, 0x7472_0000 ^ index as u32, &open));
-    }
     trees.extend(
         scatter([-half_x, -half_z], [half_x, half_z], scale.meadow_spacing, 0x6d65_6164, &open)
             .into_iter()
@@ -491,7 +492,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
             .collect(),
         rooms: Vec::new(),
         weather_plan: Some(ZoneWeatherPlan { states: WEATHER.to_owned(), ..nature.weather_plan.clone() }),
-        foliage: None,
+        foliage: Some(asset_id(PART, forest::FOREST)),
         volumes: Vec::new(),
         terrain: Some(terrain_id),
         wind_volumes: Vec::new(),
@@ -516,6 +517,11 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         PROBES,
         document_bytes(&probe_grid(&nature.probe_grid, scale.probe_spacing, &terrain, &tree_instances)),
         ImportSettings::ProbeGrid(ProbeGridSettings::default()),
+    ));
+    sources.push(Source::asset(
+        forest::FOREST,
+        document_bytes(&forest::document(&nature, scale)),
+        ImportSettings::Foliage(FoliageDocumentSettings::default()),
     ));
     sources.push(Source::asset(ZONE, document_bytes(&zone), ImportSettings::Zone(ZoneSettings::default())));
     Ok(sources)
@@ -1086,6 +1092,8 @@ fn scatter(
 fn from_polyline(at: [f32; 2], points: &[[f32; 2]]) -> f32 {
     points.windows(2).map(|leg| segment(at, leg[0], leg[1]).1).fold(f32::MAX, f32::min)
 }
+
+pub mod forest;
 
 #[cfg(test)]
 mod tests;

@@ -941,9 +941,10 @@ mod tests {
     }
 
     /// The devices' walk is `counted-streaming`'s, paced as it is, under the `ci` district's pool on the phone
-    /// tiers alone: 27 MiB, the smallest whole MiB that holds the views' worst ask of 27,854,725 bytes and the
-    /// 27,882,552 its phone tree holds whole (tests/counts/district-ci.txt's `texture pool bytes` on the
-    /// phones), the orchestrator's ruling (M5 Z2; 28 MiB before M6 K4's control fold).
+    /// tiers alone: 27 MiB, the smallest whole MiB that holds the views' worst ask (28,029,525 bytes since M6
+    /// A21's eye atlas, tests/counts/district-ci.txt's `streamed texture bytes` on the phones) and the 28,057,912
+    /// its phone tree holds whole (`texture pool bytes`), the orchestrator's ruling (M5 Z2; 28 MiB before M6 K4's
+    /// control fold).
     #[test]
     fn the_devices_walk_counted_streamings_walk_under_half_the_ci_districts_textures() {
         let manifest = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
@@ -953,16 +954,19 @@ mod tests {
         assert_eq!(device.devices, ["ios-sim", "android"]);
         assert!(manifest.devices.iter().all(|device| device.preset == "ci"));
         let table = include_str!("../../../../tests/counts/district-ci.txt");
-        for tier in ["mobile-high", "mobile-low"] {
-            let whole: u64 = table
+        let worst = |tier: &str, row: &str| -> u64 {
+            table
                 .lines()
-                .find(|line| line.starts_with(&format!("{tier}-dusk | texture pool bytes |")))
+                .find(|line| line.starts_with(&format!("{tier}-dusk | {row} |")))
                 .and_then(|line| line.split(" worst ").nth(1)?.split_whitespace().next()?.parse().ok())
-                .expect("the ci walk's whole textures on the phone");
+                .unwrap_or_else(|| panic!("{tier}: the ci walk's {row}"))
+        };
+        for tier in ["mobile-high", "mobile-low"] {
+            let (ask, whole) = (worst(tier, "streamed texture bytes"), worst(tier, "texture pool bytes"));
             let pool: u64 = device.tier_args[tier][1].parse().unwrap();
             assert_eq!(device.tier_args[tier][0], "--texture-pool");
             assert_eq!(pool, 27, "{tier}: the device rows' pool");
-            assert!(pool << 20 >= 27_854_725, "{tier}: it holds the views' worst ask");
+            assert!(pool << 20 >= ask, "{tier}: it holds the views' worst ask");
             assert_eq!(whole >> 20, pool - 1, "{tier}: within a MiB of the whole");
             assert_eq!(device.pace(tier), counted.pace(tier), "{tier}: paced as the batch's walk");
         }

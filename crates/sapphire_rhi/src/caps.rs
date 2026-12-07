@@ -78,6 +78,8 @@ pub struct GpuCaps {
     pub multi_draw_indirect_count: bool,
     /// Non-uniformly indexed, partially bound texture arrays (bindless materials).
     pub binding_arrays: bool,
+    /// 16-bit floats in shaders (`SHADER_F16`), so the renderer may build programs in half (M6 P7). A software
+    /// rasterizer (lavapipe, WARP) reports none, whatever its adapter has: half precision is a GPU's.
     pub shader_f16: bool,
     /// [`wgpu::PipelineCache`] is supported (Vulkan only in wgpu 30).
     pub pipeline_cache: bool,

@@ -32,7 +32,8 @@ pub struct GpuContextDesc {
     /// keeps its own depth (M6 F5).
     pub without_depth_stencil: bool,
     /// Creates the device without `shader_f16` ([`GpuCaps::shader_f16`]) where the adapter has it, so a test tries
-    /// what a device without 16-bit floats in shaders builds (M6 P7: WARP and lavapipe may lack them) on any device.
+    /// what a device without 16-bit floats in shaders builds (M6 P7; a software rasterizer never takes them) on any
+    /// device.
     pub without_shader_f16: bool,
 }
 
@@ -213,7 +214,7 @@ fn open_device(
         }
         caps.cube_array_textures &= !context.without_cube_arrays;
         caps.depth32float_stencil8 &= !context.without_depth_stencil;
-        if context.without_shader_f16 {
+        if context.without_shader_f16 || !takes_half_precision(caps.adapter.device_type) {
             caps.features.remove(wgpu::Features::SHADER_F16);
             caps.shader_f16 = false;
         }
@@ -256,6 +257,14 @@ fn rejection_reason(
         reason = Some(format!("limit {name}: engine needs {needed}, adapter has {available}"));
     });
     reason
+}
+
+/// Whether a device of this kind is given `shader_f16`, so the renderer may build programs in half (M6 P7). A
+/// software rasterizer (lavapipe, WARP) isn't: it has no half-rate arithmetic for half precision to win, and
+/// lavapipe's LLVM back end crashed building the edge upscale's half program (line 33's CI, 2026-12-07), so half
+/// precision is a GPU's and CI's backends build every program in full.
+fn takes_half_precision(device_type: DeviceType) -> bool {
+    device_type != DeviceType::Cpu
 }
 
 /// High-performance preference: lower ranks are tried first.
@@ -328,6 +337,16 @@ mod tests {
             types,
             [DeviceType::DiscreteGpu, DeviceType::IntegratedGpu, DeviceType::Other, DeviceType::Cpu]
         );
+    }
+
+    #[test]
+    fn only_a_gpu_takes_half_precision() {
+        for device_type in
+            [DeviceType::DiscreteGpu, DeviceType::IntegratedGpu, DeviceType::VirtualGpu, DeviceType::Other]
+        {
+            assert!(takes_half_precision(device_type), "{device_type:?}");
+        }
+        assert!(!takes_half_precision(DeviceType::Cpu), "a software rasterizer builds in full");
     }
 
     /// Needs a GPU. Run with `cargo test -p sapphire_rhi -- --ignored`.

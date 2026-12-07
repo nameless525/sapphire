@@ -2386,7 +2386,8 @@ impl MeshModules {
             | Program::VfxDistortion
             | Program::Ui
             | Program::Measure
-            | Program::Precipitation => unreachable!("not a mesh program"),
+            | Program::Precipitation
+            | Program::Water => unreachable!("not a mesh program"),
         }
     }
 

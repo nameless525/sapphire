@@ -103,6 +103,7 @@ use crate::warm_up::{
     Done as WarmUpDone, Job as WarmUpJob, WarmUpProgress, WarmUpRequest, WarmUpStats, WarmUps,
     Warmed as WarmedParts,
 };
+use crate::water::{Water, WaterHandle, WaterLook, WaterMaker, WaterSettings, WaterStats, WaterSurface};
 use crate::wind::{GpuWind, WindSettings};
 use crate::{CameraData, FramePacket, InstanceId, LOG_TARGET, MeshHandle};
 
@@ -283,6 +284,9 @@ pub struct RenderSettings {
     /// How much rain and snow fall (M6 W6, the [`precipitation`](crate::precipitation) module): drops a layer
     /// draws at its full density, and whether rain splashes.
     pub precipitation: PrecipitationSettings,
+    /// The water's surface (M6 W3b, the [`water`](crate::water) module): whether it reads the scene's depth,
+    /// what it reflects, its ripple layers, sparkles and bed band. Nothing of it is built without a body.
+    pub water: WaterSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -494,6 +498,7 @@ impl Default for RenderSettings {
             foliage: FoliageSettings::default(),
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
+            water: WaterSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -539,6 +544,7 @@ impl RenderSettings {
         }
         self.post_effects.validate()?;
         self.foliage.validate()?;
+        self.water.validate()?;
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
         self.inset.validate()?;
@@ -668,6 +674,12 @@ pub enum RenderError {
     /// is the caller's choice.
     #[error("the shadow {map} would be {width} × {height} texels, past this device's {limit} a side")]
     ShadowMapTooLarge { map: &'static str, width: u32, height: u32, limit: u32 },
+    /// A water surface given to [`Renderer::upload_water`] whose parts don't agree.
+    #[error("invalid water surface: {0}")]
+    InvalidWater(&'static str),
+    /// A renderer holds at most [`water::MAX_BODIES`](crate::water::MAX_BODIES) water bodies at once.
+    #[error("the renderer holds at most {0} water bodies")]
+    WaterBodies(usize),
     /// The GPU device was lost before or while the renderer was made
     /// ([`GpuContext::is_lost`]): what it built is dead. Recover as `GpuContext`'s docs say.
     #[error("the GPU device was lost")]
@@ -847,6 +859,8 @@ pub struct RenderStats {
     pub skinning: SkinningStats,
     /// The sky's layers and its cube.
     pub sky: SkyStats,
+    /// The water surface's bodies, draws, pixels and bytes (M6 W3b).
+    pub water: WaterStats,
     /// Times new shader sources rebuilt pipelines since the renderer was created
     /// ([`Renderer::request_shader_sources`], [`Renderer::set_shader_sources`]).
     pub shader_rebuilds: u32,
@@ -1080,6 +1094,8 @@ pub struct Renderer {
     fog_cards: FogCards,
     /// The frame's effects: nothing until a frame has some.
     vfx: Vfx,
+    /// The water surface (M6 W3b): its bodies, and its pipelines once a body or a load asked for them.
+    water: Box<Water>,
     /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials.
     scene_bind_groups: [wgpu::BindGroup; MESH_FAMILIES.len()],
     /// Skinned and morphed instances' outputs and the pass that writes them.
@@ -1140,7 +1156,8 @@ pub struct Renderer {
     edited_shaders: bool,
     /// The last [`Self::prepare`] found the device lost: frames record nothing (QA-001).
     device_lost: bool,
-    stats: RenderStats,
+    /// Boxed with the water's counters (M6 W3b), to keep the renderer small enough to move.
+    stats: Box<RenderStats>,
     /// Stores the main pass's depth so a test can read it back.
     #[cfg(test)]
     pub(crate) readable_depth: bool,
@@ -1391,6 +1408,18 @@ impl Renderer {
             settings.distortion,
             builds,
         );
+        let water = Water::new(WaterMaker {
+            device: &device,
+            frame_layout: layouts.frame(FrameGroup::World),
+            view_layout: &layouts.view,
+            material_layout: &layouts.materials[MaterialFamily::Water.index()],
+            samples: settings.msaa.sample_count(),
+            depth_format,
+            builds,
+            settings: settings.water,
+            prepass: settings.temporal,
+            shadows: settings.shadows.as_ref().map(ShadowSettings::constants),
+        });
         // Every view at a stride of `min_uniform_buffer_offset_alignment`, each bound by offset:
         // the main camera, then the sky cube's faces, then the shadow cascades and character
         // maps (M1 R4), then the insets (M3 U6).
@@ -1525,6 +1554,7 @@ impl Renderer {
             view_cull: Box::default(),
             fog_cards,
             vfx,
+            water: Box::new(water),
             scene_bind_groups,
             skinning,
             post,
@@ -1554,10 +1584,10 @@ impl Renderer {
             fence: FrameFence::default(),
             mip_streaming,
             warned_stale_mesh: false,
-            stats: RenderStats {
+            stats: Box::new(RenderStats {
                 temporal: TemporalStats { enabled: settings.temporal, ..TemporalStats::default() },
                 ..RenderStats::default()
-            },
+            }),
             #[cfg(test)]
             readable_depth: false,
         };
@@ -2639,6 +2669,8 @@ impl Renderer {
             // Only those built so far: the plainest sky's, and the variants of materials drawn
             // since.
             sky: has(Program::Sky).then(|| self.sky.rebuild()),
+            // None before the first body or a load with water.
+            water: has(Program::Water).then(|| self.water.rebuild()).flatten(),
             // Only those built so far: the variants built ahead and those frames drew.
             post: has(Program::Post).then(|| self.post.rebuild()),
             temporal: has(Program::Temporal)
@@ -2690,6 +2722,7 @@ impl Renderer {
             sources: self.stats.shader_rebuilds,
             mesh: (self.pipelines.generation(), self.pipelines.count()),
             sky: self.sky.pipelines_built(),
+            water: self.water.pipelines_built(),
             post: self.post.pipelines_built(),
             skinning: self.skinning.built(),
             shadows: self.shadows.pipelines_built(),
@@ -2761,6 +2794,7 @@ impl Renderer {
         let Rebuilt {
             mesh,
             sky,
+            water,
             post,
             temporal,
             clusters,
@@ -2776,6 +2810,9 @@ impl Renderer {
             unseen,
             update,
         } = rebuilt;
+        if let Some(water) = water {
+            self.water.set_pipelines(water);
+        }
         if let Some(mesh) = mesh {
             self.pipelines = mesh;
         }
@@ -3058,6 +3095,7 @@ impl Renderer {
             ),
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
             sky: self.sky.warm(&inventory.sky, &self.materials, on),
+            water: inventory.water.then(|| self.water.warm(on)).flatten(),
             debug_draw,
             precipitation,
         }
@@ -3095,9 +3133,13 @@ impl Renderer {
             vfx,
             ui,
             sky,
+            water,
             debug_draw,
             precipitation,
         } = warmed;
+        if let Some(pipelines) = water {
+            self.water.adopt(pipelines);
+        }
         if let Some(casters) = shadows {
             self.shadows.adopt_casters(casters);
         }
@@ -3209,6 +3251,9 @@ impl Renderer {
             }
             for &material in &inventory.sky {
                 renderer.sky.prewarm(material, &renderer.materials, on);
+            }
+            if inventory.water {
+                renderer.water.build(&renderer.shaders, on);
             }
             if inventory.fades {
                 renderer.prepare_fades();
@@ -3867,6 +3912,8 @@ impl Renderer {
         // Unjittered: velocity and reprojection compare the camera's motion alone. After a cut
         // the camera counts as unmoved.
         let clip_from_world = camera.proj * camera.view;
+        // The water's bodies that draw, and their uniforms from their materials' blocks (M6 W3b).
+        self.water.prepare(Some((camera.position, clip_from_world, size)), &self.materials, &self.queue);
         let before = self.previous_clip_from_world.replace(clip_from_world);
         self.recorded = Some(RecordedFrame { previous_clip_from_world: before });
         let previous_clip_from_world = match before {
@@ -3963,6 +4010,7 @@ impl Renderer {
             ref view_cull,
             ref mut fog_cards,
             ref mut vfx,
+            ref mut water,
             ref scene_bind_groups,
             ref layouts,
             ref device,
@@ -4521,6 +4569,8 @@ impl Renderer {
         let card_depth_fade = fog_cards.depth_fade();
         let (card_draws, card_groups) = fog_cards.split_for_record();
         let card_depth = (card_depth_fade && !card_draws.is_empty()).then_some(targets.depth);
+        // The water reads the same depth for its thickness where its tier does (M6 W3b).
+        let water_depth = (water.reads_depth() && water.draws()).then_some(targets.depth);
         let mut main = graph
             .add_pass(MAIN_PASS)
             .weight(pass_weight::SCENE)
@@ -4536,8 +4586,8 @@ impl Renderer {
         if let Some(msaa_color) = msaa_color {
             main = main.write(msaa_color);
         }
-        if let Some(card_depth) = card_depth.filter(|_| depth.is_some()) {
-            main = main.read(card_depth);
+        if let Some(sampled) = card_depth.or(water_depth).filter(|_| depth.is_some()) {
+            main = main.read(sampled);
         }
         main.record(move |ctx| {
             // Fog cards' scene group, with the depth they fade against where they read the
@@ -4562,7 +4612,12 @@ impl Renderer {
             // sample a texture while a pass writes any aspect of it. The two are timed as one, the start's
             // timestamp on the first and the end's on the second.
             let cards_apart = card_depth.is_some() && depth.is_none() && !card_draws.is_empty();
-            let timestamps = ctx.timestamp_writes().map(|writes| match cards_apart {
+            // So does the water where it samples that depth, and the cards then follow it there, over it.
+            let water_draw =
+                water.split_for_record(water_depth.map(|depth| ctx.view(depth)), material_records);
+            let water_apart = water_draw.is_some() && water_depth.is_some() && depth.is_none();
+            let apart = cards_apart || water_apart;
+            let timestamps = ctx.timestamp_writes().map(|writes| match apart {
                 true => {
                     let end = wgpu::RenderPassTimestampWrites {
                         beginning_of_pass_write_index: None,
@@ -4621,6 +4676,15 @@ impl Renderer {
                 }
             });
             let decals = decals.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
+            // The water binds its own groups 0, 2 and 3 and index buffer, then the view's again.
+            let water_frame = groups.frame.get(FrameGroup::World);
+            let water = water_draw.as_ref().map(|draw| {
+                move |pass: &mut wgpu::RenderPass<'_>| {
+                    counter.add(&draw.draw(pass, water_frame));
+                    bind(pass);
+                }
+            });
+            let water = water.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
             draw_main_pass_with_decals(
                 &mut pass,
                 &pipeline,
@@ -4628,10 +4692,10 @@ impl Renderer {
                 groups,
                 Some(&sky),
                 decals,
-                (!cards_apart).then_some(cards),
+                MainPassLast { water: water.filter(|_| !apart), cards: (!apart).then_some(cards) },
                 |_| true,
             );
-            if cards_apart {
+            if apart {
                 drop(pass);
                 pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: labels.then_some("main pass fog cards"),
@@ -4650,6 +4714,9 @@ impl Renderer {
                     ..Default::default()
                 });
                 bind(&mut pass);
+                if let Some(water) = water {
+                    water(&mut pass);
+                }
                 draw_cards(&mut pass, &pipeline, &view_draws, groups, &mut Bound::default(), cards);
             }
             // Effects after everything: their mask, and without temporal AA their light.
@@ -5175,13 +5242,14 @@ impl Renderer {
             environment_pipelines: self.pipelines.built(MaterialFamily::Environment),
             foliage_pipelines: self.pipelines.built(MaterialFamily::Foliage),
             sky: self.sky.stats(),
+            water: self.water.stats(),
             fog: FogStats { card_pipelines: self.pipelines.built(MaterialFamily::FogCard), ..self.stats.fog },
             ambient: self.ambient.stats(),
             vfx: self.vfx.stats(),
             passes: self.counts.read(),
             state_changes: self.counts.read_changes(),
             half_precision: HalfPrecision::of(self.post.half_upscale(), self.pipelines.half_character()),
-            ..self.stats
+            ..*self.stats
         }
     }
 
@@ -5226,6 +5294,32 @@ impl Renderer {
         profiling::scope!("Renderer::upload_reflection_probes");
         let handle = self.ambient.upload_probes(&self.queue, probes)?;
         Ok(handle)
+    }
+
+    /// Uploads a water body's surface (M6 W3b, the [`water`](crate::water) module), drawn with `look` from the next
+    /// frame, if it's shown. The first body builds the water's two pipelines, unless a load declared water
+    /// ([`PipelineInventory::water`](crate::PipelineInventory)), and uploads the renderer's own water material.
+    /// Fails if the surface's parts disagree or the renderer holds [`MAX_BODIES`](crate::water::MAX_BODIES).
+    pub fn upload_water(
+        &mut self,
+        surface: WaterSurface<'_>,
+        look: WaterLook,
+    ) -> Result<WaterHandle, RenderError> {
+        profiling::scope!("Renderer::upload_water");
+        self.checked_build(|renderer| {
+            let materials = (&renderer.queue, &mut renderer.materials, &renderer.layouts.materials[..]);
+            renderer.water.upload(surface, look, materials, &renderer.shaders)
+        })
+    }
+
+    /// Sets how an uploaded water body draws, from the next frame.
+    pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
+        self.water.set_look(handle, look);
+    }
+
+    /// Lets go of a water body: it draws no more. Says whether `handle` named one.
+    pub fn free_water(&mut self, handle: WaterHandle) -> bool {
+        self.water.free(handle)
     }
 
     /// Lets go of uploaded reflection probes, hiding them first if they're shown.
@@ -5638,7 +5732,16 @@ pub(crate) fn draw_main_pass<'p>(
     cards: Option<(&wgpu::BindGroup, &[DrawRef])>,
     instance: impl Fn(Pick) -> bool + Copy,
 ) {
-    draw_main_pass_with_decals(pass, pipeline, draws, groups, sky, None, cards, instance);
+    draw_main_pass_with_decals(
+        pass,
+        pipeline,
+        draws,
+        groups,
+        sky,
+        None,
+        MainPassLast { water: None, cards },
+        instance,
+    );
 }
 
 /// [`draw_main_pass`], with the frame's ground decals (M5 L7) drawn through `decals` right after the
@@ -5650,8 +5753,11 @@ pub(crate) fn draw_main_pass<'p>(
 /// twins and the pass loads the scene prepass's depth, everything draws in the same order: where draws or
 /// triangles tie at a pixel's depth, the first that passes `Equal` sets the stencil's tie bit and keeps the
 /// pixel (M6 F5), as the first that passed `Greater` did. Decals, eyes through hair, the sky, transparent
-/// surfaces and fog cards, which write no depth, draw as before. The pass's own (`instance` takes every
-/// slot).
+/// surfaces, the water and fog cards, which write no depth, draw as before. The pass's own (`instance` takes
+/// every slot).
+///
+/// `last` draws after the transparent surfaces: the water (M6 W3b), which binds its own groups, then the fog
+/// cards.
 #[expect(clippy::too_many_arguments, reason = "the pass's shared state, then what draws in it")]
 pub(crate) fn draw_main_pass_with_decals<'p>(
     pass: &mut wgpu::RenderPass<'_>,
@@ -5660,9 +5766,10 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
     groups: MeshGroups<'_>,
     sky: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>,
     decals: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>,
-    cards: Option<(&wgpu::BindGroup, &[DrawRef])>,
+    last: MainPassLast<'_>,
     instance: impl Fn(Pick) -> bool + Copy,
 ) {
+    let MainPassLast { water, cards } = last;
     let mut bound = Bound::default();
     for variant in SurfaceVariant::DEPTH_WRITING {
         draw_main(pass, pipeline, draws, groups, &mut bound, variant, DrawSet::Surfaces, instance);
@@ -5688,9 +5795,20 @@ pub(crate) fn draw_main_pass_with_decals<'p>(
         let set = DrawSet::Surfaces;
         draw_main(pass, pipeline, draws, groups, &mut bound, variant, set, instance);
     }
+    if let Some(water) = water {
+        water(pass);
+        bound = Bound::default();
+    }
     if let Some(cards) = cards {
         draw_cards(pass, pipeline, draws, groups, &mut bound, cards);
     }
+}
+
+/// What the main pass draws last, after its transparent surfaces ([`draw_main_pass_with_decals`]): the water,
+/// then the fog cards with their scene group.
+pub(crate) struct MainPassLast<'a> {
+    pub water: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
+    pub cards: Option<(&'a wgpu::BindGroup, &'a [DrawRef])>,
 }
 
 /// The fog cards, back to front in `order`, with their scene group `group`, which holds the depth they fade

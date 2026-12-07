@@ -347,18 +347,19 @@ struct WaterParams {
     middle: vec4<f32>,
     // rgb: the deep band; a: the bands' edge width, metres.
     deep: vec4<f32>,
-    // x: the clear depth; y: the band map's depth; z: its row; w: 0.
+    // x: the clear depth; y: the band map's depth; z: its row; w: the highlight's size (a multiple of the roughness).
     depths: vec4<f32>,
     // rgb: the foam; a: its width, metres.
     foam: vec4<f32>,
     // x: the foam's softness; y: the ripples' strength; z: the roughness; w: the reflection.
     surface: vec4<f32>,
-    // x, y: the two ripple layers' sizes, metres.
+    // x, y: the two ripple layers' sizes, metres; z: the highlight's intensity; w: its steps (0 smooth).
     ripple_sizes: vec4<f32>,
     // xy: the first layer's drift, zw: the second's, in repeats a second, whole cycles an hour.
     ripple_scroll: vec4<f32>,
     // x: the sparkles' size, metres; y: their threshold; z: their intensity.
     sparkles: vec4<f32>,
+    // x: the texture flags; y: the highlight's colour, RGBA8 unorm.
     modes: vec4<u32>,
     swizzles: vec4<u32>,
 }

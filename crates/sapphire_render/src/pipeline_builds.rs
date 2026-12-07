@@ -60,6 +60,8 @@ pub enum PipelineFamily {
     /// name sheets.
     EffectSheets,
     Sky,
+    /// The water surface (M6 W3b): its surface and underside, built only for a load with water.
+    Water,
     Ui,
     /// An inset's resolve (M3 U6): its meshes draw through [`Self::Mesh`].
     Inset,
@@ -87,6 +89,7 @@ impl PipelineFamily {
             Self::Distortion => "distortion",
             Self::EffectSheets => "effect-sheets",
             Self::Sky => "sky",
+            Self::Water => "water",
             Self::Ui => "ui",
             Self::Inset => "inset",
             Self::Focus => "focus",
@@ -218,6 +221,9 @@ pub struct PipelineInventory {
     pub focus: bool,
     /// The sky materials it draws, uploaded by the time they're listed.
     pub sky: Vec<MaterialHandle>,
+    /// Water bodies are uploaded after this (a zone's, M6 W3b): the water's two pipelines, so that their upload
+    /// builds nothing.
+    pub water: bool,
     /// A probe grid arrives after this (a zone's, M3 C1): the ambient pass's pipelines, and the environment
     /// and foliage surfaces with the grid's constants on, so that its arrival builds nothing.
     pub probe_grid: bool,
@@ -247,8 +253,8 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky`, `ambient` and `precipitation` as a miss names
-    /// them, and `fades`, `wet` and `debug`.
+    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient` and `precipitation` as a
+    /// miss names them, and `fades`, `wet` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -263,6 +269,7 @@ impl PipelineInventory {
             (PipelineFamily::Inset.name(), self.insets),
             (PipelineFamily::Focus.name(), self.focus),
             (PipelineFamily::Sky.name(), !self.sky.is_empty()),
+            (PipelineFamily::Water.name(), self.water),
             (PipelineFamily::Ambient.name(), self.probe_grid || self.reflection_probes),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
@@ -289,6 +296,7 @@ impl PipelineInventory {
             "inset" => self.insets = false,
             "focus" => self.focus = false,
             "sky" => self.sky.clear(),
+            "water" => self.water = false,
             "ambient" => {
                 self.probe_grid = false;
                 self.reflection_probes = false;
@@ -321,6 +329,7 @@ impl PipelineInventory {
             insets,
             focus,
             sky,
+            water,
             probe_grid,
             reflection_probes,
             wet_surfaces,
@@ -345,6 +354,7 @@ impl PipelineInventory {
                 self.sky.push(*material);
             }
         }
+        self.water |= water;
         self.probe_grid |= probe_grid;
         self.reflection_probes |= reflection_probes;
         self.wet_surfaces |= wet_surfaces;

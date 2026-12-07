@@ -1,0 +1,628 @@
+//! The water surface's tests that need a GPU (M6 W3b): its depth bands and alpha match the CPU model
+//! (`sapphire_assets::material::band_color` and `depth_alpha`) within 0.02, its foam lies along the shore and
+//! nowhere past its width, its sparkles' light holds within 1% as the view turns by a quarter of a pixel, its
+//! underside draws only from below, a renderer without water builds no water pipeline (and one that declared
+//! water builds nothing when a body comes), a body draws on every shipped tier, and where the main pass loads the
+//! scene prepass's depth (M6 F5) it draws in the fog cards' pass, the same as with the main pass's own, and an
+//! opaque wall standing in it meets the water where the scene's depth says, within 0.03 of the model. Run with
+//! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
+//!
+//! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
+//! only the light the test reads.
+
+use std::sync::Arc;
+
+use glam::{Mat4, Vec3};
+use sapphire_assets::material::{
+    DepthBands, EnvironmentMaterial, Foam, Material, MaterialDocument, Sparkles, WaterMaterial, band_color,
+    depth_alpha,
+};
+use sapphire_assets::mesh::{
+    MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
+};
+use sapphire_assets::texture::Swizzle;
+use sapphire_render::graph::{FrameGraph, GraphExecutor};
+use sapphire_render::quality::TierTable;
+use sapphire_render::{
+    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
+    MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings,
+    RenderStats, Renderer, SkyGradient, ToneCurve, ViewData, Vignette, WaterHandle, WaterInfo, WaterLook,
+    WaterSurface,
+};
+use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const SIDE: u32 = 128;
+const FOV: f32 = 0.9;
+/// The lake's half side, metres: a square of four strips one metre wide, each its own depth and shore.
+const HALF: f32 = 2.0;
+
+fn passthrough() -> PostParams {
+    PostParams {
+        exposure: 0.0,
+        bloom: BloomParams { intensity: 0.0, ..BloomParams::default() },
+        tone_curve: ToneCurve {
+            linear_start: 0.001,
+            linear_length: 0.99,
+            black_tightness: 1.0,
+            ..ToneCurve::default()
+        },
+        grade_a: ColorGrade::NEUTRAL,
+        grade_b: ColorGrade::NEUTRAL,
+        grade_blend: 0.0,
+        filter_strength: 1.0,
+        vignette: Vignette { intensity: 0.0, ..Vignette::default() },
+        ..PostParams::default()
+    }
+}
+
+fn srgb_to_linear(value: u8) -> f32 {
+    let c = f32::from(value) / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// No MSAA or temporal AA: a single frame shows all of it.
+fn settings() -> RenderSettings {
+    RenderSettings { msaa: Msaa::Off, ..RenderSettings::default() }
+}
+
+/// A flat, still water material: no ripples, no reflection, no sparkles and no foam, so what's drawn is the band
+/// times its alpha.
+fn still() -> WaterMaterial {
+    WaterMaterial {
+        ripple_strength: 0.0,
+        reflection: 0.0,
+        foam: Foam { width: 0.0, ..Foam::default() },
+        sparkles: Sparkles { intensity: 0.0, ..Sparkles::default() },
+        ..WaterMaterial::default()
+    }
+}
+
+/// The lake's mesh: a square `HALF` metres from its middle to each side at height 0, cut into `cuts` squares a
+/// side, counter-clockwise from above; and its info texture, a texel a metre, whose columns (along x) hold
+/// `strips`' depth and shore bytes.
+struct Lake {
+    vertices: Vec<[f32; 5]>,
+    indices: Vec<u32>,
+    texels: Vec<[u8; 4]>,
+}
+
+impl Lake {
+    fn new(strips: [(u8, u8); 4], cuts: u32) -> Self {
+        let mut vertices = Vec::new();
+        for j in 0..=cuts {
+            for i in 0..=cuts {
+                let (u, v) = (i as f32 / cuts as f32, j as f32 / cuts as f32);
+                vertices.push([-HALF + 2.0 * HALF * u, 0.0, -HALF + 2.0 * HALF * v, u, v]);
+            }
+        }
+        let mut indices = Vec::new();
+        let at = |i: u32, j: u32| j * (cuts + 1) + i;
+        for j in 0..cuts {
+            for i in 0..cuts {
+                // Counter-clockwise seen from above (+y), x to the right and z toward the viewer.
+                let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                indices.extend([a, d, c, a, c, b]);
+            }
+        }
+        let side = (2.0 * HALF) as usize;
+        let texels = (0..side * side).map(|index| {
+            let (depth, shore) = strips[index % side];
+            [depth, shore, 128, 128]
+        });
+        Self { vertices, indices, texels: texels.collect() }
+    }
+
+    fn surface(&self) -> WaterSurface<'_> {
+        let side = (2.0 * HALF) as u32;
+        WaterSurface {
+            vertices: &self.vertices,
+            indices: &self.indices,
+            bounds: (Vec3::new(-HALF, 0.0, -HALF), Vec3::new(HALF, 0.0, HALF)),
+            info: WaterInfo {
+                origin: [-HALF, -HALF],
+                texel: 1.0,
+                width: side,
+                height: side,
+                texels: &self.texels,
+            },
+        }
+    }
+
+    /// The middle of strip `index`, on the surface.
+    fn strip(index: usize) -> Vec3 {
+        Vec3::new(-HALF + 0.5 + index as f32, 0.0, 0.0)
+    }
+}
+
+/// Deep everywhere, far from any shore.
+const OPEN: [(u8, u8); 4] = [(40, 200); 4];
+
+#[derive(Clone, Copy)]
+struct Light {
+    /// The hemisphere's colour, sky and ground alike.
+    ambient: f32,
+    sky: Vec3,
+    key: f32,
+    key_direction: Vec3,
+}
+
+/// The hemisphere at 1 and nothing else: what's drawn is the band times its alpha.
+const AMBIENT: Light = Light { ambient: 1.0, sky: Vec3::ZERO, key: 0.0, key_direction: Vec3::NEG_Y };
+
+struct Frame {
+    pixels: Vec<[u8; 4]>,
+    camera: CameraData,
+    stats: RenderStats,
+}
+
+impl Frame {
+    fn at(&self, point: Vec3) -> Vec3 {
+        let ndc = (self.camera.proj * self.camera.view).project_point3(point);
+        let (x, y) = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
+        let pixel = self.pixels[(y as u32 * SIDE + x as u32) as usize];
+        Vec3::new(srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]), srgb_to_linear(pixel[2]))
+    }
+
+    /// The frame's light: every pixel's channels, linear, summed.
+    fn light(&self) -> f64 {
+        let channels = self.pixels.iter().flat_map(|pixel| pixel[..3].iter().copied());
+        channels.map(|value| f64::from(srgb_to_linear(value))).sum()
+    }
+
+    /// Pixels with anything drawn.
+    fn covered(&self) -> usize {
+        self.pixels.iter().filter(|pixel| pixel[..3].iter().any(|&value| value > 2)).count()
+    }
+}
+
+struct Harness {
+    gpu: Arc<GpuContext>,
+    renderer: Renderer,
+    graph: GraphExecutor,
+    packets: FramePacketRing,
+    target: wgpu::Texture,
+    camera: CameraData,
+    light: Light,
+    time: f64,
+    /// Opaque instances added with the next frame.
+    added: Vec<MeshInstance>,
+}
+
+impl Harness {
+    fn new(settings: RenderSettings, light: Light) -> Self {
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+        Self::on(gpu, settings, light)
+    }
+
+    fn on(gpu: Arc<GpuContext>, settings: RenderSettings, light: Light) -> Self {
+        let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+        let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self {
+            gpu,
+            renderer,
+            graph: GraphExecutor::new(),
+            packets: FramePacketRing::new(),
+            target,
+            // Straight down over the lake's middle, x to the right.
+            camera: CameraData::look_at(Vec3::new(0.0, 6.0, 0.0), Vec3::ZERO, Vec3::NEG_Z, FOV, 1.0, 0.05),
+            light,
+            time: 0.0,
+            added: Vec::new(),
+        }
+    }
+
+    fn material<D: MaterialDocument>(&mut self, document: &D) -> MaterialHandle {
+        let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
+        let bytes = Material::from_document(document, &swizzles).expect("valid").to_cooked().expect("cook");
+        self.renderer.upload_material(Material::read(&bytes).expect("read"), |_| None).expect("upload")
+    }
+
+    fn lake(&mut self, lake: &Lake, material: Option<MaterialHandle>) -> WaterHandle {
+        let look = WaterLook { material, probe: None, shore_margin: 0.0, shown: true };
+        self.renderer.upload_water(lake.surface(), look).expect("a body")
+    }
+
+    fn draw(&mut self) {
+        let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        let packet = self.packets.begin();
+        packet.views.push(ViewData::new(self.camera));
+        packet.sun = DirectionalLight {
+            direction: self.light.key_direction,
+            color: Vec3::ONE,
+            intensity: self.light.key,
+        };
+        packet.sky = SkyGradient { zenith: self.light.sky, horizon: self.light.sky, ground: self.light.sky };
+        let ambient = Vec3::splat(self.light.ambient);
+        packet.ambient = AmbientLight { sky: ambient, ground: ambient, intensity: 1.0 };
+        packet.time_seconds = self.time;
+        packet.post = passthrough();
+        packet.instances.changed.append(&mut self.added);
+        self.renderer.prepare(&self.gpu, self.packets.current());
+        let view = self.target.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        self.renderer.record(&mut graph, target).expect("a view and a target");
+        self.graph.execute(&self.gpu, graph).expect("a valid graph");
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    fn settle(&mut self, frames: u32) -> Frame {
+        for _ in 0..frames {
+            self.draw();
+        }
+        Frame { pixels: self.read_back(), camera: self.camera, stats: self.renderer.stats() }
+    }
+
+    /// Stands an opaque wall in the lake: a quad facing +z at `z`, `half_width` from x = 0 each way, from `bottom`
+    /// to `top`, drawn with the default environment material.
+    fn wall(&mut self, z: f32, half_width: f32, (bottom, top): (f32, f32)) {
+        let corner = |x: f32, y: f32| Vertex {
+            position: [x, y, z],
+            normal: [0.0, 0.0, 1.0],
+            outline_normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            color: VERTEX_COLOR_NEUTRAL,
+            flags: VertexFlags::NONE,
+        };
+        let vertices = [
+            corner(-half_width, bottom),
+            corner(half_width, bottom),
+            corner(half_width, top),
+            corner(-half_width, top),
+        ];
+        let document = EnvironmentMaterial::default();
+        let swizzles = vec![Swizzle::IDENTITY; document.textures().len()];
+        let placeholder = Material::from_document(&document, &swizzles).expect("valid");
+        let mesh = Mesh::from_vertices(
+            &vertices,
+            vec![0, 1, 2, 0, 2, 3],
+            vec![Submesh { first_index: 0, index_count: 6, material: 0 }],
+            vec![MaterialSlot::embedded("wall", placeholder)],
+            PositionFormat::Float32,
+        );
+        let material = self.material(&document);
+        let bytes = mesh.to_cooked().expect("cook");
+        let mesh = self
+            .renderer
+            .upload_mesh(Mesh::read(&bytes).expect("a valid mesh"), &[material])
+            .expect("upload");
+        self.added.push(MeshInstance { id: InstanceId(0), mesh, transform: Mat4::IDENTITY });
+    }
+
+    fn read_back(&self) -> Vec<[u8; 4]> {
+        let padded = (SIDE * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(padded * SIDE),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.gpu.device().create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(SIDE),
+                },
+            },
+            self.target.size(),
+        );
+        self.gpu.queue().submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        self.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let mapped = buffer.get_mapped_range(..).expect("mapped");
+        let mut pixels = Vec::with_capacity((SIDE * SIDE) as usize);
+        for row in mapped.chunks(padded as usize) {
+            for pixel in row[..(SIDE * 4) as usize].chunks(4) {
+                pixels.push([pixel[0], pixel[1], pixel[2], pixel[3]]);
+            }
+        }
+        pixels
+    }
+}
+
+/// Each strip's colour over the black beyond it is its band at its depth times its alpha, as the CPU model says,
+/// with the bed's band and without it (the phones').
+#[test]
+#[ignore = "needs a GPU"]
+fn depth_bands_and_alpha_match_the_cpu_model() {
+    // 0.2, 0.6, 1.4 and 3 metres deep, far from the shore.
+    let strips = [(2, 200), (6, 200), (14, 200), (30, 200)];
+    let lake = Lake::new(strips, 4);
+    let document = still();
+    let params = document.gpu_params(&[Swizzle::IDENTITY; 2]);
+    for bed_band in [true, false] {
+        let mut settings = settings();
+        settings.water.bed_band = bed_band;
+        let mut harness = Harness::new(settings, AMBIENT);
+        let material = harness.material(&document);
+        harness.lake(&lake, Some(material));
+        let frame = harness.settle(2);
+        for (index, &(depth, _)) in strips.iter().enumerate() {
+            let depth = f32::from(depth) * 0.1;
+            let alpha = depth_alpha(&params, depth);
+            let expected = Vec3::from(band_color(&params, depth, bed_band)) * alpha;
+            let drawn = frame.at(Lake::strip(index));
+            let off = (drawn - expected).abs().max_element();
+            assert!(off <= 0.02, "bed band {bed_band}, {depth} m: drawn {drawn}, the model's {expected}");
+        }
+    }
+}
+
+/// A band map's row stands in for the authored bands: a second material's map moves the colour, and the authored
+/// bands are what draws without one. (Proved by the model above for the authored bands; here the material with
+/// another deep colour draws it.)
+#[test]
+#[ignore = "needs a GPU"]
+fn a_body_draws_its_own_material_and_the_renderers_without_one() {
+    let lake = Lake::new([(40, 200); 4], 4);
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let red =
+        WaterMaterial { bands: DepthBands { deep: [0.6, 0.02, 0.02], ..DepthBands::default() }, ..still() };
+    let material = harness.material(&red);
+    let body = harness.lake(&lake, Some(material));
+    let own = harness.settle(2).at(Lake::strip(1));
+    assert!(own.x > 0.4 && own.z < 0.1, "the body's own deep red: {own}");
+    harness
+        .renderer
+        .set_water_look(body, WaterLook { material: None, probe: None, shore_margin: 0.0, shown: true });
+    let default = harness.settle(1).at(Lake::strip(1));
+    let deep = DepthBands::default().deep;
+    assert!(
+        default.z > default.x && (default.z - deep[2]).abs() < 0.08,
+        "the renderer's own deep blue: {default}"
+    );
+}
+
+/// Foam covers a strip on the shore line whole and leaves one two metres out with none, its band alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn foam_lies_along_the_shore_alone() {
+    // At the shore, a quarter metre out, two metres out and four: G is the signed shore distance, 4 per metre.
+    let strips = [(40, 128), (40, 129), (40, 136), (40, 144)];
+    let lake = Lake::new(strips, 4);
+    let document = WaterMaterial {
+        foam: Foam { color: [0.0, 1.0, 0.0], width: 0.5, softness: 0.2 },
+        bands: DepthBands { deep: [0.3, 0.0, 0.3], ..DepthBands::default() },
+        ..still()
+    };
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let material = harness.material(&document);
+    harness.lake(&lake, Some(material));
+    let frame = harness.settle(2);
+    let at = |index| frame.at(Lake::strip(index));
+    assert!(at(0).y > 0.9 && at(0).x < 0.05, "foam on the shore line: {}", at(0));
+    assert!(at(1).y > 0.9, "foam a quarter metre out: {}", at(1));
+    for index in [2, 3] {
+        assert!(at(index).y < 0.02 && at(index).x > 0.2, "no foam past its width: {}", at(index));
+    }
+}
+
+/// Sparkles glint where the sun's reflection meets the eye, and the frame's light holds within 1% as the view
+/// turns by a quarter of a pixel: they're filtered to the pixel's footprint, not points that flicker. The water
+/// reflects nothing else and its body is black, so the frame's light is the sparkles' alone; the surface is flat,
+/// so the sun's lobe is smooth across it, and no glint is bright enough to clip.
+#[test]
+#[ignore = "needs a GPU"]
+fn sparkles_hold_their_light_under_quarter_pixel_turns() {
+    let lake = Lake::new(OPEN, 16);
+    let document = WaterMaterial {
+        bands: DepthBands { deep: [0.0, 0.0, 0.0], ..DepthBands::default() },
+        reflection: 0.0,
+        ripple_strength: 0.0,
+        foam: Foam { width: 0.0, ..Foam::default() },
+        sparkles: Sparkles { size: 0.12, threshold: 0.82, intensity: 0.8 },
+        ..WaterMaterial::default()
+    };
+    // The eye above and south of the lake, the sun north of it at the same height, mirrored in the surface.
+    let eye = Vec3::new(0.0, 3.0, 4.0);
+    let toward_eye = eye.normalize();
+    let toward_sun = Vec3::new(toward_eye.x, toward_eye.y, -toward_eye.z);
+    let light = Light { ambient: 0.0, sky: Vec3::ZERO, key: 1.0, key_direction: -toward_sun };
+    let mut harness = Harness::new(settings(), light);
+    let material = harness.material(&document);
+    harness.lake(&lake, Some(material));
+    let mut lights = Vec::new();
+    // A quarter of a pixel's angle at a time, about the view's own axis, side to side.
+    let step = FOV / SIDE as f32 / 4.0;
+    for turn in 0..4 {
+        let yaw = Mat4::from_rotation_y(step * turn as f32);
+        let target = eye + yaw.transform_vector3(Vec3::ZERO - eye);
+        harness.camera = CameraData::look_at(eye, target, Vec3::Y, FOV, 1.0, 0.05);
+        lights.push(harness.settle(1).light());
+    }
+    assert!(lights[0] > 1.0, "the sparkles and the highlight shine: {lights:?}");
+    let (low, high) =
+        lights.iter().fold((f64::MAX, 0.0f64), |(low, high), &light| (low.min(light), high.max(light)));
+    assert!(high / low - 1.0 < 0.01, "the light holds within 1%: {lights:?}");
+}
+
+/// From above, the surface draws and the underside doesn't; from below, the underside alone; a camera at the
+/// surface's height draws both. Each draw counts its triangles.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_underside_draws_only_from_below() {
+    let lake = Lake::new(OPEN, 4);
+    let mut harness = Harness::new(settings(), AMBIENT);
+    harness.lake(&lake, None);
+    let above = harness.settle(2);
+    assert_eq!((above.stats.water.draws, above.stats.water.underside_draws), (1, 0));
+    assert_eq!(above.stats.water.triangles, lake.indices.len() as u64 / 3);
+    assert!(above.covered() > 100, "the surface drawn from above");
+    assert!(above.stats.water.bound_pixels > 0);
+
+    // A metre under, looking up and out past Snell's window's edge: the black sky shows inside the window, the
+    // deep band, lit by the hemisphere's ground, past it.
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.5, 0.0, 0.0), Vec3::Y, FOV, 1.0, 0.05);
+    let below = harness.settle(1);
+    assert_eq!((below.stats.water.draws, below.stats.water.underside_draws), (0, 1));
+    assert!(below.covered() > 100, "the underside drawn from below: {} pixels", below.covered());
+
+    // Beside the lake, looking along it at its height: the bounds' height holds the eye, so both draw, and the
+    // surface's triangles, edge on, cover nothing.
+    harness.camera = CameraData::look_at(Vec3::new(0.0, 0.0, 6.0), Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+    let level = harness.settle(1);
+    assert_eq!((level.stats.water.draws, level.stats.water.underside_draws), (1, 1));
+}
+
+/// A renderer that never saw water has no water pipeline after its frames; a body's upload builds the two; a
+/// renderer whose load declared water built them then, and the body builds nothing. The body's info texture is
+/// its bytes in the stats; freed, it draws no more.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_renderer_without_water_builds_no_water_pipeline() {
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let frame = harness.settle(2);
+    assert_eq!(frame.stats.water.pipelines, 0, "no water pipeline without water");
+    assert_eq!(frame.stats.water.bodies, 0);
+    let lake = Lake::new(OPEN, 4);
+    let body = harness.lake(&lake, None);
+    let frame = harness.settle(1);
+    assert_eq!(frame.stats.water.pipelines, 2, "the surface's and the underside's");
+    assert_eq!(frame.stats.water.info_bytes, 4 * 4 * 4);
+    assert!(harness.renderer.free_water(body));
+    let frame = harness.settle(1);
+    assert_eq!((frame.stats.water.bodies, frame.stats.water.draws), (0, 0));
+    assert!(!harness.renderer.free_water(body), "a freed handle frees nothing");
+
+    let gpu = harness.gpu.clone();
+    let mut declared = Harness::on(gpu, settings(), AMBIENT);
+    let built = declared.renderer.prewarm(&PipelineInventory { water: true, ..PipelineInventory::default() });
+    assert!(built >= 2, "the water's two pipelines prewarmed: {built}");
+    let before = declared.renderer.stats().pipelines;
+    declared.lake(&lake, None);
+    let frame = declared.settle(1);
+    assert_eq!(
+        frame.stats.pipelines.first_use_builds, before.first_use_builds,
+        "a declared body builds nothing"
+    );
+    assert_eq!(frame.stats.water.draws, 1);
+}
+
+/// Every shipped tier's renderer draws a body, each with its own constants (the desktops reading the scene
+/// prepass's depth under temporal AA), without a validation error.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_body_draws_on_every_tier() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let lake = Lake::new([(2, 128), (6, 136), (14, 200), (255, 200)], 4);
+    let table = TierTable::shipped();
+    for tier in table.tiers() {
+        let mut harness = Harness::on(gpu.clone(), tier.render_settings(), AMBIENT);
+        harness.lake(&lake, None);
+        let frame = harness.settle(3);
+        assert_eq!(frame.stats.water.draws, 1, "{:?}", tier.id);
+        assert!(frame.covered() > 100, "{:?} draws the lake", tier.id);
+    }
+}
+
+/// Where the main pass loads the scene prepass's depth and writes its stencil (`MainDepth::FromPrepass`, M6 F5)
+/// and the water samples that depth (temporal AA, no MSAA), the water draws in a pass of its own after the main
+/// one: without a validation error, once, and over the same pixels, within 1%, as where the main pass has its own depth.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_body_draws_apart_where_the_main_pass_loads_the_prepass_depth() {
+    let lake = Lake::new([(2, 128), (6, 136), (14, 200), (255, 200)], 4);
+    let taa = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+    let mut covered = Vec::new();
+    for main_depth in [MainDepth::Own, MainDepth::FromPrepass] {
+        let mut harness = Harness::new(RenderSettings { main_depth, ..taa }, AMBIENT);
+        harness.lake(&lake, None);
+        let frame = harness.settle(3);
+        assert_eq!(frame.stats.water.draws, 1, "{main_depth:?}");
+        covered.push(frame.covered());
+    }
+    assert!(covered[0] > 100, "{covered:?}");
+    assert!(
+        covered[0].abs_diff(covered[1]) * 100 <= covered[0],
+        "the same pixels drawn either way: {covered:?}"
+    );
+}
+
+/// An opaque wall standing in a deep lake, drawn in the same frame under temporal AA, where the water reads the
+/// scene prepass's depth (review R4): above the waterline the wall is untouched, and below it each pixel is the
+/// CPU model's water over the wall, its depth the water's thickness down to the wall (`through`, the drop from
+/// where the ray meets the surface to where it meets the wall), within 0.03. So the water's edge meets the wall
+/// where its depth says, and fades in from it without a seam. Pixels within 0.06 m of the waterline (about two
+/// pixels) aren't judged: the temporal filter's jitter spans them.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_meets_an_opaque_wall_where_the_scene_depth_says() {
+    const WALL: f32 = -0.5;
+    const LINE: f32 = 0.06;
+    let eye = Vec3::new(0.0, 2.5, 3.0);
+    let taa = RenderSettings { temporal: true, msaa: Msaa::Off, ..RenderSettings::default() };
+    let mut harness = Harness::new(taa, AMBIENT);
+    harness.camera = CameraData::look_at(eye, Vec3::new(0.0, 0.0, WALL), Vec3::Y, FOV, 1.0, 0.05);
+    let document = still();
+    let params = document.gpu_params(&[Swizzle::IDENTITY; 2]);
+    let material = harness.material(&document);
+    harness.wall(WALL, 1.0, (-1.5, 1.0));
+    let body = harness.lake(&Lake::new(OPEN, 4), Some(material));
+    let look = |shown| WaterLook { material: Some(material), probe: None, shore_margin: 0.0, shown };
+    harness.renderer.set_water_look(body, look(false));
+    let under = harness.settle(32);
+    assert_eq!((under.stats.water.shown, under.stats.water.draws), (0, 0), "the lake held unshown");
+    harness.renderer.set_water_look(body, look(true));
+    let drawn = harness.settle(32);
+    assert_eq!((drawn.stats.water.shown, drawn.stats.water.draws), (1, 1));
+
+    let world_from_clip = (drawn.camera.proj * drawn.camera.view).inverse();
+    let linear = |pixel: [u8; 4]| {
+        Vec3::new(srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]), srgb_to_linear(pixel[2]))
+    };
+    let (mut above, mut below) = (0, 0);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let ndc = Vec3::new(
+                (x as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) / SIDE as f32 * 2.0,
+                0.5,
+            );
+            let dir = (world_from_clip.project_point3(ndc) - eye).normalize();
+            // Where the ray meets the wall, well inside it.
+            let on_wall = eye + dir * ((WALL - eye.z) / dir.z);
+            if on_wall.x.abs() > 0.8 || !(-1.3..0.8).contains(&on_wall.y) {
+                continue;
+            }
+            let index = (y * SIDE + x) as usize;
+            let (wall, seen) = (linear(under.pixels[index]), linear(drawn.pixels[index]));
+            if on_wall.y > LINE {
+                // Above the waterline: the wall, untouched.
+                above += 1;
+                let off = (seen - wall).abs().max_element();
+                assert!(off <= 0.01, "{on_wall} above the waterline: {seen} over the wall's {wall}");
+            } else if on_wall.y < -LINE {
+                // Below it: the water over the wall, as thick as the drop to it.
+                let on_surface = eye + dir * (-eye.y / dir.y);
+                if on_surface.x.abs() > HALF - 0.2 || on_surface.z.abs() > HALF - 0.2 {
+                    continue;
+                }
+                below += 1;
+                let depth = (-on_wall.y).min(4.0);
+                let alpha = depth_alpha(&params, depth);
+                let expected = Vec3::from(band_color(&params, depth, true)) * alpha + wall * (1.0 - alpha);
+                let off = (seen - expected).abs().max_element();
+                assert!(off <= 0.03, "{on_wall}, {depth} m through: drawn {seen}, the model's {expected}");
+            }
+        }
+    }
+    assert!(above > 50 && below > 50, "{above} pixels above the waterline, {below} below");
+}

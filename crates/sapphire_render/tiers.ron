@@ -37,6 +37,13 @@
 // - `precipitation` (M6 W6): the drops of rain or snow a layer of the weather draws at its full
 //   density, 8,000, 6,000, 3,000 and 1,200, and whether rain splashes on what it lands on, all but
 //   Mobile-Low. The row's kill line halves Mobile-Low's count, not the feature.
+// - `water` (M6 W3b): the water surface's look, built only where a zone has water. The desktops read the
+//   scene prepass's depth for the water's thickness (their temporal AA runs it), the body's reflection probe
+//   through its box, two scrolling ripple layers, sparkles and the bed's colour through the shallows.
+//   Mobile-High reads the bed's cooked depth alone (its prepass runs only with GTAO, which its ladder sheds),
+//   the probe along the reflected ray without the box, two layers, no sparkles and no bed band; Mobile-Low one
+//   layer and the sky alone. The row's kill line (over 1.0 ms of `gpu main` on Desktop-High, twice the row's 0.5) would drop the sparkles and the
+//   second layer by the same fields.
 // - `ambient_occlusion` (M1 W5): capsule AO from the characters' bodies on every tier, a short
 //   loop per pixel; GTAO at half resolution on desktop (two slices of four steps out to 1 m, the
 //   same on both desktop tiers, as with the sky) and Mobile-High (one slice of four steps, out to
@@ -255,6 +262,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true),
+                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: 2, cutin_side: 1920),
                 depth_of_field: (view: true, insets: true),
@@ -310,6 +318,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true),
+                water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: 2, cutin_side: 1440),
                 depth_of_field: (view: true, insets: true),
@@ -364,6 +373,7 @@
                 foliage: (wind_levels: 3, alpha_to_coverage: true, translucency: true, local_air: Vertex),
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true),
+                water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: 1, cutin_side: 1280),
                 depth_of_field: (insets: true),
@@ -425,6 +435,7 @@
                 foliage: (wind_levels: 2, alpha_to_coverage: true, translucency: false, local_air: Off),
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false),
+                water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: 1, cutin_side: 960),
                 culling: (distance: 4500, least_pixels: 1.5, least_texels: 1.0),

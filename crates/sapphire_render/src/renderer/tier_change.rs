@@ -40,6 +40,8 @@ struct Held {
     /// The rain's pass (M6 W6), made or not: its pipeline draws after temporal AA's resolve on a tier with it and
     /// at the end of the main pass on one without, so a tier's own is built.
     precipitation: bool,
+    /// The water's pipelines (M6 W3b).
+    water: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
 }
@@ -170,6 +172,7 @@ impl Renderer {
             effects: self.vfx.held(),
             sky: self.sky.ready(),
             precipitation: self.precipitation.is_some(),
+            water: self.water.held(),
             shader_rebuilds: self.stats.shader_rebuilds,
         }
     }
@@ -191,6 +194,9 @@ impl Renderer {
         swap(&mut self.fog_cards, &mut next.fog_cards);
         swap(&mut self.vfx, &mut next.vfx);
         self.vfx.take_atlases(&mut next.vfx);
+        // The water's bodies go over to the new tier's owner, and its default material with them.
+        swap(&mut self.water, &mut next.water);
+        self.water.take_bodies(&mut next.water);
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
@@ -250,6 +256,9 @@ fn build(
     next.sky.build_ready(held.sky, on);
     if held.precipitation {
         next.make_precipitation();
+    }
+    if held.water {
+        next.water.build(&next.shaders, on);
     }
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);

@@ -130,7 +130,8 @@ use crate::{
     DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, HalfPrecision,
     InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
     MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
-    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WindSettings,
+    ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WaterSettings,
+    WindSettings,
     renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
 };
 pub use dynamic::{
@@ -301,6 +302,9 @@ pub struct QualityTier {
     /// Desktop-High's.
     #[serde(default)]
     pub precipitation: PrecipitationSettings,
+    /// The water surface's tier (M6 W3b, [`RenderSettings::water`]). A table without it gets the desktops'.
+    #[serde(default)]
+    pub water: WaterSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -587,6 +591,7 @@ impl QualityTier {
             foliage: self.foliage,
             wind: self.wind,
             precipitation: self.precipitation,
+            water: self.water,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -700,6 +705,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.precipitation.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.water.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

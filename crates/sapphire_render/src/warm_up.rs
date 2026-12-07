@@ -69,6 +69,7 @@ use crate::skinning::SkinningPass;
 use crate::sky::SkyPipelines;
 use crate::ui::WarmedUi;
 use crate::vfx::WarmedVfx;
+use crate::water::WaterPipelines;
 
 /// A request to warm up ([`Renderer::warm`](crate::Renderer::warm)), numbered in the order they were made: one is
 /// warm once it and every request before it are taken in ([`Renderer::is_warm`](crate::Renderer::is_warm)). It
@@ -138,6 +139,7 @@ pub(crate) struct Warmed {
     pub vfx: Option<WarmedVfx>,
     pub ui: Option<WarmedUi>,
     pub sky: Option<SkyPipelines>,
+    pub water: Option<WaterPipelines>,
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
 }
@@ -152,6 +154,7 @@ enum Part {
     Vfx(Box<WarmedVfx>),
     Ui(WarmedUi),
     Sky(Box<SkyPipelines>),
+    Water(Box<WaterPipelines>),
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
 }
@@ -170,6 +173,7 @@ pub(crate) struct Job {
     pub vfx: Option<Step<WarmedVfx>>,
     pub ui: Option<Step<WarmedUi>>,
     pub sky: Option<Step<SkyPipelines>>,
+    pub water: Option<Step<WaterPipelines>>,
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
 }
@@ -194,6 +198,7 @@ impl Job {
             vfx,
             ui,
             sky,
+            water,
             debug_draw,
             precipitation,
         } = self;
@@ -206,6 +211,7 @@ impl Job {
             part(vfx, |built| Part::Vfx(Box::new(built))),
             part(ui, Part::Ui),
             part(sky, |built| Part::Sky(Box::new(built))),
+            part(water, |built| Part::Water(Box::new(built))),
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
         ];
@@ -223,6 +229,7 @@ impl Job {
             self.vfx.is_some(),
             self.ui.is_some(),
             self.sky.is_some(),
+            self.water.is_some(),
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
         ];
@@ -270,6 +277,7 @@ impl Job {
                 Part::Vfx(vfx) => warmed.vfx = Some(*vfx),
                 Part::Ui(ui) => warmed.ui = Some(ui),
                 Part::Sky(sky) => warmed.sky = Some(*sky),
+                Part::Water(water) => warmed.water = Some(*water),
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
             }

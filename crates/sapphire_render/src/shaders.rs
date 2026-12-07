@@ -125,10 +125,14 @@ pub enum ShaderFile {
     PrecisionHalf,
     /// Falling rain and snow (M6 W6), after the wind's and the stateless particles' includes.
     Precipitation,
+    /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the water surface loops over it.
+    Rings,
+    /// The water surface (M6 W3b).
+    Water,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 40] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -167,6 +171,8 @@ impl ShaderFile {
         Self::PrecisionFull,
         Self::PrecisionHalf,
         Self::Precipitation,
+        Self::Rings,
+        Self::Water,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -210,6 +216,8 @@ impl ShaderFile {
             Self::PrecisionFull => "precision_full.wgsl",
             Self::PrecisionHalf => "precision_half.wgsl",
             Self::Precipitation => "precipitation.wgsl",
+            Self::Rings => "rings.wgsl",
+            Self::Water => "water.wgsl",
         }
     }
 
@@ -259,6 +267,8 @@ impl ShaderFile {
             Self::PrecisionFull => include_str!("../shaders/precision_full.wgsl"),
             Self::PrecisionHalf => include_str!("../shaders/precision_half.wgsl"),
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
+            Self::Rings => include_str!("../shaders/rings.wgsl"),
+            Self::Water => include_str!("../shaders/water.wgsl"),
         }
     }
 
@@ -309,10 +319,12 @@ pub(crate) enum Program {
     Measure,
     /// Falling rain and snow (M6 W6).
     Precipitation,
+    /// The water surface and its underside (M6 W3b).
+    Water,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -335,6 +347,7 @@ impl Program {
         Self::Ui,
         Self::Measure,
         Self::Precipitation,
+        Self::Water,
     ];
 
     /// Its files, in order.
@@ -394,6 +407,16 @@ impl Program {
             Self::Precipitation => {
                 &[F::Frame, F::Materials, F::Wind, F::ProceduralParticles, F::Precipitation]
             }
+            Self::Water => &[
+                F::Frame,
+                F::Materials,
+                F::Lights,
+                F::Ambient,
+                F::ProbeFaces,
+                F::Reflections,
+                F::Rings,
+                F::Water,
+            ],
         }
     }
 
@@ -420,6 +443,16 @@ impl Program {
                 F::ProbeCubes,
                 F::Reflections,
                 F::Environment,
+            ],
+            (Self::Water, ProbeRead::CubeArray) => &[
+                F::Frame,
+                F::Materials,
+                F::Lights,
+                F::Ambient,
+                F::ProbeCubes,
+                F::Reflections,
+                F::Rings,
+                F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
                 F::PrecisionFull,
@@ -461,6 +494,7 @@ impl Program {
             Self::Ui => "ui",
             Self::Measure => "measure",
             Self::Precipitation => "precipitation",
+            Self::Water => "water",
         }
     }
 
@@ -946,7 +980,7 @@ mod tests {
 
     use sapphire_assets::material::{
         AnimeCharacterMaterial, AnimeCharacterParams, AnimeCharacterRegion, CharacterLayerRegion,
-        EnvironmentParams, FogCardParams, FoliageParams, SkyParams,
+        EnvironmentParams, FogCardParams, FoliageParams, SkyParams, WaterParams,
     };
     use sapphire_assets::mesh::PositionFormat;
     use sapphire_rhi::wgpu::{self, naga};
@@ -973,7 +1007,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 22] = [
+    const PASSES: [(Program, &[&str]); 23] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1095,6 +1129,7 @@ mod tests {
         (Program::Ui, &["vs_ui", "fs_ui"]),
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
         (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
+        (Program::Water, &["vs_water", "fs_water", "fs_water_underside"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1714,6 +1749,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::FogCard, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::FogCard, "InstanceData", size_of::<InstanceData>()),
             (Program::FogCard, "FogCardParams", size_of::<FogCardParams>()),
+            (Program::Water, "WaterParams", size_of::<WaterParams>()),
+            (Program::Water, "WaterBody", size_of::<crate::water::GpuWaterBody>()),
+            (Program::Water, "ReflectionUniforms", size_of::<ProbeUniforms>()),
+            (Program::Water, "FrameUniforms", size_of::<FrameUniforms>()),
+            (Program::Water, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Prepass, "InstanceData", size_of::<InstanceData>()),
             (Program::Prepass, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Temporal, "TemporalUniforms", size_of::<TemporalUniforms>()),
@@ -1865,6 +1905,22 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ),
             ("SkyParams", offsets!(SkyParams { discs, stars, clouds, cirrus, modes, swizzles })),
             ("FogCardParams", offsets!(FogCardParams { color, fade, scroll, modes, swizzles })),
+            (
+                "WaterParams",
+                offsets!(WaterParams {
+                    bed,
+                    middle,
+                    deep,
+                    depths,
+                    foam,
+                    surface,
+                    ripple_sizes,
+                    ripple_scroll,
+                    sparkles,
+                    modes,
+                    swizzles,
+                }),
+            ),
         ];
         let module = validate(Program::AnimeCharacter);
         for (name, rust) in blocks {

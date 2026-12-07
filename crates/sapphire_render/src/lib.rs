@@ -1024,6 +1024,7 @@ mod unseen;
 pub mod vfx;
 mod view_cull;
 mod warm_up;
+pub mod water;
 pub mod wind;
 
 pub use ambient::{
@@ -1070,6 +1071,9 @@ pub use post::{
 };
 pub use precipitation::{PrecipitationFrame, PrecipitationSettings, PrecipitationStats, ShelterMap};
 pub use unseen::UnseenDraws;
+pub use water::{
+    WaterHandle, WaterInfo, WaterLook, WaterReflection, WaterSettings, WaterStats, WaterSurface,
+};
 pub use wind::WindSettings;
 // The frame's look, which the packet carries and time of day resolves: plain data of a crate of
 // its own, beneath the renderer and time of day, so tools that light by it link neither.

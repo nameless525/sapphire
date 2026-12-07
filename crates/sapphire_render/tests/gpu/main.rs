@@ -48,5 +48,6 @@ mod vfx_distortion;
 mod vfx_mesh;
 mod vfx_sheets;
 mod view_culling;
+mod water;
 mod wet;
 mod wind;

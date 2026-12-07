@@ -109,6 +109,7 @@ use crate::temporal::TemporalPipelines;
 use crate::ui::UiPipelines;
 use crate::unseen::UnseenPipelines;
 use crate::vfx::VfxPipelines;
+use crate::water::WaterPipelines;
 
 /// One owner's pipelines built again from new sources: a closure that owns what it builds them
 /// from, so a worker can run it while the frame thread draws with the old ones. It checks
@@ -176,6 +177,7 @@ pub(crate) struct Built {
     /// The mesh pipelines' generation and count.
     pub mesh: (u32, u32),
     pub sky: u32,
+    pub water: u32,
     pub post: u32,
     pub skinning: bool,
     pub shadows: u32,
@@ -202,6 +204,7 @@ pub(crate) struct Job {
     /// The mesh pipelines and how many it built.
     pub mesh: Option<Step<(Pipelines, u32)>>,
     pub sky: Option<Step<SkyPipelines>>,
+    pub water: Option<Step<WaterPipelines>>,
     pub post: Option<Step<RebuiltPipelines>>,
     pub temporal: Option<Step<TemporalPipelines>>,
     pub clusters: Option<Step<ClusterPipelines>>,
@@ -223,6 +226,7 @@ pub(crate) struct Job {
 pub(crate) struct Rebuilt {
     pub mesh: Option<Pipelines>,
     pub sky: Option<SkyPipelines>,
+    pub water: Option<WaterPipelines>,
     pub post: Option<RebuiltPipelines>,
     pub temporal: Option<TemporalPipelines>,
     pub clusters: Option<ClusterPipelines>,
@@ -264,6 +268,7 @@ impl Job {
             device,
             mesh,
             sky,
+            water,
             post,
             temporal,
             clusters,
@@ -291,6 +296,7 @@ impl Job {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let mesh = run(mesh, &sources, cancel);
         let sky = run(sky, &sources, cancel);
+        let water = run(water, &sources, cancel);
         let post = run(post, &sources, cancel);
         let temporal = run(temporal, &sources, cancel);
         let clusters = run(clusters, &sources, cancel);
@@ -312,6 +318,7 @@ impl Job {
         }
         let pipelines = mesh.as_ref().map_or(0, |(_, built)| *built)
             + sky.as_ref().map_or(0, SkyPipelines::count)
+            + if water.is_some() { WaterPipelines::COUNT } else { 0 }
             + post.as_ref().map_or(0, RebuiltPipelines::count)
             + if temporal.is_some() { TemporalPipelines::COUNT } else { 0 }
             + if clusters.is_some() { ClusterPipelines::COUNT } else { 0 }
@@ -328,6 +335,7 @@ impl Job {
         Some(Ok(Rebuilt {
             mesh: mesh.map(|(mesh, _)| mesh),
             sky,
+            water,
             post,
             temporal,
             clusters,
@@ -575,6 +583,7 @@ mod tests {
                 sources: 0,
                 mesh: (0, 0),
                 sky: 0,
+                water: 0,
                 post: 0,
                 skinning: false,
                 shadows: 0,

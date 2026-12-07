@@ -2961,8 +2961,10 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
         assert!(asset.output.ends_with(&name), "{}", asset.output.display());
         let bytes = read_aligned(&asset.output);
         assert_eq!(AssetKind::WaterMesh.references(&bytes).unwrap(), [], "it loads nothing else");
-        let alone =
-            zone::water::cook(body, Some(&ground), sizes[index].unwrap()).unwrap().to_cooked().unwrap();
+        let alone = zone::water::cook(body, zone::water::WaterGround::of(&ground), sizes[index].unwrap())
+            .unwrap()
+            .to_cooked()
+            .unwrap();
         assert_eq!(&bytes[..], &alone[..], "the cook is the body on the zone's colliders, and nothing else");
 
         let mesh = WaterMesh::read(&bytes).unwrap();
@@ -3149,7 +3151,7 @@ fn a_zones_rivers_are_read_into_its_presentation_and_the_same_on_any_threads() {
             assert_eq!(read[&body.name], None, "a lake has no reading");
             continue;
         };
-        let alone = zone::river::cook(points, Some(&ground)).unwrap();
+        let alone = zone::river::cook(points, zone::water::WaterGround::of(&ground)).unwrap();
         assert_eq!(
             read[&body.name],
             Some(alone),

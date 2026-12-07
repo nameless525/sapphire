@@ -46,6 +46,7 @@ use sapphire_zone::water::{CookedFall, CookedStretch, MAX_RIVER_POINTS};
 use sapphire_zone::{CookedRiver, RiverPoint, WaterSite, WaterSiteKind};
 
 use super::scatter::{Banks, ColliderGround};
+use super::water::WaterGround;
 use super::water::{right, stretches, xz};
 use crate::cache::Stage;
 
@@ -105,9 +106,9 @@ impl RiverLine {
 // always leave its sites room.
 const _: () = assert!(MAX_RIVER_POINTS <= u16::MAX as usize && MAX_RIVER_POINTS / 2 <= MAX_SITES);
 
-/// Reads a river of `points` (W2's), its rapids on `ground` if the zone has colliders: or what's wrong with it, by
-/// its field under `water[i]`.
-pub fn cook(points: &[RiverPoint], ground: Option<&ColliderGround>) -> Result<CookedRiver, (String, String)> {
+/// Reads a river of `points` (W2's), its rapids on `ground` if the zone has colliders (its depth on their faces
+/// and the terrain's, as W3a's bed lies): or what's wrong with it, by its field under `water[i]`.
+pub fn cook(points: &[RiverPoint], ground: WaterGround<'_>) -> Result<CookedRiver, (String, String)> {
     let ways = stretches(points);
     let mut stretch_list = Vec::with_capacity(ways.len());
     let mut along = 0.0f64;
@@ -164,8 +165,8 @@ pub fn cook(points: &[RiverPoint], ground: Option<&ColliderGround>) -> Result<Co
             (fall.along[1], WaterSite { kind: WaterSiteKind::FallFoot, position: fall.foot, strength })
         })
         .collect();
-    if let Some(ground) = ground {
-        let mut rapids = rapids(points, &ways, &stretch_list, ground);
+    if let Some(colliders) = ground.colliders {
+        let mut rapids = rapids(points, &ways, &stretch_list, colliders, ground);
         let room = MAX_SITES.saturating_sub(sites.len());
         if rapids.len() > room {
             // The strongest, then the furthest upstream: a stable sort keeps their order on a tie.
@@ -193,7 +194,8 @@ fn rapids(
     points: &[RiverPoint],
     ways: &[([f64; 2], f64)],
     stretches: &[CookedStretch],
-    ground: &ColliderGround,
+    colliders: &ColliderGround,
+    ground: WaterGround<'_>,
 ) -> Vec<(f32, WaterSite)> {
     let mut sites = Vec::new();
     let (mut stretch, mut start) = (0usize, 0.0f64);
@@ -227,7 +229,7 @@ fn rapids(
                 (Some(bed), _) if bed < f64::from(surface) => f64::from(surface) - bed,
                 _ => continue,
             };
-            let Some(distance) = ground.obstacle(x, z, surface, RAPIDS_FAR, &banks) else { continue };
+            let Some(distance) = colliders.obstacle(x, z, surface, RAPIDS_FAR, &banks) else { continue };
             let score =
                 speed * share(depth, RAPIDS_DEEP, RAPIDS_SHALLOW) * share(distance, RAPIDS_FAR, RAPIDS_NEAR);
             if best.is_none_or(|(highest, _)| score > highest) {
@@ -303,7 +305,7 @@ mod tests {
             point(12.0, 10.0 - drop, 5.0, 3.0),
             point(30.0, 10.0 - drop, 6.0, 1.0),
         ];
-        let river = cook(&points, None).expect("reads");
+        let river = cook(&points, WaterGround::NONE).expect("reads");
         assert_eq!(river.stretches.len(), 3);
         let flags: Vec<bool> = river.stretches.iter().map(|stretch| stretch.fall).collect();
         assert_eq!(flags, [false, true, false]);
@@ -332,7 +334,7 @@ mod tests {
             point(14.0, 16.0 - 2.0 * SIXTY, 4.0, 1.0),
             point(15.0, 14.0 - 2.0 * SIXTY, 4.0, 1.0),
         ];
-        let river = cook(&points, None).expect("reads");
+        let river = cook(&points, WaterGround::NONE).expect("reads");
         let flags: Vec<bool> = river.stretches.iter().map(|stretch| stretch.fall).collect();
         assert_eq!(flags, [true, true, false, false, true], "45° is no fall; 63° is");
         let spans: Vec<[u16; 2]> = river.falls.iter().map(|fall| fall.stretches).collect();
@@ -350,7 +352,7 @@ mod tests {
         let river = |speed: f32| [point(0.0, 1.0, 6.0, speed), point(40.0, 1.0, 6.0, speed)];
         let rock = ([19.0, -1.0], [21.0, 1.0]);
         let ground = bed_with_rock(0.6, rock);
-        let fast = cook(&river(5.0), Some(&ground)).expect("reads");
+        let fast = cook(&river(5.0), WaterGround::of(&ground)).expect("reads");
         assert!(!fast.sites.is_empty(), "rapids by the rock");
         for site in &fast.sites {
             assert_eq!(site.kind, WaterSiteKind::Rapids);
@@ -364,13 +366,14 @@ mod tests {
         assert_eq!(fast.sites[0].position, [18.0, 1.0, 0.0]);
         assert!((f64::from(fast.sites[0].strength) - expected).abs() < 1e-3, "{:?}", fast.sites[0]);
 
-        let gentle = cook(&river(0.5), Some(&ground)).expect("reads");
+        let gentle = cook(&river(0.5), WaterGround::of(&ground)).expect("reads");
         assert_eq!(gentle.sites, [], "slow water");
-        let deep = cook(&river(5.0), Some(&bed_with_rock(-2.0, rock))).expect("reads");
+        let deep = cook(&river(5.0), WaterGround::of(&bed_with_rock(-2.0, rock))).expect("reads");
         assert_eq!(deep.sites, [], "deep water");
-        let open = cook(&river(5.0), Some(&bed_with_rock(0.6, ([60.0, -1.0], [62.0, 1.0])))).expect("reads");
+        let open = cook(&river(5.0), WaterGround::of(&bed_with_rock(0.6, ([60.0, -1.0], [62.0, 1.0]))))
+            .expect("reads");
         assert_eq!(open.sites, [], "nothing to break on");
-        assert_eq!(cook(&river(5.0), None).expect("reads").sites, [], "no colliders, no rapids");
+        assert_eq!(cook(&river(5.0), WaterGround::NONE).expect("reads").sites, [], "no colliders, no rapids");
     }
 
     /// A rock wholly under the surface is the bed, not an obstacle; one wholly over it is a bridge.
@@ -417,10 +420,10 @@ mod tests {
                 .collect();
             ColliderGround::with_solids(&faces, solids).expect("small")
         };
-        let channel = cook(&river, Some(&ground(&walls))).expect("reads");
+        let channel = cook(&river, WaterGround::of(&ground(&walls))).expect("reads");
         assert_eq!(channel.sites, [], "its banks throw no spray, though its outer lanes are 0.6 m from them");
         let [north, south] = walls;
-        let rocky = cook(&river, Some(&ground(&[north, south, rock]))).expect("reads");
+        let rocky = cook(&river, WaterGround::of(&ground(&[north, south, rock]))).expect("reads");
         assert!(!rocky.sites.is_empty(), "rapids by the rock");
         for site in &rocky.sites {
             assert_eq!(site.kind, WaterSiteKind::Rapids);
@@ -432,12 +435,12 @@ mod tests {
     #[test]
     fn a_river_climbing_like_a_fall_is_refused() {
         let points = [point(0.0, 1.0, 4.0, 1.0), point(10.0, 1.0, 4.0, 1.0), point(11.0, 3.0, 4.0, 1.0)];
-        let (field, problem) = cook(&points, None).expect_err("climbs");
+        let (field, problem) = cook(&points, WaterGround::NONE).expect_err("climbs");
         assert_eq!(field, "shape.points[2].at");
         assert!(problem.contains("climbs 2.00 m"), "{problem}");
         // A gentle rise is the author's to make.
         let rising = [point(0.0, 1.0, 4.0, 1.0), point(10.0, 2.0, 4.0, 1.0)];
-        assert!(cook(&rising, None).expect("reads").stretches[0].slope < 0.0);
+        assert!(cook(&rising, WaterGround::NONE).expect("reads").stretches[0].slope < 0.0);
     }
 
     /// A river keeps at most `MAX_SITES` sites: every fall's foot, then its strongest rapids, and of those as
@@ -459,7 +462,7 @@ mod tests {
             x += step;
         }
         let ground = ColliderGround::with_solids(&faces, &[rock]).expect("small");
-        let river = cook(&points, Some(&ground)).expect("reads");
+        let river = cook(&points, WaterGround::of(&ground)).expect("reads");
         assert_eq!(river.sites.len(), MAX_SITES);
         assert_eq!(
             river.sites.last().map(|site| site.kind),
@@ -472,8 +475,14 @@ mod tests {
         assert!(rapids[0].position[0] > 100.0, "the weakest, upstream, dropped: {:?}", rapids[0]);
 
         // Against every rapids site the river would have held with room for them all.
-        let reading = cook(&points, None).expect("reads");
-        let every = super::rapids(&points, &stretches(&points), &reading.stretches, &ground);
+        let reading = cook(&points, WaterGround::NONE).expect("reads");
+        let every = super::rapids(
+            &points,
+            &stretches(&points),
+            &reading.stretches,
+            &ground,
+            WaterGround::of(&ground),
+        );
         let (kept, dropped): (Vec<(f32, WaterSite)>, Vec<_>) = every
             .iter()
             .copied()
@@ -510,7 +519,7 @@ mod tests {
         let ground = bed_with_rock(0.6, ([19.0, -1.0], [21.0, 1.0]));
         // Every value's bits in its order, as the `.szone` holds them.
         let digest = || {
-            let river = cook(&points, Some(&ground)).expect("reads");
+            let river = cook(&points, WaterGround::of(&ground)).expect("reads");
             let mut hasher = blake3::Hasher::new();
             let mut floats = |values: &[f32]| {
                 for value in values {

@@ -181,10 +181,10 @@ impl ColliderGround {
     /// solid, a rock or an island standing on the bed, has no bed and is covered: land. A river's reading reads its
     /// depth here too (M6 H3a), so a change here bumps `WATER_COOKER`, which the `.szone`'s key holds as well.
     pub fn under(&self, x: f32, z: f32, surface: f32) -> (Option<f64>, bool) {
-        let surface = f64::from(surface);
-        if self.solids.iter().any(|solid| solid.holds(f64::from(x), surface, f64::from(z))) {
+        if self.in_solid(x, z, surface) {
             return (None, true);
         }
+        let surface = f64::from(surface);
         let (mut bed, mut covered) = (None::<f64>, false);
         for (height, _) in self.faces_at(x, z) {
             if height > surface {
@@ -194,6 +194,14 @@ impl ColliderGround {
             }
         }
         (bed, covered)
+    }
+}
+
+impl ColliderGround {
+    /// Whether the point of a water surface at `surface` over `(x, z)` lies inside a closed solid: land, whatever
+    /// lies under it (M6 W3a; the terrain's bed reads it too, M6 W13a).
+    pub fn in_solid(&self, x: f32, z: f32, surface: f32) -> bool {
+        self.solids.iter().any(|solid| solid.holds(f64::from(x), f64::from(surface), f64::from(z)))
     }
 }
 

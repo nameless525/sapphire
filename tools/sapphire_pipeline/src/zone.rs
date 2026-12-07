@@ -760,6 +760,8 @@ pub struct ZonePlan {
     foliage: Option<FoliagePlan>,
     /// The ground its water's beds lie on, made by the first body that cooks (M6 W3a).
     water_ground: scatter::SharedGround,
+    /// Its terrain's field, which its water's beds lie on too, made by the first body that cooks (M6 W13a).
+    water_terrain: Mutex<Option<Arc<sapphire_zone::terrain::CookedTerrainField>>>,
     /// The terrain document the zone names, if it names one (M6 W12a).
     terrain: Option<terrain::TerrainPlan>,
     /// The cells that have a shelter tile (M6 W6), by ascending `[x, z]`: none unless its weather may let rain or
@@ -1019,6 +1021,7 @@ impl ZonePlan {
             shapes,
             foliage: None,
             water_ground: scatter::SharedGround::default(),
+            water_terrain: Mutex::new(None),
             terrain: None,
             shelter: Vec::new(),
             shelter_occluders: shelter::SharedOccluders::default(),
@@ -1406,11 +1409,13 @@ impl ZonePlan {
         &self,
         colliders: Option<&[u8]>,
     ) -> Result<BTreeMap<String, sapphire_zone::CookedRiver>, ZoneCookError> {
-        let ground = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
+        let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
+        let terrain = self.water_terrain()?;
+        let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
         let mut rivers = BTreeMap::new();
         for (index, body) in self.document.water.iter().enumerate() {
             let sapphire_zone::WaterShape::River { points } = &body.shape else { continue };
-            let reading = river::cook(points, ground.as_deref()).map_err(|(field, problem)| {
+            let reading = river::cook(points, ground).map_err(|(field, problem)| {
                 ZoneCookError::invalid(format!("water[{index}].{field}"), problem)
             })?;
             rivers.insert(body.name.clone(), reading);
@@ -1436,14 +1441,29 @@ impl ZonePlan {
 
     /// What the key of a body's drawn surface holds in place of the document's hash on `cook`: its shape, its
     /// margin, the sizes the zone's water gives it and the triangles' version ([`nav::TRIANGULATION`]: its bed is
-    /// the colliders' triangles), the colliders being its dependency ([`water`]).
+    /// the colliders' triangles), the colliders being its dependency, and the terrain's heights and holes if the
+    /// zone has terrain (M6 W13a) ([`water`]).
     pub fn water_recipe(&self, body: u64, cook: Cook) -> blake3::Hash {
         let (index, water) = self.water_body(body);
-        water::recipe(water, water::sizes(&self.document.water, cook)[index])
+        let terrain = self.terrain.as_ref().map(terrain::TerrainPlan::bed_recipe);
+        water::recipe(water, water::sizes(&self.document.water, cook)[index], terrain)
     }
 
-    /// Cooks a body's drawn surface on `cook`, its bed on the zone's cooked `colliders` if it names any: the
-    /// `.swater`'s bytes, read back through the runtime's check.
+    /// The terrain's field the water's beds lie on, if the zone has terrain: made by the first body that asks
+    /// and kept for the rest (M6 W13a).
+    fn water_terrain(
+        &self,
+    ) -> Result<Option<Arc<sapphire_zone::terrain::CookedTerrainField>>, ZoneCookError> {
+        let Some(terrain) = &self.terrain else { return Ok(None) };
+        let mut field = self.water_terrain.lock().unwrap_or_else(PoisonError::into_inner);
+        if field.is_none() {
+            *field = Some(Arc::new(terrain.field()?));
+        }
+        Ok(field.clone())
+    }
+
+    /// Cooks a body's drawn surface on `cook`, its bed on the zone's cooked `colliders` if it names any and its
+    /// terrain if it has one: the `.swater`'s bytes, read back through the runtime's check.
     pub fn cook_water(
         &self,
         body: u64,
@@ -1452,8 +1472,10 @@ impl ZonePlan {
     ) -> Result<Vec<u8>, ZoneCookError> {
         let (index, water) = self.water_body(body);
         let sizes = water::sizes(&self.document.water, cook)[index].expect("the sea isn't drawn");
-        let ground = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
-        let mesh = water::cook(water, ground.as_deref(), sizes)
+        let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
+        let terrain = self.water_terrain()?;
+        let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
+        let mesh = water::cook(water, ground, sizes)
             .map_err(|(field, problem)| ZoneCookError::invalid(format!("water[{index}].{field}"), problem))?;
         let cooked = mesh.to_cooked()?;
         sapphire_zone::WaterMesh::read(&cooked)?;

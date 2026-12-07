@@ -37,8 +37,8 @@ use sapphire_assets::{AssetBudgets, AssetId, AssetKind};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
     Control, CookedTerrainCell, CookedTerrainField, CookedZoneTerrain, MOBILE_STEP, SPACING,
-    SQUARE_TRIANGLES, TerrainDocument, TerrainLayersDocument, TerrainTile, TileFile, check_seams, field_cell,
-    halve, metres, terrain_part,
+    SQUARE_TRIANGLES, TerrainDocument, TerrainLayersDocument, TerrainTile, TileFile, check_seams, halve,
+    metres, terrain_part,
 };
 use sapphire_zone::{ZoneDocument, ZoneError};
 use serde::Serialize;
@@ -85,6 +85,8 @@ pub struct TerrainPlan {
     tiles: Vec<(CellCoord, ReadFile)>,
     /// What keys the navmesh of its zone: [`TerrainPlan::navigation_recipe`].
     navigation: blake3::Hash,
+    /// What keys its zone's water: [`TerrainPlan::bed_recipe`].
+    bed: blake3::Hash,
 }
 
 /// What keys a cell's tile in place of the zone's document.
@@ -143,15 +145,20 @@ impl TerrainPlan {
         navigation.update(&side.to_le_bytes());
         navigation.update(&terrain.heights.min.to_bits().to_le_bytes());
         navigation.update(&terrain.heights.max.to_bits().to_le_bytes());
+        let mut bed = navigation.clone();
         for (cell, tile) in terrain.tiles_by_cell() {
             let field = format!("terrain.tiles ({}, {})", cell.x, cell.z);
             let source = find(tile, &field, "a terrain tile", |importer| {
                 matches!(importer, ImportSettings::TerrainTile(_))
             })?;
             let (file, bytes) = read(source)?;
-            navigation.update(&cell.x.to_le_bytes());
-            navigation.update(&cell.z.to_le_bytes());
-            hash_ground(&mut navigation, &bytes, &file.hash);
+            for (hash, mask) in
+                [(&mut navigation, Control::HOLE | Control::NO_NAVIGATION), (&mut bed, Control::HOLE)]
+            {
+                hash.update(&cell.x.to_le_bytes());
+                hash.update(&cell.z.to_le_bytes());
+                hash_ground(hash, &bytes, &file.hash, mask);
+            }
             tiles.push((cell, file));
         }
         Ok(Self {
@@ -163,6 +170,7 @@ impl TerrainPlan {
             terrain,
             tiles,
             navigation: navigation.finalize(),
+            bed: bed.finalize(),
         })
     }
 
@@ -199,6 +207,19 @@ impl TerrainPlan {
     /// cell's heights and hole and no-navigation bits, as the plan read them.
     pub fn navigation_recipe(&self) -> blake3::Hash {
         self.navigation
+    }
+
+    /// What keys its zone's water beside each body's own recipe (M6 W13a): the range, the side, and each cell's
+    /// heights and hole bits, as the plan read them, so a sculpt or a hole recooks the water over it and a paint
+    /// of a layer, a tint, grass or no-navigation doesn't.
+    pub fn bed_recipe(&self) -> blake3::Hash {
+        self.bed
+    }
+
+    /// The simulation's field, as the `.szone` holds it: every cell's heights whole and its holes, every tile
+    /// checked and every shared edge held equal. What the water's beds lie on (M6 W13a).
+    pub fn field(&self) -> Result<CookedTerrainField, ZoneCookError> {
+        Ok(self.field_of(&self.seamed_tiles()?))
     }
 
     /// Reads a cell's tile as the plan read it and checks it.
@@ -245,7 +266,7 @@ impl TerrainPlan {
     ) -> Result<(CookedTerrainField, CookedZoneTerrain), ZoneCookError> {
         let tiles = self.seamed_tiles()?;
         let heights = self.terrain.heights;
-        let field = self.field(&tiles);
+        let field = self.field_of(&tiles);
         let step = Self::step(cook);
         let presentation = CookedZoneTerrain {
             layers: self.layers.id,
@@ -270,15 +291,12 @@ impl TerrainPlan {
     }
 
     /// The simulation's field of `tiles`: every cell's heights whole and its holes.
-    fn field(&self, tiles: &[(CellCoord, TileFile)]) -> CookedTerrainField {
-        let heights = self.terrain.heights;
-        CookedTerrainField {
-            spacing: SPACING,
-            side: self.side,
-            height_min: heights.min,
-            height_max: heights.max,
-            cells: tiles.iter().map(|(cell, tile)| field_cell(*cell, tile)).collect(),
-        }
+    fn field_of(&self, tiles: &[(CellCoord, TileFile)]) -> CookedTerrainField {
+        CookedTerrainField::of_tiles(
+            self.side,
+            self.terrain.heights,
+            tiles.iter().map(|(cell, tile)| (*cell, tile)),
+        )
     }
 
     /// The terrain's triangles for its zone's navmesh (see [the module docs](self#the-navigation-bake-m6-w12c)):
@@ -286,7 +304,7 @@ impl TerrainPlan {
     /// its no-navigation squares kept off.
     pub fn navigation_ground(&self) -> Result<(Ground, FieldHeights), ZoneCookError> {
         let tiles = self.seamed_tiles()?;
-        let field = self.field(&tiles);
+        let field = self.field_of(&tiles);
         let (side, spacing) = (field.side, field.spacing);
         let size = (side - 1) as f32 * spacing;
         let mut ground = Ground::default();
@@ -318,18 +336,18 @@ impl TerrainPlan {
     }
 }
 
-/// Adds what a navmesh's bake reads of a tile's `bytes` to `hash`: its heights and each sample's hole and
-/// no-navigation bits, each channel in one update (little-endian, as the tile holds them), so a cook where
-/// nothing changed pays two calls a tile rather than one a sample. A tile that doesn't read adds its whole
-/// file's hash: every cook that reads it refuses it.
-fn hash_ground(hash: &mut blake3::Hasher, bytes: &[u8], file: &blake3::Hash) {
+/// Adds what a ground's reader takes of a tile's `bytes` to `hash`: its heights and each sample's control bits
+/// under `mask` (a navmesh's bake its hole and no-navigation bits, the water's bed its hole bits), each channel in
+/// one update (little-endian, as the tile holds them), so a cook where nothing changed pays two calls a tile
+/// rather than one a sample. A tile that doesn't read adds its whole file's hash: every cook that reads it
+/// refuses it.
+fn hash_ground(hash: &mut blake3::Hasher, bytes: &[u8], file: &blake3::Hash, mask: u32) {
     let Ok(tile) = TileFile::read(bytes) else {
         hash.update(file.as_bytes());
         return;
     };
     let heights: Vec<u8> = tile.heights.iter().flat_map(|height| height.to_le_bytes()).collect();
     hash.update(&heights);
-    let mask = Control::HOLE | Control::NO_NAVIGATION;
     let control: Vec<u8> = tile.control.iter().flat_map(|control| (control & mask).to_le_bytes()).collect();
     hash.update(&control);
 }

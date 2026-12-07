@@ -11,7 +11,10 @@
 //!
 //! Its bed is the document's `World` colliders ([`ColliderGround`]), not the set G1b joins its trunks into: a
 //! tree that a foliage rule stands in a lake, one that doesn't keep off water, reads as water, with no shore
-//! round it.
+//! round it; and, in a zone with terrain, the terrain's field ([`WaterGround`], M6 W13a): the highest of a
+//! collider face and the field's ground under the surface is the bed, a face above it or the field's ground
+//! standing over the surface is land. A body's key holds the field's heights and holes then, so a sculpt
+//! recooks it. A zone without terrain cooks every body as before, byte for byte.
 //!
 //! # Sizes
 //!
@@ -31,7 +34,8 @@
 //! Every byte comes from `f64` sums, products, quotients and square roots of `f32` values (each correctly
 //! rounded), comparisons, `floor` and `round`, and integer arithmetic: a grown outline's corners and the
 //! ribbon's frames are those sums and roots; the triangulation and the grid's cut decide on orientations of
-//! `f32` points, which `f64` computes exactly; the bed is [`ColliderGround`]'s sums and products; the shore's
+//! `f32` points, which `f64` computes exactly; the bed is [`ColliderGround`]'s sums and products and the
+//! terrain field's own exact height (`CookedTerrainField::height_at`); the shore's
 //! distance is an exact integer distance transform (Meijster, Roerdink and Hesselink's) and one root. No
 //! transcendental, no hash order, no thread count: the same bytes on every machine.
 //!
@@ -43,6 +47,7 @@
 
 use std::collections::BTreeMap;
 
+use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::water::check_outline_points;
 use sapphire_zone::water::drawn::{
     DEPTH_STEP, InfoTexture, MAX_INFO_SIDE, SHORE_STEP, SIGNED_ZERO, WaterMesh, WaterVertex,
@@ -110,16 +115,78 @@ pub struct Sizes {
 /// What keys a body's drawn surface in place of the zone's document: its ID (the surface holds it, so a renamed
 /// body, or another of the same outline, never takes a cached surface naming the wrong one), its shape, its
 /// margin, the `sizes` the zone's water gives it and the colliders' triangulation ([`crate::nav::TRIANGULATION`]),
-/// as its bed lies on their triangles; the colliders' key is its dependency.
-pub fn recipe(body: &WaterBody, sizes: Option<Sizes>) -> blake3::Hash {
-    recipe_on(body, sizes, crate::nav::TRIANGULATION)
+/// as its bed lies on their triangles; the colliders' key is its dependency. In a zone with terrain, `terrain`
+/// is what the bed reads of it, its heights and holes (`TerrainPlan::bed_recipe`); a zone without keys as it did
+/// before terrain could be a bed.
+pub fn recipe(body: &WaterBody, sizes: Option<Sizes>, terrain: Option<blake3::Hash>) -> blake3::Hash {
+    recipe_on(body, sizes, crate::nav::TRIANGULATION, terrain)
 }
 
 /// [`recipe`] on the colliders' triangulation of version `triangulation`.
-fn recipe_on(body: &WaterBody, sizes: Option<Sizes>, triangulation: u32) -> blake3::Hash {
-    let recipe =
-        (sapphire_core::Name::new(&body.name).as_u64(), &body.shape, body.shore_margin, sizes, triangulation);
-    blake3::hash(&sapphire_serialize::postcard::to_allocvec(&recipe).expect("a water recipe always encodes"))
+fn recipe_on(
+    body: &WaterBody,
+    sizes: Option<Sizes>,
+    triangulation: u32,
+    terrain: Option<blake3::Hash>,
+) -> blake3::Hash {
+    let id = sapphire_core::Name::new(&body.name).as_u64();
+    let encoded = match terrain {
+        None => sapphire_serialize::postcard::to_allocvec(&(
+            id,
+            &body.shape,
+            body.shore_margin,
+            sizes,
+            triangulation,
+        )),
+        Some(terrain) => sapphire_serialize::postcard::to_allocvec(&(
+            id,
+            &body.shape,
+            body.shore_margin,
+            sizes,
+            triangulation,
+            terrain.as_bytes(),
+        )),
+    };
+    blake3::hash(&encoded.expect("a water recipe always encodes"))
+}
+
+/// What a body's bed lies on (see the [module docs](self#per-body)): the zone's `World` colliders and its
+/// terrain's field, either, both or neither.
+#[derive(Clone, Copy, Default)]
+pub struct WaterGround<'a> {
+    pub colliders: Option<&'a ColliderGround>,
+    pub terrain: Option<&'a CookedTerrainField>,
+}
+
+impl<'a> WaterGround<'a> {
+    /// No ground: every body is as deep as its info texture says.
+    pub const NONE: Self = Self { colliders: None, terrain: None };
+
+    /// The colliders alone.
+    pub fn of(colliders: &'a ColliderGround) -> Self {
+        Self { colliders: Some(colliders), terrain: None }
+    }
+
+    /// Under a water surface at `surface` over `(x, z)`, as [`ColliderGround::under`] answers with the terrain's
+    /// ground as one face more: the highest of a collider face and the terrain at or below the surface is the
+    /// bed, and either standing above it covers the point. A point inside a closed solid is land whatever lies
+    /// under it, and a hole in the terrain, or a point off it, has no terrain there.
+    pub fn under(&self, x: f32, z: f32, surface: f32) -> (Option<f64>, bool) {
+        if self.colliders.is_some_and(|colliders| colliders.in_solid(x, z, surface)) {
+            return (None, true);
+        }
+        let (mut bed, mut covered) =
+            self.colliders.map_or((None, false), |colliders| colliders.under(x, z, surface));
+        if let Some(height) = self.terrain.and_then(|terrain| terrain.height_at(x, z)) {
+            let height = f64::from(height);
+            if height > f64::from(surface) {
+                covered = true;
+            } else if bed.is_none_or(|bed| height > bed) {
+                bed = Some(height);
+            }
+        }
+        (bed, covered)
+    }
 }
 
 /// Each body's sizes on `cook`, in the document's order: none for the sea (see the [module docs](self#sizes)).
@@ -176,13 +243,9 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
     }
 }
 
-/// Cooks a body's drawn surface at `sizes`, its bed on `ground` if the zone has colliders: the mesh, or what's
-/// wrong with the body, by its field under `water[i]`.
-pub fn cook(
-    body: &WaterBody,
-    ground: Option<&ColliderGround>,
-    sizes: Sizes,
-) -> Result<WaterMesh, (String, String)> {
+/// Cooks a body's drawn surface at `sizes`, its bed on `ground`, the zone's colliders and terrain: the mesh, or
+/// what's wrong with the body, by its field under `water[i]`.
+pub fn cook(body: &WaterBody, ground: WaterGround<'_>, sizes: Sizes) -> Result<WaterMesh, (String, String)> {
     let (vertices, indices) = match &body.shape {
         WaterShape::Lake { outline, height } => lake(outline, *height, body.shore_margin, sizes.spacing)?,
         WaterShape::River { points } => river(points, body.shore_margin, sizes.spacing)?,
@@ -912,8 +975,8 @@ fn overlap(one: &[[f64; 2]; 4], other: &[[f64; 2]; 4]) -> bool {
 }
 
 /// A body's info texture at `texel` (see [`sapphire_zone::water::drawn`]): its bed on `ground`, or none
-/// anywhere with no colliders.
-fn info(body: &WaterBody, ground: Option<&ColliderGround>, texel: f32) -> InfoTexture {
+/// anywhere with no colliders and no terrain.
+fn info(body: &WaterBody, ground: WaterGround<'_>, texel: f32) -> InfoTexture {
     let rect = rect(body, texel);
     let [width, height] = rect.size.map(|side| side as usize);
     let mut wet = vec![false; width * height];
@@ -923,7 +986,7 @@ fn info(body: &WaterBody, ground: Option<&ColliderGround>, texel: f32) -> InfoTe
         for i in 0..width {
             let [x, z] = rect.centre(i as i64, j as i64);
             let Some((surface, current)) = body.shape.column(x, z) else { continue };
-            let (bed, covered) = ground.map_or((None, false), |ground| ground.under(x, z, surface));
+            let (bed, covered) = ground.under(x, z, surface);
             let surface = f64::from(surface);
             let here = j * width + i;
             match bed {
@@ -1143,7 +1206,7 @@ mod tests {
     #[test]
     fn a_lake_is_its_grown_outline_cut_by_the_grid_facing_up() {
         for margin in [0.0, 1.0, 2.5] {
-            let mesh = cook(&lake(&ELL, 1.5, margin), None, SIZES).expect("cooks");
+            let mesh = cook(&lake(&ELL, 1.5, margin), WaterGround::NONE, SIZES).expect("cooks");
             let grown = grow(&ELL, margin);
             let faces = facing(&mesh);
             assert!(faces.iter().all(|&twice| twice > 0.0), "every triangle faces up");
@@ -1207,8 +1270,8 @@ mod tests {
         }
         // Either way round, the same mesh.
         let backwards: Vec<[f32; 2]> = ELL.iter().rev().copied().collect();
-        let one = cook(&lake(&ELL, 1.5, 1.0), None, SIZES).expect("cooks");
-        let other = cook(&lake(&backwards, 1.5, 1.0), None, SIZES).expect("cooks");
+        let one = cook(&lake(&ELL, 1.5, 1.0), WaterGround::NONE, SIZES).expect("cooks");
+        let other = cook(&lake(&backwards, 1.5, 1.0), WaterGround::NONE, SIZES).expect("cooks");
         assert_eq!(one.vertices, other.vertices);
         assert_eq!(one.indices, other.indices, "and the same triangles, wound the same way");
     }
@@ -1226,8 +1289,8 @@ mod tests {
             [4.0, 10.0],
             [0.0, 10.0],
         ];
-        assert!(cook(&lake(&you, 0.0, 0.5), None, SIZES).is_ok());
-        let (field, problem) = cook(&lake(&you, 0.0, 1.5), None, SIZES).expect_err("refused");
+        assert!(cook(&lake(&you, 0.0, 0.5), WaterGround::NONE, SIZES).is_ok());
+        let (field, problem) = cook(&lake(&you, 0.0, 1.5), WaterGround::NONE, SIZES).expect_err("refused");
         assert_eq!(field, "shore_margin");
         assert!(problem.contains("meets itself"), "{problem}");
     }
@@ -1238,7 +1301,7 @@ mod tests {
     #[test]
     fn a_rivers_ribbon_runs_its_uv_with_its_flow() {
         let body = race();
-        let mesh = cook(&body, None, SIZES).expect("cooks");
+        let mesh = cook(&body, WaterGround::NONE, SIZES).expect("cooks");
         assert!(facing(&mesh).iter().all(|&twice| twice > 0.0), "every triangle faces up");
         let row = 5; // ceil((6 + 2) / 2) columns
         assert_eq!(mesh.vertices.len() % row, 0);
@@ -1271,32 +1334,32 @@ mod tests {
     fn a_river_that_folds_or_turns_back_is_refused_at_its_point() {
         let back =
             river(&[([0.0; 3], 4.0, 1.0), ([20.0, 0.0, 0.0], 4.0, 1.0), ([10.0, 0.0, 0.0], 4.0, 1.0)], 1.0);
-        let (field, problem) = cook(&back, None, SIZES).expect_err("refused");
+        let (field, problem) = cook(&back, WaterGround::NONE, SIZES).expect_err("refused");
         assert_eq!(field, "shape.points[1]");
         assert!(problem.contains("turns back"), "{problem}");
 
         let tight =
             river(&[([0.0; 3], 4.0, 1.0), ([20.0, 0.0, 0.0], 4.0, 1.0), ([0.0, 0.0, 3.5], 4.0, 1.0)], 1.0);
-        let (field, problem) = cook(&tight, None, SIZES).expect_err("refused");
+        let (field, problem) = cook(&tight, WaterGround::NONE, SIZES).expect_err("refused");
         assert_eq!(field, "shape.points[1]");
         assert!(problem.contains("folds back"), "{problem}");
         // Eased, the same turn draws.
         let eased =
             river(&[([0.0; 3], 4.0, 1.0), ([20.0, 0.0, 0.0], 4.0, 1.0), ([10.0, 0.0, 20.0], 4.0, 1.0)], 1.0);
-        assert!(cook(&eased, None, SIZES).is_ok());
+        assert!(cook(&eased, WaterGround::NONE, SIZES).is_ok());
 
         // A horseshoe whose two arms' banks meet, 12 m apart and each 6 m to its bank.
         let shoe = [([0.0; 3], 10.0, 1.0), ([30.0, 0.0, 0.0], 10.0, 1.0)];
         let shoe =
             river(&[shoe[0], shoe[1], ([30.0, 0.0, 12.0], 10.0, 1.0), ([0.0, 0.0, 12.0], 10.0, 1.0)], 1.0);
-        let (field, problem) = cook(&shoe, None, SIZES).expect_err("refused");
+        let (field, problem) = cook(&shoe, WaterGround::NONE, SIZES).expect_err("refused");
         assert_eq!(field, "shape.points[2]");
         assert!(problem.contains("from point 0"), "{problem}");
 
         // An S's two bends fold onto opposite banks, so a stretch shorter than their folds together draws.
         let ess = [([0.0; 3], 10.0, 1.0), ([10.0, 0.0, 0.0], 10.0, 1.0), ([13.0, 0.0, 3.0], 10.0, 1.0)];
         let ess = river(&[ess[0], ess[1], ess[2], ([23.0, 0.0, 3.0], 10.0, 1.0)], 1.0);
-        let mesh = cook(&ess, None, SIZES).expect("an S draws");
+        let mesh = cook(&ess, WaterGround::NONE, SIZES).expect("an S draws");
         assert!(facing(&mesh).iter().all(|&twice| twice > 0.0), "every triangle faces up");
     }
 
@@ -1312,7 +1375,7 @@ mod tests {
     fn the_info_texture_holds_the_bed_the_shore_and_the_flow() {
         let ground = bed_and_bank();
         let pond = lake(&[[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]], 1.0, 1.0);
-        let bytes = cook(&pond, Some(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
+        let bytes = cook(&pond, WaterGround::of(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
         let mesh = WaterMesh::read(&bytes).expect("reads");
         let info = &mesh.info;
         let texel_size = info.texel.to_native();
@@ -1349,14 +1412,14 @@ mod tests {
         assert_eq!(texel(info, [12.5, 8.5])[0], 0, "land");
 
         // With no colliders, no floor anywhere: as deep as R says.
-        let mesh = cook(&pond, None, SIZES).expect("cooks");
+        let mesh = cook(&pond, WaterGround::NONE, SIZES).expect("cooks");
         let bytes = mesh.to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
         assert_eq!(texel(info, [12.5, 8.5])[0], u8::MAX);
 
         // A river's current, each way scaled by its fastest.
         let body = race();
-        let bytes = cook(&body, None, SIZES).expect("cooks").to_cooked().expect("writes");
+        let bytes = cook(&body, WaterGround::NONE, SIZES).expect("cooks").to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
         assert_eq!(info.flow_scale.to_native(), 2.0);
         for at in [[10.5, 0.5], [20.5, 12.5], [-0.5, 0.5]] {
@@ -1388,7 +1451,7 @@ mod tests {
             .chain(rock.iter().copied())
             .collect();
         let ground = ColliderGround::with_solids(&faces, &[rock]).expect("small");
-        let bytes = cook(&pond, Some(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
+        let bytes = cook(&pond, WaterGround::of(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
         let [depth, shore, ..] = texel(info, [3.5, 3.5]);
         assert_eq!(depth, 0, "the rock is land");
@@ -1397,12 +1460,120 @@ mod tests {
         assert_eq!(texel(info, [5.5, 3.5])[0], 20, "beside it, the bed");
         // Without it as a solid, its top over the bed is a bridge: water under it.
         let bridge = ColliderGround::new(&faces).expect("small");
-        let bytes = cook(&pond, Some(&bridge), SIZES).expect("cooks").to_cooked().expect("writes");
+        let bytes = cook(&pond, WaterGround::of(&bridge), SIZES).expect("cooks").to_cooked().expect("writes");
         assert_eq!(
             texel(&WaterMesh::read(&bytes).expect("reads").info, [3.5, 3.5])[0],
             20,
             "the bed under it"
         );
+    }
+
+    /// A one-cell terrain under the 16 m pond: a bowl 3 m down at its middle rising over the surface at its
+    /// corners, with a hole in one square.
+    fn bowl() -> CookedTerrainField {
+        use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField, hole_words};
+        let side = 17u32;
+        let heights = (0..side)
+            .flat_map(|j| (0..side).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let metres = -3.0 + 0.05 * ((i as f64 - 8.0).powi(2) + (j as f64 - 8.0).powi(2));
+                ((metres + 4.0) / 8.0 * 65535.0).round() as u16
+            })
+            .collect();
+        let mut holes = vec![0u32; hole_words(side)];
+        let square = (8 * (side - 1) + 12) as usize;
+        holes[square / 32] |= 1 << (square % 32);
+        let cell = CookedFieldCell { coord: [0, 0], heights, holes };
+        CookedTerrainField { spacing: 1.0, side, height_min: -4.0, height_max: 4.0, cells: vec![cell] }
+    }
+
+    /// The bowl's ground at `(x, z)` worked from its samples alone: the square's triangle on the one diagonal,
+    /// none over the hole or off it (M6 W13a's model of `CookedTerrainField::height_at`).
+    fn bowl_at(field: &CookedTerrainField, x: f32, z: f32) -> Option<f64> {
+        if !(0.0..=16.0).contains(&x) || !(0.0..=16.0).contains(&z) {
+            return None;
+        }
+        let (i, j) = ((x.floor() as u32).min(15), (z.floor() as u32).min(15));
+        if (i, j) == (12, 8) {
+            return None;
+        }
+        let h = |di: u32, dj: u32| {
+            let raw = field.cells[0].heights[((j + dj) * 17 + i + di) as usize];
+            f64::from(sapphire_zone::terrain::metres(raw, -4.0, 4.0))
+        };
+        let (u, v) = (f64::from(x) - f64::from(i), f64::from(z) - f64::from(j));
+        Some(if v >= u {
+            h(0, 0) + v * (h(0, 1) - h(0, 0)) + u * (h(1, 1) - h(0, 1))
+        } else {
+            h(0, 0) + u * (h(1, 0) - h(0, 0)) + v * (h(1, 1) - h(1, 0))
+        })
+    }
+
+    /// The bed over terrain (M6 W13a): each texel's depth is the surface's over the highest of the colliders'
+    /// faces and the terrain under it, a face over the terrain winning, the terrain over the surface land, a
+    /// rock land whatever is under it, and the hole as deep as no ground.
+    #[test]
+    fn a_body_over_terrain_reads_the_fields_depth_and_a_higher_face_wins() {
+        let field = bowl();
+        let pond = lake(&[[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]], 1.0, 1.0);
+        // A ledge 0.5 m under the surface along the west, over the bowl's floor, and a rock through the surface.
+        let rock: Vec<Triangle> = rectangle([6.0, 2.0], [7.0, 3.0], 2.0)
+            .into_iter()
+            .chain(rectangle([6.0, 2.0], [7.0, 3.0], -3.5))
+            .collect();
+        let faces: Vec<Triangle> =
+            rectangle([2.0, 4.0], [4.0, 12.0], 0.5).into_iter().chain(rock.iter().copied()).collect();
+        let colliders = ColliderGround::with_solids(&faces, &[rock]).expect("small");
+        let ground = WaterGround { colliders: Some(&colliders), terrain: Some(&field) };
+        let bytes = cook(&pond, ground, SIZES).expect("cooks").to_cooked().expect("writes");
+        let info = &WaterMesh::read(&bytes).expect("reads").info;
+        let (mut ledge, mut bowl_floor, mut land) = (0, 0, 0);
+        for j in 0..info.height.to_native() {
+            for i in 0..info.width.to_native() {
+                let [x, z] = [i, j].map(|k| k as f32 + 0.5).map(|at| at * info.texel.to_native());
+                let [x, z] = [x + info.origin[0].to_native(), z + info.origin[1].to_native()];
+                let [depth, ..] = info.texel(i, j);
+                let Some((surface, _)) = pond.shape.column(x, z) else { continue };
+                let surface = f64::from(surface);
+                let in_rock = (6.0..=7.0).contains(&x) && (2.0..=3.0).contains(&z);
+                let on_ledge = (2.0..=4.0).contains(&x) && (4.0..=12.0).contains(&z);
+                let terrain = bowl_at(&field, x, z);
+                let bed = [on_ledge.then_some(0.5), terrain.filter(|&height| height <= surface)]
+                    .into_iter()
+                    .flatten()
+                    .fold(None, |bed: Option<f64>, height| Some(bed.map_or(height, |bed| bed.max(height))));
+                let expected = if in_rock || (bed.is_none() && terrain.is_some()) {
+                    0
+                } else {
+                    bed.map_or(u8::MAX, |bed| ((surface - bed) / f64::from(DEPTH_STEP)).round() as u8)
+                };
+                assert!(depth.abs_diff(expected) <= 1, "({x}, {z}): {depth} against {expected}");
+                ledge += usize::from(on_ledge && !in_rock && expected == 5);
+                bowl_floor += usize::from(!on_ledge && terrain.is_some_and(|height| height < -1.0));
+                land += usize::from(expected == 0);
+            }
+        }
+        assert!(
+            ledge > 10 && bowl_floor > 20 && land > 20,
+            "{ledge} on the ledge, {bowl_floor} deep, {land} land"
+        );
+        assert_eq!(texel(info, [12.5, 8.5])[0], u8::MAX, "the hole has no ground under it");
+        assert_eq!(texel(info, [6.5, 2.5])[0], 0, "the rock is land");
+        // How much reads as deep: every wet texel with no ground, the hole's alone over the bowl.
+        let deep = |info: &ArchivedInfoTexture| {
+            let (width, height) = (info.width.to_native(), info.height.to_native());
+            (0..height)
+                .flat_map(|j| (0..width).map(move |i| (i, j)))
+                .filter(|&(i, j)| info.texel(i, j)[0] == u8::MAX)
+                .count()
+        };
+        let bare = cook(&pond, WaterGround::NONE, SIZES).expect("cooks").to_cooked().expect("writes");
+        let bare = deep(&WaterMesh::read(&bare).expect("reads").info);
+        let on_terrain = cook(&pond, WaterGround { colliders: None, terrain: Some(&field) }, SIZES)
+            .expect("cooks")
+            .to_cooked()
+            .expect("writes");
+        assert_eq!((bare, deep(&WaterMesh::read(&on_terrain).expect("reads").info)), (256, 1));
     }
 
     /// Meijster's transform finds the same nearest distances as looking at every texel.
@@ -1470,7 +1641,7 @@ mod tests {
                 .filter_map(|(sizes, body)| sizes.map(|sizes| rect(body, sizes.texel).texels() * 4))
                 .sum();
             assert!(total <= info_budget(cook), "{total}");
-            let mesh = super::cook(&two[0], None, sizes[0].expect("a lake's")).expect("cooks");
+            let mesh = super::cook(&two[0], WaterGround::NONE, sizes[0].expect("a lake's")).expect("cooks");
             assert!(mesh.indices.len() as u64 <= MAX_QUADS * 2 * 3 * 2, "{} indices", mesh.indices.len());
             assert!(mesh.info.width <= MAX_INFO_SIDE && mesh.info.height <= MAX_INFO_SIDE);
         }
@@ -1483,7 +1654,8 @@ mod tests {
     fn a_body_cooks_to_the_same_bytes_and_is_pinned() {
         let ground = bed_and_bank();
         let digest = |body: &WaterBody| {
-            let bytes = cook(body, Some(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
+            let bytes =
+                cook(body, WaterGround::of(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
             blake3::hash(&bytes).to_hex().to_string()
         };
         let pond = lake(&ELL, 1.5, 1.0);
@@ -1508,16 +1680,16 @@ mod tests {
     fn a_surfaces_key_holds_its_id_the_triangulation_and_its_sizes() {
         let body = race();
         let sizes = sizes(std::slice::from_ref(&body), Cook::Desktop)[0];
-        let key = recipe(&body, sizes);
-        assert_eq!(key, recipe_on(&body, sizes, crate::nav::TRIANGULATION));
+        let key = recipe(&body, sizes, None);
+        assert_eq!(key, recipe_on(&body, sizes, crate::nav::TRIANGULATION, None));
         assert_ne!(
             key,
-            recipe_on(&body, sizes, crate::nav::TRIANGULATION + 1),
+            recipe_on(&body, sizes, crate::nav::TRIANGULATION + 1, None),
             "a new triangulation recooks it"
         );
         let coarser = sizes.map(|sizes| Sizes { spacing: sizes.spacing * 2.0, ..sizes });
-        assert_ne!(key, recipe(&body, coarser), "so do new sizes");
+        assert_ne!(key, recipe(&body, coarser, None), "so do new sizes");
         let renamed = WaterBody { name: format!("{}_2", body.name), ..body.clone() };
-        assert_ne!(key, recipe(&renamed, sizes), "a renamed body, or a second of its outline, recooks");
+        assert_ne!(key, recipe(&renamed, sizes, None), "a renamed body, or a second of its outline, recooks");
     }
 }

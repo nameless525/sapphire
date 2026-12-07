@@ -1698,6 +1698,7 @@ mod tests {
                                 || arg == "--raise-staging"
                                 || arg == "--spring-schedule"
                                 || arg.starts_with("--probe-cell-classes")
+                                || arg.starts_with("--far-proxies")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

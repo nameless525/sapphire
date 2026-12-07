@@ -1269,6 +1269,47 @@
                 timed: false,
                 settles: ["E3"],
             ),
+            // M6 J7b's timed kill: the far cells drawn as their proxies (`--far-proxies on`, 64 m on every tier, `dev`
+            // builds alone) against their instances (`off`, today's path to the bit: no proxy streams), on a tree whose
+            // district cooked its proxies (`proxy_levels`). The fight that ships on Desktop-Low, the tier the counts
+            // say gains most, and the tour on every tier. Killed unless Desktop-Low's fight reads `on` at least 0.9 ms
+            // under `off` in gpu frame p95 (a tenth of B5's 8.829) in each of two valid rounds; else a tier takes its
+            // line (`culling.far_proxies` in `tiers.ron`, 0 on every tier until then).
+            (
+                name: "far-proxies",
+                about: "the fight that ships on Desktop-Low with the far cells drawn as their proxies against their instances",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--far-proxies", "off"]),
+                    (name: "on", args: ["--far-proxies", "on"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
+                settles: ["J7b"],
+            ),
+            (
+                name: "far-proxies-tour",
+                about: "the tour on every tier with the far cells drawn as their proxies against their instances",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--far-proxies", "off"]),
+                    (name: "on", args: ["--far-proxies", "on"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
+                settles: ["J7b"],
+            ),
         ],
     ),
 )

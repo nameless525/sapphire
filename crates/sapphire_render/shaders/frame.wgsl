@@ -238,7 +238,38 @@ struct CharacterDrive {
     levels: vec4<f32>,
     // rgb: the flash added over it, unlit, color × intensity; w: 1 while it flashes, else 0.
     flash: vec4<f32>,
+    // The expressions' material binds (M6 A21; `characters::GpuCharacterBind`): the bound
+    // materials first, then entries whose material is NO_BIND. `material_bind` in materials.wgsl
+    // finds a draw's.
+    binds: array<CharacterBind, 4>,
 }
+
+// One material's expression binds (M6 A21): VRM 1.0's color and texture-transform binds of the
+// expressions the character's face shows, resolved on the CPU by their weights. Each color moves
+// its weight of the way from the material's own toward its target.
+struct CharacterBind {
+    // x: the material's block index (a draw record's `material`), or NO_BIND; yzw: 0.
+    material: vec4<u32>,
+    // xy: the UV transform's scale; zw: its offset: uv × scale + offset.
+    uv: vec4<f32>,
+    // x: the base color's weight; y: the UV transform's (how much of it is the expressions'); zw: 0.
+    weights: vec4<f32>,
+    // The base color's target, linear RGBA.
+    base: vec4<f32>,
+    // rgb: the shade color's target (MToon's, absolute); a: its weight.
+    shade: vec4<f32>,
+    // rgb: the emission's target; a: its weight.
+    emission: vec4<f32>,
+    // rgb: the rim color's target (MToon's: the tint × the strength); a: its weight.
+    rim: vec4<f32>,
+    // rgb: the outline color's target; a: its weight.
+    outline: vec4<f32>,
+}
+
+// A bind entry that binds nothing (`characters::NO_BIND`), and the entries a character holds
+// (`sapphire_assets::rig::MAX_BOUND_SLOTS`).
+const NO_BIND: u32 = 0xffffffffu;
+const CHARACTER_BINDS: u32 = 4u;
 
 // The reflection probe a character reflects (M5 L3; `reflections.wgsl`), chosen on the CPU by
 // where it stands.

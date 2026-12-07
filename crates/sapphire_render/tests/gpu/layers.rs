@@ -1106,7 +1106,10 @@ fn branches_that_are_off_change_no_pixel() {
     let builds = whole.stats.draw_list_builds;
     // A dissolve of 0, emission at its authored scale and no flash draw as before, on the opaque
     // pipelines.
-    harness.drive(character, MaterialDrive { dissolve: 0.0, emission: 1.0, flash: Vec3::ZERO });
+    harness.drive(
+        character,
+        MaterialDrive { dissolve: 0.0, emission: 1.0, flash: Vec3::ZERO, ..MaterialDrive::NONE },
+    );
     let still = harness.render();
     assert!(still.pixels == whole.pixels, "nothing driven");
     assert_eq!((still.stats.faded_characters, still.stats.draw_list_builds), (0, builds));

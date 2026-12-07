@@ -1649,12 +1649,13 @@ fn half_clear(harness: &Harness) -> GpuTexture {
 }
 
 /// How [`floating_card`] lists its card.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Listed {
     /// A plain instance, casting into the cascades.
     Plain,
-    /// A character with a body, `drive`n and at `opacity`, casting into its own tile.
-    Character(MaterialDrive, f32),
+    /// A character with a body, `drive`n and at `opacity`, casting into its own tile (boxed: a drive
+    /// holds its expression binds, M6 A21).
+    Character(Box<MaterialDrive>, f32),
 }
 
 /// A card a meter square floating 1 m over a ground drawn with `ground` at the origin under a sun
@@ -1677,7 +1678,7 @@ fn floating_card(
     if let Listed::Character(drive, opacity) = listed {
         let body = CharacterBody::capsule(Vec3::new(-0.2, 1.0, 0.0), Vec3::new(0.2, 1.0, 0.0), 0.4);
         harness.character(card, body, None);
-        harness.characters[0].drive = drive;
+        harness.characters[0].drive = *drive;
         harness.characters[0].opacity = opacity;
     }
     harness.sun_toward(toward(45.0, 0.0));
@@ -1692,9 +1693,9 @@ fn a_masked_card_casts_its_cutout() {
     // character's tile and, as a plain instance, into the cascades; opaque, it casts both halves.
     let (kept, cut) = (Vec3::new(-0.75, 0.0, 0.0), Vec3::new(-1.25, 0.0, 0.0));
     let masked = AnimeCharacterMaterial { alpha: AlphaMode::Mask { cutoff: 0.5 }, ..surface(0.0) };
-    for listed in [Listed::Character(MaterialDrive::NONE, 1.0), Listed::Plain] {
+    for listed in [Listed::Character(Box::new(MaterialDrive::NONE), 1.0), Listed::Plain] {
         let character = matches!(listed, Listed::Character(..));
-        let frame = floating_card(&masked, listed, &surface(-0.95));
+        let frame = floating_card(&masked, listed.clone(), &surface(-0.95));
         frame.dump(&format!("masked-card-{character}"));
         assert!(frame.shaded_at(kept), "{character}: the kept half's shadow: {:?}", frame.at(kept));
         assert!(frame.lit_at(cut), "{character}: none of the clear half: {:?}", frame.at(cut));
@@ -1714,7 +1715,7 @@ fn a_dissolving_or_see_through_character_casts_through_its_cut() {
         AnimeCharacterMaterial { light_split: LightSplit { threshold: 0.0, softness: 2.0 }, ..surface(0.0) };
     let shadow = |document: &AnimeCharacterMaterial, dissolve: f32, opacity: f32| {
         let drive = MaterialDrive { dissolve, ..MaterialDrive::NONE };
-        let frame = floating_card(document, Listed::Character(drive, opacity), &soft);
+        let frame = floating_card(document, Listed::Character(Box::new(drive), opacity), &soft);
         frame.dump(&format!("cut-card-{dissolve}-{opacity}"));
         let center = frame.pixel_of(Vec3::new(-1.0, 0.0, 0.0)).expect("in view");
         let reach = frame.pixel_of(Vec3::new(-0.6, 0.0, 0.0)).expect("in view").0 - center.0;

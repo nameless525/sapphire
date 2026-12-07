@@ -8,7 +8,7 @@
 //!   ([`CharacterFace::default`]) and no shadow probe. It is rewritten whole when any entry
 //!   changes (while the hour runs, the camera moves for a rig whose key, GI or camera rim
 //!   depends on it, or a head, an expression, a body, an opacity or a drive changes, the
-//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 368 bytes a
+//!   frame's ambient light changes, or the reflection probe it stands by, M5 L3): 880 bytes a
 //!   character. With shadows on, the face pass (M1 R4) writes each entry's `shadow.visibility`
 //!   on the GPU, after the upload, in every frame where a face or an eye draws; with a probe
 //!   grid, the character ambient pass (M1 W5) writes its `ambient`.
@@ -74,6 +74,20 @@
 //! dissolved all the way ([`MaterialDrive::gone`]) belongs to no body group, so it casts no shadow
 //! nor capsule AO.
 //!
+//! # Expression binds (M6 A21)
+//!
+//! A character's [`MaterialDrive::binds`], VRM 1.0's material color and texture-transform binds of
+//! the expressions its face shows, fill its drive's [`GpuCharacterBind`]s, one a bound material
+//! slot, at most [`MAX_BOUND_SLOTS`]: each slot is resolved here to the material its mesh draws it
+//! with (the mesh of the instance whose listing made the entry), whose index in the anime character
+//! blocks is what a draw carries, so the shader finds a draw's binds by its material
+//! (`material_bind` in `anime_character.wgsl`). The entries are rebuilt every frame, so a mesh
+//! reloaded with other materials is followed. A slot the mesh doesn't have, or one drawn with
+//! another family's material, binds nothing. Since a draw finds its bind by its material, two slots
+//! drawing one material share the first bind on it (a second is never read): give each bound slot
+//! its own material. A character with no binds holds [`NO_BIND`] in every entry and draws its
+//! pixels as before.
+//!
 //! # Per-character data of later packages
 //!
 //! Each package's per-character data is a struct of its own inside [`GpuCharacter`] (WGSL
@@ -81,8 +95,8 @@
 //! (where the face pass samples the environment's shadow over the head, and what it found), W5's
 //! the ambient light its stylized GI reads ([`GpuCharacterAmbient`]: the frame's hemisphere, the
 //! other characters' capsule AO, and where a probe grid reads it from), C7's the fade, C8's the
-//! style and M5 L11's the drive. M5 L12's shadows of the other characters it receives went into
-//! R4's shadow ([`GpuReceived`]), so the drive stays last.
+//! style and M5 L11's the drive, which M6 A21's expression binds joined. M5 L12's shadows of the
+//! other characters it receives went into R4's shadow ([`GpuReceived`]).
 //! Later ones (C4's outline lighting) add theirs the same way. A character's data is then found
 //! through one index and one binding: the fragment stage's fourth and last storage buffer (see
 //! the crate docs, "Binding budget").
@@ -92,22 +106,38 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use sapphire_assets::character_maps::face_sdf::HeadLight;
+use sapphire_assets::material::MaterialFamily;
+use sapphire_assets::rig::{ColorTarget, ExpressionBinds, MAX_BOUND_SLOTS, SlotBinds};
 use sapphire_rhi::wgpu;
 
 use crate::ambient::reflection_probes::{NO_PROBE, ProbePicker};
 use crate::buffer::{self, GrowableBuffer};
 use crate::character_prepass::ID_ENTRY_MASK;
+use crate::mesh_pool::MeshRecord;
 use crate::scene::InstanceSlots;
 use crate::{
     AmbientLight, CameraRim, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance,
-    CharacterLighting, CharacterShade, FramePacket, InsetView, InstanceId, MaterialDrive, ShadowRole,
+    CharacterLighting, CharacterShade, FramePacket, InsetView, InstanceId, MaterialDrive, MaterialHandle,
+    ShadowRole,
 };
+
+/// The frame's instances as the characters' entries read them: the slots (the packet's instance
+/// deltas applied), the meshes they draw and each material's family, which binds go on (M6 A21).
+pub(crate) type Instances<'a> =
+    (&'a mut InstanceSlots, &'a [MeshRecord], &'a dyn Fn(MaterialHandle) -> MaterialFamily);
+
+/// Every material an anime character's, for tests whose instances draw no meshes.
+#[cfg(test)]
+pub(crate) fn anime_family(_: MaterialHandle) -> MaterialFamily {
+    MaterialFamily::AnimeCharacter
+}
 
 /// The radius of the sphere around a character's head that the face pass samples the
 /// environment's shadow over (M1 R4), in meters: an anime head's.
 pub(crate) const HEAD_PROBE_RADIUS: f32 = 0.12;
 
 const ENTRY_BYTES: u64 = size_of::<GpuCharacter>() as u64;
+const _: () = assert!(ENTRY_BYTES == 880, "the module docs' size of an entry");
 
 /// One character's entry in the character buffer (WGSL `CharacterData`).
 #[repr(C)]
@@ -318,7 +348,8 @@ pub(crate) struct GpuCharacterStyle {
 }
 
 /// What the game drives on a character's materials as the shaders read it (WGSL
-/// `CharacterDrive`, M5 L11, [`MaterialDrive`]). 32 bytes.
+/// `CharacterDrive`, M5 L11, [`MaterialDrive`]). 544 bytes since M6 A21 added the binds (32
+/// before).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuCharacterDrive {
@@ -326,15 +357,91 @@ pub(crate) struct GpuCharacterDrive {
     pub levels: [f32; 4],
     /// rgb: the flash, color × intensity; w: 1 while it flashes, else 0.
     pub flash: [f32; 4],
+    /// The expressions' binds (M6 A21; see the module docs, "Expression binds"): the bound
+    /// materials first, then [`NO_BIND`]s.
+    pub binds: [GpuCharacterBind; MAX_BOUND_SLOTS],
+}
+
+/// A bind entry's material when it binds nothing (WGSL `NO_BIND`).
+pub(crate) const NO_BIND: u32 = u32::MAX;
+
+/// One material's expression binds as the shader reads them (WGSL `CharacterBind`, M6 A21): its
+/// colors' targets and weights, each moving `weight` of the way from the material's own, and its
+/// UV transform. 128 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuCharacterBind {
+    /// x: the material's index in the anime character blocks (a draw record's `material`), or
+    /// [`NO_BIND`]; yzw: 0.
+    pub material: [u32; 4],
+    /// xy: the UV transform's scale; zw: its offset: `uv × scale + offset`.
+    pub uv: [f32; 4],
+    /// x: the base color's weight; y: the UV transform's (how much of it is the expressions'); zw: 0.
+    pub weights: [f32; 4],
+    /// The base color's target, linear RGBA.
+    pub base: [f32; 4],
+    /// rgb: the shade color's target (MToon's, absolute); a: its weight.
+    pub shade: [f32; 4],
+    /// rgb: the emission's target; a: its weight.
+    pub emission: [f32; 4],
+    /// rgb: the rim color's target (MToon's, the tint × the strength); a: its weight.
+    pub rim: [f32; 4],
+    /// rgb: the outline color's target; a: its weight.
+    pub outline: [f32; 4],
+}
+
+impl GpuCharacterBind {
+    /// An entry that binds nothing.
+    const NONE: Self = Self {
+        material: [NO_BIND, 0, 0, 0],
+        uv: [1.0, 1.0, 0.0, 0.0],
+        weights: [0.0; 4],
+        base: [0.0; 4],
+        shade: [0.0; 4],
+        emission: [0.0; 4],
+        rim: [0.0; 4],
+        outline: [0.0; 4],
+    };
+
+    /// `slot`'s binds, on the material whose block index is `material`.
+    fn new(slot: &SlotBinds, material: u32) -> Self {
+        let [base, shade, emission, rim, outline] = slot.colors;
+        let rgb = |color: ColorTarget| {
+            let [r, g, b, _] = color.value;
+            [r, g, b, color.weight]
+        };
+        Self {
+            material: [material, 0, 0, 0],
+            uv: [slot.uv_scale[0], slot.uv_scale[1], slot.uv_offset[0], slot.uv_offset[1]],
+            weights: [base.weight, slot.uv_weight, 0.0, 0.0],
+            base: base.value,
+            shade: rgb(shade),
+            emission: rgb(emission),
+            rim: rgb(rim),
+            outline: rgb(outline),
+        }
+    }
+
+    /// `binds` packed, each bound slot on the material `material` says its mesh draws it with
+    /// (its block index), the slots it says none for left out.
+    fn pack(binds: &ExpressionBinds, material: &dyn Fn(u32) -> Option<u32>) -> [Self; MAX_BOUND_SLOTS] {
+        let mut packed = [Self::NONE; MAX_BOUND_SLOTS];
+        let bound = binds.slots().iter().filter_map(|slot| Some(Self::new(slot, material(slot.slot)?)));
+        for (entry, bind) in packed.iter_mut().zip(bound) {
+            *entry = bind;
+        }
+        packed
+    }
 }
 
 impl GpuCharacterDrive {
-    /// `drive` packed.
-    fn new(drive: &MaterialDrive) -> Self {
+    /// `drive` packed, its binds on the materials `material` finds for their slots.
+    fn new(drive: &MaterialDrive, material: &dyn Fn(u32) -> Option<u32>) -> Self {
         let flashes = drive.flash.cmpgt(Vec3::ZERO).any();
         Self {
             levels: [drive.dissolved(), drive.emission.max(0.0), 0.0, 0.0],
             flash: drive.flash.max(Vec3::ZERO).extend(if flashes { 1.0 } else { 0.0 }).to_array(),
+            binds: GpuCharacterBind::pack(&drive.binds, material),
         }
     }
 }
@@ -397,7 +504,8 @@ impl GpuFace {
 
 impl GpuCharacter {
     /// The entry of a character lit by `lighting`, with `face` and `body`, under the frame's
-    /// `ambient` light, faded by `fade` and its materials driven by `drive`.
+    /// `ambient` light, faded by `fade` and its materials driven by `drive`, whose binds' slots
+    /// `material` finds the materials of.
     fn new(
         lighting: &CharacterLighting,
         face: &CharacterFace,
@@ -405,6 +513,7 @@ impl GpuCharacter {
         ambient: &AmbientLight,
         fade: f32,
         drive: &MaterialDrive,
+        material: &dyn Fn(u32) -> Option<u32>,
     ) -> Self {
         let CharacterLighting { key, rim, local_light_ceiling, gi, shade, camera_rim } = *lighting;
         let toward_key = (-key.direction).try_normalize().unwrap_or(Vec3::Y);
@@ -431,15 +540,20 @@ impl GpuCharacter {
             ),
             fade: GpuCharacterFade { amount: [fade, 0.0, 0.0, 0.0] },
             style: GpuCharacterStyle::new(&shade, &camera_rim),
-            drive: GpuCharacterDrive::new(drive),
+            drive: GpuCharacterDrive::new(drive, material),
             reflection: GpuCharacterReflection::NONE,
         }
     }
 
-    /// The entry of `character`, under the frame's `ambient` light.
-    fn of(character: &CharacterInstance, ambient: &AmbientLight) -> Self {
+    /// The entry of `character`, under the frame's `ambient` light, whose binds' slots `material`
+    /// finds the materials of.
+    fn of(
+        character: &CharacterInstance,
+        ambient: &AmbientLight,
+        material: &dyn Fn(u32) -> Option<u32>,
+    ) -> Self {
         let CharacterInstance { lighting, face, body, drive, .. } = character;
-        Self::new(lighting, face, body, ambient, character.fade(), drive)
+        Self::new(lighting, face, body, ambient, character.fade(), drive, material)
     }
 
     /// The same entry before the shadow planner said which shadows it receives.
@@ -488,14 +602,15 @@ impl Characters {
     }
 
     /// Builds the frame's entries from `packet` and points the instances in `slots` (which
-    /// already has the packet's instance deltas applied) at them; see [`CharacterList::update`].
-    /// Returns `true` when the buffer was replaced, so bind groups that use it must be rebuilt.
+    /// already has the packet's instance deltas applied) at them, their binds on the materials of
+    /// `meshes`; see [`CharacterList::update`]. Returns `true` when the buffer was replaced, so
+    /// bind groups that use it must be rebuilt.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         packet: &FramePacket,
-        slots: &mut InstanceSlots,
+        (slots, meshes, family): Instances<'_>,
         probes: Option<&ProbePicker>,
     ) -> bool {
         profiling::scope!("Characters::prepare");
@@ -504,7 +619,7 @@ impl Characters {
             self.list.fading_changed = false;
             return false;
         }
-        self.unsent |= self.list.update(packet, slots, self.capsule_ao, probes);
+        self.unsent |= self.list.update(packet, (slots, meshes, family), self.capsule_ao, probes);
         // The entries are uploaded whole whenever they change, so nothing needs keeping.
         let bytes = self.list.entries.len() as u64 * ENTRY_BYTES;
         let replaced = self.buffer.reserve(device, queue, bytes, 0);
@@ -714,11 +829,12 @@ impl CharacterList {
     /// `capsule_ao`, each character's ambient takes what the others' bodies leave of it
     /// ([`capsule_visibility`]), each body once however many entries carry it. With `probes`, each
     /// character of the frame's own (not an inset's) reflects the reflection probe it stands by (M5 L3).
-    /// Returns whether the entries changed.
+    /// A character's binds go on the materials `meshes` says its instance's mesh draws its slots with
+    /// (M6 A21). Returns whether the entries changed.
     pub(crate) fn update(
         &mut self,
         packet: &FramePacket,
-        slots: &mut InstanceSlots,
+        (slots, meshes, family): Instances<'_>,
         capsule_ao: bool,
         probes: Option<&ProbePicker>,
     ) -> bool {
@@ -739,6 +855,7 @@ impl CharacterList {
             ambient,
             0.0,
             &still,
+            &|_| None,
         ));
         self.bodies.push(none);
         self.sources.push(u32::MAX);
@@ -768,10 +885,19 @@ impl CharacterList {
                     continue;
                 }
                 // An inset's character takes its inset's ambient light (M3 U6), and no probe.
-                None => match inset_ambient(packet, character.id) {
-                    Some(inset) => self.push(index, character, inset, None),
-                    None => self.push(index, character, ambient, probes),
-                },
+                None => {
+                    // The materials its mesh draws its bound slots with (M6 A21).
+                    let mesh = slots.mesh(slot).and_then(|mesh| meshes.get(mesh.index()));
+                    let material = |bound: u32| {
+                        let slot = mesh?.slots.get(bound as usize)?;
+                        (family(slot.material.handle) == MaterialFamily::AnimeCharacter)
+                            .then_some(slot.material.slot)
+                    };
+                    match inset_ambient(packet, character.id) {
+                        Some(inset) => self.push(index, character, inset, None, &material),
+                        None => self.push(index, character, ambient, probes, &material),
+                    }
+                }
             };
             // Every slot is 0 here until this frame gives it an entry: an instance listed again
             // takes its last entry, and counts once.
@@ -892,9 +1018,10 @@ impl CharacterList {
         character: &CharacterInstance,
         ambient: &AmbientLight,
         probes: Option<&ProbePicker>,
+        material: &dyn Fn(u32) -> Option<u32>,
     ) -> u32 {
         let entry = u32::try_from(self.entries.len()).expect("fewer than 2³² characters");
-        let mut gpu = GpuCharacter::of(character, ambient);
+        let mut gpu = GpuCharacter::of(character, ambient, material);
         let centre = gpu.ambient.probe;
         let centre = (centre[3] > 0.0).then(|| Vec3::new(centre[0], centre[1], centre[2]));
         gpu.reflection = GpuCharacterReflection::picked(probes, centre);
@@ -992,6 +1119,7 @@ mod tests {
             &ambient,
             0.25,
             &MaterialDrive::NONE,
+            &|_| None,
         );
         assert_eq!(fade.amount, [0.25, 0.0, 0.0, 0.0], "how far it has faded");
         // The shadow hue at a luminance of 1 (blue's is 0.0722), its share held to 1.
@@ -999,9 +1127,16 @@ mod tests {
         assert!((style.shade[2] - blue).abs() < 1e-3 && style.shade[..2] == [0.0, 0.0], "{style:?}");
         assert_eq!(style.shade[3], 1.0);
         let black = CharacterLighting { shade: CharacterShade { hue: Vec3::ZERO, share: 0.5 }, ..lighting };
-        let black =
-            GpuCharacter::new(&black, &CharacterFace::default(), &none, &ambient, 0.0, &MaterialDrive::NONE)
-                .style;
+        let black = GpuCharacter::new(
+            &black,
+            &CharacterFace::default(),
+            &none,
+            &ambient,
+            0.0,
+            &MaterialDrive::NONE,
+            &|_| None,
+        )
+        .style;
         assert_eq!(black.shade, [1.0, 1.0, 1.0, 0.0], "a black hue is the key light's own");
         // The camera rim toward its light, unit length, with its share.
         assert_eq!(style.camera_rim, [0.0, 0.6, -0.8, 0.25]);
@@ -1014,13 +1149,21 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         )
         .style;
         assert_eq!(lightless.camera_rim, [0.0, 1.0, 0.0, 0.0], "a light without a direction is none");
         let idle = CharacterLighting { camera_rim: CameraRim { direction: Vec3::X, share: 0.0 }, ..lighting };
-        let idle =
-            GpuCharacter::new(&idle, &CharacterFace::default(), &none, &ambient, 0.0, &MaterialDrive::NONE)
-                .style;
+        let idle = GpuCharacter::new(
+            &idle,
+            &CharacterFace::default(),
+            &none,
+            &ambient,
+            0.0,
+            &MaterialDrive::NONE,
+            &|_| None,
+        )
+        .style;
         assert_eq!(idle.camera_rim, [0.0, 1.0, 0.0, 0.0], "without a share, no direction either");
         let unstyled = GpuCharacter::new(
             &headless_lighting(),
@@ -1029,6 +1172,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         );
         assert_eq!(unstyled.style.shade[3], 0.0, "no shadow hue by default");
         assert_eq!(unstyled.style.camera_rim[3], 0.0, "no camera rim by default");
@@ -1044,6 +1188,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         );
         assert_eq!((headless.rig.head, headless.rig.gi[3]), ([0.0, 0.0, 0.0, 1.0], 0.0), "nothing spherizes");
         assert_eq!(rig.skin_tint, [1.1, 0.9, 0.8, 0.0]);
@@ -1061,6 +1206,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         );
         assert_eq!(bodied.shadow.probe, [0.0, 1.5, 0.0, HEAD_PROBE_RADIUS]);
     }
@@ -1083,6 +1229,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         )
         .face;
         assert_eq!(packed.forward, [1.0, 0.0, 0.0, 0.0], "unit length");
@@ -1128,6 +1275,7 @@ mod tests {
                     &ambient,
                     0.0,
                     &MaterialDrive::NONE,
+                    &|_| None,
                 )
                 .face;
                 let (right, up, forward) = (turn * -Vec3::X, turn * Vec3::Y, turn * Vec3::Z);
@@ -1157,6 +1305,7 @@ mod tests {
                 &ambient,
                 0.0,
                 &MaterialDrive::NONE,
+                &|_| None,
             )
             .face
             .light
@@ -1203,7 +1352,12 @@ mod tests {
         let entry =
             |slots: &InstanceSlots, id: u64| slots.character(slots.slot(InstanceId(id)).expect("live"));
         // Instance 9 isn't drawn, and the second entry for 2 replaces the first.
-        assert!(list.update(&packet(&[(1, 2.0), (9, 1.0), (2, 3.0), (2, 4.0)]), &mut slots, false, None));
+        assert!(list.update(
+            &packet(&[(1, 2.0), (9, 1.0), (2, 3.0), (2, 4.0)]),
+            (&mut slots, &[], &anime_family),
+            false,
+            None
+        ));
         assert_eq!((list.lit, list.ignored), (2, 1), "instance 2 counts once");
         assert_eq!([0, 1, 2, 3].map(|id| entry(&slots, id)), [0, 1, 3, 0]);
         let intensity = |list: &CharacterList, index: usize| list.entries[index].rig.key_radiance[0];
@@ -1211,12 +1365,17 @@ mod tests {
         assert_eq!(intensity(&list, 3), 4.0);
 
         // The same list again: nothing changes, so nothing is uploaded.
-        assert!(!list.update(&packet(&[(1, 2.0), (9, 1.0), (2, 3.0), (2, 4.0)]), &mut slots, false, None));
+        assert!(!list.update(
+            &packet(&[(1, 2.0), (9, 1.0), (2, 3.0), (2, 4.0)]),
+            (&mut slots, &[], &anime_family),
+            false,
+            None
+        ));
         // Instance 1 leaves the list and 3 joins: 1 falls back, 2 and 3 move.
-        assert!(list.update(&packet(&[(3, 1.0), (2, 1.0)]), &mut slots, false, None));
+        assert!(list.update(&packet(&[(3, 1.0), (2, 1.0)]), (&mut slots, &[], &anime_family), false, None));
         assert_eq!([0, 1, 2, 3].map(|id| entry(&slots, id)), [0, 0, 2, 1]);
         assert_eq!(list.lit, 2);
-        assert!(list.update(&packet(&[]), &mut slots, false, None));
+        assert!(list.update(&packet(&[]), (&mut slots, &[], &anime_family), false, None));
         assert_eq!([0, 1, 2, 3].map(|id| entry(&slots, id)), [0; 4]);
         assert_eq!(list.entries.len(), 1, "the fallback alone");
     }
@@ -1227,7 +1386,7 @@ mod tests {
         let mut slots = slots(0..count);
         let mut list = CharacterList::default();
         let characters: Vec<(u64, f32)> = (0..count).map(|id| (id, 1.0)).collect();
-        list.update(&packet(&characters), &mut slots, false, None);
+        list.update(&packet(&characters), (&mut slots, &[], &anime_family), false, None);
         assert_eq!((list.lit, list.ignored), (ID_ENTRY_MASK, 2));
         assert_eq!(list.entries.len(), ID_ENTRY_MASK as usize + 1, "the fallback and the rest");
         assert_eq!(slots.character(slots.slot(InstanceId(count - 1)).expect("live")), 0, "unlit");
@@ -1239,7 +1398,7 @@ mod tests {
         let mut list = CharacterList::default();
         let mut frame = packet(&[(0, 1.0)]);
         frame.characters[0].lighting.rim = -1.0;
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert_eq!((list.lit, list.ignored, slots.character(0)), (0, 1, 0));
     }
 
@@ -1248,12 +1407,12 @@ mod tests {
         let mut slots = slots(0..1);
         let mut list = CharacterList::default();
         let mut frame = packet(&[(0, 1.0)]);
-        assert!(list.update(&frame, &mut slots, false, None));
+        assert!(list.update(&frame, (&mut slots, &[], &anime_family), false, None));
         frame.characters[0].face.expression.blush = 0.5;
-        assert!(list.update(&frame, &mut slots, false, None), "an expression moved");
+        assert!(list.update(&frame, (&mut slots, &[], &anime_family), false, None), "an expression moved");
         assert_eq!(list.entries[1].face.expression[0], 0.5);
         frame.characters[0].face.head = HeadBasis { forward: Vec3::ZERO, up: Vec3::Y };
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert_eq!((list.lit, list.ignored, slots.character(0)), (0, 1, 0));
     }
 
@@ -1269,6 +1428,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         )
         .ambient;
         // Exactly what the frame's uniforms hold, so `character_ambient_light` is `ambient_light`.
@@ -1283,9 +1443,16 @@ mod tests {
             ..lighting(1.0)
         };
         let none = CharacterBody::default();
-        let entry =
-            GpuCharacter::new(&headed, &CharacterFace::default(), &none, &ambient, 0.0, &MaterialDrive::NONE)
-                .ambient;
+        let entry = GpuCharacter::new(
+            &headed,
+            &CharacterFace::default(),
+            &none,
+            &ambient,
+            0.0,
+            &MaterialDrive::NONE,
+            &|_| None,
+        )
+        .ambient;
         assert_eq!(entry.probe, [1.0, 1.6, 0.0, 1.0]);
         let entry = GpuCharacter::new(
             &headless_lighting(),
@@ -1294,6 +1461,7 @@ mod tests {
             &ambient,
             0.0,
             &MaterialDrive::NONE,
+            &|_| None,
         )
         .ambient;
         assert_eq!(entry.probe, [0.0; 4]);
@@ -1329,9 +1497,9 @@ mod tests {
         frame.characters[0].body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
         frame.characters[1].body =
             CharacterBody::capsule(Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0), 0.3);
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert_eq!(list.entries[1].ambient.axis[3], 1.0, "capsule AO off");
-        assert!(list.update(&frame, &mut slots, true, None));
+        assert!(list.update(&frame, (&mut slots, &[], &anime_family), true, None));
         let [fallback, first, second] = [0, 1, 2].map(|index| list.entries[index].ambient);
         assert_eq!(fallback.axis[3], 1.0, "the world's fallback has no body");
         assert!(first.axis[3] < 1.0 && first.axis[3] == second.axis[3], "{first:?}");
@@ -1357,7 +1525,7 @@ mod tests {
         }
         frame.characters[3].body = CharacterBody::capsule(Vec3::X, Vec3::X + Vec3::Y, 0.3);
         frame.characters[6].body = body;
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert_eq!((0..7).map(|id| entry_of(&slots, id)).collect::<Vec<_>>(), [1, 1, 1, 2, 3, 4, 5]);
         assert_eq!(list.entries.len(), 6, "the fallback and five characters");
         assert_eq!(list.lit, 7, "every instance is lit by its rig");
@@ -1365,7 +1533,7 @@ mod tests {
         let mut apart = frame.clone();
         apart.characters[1].face.expression.blush = 0.5;
         apart.characters[2].opacity = 0.5;
-        list.update(&apart, &mut slots, false, None);
+        list.update(&apart, (&mut slots, &[], &anime_family), false, None);
         assert_eq!((0..3).map(|id| entry_of(&slots, id)).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
@@ -1386,7 +1554,7 @@ mod tests {
             for (index, character) in frame.characters.iter_mut().enumerate() {
                 character.body = if (index as u64) < receivers { receiver } else { neighbor };
             }
-            list.update(&frame, &mut slots, true, None);
+            list.update(&frame, (&mut slots, &[], &anime_family), true, None);
             (0..receivers)
                 .map(|id| list.entries[entry_of(&slots, id) as usize].ambient.axis[3])
                 .collect::<Vec<_>>()
@@ -1412,7 +1580,7 @@ mod tests {
             CharacterBody::capsule(Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0), 0.3);
         frame.characters[2].body =
             CharacterBody::capsule(Vec3::new(9.0, 0.0, 0.0), Vec3::new(9.0, 1.0, 0.0), 0.3);
-        list.update(&frame, &mut slots, true, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert_eq!(entry_of(&slots, 1), 3, "its last entry");
         assert_eq!(list.entries[1].ambient.axis[3], 1.0, "nothing near the receiver");
     }
@@ -1420,11 +1588,16 @@ mod tests {
     #[test]
     fn a_drive_packs_into_the_entry_and_a_character_gone_casts_nothing() {
         // M5 L11: the drive packed, clamped where the shaders rely on its range.
-        let drive = MaterialDrive { dissolve: 1.5, emission: 2.0, flash: Vec3::new(0.5, 0.0, 1.0) };
-        let packed = GpuCharacterDrive::new(&drive);
+        let drive = MaterialDrive {
+            dissolve: 1.5,
+            emission: 2.0,
+            flash: Vec3::new(0.5, 0.0, 1.0),
+            ..MaterialDrive::NONE
+        };
+        let packed = GpuCharacterDrive::new(&drive, &|_| None);
         assert_eq!(packed.levels, [1.0, 2.0, 0.0, 0.0]);
         assert_eq!(packed.flash, [0.5, 0.0, 1.0, 1.0], "flashing");
-        assert_eq!(GpuCharacterDrive::new(&MaterialDrive::NONE).flash, [0.0; 4], "no flash");
+        assert_eq!(GpuCharacterDrive::new(&MaterialDrive::NONE, &|_| None).flash, [0.0; 4], "no flash");
         assert!(
             !CharacterInstance {
                 drive: MaterialDrive { emission: -1.0, ..drive },
@@ -1450,22 +1623,22 @@ mod tests {
         frame.characters[1].body =
             CharacterBody::capsule(Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0), 0.3);
         frame.characters[0].drive = MaterialDrive { dissolve: 0.5, ..MaterialDrive::NONE };
-        list.update(&frame, &mut slots, true, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert!(list.fading_changed, "it started being cut");
         assert!(slots.cut(slots.slot(InstanceId(0)).expect("live")));
         assert_eq!((list.table().body(0), list.occluders.len(), list.faded), (Some(0), 2, 1));
         assert!(list.entries[entry_of(&slots, 1) as usize].ambient.axis[3] < 1.0, "occluded by it");
         frame.characters[0].drive.dissolve = 1.0;
-        list.update(&frame, &mut slots, true, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert!(!list.fading_changed, "still cut");
         assert_eq!((list.table().body(0), list.occluders.len()), (None, 1), "gone: no shadow");
         assert_eq!(list.entries[entry_of(&slots, 1) as usize].ambient.axis[3], 1.0, "nor capsule AO");
         frame.characters[0].drive = MaterialDrive::NONE;
-        list.update(&frame, &mut slots, true, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert!(list.fading_changed && !slots.cut(0), "whole again");
         // M5 L12: faded all the way, it casts nothing either.
         frame.characters[0].opacity = 0.0;
-        list.update(&frame, &mut slots, true, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), true, None);
         assert_eq!((list.table().body(0), list.occluders.len()), (None, 1), "faded out: no shadow");
     }
 
@@ -1479,7 +1652,7 @@ mod tests {
         let mut frame = packet(&[(0, 1.0), (1, 1.0), (2, 1.0)]);
         frame.characters[0].body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
         frame.characters[1].body = CharacterBody::capsule(Vec3::X, Vec3::X + Vec3::Y, 0.3);
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         let takes = |caster: u32| GpuReceived { casters: [caster, 0, 0, 0], weights: [0.5, 0.0, 0.0, 0.0] };
         let received = [takes(1), takes(RECEIVED_CAPSULE)];
         assert!(list.receive(&received), "new slots");
@@ -1488,12 +1661,44 @@ mod tests {
         };
         let each = [0, 1, 2].map(|id| entry(&list, &slots, id));
         assert_eq!(each, [received[0], received[1], GpuReceived::default()]);
-        assert!(!list.update(&frame, &mut slots, false, None), "the slots aside, nothing changed");
+        assert!(
+            !list.update(&frame, (&mut slots, &[], &anime_family), false, None),
+            "the slots aside, nothing changed"
+        );
         assert!(!list.receive(&received), "the same slots");
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert!(list.receive(&[received[1], received[0]]), "other slots");
-        list.update(&frame, &mut slots, false, None);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
         assert!(list.receive(&[]), "none at all");
         assert_eq!(entry(&list, &slots, 0), GpuReceived::default());
+    }
+
+    /// A drive's binds pack onto the GPU block each slot's material draws with, in order, a slot whose
+    /// mesh has no anime character material for it left out, and `NO_BIND` past the last (M6 A21).
+    #[test]
+    fn binds_pack_by_their_slots_material_and_skip_a_slot_with_none() {
+        use sapphire_assets::rig::{MaterialColor, MaterialColorBind, TextureTransformBind};
+        let blush = [MaterialColorBind { slot: 2, color: MaterialColor::Base, value: [1.0, 0.5, 0.5, 1.0] }];
+        let rim = [MaterialColorBind { slot: 5, color: MaterialColor::Rim, value: [0.2, 0.4, 0.6, 1.0] }];
+        let swap = [TextureTransformBind { slot: 0, scale: [0.5, 0.5], offset: [0.5, 0.0] }];
+        let binds = ExpressionBinds::resolve([(&blush[..], &swap[..], 1.0), (&rim[..], &[][..], 0.5)]);
+        assert_eq!(binds.slots().len(), 3);
+        // Slot 0 draws with block 7 and slot 2 with block 3; slot 5 has none.
+        let material = |slot: u32| match slot {
+            0 => Some(7),
+            2 => Some(3),
+            _ => None,
+        };
+        let drive = GpuCharacterDrive::new(&MaterialDrive { binds, ..MaterialDrive::NONE }, &material);
+        let [blushed, swapped, rest @ ..] = drive.binds;
+        assert_eq!((blushed.material[0], swapped.material[0]), (3, 7), "in the order the binds were shown");
+        assert_eq!(blushed.base, [1.0, 0.5, 0.5, 1.0]);
+        assert_eq!(blushed.weights, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(swapped.uv, [0.5, 0.5, 0.5, 0.0]);
+        assert_eq!(swapped.weights, [0.0, 1.0, 0.0, 0.0]);
+        assert!(rest.iter().all(|bind| bind.material[0] == NO_BIND), "the rim's slot has no material here");
+        // No binds pack as none.
+        let none = GpuCharacterDrive::new(&MaterialDrive::NONE, &material);
+        assert!(none.binds.iter().all(|bind| bind.material[0] == NO_BIND));
     }
 }

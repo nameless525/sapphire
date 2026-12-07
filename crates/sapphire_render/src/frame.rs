@@ -54,6 +54,8 @@ use sapphire_look::{
 // its wind (M6 Y1).
 pub use sapphire_look::{Weather, Wind, WindField, WindVolume};
 
+use sapphire_assets::rig::ExpressionBinds;
+
 use crate::precipitation::PrecipitationFrame;
 use crate::{MaterialHandle, MeshHandle, ProbeKeys};
 
@@ -757,6 +759,15 @@ impl CharacterInstance {
 ///   authored.
 /// - **Flash:** a color added over its surfaces, unlit (a hit, a parry); its outlines keep their
 ///   line.
+/// - **Expression binds** (M6 A21, [`binds`](Self::binds)): VRM 1.0's material color and
+///   texture-transform binds of the expressions its face shows, resolved on the CPU
+///   (`sapphire_anim::FaceLayer::binds`), by material slot of the character's mesh: the mesh of
+///   the instance listed first in this state, which for a VRM is the whole character. Each bound
+///   slot's base, shade, emission, rim and outline colors move toward their targets by their
+///   weights, and its maps are read through the UV transform (an eye with an expression atlas
+///   reads the atlas instead, `sapphire_assets::material::EyeShading::atlas`). Binds move what
+///   draws, never what's cut: an alpha-tested slot cuts by its own coverage at its own
+///   coordinates, as the masked prepasses do. [`ExpressionBinds::NONE`] binds nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialDrive {
     /// How far the character has dissolved: 0 whole, 1 gone, clamped to that range.
@@ -766,11 +777,17 @@ pub struct MaterialDrive {
     /// The flash over it, linear RGB × intensity (about 1 is white over a lit surface); black for
     /// none, and no component below 0.
     pub flash: Vec3,
+    /// The expressions' material binds, by slot (M6 A21): at most
+    /// [`MAX_BOUND_SLOTS`](sapphire_assets::rig::MAX_BOUND_SLOTS) slots. A bind is drawn by the GPU
+    /// material its slot draws with, so two slots of one character drawing one material share the
+    /// first bind on it, and a second slot's bind on that material is never read.
+    pub binds: ExpressionBinds,
 }
 
 impl MaterialDrive {
     /// Nothing driven: the materials as authored.
-    pub const NONE: Self = Self { dissolve: 0.0, emission: 1.0, flash: Vec3::ZERO };
+    pub const NONE: Self =
+        Self { dissolve: 0.0, emission: 1.0, flash: Vec3::ZERO, binds: ExpressionBinds::NONE };
 
     /// Whether the renderer can draw by it: every value finite, the emission's scale and the
     /// flash not negative.
@@ -780,6 +797,7 @@ impl MaterialDrive {
             && self.emission >= 0.0
             && self.flash.is_finite()
             && self.flash.cmpge(Vec3::ZERO).all()
+            && self.binds.is_finite()
     }
 
     /// How far the character has dissolved, within 0 to 1.

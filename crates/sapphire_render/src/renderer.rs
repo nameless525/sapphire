@@ -3337,8 +3337,14 @@ impl Renderer {
             self.meshes.records(),
         );
         let picker = self.ambient.probe_picker();
-        let characters_replaced =
-            self.characters.prepare(device, queue, packet, self.scene.slots_mut(), picker);
+        // Each material's family, as the draw list reads it: the characters' binds go on anime character
+        // materials alone (M6 A21).
+        let materials = &self.materials;
+        let family = |handle: MaterialHandle| {
+            materials.record(handle).map_or(MaterialFamily::AnimeCharacter, |record| record.family)
+        };
+        let instances = (self.scene.slots_mut(), self.meshes.records(), &family as &dyn Fn(_) -> _);
+        let characters_replaced = self.characters.prepare(device, queue, packet, instances, picker);
         if characters_replaced {
             self.shadows.set_character_buffer(device, self.characters.buffer());
             self.ambient.set_character_buffer(self.characters.buffer());

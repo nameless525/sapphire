@@ -266,8 +266,16 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     let split = materials[material].split.xy;
     let width = max(split.y, 0.5 * fwidth(x));
 
+    // The character's expression binds on this material (M6 A21): the base color's and the line
+    // color's move the line as the surface's move it; the base color map is read at its own
+    // coordinates, since a line takes only a share of the albedo and the cut stays the surface's.
+    let bind = material_bind(in.character, material);
     // The albedo, for the alpha test and the line's color: one sample serves both.
     var base = materials[material].base_color;
+    if bind < CHARACTER_BINDS {
+        let toward = characters[in.character].drive.binds[bind].base;
+        base = vec4<f32>(bound_color(base.rgb, vec4<f32>(toward.rgb, characters[in.character].drive.binds[bind].weights.x)), base.a);
+    }
     if material_has_texture(modes, CHARACTER_BASE_COLOR) && (PERMUTATION_ALPHA_TEST || style.x > 0.0) {
         base *= sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, uv);
     }
@@ -298,6 +306,10 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     }
     var surface: CharacterSurface;
     surface.region = materials[material].regions[region];
+    if bind < CHARACTER_BINDS {
+        let outline = characters[in.character].drive.binds[bind].outline;
+        surface.region.outline = vec4<f32>(bound_color(surface.region.outline.rgb, outline), surface.region.outline.a);
+    }
     let line = surface.region.outline.rgb * mix(vec3<f32>(1.0), base.rgb, style.x);
     // The world's share of the pixel, as the surface writes it (anime_character.wgsl).
     let world = select(1.0, 0.0, in.character != 0u);

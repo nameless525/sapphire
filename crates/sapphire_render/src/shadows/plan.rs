@@ -1366,7 +1366,7 @@ mod tests {
         wind: f32,
     ) {
         let mut list = CharacterList::default();
-        list.update(packet, slots, false, None);
+        list.update(packet, (&mut *slots, &[], &crate::characters::anime_family), false, None);
         let meshes = meshes();
         // These planning fixtures represent one opaque depth draw per live instance.
         let mut list_of_draws = DrawList::default();
@@ -1403,7 +1403,7 @@ mod tests {
         let mut slots = slots(&[instance(1, 0, Vec3::ZERO)]);
         let packet = packet(Vec::new());
         let mut characters = CharacterList::default();
-        characters.update(&packet, &mut slots, false, None);
+        characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
         let meshes = meshes();
         let mut list = DrawList::default();
         let transparent = SurfaceVariant::ALL
@@ -2907,7 +2907,7 @@ mod tests {
         }
         let mut slots = slots;
         let mut characters = CharacterList::default();
-        characters.update(&packet, &mut slots, false, None);
+        characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
         let plan_with = |swaps: &[bool]| {
             let culled = crate::view_cull::SlotCull::swapped(swaps);
             let mut plan = ShadowPlan::default();
@@ -2959,7 +2959,7 @@ mod tests {
         let mut slots = slots(&instances);
         let packet = packet(Vec::new());
         let mut characters = CharacterList::default();
-        characters.update(&packet, &mut slots, false, None);
+        characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
         let mut list = DrawList::default();
         for (slot, _) in slots.live() {
             list.commands[0][SurfaceVariant::OPAQUE.index()].push(crate::scene::DrawCommand {

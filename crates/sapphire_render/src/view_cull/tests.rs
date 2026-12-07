@@ -818,7 +818,7 @@ fn character_levels(
         ..crate::FramePacket::default()
     };
     let mut characters = CharacterList::default();
-    characters.update(&packet, &mut slots, false, None);
+    characters.update(&packet, (&mut slots, &[], &crate::characters::anime_family), false, None);
     let mut culling = ViewCull::default();
     let mut out = Vec::new();
     for frame in 0..frames {

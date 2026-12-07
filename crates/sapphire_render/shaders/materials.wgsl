@@ -165,6 +165,29 @@ fn character_eye_layer(modes: vec4<u32>) -> u32 {
     return select(0u, (modes.w >> CHARACTER_EYE_LAYER_SHIFT) & 0xffu, modes.z == CHARACTER_SURFACE_EYE);
 }
 
+// M6 A21: the expressions' material binds (`CharacterBind` in frame.wgsl), which the anime character
+// shader and its outlines read; never the prepasses, since binds move what draws, never what's cut.
+
+// The bind of character `character`'s draws of `material`: its index among the character's binds,
+// or CHARACTER_BINDS for none, after one read for a character with no binds. The same for every
+// pixel of a draw.
+fn material_bind(character: u32, material: u32) -> u32 {
+    var found = CHARACTER_BINDS;
+    for (var entry = 0u; entry < CHARACTER_BINDS; entry++) {
+        let bound = characters[character].drive.binds[entry].material.x;
+        if bound == NO_BIND || bound == material {
+            found = select(CHARACTER_BINDS, entry, bound == material);
+            break;
+        }
+    }
+    return found;
+}
+
+// `own` moved toward `toward`'s rgb by its weight (a), exactly `own` at a weight of 0.
+fn bound_color(own: vec3<f32>, toward: vec4<f32>) -> vec3<f32> {
+    return select(own, mix(own, toward.rgb, toward.a), toward.a > 0.0);
+}
+
 // M5 L11: see-through regions and the dissolve, which every pass that cuts a character's pixels
 // shares (anime_character.wgsl, its outlines and the masked prepasses), so each keeps the same
 // pixels. A pixel's region comes from the control map or the vertex, as each pass reads it.

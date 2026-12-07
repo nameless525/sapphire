@@ -957,8 +957,8 @@ mod tests {
         AmbientUniforms, GpuAmbientCapsule, GtaoUniforms, PrefilterUniforms, RelightUniforms,
     };
     use crate::characters::{
-        GpuCharacter, GpuCharacterAmbient, GpuCharacterDrive, GpuCharacterFade, GpuCharacterReflection,
-        GpuCharacterShadow, GpuCharacterStyle, GpuFace, GpuReceived, GpuRig,
+        GpuCharacter, GpuCharacterAmbient, GpuCharacterBind, GpuCharacterDrive, GpuCharacterFade,
+        GpuCharacterReflection, GpuCharacterShadow, GpuCharacterStyle, GpuFace, GpuReceived, GpuRig,
     };
     use crate::fog::GpuFog;
     use crate::gpu_types::{FrameUniforms, InstanceData, ViewUniforms};
@@ -1688,6 +1688,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::AnimeCharacter, "CharacterReceived", size_of::<GpuReceived>()),
             (Program::AnimeCharacter, "CharacterFade", size_of::<GpuCharacterFade>()),
             (Program::AnimeCharacter, "CharacterDrive", size_of::<GpuCharacterDrive>()),
+            (Program::AnimeCharacter, "CharacterBind", size_of::<GpuCharacterBind>()),
             (Program::AnimeCharacter, "CharacterStyle", size_of::<GpuCharacterStyle>()),
             (Program::AnimeCharacter, "CharacterReflection", size_of::<GpuCharacterReflection>()),
             (Program::AnimeCharacter, "ReflectionUniforms", size_of::<ProbeUniforms>()),
@@ -1947,7 +1948,11 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("CharacterStyle", offsets!(GpuCharacterStyle { shade, camera_rim })),
             ("CharacterAmbient", offsets!(GpuCharacterAmbient { sky, ground, axis, probe })),
             ("CharacterFade", offsets!(GpuCharacterFade { amount })),
-            ("CharacterDrive", offsets!(GpuCharacterDrive { levels, flash })),
+            ("CharacterDrive", offsets!(GpuCharacterDrive { levels, flash, binds })),
+            (
+                "CharacterBind",
+                offsets!(GpuCharacterBind { material, uv, weights, base, shade, emission, rim, outline }),
+            ),
             ("CharacterRig", offsets!(GpuRig { key_direction, key_radiance, head, gi, skin_tint })),
             ("CharacterFace", offsets!(GpuFace { forward, up, expression, light })),
             ("CharacterShadow", offsets!(GpuCharacterShadow { probe, visibility, received })),

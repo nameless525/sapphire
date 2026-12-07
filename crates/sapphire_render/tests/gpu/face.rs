@@ -15,11 +15,13 @@ use glam::{Mat4, Quat, Vec3};
 use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::character_maps::face_sdf::{self, HeadLight};
+use sapphire_assets::character_maps::{MaterialId, ilm};
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, CharacterRegion, CharacterSurface, DiffuseMode, FaceShading, LightSplit,
-    Material, MaterialDocument, Outline, RampDiffuse, Rim,
+    AlphaMode, AnimeCharacterMaterial, CharacterRegion, CharacterSurface, DiffuseMode, FaceShading,
+    LightSplit, Material, MaterialDocument, Outline, RampDiffuse, Rim,
 };
 use sapphire_assets::mesh::{MaterialSlot, Mesh, PositionFormat, Submesh, Vertex, VertexFlags};
+use sapphire_assets::rig::{ExpressionBinds, MaterialColor, MaterialColorBind, TextureTransformBind};
 use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
@@ -49,6 +51,8 @@ const SDF: &str = "4a8f2c1e-7b3d-4e9a-8c5f-1d2e3f4a5b6c";
 const MASK: &str = "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
 const EXPRESSION: &str = "2b3c4d5e-6f70-4182-9384-a5b6c7d8e9f0";
 const RAMP: &str = "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9";
+const BASE: &str = "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a";
+const CONTROL: &str = "0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b";
 
 fn id(text: &str) -> AssetId {
     text.parse().expect("a valid asset ID")
@@ -331,6 +335,12 @@ impl Harness {
             opacity: 1.0,
             drive: MaterialDrive::NONE,
         });
+    }
+
+    /// Drives character `id`'s materials with `binds` from the next frame on (M6 A21).
+    fn bind(&mut self, id: InstanceId, binds: ExpressionBinds) {
+        let character = self.characters.iter_mut().find(|character| character.id == id).expect("a character");
+        character.drive = MaterialDrive { binds, ..MaterialDrive::NONE };
     }
 
     /// Prepares, records and submits one frame and reads the target back. Fails on any
@@ -777,6 +787,68 @@ fn expression_weights_blush_and_gloom_each_character_alone() {
     assert_near(frame.at(point(-0.66, 0.75)), lit, "clamped gloom");
 }
 
+/// Expression binds (M6 A21): a color bind moves its slot's base color its weight of the way, a
+/// texture-transform bind reads the slot's maps where it says, each character's binds are its own,
+/// and binds on a slot the mesh hasn't, or at weight 0, draw byte for byte as none.
+#[test]
+#[ignore = "needs a GPU"]
+fn expression_binds_move_their_slot_by_weight_each_character_alone() {
+    let mut harness = Harness::new();
+    let sdf = harness.sdf(right_lit_longest, never);
+    // White on the left half, a blue-violet on the right.
+    let tint = [0.5, 0.25, 1.0];
+    let base = harness.half_texture(64, Swizzle::IDENTITY, |u, _| {
+        if u < 0.5 { [1.0; 4] } else { [tint[0], tint[1], tint[2], 1.0] }
+    });
+    let document = AnimeCharacterMaterial { base_color_map: Some(id(BASE)), ..face_material(plain_face()) };
+    let material = harness.material(&document, &[(SDF, &sdf), (BASE, &base)]);
+    let mesh = harness.mesh(&square(), material);
+    // Four small faces in a row, every one a character, lit from the front.
+    let scale = 0.22;
+    let xs = [-0.75, -0.25, 0.25, 0.75];
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(scale));
+    let ids = xs.map(|x| harness.add(mesh, at(x)));
+    for id in ids {
+        harness.character(id, toward(0.0, 0.0), HeadBasis::REST, FaceExpression::default());
+    }
+    let point = |x: f32, u: f32| Vec3::new(x + (u * 2.0 - 1.0) * scale, 0.0, 0.0);
+    let unbound = harness.render();
+    assert_near(unbound.at(point(xs[0], 0.25)), LIT, "the white half, unbound");
+    assert_near(unbound.at(point(xs[0], 0.75)), mul(LIT, tint), "the tinted half, unbound");
+
+    // Binds on a slot the mesh hasn't, and binds at weight 0, draw as none, byte for byte.
+    let green = [0.3, 0.7, 0.2, 1.0];
+    let color = [MaterialColorBind { slot: 0, color: MaterialColor::Base, value: green }];
+    let half = [TextureTransformBind { slot: 0, scale: [0.5, 1.0], offset: [0.5, 0.0] }];
+    let elsewhere = [MaterialColorBind { slot: 3, ..color[0] }];
+    let missing = ExpressionBinds::resolve([(&elsewhere[..], &[][..], 1.0)]);
+    assert_eq!(missing.slots().len(), 1, "a bind the renderer has no material for");
+    let unshown = ExpressionBinds::resolve([(&color[..], &half[..], 0.0)]);
+    for binds in [missing, unshown] {
+        for id in ids {
+            harness.bind(id, binds);
+        }
+        assert!(harness.render().pixels == unbound.pixels, "{binds:?} draws as no binds");
+    }
+
+    // The first face's base color all the way to green, the second's halfway; the third reads the
+    // map's right half everywhere; the fourth stays as it was.
+    harness.bind(ids[0], ExpressionBinds::resolve([(&color[..], &[][..], 1.0)]));
+    harness.bind(ids[1], ExpressionBinds::resolve([(&color[..], &[][..], 0.5)]));
+    harness.bind(ids[2], ExpressionBinds::resolve([(&[][..], &half[..], 1.0)]));
+    harness.bind(ids[3], ExpressionBinds::NONE);
+    let frame = harness.render();
+    let green = [green[0], green[1], green[2]];
+    assert_near(frame.at(point(xs[0], 0.25)), green, "a full color bind");
+    assert_near(frame.at(point(xs[0], 0.75)), mul(green, tint), "over the map");
+    let halfway = mix(LIT, green, 0.5);
+    assert_near(frame.at(point(xs[1], 0.25)), halfway, "half a color bind");
+    assert_near(frame.at(point(xs[2], 0.25)), mul(LIT, tint), "the transformed map");
+    assert_near(frame.at(point(xs[2], 0.75)), mul(LIT, tint), "the transformed map, its right half");
+    assert_near(frame.at(point(xs[3], 0.25)), LIT, "another character's binds aren't its");
+    assert_near(frame.at(point(xs[3], 0.75)), mul(LIT, tint), "nor on its other half");
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn face_shadows_take_the_bodys_ramp_at_the_depth_the_face_map_gives() {
@@ -815,5 +887,130 @@ fn face_shadows_take_the_bodys_ramp_at_the_depth_the_face_map_gives() {
         let ramp_u = 1.0 + (PI * margin).max(-0.5 * PI).sin();
         let red = frame.at_uv(u, 0.5)[0];
         assert!((red - ALBEDO * ramp_u).abs() < 0.03, "u {u}: red {red}, expected {}", ALBEDO * ramp_u);
+    }
+}
+
+/// Expression binds on the shadow side, the line and the cut (M6 A21): a shade bind moves the shadow
+/// tone toward the albedo times its color over the base factor (MToon's shade color, as a ratio) by its
+/// weight; a line-color bind moves the nose line's color by its weight; and a texture-transform bind on
+/// an alpha-tested face moves what it reads but never where it's cut, so the bound face draws byte for
+/// byte as the unbound one when both halves of its map look alike. Rim and emission binds go through
+/// the same `bound_color` and aren't drawn here.
+#[test]
+#[ignore = "needs a GPU"]
+fn expression_binds_move_the_shade_and_the_line_and_never_the_cut() {
+    let mut harness = Harness::new();
+    let sdf = harness.sdf(right_lit_longest, never);
+    // R nose line on the image's right half, B always lit in a band at the top.
+    let mask = harness
+        .half_texture(64, Swizzle::IDENTITY, |u, v| [f32::from(u > 0.5), 0.0, f32::from(v < 0.25), 1.0]);
+    let face = FaceShading { mask_map: Some(id(MASK)), nose_line: 0.4, ..plain_face() };
+    let square = face_square(&mut harness, &face_material(face), &[(SDF, &sdf), (MASK, &mask)]);
+    // The character's key from 120° on the right: in shadow past u = 1/3.
+    let none = FaceExpression::default();
+    harness.character(square, toward(120.0, 0.0), HeadBasis::REST, none);
+    let unbound = harness.render();
+    assert_near(unbound.at_uv(0.75, 0.6), SHADOW, "the shadow tone, unbound");
+
+    // The shade toward a green: its ratio to the base factor (0.8) times the albedo (0.8) is the green.
+    let green = [0.1, 0.4, 0.05];
+    let shade = [MaterialColorBind {
+        slot: 0,
+        color: MaterialColor::Shade,
+        value: [green[0], green[1], green[2], 1.0],
+    }];
+    for weight in [1.0, 0.5] {
+        harness.bind(square, ExpressionBinds::resolve([(&shade[..], &[][..], weight)]));
+        let frame = harness.render();
+        assert_near(frame.at_uv(0.75, 0.6), mix(SHADOW, green, weight), &format!("the shade at {weight}"));
+        assert_near(frame.at_uv(0.75, 0.1), LIT, &format!("the lit band at {weight}"));
+    }
+
+    // The camera 40° around to the head's right: the nose line shows in the line color, which a bind
+    // moves its weight of the way.
+    harness.character(square, toward(0.0, 0.0), HeadBasis::REST, none);
+    harness.view_from(40.0);
+    let outline = [0.9, 0.1, 0.2];
+    let blue = [0.1, 0.2, 0.9];
+    let line = [MaterialColorBind {
+        slot: 0,
+        color: MaterialColor::Outline,
+        value: [blue[0], blue[1], blue[2], 1.0],
+    }];
+    harness.bind(square, ExpressionBinds::NONE);
+    assert_near(harness.render().at(Vec3::new(0.5, -0.5, 0.0)), outline, "the line, unbound");
+    for weight in [1.0, 0.5] {
+        harness.bind(square, ExpressionBinds::resolve([(&line[..], &[][..], weight)]));
+        let frame = harness.render();
+        let expected = mix(outline, blue, weight);
+        assert_near(frame.at(Vec3::new(0.5, -0.5, 0.0)), expected, &format!("the line at {weight}"));
+    }
+
+    // An alpha-tested face whose map is white everywhere and opaque only on its left half: a transform
+    // reading the right half's colors draws the same white, and cuts where the unbound face cuts.
+    let mut harness = Harness::new();
+    let sdf = harness.sdf(right_lit_longest, never);
+    let base = harness.half_texture(64, Swizzle::IDENTITY, |u, _| [1.0, 1.0, 1.0, f32::from(u < 0.5)]);
+    let document = AnimeCharacterMaterial {
+        base_color_map: Some(id(BASE)),
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..face_material(plain_face())
+    };
+    let square = face_square(&mut harness, &document, &[(SDF, &sdf), (BASE, &base)]);
+    harness.character(square, toward(0.0, 0.0), HeadBasis::REST, none);
+    let unbound = harness.render();
+    assert_near(unbound.at_uv(0.25, 0.5), LIT, "the opaque half");
+    assert!(unbound.at_uv(0.75, 0.5) != LIT, "the cut half shows what's behind");
+    let right = [TextureTransformBind { slot: 0, scale: [0.5, 1.0], offset: [0.5, 0.0] }];
+    harness.bind(square, ExpressionBinds::resolve([(&[][..], &right[..], 1.0)]));
+    assert!(harness.render().pixels == unbound.pixels, "a transform moves no cut");
+}
+
+/// A see-through region under a texture-transform bind (M6 A21): the main pass takes the region it
+/// cuts by at the surface's own coordinates, as the masked prepass does, so a body whose control map
+/// holds a half see-through region on its left half dithers the same pixels whichever half of the map
+/// a transform reads. Its two regions shade alike, so the bound body draws byte for byte as the
+/// unbound one; were the cut read at the bound coordinates, the left half would draw whole under the
+/// first transform and the right half would dither under the second.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_see_through_region_under_a_transform_dithers_where_its_prepass_does() {
+    let mut harness = Harness::new();
+    let control = harness.half_texture(64, Swizzle::IDENTITY, |u, _| {
+        let mut texel = ilm::NEUTRAL;
+        let region = MaterialId::new(u8::from(u < 0.5)).expect("an ID");
+        texel[ilm::MATERIAL_ID] = ilm::encode_material_id(region);
+        texel
+    });
+    let face = face_material(plain_face());
+    let opaque = face.regions[0];
+    let document = AnimeCharacterMaterial {
+        surface: CharacterSurface::Body,
+        control_map: Some(id(CONTROL)),
+        regions: vec![opaque, CharacterRegion { opacity: 0.5, ..opaque }],
+        ..face
+    };
+    let square = face_square(&mut harness, &document, &[(CONTROL, &control)]);
+    harness.character(square, toward(0.0, 0.0), HeadBasis::REST, FaceExpression::default());
+    let unbound = harness.render();
+    // The left half keeps half its samples (the rest show the black behind), the right all: on
+    // average, half the lit albedo and all of it.
+    let mean = |frame: &Frame, from: usize, to: usize| {
+        let rows = MARGIN..SIDE as usize - MARGIN;
+        let pixels: Vec<_> = rows.flat_map(|y| (from..to).map(move |x| (x, y))).collect();
+        pixels.iter().map(|&(x, y)| frame.linear(x, y)[0]).sum::<f32>() / pixels.len() as f32
+    };
+    let half = SIDE as usize / 2;
+    let left = mean(&unbound, MARGIN, half - MARGIN);
+    assert!((left - ALBEDO * 0.5).abs() < 0.04, "the see-through half keeps half: {left}");
+    let right = mean(&unbound, half + MARGIN, SIDE as usize - MARGIN);
+    assert!((right - ALBEDO).abs() < TOLERANCE, "the opaque half keeps all: {right}");
+
+    // Reading the map's right half (all region 0), then its left (all region 1): the cut stays put.
+    let right = [TextureTransformBind { slot: 0, scale: [0.5, 1.0], offset: [0.5, 0.0] }];
+    let left = [TextureTransformBind { slot: 0, scale: [0.5, 1.0], offset: [0.0, 0.0] }];
+    for (transform, what) in [(right, "the opaque region's half"), (left, "the see-through region's half")] {
+        harness.bind(square, ExpressionBinds::resolve([(&[][..], &transform[..], 1.0)]));
+        assert!(harness.render().pixels == unbound.pixels, "reading {what} moves no cut");
     }
 }

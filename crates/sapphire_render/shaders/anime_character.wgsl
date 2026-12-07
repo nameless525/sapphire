@@ -245,6 +245,28 @@
 //   edge color, unlit, blooming as the world's light, and it takes no rim.
 // - **The flash** (`CharacterDrive::flash`): a color added over the shaded surface, unlit, while
 //   the game flashes the character; outlines keep their line.
+//
+// Expression binds (M6 A21; spec §5.13, "As built (M6 A21)"): VRM 1.0's material color and
+// texture-transform binds of the expressions the character's face shows, resolved on the CPU into
+// the drive's `binds`, which a draw finds by its material (`material_bind`, materials.wgsl), as
+// branches every pixel of a draw takes alike, no permutation of their own:
+// - **Colors** move their weight of the way toward the bind's: the base color's factor before the
+//   base color map, the shadow side (MToon's shade color, a ratio to the base color's factor, over
+//   the albedo, in either diffuse mode), the region's rim tint (MToon's rim color over the
+//   material's strength), its line color (the nose line's too, and the hull's in outline.wgsl)
+//   and a glowing region's emission.
+// - **The UV transform** (`uv × scale + offset`, glTF's UV space) reads every map sampled at the
+//   surface's coordinates through it: the base color, control (its material IDs too), normal,
+//   face shadow, mask and expression maps, the parallax's shift kept. An eye whose material has an
+//   expression atlas (`EyeShading::atlas`, in the expression slot) reads the atlas instead, at the
+//   bind's whole transform, over its own base color by the bind's weight, and its own maps at
+//   their own: a swapped eye shape fades in where it stands, kept apart from the iris. The slot
+//   holds data (a face's expression map), so the atlas is a linear texture of sRGB-encoded color,
+//   decoded here (`atlas_color`). The matcap
+//   (view space), the ramp and
+//   the dissolve's noise (whose cut the prepasses share) aren't moved.
+// - **What's cut isn't moved:** an alpha-tested slot cuts by its own base color's alpha at its own
+//   coordinates, as the masked prepasses cut it.
 
 // The control map's shadow bias (`character_maps::ilm`): neutral, and the values at and beyond
 // which a point stays lit or in shadow whatever the light.
@@ -289,6 +311,10 @@ const OUTLINE_REFERENCE_TAN_HALF_FOV: f32 = 0.41421356;
 // The share of the cutoff distance, at its end, over which the width fades out
 // (`OutlineCurve::FADE`).
 const OUTLINE_CUTOFF_FADE: f32 = 0.25;
+
+// A base color channel at most this is black (M6 A21): the shade bind's color is a ratio to the
+// base color's, as MToon's import takes it (`import::vrm::mtoon`'s `BLACK`).
+const MTOON_BLACK: f32 = 1e-4;
 
 // Static permutation bits (`pipelines::Permutation`), set per pipeline.
 override PERMUTATION_ALPHA_TEST: bool = false;
@@ -487,6 +513,15 @@ fn sample_material(map: texture_2d<f32>, swizzles: vec4<u32>, slot: u32, uv: Mat
         sampled = material_sample(map, material_sampler, uv);
     }
     return material_swizzle(sampled, swizzles, slot);
+}
+
+// An eye's expression atlas's sRGB-encoded color, made linear (M6 A21): the expression slot holds
+// data, so the atlas cooks as a linear texture and is decoded here, after filtering, where an sRGB
+// view decodes before it (a difference too small to see at the atlas's blends).
+fn atlas_color(encoded: vec3<f32>) -> vec3<f32> {
+    let low = encoded / 12.92;
+    let high = pow((encoded + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, low, encoded <= vec3<f32>(0.04045));
 }
 
 // `material_sample`'s read as `MEASURE_MATERIAL_READ` asks (M6 B6): one read, at the fractional level or at
@@ -1231,9 +1266,27 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     let material = in.material;
     let modes = materials[material].modes;
     let swizzles = materials[material].swizzles;
+    // The character's expression binds on this material (M6 A21; see the top of this file): the
+    // same for every pixel of a draw, so every branch on them is too.
+    let bind = material_bind(in.character, material);
+    let bound = bind < CHARACTER_BINDS;
+    var uv_bind = vec4<f32>(1.0, 1.0, 0.0, 0.0);
+    var uv_weight = 0.0;
+    if bound {
+        uv_bind = characters[in.character].drive.binds[bind].uv;
+        uv_weight = characters[in.character].drive.binds[bind].weights.y;
+    }
+    // An eye with an expression atlas reads its swapped shapes there, at the transformed
+    // coordinates, and its own maps at their own; any other slot reads every map through the
+    // transform, as VRM's binds move the material's textures.
+    let atlas = PERMUTATION_EYE && material_has_texture(modes, CHARACTER_EXPRESSION);
     // Derivatives first, in uniform control flow: material slots are sampled on branches the
     // block decides, with explicit gradients, and the normal map's frame needs the position's.
-    let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
+    let own_uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
+    var uv = own_uv;
+    if uv_weight > 0.0 && !atlas {
+        uv = MaterialUv(own_uv.uv * uv_bind.xy + uv_bind.zw, own_uv.dx * uv_bind.xy, own_uv.dy * uv_bind.xy);
+    }
     let position_dx = dpdx(in.world_position);
     let position_dy = dpdy(in.world_position);
 
@@ -1244,6 +1297,17 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         base_uv = iris_parallax(material, uv, in.world_normal, in.world_position, position_dx, position_dy);
     }
     var base = materials[material].base_color;
+    if bound {
+        // The base color toward the bind's (M6 A21).
+        let toward = characters[in.character].drive.binds[bind].base;
+        let weight = characters[in.character].drive.binds[bind].weights.x;
+        if weight > 0.0 {
+            base = mix(base, toward, weight);
+        }
+    }
+    // What the shade bind's ratio is taken against (M6 A21): the base color's factor, as MToon's
+    // import takes the shade color's.
+    let base_factor = base.rgb;
     // The alpha test's coverage: the base color's alpha, which an alpha-tested eye with a depth
     // reads at its own coordinates (review RS-004). The parallax moves what shows under the
     // cornea, never the cornea's edge, so the eye cuts where the masked prepasses cut it
@@ -1251,11 +1315,30 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     let alpha_tested = (modes.x & CHARACTER_FLAG_ALPHA_TEST) != 0u;
     var coverage = base.a;
     if material_has_texture(modes, CHARACTER_BASE_COLOR) {
-        base *= sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, base_uv);
+        var sampled = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, base_uv);
+        if atlas && uv_weight > 0.0 {
+            // An eye's swapped shape (M6 A21): its expression atlas at the bind's whole transform
+            // (the drive's is moved its weight of the way, as VRM's binds move a map), over its own
+            // by the bind's weight, the parallax's shift kept: a shape fades in where it stands.
+            let scale = 1.0 + (uv_bind.xy - 1.0) / uv_weight;
+            let offset = uv_bind.zw / uv_weight;
+            let at = MaterialUv(base_uv.uv * scale + offset, base_uv.dx * scale, base_uv.dy * scale);
+            let swapped = sample_material(expression_map, swizzles, CHARACTER_EXPRESSION, at);
+            sampled = mix(sampled, vec4<f32>(atlas_color(swapped.rgb), swapped.a), uv_weight);
+        }
+        base *= sampled;
         coverage = base.a;
         if PERMUTATION_EYE && PERMUTATION_ALPHA_TEST && alpha_tested && materials[material].surface.x > 0.0 {
-            let surface_alpha = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, uv).a;
+            let surface_alpha = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, own_uv).a;
             coverage = materials[material].base_color.a * surface_alpha;
+        }
+    }
+    // Binds move what draws, never what's cut (M6 A21): a bound alpha-tested slot cuts by its own
+    // coverage at its own coordinates, as the masked prepasses do.
+    if PERMUTATION_ALPHA_TEST && alpha_tested && bound {
+        coverage = materials[material].base_color.a;
+        if material_has_texture(modes, CHARACTER_BASE_COLOR) {
+            coverage *= sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, own_uv).a;
         }
     }
     var surface: CharacterSurface;
@@ -1275,7 +1358,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         surface.specular_mask = control.r;
         surface.shadow_bias = control.g;
         surface.specular_threshold = control.b;
-        region = min(control_material_id(swizzles, in.uv), last_region);
+        region = min(control_material_id(swizzles, uv.uv), last_region);
     } else {
         // The region's own values (M6 K4): those the cook folded from a control map that held one
         // value a region, or as authored, by default a mask of 1 (the highlight shows wherever its
@@ -1285,7 +1368,22 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         surface.shadow_bias = control.y;
         surface.specular_threshold = control.z;
     }
+    // What's cut isn't moved (M6 A21): the see-through cut takes its region at the surface's own
+    // coordinates, as the masked prepasses and the hull do; the shading takes the bound one.
+    var cut_region = region;
+    if uv_weight > 0.0 && !atlas && material_has_texture(modes, CHARACTER_CONTROL) && !MEASURE_CONTROL_UNBOUND {
+        cut_region = min(control_material_id(swizzles, own_uv.uv), last_region);
+    }
     surface.region = materials[material].regions[region];
+    if bound {
+        // The region's rim and line colors toward the binds' (M6 A21). MToon's rim color is the
+        // tint × the strength, which the material keeps apart.
+        let rim = characters[in.character].drive.binds[bind].rim;
+        let strength = max(materials[material].edges.y, 1e-4);
+        surface.region.rim = vec4<f32>(bound_color(surface.region.rim.rgb, vec4<f32>(rim.rgb / strength, rim.a)), surface.region.rim.a);
+        let outline = characters[in.character].drive.binds[bind].outline;
+        surface.region.outline = vec4<f32>(bound_color(surface.region.outline.rgb, outline), surface.region.outline.a);
+    }
     surface.split = materials[material].split.xy;
 
     // The key light, from the character's rig: every key-light term reads it here, a face's
@@ -1460,7 +1558,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     // How brightly the pixel glows at the dissolve's edge.
     var edge = 0.0;
     if PERMUTATION_ALPHA_TEST || PERMUTATION_TRANSPARENT {
-        fade = see_through_fade(material, region, character_fade(in.character));
+        fade = see_through_fade(material, cut_region, character_fade(in.character));
         kept = kept && !(fade > 0.0 && faded_out(fade, in.clip_position.xy, in.character, FADE_SAMPLES));
         dissolve = character_dissolve(in.character);
         if dissolve > 0.0 {
@@ -1529,8 +1627,12 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             layer_light += vec3<h16>(glass_add(surface, glass.surface.y, glass.see_through.xy, in.character));
         }
         if (layer_flags & CHARACTER_FLAG_EMISSION) != 0u {
-            // Scaled by the character's drive (M5 L11), 1 as authored.
-            let emission = materials[material].layer_regions[region].emission.rgb;
+            // Scaled by the character's drive (M5 L11), 1 as authored, and toward its bind's color
+            // (M6 A21).
+            var emission = materials[material].layer_regions[region].emission.rgb;
+            if bound {
+                emission = bound_color(emission, characters[in.character].drive.binds[bind].emission);
+            }
             let scale = characters[in.character].drive.levels.y;
             let emitted = emission * (layer_mask.b * breath(material, in.instance)) * scale;
             layer_light += vec3<h16>(emitted);
@@ -1551,6 +1653,16 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     }
 
     surface.shade = surface.albedo * shade_tint(surface, material, x, width);
+    if bound {
+        // The shadow side toward the shade bind's color (M6 A21): MToon's is absolute, over the
+        // base color map as the lit side's is, so the albedo × its ratio to the base color's
+        // factor (a black channel keeps the color, as MToon's import does).
+        let shade = characters[in.character].drive.binds[bind].shade;
+        if shade.a > 0.0 {
+            let ratio = select(shade.rgb, shade.rgb / base_factor, base_factor > vec3<f32>(MTOON_BLACK));
+            surface.shade = mix(surface.shade, surface.albedo * ratio, shade.a);
+        }
+    }
     // The light's sum in half (M6 P7's prototype): the colour assembled from here on, the layers' light, the rim's
     // and the highlights, is `h16` (precision_full.wgsl), each term's own work staying `f32`. Positions, depths,
     // texture coordinates, their derivatives and the shadows' coordinates are never `h16`. In a program built in

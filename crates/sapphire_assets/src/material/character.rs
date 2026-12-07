@@ -500,6 +500,16 @@ pub struct EyeShading {
     pub iris: Option<IrisShape>,
     /// Draws the eye through the character's hair.
     pub through_hair: Option<ThroughHair>,
+    /// The eye's expression atlas (M6 A21), in the expression slot: the shapes an
+    /// expression's texture-transform bind swaps in (a star, a heart, a spiral), laid out in
+    /// cells the bind's scale and offset index. Where a bind on this slot shows, the base color
+    /// map reads it at the bind's coordinates over its own by the bind's weight; the eye's own
+    /// maps keep their own coordinates. Without it a bind moves every map, as VRM's do. The slot
+    /// holds data (a face's expression map), so the atlas is a three-channel mask of sRGB-encoded
+    /// color, which the shader decodes. Written only when set, so an eye without one reads as its
+    /// document did before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub atlas: Option<AssetId>,
 }
 
 /// Which layer of an anime eye a material draws (M1 C6; see [`EyeShading`]). Layers draw in this
@@ -1978,7 +1988,7 @@ impl MaterialDocument for AnimeCharacterMaterial {
             CharacterSurface::Body => (None, self.layer_mask, None),
             CharacterSurface::Face(face) => (Some(face.shadow_map), face.mask_map, face.expression_map),
             CharacterSurface::Hair(hair) => (None, hair.mask_map, None),
-            CharacterSurface::Eye(eye) => (None, eye.mask_map, None),
+            CharacterSurface::Eye(eye) => (None, eye.mask_map, eye.atlas),
         };
         vec![
             self.base_color_map,
@@ -1998,9 +2008,8 @@ impl MaterialDocument for AnimeCharacterMaterial {
             CharacterSurface::Face(_) => {
                 ("surface[0].shadow_map", "surface[0].mask_map", "surface[0].expression_map")
             }
-            CharacterSurface::Hair(_) | CharacterSurface::Eye(_) => {
-                ("surface", "surface[0].mask_map", "surface")
-            }
+            CharacterSurface::Hair(_) => ("surface", "surface[0].mask_map", "surface"),
+            CharacterSurface::Eye(_) => ("surface", "surface[0].mask_map", "surface[0].atlas"),
         };
         vec![
             "base_color_map",

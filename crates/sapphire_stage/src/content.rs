@@ -101,7 +101,7 @@ use sapphire_assets::font::{FONTS_PACK, Font, FontChains};
 use sapphire_assets::manifest;
 #[cfg(any(not(feature = "dev"), feature = "tools"))]
 use sapphire_assets::manifest::Manifest;
-use sapphire_assets::material::{AlignedVec, ArchivedMaterial, Material};
+use sapphire_assets::material::{AlignedVec, ArchivedMaterial, Material, MaterialFamily, WaterParams};
 use sapphire_assets::mesh::{ArchivedMesh, ArchivedSlotMaterial, Mesh};
 use sapphire_assets::mix::Mix;
 use sapphire_assets::motion::Motion;
@@ -166,9 +166,11 @@ use crate::texture_levels::{
     StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
 };
 use crate::vfx::LoadedAtlas;
+use crate::water::TwinBody;
 use sapphire_loc::StringTable;
 use sapphire_world::streaming::{StreamSettings, Streamer};
-use sapphire_zone::{ArchivedZonePresentation, WaterMesh, Zone};
+use sapphire_zone::water::WaterShape;
+use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, WaterMesh, Zone};
 
 /// The pack string tables go in.
 const LOC_PACK: &str = "loc";
@@ -364,6 +366,9 @@ struct GpuAssets {
     /// probe and its margin onto land, from its presentation. A body draws with its material once that's
     /// uploaded, the renderer's own look until then ([`Self::follow_water_looks`]).
     water_looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+    /// A water material uploaded, or the zone's water changed, since [`Content::update`] last looked: the water
+    /// twin's bodies are read again (M6 H1a).
+    water_changed: bool,
     /// Water surfaces unloaded, for the next [`Self::free_stale`].
     stale_water: Vec<WaterHandle>,
     /// Meshes and materials of assets unloaded, for the next [`Self::free_stale`].
@@ -420,6 +425,7 @@ impl GpuAssets {
             stale_reflections: Vec::new(),
             water: HashMap::new(),
             water_looks: HashMap::new(),
+            water_changed: false,
             stale_water: Vec::new(),
             stale_meshes: Vec::new(),
             stale_materials: Vec::new(),
@@ -643,6 +649,7 @@ impl GpuAssets {
                 renderer.free_material(previous.object);
             }
             let family = material.family;
+            self.water_changed |= family == MaterialFamily::Water;
             let bound = (material.textures.iter().enumerate())
                 .filter_map(|(slot, binding)| Some((binding.texture()?, !texture_streams(family, slot))))
                 .collect::<Vec<_>>();
@@ -1261,6 +1268,11 @@ pub struct Content {
     /// renderer holds once uploaded. Let go of with the zone.
     zone_water: Vec<Handle<WaterMesh>>,
     zone_water_materials: Vec<Handle<Material>>,
+    /// The zone on stage's water bodies as the twin reads them (M6 H1a): each one's shape from the zone's own
+    /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
+    zone_twin: Vec<TwinWater>,
+    /// Counts the changes to the zone on stage's water as the twin reads it ([`Self::water_bodies`], M6 H1a).
+    water_stamp: u64,
     /// Zones' reflection probes are asked for; off, none is loaded and the sky alone is reflected
     /// (`--no-reflection-probes`, which the scenes captured before them keep).
     reflection_probes: bool,
@@ -1531,6 +1543,34 @@ impl Content {
         self.ground == ZoneGround::Terrain && presentation.terrain.is_some()
     }
 
+    /// Counts the changes to what [`Self::water_bodies`] reads: a zone's water coming or going, and a surface or a
+    /// water material uploaded (a hot reload's too), as of the last [`Self::update`].
+    #[must_use]
+    pub fn water_stamp(&self) -> u64 {
+        self.water_stamp
+    }
+
+    /// The zone on stage's water bodies as the wave twin reads them (M6 H1a): each one's shape from the zone's own
+    /// volumes, W2's, and its material's storm waves, from the block the renderer uploads (`WaterParams::waves`);
+    /// flat for a body whose material names none, isn't a water material or isn't loaded (`--water off` loads
+    /// none), as the renderer then draws it.
+    #[must_use]
+    pub fn water_bodies(&self) -> Vec<TwinBody> {
+        let storm_of = |material: AssetId| {
+            let handle = self.zone_water_materials.iter().find(|handle| handle.id() == material)?;
+            let material =
+                self.server.get(handle).filter(|material| material.family == MaterialFamily::Water)?;
+            Some(WaterParams::from_block(material.params())?.waves)
+        };
+        self.zone_twin
+            .iter()
+            .map(|(shape, material)| {
+                let storm = material.and_then(storm_of).unwrap_or_default();
+                TwinBody { shape: shape.clone(), storm }
+            })
+            .collect()
+    }
+
     /// Whether zones' reflection probes are asked for ([`Self::without_reflection_probes`]).
     pub(crate) fn reflects_probes(&self) -> bool {
         self.reflection_probes
@@ -1760,6 +1800,8 @@ impl Content {
             asked_look: None,
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
+            zone_twin: Vec::new(),
+            water_stamp: 0,
             reflection_probes: true,
             water: true,
             probe_grids: true,
@@ -1804,6 +1846,9 @@ impl Content {
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
         self.follow_terrain(renderer);
+        if std::mem::take(&mut self.gpu.water_changed) {
+            self.water_stamp += 1;
+        }
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
         self.gpu.follow_give_back(renderer);
@@ -2668,13 +2713,14 @@ impl Content {
                 let air = (scene::may_be_wet(presentation), scene::may_precipitate(presentation));
                 (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, air)
             });
-        // Each water body's drawn surface, and how it draws (M6 W3b).
+        // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> = self
             .server
             .get(&zone)
             .filter(|_| self.water)
             .map_or_else(Vec::new, |zone| drawn_water(&zone.presentation));
         let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
+        self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
@@ -2780,6 +2826,7 @@ impl Content {
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
+        self.gpu.water_changed = true;
         // What was asked for it is held by the zone's own handles now; another zone's goes.
         self.asked_look = None;
         Ok(zone)
@@ -2834,10 +2881,12 @@ impl Content {
         }
         // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
         // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
-        let ComingWater { meshes, materials, looks } = water;
+        let ComingWater { meshes, materials, looks, twin } = water;
         self.zone_water = meshes;
+        self.zone_twin = twin;
         self.zone_water_materials = materials;
         self.gpu.water_looks = looks;
+        self.gpu.water_changed = true;
         self.gpu.give_back = GiveBack::Arrived;
     }
 
@@ -8053,6 +8102,24 @@ pub(crate) fn drawn_water(presentation: &ArchivedZonePresentation) -> Vec<DrawnW
         .collect()
 }
 
+/// A water body as the twin reads it (M6 H1a): its shape and the material its surface names.
+pub(crate) type TwinWater = (WaterShape, Option<AssetId>);
+
+/// The water bodies of `zone` the twin reads, in its presentation's order: each surface's volume's shape (the zone's
+/// simulation keeps them by ID) and its material, whether it has a mesh or not.
+pub(crate) fn twin_water(zone: &ArchivedZone) -> Vec<TwinWater> {
+    let volumes = &zone.simulation.water;
+    zone.presentation
+        .water
+        .iter()
+        .filter_map(|surface| {
+            let id = surface.id.to_native();
+            let volume = volumes.iter().find(|volume| volume.id.to_native() == id)?;
+            Some((volume.to_native().shape, surface.material.as_ref().copied()))
+        })
+        .collect()
+}
+
 /// Each body's look, by its surface's ID, as [`GpuAssets`] holds them for the zone on stage.
 fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)> {
     water.iter().map(|&(mesh, material, probe, margin)| (mesh, (material, probe, margin))).collect()
@@ -8066,13 +8133,16 @@ pub(crate) struct ComingWater {
     meshes: Vec<Handle<WaterMesh>>,
     materials: Vec<Handle<Material>>,
     looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+    /// Its bodies as the twin reads them ([`twin_water`], M6 H1a).
+    twin: Vec<TwinWater>,
 }
 
 impl ComingWater {
-    /// Asks for `water`'s surfaces and materials at `priority`.
+    /// Asks for `water`'s surfaces and materials at `priority`, with `twin`, its bodies as the twin reads them.
     pub(crate) fn ask(
         server: &mut AssetServer,
         water: &[DrawnWater],
+        twin: Vec<TwinWater>,
         priority: LoadPriority,
     ) -> Result<Self, String> {
         let materials = water
@@ -8086,6 +8156,7 @@ impl ComingWater {
             meshes: meshes.map_err(|error| error.to_string())?,
             materials: materials.map_err(|error| error.to_string())?,
             looks: water_looks(water),
+            twin,
         })
     }
 

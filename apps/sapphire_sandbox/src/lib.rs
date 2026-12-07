@@ -423,6 +423,9 @@
 //!   (M6 W8b, `Scene::strike`), at `bearing` (-1 to 1, a share of the strike's spread either side of where the
 //!   camera looks, +1 to its right) and `metres` from the camera, whatever the weather's rate: its flash, bolt and
 //!   thunder as the weather's own. How a capture shows a strike at a frame it knows.
+//! - `--sea calm|storm|<share>`: draw every water body's waves at this share of a storm's (M6 H1a), 0 (`calm`: flat)
+//!   to 1 (`storm`), in place of the weather's `sea`; the swim's bob follows (the stage's water twin). The water's
+//!   goldens and the arms of the waves' timed probe (`bench/probes.ron`).
 //! - `--no-reflection-probes`: load no zone's reflection probes (M5 L3), so glossy surfaces reflect the
 //!   sky alone, which the golden scenes from before probes pin.
 //! - `--water off|on` (a development build's): load and draw no zone's water surface, or every one, the default

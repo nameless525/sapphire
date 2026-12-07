@@ -20,6 +20,8 @@ sapphire_gameplay.workspace = true
 # The warm-up pool, where a boot fits the character's clearance off the frame (M4 H4).
 sapphire_jobs.workspace = true
 sapphire_loc.workspace = true
+# The wave model the water twin samples, the renderer's own (M6 H1a).
+sapphire_look.workspace = true
 sapphire_math.workspace = true
 sapphire_moves.workspace = true
 sapphire_physics.workspace = true

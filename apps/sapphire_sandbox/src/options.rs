@@ -659,6 +659,9 @@ pub(crate) struct Options {
     /// `--strike <seconds>,<bearing>,<metres>`: a lightning strike laid beside the weather's (M6 W8b,
     /// `Scene::strike`), falling when the world's clock reaches `seconds`.
     pub strike: Option<Strike>,
+    /// `--sea calm|storm|<share>`: every water body's waves at this share of a storm's (M6 H1a), 0 (`calm`, flat) to 1
+    /// (`storm`), in place of the weather's `sea`: the water's goldens and the arms of the waves' timed probe.
+    pub sea: Option<f32>,
     /// `--no-reflection-probes`: no zone's reflection probes loaded (M5 L3), so glossy surfaces reflect the
     /// sky alone, as in the scenes captured before them.
     pub no_reflection_probes: bool,
@@ -1112,6 +1115,7 @@ impl Options {
         scene.set_cloud_cover(self.cloud_cover);
         scene.set_plain_sky(self.plain_sky);
         scene.set_weather(self.weather);
+        scene.set_sea(self.sea);
         if let Some(state) = &self.weather_state {
             let blend = state.blend(scene.weather_system().document())?;
             scene.set_weather_state(Some(blend)).map_err(|error| format!("--weather-state: {error}"))?;
@@ -2017,6 +2021,7 @@ impl Options {
                     options.cloud_cover = Some(cover);
                 }
                 "--weather" => options.weather = Some(parse_weather(&value("--weather")?)?),
+                "--sea" => options.sea = Some(parse_sea(&value("--sea")?)?),
                 "--weather-state" => {
                     options.weather_state = Some(WeatherStateArg::parse(&value("--weather-state")?)?);
                 }
@@ -3582,6 +3587,21 @@ fn parse_strike(raw: &str) -> Result<Strike, String> {
     }
 }
 
+/// `--sea`'s value: `calm` (0), `storm` (1) or a share from 0 to 1.
+fn parse_sea(raw: &str) -> Result<f32, String> {
+    let share = match raw {
+        "calm" => 0.0,
+        "storm" => 1.0,
+        share => {
+            share.parse::<f32>().map_err(|_| format!("--sea expects calm, storm or 0 to 1, got {raw:?}"))?
+        }
+    };
+    if !(0.0..=1.0).contains(&share) {
+        return Err(format!("--sea expects calm, storm or 0 to 1, got {raw:?}"));
+    }
+    Ok(share)
+}
+
 /// `--weather`'s `<wetness>,<puddles>` (M5 L4) or all five accumulated shares, `<wetness>,<puddles>,<snow>,<sand>,<ice>`
 /// (M6 Y8), each a share from 0 to 1, or `dry`.
 fn parse_weather(raw: &str) -> Result<Weather, String> {
@@ -4465,6 +4485,14 @@ mod tests {
             assert!(parse(&["--water", "off"]).unwrap().0.no_water);
             assert!(!parse(&["--water", "on"]).unwrap().0.no_water && !Options::default().no_water);
             assert!(parse(&["--water", "dry"]).is_err());
+        }
+        // The sea's share (M6 H1a): by name or number, from 0 to 1; the weather's without one.
+        assert_eq!(parse(&["--sea", "calm"]).unwrap().0.sea, Some(0.0));
+        assert_eq!(parse(&["--sea", "storm"]).unwrap().0.sea, Some(1.0));
+        assert_eq!(parse(&["--sea", "0.2"]).unwrap().0.sea, Some(0.2));
+        assert_eq!(Options::default().sea, None);
+        for wrong in ["rough", "1.5", "-0.1", "NaN"] {
+            assert!(parse(&["--sea", wrong]).is_err(), "{wrong}");
         }
         let probes = parse(&["--no-reflection-probes"]).unwrap().0;
         assert!(probes.no_reflection_probes && !Options::default().no_reflection_probes);

@@ -1252,7 +1252,8 @@ fn a_zone_coming_next_places_nothing_until_it_is_arrived_in_and_then_the_last_on
 }
 
 /// A trip brings the water of the zone it arrives in (M6 W3b): the coming zone's bodies are on the renderer
-/// unshown before it arrives, the arrival shows them, and the last zone's are freed with it.
+/// unshown before it arrives, the arrival shows them, and the last zone's are freed with it; and the water twin
+/// samples the arrived zone's bodies alone (M6 H1a).
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
@@ -1290,6 +1291,9 @@ fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
             "in room {to}, room {left}'s pond is freed"
         );
         assert_eq!(stats.bodies as usize, on_renderer.len(), "in room {to}");
+        // The water twin samples the arrived room's pond alone (M6 H1a): the coming room's isn't its yet.
+        let bodies = walk.scene.water_twin().bodies().len();
+        assert_eq!(bodies, usize::from(looks[to as usize].water), "in room {to}, the twin's bodies");
     }
 }
 

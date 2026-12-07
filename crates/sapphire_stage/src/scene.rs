@@ -184,6 +184,7 @@ use crate::studio::{self, Piece, StudioLayout, StudioMeshes, Subject};
 use crate::swatches::{self, SWATCHES};
 use crate::turntable::{self, Turntable};
 use crate::vfx::{EffectAt, EffectPlayer, VfxPlayer, VfxShow};
+use crate::water::{WaterTwin, WaterTwinStats};
 
 /// World slow motion while toggled, in per-mille (perfect-dodge style, spec §4.5).
 const SLOW_MOTION: u32 = 200;
@@ -726,6 +727,13 @@ pub struct Scene {
     fog: bool,
     /// The weather in place of the zone's and its day's (`--weather`, M5 L4).
     weather: Option<Weather>,
+    /// The sea's share in place of the weather's (`--sea`, M6 H1a): 0 calm to 1 a storm's.
+    sea: Option<f32>,
+    /// The zone's water's waves on the CPU (M6 H1a), at the share and tier the last packet drew them at, and the
+    /// content's water stamp its bodies were read at.
+    water_twin: WaterTwin,
+    water_stamp: u64,
+    water_stats: WaterTwinStats,
     /// The weather's states (M6 W8a): the plan, a story flag's override, a cutscene's state and the tool's,
     /// resolved each frame before time of day. A field, not an ECS resource: one more resource type in
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
@@ -948,6 +956,10 @@ impl Scene {
             plain_sky: false,
             fog: true,
             weather: None,
+            sea: None,
+            water_twin: WaterTwin::default(),
+            water_stamp: 0,
+            water_stats: WaterTwinStats::default(),
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
             world_effects: WorldEffects::new(
@@ -1121,6 +1133,27 @@ impl Scene {
     /// three places the frame's weather comes from, for captures and benches (`--weather`). A trip keeps it.
     pub fn set_weather(&mut self, weather: Option<Weather>) {
         self.weather = weather;
+    }
+
+    /// Draws every water body's waves at `share` of a storm's (0 calm to 1, M6 H1a) whatever the weather says, or
+    /// at the weather's again with `None`: the tool's, for captures, benches and the water's probe (`--sea`).
+    pub fn set_sea(&mut self, share: Option<f32>) {
+        self.sea = share.map(|share| if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 });
+    }
+
+    /// The zone's water's waves on the CPU (M6 H1a): the twin of what the renderer draws, at the share and the tier's
+    /// count the last packet drew them at, for what reads the surface where it's drawn (the swim's bob). A copy
+    /// follows every later frame's share; one made after the zone's water changes samples its new bodies
+    /// ([`WaterTwin::same_bodies`]). Sample it on the shaders' clock, `shader_time(FramePacket::time_seconds)`.
+    #[must_use]
+    pub fn water_twin(&self) -> &WaterTwin {
+        &self.water_twin
+    }
+
+    /// What the water twin did over the last frame (rule R9, M6 H1a).
+    #[must_use]
+    pub fn water_twin_stats(&self) -> WaterTwinStats {
+        self.water_stats
     }
 
     /// Takes `document`'s weather states and `plan` over them in place of the zone's (M6 W8a): the stage's own
@@ -1614,6 +1647,7 @@ impl Scene {
     pub fn follow_render_settings(&mut self, settings: &RenderSettings) {
         self.wind_volumes.cap = settings.wind.cpu_volumes as usize;
         self.stateless_particles = settings.stateless_particles;
+        self.water_twin.follow(self.water_twin.share(), settings.water.wave_count());
     }
 
     /// Places the courtyard's arcade (`--probes`), drawing `mesh`, where its probe grid was baked
@@ -1659,6 +1693,11 @@ impl Scene {
     /// review F5). Allocates nothing while nothing changed.
     pub fn follow_content(&mut self, content: &mut Content, show: &mut impl SceneShow) {
         self.set_probe_hours(content.probe_hours());
+        // The water twin's bodies, read again only when the zone's water changed (M6 H1a).
+        if content.water_stamp() != self.water_stamp {
+            self.water_stamp = content.water_stamp();
+            self.water_twin = self.water_twin.with_bodies(content.water_bodies());
+        }
         if self.reflection_hours != content.reflection_hours() {
             self.reflection_hours.clear();
             self.reflection_hours.extend_from_slice(content.reflection_hours());
@@ -3315,8 +3354,12 @@ impl Scene {
         self.aspect = drawable_aspect(target_size).unwrap_or(self.aspect);
         self.ecs.presentation(alpha);
         show.present(self, alpha, drawable_aspect(target_size));
+        // What the water twin answered since the last packet: this frame's animation and presentation (M6 H1a).
+        let bodies = self.water_twin.bodies().len() as u32;
+        self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
         let (sky_material, cloud_cover, plain_sky) = (self.sky_material, self.cloud_cover, self.plain_sky);
-        let (fog, weather) = (self.fog, self.weather);
+        let (fog, weather, sea) = (self.fog, self.weather, self.sea);
+        let water_twin = &self.water_twin;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
         let (probe_hours, reflection_hours) = (&self.probe_hours, &self.reflection_hours);
@@ -3426,6 +3469,10 @@ impl Scene {
             if plain_post {
                 packet.post = packet.post.plain();
             }
+            // The sea's share the water's waves are drawn at (M6 H1a): the tool's, or the weather's. The twin
+            // follows it for the next frame's samples, which come before the next packet's weather resolves.
+            packet.sea = sea.unwrap_or(weather_frame.sea);
+            water_twin.follow(packet.sea, water_twin.limit());
             packet.wind = WindField::new(wind);
             // The weather's wind over the zone's, before its volumes over both.
             weather_frame.wind_over(&mut packet.wind);

@@ -1971,8 +1971,10 @@ impl FightShow {
         simulation: Option<&Simulation>,
     ) {
         // The waves' time for the whole frame, before posing or the timeline's focus reads a swimmer's place (M6 A19).
+        // On the zone's water as the renderer draws it (M6 H1a).
         if let Some(arena) = self.arena.as_mut() {
             arena.read_wave_clock(scene.world(), alpha);
+            arena.follow_water(scene.water_twin());
         }
         if self.fighters_posed {
             let alpha = self.alpha_of_fighters(alpha);

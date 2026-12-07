@@ -114,6 +114,7 @@ use crate::swim::{self, FlatWater, SwimEvent, SwimEventKind, SwimEvents, WaveHei
 use sapphire_stage::RenderTransform;
 use sapphire_stage::anim_graph::{LocomotionSamples, combat_input, duration_ticks, time_ticks};
 use sapphire_stage::orbit::OrbitCamera;
+use sapphire_stage::water::WaterTwin;
 
 /// Sample the baked root at the same fractional tick as the graph samples the pose.
 fn authored_root_at(samples: &[RootSample], position: f64) -> (Vec3, f32) {
@@ -981,8 +982,11 @@ pub struct ArenaActors {
     boss: Option<BossBar>,
     /// The player's party, as of the last step: nothing without one.
     party: Option<PartyValues>,
-    /// The water's waves a swimmer bobs on (M6 A19): flat until H1a's twin lands.
+    /// The water's waves a swimmer bobs on (M6 A19): the stage's twin once the fight hands it (M6 H1a,
+    /// [`Self::follow_water`]), flat until then.
     waves: Box<dyn WaveHeight + Send + Sync>,
+    /// The stage's twin the waves are a copy of, to tell when the zone's water changes.
+    water: Option<WaterTwin>,
     /// The swim events since their reader last drained them (M6 A19), for W5's rings.
     swim_events: SwimEvents,
     /// The time the waves are sampled at, as the renderer's shaders read it (M6 A19): the scene's presented clock
@@ -1020,6 +1024,7 @@ impl ArenaActors {
             boss: None,
             party: None,
             waves: Box::new(FlatWater),
+            water: None,
             swim_events: SwimEvents::default(),
             wave_seconds: 0.0,
         }
@@ -1374,9 +1379,21 @@ impl ArenaActors {
             .map_or(0.0, |clock| shader_time(clock.0.presented_ticks(alpha) / f64::from(TICK_HZ)));
     }
 
-    /// Sets the waves a swimmer at the surface bobs on (M6 A19): H1a's twin, once it lands.
+    /// Sets the waves a swimmer at the surface bobs on (M6 A19): what [`Self::follow_water`] hands it, or a test's.
     pub fn set_waves(&mut self, waves: Box<dyn WaveHeight + Send + Sync>) {
         self.waves = waves;
+        self.water = None;
+    }
+
+    /// Bobs a swimmer on the stage's water (M6 H1a): `twin`'s copy, handed to [`Self::set_waves`] only when the
+    /// zone's water changed since the last ([`WaterTwin::same_bodies`]); every frame's share and tier reach the copy
+    /// through the state it shares with the stage's.
+    pub fn follow_water(&mut self, twin: &WaterTwin) {
+        if self.water.as_ref().is_some_and(|held| held.same_bodies(twin)) {
+            return;
+        }
+        self.set_waves(Box::new(twin.clone()));
+        self.water = Some(twin.clone());
     }
 
     /// Where `fighter` draws, `alpha` of the way between its last two steps: a swimmer at the surface on the
@@ -1913,21 +1930,36 @@ mod tests {
         assert!(actors.swim_events().events().is_empty(), "a run started over clears the last run's events");
     }
 
-    /// The waves are sampled on the renderer's clock, read once at the frame's head (M6 A19): with waves that rise
-    /// and fall in time, a surface swimmer's drawn root (posing's `place` and her `RenderTransform` alike) is
-    /// raised by the height at `shader_time(packet.time_seconds)`, the scene's `WorldClock` presented at the
+    /// A storm's water over the whole course (M6 H1a): the stage's twin over one body, at a storm's share and every
+    /// wave, the water garden's pond's waves as its material authors them.
+    fn stormy_water() -> WaterTwin {
+        use sapphire_assets::material::{GerstnerWave, Waves};
+        let wave = |direction, wavelength, amplitude, steepness| GerstnerWave {
+            direction,
+            wavelength,
+            amplitude,
+            steepness,
+            speed: None,
+        };
+        let gerstner = vec![
+            wave([1.0, 0.35], 22.0, 0.14, 0.9),
+            wave([0.5, 1.0], 19.0, 0.1, 0.9),
+            wave([-0.7, 1.0], 17.0, 0.06, 0.8),
+            wave([1.0, -0.4], 16.0, 0.04, 0.8),
+        ];
+        let storm = Waves { gerstner, details: Vec::new() }.set().expect("valid").resolve();
+        let shape = sapphire_zone::water::WaterShape::Ocean { height: 0.0 };
+        let twin = WaterTwin::new(vec![sapphire_stage::water::TwinBody { shape, storm }]);
+        twin.follow(1.0, 4);
+        twin
+    }
+
+    /// The waves are sampled on the renderer's clock, read once at the frame's head (M6 A19): with the stage's twin of
+    /// a storm's waves (M6 H1a), a surface swimmer's drawn root (posing's `place` and her `RenderTransform` alike) is
+    /// raised by the twin's height at `shader_time(packet.time_seconds)`, the scene's `WorldClock` presented at the
     /// frame's alpha, and presenting the roots at the fighters' alpha (1, under a timeline) samples the same time.
     #[test]
     fn a_swimmer_bobs_on_the_waves_at_the_renderers_time_for_the_whole_frame() {
-        struct Swell;
-        impl WaveHeight for Swell {
-            fn height(&self, x: f32, _z: f32, seconds: f32) -> f32 {
-                0.02 + 0.05 * (0.9 * seconds + 0.3 * x).sin()
-            }
-            fn max_amplitude(&self) -> f32 {
-                0.2
-            }
-        }
         let mut player = course_swim();
         let cast = player.cast().to_vec();
         let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
@@ -1937,7 +1969,8 @@ mod tests {
         }
         let swimmer = player.simulation().actor(cast[0]).expect("on the course");
         assert_eq!(swimmer.controller.state.traversal, TraversalMode::Swimming);
-        actors.set_waves(Box::new(Swell));
+        let water = stormy_water();
+        actors.follow_water(&water);
         world.insert_resource(ArenaShot::Director.camera(swimmer.position));
         world.insert_resource(WorldClock::default());
         for _ in 0..1234 {
@@ -1951,7 +1984,7 @@ mod tests {
         let bob_at = |actors: &ArenaActors, alpha: f32| {
             let root = actors.fighters[0].root.transform(alpha);
             let at = root.w_axis;
-            (actors.drawn(0, alpha).w_axis.y - at.y, Swell.height(at.x, at.z, seconds))
+            (actors.drawn(0, alpha).w_axis.y - at.y, water.height(at.x, at.z, seconds))
         };
         let (posed, wanted) = bob_at(&actors, alpha);
         assert!(
@@ -1967,6 +2000,47 @@ mod tests {
         );
         let rendered = world.get::<RenderTransform>(actors.fighters[0].entity).expect("drawn").0;
         assert_eq!(rendered, actors.drawn(0, 1.0), "her RenderTransform is the drawn root");
+        // A calmer sea reaches her copy with no new hand: the same bodies, the frame's share.
+        water.follow(0.25, 4);
+        let (calmer, wanted) = bob_at(&actors, alpha);
+        assert!((calmer - wanted).abs() < 1e-5 && (calmer - posed).abs() > 1e-4, "{calmer} against {wanted}");
+    }
+
+    /// `course-swim` reaches its checksums with a storm's waves shown (M6 H1a, exit test 11): the swimmer drawn on the
+    /// stage's twin at every step, each frame's clock read at its head, and every checksum is the run's with flat
+    /// water and as the suite recorded on this architecture (aarch64 here, x86-64 in CI's workspace tests). The proof
+    /// is structural before it is measured: `follow_all` reads the simulation by `&Simulation`, so nothing the arena
+    /// draws can reach a checksum; the bob is presentation, and moved her.
+    #[test]
+    fn course_swim_reaches_its_checksums_with_a_storms_waves_shown() {
+        use sapphire_gameplay::replay::{ARCHITECTURE, ChecksumFile, checksums_file_name};
+        let mut shown = course_swim();
+        let mut flat = course_swim();
+        let cast = shown.cast().to_vec();
+        let (mut actors, mut world) = actors_on(built(), ArenaShot::Director);
+        actors.follow_water(&stormy_water());
+        world.insert_resource(WorldClock::default());
+        let (mut bobbed, mut largest) = (0_u32, 0.0_f32);
+        while shown.step() {
+            assert!(flat.step());
+            follow_all(&mut actors, &mut world, shown.simulation(), &cast);
+            world.resource_mut::<WorldClock>().0.tick();
+            actors.read_wave_clock(&world, 0.5);
+            let at = actors.fighters[0].root.transform(0.5).w_axis.y;
+            let bob = actors.drawn(0, 0.5).w_axis.y - at;
+            bobbed += u32::from(bob != 0.0);
+            largest = largest.max(bob.abs());
+        }
+        assert!(bobbed > 100 && largest > 0.05, "the storm moved her: {bobbed} frames, {largest} m at most");
+        assert!(largest <= 0.14 + 0.1 + 0.06 + 0.04 + 1e-6, "within the waves' amplitude: {largest}");
+        let (shown, flat) = (shown.finish(), flat.finish());
+        assert_eq!(shown.trail, flat.trail, "no checksum moves");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
+        let text = std::fs::read_to_string(path.join(checksums_file_name(ARCHITECTURE)))
+            .unwrap_or_else(|error| panic!("{ARCHITECTURE}'s recorded checksums: {error}"));
+        let recorded = ChecksumFile::parse(&text).expect("reads");
+        let recorded = recorded.get("course-swim").expect("the suite records course-swim");
+        assert_eq!(recorded.first_difference(&shown.trail), None, "as recorded on {ARCHITECTURE}");
     }
 
     #[test]

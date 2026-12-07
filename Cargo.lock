@@ -5079,6 +5079,7 @@ dependencies = [
  "sapphire_jobs",
  "sapphire_livelink",
  "sapphire_loc",
+ "sapphire_look",
  "sapphire_math",
  "sapphire_moves",
  "sapphire_physics",

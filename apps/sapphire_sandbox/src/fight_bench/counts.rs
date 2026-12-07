@@ -263,6 +263,10 @@ pub(crate) struct Counted {
     pub water_underside_draws: u32,
     pub water_pixels: u64,
     pub water_info_bytes: u64,
+    /// The water's waves (M6 H1a): the Gerstner waves the drawn bodies summed (`WaterStats::waves`), and the heights
+    /// the stage's twin answered over a body (`Scene::water_twin_stats`), spec §3.2's "Water: the wave twin" row.
+    pub water_waves: u32,
+    pub water_twin_evaluations: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -321,6 +325,7 @@ impl Counted {
         let ambient = scene.ambient_stats();
         let world_effects = scene.world_effect_stats();
         Self {
+            water_twin_evaluations: scene.water_twin_stats().evaluations,
             world_effects: world_effects.vfx.effects,
             world_effects_resident: world_effects.resident,
             world_effects_spawned: world_effects.spawned,
@@ -478,6 +483,7 @@ impl Counted {
             stateless_particles_left_out: render.vfx.stateless_particles_left_out,
             stateless_draws: render.vfx.stateless_draws,
             stateless_bytes: render.vfx.stateless_bytes,
+            water_waves: render.water.waves,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -660,7 +666,7 @@ const GROUPS: [&str; 21] = [
 /// the effects' pixels (M6 B5) and stateless particles (M6 N8b), the ragdolls' (M6 A10), powered reactions'
 /// among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's
 /// terrain's (M6 W13a).
-pub(crate) static COUNT_ROWS: [CountRow; 232] = [
+pub(crate) static COUNT_ROWS: [CountRow; 234] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1005,6 +1011,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 232] = [
         read: |c| c.water_info_bytes,
         budget: Budget::Tiers([Some(4 << 20), Some(4 << 20), Some(1 << 20), Some(1 << 20)]),
     },
+    // The water's waves (M6 H1a): the waves its drawn bodies summed, and the heights the twin answered over a body
+    // (the swim's bob; H5's floaters later), spec §3.2's "Water: the wave twin" row.
+    row(WATER, "water waves", |c| u64::from(c.water_waves)),
+    row(WATER, "water twin evaluations", |c| u64::from(c.water_twin_evaluations)),
     // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
     // the cascades' caster draws, each with those the tier's cap left out; and the cull's CPU, in microseconds
     // (G2's kill line: 0.3 ms on Desktop-Low).

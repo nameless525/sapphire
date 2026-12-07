@@ -119,6 +119,7 @@ mod terrain;
 mod texture_levels;
 pub mod turntable;
 pub mod vfx;
+pub mod water;
 
 pub use content::Content;
 #[cfg(feature = "tools")]

@@ -69,7 +69,7 @@ use sapphire_zone::{
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
-use crate::content::{ComingWater, Content, DrawnWater, drawn_water};
+use crate::content::{ComingWater, Content, DrawnWater, TwinWater, drawn_water, twin_water};
 use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
@@ -215,6 +215,7 @@ impl ComingLook {
         server: &mut AssetServer,
         (grid, sky, reflections): LookNames,
         water: &[DrawnWater],
+        twin: Vec<TwinWater>,
         priority: LoadPriority,
     ) -> Result<Self, String> {
         let grid = grid.map(|grid| server.load_with(grid, priority)).transpose();
@@ -223,7 +224,7 @@ impl ComingLook {
             grid: grid.map_err(|error| error.to_string())?,
             sky: sky.map_err(|error| error.to_string())?,
             reflections,
-            water: ComingWater::ask(server, water, priority)?,
+            water: ComingWater::ask(server, water, twin, priority)?,
             terrain: None,
             read: None,
             ready: false,
@@ -330,7 +331,8 @@ impl NextZone {
                 let ground = content.zone_ground();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
-                let presentation = &server.get(zone).expect("the zone is ready").presentation;
+                let cooked = server.get(zone).expect("the zone is ready");
+                let (presentation, twin) = (&cooked.presentation, twin_water(cooked));
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
                 let names = (probes, presentation.sky.as_ref().copied(), reflections);
@@ -372,7 +374,7 @@ impl NextZone {
                 };
                 self.coming = match read.and_then(|read| {
                     let terrain = terrain?;
-                    ComingLook::ask(server, names, &water, priority).map(|look| ComingLook {
+                    ComingLook::ask(server, names, &water, twin, priority).map(|look| ComingLook {
                         read: Some(read),
                         terrain,
                         ..look

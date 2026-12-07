@@ -6,7 +6,8 @@
 //!
 //! - **The bob** ([`bob`]): a fighter swimming at the surface draws raised or lowered by the wave height under it,
 //!   capped by the waves' own amplitude, while the simulation's body holds still. The waves come through
-//!   [`WaveHeight`], H1a's twin's seam: until it lands the arena's water is [`FlatWater`], which answers 0
+//!   [`WaveHeight`]: the stage's [`WaterTwin`] (M6 H1a), the zone's water bodies' waves at the frame's sea share,
+//!   as the renderer draws them; an arena with no stage's water to follow has [`FlatWater`], which answers 0
 //!   everywhere, so nothing is drawn anywhere but where the body is.
 //! - **The events** ([`SwimEvents`]): enters, leaves, dives, surfacings and strokes, with whose they were, where,
 //!   and the water's surface there. The first four are the controller's mode changing between the steps the arena
@@ -20,6 +21,7 @@
 use sapphire_core::Name;
 use sapphire_gameplay::{ActorId, TraversalMode};
 use sapphire_math::Vec3;
+use sapphire_stage::water::WaterTwin;
 
 /// The graph event her stroke clips send at each stroke (her graph's `events`).
 pub const SWIM_STROKE: Name = Name::new("swim_stroke");
@@ -27,7 +29,7 @@ pub const SWIM_STROKE: Name = Name::new("swim_stroke");
 /// The most swim events kept until drained: past it, the oldest are counted and dropped.
 pub const MAX_SWIM_EVENTS: usize = 16;
 
-/// The water's waves as presentation reads them: H1a's twin of the GPU's waves fills it.
+/// The water's waves as presentation reads them: the stage's [`WaterTwin`] of the GPU's waves (M6 H1a).
 pub trait WaveHeight {
     /// The surface's height over its rest at `x`, `z` (metres, in the world), `seconds` into the water's clock.
     fn height(&self, x: f32, z: f32, seconds: f32) -> f32;
@@ -35,7 +37,18 @@ pub trait WaveHeight {
     fn max_amplitude(&self) -> f32;
 }
 
-/// Water at rest: every height 0, and no amplitude. What the arena has until H1a's waves land.
+/// The zone's water's waves, as the renderer draws them (M6 H1a): what the fight hands its arena.
+impl WaveHeight for WaterTwin {
+    fn height(&self, x: f32, z: f32, seconds: f32) -> f32 {
+        WaterTwin::height(self, x, z, seconds)
+    }
+
+    fn max_amplitude(&self) -> f32 {
+        WaterTwin::max_amplitude(self)
+    }
+}
+
+/// Water at rest: every height 0, and no amplitude. What an arena has before it follows a stage's water.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FlatWater;
 

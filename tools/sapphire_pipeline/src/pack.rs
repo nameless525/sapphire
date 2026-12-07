@@ -239,7 +239,8 @@ pub fn codec(kind: AssetKind) -> Codec {
         | AssetKind::Variant
         | AssetKind::TerrainTile
         | AssetKind::TerrainLayers
-        | AssetKind::Ragdoll => Codec::Lz4,
+        | AssetKind::Ragdoll
+        | AssetKind::Shelter => Codec::Lz4,
         AssetKind::Sound => Codec::None,
     }
 }

@@ -3406,3 +3406,96 @@ fn a_zones_layers_are_refused_by_the_field_naming_them() {
     write_zone_v2(&tree, &format!(r#"{own} layers: ["first.zonelayer.ron", "again.zonelayer.ron"],"#));
     tree.cook();
 }
+
+/// A zone of [`placements`] that asks for shelter, with the lamp at `lamp_x` in cell (2, 0) and a light beside it
+/// of `intensity` (M6 W6).
+fn sheltered(lamp_x: f32, intensity: f32) -> String {
+    format!(
+        r##"{} instances: [(mesh: "{LAMP}", at: ({lamp_x:?}, 0.0, 8.0))],
+           lights: [(position: (40.0, 3.0, 8.0), color: (1.0, 1.0, 1.0), intensity: {intensity:?}, range: 1.0)],
+           shelter: true,"##,
+        placements()
+    )
+}
+
+fn shelter_id(x: i32, z: i32) -> AssetId {
+    ZONE.sub_asset(&sapphire_zone::shelter::shelter_part(CellCoord { x, z }))
+}
+
+/// The cells the `.szone` lists and those it names shelter tiles of, by `[x, z]`, and the tiles' IDs.
+fn listed_and_sheltered(report: &CookReport) -> (Vec<[i32; 2]>, Vec<[i32; 2]>, Vec<AssetId>) {
+    let bytes = read_zone(report);
+    let zone = Zone::read(&bytes).unwrap();
+    let listed =
+        zone.presentation.cells.iter().map(|cell| cell.coord.map(|value| value.to_native())).collect();
+    let shelter = zone.presentation.shelter.as_ref().expect("the document asks for shelter");
+    let tiled = shelter.cells.iter().map(|cell| cell.coord.map(|value| value.to_native())).collect();
+    let tiles = shelter.cells.iter().map(|cell| cell.tile).collect();
+    (listed, tiled, tiles)
+}
+
+#[test]
+fn a_zone_asking_for_shelter_cooks_a_tile_for_each_cell_it_lists_keyed_by_its_instances() {
+    let tree = tree("zone-shelter");
+    add_lamp(&tree);
+    write_zone(&tree, &sheltered(40.0, 1.0));
+    let report = tree.cook();
+    let (listed, tiled, tiles) = listed_and_sheltered(&report);
+    // Cell (2, 0) holds the lamp and its light alone, no merged mesh: a tile all the same.
+    assert_eq!(listed, [[-1, -1], [0, 0], [1, 0], [2, 0]]);
+    assert_eq!(tiled, listed, "a tile for every cell listed");
+    for &[x, z] in &tiled {
+        assert!(tiles.contains(&shelter_id(x, z)));
+        let tile = by_id(&report, shelter_id(x, z));
+        let name = format!("town.shelter.{x}.{z}.sshelter");
+        assert!(tile.output.ends_with(&name), "{}", tile.output.display());
+        let bytes = read_aligned(&tile.output);
+        let read = ShelterTile::read(&bytes).unwrap();
+        let side = read.side.to_native();
+        assert_eq!(side, 32, "16 m cells of 0.5 m texels");
+        let covered = (0..side).any(|j| (0..side).any(|i| read.at(i, j) != 0));
+        // The crate's piece is an upright square, no face looking up: its cell is open sky. The blocks' and the
+        // lamp's boxes have tops.
+        assert_eq!(covered, [x, z] != [-1, -1], "({x}, {z})");
+    }
+    let statuses = |report: &CookReport| -> Vec<CookStatus> {
+        tiled.iter().map(|&[x, z]| by_id(report, shelter_id(x, z)).status).collect()
+    };
+
+    // A light's save leaves every tile alone; a moved instance recooks them all (its mesh's key is the same).
+    write_zone(&tree, &sheltered(40.0, 2.0));
+    let report = tree.cook();
+    assert_eq!(by_id(&report, ZONE).status, CookStatus::Cooked);
+    assert!(
+        statuses(&report).iter().all(|status| *status == CookStatus::UpToDate),
+        "{:?}",
+        statuses(&report)
+    );
+    write_zone(&tree, &sheltered(41.0, 2.0));
+    let report = tree.cook();
+    assert!(statuses(&report).iter().all(|status| *status == CookStatus::Cooked), "{:?}", statuses(&report));
+}
+
+#[test]
+fn shelter_tiles_cook_the_same_bytes_twice_and_on_one_and_eight_threads() {
+    let cook = |name: &str, on: Cook, workers: usize| {
+        let tree = tree(name);
+        add_lamp(&tree);
+        write_zone(&tree, &sheltered(40.0, 1.0));
+        let cache = tree.dir.path().join("cache");
+        let options = CookOptions { cook: on, cache: Some(&cache), locked: true, editor: false };
+        let report = cook_dir_on(&tree.content(), &tree.dir.path().join("out"), &options, workers).unwrap();
+        let mut tiles: Vec<(AssetId, Vec<u8>)> = (report.assets.iter())
+            .filter(|asset| asset.output.extension().is_some_and(|extension| extension == "sshelter"))
+            .map(|asset| (asset.id, fs::read(&asset.output).unwrap()))
+            .collect();
+        tiles.sort_unstable_by_key(|(id, _)| *id);
+        tiles
+    };
+    for (on, label) in [(Cook::Desktop, "desktop"), (Cook::Mobile, "mobile")] {
+        let serial = cook(&format!("shelter-serial-{label}"), on, 1);
+        assert_eq!(serial.len(), 4, "{label}");
+        assert_eq!(serial, cook(&format!("shelter-serial-again-{label}"), on, 1), "{label}");
+        assert_eq!(serial, cook(&format!("shelter-eight-{label}"), on, 8), "{label}");
+    }
+}

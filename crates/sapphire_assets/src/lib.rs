@@ -70,6 +70,8 @@
 //! - Terrain (`.sterrain` and `.sterrainlayers`, M6 W12a): [`AssetKind::TerrainTile`] packs and loads a zone's
 //!   cooked tile a cell, a sub-asset of the zone, and [`AssetKind::TerrainLayers`] a terrain's layer table.
 //!   Their format and checks are `sapphire_zone::terrain`'s; the simulation's heights ride inline in the zone.
+//! - Shelter (`.sshelter`, M6 W6): [`AssetKind::Shelter`] packs and loads a zone's cooked shelter tile a cell, a
+//!   sub-asset of the zone that streams with its cell. Its format and checks are `sapphire_zone::shelter`'s.
 //! - Ragdoll profiles ([`ragdoll`], `.sragdoll`, M6 A13): a skeleton's bodies, masses and joint limits, generated
 //!   at cook from its source's humanoid map and loaded beside the skeleton; and the override document
 //!   (`<name>.ragdoll.ron`) the cook reads for the rest.

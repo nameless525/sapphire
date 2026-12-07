@@ -61,6 +61,7 @@ fn digest(stem: &str) -> u64 {
             sounds: Default::default(),
             effects: Vec::new(),
             proxies: Vec::new(),
+            shelter: None,
         },
     };
     let bytes = zone.to_cooked().expect("writes");

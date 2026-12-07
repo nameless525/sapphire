@@ -1,5 +1,5 @@
 //! Version 21 of the cooked zone (M6 N9), frozen, read for one release after version 22 (cooker rule 2): the
-//! same halves with no cell proxies.
+//! same halves with no cell proxies and no shelter tiles.
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
@@ -119,11 +119,12 @@ impl From<PresentationV21> for ZonePresentation {
             sounds,
             effects,
             proxies: Vec::new(),
+            shelter: None,
         }
     }
 }
 
-/// `presentation` as version 21 wrote it, for tests: its proxies dropped.
+/// `presentation` as version 21 wrote it, for tests: its proxies and shelter dropped.
 #[cfg(test)]
 impl From<ZonePresentation> for PresentationV21 {
     fn from(presentation: ZonePresentation) -> Self {
@@ -153,6 +154,7 @@ impl From<ZonePresentation> for PresentationV21 {
             sounds,
             effects,
             proxies: _,
+            shelter: _,
         } = presentation;
         Self {
             cell_size,
@@ -192,7 +194,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
     Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
 }
 
-/// `zone` written as version 21 would have, for tests: its proxies dropped.
+/// `zone` written as version 21 would have, for tests: its proxies and shelter dropped.
 #[cfg(test)]
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();

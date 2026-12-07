@@ -168,6 +168,15 @@
 //! cells it plans. A zone without it cooks as it did but for the cooked version and an empty `foliage`, and keeps
 //! its digest.
 //!
+//! # Shelter
+//!
+//! A document whose weather plan may show a state that lets rain or snow fall, or that asks for shelter (M6 W6),
+//! makes a `.sshelter` for each cell its `.szone` lists, a sub-asset of the zone (`town.shelter.2.-1.sshelter`):
+//! the heights of the highest faces it draws at the cook's texel, its merged meshes' and its instances'
+//! ([`shelter`]). The plan reads the weather's states before anything cooks ([`ZonePlan::plan_shelter`]); the
+//! `.szone` names the tiles outside its digest. A zone without such weather cooks none, and keeps its bytes but
+//! for the cooked version.
+//!
 //! # Water
 //!
 //! Each lake and river in a document's `water` (M6 W3a) makes a `.swater`, a sub-asset of the zone
@@ -259,6 +268,7 @@ use crate::mesh::{ImportedMaterial, ImportedMesh};
 use crate::meta::{ImportSettings, SourceAsset};
 use crate::nav::{self, BakeSettings, NavBakeError, Seed};
 use crate::optimize::{self, LodSettings};
+use crate::probes::bake::BakeScene;
 
 pub mod claims;
 #[cfg(test)]
@@ -266,6 +276,7 @@ mod levels_tests;
 pub mod proxy;
 pub mod river;
 pub mod scatter;
+pub mod shelter;
 pub mod terrain;
 pub mod trunks;
 pub mod water;
@@ -590,6 +601,11 @@ pub fn trunks_path(relative: &Path, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{}.trunks.{extension}", stem(relative)))
 }
 
+/// The file a cell's shelter tile cooks to (M6 W6): `town.zone.ron` → `town.shelter.2.-1.sshelter`.
+pub fn shelter_path(relative: &Path, cell: CellCoord, extension: &str) -> PathBuf {
+    relative.with_file_name(format!("{}.shelter.{}.{}.{extension}", stem(relative), cell.x, cell.z))
+}
+
 /// The file a cell's scatter set cooks to (M6 G1a): `grove.zone.ron` → `grove.scatter.2.-1.sscatter`.
 pub fn scatter_path(relative: &Path, cell: CellCoord, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{}.scatter.{}.{}.{extension}", stem(relative), cell.x, cell.z))
@@ -746,6 +762,11 @@ pub struct ZonePlan {
     water_ground: scatter::SharedGround,
     /// The terrain document the zone names, if it names one (M6 W12a).
     terrain: Option<terrain::TerrainPlan>,
+    /// The cells that have a shelter tile (M6 W6), by ascending `[x, z]`: none unless its weather may let rain or
+    /// snow fall ([`Self::plan_shelter`]).
+    shelter: Vec<CellCoord>,
+    /// What its shelter tiles measure, read by the first that cooks.
+    shelter_occluders: shelter::SharedOccluders,
     /// Where the whole zone's entries came from, and each layer's bytes' hash when it was read (M6 T8b).
     origins: Origins,
     /// Whether its sidecar asks for its cells' proxies (M6 J7b, [`ZoneSettings::proxies`]).
@@ -999,6 +1020,8 @@ impl ZonePlan {
             foliage: None,
             water_ground: scatter::SharedGround::default(),
             terrain: None,
+            shelter: Vec::new(),
+            shelter_occluders: shelter::SharedOccluders::default(),
             origins,
             proxied: false,
             palette: Vec::new(),
@@ -1049,17 +1072,23 @@ impl ZonePlan {
     pub fn reflections_recipe(&self) -> blake3::Hash {
         let recipe = ReflectionsRecipe {
             probes: &self.document.reflection_probes(),
-            instances: (self.document.instances.iter())
-                .map(|instance| InstanceRecipe {
-                    mesh: instance.mesh,
-                    at: instance.at,
-                    turn: instance.turn,
-                    rotation: instance.rotation,
-                    scale: instance.scale,
-                })
-                .collect(),
+            instances: self.instance_recipes(),
         };
         blake3::hash(&postcard::to_allocvec(&recipe).expect("a reflections recipe always encodes"))
+    }
+
+    /// Where each of the document's instances stands, as the keys of what sees them hold it: the reflection
+    /// probes' and the shelter tiles' (M6 W6).
+    fn instance_recipes(&self) -> Vec<InstanceRecipe> {
+        (self.document.instances.iter())
+            .map(|instance| InstanceRecipe {
+                mesh: instance.mesh,
+                at: instance.at,
+                turn: instance.turn,
+                rotation: instance.rotation,
+                scale: instance.scale,
+            })
+            .collect()
     }
 
     /// The ID of the zone's ambient characters, which it has if its document has an `ambient` section (M5
@@ -1089,6 +1118,92 @@ impl ZonePlan {
     /// The ID of a cell's tile of terrain.
     pub fn terrain_id(&self, cell: CellCoord) -> AssetId {
         terrain::tile_id(self.id, cell)
+    }
+
+    /// Plans a shelter tile for each cell its `.szone` lists if a state its weather plan names lets rain or snow
+    /// fall, or its document asks for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from beside
+    /// the zone at `zone`. The bench district, which names no weather, plans none.
+    pub fn plan_shelter(&mut self, zone: &Path) -> Result<(), ZoneCookError> {
+        let falls = match self.document.weather_plan.as_ref() {
+            Some(weather) => {
+                let (_, bytes) = read_document(zone, "weather_plan.states", &weather.states)?;
+                let text = weather_text(bytes, weather)?;
+                let states = WeatherDocument::from_ron(&text).map_err(|error| {
+                    ZoneCookError::invalid("weather_plan.states", format!("it doesn't read: {error}"))
+                })?;
+                (weather.names().into_iter())
+                    .any(|name| states.state(name).is_some_and(|index| states.states()[index].lets_fall()))
+            }
+            None => false,
+        };
+        if !falls && !self.document.shelter {
+            return Ok(());
+        }
+        shelter::check_grid(self.document.grid)?;
+        // Every cell the `.szone` lists: those with a merged mesh, an instance, a light or an effect.
+        let document = &self.document;
+        let points = (document.instances.iter().map(|instance| (instance.at, instance.backdrop)))
+            .chain(document.lights.iter().map(|light| (light.position, light.backdrop)))
+            .chain(document.effects.iter().map(|placed| (placed.position, placed.backdrop)))
+            .map(|(at, backdrop)| document.place_of(at, backdrop));
+        let cells: BTreeSet<CellCoord> = (self.places.keys().copied().chain(points))
+            .filter_map(|place| match place {
+                Place::Cell(cell) => Some(cell),
+                Place::Backdrop => None,
+            })
+            .collect();
+        self.shelter = cells.into_iter().collect();
+        Ok(())
+    }
+
+    /// The cells that have a shelter tile, by ascending `[x, z]` ([`Self::plan_shelter`]).
+    pub fn shelter_cells(&self) -> &[CellCoord] {
+        &self.shelter
+    }
+
+    /// The ID of a cell's shelter tile.
+    pub fn shelter_id(&self, cell: CellCoord) -> AssetId {
+        self.id.sub_asset(&sapphire_zone::shelter::shelter_part(cell))
+    }
+
+    /// What the key of a cell's shelter tile holds in place of the document's hash on `cook` ([`shelter`]).
+    pub fn shelter_recipe(&self, cell: CellCoord, cook: Cook) -> blake3::Hash {
+        let instances = postcard::to_allocvec(&self.instance_recipes()).expect("instances always encode");
+        shelter::recipe(self.document.grid, cell, cook, *blake3::hash(&instances).as_bytes())
+    }
+
+    /// What its shelter tiles measure, from the scene `read` reads for the first that cooks, its faces found by
+    /// cell once ([`shelter`]).
+    pub fn shelter_occluders<E>(
+        &self,
+        read: impl FnOnce() -> Result<BakeScene, E>,
+    ) -> Result<Arc<shelter::Occluders>, E> {
+        (self.shelter_occluders).of(|| {
+            read().map(|scene| shelter::Occluders::from_scene(&scene, self.document.grid, &self.shelter))
+        })
+    }
+
+    /// Cooks a cell's shelter tile on `cook` over `occluders` ([`shelter`]).
+    pub fn cook_shelter(
+        &self,
+        cell: CellCoord,
+        cook: Cook,
+        occluders: &shelter::Occluders,
+    ) -> Result<Vec<u8>, ZoneCookError> {
+        shelter::cook(occluders, self.document.grid, cell, cook)
+    }
+
+    /// What the `.szone` names of its shelter on `cook`: its texel and each cell's tile.
+    fn cooked_shelter(&self, cook: Cook) -> Option<sapphire_zone::CookedZoneShelter> {
+        (!self.shelter.is_empty()).then(|| sapphire_zone::CookedZoneShelter {
+            texel: shelter::texel(cook),
+            cells: (self.shelter.iter())
+                .map(|&cell| sapphire_zone::CookedShelterCell {
+                    coord: [cell.x, cell.z],
+                    tile: self.shelter_id(cell),
+                })
+                .collect(),
+        })
     }
 
     /// The cells that have a scatter set, by ascending `[x, z]`: none unless the document names `foliage`.
@@ -2648,6 +2763,7 @@ pub fn cook(
         rivers,
         terrain: plan.terrain.as_ref().map(|terrain| terrain.cook_halves(plan.id, cook)).transpose()?,
         proxies,
+        shelter: plan.cooked_shelter(cook),
     };
     let cooked = document.cook(geometry)?;
     if let Some(terrain) = &plan.terrain {

@@ -16,8 +16,9 @@ use sapphire_strings::{STRINGS_EXTENSION, StringTable, StringsError};
 use sapphire_timeline::{TIMELINE_EXTENSION, Timeline, TimelineError};
 use sapphire_zone::{
     AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage,
-    SCATTER_EXTENSION, ScatterSet, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers,
-    TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneError,
+    SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile, TERRAIN_LAYERS_EXTENSION,
+    TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION,
+    Zone, ZoneError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -172,11 +173,16 @@ pub enum AssetKind {
     /// generated at cook from its source's humanoid map, a sub-asset of the skeleton the stage loads beside it.
     /// It depends on nothing. CPU data, never uploaded: `sapphire_anim`'s solver drops it.
     Ragdoll = 40,
+    /// A zone's cell of shelter (`.sshelter`, M6 W6): [`ShelterTile`], the heights of its highest static occluders
+    /// at the cook's texel, a zone's sub-asset its presentation names, which streams with the cell. It depends on
+    /// nothing. CPU data, never uploaded by the server: the stage lays the tiles about the camera into the
+    /// renderer's shelter texture.
+    Shelter = 41,
 }
 
 impl AssetKind {
     /// Every kind, in a stable order.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -217,6 +223,7 @@ impl AssetKind {
         Self::TerrainTile,
         Self::TerrainLayers,
         Self::Ragdoll,
+        Self::Shelter,
     ];
 
     /// The kind's position in [`Self::ALL`].
@@ -268,6 +275,7 @@ impl AssetKind {
             Self::TerrainTile => TERRAIN_TILE_EXTENSION,
             Self::TerrainLayers => TERRAIN_LAYERS_EXTENSION,
             Self::Ragdoll => RAGDOLL_EXTENSION,
+            Self::Shelter => SHELTER_EXTENSION,
         }
     }
 
@@ -314,6 +322,7 @@ impl AssetKind {
             Self::TerrainTile => "terrain tile",
             Self::TerrainLayers => "terrain layers",
             Self::Ragdoll => "ragdoll profile",
+            Self::Shelter => "shelter tile",
         }
     }
 
@@ -336,6 +345,7 @@ impl AssetKind {
                 | Self::TerrainTile
                 | Self::TerrainLayers
                 | Self::Ragdoll
+                | Self::Shelter
                 | Self::Rig
                 | Self::Skeleton
                 | Self::Clip
@@ -388,6 +398,7 @@ impl AssetKind {
                 | Self::TerrainTile
                 | Self::TerrainLayers
                 | Self::Ragdoll
+                | Self::Shelter
                 | Self::Material
                 | Self::ProbeGrid
                 | Self::Rig
@@ -502,6 +513,7 @@ impl AssetKind {
             38 => Some(Self::TerrainTile),
             39 => Some(Self::TerrainLayers),
             40 => Some(Self::Ragdoll),
+            41 => Some(Self::Shelter),
             _ => None,
         }
     }
@@ -707,6 +719,11 @@ impl AssetKind {
             // The stage loads it beside the skeleton it names by its ID.
             Self::Ragdoll => {
                 CookedRagdoll::read(bytes)?;
+                Vec::new()
+            }
+            // Its zone names it, and it names nothing.
+            Self::Shelter => {
+                ShelterTile::read(bytes)?;
                 Vec::new()
             }
         };

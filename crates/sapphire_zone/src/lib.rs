@@ -50,6 +50,8 @@
 //! - **Placed effects** ([`effects`], M6 N9): effects of the world's library a zone places, each in its cell (or
 //!   the backdrop), looped or once and in an optional window of hours, which the world plays while their place is
 //!   active, in [`ZonePresentation`] alone.
+//! - **Shelter** ([`shelter`], M6 W6): a cell's heights of the highest static occluder (`.sshelter`), cooked for a
+//!   zone whose weather may let rain or snow fall, which rain and snow stop at, in [`ZonePresentation`] alone.
 //! - **Foliage** ([`foliage`], M6 G1a): `.foliage.ron`, [`FoliageDocument`], its cooked kinds (`.sfoliage`)
 //!   and a cell's scatter set (`.sscatter`) of 16-byte instances with stable IDs, and the pure placement a cook
 //!   makes them by ([`foliage::place_rules`], [`foliage::place_grass`]). A zone names one by its `foliage`;
@@ -106,6 +108,7 @@ pub mod prefab;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
+pub mod shelter;
 pub mod sounds;
 pub mod surfaces;
 pub mod terrain;
@@ -153,6 +156,10 @@ pub use prefab::Assembly;
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};
+pub use shelter::{
+    ArchivedCookedShelterCell, ArchivedCookedZoneShelter, ArchivedShelterTile, CookedShelterCell,
+    CookedZoneShelter, SHELTER_EXTENSION, ShelterTile,
+};
 pub use sounds::{
     ArchivedCookedSoundBed, ArchivedCookedSoundEmitter, ArchivedCookedSoundScatterer,
     ArchivedCookedZoneSounds, ArchivedHours, CookedSoundBed, CookedSoundEmitter, CookedSoundScatterer,

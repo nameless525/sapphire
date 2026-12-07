@@ -115,6 +115,7 @@ impl From<PresentationV19> for ZonePresentation {
             sounds: CookedZoneSounds::default(),
             effects: Vec::new(),
             proxies: Vec::new(),
+            shelter: None,
         }
     }
 }
@@ -149,6 +150,7 @@ impl From<ZonePresentation> for PresentationV19 {
             sounds: _,
             effects: _,
             proxies: _,
+            shelter: _,
         } = presentation;
         Self {
             cell_size,

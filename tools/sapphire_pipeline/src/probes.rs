@@ -351,6 +351,22 @@ pub fn dependencies<'a>(
     scene_dependencies(document.meshes.iter().map(|placed| placed.mesh), &document.timeline, source, input)
 }
 
+/// What a reading of `meshes`' shapes alone reads (M6 W6, a zone's shelter): each mesh, by its key. Checks that each
+/// is one of the tree's, cooked.
+pub fn mesh_dependencies<'a>(
+    meshes: impl Iterator<Item = AssetId>,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Vec<Dependency>, ProbeCookError> {
+    let mut dependencies = Vec::new();
+    for mesh in meshes {
+        let (_, key) = cooked_mesh(mesh, &input)?;
+        dependencies.push(Dependency::Asset { id: mesh, key });
+    }
+    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+    dependencies.dedup();
+    Ok(dependencies)
+}
+
 /// What a bake of `meshes` under `timeline` reads, for a source at `source`: each mesh and every material
 /// its slots name, by their keys, and the keys as they resolve. Checks that each mesh is one of the
 /// tree's, cooked.

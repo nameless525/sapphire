@@ -91,6 +91,7 @@ impl Small {
                 sounds: Default::default(),
                 effects: Vec::new(),
                 proxies: Vec::new(),
+                shelter: None,
             },
         };
         let encounter = format!(

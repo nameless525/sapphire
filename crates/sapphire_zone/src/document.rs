@@ -253,6 +253,11 @@ pub struct ZoneDocument {
     /// the [`effects`] module. At most [`effects::MAX_EFFECTS`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectPlacement>,
+    /// Cooks its shelter tiles though its weather plan names no state that lets rain or snow fall (M6 W6): a zone a
+    /// tool's, a cutscene's or a trip's weather may still rain on. A zone whose plan may let them fall cooks them
+    /// without it; either way measured from the meshes it draws: the [`shelter`](crate::shelter) module.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shelter: bool,
     /// Its layers (M6 T8b): `.zonelayer.ron` documents, each a path from this document's directory, holding more of
     /// its placements, instances and lights, which a cook appends to its own in this order: the [`layers`] module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -630,6 +635,8 @@ pub struct ZoneGeometry {
     /// Each cell's proxy (M6 J7b, [`ZonePresentation::proxies`]), for a zone whose sidecar asks for them: a cell
     /// with none has none.
     pub proxies: BTreeMap<Place, AssetId>,
+    /// A shelter tile for each cell, at the cook's texel (M6 W6), if its weather may let rain or snow fall.
+    pub shelter: Option<crate::shelter::CookedZoneShelter>,
 }
 
 impl ZoneDocument {
@@ -1157,6 +1164,7 @@ impl ZoneDocument {
             sounds: sounds::cook(self.sounds.as_ref())?,
             effects: Vec::with_capacity(self.effects.len()),
             proxies: Vec::new(),
+            shelter: geometry.shelter,
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {

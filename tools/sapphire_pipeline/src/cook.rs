@@ -199,8 +199,9 @@ use sapphire_timeline::{TIMELINE_EXTENSION, Timeline};
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::{
     AMBIENT_EXTENSION, Ambient, ENCOUNTER_EXTENSION, Encounter, FOLIAGE_EXTENSION, Foliage, Place,
-    SCATTER_EXTENSION, ScatterSet, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION, TerrainLayers,
-    TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION, Zone, ZoneDocument, ZoneError,
+    SCATTER_EXTENSION, SHELTER_EXTENSION, ScatterSet, ShelterTile, TERRAIN_LAYERS_EXTENSION,
+    TERRAIN_TILE_EXTENSION, TerrainLayers, TerrainTile, WATER_MESH_EXTENSION, WaterMesh, ZONE_EXTENSION,
+    Zone, ZoneDocument, ZoneError,
 };
 
 use crate::anim_graph::{self, AnimGraphCookError};
@@ -679,6 +680,16 @@ impl Recipe {
         }
     }
 
+    /// The recipe of a zone's shelter tile for a cell (M6 W6).
+    fn zone_shelter() -> Self {
+        Self {
+            importer: zone::IMPORTER,
+            cooker: zone::shelter::SHELTER_COOKER,
+            format: ShelterTile::VERSION,
+            extension: SHELTER_EXTENSION,
+        }
+    }
+
     /// The recipe of a zone's tile for a cell of its terrain (M6 W12a).
     fn zone_terrain_tile() -> Self {
         Self {
@@ -912,6 +923,12 @@ pub enum CookError {
     ProbeGrid {
         path: PathBuf,
         /// Boxed, as material errors are.
+        #[source]
+        source: Box<ProbeCookError>,
+    },
+    #[error("failed to read what the shelter of zone {} measures", path.display())]
+    Shelter {
+        path: PathBuf,
         #[source]
         source: Box<ProbeCookError>,
     },
@@ -1273,6 +1290,7 @@ impl TextureOf {
             | Part::Water(_)
             | Part::Terrain(_)
             | Part::ProxyMaterial
+            | Part::Shelter(_)
             | Part::MergedMaterial { .. } => None,
         }
     }
@@ -1549,6 +1567,7 @@ fn cook_dir_through(
                 Part::Scatter(cell) => zone::scatter_path(&source_relative, *cell, recipe.extension),
                 Part::Trunks => zone::trunks_path(&source_relative, recipe.extension),
                 Part::Water(body) => zone::water_path(&source_relative, *body, recipe.extension),
+                Part::Shelter(cell) => zone::shelter_path(&source_relative, *cell, recipe.extension),
                 Part::Terrain(cell) => zone::terrain::tile_path(&source_relative, *cell, recipe.extension),
                 Part::FontSubset { pack, .. } => {
                     let file = format!("{}.{pack}.{}", file_stem(&source_relative), recipe.extension);
@@ -1613,7 +1632,7 @@ fn cook_dir_through(
     // key-pose documents and meshes sharing a skeleton read skeletons and rigs, so those go before
     // them; key-pose documents read those meshes' morph targets, so the meshes go before clips, and
     // move sets read clips' keys, so those go before move sets; probe grids and a zone's reflection
-    // probes read cooked meshes and their materials, variants and terrain layer tables read what they name, a
+    // probes and its shelter tiles read cooked meshes and their materials, variants and terrain layer tables read what they name, a
     // zone's scatter sets and water surfaces read cooked colliders, its colliders
     // with trunks joined read its sets, its navmesh reads those or its document's, and a zone's `.szone` reads its
     // meshes and holds its navmesh's key, so those cook last, in that order. `others` read none of what those cook.
@@ -1625,9 +1644,9 @@ fn cook_dir_through(
         rest.into_iter().partition(|&index| plan[index].part == Part::Trunks);
     let (navigation, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].part == Part::Navigation);
-    let (probe_grids, rest): (Vec<usize>, Vec<usize>) = rest
-        .into_iter()
-        .partition(|&index| plan[index].is_probe_grid() || plan[index].part == Part::Reflections);
+    let (probe_grids, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
+        plan[index].is_probe_grid() || matches!(plan[index].part, Part::Reflections | Part::Shelter(_))
+    });
     let (materials, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].is_material());
     let (variants, rest): (Vec<usize>, Vec<usize>) =
@@ -2048,6 +2067,8 @@ enum Part {
     Water(u64),
     /// A zone's tile of terrain for one cell, at the cook's spacing (M6 W12a).
     Terrain(CellCoord),
+    /// A zone's shelter tile for one cell, at the cook's texel (M6 W6).
+    Shelter(CellCoord),
     /// A texture's level above its tail (M5 M3): the texture, the source's own asset, and which level,
     /// from its base.
     Level { texture: AssetId, level: u32 },
@@ -2283,9 +2304,11 @@ fn sub_assets(
         ImportSettings::Zone(settings) => {
             // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
             let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
-            let plan = ZonePlan::new(meta.id, whole, prefabs, sources)
+            let mut plan = ZonePlan::new(meta.id, whole, prefabs, sources)
                 .and_then(|plan| plan.with_proxies(settings, prefabs))
                 .map_err(zone_error(path))?;
+            // Its shelter, if its weather may let rain or snow fall (M6 W6): the plan reads the weather's states.
+            plan.plan_shelter(path).map_err(zone_error(path))?;
             let cells = plan.places().map(|place| PlannedPart {
                 id: plan.part_id(place),
                 part: Part::Cell(place),
@@ -2368,10 +2391,18 @@ fn sub_assets(
                     recipe: Recipe::zone_terrain_tile(),
                 })
                 .collect();
+            let shelter: Vec<PlannedPart> = (plan.shelter_cells().iter())
+                .map(|&cell| PlannedPart {
+                    id: plan.shelter_id(cell),
+                    part: Part::Shelter(cell),
+                    recipe: Recipe::zone_shelter(),
+                })
+                .collect();
             let parts = (parts.chain(navigation).chain(reflections).chain(ambient))
                 .chain(scatter)
                 .chain(water)
                 .chain(terrain)
+                .chain(shelter)
                 .chain(colliders)
                 .collect();
             zones.insert(path.clone(), plan);
@@ -3202,6 +3233,7 @@ fn asset_key(
         Part::Scatter(cell) => assets.zones[path].scatter_recipe(*cell),
         Part::Trunks => assets.zones[path].foliage_recipe().expect("only a zone with foliage joins trunks"),
         Part::Water(body) => assets.zones[path].water_recipe(*body, cook),
+        Part::Shelter(cell) => assets.zones[path].shelter_recipe(*cell, cook),
         Part::Terrain(cell) => {
             assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)
         }
@@ -3219,6 +3251,7 @@ fn asset_key(
         | Part::Trunks
         | Part::Water(_)
         | Part::Terrain(_)
+        | Part::Shelter(_)
         | Part::Ragdoll => &unread,
         _ => &meta.importer,
     };
@@ -3503,6 +3536,15 @@ fn cook_source(
         Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
         Part::Trunks => return cook_trunks(path, assets),
         Part::Water(body) => return cook_water(path, *body, cook, assets),
+        Part::Shelter(cell) => {
+            let plan = &assets.zones[path];
+            let occluders = plan
+                .shelter_occluders(|| {
+                    probes::scene(&reflections::placed_meshes(plan), &|id| assets.probe_input(id))
+                })
+                .map_err(|source| CookError::Shelter { path: path.to_owned(), source: Box::new(source) })?;
+            return plan.cook_shelter(*cell, cook, &occluders).map_err(plan_error(path, plan));
+        }
         Part::Terrain(cell) => {
             let terrain = assets.zones[path].terrain().expect("only a zone with terrain plans tiles");
             return terrain.cook_tile(*cell, cook).map_err(zone_error(path));
@@ -5380,6 +5422,12 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             dependencies.push(cooked_bytes(plan.scatter_id(cell), "foliage".to_owned(), "a scatter set")?);
         }
         return Ok(dependencies.into_iter().chain(foliage).collect());
+    }
+    // A shelter tile measures what the zone draws (M6 W6), each mesh by its key; its recipe holds the rest.
+    if let Part::Shelter(_) = part {
+        let meshes = reflections::placed_meshes(plan).into_iter().map(|placed| placed.mesh);
+        return probes::mesh_dependencies(meshes, |id| assets.probe_input(id))
+            .map_err(|source| CookError::Shelter { path: path.to_owned(), source: Box::new(source) });
     }
     // Its bed is the colliders', if the zone names any (M6 W3a); its recipe holds the rest.
     if let Part::Water(_) = part {

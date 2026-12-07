@@ -86,6 +86,7 @@ mod sealed {
     impl Sealed for crate::variant::Variant {}
     impl Sealed for sapphire_zone::TerrainTile {}
     impl Sealed for sapphire_zone::TerrainLayers {}
+    impl Sealed for sapphire_zone::ShelterTile {}
     impl Sealed for crate::ragdoll::CookedRagdoll {}
     impl Sealed for crate::sound::Sound {}
     impl Sealed for crate::cue::Cue {}
@@ -289,6 +290,17 @@ impl Asset for sapphire_zone::TerrainTile {
         // SAFETY: as for meshes: `TerrainTile::read` accepted these bytes, unchanged since.
         unsafe { access_unchecked::<sapphire_zone::TerrainTile>(bytes) }
             .expect("the envelope was checked when the terrain tile was decoded")
+    }
+}
+
+impl Asset for sapphire_zone::ShelterTile {
+    const KIND: AssetKind = AssetKind::Shelter;
+    type View<'a> = &'a sapphire_zone::ArchivedShelterTile;
+
+    unsafe fn view(bytes: &[u8]) -> &sapphire_zone::ArchivedShelterTile {
+        // SAFETY: as for meshes: `ShelterTile::read` accepted these bytes, unchanged since.
+        unsafe { access_unchecked::<sapphire_zone::ShelterTile>(bytes) }
+            .expect("the envelope was checked when the shelter tile was decoded")
     }
 }
 

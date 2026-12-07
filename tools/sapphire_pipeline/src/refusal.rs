@@ -185,6 +185,7 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::Foliage { path, .. }
         | E::ProbeGrid { path, .. }
         | E::Reflections { path, .. }
+        | E::Shelter { path, .. }
         | E::Colliders { path, .. }
         | E::Encounter { path, .. }
         | E::Enemy { path, .. }

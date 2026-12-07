@@ -314,6 +314,7 @@ impl SyntheticZone {
                 sounds: Default::default(),
                 effects: Vec::new(),
                 proxies: Vec::new(),
+                shelter: None,
             },
         };
         dress(&mut zone.presentation);

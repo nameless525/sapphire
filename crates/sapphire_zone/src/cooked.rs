@@ -32,6 +32,7 @@ use crate::grid::{Bounds, CellCoord, Grid, MAX_COORDINATE};
 use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::reflections::MAX_PROBES;
 use crate::rooms::CookedRoom;
+use crate::shelter::CookedZoneShelter;
 use crate::sounds::CookedZoneSounds;
 use crate::surfaces::CookedSurfaces;
 use crate::terrain::{
@@ -56,6 +57,7 @@ mod v18;
 mod v19;
 mod v20;
 mod v21;
+mod v22;
 mod v8;
 mod v9;
 
@@ -82,8 +84,9 @@ impl Versioned for Zone {
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
     /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
-    /// proxy, in the presentation's (M6 J7b). Versions 8 to 21 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 22;
+    /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). Versions 8 to 22
+    /// are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 23;
 }
 
 impl Versioned for ZoneSimulation {
@@ -292,6 +295,9 @@ pub struct ZonePresentation {
     /// merged mesh and its instances, in the zone's space, which a renderer draws in their place past its far
     /// line. Empty for a zone whose sidecar asks for none; a cell with nothing to merge has `None`.
     pub proxies: Vec<Option<AssetId>>,
+    /// Where rain and snow stop (M6 W6), a tile a cell, if its weather may let them fall: the
+    /// [`shelter`](crate::shelter) module.
+    pub shelter: Option<CookedZoneShelter>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -413,9 +419,11 @@ impl Zone {
     /// version 11 as one with no foliage, version 12 as one with no atmosphere volumes, version 13 as one with
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
     /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
-    /// as one with no sounds and version 20 as one with no placed effects, each with the digest it had (cooker rule
-    /// 2, for one release); none of them has placed effects, none before 20 sounds, none before 19 anchors, none
-    /// before 18 surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
+    /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies and
+    /// version 22 as one with no shelter tiles, each with the digest it had (cooker rule 2, for one release); an
+    /// old zone reads as having no shelter (rain and snow fall through it as through open sky), none before 22 has
+    /// proxies, none before 21 placed effects, none before 20 sounds, none before 19 anchors, none before 18
+    /// surfaces, none before 17 wind volumes, none before 16 terrain, none before 15 a river's reading,
     /// none before 14 a water surface's mesh, and none before 13 atmosphere volumes. Any other version is
     /// [`CookedError::Stale`](sapphire_serialize::CookedError::Stale).
     pub fn upgrade(bytes: &[u8]) -> Result<Option<AlignedVec>, ZoneError> {
@@ -438,6 +446,7 @@ impl Zone {
             v19::VERSION => v19::read(bytes)?,
             v20::VERSION => v20::read(bytes)?,
             v21::VERSION => v21::read(bytes)?,
+            v22::VERSION => v22::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -641,8 +650,8 @@ impl ArchivedZone {
 
     /// What the zone names without holding: the meshes of its cells and instances, its probe grid, its
     /// reflection probes, its sky material, its water's materials and meshes, its foliage's kinds and scatter
-    /// sets, and its terrain's layer table and tiles, for the world to ask for and let go of, and for a packer to
-    /// place. Sorted, without repeats.
+    /// sets, its terrain's layer table and tiles, and its shelter tiles (M6 W6), for the world to ask for and let go
+    /// of, and for a packer to place. Sorted, without repeats.
     pub fn presentation_references(&self) -> Vec<AssetId> {
         let presentation = &self.presentation;
         let contents = presentation
@@ -663,6 +672,8 @@ impl ArchivedZone {
         });
         let terrain =
             presentation.terrain.as_ref().into_iter().flat_map(ArchivedCookedZoneTerrain::references);
+        let shelter = presentation.shelter.as_ref().into_iter().flat_map(|shelter| shelter.cells.iter());
+        let shelter = shelter.map(|cell| cell.tile);
         let mut references: Vec<AssetId> = meshes
             .chain(instances)
             .chain(probes)
@@ -671,6 +682,7 @@ impl ArchivedZone {
             .chain(water)
             .chain(foliage)
             .chain(terrain)
+            .chain(shelter)
             .collect();
         references.sort_unstable();
         references.dedup();
@@ -975,6 +987,7 @@ impl ArchivedZone {
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
+        crate::shelter::validate(presentation)?;
         self.validate_foliage()?;
         self.validate_water_surfaces()
     }
@@ -1392,6 +1405,7 @@ mod tests {
             rivers: std::collections::BTreeMap::new(),
             terrain: None,
             proxies: std::collections::BTreeMap::new(),
+            shelter: None,
         }
     }
 
@@ -3305,5 +3319,74 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&placed.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// [`effect_zone`] with a shelter tile for each of its cells (M6 W6).
+    fn shelter_zone() -> Zone {
+        let mut zone = effect_zone();
+        let cells = zone.presentation.cells.iter().map(|cell| {
+            let coord = cell.coord;
+            let tile = MESH.sub_asset(&crate::shelter::shelter_part(CellCoord { x: coord[0], z: coord[1] }));
+            crate::shelter::CookedShelterCell { coord, tile }
+        });
+        let texel = crate::shelter::DESKTOP_TEXEL;
+        zone.presentation.shelter = Some(CookedZoneShelter { texel, cells: cells.collect() });
+        zone
+    }
+
+    /// Shelter is presentation: its tiles are named for a packer and the world, and the digest is the zone's
+    /// without them; a texel that doesn't divide a cell or tiles out of order are refused.
+    #[test]
+    fn shelter_tiles_are_named_and_leave_the_digest_alone() {
+        let zone = shelter_zone();
+        let bytes = zone.to_cooked().expect("write");
+        let read = Zone::read(&bytes).expect("reads");
+        let shelter = read.presentation.shelter.as_ref().expect("its shelter");
+        let first = &shelter.cells[0];
+        let coord = [first.coord[0].to_native(), first.coord[1].to_native()];
+        assert_eq!(shelter.tile_of(coord), Some(first.tile));
+        assert_eq!(shelter.tile_of([i32::MAX, 0]), None);
+        assert!(read.presentation_references().contains(&first.tile));
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&bytes), digest(&effect_zone().to_cooked().expect("write")), "the digest it had");
+        let mut odd = shelter_zone();
+        odd.presentation.shelter.as_mut().expect("shelter").texel = 0.3;
+        let message = Zone::read(&odd.to_cooked().expect("write")).expect_err("odd").to_string();
+        assert!(message.contains("shelter") && message.contains("divide"), "{message}");
+        let mut swapped = shelter_zone();
+        swapped.presentation.shelter.as_mut().expect("shelter").cells.reverse();
+        let message = Zone::read(&swapped.to_cooked().expect("write")).expect_err("swapped").to_string();
+        assert!(message.contains("ascending"), "{message}");
+    }
+
+    /// Version 22 bytes, as M6 J7b cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no shelter whose bytes are those it had at this version, its placed effects and cell
+    /// proxies kept, and whose digest is the one it had.
+    #[test]
+    fn a_version_22_zone_upgrades_to_one_without_shelter() {
+        let current = effect_zone();
+        let old = v22::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 22") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 22 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let mut sheltered = shelter_zone();
+        sheltered.presentation.proxies =
+            vec![Some(AssetId::from_bytes([7; 16])); sheltered.presentation.cells.len()];
+        let dropped = Zone::upgrade(&v22::write(&sheltered)).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.presentation.shelter.is_none(), "no shelter");
+        let proxies: Vec<Option<AssetId>> =
+            read.presentation.proxies.iter().map(|proxy| proxy.as_ref().copied()).collect();
+        assert_eq!(proxies, sheltered.presentation.proxies, "its proxies kept");
+        assert_eq!(read.presentation.effects.len(), sheltered.presentation.effects.len(), "its effects kept");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&sheltered.to_cooked().expect("write")), "the digest it had");
     }
 }

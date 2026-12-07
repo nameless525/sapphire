@@ -986,6 +986,8 @@ impl FightShow {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
+        // The zones a trip brings in stream as this one does, far proxies too (M6 J7b), as a boot's stand says.
+        self.set_zone_streaming(zone.settings);
         scene.stand_in_zone(zone, content, renderer, gpu)?;
         scene.finish_ambient(content, renderer, gpu);
         self.spawn_zone_arena(scene, arena);

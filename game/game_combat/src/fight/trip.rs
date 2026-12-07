@@ -215,7 +215,8 @@ impl FightShow {
         self.trips.last.as_ref()
     }
 
-    /// How a zone streams on this stage's tier, for the zones a trip brings in: what [`Fight::stand`] sets.
+    /// How a zone streams on this stage's tier, for the zones a trip brings in: what [`Fight::stand_part`] and
+    /// [`FightShow::stand_in_zone`] set.
     pub fn set_zone_streaming(&mut self, settings: StreamSettings) {
         self.trips.settings = Some(settings);
     }

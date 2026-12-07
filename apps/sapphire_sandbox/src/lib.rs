@@ -183,10 +183,11 @@
 //!   (rolling ground, boulders, a colonnade, a wall and paper lanterns in environment materials;
 //!   M1 W4), seen from farther back, with fog cards (mist across the valley, haze among the
 //!   pillars; M1 W3) unless `--fog off`.
-//! - `--foliage grove|backlit|ground`: plant two trees, three bushes and patches of grass in the
+//! - `--foliage grove|backlit|ground|field`: plant two trees, three bushes and patches of grass in the
 //!   courtyard (implying `--environment`), drawn by the foliage shader in a breeze (M1 W6), and
 //!   show the grove whole, the big tree against the key light (light through its leaves), or the
-//!   grass and a bush up close.
+//!   grass and a bush up close; `field` adds a bed of grass and places them all in the foliage field
+//!   (M6 G2a), seen as the grove is.
 //! - `--wind <0..4>`: the wind's strength instead of `--foliage`'s breeze of 1; 0 is calm.
 //! - `--wind-volumes <0..8>`: that many of the wind field's local volumes (draughts, vortices and
 //!   bursts over the grove, M6 Y1), as many as the tier's CPU takes; the GPU loops over as many
@@ -681,6 +682,10 @@
 //!   the prepasses and the cascades (`on`, at the tier's line or 64 m where the tier has none, M6 J7b), or as its
 //!   instances with no proxy streamed (`off`, the path before J7b). Unset, the tier's, which ships none until
 //!   the timed sitting reads the fall. A swap changes far pixels as a level switch does.
+//! - `--foliage-field on|off`: whether the foliage field (M6 G2a) draws the plants placed in it, one instanced draw
+//!   a view, kind and level, or builds and draws nothing (`off`). Unset, the tier's: on. Until a zone places its
+//!   scatter sets (G2b), the stand of `--foliage field` is what it draws: in the field, or with `off` as entities
+//!   at the same packed yaw and scale, the `foliage-field` probe's two arms.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

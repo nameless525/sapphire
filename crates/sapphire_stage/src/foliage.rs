@@ -15,12 +15,20 @@
 //! - **The camera** depends on the view [`FoliageView`] names: the grove from in front, with the
 //!   character in it; the big tree against the key light, for light through its leaves; or low
 //!   over the grass and a bush.
+//! - **The field's stand** (`--foliage field`, M6 G2a) is the grove's plants and a bed of grass
+//!   round them ([`stand`]), seen as the grove is, placed in the renderer's foliage field
+//!   ([`place_stand`]) where the tier's `foliage_field` is on, and as entities where it's off
+//!   (`--foliage-field off`): the same plants by either path, for the bench's two arms. Each
+//!   stands at its field instance's packed yaw and scale, so both arms place them alike; grass's
+//!   kind casts no shadow in the field.
 //!
 //! [`Content::foliage`]: crate::content::Content::foliage
 
 use sapphire_assets::AssetId;
 use sapphire_math::{Mat4, Quat, Vec3};
-use sapphire_render::{MeshHandle, Wind, WindVolume};
+use sapphire_render::{
+    FieldChunk, FieldError, FieldInstance, FieldKind, MeshHandle, Renderer, Wind, WindVolume,
+};
 
 use crate::orbit::OrbitCamera;
 
@@ -43,6 +51,9 @@ pub enum FoliageView {
     Backlit,
     /// Low over the grass in front of a bush.
     Ground,
+    /// The grove's plants and a bed of grass, through the foliage field (M6 G2a), seen as the
+    /// grove is.
+    Field,
 }
 
 impl FoliageView {
@@ -52,6 +63,7 @@ impl FoliageView {
             "grove" => Some(Self::Grove),
             "backlit" => Some(Self::Backlit),
             "ground" => Some(Self::Ground),
+            "field" => Some(Self::Field),
             _ => None,
         }
     }
@@ -71,6 +83,9 @@ pub struct FoliageMeshes {
     pub(crate) tree: MeshHandle,
     pub(crate) bush: MeshHandle,
     pub(crate) grass: MeshHandle,
+    /// The renderer's foliage field holds [`stand`] ([`place_stand`]), so the scene spawns none of
+    /// it as entities.
+    pub(crate) in_field: bool,
 }
 
 impl FoliageMeshes {
@@ -132,6 +147,101 @@ pub fn wind_volumes(count: usize) -> Vec<WindVolume> {
         .collect()
 }
 
+/// The field's kinds, in [`stand`]'s order: the tree, the bush and the grass, which casts no shadow.
+const KINDS: [(Plant, bool); 3] = [(Plant::Tree, true), (Plant::Bush, true), (Plant::Grass, false)];
+
+/// The grass bed's lattice: a clump every this many metres, jittered, within [`BED_RADIUS`].
+const BED_SPACING: f32 = 0.9;
+const BED_RADIUS: f32 = 6.6;
+
+/// A field instance's scale byte for `scale`: `0.5 · 4^(byte / 255)` nearest it.
+fn scale_byte(scale: f32) -> u8 {
+    ((scale / 0.5).log(4.0) * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// A field instance's yaw byte for `turn` radians: `byte · 2π / 256` nearest it.
+fn yaw_byte(turn: f32) -> u8 {
+    (turn / std::f32::consts::TAU * 256.0).round().rem_euclid(256.0) as u8
+}
+
+/// A hash of a lattice point to 0..1, the same on every machine (integer arithmetic only).
+fn hash(x: i32, z: i32, salt: u32) -> f32 {
+    let mut value = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77) ^ salt;
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x2C1B_3C6D);
+    value ^= value >> 12;
+    value = value.wrapping_mul(0x297A_2D39);
+    value ^= value >> 15;
+    (value >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// The field's stand (`--foliage field`): the grove's plants at their places, and a clump of grass
+/// at each jittered lattice point of the courtyard's flat middle clear of the character, the trees
+/// and the bushes, each a field instance, by kind.
+pub(crate) fn stand() -> Vec<(Plant, FieldInstance)> {
+    let mut plants: Vec<(Plant, FieldInstance)> = PLANTS
+        .into_iter()
+        .map(|(plant, x, z, scale, turn)| {
+            (plant, FieldInstance::new(Vec3::new(x, 0.0, z), yaw_byte(turn), scale_byte(scale), 0, 0))
+        })
+        .collect();
+    let steps = (BED_RADIUS / BED_SPACING) as i32;
+    for z in -steps..=steps {
+        for x in -steps..=steps {
+            let jitter = Vec3::new(hash(x, z, 1) - 0.5, 0.0, hash(x, z, 2) - 0.5) * (0.6 * BED_SPACING);
+            let root = Vec3::new(x as f32, 0.0, z as f32) * BED_SPACING + jitter;
+            let clear = |&(plant, _, _, _, _): &(Plant, f32, f32, f32, f32)| plant == Plant::Grass;
+            let crowds = PLANTS
+                .iter()
+                .filter(|entry| !clear(entry))
+                .any(|&(_, px, pz, scale, _)| root.distance(Vec3::new(px, 0.0, pz)) < 0.9 * scale);
+            if root.length() > BED_RADIUS || root.length() < 1.2 || crowds {
+                continue;
+            }
+            let look = FieldInstance::new(
+                root,
+                (hash(x, z, 3) * 256.0) as u8,
+                64 + (hash(x, z, 4) * 96.0) as u8,
+                0,
+                0,
+            );
+            plants.push((Plant::Grass, look));
+        }
+    }
+    plants.sort_by_key(|(plant, _)| KINDS.iter().position(|(kind, _)| kind == plant));
+    plants
+}
+
+/// Places [`stand`] in `renderer`'s foliage field, one chunk a kind in one cell, and marks
+/// `meshes` as held there.
+///
+/// # Errors
+///
+/// When the field refuses the kinds' meshes (one not of the foliage family) or the cell.
+pub fn place_stand(renderer: &mut Renderer, meshes: &mut FoliageMeshes) -> Result<(), FieldError> {
+    let kinds = KINDS.map(|(plant, casts_shadows)| FieldKind { mesh: meshes.get(plant), casts_shadows });
+    renderer.set_field_kinds(&kinds)?;
+    let stand = stand();
+    let by_kind: Vec<Vec<FieldInstance>> = KINDS
+        .iter()
+        .map(|(kind, _)| stand.iter().filter(|(plant, _)| plant == kind).map(|&(_, look)| look).collect())
+        .collect();
+    let chunks: Vec<FieldChunk<'_>> = by_kind
+        .iter()
+        .enumerate()
+        .map(|(kind, instances)| {
+            let (roots_min, roots_max) =
+                instances.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(min, max), plant| {
+                    (min.min(plant.position.into()), max.max(plant.position.into()))
+                });
+            FieldChunk { kind: kind as u32, roots_min, roots_max, instances }
+        })
+        .collect();
+    renderer.place_field_cell([0, 0], &chunks)?;
+    meshes.in_field = true;
+    Ok(())
+}
+
 /// Where the plants stand: each plant with its world transform, about its root.
 pub(crate) fn placements() -> impl Iterator<Item = (Plant, Mat4)> {
     PLANTS.into_iter().map(|(plant, x, z, scale, turn)| {
@@ -148,7 +258,7 @@ pub(crate) fn placements() -> impl Iterator<Item = (Plant, Mat4)> {
 /// faces it).
 pub(crate) fn camera(view: FoliageView, toward_light: Vec3) -> OrbitCamera {
     match view {
-        FoliageView::Grove => {
+        FoliageView::Grove | FoliageView::Field => {
             let mut camera = OrbitCamera::fitting(Vec3::new(1.0, 2.6, -2.4), (7.6, 3.5));
             camera.look_from(0.25, 0.1);
             camera
@@ -179,6 +289,7 @@ mod tests {
             ("grove", FoliageView::Grove),
             ("backlit", FoliageView::Backlit),
             ("ground", FoliageView::Ground),
+            ("field", FoliageView::Field),
         ] {
             assert_eq!(FoliageView::from_name(name), Some(view));
         }
@@ -212,6 +323,33 @@ mod tests {
             });
             assert!(reaches, "{volume:?} reaches a plant");
         }
+    }
+
+    #[test]
+    fn the_stand_is_the_grove_and_a_bed_of_grass_by_kind() {
+        let stand = stand();
+        let count = |kind| stand.iter().filter(|(plant, _)| *plant == kind).count();
+        assert_eq!((count(Plant::Tree), count(Plant::Bush)), (2, 3));
+        assert_eq!(count(Plant::Grass), 161, "the grove's 9 patches and the bed's clumps");
+        let order: Vec<usize> = stand
+            .iter()
+            .map(|(plant, _)| KINDS.iter().position(|(kind, _)| kind == plant).unwrap())
+            .collect();
+        assert!(order.is_sorted(), "by kind");
+        // The grove's trees and bushes at their places, within a byte's turn and scale.
+        let grove = PLANTS.iter().filter(|entry| entry.0 != Plant::Grass);
+        for (&(plant, x, z, scale, turn), &(stood, look)) in grove.zip(&stand) {
+            assert_eq!((stood, Vec3::from(look.position)), (plant, Vec3::new(x, 0.0, z)));
+            assert!((look.scale() - scale).abs() < 0.01, "{} against {scale}", look.scale());
+            let turned = (look.yaw() - turn.rem_euclid(std::f32::consts::TAU)).abs();
+            assert!(turned < 0.02, "{} against {turn}", look.yaw());
+        }
+
+        for (_, look) in &stand {
+            let root = Vec3::from(look.position);
+            assert!(root.y == 0.0 && root.length() < 7.0, "{root} on the courtyard's flat middle");
+        }
+        assert_eq!(stand, super::stand(), "the same every time");
     }
 
     #[test]

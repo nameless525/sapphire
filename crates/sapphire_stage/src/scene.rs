@@ -1537,11 +1537,19 @@ impl Scene {
 
     /// Plants the foliage samples (`--foliage`) in the courtyard, drawing `meshes`, for `view`,
     /// which [`Self::frame_foliage`] frames. They never move but for the wind, so they are
-    /// extracted once.
+    /// extracted once. The field's stand spawns as entities only where the renderer's foliage field
+    /// doesn't hold it ([`foliage::place_stand`]).
     #[cfg(feature = "samples")]
     pub fn spawn_foliage(&mut self, view: FoliageView, meshes: FoliageMeshes) {
         let world = self.ecs.world_mut();
-        for (plant, place) in foliage::placements() {
+        let places: Vec<(Plant, Mat4)> = match view {
+            FoliageView::Field if meshes.in_field => Vec::new(),
+            FoliageView::Field => {
+                foliage::stand().into_iter().map(|(plant, look)| (plant, look.world_from_object())).collect()
+            }
+            _ => foliage::placements().collect(),
+        };
+        for (plant, place) in places {
             let entity = world.spawn((RenderMesh(meshes.get(plant)), RenderTransform(place))).id();
             self.foliage.push((entity, plant));
         }

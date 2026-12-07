@@ -12,10 +12,10 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
-    CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FoliageSettings, HalfPrecision,
-    HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE,
-    MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs,
-    ShadowSettings, Upscaler, Weather, Wind,
+    CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
+    HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
+    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings,
+    ResolveOutputs, ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -108,6 +108,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --character-prepass <how>      separate (two passes, before F4) or shared
   --half-precision <arm>         off, upscaler, character or both: programs in half
   --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
+  --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
 
 The texture streamer's CPU (dev builds; M6 J4):
@@ -464,7 +465,7 @@ pub(crate) struct Options {
     /// `--environment`: place the character in the courtyard, the environment shader's test
     /// scene.
     pub environment: bool,
-    /// `--foliage grove|backlit|ground`: plant the foliage samples in the courtyard (which it
+    /// `--foliage grove|backlit|ground|field`: plant the foliage samples in the courtyard (which it
     /// implies) and show them so (M1 W6).
     pub foliage: Option<FoliageView>,
     /// `--wind <strength>`: the wind's strength, 0 (calm) to 4, instead of `--foliage`'s breeze
@@ -764,6 +765,9 @@ pub(crate) struct Options {
     /// [`FAR_PROXY_LINE`] where the tier has none; `off` streams and draws none, the path before J7b. `None`, the
     /// default, is the tier's.
     pub far_proxies: Option<bool>,
+    /// `--foliage-field on|off` (`dev` builds): whether the foliage field draws the plants placed in it (M6 G2a,
+    /// `FieldSettings::enabled`), the bench's `field` and `entities` arms. `None`, the default, is the tier's (on).
+    pub foliage_field: Option<bool>,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1344,6 +1348,10 @@ impl Options {
                 local_air: self.local_air.unwrap_or(tier.foliage.local_air),
                 ..tier.foliage
             },
+            foliage_field: FieldSettings {
+                enabled: self.foliage_field.unwrap_or(tier.foliage_field.enabled),
+                ..tier.foliage_field
+            },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
                 received_maps: self.received_maps.unwrap_or(shadows.received_maps),
@@ -1608,10 +1616,9 @@ impl Options {
                 "--environment" => options.environment = true,
                 "--foliage" => {
                     let raw = value("--foliage")?;
-                    options.foliage =
-                        Some(FoliageView::from_name(&raw).ok_or_else(|| {
-                            format!("--foliage expects grove, backlit or ground, got {raw:?}")
-                        })?);
+                    options.foliage = Some(FoliageView::from_name(&raw).ok_or_else(|| {
+                        format!("--foliage expects grove, backlit, ground or field, got {raw:?}")
+                    })?);
                     // The plants stand in the courtyard.
                     options.environment = true;
                 }
@@ -2368,6 +2375,19 @@ impl Options {
                         ));
                     }
                     options.far_proxies = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--foliage-field" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the foliage field against plants as entities, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.foliage_field = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -5905,12 +5925,12 @@ mod tests {
     }
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`,
-    /// E3's `--probe-cell-classes` and `--measure-probe-paths` and J6b's `--draw-list`) sets its one switch in a dev
-    /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
+    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list` and G2a's `--foliage-field`) sets its
+    /// one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 23] = [
+        let flags: [&[&str]; 24] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5932,6 +5952,7 @@ mod tests {
             &["--probe-cell-classes", "off"],
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
+            &["--foliage-field", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
         ];
@@ -5949,6 +5970,7 @@ mod tests {
                 && !plain.probe_cell_classes_off
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
+                && plain.foliage_field.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
         );
@@ -5977,6 +5999,7 @@ mod tests {
                 + usize::from(options.probe_cell_classes_off)
                 + usize::from(options.measure_probe_paths)
                 + usize::from(options.far_proxies.is_some())
+                + usize::from(options.foliage_field.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild);
             assert_eq!(on, 1, "{flag:?} sets one thing");

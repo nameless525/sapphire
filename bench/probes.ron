@@ -1427,6 +1427,29 @@
                 rows: ["gpu frame", "gpu main", "draw calls"],
                 settles: ["W3"],
             ),
+            // G2a: the foliage field against the same plants as entities, on the sandbox's stand (`--foliage field`:
+            // the grove's two trees and three bushes and 161 clumps of grass, 166 plants, seen as the grove is).
+            // `field` places them in the field, one instanced call a kind, level and submesh in each view; `entities`
+            // (`--foliage-field off`, `dev` builds alone) spawns them as entities at the same packed yaw and scale, as
+            // every plant drew before G2a. The field's grass casts no shadow; as entities it does, so `gpu shadows`
+            // reads that rule as well. `main draws` and `main instances` say what each arm drew. The kill line (G2's
+            // row: the field not under the entity path's draws and CPU) reads `main draws` and `render`; its other
+            // half, culling over 0.3 ms of Desktop-Low's CPU with 20,000 trees in range, needs `nature-forest`'s
+            // forest in the field, which G2b places, and joins here with its `field` and `entities` arms then.
+            (
+                name: "foliage-field",
+                about: "the sandbox's stand of plants through the foliage field against the same plants as entities",
+                args: ["--foliage", "field", "--time-of-day", "13", "--no-hot-reload", "--live-link", "off"],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "field", args: []),
+                    (name: "entities", args: ["--foliage-field", "off"]),
+                ],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu shadows", "main draws", "main instances"],
+                settles: ["G2"],
+            ),
         ],
     ),
 )

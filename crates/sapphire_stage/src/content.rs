@@ -2409,6 +2409,7 @@ impl Content {
             tree: mesh(foliage::TREE),
             bush: mesh(foliage::BUSH),
             grass: mesh(foliage::GRASS),
+            in_field: false,
         })
     }
 

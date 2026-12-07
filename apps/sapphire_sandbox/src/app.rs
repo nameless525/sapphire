@@ -40,7 +40,7 @@ use game_ui::menus::MenuDocument;
 use sapphire_stage::audio::{DeviceAudio, Heard, ShowSounds};
 use sapphire_stage::content::Content;
 use sapphire_stage::environment::FOG_CARDS;
-use sapphire_stage::foliage::FoliageMeshes;
+use sapphire_stage::foliage::{self, FoliageMeshes, FoliageView};
 use sapphire_stage::lookdev::{Shot, TownMeshes};
 use sapphire_stage::rims::RimRigMeshes;
 use sapphire_stage::scene::{LookDev, Scene};
@@ -1732,7 +1732,17 @@ pub(crate) fn create_renderer(
         let fog_cards = ((options.environment || options.in_town()) && !options.fog_off)
             .then(|| content.fog_cards(&mut renderer, gpu))
             .transpose()?;
-        let foliage = options.foliage.map(|_| content.foliage(&mut renderer, gpu)).transpose()?;
+        let mut foliage = options.foliage.map(|_| content.foliage(&mut renderer, gpu)).transpose()?;
+        // The field's stand goes into the foliage field where the tier draws one (M6 G2a), and is
+        // spawned as entities where it doesn't (`--foliage-field off`).
+        if let Some(meshes) = foliage.as_mut()
+            && options.foliage == Some(FoliageView::Field)
+            && renderer.settings().foliage_field.enabled
+        {
+            foliage::place_stand(&mut renderer, meshes)
+                .map_err(|error| AppInitError::msg(format!("the field's stand wasn't placed: {error}")))?;
+        }
+
         let arcade = options.probes.then(|| content.probes(&mut renderer, gpu)).transpose()?;
         let hard_edges = options.hard_edges.then(|| content.hard_edges(&mut renderer, gpu)).transpose()?;
         let town = options.in_town().then(|| content.town(&mut renderer, gpu)).transpose()?;

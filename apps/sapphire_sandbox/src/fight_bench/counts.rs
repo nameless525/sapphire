@@ -31,7 +31,7 @@ use sapphire_assets::{AssetBudgets, AssetKind, AssetStats};
 use sapphire_platform::CoreKind;
 use sapphire_render::graph::GraphStats;
 use sapphire_render::{
-    DrawListChange, FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws,
+    DrawListChange, FieldStats, FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws,
 };
 use sapphire_stage::TextureStreamingStats;
 
@@ -199,6 +199,8 @@ pub(crate) struct Counted {
     pub proxied_cells: u32,
     pub replaced: u32,
     pub replaced_draws: u32,
+    /// The foliage field's (M6 G2a, `RenderStats::foliage_field`): its cull, levels and draws.
+    pub foliage_field: FieldStats,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
@@ -417,6 +419,7 @@ impl Counted {
             proxied_cells: render.view_culling.proxied_cells,
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
+            foliage_field: render.foliage_field,
             effect_pixels: render.vfx.pixels,
             precipitation_drops: render.precipitation.drops,
             precipitation_passes: render.precipitation.passes,
@@ -575,9 +578,10 @@ const EFFECTS: &str = "effects";
 const RAGDOLLS: &str = "ragdolls";
 const FAR_WORLD: &str = "the far world";
 const WATER: &str = "water";
+const FOLIAGE_FIELD: &str = "the foliage field";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 19] = [
+const GROUPS: [&str; 20] = [
     FRAME,
     PASSES,
     CULLING,
@@ -597,6 +601,7 @@ const GROUPS: [&str; 19] = [
     RAGDOLLS,
     FAR_WORLD,
     WATER,
+    FOLIAGE_FIELD,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
@@ -605,8 +610,8 @@ const GROUPS: [&str; 19] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
-/// world's (M6 J7) and the water's (M6 W3b).
-pub(crate) static COUNT_ROWS: [CountRow; 194] = [
+/// world's (M6 J7), the water's (M6 W3b) and the foliage field's (M6 G2a).
+pub(crate) static COUNT_ROWS: [CountRow; 206] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -930,6 +935,23 @@ pub(crate) static COUNT_ROWS: [CountRow; 194] = [
         read: |c| c.water_info_bytes,
         budget: Budget::Tiers([Some(4 << 20), Some(4 << 20), Some(1 << 20), Some(1 << 20)]),
     },
+    // The foliage field (M6 G2a): the main view's chunks culled and drawn, its plants by level and its draws, and
+    // the cascades' caster draws, each with those the tier's cap left out; and the cull's CPU, in microseconds
+    // (G2's kill line: 0.3 ms on Desktop-Low).
+    row(FOLIAGE_FIELD, "field chunks culled", |c| u64::from(c.foliage_field.chunks_culled)),
+    row(FOLIAGE_FIELD, "field chunks drawn", |c| u64::from(c.foliage_field.chunks_drawn)),
+    row(FOLIAGE_FIELD, "field plants at level 0", |c| u64::from(c.foliage_field.plants_by_level[0])),
+    row(FOLIAGE_FIELD, "field plants at level 1", |c| u64::from(c.foliage_field.plants_by_level[1])),
+    row(FOLIAGE_FIELD, "field plants at level 2", |c| u64::from(c.foliage_field.plants_by_level[2])),
+    row(FOLIAGE_FIELD, "field plants at level 3", |c| u64::from(c.foliage_field.plants_by_level[3])),
+    row(FOLIAGE_FIELD, "field draws", |c| u64::from(c.foliage_field.draws)),
+    row(FOLIAGE_FIELD, "field draws over the cap", |c| u64::from(c.foliage_field.draws_over_cap)),
+    row(FOLIAGE_FIELD, "field caster chunks", |c| u64::from(c.foliage_field.caster_chunks)),
+    row(FOLIAGE_FIELD, "field caster draws", |c| u64::from(c.foliage_field.caster_draws)),
+    row(FOLIAGE_FIELD, "field caster draws over the cap", |c| {
+        u64::from(c.foliage_field.caster_draws_over_cap)
+    }),
+    row(FOLIAGE_FIELD, "field cull microseconds", |c| c.foliage_field.cull_time.as_micros() as u64),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

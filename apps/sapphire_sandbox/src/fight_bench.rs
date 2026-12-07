@@ -1726,6 +1726,7 @@ mod tests {
                                 || arg.starts_with("--probe-cell-classes")
                                 || arg.starts_with("--far-proxies")
                                 || arg == "--water"
+                                || arg == "--foliage-field"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

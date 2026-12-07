@@ -46,6 +46,7 @@ use sapphire_anim::{
 };
 use sapphire_assets::AssetId;
 use sapphire_assets::graph::MAX_GRAPH_CLIPS;
+use sapphire_assets::rig::ExpressionBinds;
 use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::{
@@ -638,7 +639,9 @@ impl GraphDriver {
 
     /// The lighting/capsule shape of the same pose published with `render_pose`.
     pub(crate) fn render_figure(&self) -> Figure {
-        self.joints.moving(self.player.pose())
+        let figure = self.joints.moving(self.player.pose());
+        // The material binds of what its face shows (M6 A21).
+        Figure { binds: self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds), ..figure }
     }
 
     /// What the character's pose looks like now, in the shape its [`RenderPose`] takes.

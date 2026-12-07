@@ -274,7 +274,9 @@
 //!   packs with no device: the golden scenes `lookdev-face-said-*` show one line in each language.
 //!   `--face-curve <preset>[:<weight>]` (M6 A23) shows a preset as a timeline's face curve drives it, which
 //!   leaves the mouth to the line where `--face`'s VRM override turns it down: `lookdev-face-curve-said` smiles
-//!   through the English line.
+//!   through the English line. `--face-custom <name>[:<weight>]` (M6 A21) shows one of the rig's custom
+//!   expressions so, by its VRM name: the look-dev character's `starEyes` and `blush` bind materials rather
+//!   than morphs, which the golden scenes `face-eyes-swap-*` and `face-blush-*` show on each tier.
 //! - `--blade on|off` (with `--look-dev` or `--arena`): the player's sword in the character's right
 //!   hand (M2 O3, `blade.rs`), placed by the hand's joint each frame at the `blade` socket its hit
 //!   volumes bake from. On for `--look-dev body` and `--fight`, off otherwise, so no older scene draws

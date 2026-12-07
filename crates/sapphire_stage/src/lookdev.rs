@@ -67,7 +67,7 @@ use sapphire_anim::{
 };
 use sapphire_assets::mesh::{ArchivedMesh, Mesh};
 use sapphire_assets::mouth::{MOUTH_RATE, MouthCurve, MouthSample};
-use sapphire_assets::rig::{ArchivedCharacterRig, ExpressionPreset, HumanBone};
+use sapphire_assets::rig::{ArchivedCharacterRig, ExpressionBinds, ExpressionPreset, HumanBone};
 use sapphire_assets::{AssetId, AssetKind, NamedAsset};
 use sapphire_gameplay::body::{BodyAssets, BodyProfile, BodyProfileOptions, BodyTuning, HeadAuthority};
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
@@ -599,8 +599,8 @@ fn face_layer_of(look: &PlayableLook, mesh: &Mesh, rig: &ArchivedCharacterRig) -
     FaceLayer::new(rig, mesh.morph_targets.len(), look.expression)
 }
 
-/// A face the held character shows, settled (`--face`, `--face-curve`, `--face-mouth`, `--face-said`; M5 C5,
-/// M6 A23, A24): what the close-up goldens look at.
+/// A face the held character shows, settled (`--face`, `--face-curve`, `--face-custom`, `--face-mouth`,
+/// `--face-said`; M5 C5, M6 A23, A24, A21): what the close-up goldens look at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeldFace {
     /// A preset and its weight, or `None` for the resting face.
@@ -608,6 +608,10 @@ pub struct HeldFace {
     /// A preset and its weight as a timeline's face curve drives it (`--face-curve`, M6 A23): in place of the
     /// expression's weight for that preset, and leaving the mouth to the line, as a curve under a voiced line does.
     pub curve: Option<(ExpressionPreset, f32)>,
+    /// One of the rig's custom expressions, by its name's hash, and its weight, as a face curve drives it
+    /// (`--face-custom`, M6 A21): an eye swap or a blush, which bind materials rather than morphs. A name the
+    /// rig doesn't have shows nothing.
+    pub custom: Option<(sapphire_core::Name, f32)>,
     /// Its mouth, from outside the face, as a voice's would be: open by `--face-mouth`'s 0 to 1
     /// ([`Mouth::open`]), or what `said`'s line says ([`HeldFace::hear`]).
     pub mouth: Mouth,
@@ -659,26 +663,29 @@ impl HeldFace {
         Ok(())
     }
 
-    /// Puts it on `pose`, the character's held pose as `content` has it, through the face layer of the kind
-    /// it draws as ([`Content::character_kind`]).
-    pub(crate) fn apply(&self, content: &Content, pose: &mut RenderPose) {
+    /// Puts it on `pose` and `figure`, the character's held pose and figure as `content` has them, through the
+    /// face layer of the kind it draws as ([`Content::character_kind`]): its morphs, and its material binds (M6
+    /// A21).
+    pub(crate) fn apply(&self, content: &Content, pose: &mut RenderPose, figure: &mut Figure) {
         let Some(kind) = content.character_kind() else { return };
         let Some(face) = face_layer(content, kind) else { return };
         if pose.morph_weights.len() != content.mesh_of(kind).map_or(0, |mesh| mesh.morph_targets.len()) {
             return;
         }
-        self.show(face, &mut pose.morph_weights);
+        figure.binds = self.show(face, &mut pose.morph_weights);
     }
 
-    /// Shows it on `face`, writing the morph `weights` it makes.
-    fn show(&self, mut face: FaceLayer, weights: &mut [f32]) {
+    /// Shows it on `face`, writing the morph `weights` it makes, and returns its material binds.
+    fn show(&self, mut face: FaceLayer, weights: &mut [f32]) -> ExpressionBinds {
         if let Some((preset, weight)) = self.expression {
             let expression = sapphire_core::Name::new(preset.name());
             face.show(FaceOrder { key: 1, expression, weight, blend: 0.0, since: 0.0 });
         }
-        face.set_curves(self.curve.map(|(preset, weight)| (sapphire_core::Name::new(preset.name()), weight)));
+        let curve = self.curve.map(|(preset, weight)| (sapphire_core::Name::new(preset.name()), weight));
+        face.set_curves(curve.into_iter().chain(self.custom));
         face.set_mouth(self.mouth);
         face.apply(weights);
+        face.binds()
     }
 }
 
@@ -1169,6 +1176,7 @@ impl FigureJoints {
             body_radius: self.shape.body_radius,
             face,
             expression: self.shape.expression,
+            binds: ExpressionBinds::NONE,
         }
     }
 

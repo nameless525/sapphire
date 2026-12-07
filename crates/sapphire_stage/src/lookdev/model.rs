@@ -177,6 +177,7 @@ pub fn hold(
         body_radius: BODY_RADIUS_SHARE * height,
         face: Quat::IDENTITY,
         expression: FaceExpression { blush: 0.0, gloom: 0.0 },
+        binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
     pose.write_palette(&mut palette);

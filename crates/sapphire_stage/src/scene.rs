@@ -105,6 +105,7 @@ use sapphire_anim::{
     AnimStats, ArchivedClip, DeathFall, HitTaken, RagdollReactions, RagdollWork, SpringQuality, SpringWork,
 };
 use sapphire_assets::mesh::ArchivedMesh;
+use sapphire_assets::rig::ExpressionBinds;
 use sapphire_core::debug_draw::{self, Collector};
 use sapphire_ecs::bevy_ecs::system::SystemState;
 use sapphire_ecs::prelude::*;
@@ -348,15 +349,27 @@ pub struct Figure {
     pub face: Quat,
     /// The expression its face holds: its blush and gloom weights (M1 C3).
     pub expression: FaceExpression,
+    /// The material binds of the expressions its face layer shows (M6 A21,
+    /// `sapphire_anim::FaceLayer::binds`): its materials' colors and UV transforms, by slot of its
+    /// mesh, which the frame drives them by ([`MaterialDrive::binds`]).
+    pub binds: ExpressionBinds,
 }
 
 impl Figure {
     /// The figure something held draws as, placed by `item` in this figure's space, in its own space:
     /// no body, so it adds no capsule to the holder's shadow or occlusion, and its head where the
-    /// holder's is, so the light rig lights the two alike.
+    /// holder's is, so the light rig lights the two alike. Its mesh is its own, so the holder's binds,
+    /// by slot of the holder's mesh, aren't its.
     pub fn of_item_at(&self, item: Mat4) -> Self {
         let head = item.inverse().transform_point3(self.head);
-        Self { head, feet: head, body_radius: 0.0, face: Quat::IDENTITY, expression: self.expression }
+        Self {
+            head,
+            feet: head,
+            body_radius: 0.0,
+            face: Quat::IDENTITY,
+            expression: self.expression,
+            binds: ExpressionBinds::NONE,
+        }
     }
 
     /// The sample mannequin (`sapphire_pipeline`'s samples): its head sphere 1.47 m above its
@@ -367,6 +380,7 @@ impl Figure {
         body_radius: 0.24,
         face: Quat::IDENTITY,
         expression: FaceExpression { blush: 0.0, gloom: 0.0 },
+        binds: ExpressionBinds::NONE,
     };
 }
 
@@ -1638,9 +1652,9 @@ impl Scene {
             && self.ecs.world().get::<GraphDriver>(self.character).is_none()
         {
             match lookdev::character_kind(content).and_then(|kind| lookdev::held(content, kind)) {
-                Ok((mut pose, figure)) => {
+                Ok((mut pose, mut figure)) => {
                     if let Some(face) = self.held_face {
-                        face.apply(content, &mut pose);
+                        face.apply(content, &mut pose, &mut figure);
                     }
                     self.hold_character(pose, figure);
                 }
@@ -2652,9 +2666,9 @@ impl Scene {
             return;
         }
         match lookdev::character_kind(content).and_then(|kind| lookdev::held(content, kind)) {
-            Ok((mut pose, figure)) => {
+            Ok((mut pose, mut figure)) => {
                 if let Some(face) = face {
-                    face.apply(content, &mut pose);
+                    face.apply(content, &mut pose, &mut figure);
                 }
                 self.hold_character(pose, figure);
             }
@@ -3355,6 +3369,8 @@ impl Scene {
                 };
                 let body = body.with_detail(detail);
                 let opacity = fade.opacity(camera.position, &body, near);
+                // Its face's expressions' material binds over the scene's drive (M6 A21).
+                let drive = MaterialDrive { binds: figure.binds, ..drive };
                 packet.characters.push(CharacterInstance {
                     id: extract::instance_id(entity),
                     lighting,
@@ -4070,6 +4086,7 @@ mod tests {
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
+            binds: ExpressionBinds::NONE,
         };
         let town = TownMeshes {
             plants: [MeshHandle::from_raw(2); 8],
@@ -4114,6 +4131,7 @@ mod tests {
             body_radius: 0.16,
             face: Quat::IDENTITY,
             expression: FaceExpression::default(),
+            binds: ExpressionBinds::NONE,
         };
         let town = TownMeshes {
             plants: [MeshHandle::from_raw(2); 8],
@@ -4258,6 +4276,7 @@ mod tests {
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),
+                binds: ExpressionBinds::NONE,
             };
             let town = TownMeshes {
                 plants: [MeshHandle::from_raw(2); 8],
@@ -5699,6 +5718,7 @@ mod tests {
                 body_radius: 0.16,
                 face: Quat::IDENTITY,
                 expression: FaceExpression::default(),
+                binds: ExpressionBinds::NONE,
             };
             LookDev { town, fog_cards: None, pose, figure }
         };

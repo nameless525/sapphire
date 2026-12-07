@@ -141,6 +141,7 @@ fn stage_playing(player: ClipPlayer) -> Scene {
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
+        binds: ExpressionBinds::NONE,
     };
     let town = TownMeshes {
         plants: [MeshHandle::from_raw(2); 8],

@@ -253,6 +253,7 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
         body_radius: SHAPE.body_radius,
         face: Quat::IDENTITY,
         expression: SHAPE.expression,
+        binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let grip = hand_slot.map(|hand| Grip { hand, at: Mat4::from(pose.model()[hand]) });
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];

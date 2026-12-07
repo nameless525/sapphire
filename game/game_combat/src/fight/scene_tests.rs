@@ -268,6 +268,7 @@ fn stage() -> Staged {
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
+        binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let town = TownMeshes {
         plants: [MeshHandle::from_raw(2); 8],
@@ -1236,6 +1237,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
         body_radius: 0.16,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
+        binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let town = TownMeshes {
         plants: [MeshHandle::from_raw(2); 8],
@@ -1249,6 +1251,7 @@ fn the_enemy_stands_beside_the_character_in_a_shape_of_its_own() {
         body_radius: 0.3,
         face: Quat::IDENTITY,
         expression: FaceExpression::default(),
+        binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let held = enemy::Held {
         pose,

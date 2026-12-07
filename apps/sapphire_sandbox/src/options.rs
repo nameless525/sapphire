@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::rig::ExpressionPreset;
+use sapphire_core::Name;
 use sapphire_math::Vec3;
 use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
@@ -541,7 +542,8 @@ pub(crate) struct Options {
     /// face layer (M5 C5): a VRM expression preset at a weight, 1 if it doesn't say, and a mouth open by 0 to 1
     /// as a voice's would be; or `--face-said <sound>@<ms>` for the mouth a voice sound's cooked curve says
     /// that far in (M6 A24); and `--face-curve <preset>[:<weight>]`, a preset as a timeline's face curve drives
-    /// it, which leaves the mouth to the line (M6 A23). Needs `--look-dev` and nothing playing the character.
+    /// it, which leaves the mouth to the line (M6 A23); and `--face-custom <name>[:<weight>]`, one of the rig's
+    /// custom expressions so (M6 A21). Needs `--look-dev` and nothing playing the character.
     pub face: Option<lookdev::HeldFace>,
     /// `--blade on|off`: the player's sword in the character's right hand (M2 O3). On for
     /// `--look-dev body` and `--fight`, off anywhere else unless it says, so no older scene draws one.
@@ -1751,6 +1753,17 @@ impl Options {
                         face.curve = Some((preset, weight));
                     }
                 }
+                "--face-custom" => {
+                    let raw = value("--face-custom")?;
+                    let (name, weight) = match raw.split_once(':') {
+                        Some((name, weight)) => (name, unit("--face-custom", weight)?),
+                        None => (raw.as_str(), 1.0),
+                    };
+                    if name.is_empty() {
+                        return Err("--face-custom expects <custom expression's name>[:<weight>]".to_owned());
+                    }
+                    options.face.get_or_insert_default().custom = Some((Name::new(name), weight));
+                }
                 "--face-mouth" => {
                     let mouth = unit("--face-mouth", &value("--face-mouth")?)?;
                     options.face.get_or_insert_default().open_mouth(mouth);
@@ -2770,7 +2783,7 @@ impl Options {
         if options.face.is_some()
             && (options.look_dev.is_none() || options.clip.is_some() || options.graph.is_some())
         {
-            return Err("--face, --face-curve, --face-mouth and --face-said are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
+            return Err("--face, --face-curve, --face-custom, --face-mouth and --face-said are the held look-dev character's: they need --look-dev, and no --clip or --graph".to_owned());
         }
         if face_mouth_flag && options.face.is_some_and(|face| face.said.is_some()) {
             return Err("--face-mouth and --face-said each say the mouth: give one".to_owned());
@@ -4076,6 +4089,13 @@ mod tests {
                 .contains("--face-curve expects")
         );
         assert!(face(&["--face-curve", "happy"]).unwrap_err().contains("--look-dev"));
+        // A custom expression of the rig's, by name, as a face curve drives it (M6 A21).
+        let custom = face(&["--look-dev", "face", "--face-custom", "starEyes"]).unwrap().unwrap();
+        assert_eq!(custom.custom, Some((Name::new("starEyes"), 1.0)));
+        let blush = face(&["--look-dev", "face", "--face-custom", "blush:0.5"]).unwrap().unwrap();
+        assert_eq!(blush.custom, Some((Name::new("blush"), 0.5)));
+        assert!(face(&["--look-dev", "face", "--face-custom", ":1"]).unwrap_err().contains("--face-custom"));
+        assert!(face(&["--face-custom", "blush"]).unwrap_err().contains("--look-dev"));
         assert!(face(&["--look-dev", "face", "--face", "grin"]).unwrap_err().contains("happy"));
         assert!(face(&["--look-dev", "face", "--face", "happy:2"]).unwrap_err().contains("0 to 1"));
         assert!(face(&["--face", "happy"]).unwrap_err().contains("--look-dev"));
@@ -4305,7 +4325,12 @@ mod tests {
         let (options, unknown) =
             parse(&["--dissolve", "0.4", "--emission-scale", "2", "--flash", "1,0.5,0", "--glass"]).unwrap();
         assert!(unknown.is_empty());
-        let drive = MaterialDrive { dissolve: 0.4, emission: 2.0, flash: Vec3::new(1.0, 0.5, 0.0) };
+        let drive = MaterialDrive {
+            dissolve: 0.4,
+            emission: 2.0,
+            flash: Vec3::new(1.0, 0.5, 0.0),
+            ..MaterialDrive::NONE
+        };
         assert_eq!(options.drive, drive);
         assert!(options.glass);
         assert_eq!(Options::default().drive, MaterialDrive::NONE);

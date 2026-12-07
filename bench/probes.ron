@@ -1310,6 +1310,33 @@
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
                 settles: ["J7b"],
             ),
+            // N4b: the painted sheets against the shapes on B5's fight that ships by its exact arguments. `on`
+            // (`--effect-sheets on`, `dev` builds alone) loads the combat library's atlas and lays the placeholder
+            // sheets on its spark, slash and smoke emitters (the shipped library names none), so those sprites draw
+            // through the textured variant; `off` is the fight as it ships, every sprite its shape. The kill line
+            // (N4's row) is the textured variant over 0.1 ms on Desktop-Low's effects pass (`gpu effects`, after the
+            // resolve); Mobile-Low draws its effects in `gpu main` and samples the mobile cook's ASTC from 128² (the
+            // probes' Mobile-Low mounts the mobile cook, which Apple GPUs sample; the goldens' don't). The count rows
+            // `effect sprites`, `textured sprites` and `effect atlas bytes` say what each arm drew: read each
+            // round's `effect sprites` before the kill line (one Mobile-Low walk drew 5,077 against 5,138).
+            (
+                name: "effect-sheets",
+                about: "the fight that ships with its sparks, slashes and smoke as painted sheets against their shapes",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-low", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+                variants: [
+                    (name: "on", args: ["--effect-sheets", "on"]),
+                    (name: "off", args: []),
+                ],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                settles: ["N4"],
+            ),
         ],
     ),
 )

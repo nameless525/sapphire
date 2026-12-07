@@ -689,7 +689,7 @@
             ),
             (
                 name: "nature-storm-effects",
-                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b; motes and placed effects wait on N8b and N10)",
+                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b; placed effects wait on N10, and N8b's motes are the `stateless` probe's dev arm)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
                     "--no-hot-reload", "--live-link", "off",

@@ -659,6 +659,21 @@ mod tests {
     /// The families with committed goldens.
     const GOLDEN_FAMILIES: [&str; 3] = ["metal", "vulkan-lavapipe", "dx12-warp"];
 
+    /// The stateless motes' pair (M6 N8b, exit test 14): drawn a frame each tick and a frame each second tick to
+    /// the same tick, their Metal goldens are the same bytes, since nothing of a stateless particle is kept between
+    /// frames. Each passes against its own golden within its gates, so only this holds them to each other.
+    #[test]
+    fn the_stateless_pair_is_the_same_bytes() {
+        let read = |name: &str| {
+            let path = goldens().join(format!("{name}.metal.png"));
+            fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        assert!(
+            read("vfx-stateless-sixty") == read("vfx-stateless-thirty"),
+            "the stateless pair's Metal goldens differ: capture both again (`cargo xtask golden --update --scene ...`)"
+        );
+    }
+
     #[test]
     fn the_document_holds_every_golden_and_nothing_else() {
         // It reads, which refuses a name given twice or a field it doesn't know (`document`'s tests). Each scene

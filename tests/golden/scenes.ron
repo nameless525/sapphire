@@ -2299,6 +2299,25 @@
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
             ),
+            // The stateless path (M6 N8b): the shipped motes drifting about the camera, each a closed form of its
+            // instance's seed and age that the GPU evaluates as it draws, captured at one tick at 60 frames a second
+            // (a frame each tick) and at 30 (a frame each second tick): the two byte-identical (exit test 14, held by
+            // the testkit's `the_stateless_pair_is_the_same_bytes`), since nothing of a particle is kept between
+            // frames. Tick 420 (7 s) is past a slot's 6 s period, so every slot has been born again and its next
+            // cycle's hash is drawn. Plain post and sky, MSAA, and no shadows, fog or occlusion, so nothing else in
+            // the frame keeps a history either.
+            (
+                name: "vfx-stateless-sixty",
+                ticks: 420,
+                args: ["--vfx", "stateless", "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off",
+                       "--fog", "off", "--ao", "off", "--capture-frames", "8", "--capture-step", "1"],
+            ),
+            (
+                name: "vfx-stateless-thirty",
+                ticks: 420,
+                args: ["--vfx", "stateless", "--plain-post", "--plain-sky", "--aa", "msaa", "--shadows", "off",
+                       "--fog", "off", "--ao", "off", "--capture-frames", "8", "--capture-step", "2"],
+            ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
             // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a
             // little aberration carry; a guard breaking, in ink, with the ring opening round it; the last

@@ -1200,6 +1200,25 @@ mod tests {
         assert_eq!(arms, [("terms", terms), ("sheets", sheets)]);
     }
 
+    /// M6 N8b's probe is the batch's `nature-storm-effects` by its exact arguments and frames with the world's own
+    /// effects on (that unit's `on` arm), on every tier, the motes' arm against the walk as it ships.
+    #[test]
+    fn the_stateless_probe_is_the_storm_walk_with_its_effects() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, storm) = (probes.run("stateless").unwrap(), batch.run("nature-storm-effects").unwrap());
+        let mut args = storm.args.clone();
+        args.extend(["--world-effects".to_owned(), "on".to_owned()]);
+        assert_eq!((&probe.args, probe.frames), (&args, storm.frames));
+        assert_eq!(probe.tiers, ["desktop-high", "desktop-low", "mobile-high", "mobile-low"]);
+        let arms: Vec<(&str, Vec<&str>)> = probe
+            .variants
+            .iter()
+            .map(|variant| (variant.name.as_str(), variant.args.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(arms, [("on", vec!["--stateless", "on"]), ("off", vec!["--stateless", "off"])]);
+    }
+
     /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on
     /// the two phone tiers, the shipping frame against each half-precision arm.
     #[test]

@@ -1532,6 +1532,31 @@
                 rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
                 settles: ["N5"],
             ),
+            // N8b: the stateless path on the storm walk (`nature-storm-effects`' arguments, the world's own effects
+            // on). `on` (`--stateless on`, `dev` builds alone) lays copies of the shipped `drift_motes` (540 slots
+            // each) about the camera in the world's own effects, as many as fill the tier's stateless particles: 45,
+            // 30, 12 and 6 copies for 24,000, 16,000, 6,000 and 3,000 drawn, each tier leaving under a copy out (240
+            // on Mobile-Low). A stated dev placement (the nature zone places none until N10 and V9); `off` is the
+            // walk as it ships. The kill line (N8's row) is Mobile-Low over 0.4 ms at 3,000 particles (`gpu effects`
+            // under temporal AA, `gpu main` on the phones, against `off`): the count then halves in `tiers.ron`. The
+            // count rows `stateless instances`, `stateless particles` and `stateless draws` say what each arm drew.
+            (
+                name: "stateless",
+                about: "the storm walk with the shipped stateless motes about the camera against the walk as it ships",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
+                    "--no-hot-reload", "--live-link", "off", "--world-effects", "on",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts, Pipelines],
+                variants: [
+                    (name: "on", args: ["--stateless", "on"]),
+                    (name: "off", args: ["--stateless", "off"]),
+                ],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                settles: ["N8"],
+            ),
         ],
     ),
 )

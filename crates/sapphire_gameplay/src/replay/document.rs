@@ -640,7 +640,9 @@ impl ScenarioSetUp for ScenarioDocument {
             encounter.waves.iter().flat_map(|wave| wave.spawners.iter().cloned()).collect()
         };
         if let Some(built) = self.built_zone(zones)? {
-            let cooked = archived(&built.document)?;
+            let mut simulation = built.document.simulation()?;
+            simulation.terrain = built.terrain;
+            let cooked = archive(&built.document, simulation)?;
             let (mut encounters, mut fought) = (Vec::with_capacity(built.encounters.len()), Vec::new());
             for (id, encounter) in &built.encounters {
                 encounters.push((*id, encounter.cook()?.to_cooked()?));
@@ -974,8 +976,8 @@ fn archived(document: &ZoneDocument) -> Result<AlignedVec, ScenarioError> {
     archive(document, document.simulation()?)
 }
 
-/// [`archived`], from what `document`'s simulation reads, which a test can give terrain that no document can name
-/// ([`ZoneDocument::simulation`] refuses one that names terrain: its cook makes the field).
+/// [`archived`], from what `document`'s simulation reads, which a built zone or a test can give terrain that no
+/// document can hold ([`ZoneDocument::simulation`] refuses one that names terrain: its cook makes the field).
 fn archive(
     document: &ZoneDocument,
     mut simulation: sapphire_zone::ZoneSimulation,
@@ -988,7 +990,8 @@ fn archive(
         .into_iter()
         .map(|surface| CookedWaterSurface { probe: None, ..surface })
         .collect();
-    // A tile for each of its field's cells, as a cook pairs them, naming no tile: only a test gives it a field.
+    // A tile for each of its field's cells, as a cook pairs them, naming no tile: a built zone's field or a
+    // test's has none to name.
     let terrain = simulation.terrain.as_ref().map(|field| sapphire_zone::terrain::CookedZoneTerrain {
         layers: AssetId::from_bytes([0; 16]),
         spacing: field.spacing,

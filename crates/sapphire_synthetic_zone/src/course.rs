@@ -292,7 +292,7 @@ pub fn built(enemies: &[&str]) -> Result<BuiltZone, String> {
         ));
     }
     let colliders = colliders().cook().and_then(|set| set.to_cooked()).map_err(|error| error.to_string())?;
-    Ok(BuiltZone { document: document(), encounters: Vec::new(), colliders, navmesh: None })
+    Ok(BuiltZone { document: document(), encounters: Vec::new(), colliders, navmesh: None, terrain: None })
 }
 
 /// The blocks the newest station added (M6 A18, the grapple beam and its posts; before it A16a's climbing wing),

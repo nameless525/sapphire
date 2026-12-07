@@ -413,6 +413,7 @@ pub fn built(enemies: &[&str]) -> Result<BuiltZone, String> {
         encounters: vec![(encounter_id(), encounter())],
         colliders,
         navmesh: Some(navmesh),
+        terrain: None,
     })
 }
 

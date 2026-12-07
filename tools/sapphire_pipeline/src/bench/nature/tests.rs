@@ -4,6 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use sapphire_synthetic_zone::nature::land::from_outline;
+use sapphire_zone::terrain::{CookedTerrainField, TileFile};
+use sapphire_zone::water::WaterShape;
+
 use super::*;
 
 /// The repository's `bench/nature/`.
@@ -26,14 +30,42 @@ fn generated(preset: Preset) -> (BTreeMap<String, Source>, ZoneDocument) {
     (sources, zone)
 }
 
+/// The terrain's field a cook builds from the generated tiles: as `zone::terrain`'s cook does, each tile read
+/// and checked, by ascending cell.
+fn cooked_field(sources: &BTreeMap<String, Source>, zone: &ZoneDocument) -> CookedTerrainField {
+    let by_id: BTreeMap<AssetId, &Source> =
+        sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
+    let document_id = zone.terrain.expect("the zone names its terrain");
+    let text = std::str::from_utf8(&by_id[&document_id].bytes).unwrap();
+    let document = TerrainDocument::from_ron(text).unwrap();
+    let side = document.check_grid(zone.grid).unwrap();
+    let tiles: Vec<_> = document
+        .tiles_by_cell()
+        .into_iter()
+        .map(|(cell, id)| {
+            let tile = TileFile::read(&by_id[&id].bytes).unwrap();
+            tile.check(side, zone.grid.cell_size, 5).unwrap();
+            (cell, tile)
+        })
+        .collect();
+    CookedTerrainField::of_tiles(side, document.heights, tiles.iter().map(|(cell, tile)| (*cell, tile)))
+}
+
 /// The generated document's simulation half is `sapphire_synthetic_zone::nature`'s at every preset, so one
-/// replay of the clearing's fight plays on any, and the IDs the code gives the files the generator writes are
-/// the generator's.
+/// replay of the clearing's fight plays on any: its document's fields, and the terrain's field a cook builds from
+/// the generated tiles, the same bytes as the one the code builds (M6 W13a); and the IDs the code gives the files
+/// the generator writes are the generator's.
 #[test]
 fn the_zones_simulation_is_the_codes() {
+    let code = simulation::simulation();
+    let field = code.terrain.clone().expect("the code's zone stands on terrain");
     for preset in [Preset::Ci, Preset::Budget] {
         let (sources, zone) = generated(preset);
-        assert_eq!(zone.simulation().unwrap(), simulation::simulation(), "{preset}");
+        let mut document = ZoneDocument { terrain: None, ..zone.clone() }.simulation().unwrap();
+        let cooked = cooked_field(&sources, &zone);
+        assert!(cooked == field, "{preset}: the cook's field isn't the code's");
+        document.terrain = Some(cooked);
+        assert!(document == code, "{preset}: the simulation half isn't the code's");
         assert_eq!(sources[ENCOUNTER].bytes, document_bytes(&simulation::encounter()), "{preset}");
         assert_eq!(sources[COLLIDERS].bytes, document_bytes(&simulation::colliders()), "{preset}");
         assert_eq!(asset_id(PART, ENCOUNTER), simulation::encounter_id());
@@ -44,10 +76,41 @@ fn the_zones_simulation_is_the_codes() {
 
 /// The ground is flat at 0 over the clearing's collided square, where the fight stands, and every water body's
 /// surface lies over its bed: the terrain sinks under the lake, the river and the frozen pond.
+/// The water's beds lie on the terrain now the zone names it (W3a's bed, W13a): on the colliders alone the lake's
+/// info texture reads 10,556 of its 15,300 texels as deep (no floor), the clearing's box nowhere near the water;
+/// on the terrain none of the lake's do, and of the river's and the frozen pond's at most one in a thousand (the
+/// river's 8 of 55,695, where its ends meet the terrain's).
+#[test]
+fn the_waters_beds_lie_on_the_terrain() {
+    use crate::cook::Cook;
+    use crate::zone::water::{self as drawn, WaterGround};
+    let bodies = simulation::water();
+    let field = land::terrain_field();
+    let sizes = drawn::sizes(&bodies, Cook::Desktop);
+    let deep = |ground: WaterGround<'_>, index: usize, sizes| {
+        let mesh = drawn::cook(&bodies[index], ground, sizes).expect("cooks");
+        let texels = &mesh.info.texels;
+        (texels.iter().filter(|texel| texel[0] == u8::MAX).count(), texels.len())
+    };
+    assert_eq!(bodies.len(), 3, "the lake, the river and the frozen pond");
+    for (index, body) in bodies.iter().enumerate() {
+        let sizes = sizes[index].expect("every body has its sizes");
+        let (before, texels) = deep(WaterGround::NONE, index, sizes);
+        let (after, _) = deep(WaterGround { colliders: None, terrain: Some(&field) }, index, sizes);
+        eprintln!(
+            "body {index}'s deep texels: {before} of {texels} on the colliders alone, {after} on the terrain"
+        );
+        if matches!(body.shape, WaterShape::Lake { .. }) {
+            assert!(before > texels / 2, "{before} of {texels} deep with no floor");
+            assert_eq!(after, 0, "the lake: {after} of {before} still deep on the terrain");
+        }
+        assert!(after * 1_000 <= texels, "body {index}: {after} of {texels} still deep on the terrain");
+    }
+}
+
 #[test]
 fn the_ground_is_flat_under_the_fight_and_sinks_under_the_water() {
-    let nature = document();
-    let land = Land::new(&nature);
+    let land = Land;
     let [x, z] = simulation::CLEARING;
     let half = simulation::FLAT_HALF;
     for step in 0..=16 {
@@ -88,7 +151,7 @@ fn the_ground_is_flat_under_the_fight_and_sinks_under_the_water() {
 #[test]
 fn the_walks_keep_to_land_and_the_nature_walk_ends_in_the_clearing() {
     let nature = document();
-    let land = Land::new(&nature);
+    let land = Land;
     let (_, zone) = generated(Preset::Ci);
     for walk in &nature.walks {
         let rail = &zone.splines.iter().find(|spline| spline.name == walk.name).unwrap().points;
@@ -117,7 +180,8 @@ fn the_named_areas_are_reserved() {
     let names: Vec<&str> = nature.areas.iter().map(|area| area.name.as_str()).collect();
     assert_eq!(names, ["forest", "coast", "cave", "valley", "frozen_pond"]);
     let forest = &nature.areas[0];
-    let square_km = (forest.max[0] - forest.min[0]) * (forest.max[1] - forest.min[1]) / 1e6;
+    let (min, max) = (forest.land().min, forest.land().max);
+    let square_km = (max[0] - min[0]) * (max[1] - min[1]) / 1e6;
     assert!((1.0..=2.0).contains(&square_km), "the forest block is {square_km} km²");
     assert!(nature.areas.iter().filter(|area| area.forest).count() == 1 && forest.forest);
     let (pond, _) = simulation::POND;
@@ -131,7 +195,7 @@ fn the_named_areas_are_reserved() {
 #[test]
 fn a_preset_scatters_trees_and_grass() {
     let nature = document();
-    let land = Land::new(&nature);
+    let land = Land;
     let count = |zone: &ZoneDocument, mesh: &dyn Fn(AssetId) -> bool| {
         zone.instances.iter().filter(|i| mesh(i.mesh)).count()
     };
@@ -198,13 +262,12 @@ fn a_wrong_document_is_an_error() {
         check(&BenchNature { cell_size: 32.0, ..nature.clone() }, scale).is_err(),
         "not the code's cells"
     );
-    let mut over = nature.clone();
-    over.areas[3].min = [256.0, 256.0];
-    over.areas[3].max = [400.0, 400.0];
-    assert!(check(&over, scale).is_err(), "an area over the clearing");
-    let mut outside = nature.clone();
-    outside.areas[0].min[0] = -2000.0;
-    assert!(check(&outside, scale).is_err(), "an area outside the zone");
+    let mut renamed = nature.clone();
+    renamed.areas[3].name = "glade".to_owned();
+    assert!(check(&renamed, scale).is_err(), "an area the land doesn't have");
+    let mut reordered = nature.clone();
+    reordered.areas.swap(0, 1);
+    assert!(check(&reordered, scale).is_err(), "the land's areas in another order");
     let mut no_walk = nature.clone();
     no_walk.walks.retain(|walk| walk.name != WALK);
     assert!(check(&no_walk, scale).is_err(), "no nature walk");

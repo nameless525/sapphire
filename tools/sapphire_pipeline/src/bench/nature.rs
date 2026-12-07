@@ -17,12 +17,17 @@
 //! The zone is `sapphire_synthetic_zone::nature`'s extent, 2,048 m east to west and 1,280 m north to south, in
 //! cells of 64 m (+X east, +Z south). Its simulation half is that module's, written here as its code builds it:
 //! the water (a lake, a river running into it and a frozen pond), the clearing's fight of six, its colliders.
-//! Everything else is presentation:
+//! Everything else is presentation, but for the terrain's heights, which the simulation stands on too:
 //!
-//! - **Terrain** as a mesh a cell (`terrain/tile_<x>_<z>.glb`, an instance each), until W12's height fields:
-//!   rolling hills of value noise on integer hashes, shaped by each named area, cut under every water body and
-//!   flat at 0 over the clearing, which the colliders stand for. Each tile draws the ground of the area its
-//!   middle stands in.
+//! - **Terrain** (M6 W13a, `ground/nature.terrain.ron`): a tile a cell at 1 m (`ground/nature.<x>.<z>.tile`),
+//!   its heights the simulation's land (`sapphire_synthetic_zone::nature::land`: rolling hills of value noise on
+//!   integer hashes, shaped by each named area, cut under every water body and flat at 0 over the clearing,
+//!   which the colliders stand for), its control map each sample's ground as a layer of
+//!   `ground/nature.terrainlayers.ron`, the grounds' colour and normal maps. The zone names it, so it collides,
+//!   navigates and draws as W12 and W13 have it, and the water's beds read it.
+//! - **Cell meshes** of the same land (`terrain/tile_<x>_<z>.glb`, an instance each, `tile_quads` a side): what
+//!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
+//!   ground of the area its middle stands in.
 //! - **The named areas** (`areas`): the forest block (1 km², grown with today's trees until G2b fills it), the
 //!   coast, the cave, the valley and the frozen pond, each plain ground shaped as its row asks with a stone
 //!   marker at its middle: the placeholders later packages fill, each in its own pull request.
@@ -62,9 +67,15 @@ use sapphire_assets::material::{
 };
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
+use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
 use sapphire_zone::document::{Instance, Placement, Spline, ZoneDocument};
 use sapphire_zone::grid::Grid;
-use sapphire_zone::water::{WaterBody, WaterShape};
+use sapphire_zone::terrain::tile::TILE_SUFFIX;
+use sapphire_zone::terrain::{
+    Control, LAYERS_SUFFIX, MOBILE_LOW_LAYERS, SPACING, TERRAIN_SUFFIX, TerrainDocument, TerrainLayer,
+    TerrainLayersDocument, TerrainTileEntry,
+};
+use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneWind};
 use serde::{Deserialize, Serialize};
@@ -102,8 +113,12 @@ pub const COLLIDERS: &str = "nature.colliders.ron";
 pub const PROBES: &str = "nature.probes.ron";
 /// The rail the nature walk follows (`--zone-walk walk`), along the river and the lake into the clearing.
 pub const WALK: &str = "walk";
-/// The terrain tiles' one slot.
+/// The cell meshes' one slot.
 pub const GROUND_SLOT: &str = "ground";
+/// Where the terrain's document, layer table and tiles are, in the part's output.
+pub const TERRAIN_DIR: &str = "ground";
+/// How far one repeat of a terrain layer's textures reaches, in metres: the cell meshes' UVs repeat every 4 m.
+const TERRAIN_TILING: f32 = 4.0;
 /// The grass tuft's one slot.
 pub const BLADES_SLOT: &str = "blades";
 /// The grass tuft's model, in the part's output.
@@ -123,7 +138,6 @@ const WATER_CLEAR: f32 = 4.0;
 pub struct BenchNature {
     /// A cell's side, in metres: the simulation half's (`sapphire_synthetic_zone::nature::CELL_SIZE`).
     pub cell_size: f32,
-    pub hills: Hills,
     /// The ground everywhere no area's is: a surface's stem in `surfaces/`.
     pub ground: String,
     pub areas: Vec<Area>,
@@ -148,51 +162,25 @@ pub struct BenchNature {
 }
 
 impl Versioned for BenchNature {
-    /// 1: M6 W1.
-    const VERSION: u32 = 1;
+    /// 1: M6 W1. 2: M6 W13a, the hills and each area's rectangle and shape moved into the simulation's code
+    /// (`sapphire_synthetic_zone::nature::land`), since the zone stands on its terrain.
+    const VERSION: u32 = 2;
 }
 
-/// The hills every tile's terrain rolls with: fractal value noise.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Hills {
-    /// From a hill's top to its foot, at most, in metres.
-    pub amplitude: f32,
-    /// The coarsest octave's cell, in metres.
-    pub wavelength: f32,
-    pub octaves: u32,
-    pub seed: u32,
-}
-
-/// A named area of the zone: a rectangle a later package fills, plain ground until then.
+/// A named area of the zone: a rectangle a later package fills, plain ground until then. Its rectangle and how
+/// it shapes the land are the simulation's ([`land::AREAS`], by its name, in the same order); what it's drawn
+/// with and what grows in it are here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Area {
     pub name: String,
     /// What fills it, and when: said in the report and the docs.
     pub about: String,
-    /// Least `(x, z)` and greatest, in metres.
-    pub min: [f32; 2],
-    pub max: [f32; 2],
-    pub shape: AreaShape,
-    /// Its ground: a surface's stem in `surfaces/`.
+    /// Its ground: a surface's stem in `surfaces/`, and its terrain's layer.
     pub ground: String,
     /// Whether the forest's trees stand in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forest: bool,
-}
-
-/// How an area shapes the hills, strongest at its middle and gone at its edge.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum AreaShape {
-    /// The hills as they are.
-    Plain,
-    /// Sunk this many metres at its middle.
-    Bowl(f32),
-    /// Raised this many metres at its middle.
-    Mound(f32),
-    /// Falling this many metres from its west edge to its east, the hills fading out toward the east.
-    Slope(f32),
 }
 
 /// A tree model the zone stands: a species of the trees part, at each of `ages`.
@@ -281,15 +269,20 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     let scale = *nature.presets.get(preset);
     let invalid = |why: String| BenchError::Invalid { path: document_path.clone(), why };
     check(&nature, scale).map_err(|why| invalid(format!("{preset}: {why}")))?;
-    let land = Land::new(&nature);
+    let land = Land;
 
     let mut sources = Vec::new();
     let grounds = grounds(&dir.join("surfaces"), scale.texture_size, &mut sources)?;
     let ground = |stem: &str| {
-        grounds.get(stem).copied().ok_or_else(|| invalid(format!("no surface `surfaces/{stem}.ptex.ron`")))
+        grounds
+            .get(stem)
+            .map(|ground| ground.material)
+            .ok_or_else(|| invalid(format!("no surface `surfaces/{stem}.ptex.ron`")))
     };
+    let terrain_id = terrain_sources(&nature, &grounds, &mut sources).map_err(invalid)?;
 
-    // The terrain, a tile a cell, each drawing its area's ground.
+    // The cell meshes, a mesh a cell, each drawing its area's ground: what the probe grid bakes against, and
+    // what the terrain is measured against.
     let mut instances = Vec::new();
     let mut terrain = Vec::new();
     let [half_x, half_z] = simulation::HALF_EXTENT;
@@ -298,15 +291,10 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     for row in 0..rows {
         for column in 0..columns {
             let middle = [-half_x + (column as f32 + 0.5) * cell, -half_z + (row as f32 + 0.5) * cell];
-            let stem = nature
-                .areas
-                .iter()
-                .find(|area| area.contains(middle))
-                .map_or(&nature.ground, |area| &area.ground);
             let path = format!("terrain/tile_{column:02}_{row:02}.glb");
             let settings = MeshSettings {
                 lods: LodSettings::none(),
-                materials: BTreeMap::from([(GROUND_SLOT.to_owned(), ground(stem)?)]),
+                materials: BTreeMap::from([(GROUND_SLOT.to_owned(), ground(nature.ground_at(middle))?)]),
                 ..MeshSettings::default()
             };
             sources.push(Source::asset(
@@ -364,7 +352,8 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         .collect();
     let mut trees = Vec::new();
     for (index, area) in nature.areas.iter().enumerate().filter(|(_, area)| area.forest) {
-        trees.extend(scatter(area.min, area.max, scale.forest_spacing, 0x7472_0000 ^ index as u32, &open));
+        let land = area.land();
+        trees.extend(scatter(land.min, land.max, scale.forest_spacing, 0x7472_0000 ^ index as u32, &open));
     }
     trees.extend(
         scatter([-half_x, -half_z], [half_x, half_z], scale.meadow_spacing, 0x6d65_6164, &open)
@@ -483,7 +472,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         weather_plan: Some(ZoneWeatherPlan { states: WEATHER.to_owned(), ..nature.weather_plan.clone() }),
         foliage: None,
         volumes: Vec::new(),
-        terrain: None,
+        terrain: Some(terrain_id),
         wind_volumes: Vec::new(),
         surfaces: None,
         anchors: Vec::new(),
@@ -508,37 +497,12 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
     if nature.cell_size != simulation::CELL_SIZE {
         return Err(format!("`cell_size` is the simulation half's, {} m", simulation::CELL_SIZE));
     }
-    let Hills { amplitude, wavelength, octaves, .. } = nature.hills;
-    if !(0.0..=64.0).contains(&amplitude)
-        || !(8.0..=1024.0).contains(&wavelength)
-        || !(1..=8).contains(&octaves)
-    {
-        return Err("`hills` rise 0 to 64 m over 8 to 1,024 m in 1 to 8 octaves".to_owned());
+    let names: Vec<&str> = nature.areas.iter().map(|area| area.name.as_str()).collect();
+    let land: Vec<&str> = land::AREAS.iter().map(|area| area.name).collect();
+    if names != land {
+        return Err(format!("`areas` are the land's, {land:?}, in its order"));
     }
     let [half_x, half_z] = simulation::HALF_EXTENT;
-    for area in &nature.areas {
-        let inside = area.min[0] >= -half_x
-            && area.min[1] >= -half_z
-            && area.max[0] <= half_x
-            && area.max[1] <= half_z;
-        if !inside || area.min[0] >= area.max[0] || area.min[1] >= area.max[1] {
-            return Err(format!("area `{}` isn't a rectangle inside the zone", area.name));
-        }
-        let fight = (
-            simulation::CLEARING[0] - simulation::FLAT_HALF,
-            simulation::CLEARING[1] - simulation::FLAT_HALF,
-        );
-        let far = (
-            simulation::CLEARING[0] + simulation::FLAT_HALF,
-            simulation::CLEARING[1] + simulation::FLAT_HALF,
-        );
-        if area.min[0] < far.0 && area.max[0] > fight.0 && area.min[1] < far.1 && area.max[1] > fight.1 {
-            return Err(format!(
-                "area `{}` reaches the clearing, whose ground the fight's colliders hold flat",
-                area.name
-            ));
-        }
-    }
     if nature.trees.is_empty() || nature.trees.iter().any(|kind| kind.ages.is_empty()) {
         return Err("`trees` names at least one species, each at an age".to_owned());
     }
@@ -594,96 +558,42 @@ fn check(nature: &BenchNature, scale: NatureScale) -> Result<(), String> {
 }
 
 impl Area {
+    /// Its rectangle and shape: the land's area of its name ([`check`] holds every area to one).
+    fn land(&self) -> &'static land::Area {
+        land::AREAS
+            .iter()
+            .find(|area| area.name == self.name)
+            .expect("every area is checked to be the land's")
+    }
+
     fn contains(&self, at: [f32; 2]) -> bool {
-        at[0] >= self.min[0] && at[0] < self.max[0] && at[1] >= self.min[1] && at[1] < self.max[1]
+        self.land().contains(at)
     }
 
     fn middle(&self) -> [f32; 2] {
-        [(self.min[0] + self.max[0]) * 0.5, (self.min[1] + self.max[1]) * 0.5]
-    }
-
-    /// How strongly its shape reaches `at`: 1 over its middle half, easing to 0 at its edge.
-    fn weight(&self, at: [f32; 2]) -> f32 {
-        let middle = self.middle();
-        let u = (at[0] - middle[0]).abs() / ((self.max[0] - self.min[0]) * 0.5);
-        let v = (at[1] - middle[1]).abs() / ((self.max[1] - self.min[1]) * 0.5);
-        1.0 - smoothstep(0.5, 1.0, u.max(v))
+        self.land().middle()
     }
 }
 
-/// The land: its height anywhere, from the hills, the areas, the water and the clearing.
-struct Land<'a> {
-    nature: &'a BenchNature,
-    water: Vec<WaterBody>,
+impl BenchNature {
+    /// The ground at `at`: its area's, else the zone's.
+    fn ground_at(&self, at: [f32; 2]) -> &str {
+        self.areas.iter().find(|area| area.contains(at)).map_or(&self.ground, |area| &area.ground)
+    }
 }
 
-impl<'a> Land<'a> {
-    fn new(nature: &'a BenchNature) -> Self {
-        Self { nature, water: simulation::water() }
-    }
+/// The land, as the simulation's code has it ([`land`]), and what the generator makes of it.
+struct Land;
 
-    /// How far `at` is outside the nearest water body's edge, in metres: negative inside one. A lake's edge is
-    /// its outline, the polygon its volume is; a river's, its banks.
+impl Land {
+    /// How far `at` is outside the nearest water body's edge, in metres: negative inside one.
     fn water_reach(&self, at: [f32; 2]) -> f32 {
-        let mut reach = f32::MAX;
-        for body in &self.water {
-            let outside = match &body.shape {
-                WaterShape::Lake { outline, .. } => from_outline(at, outline),
-                WaterShape::River { points } => points
-                    .windows(2)
-                    .map(|leg| {
-                        let (a, b) = (leg[0], leg[1]);
-                        let (along, across) = segment(at, [a.at[0], a.at[2]], [b.at[0], b.at[2]]);
-                        across - (a.width + (b.width - a.width) * along) * 0.5
-                    })
-                    .fold(f32::MAX, f32::min),
-                WaterShape::Ocean { .. } => f32::MAX,
-            };
-            reach = reach.min(outside);
-        }
-        reach
+        land::water_reach(at)
     }
 
     /// The terrain's height at `at`, in metres.
     fn height(&self, at: [f32; 2]) -> f32 {
-        let nature = self.nature;
-        let Hills { amplitude, wavelength, octaves, seed } = nature.hills;
-        // Fractal value noise: each octave half the last's cell and weight.
-        let (mut hills, mut size, mut weight, mut total) = (0.0, wavelength, 1.0, 0.0);
-        for octave in 0..octaves {
-            hills += weight * value_noise(at[0] / size, at[1] / size, seed ^ noise::hash(octave));
-            total += weight;
-            size *= 0.5;
-            weight *= 0.5;
-        }
-        let mut height = amplitude * 0.5 * hills / total;
-        for area in &nature.areas {
-            let weight = area.weight(at);
-            height += match area.shape {
-                AreaShape::Plain => 0.0,
-                AreaShape::Bowl(depth) => -depth * weight,
-                AreaShape::Mound(rise) => rise * weight,
-                AreaShape::Slope(fall) => {
-                    let east = ((at[0] - area.min[0]) / (area.max[0] - area.min[0])).clamp(0.0, 1.0);
-                    let inside = if area.contains(at) { 1.0 } else { 0.0 };
-                    inside * (-fall * east - height * east)
-                }
-            };
-        }
-        // Under every body, a bed sloping down from its edge; beside it, a bank rising to the land: the ground
-        // meets the surface at the body's edge, so no dry trench lies under a surface drawn to it.
-        let reach = self.water_reach(at);
-        let bed = if reach < 0.0 {
-            simulation::WATER_HEIGHT + (0.25 * reach).max(-2.5)
-        } else {
-            simulation::WATER_HEIGHT + 0.1 * reach
-        };
-        let wet = 1.0 - smoothstep(0.0, 30.0, reach);
-        height = height + (bed - height) * wet;
-        // The clearing, flat at 0 over the colliders' ground and easing into the hills past it.
-        let [x, z] = simulation::CLEARING;
-        let out = (at[0] - x).abs().max((at[1] - z).abs()) - simulation::FLAT_HALF;
-        height * smoothstep(0.0, 24.0, out)
+        land::height(at)
     }
 
     /// The terrain's normal at `at`, from the heights a step either side.
@@ -777,12 +687,82 @@ fn probe_grid(
     }
 }
 
-/// Every surface in `dir` (`surfaces/`) as a material reading its three maps at `size` texels, by its stem.
-fn grounds(
-    dir: &Path,
-    size: u32,
+/// The zone's terrain (M6 W13a): a tile a cell from the land's code ([`land::tile`]), its control map naming
+/// each sample's ground as a layer, the layer table of the zone's grounds (its own, then every area's, in order;
+/// a ground past the fourth stands in as the meadow's on Mobile-Low) and the terrain document naming them.
+/// Returns the document's ID, which the zone names.
+fn terrain_sources(
+    nature: &BenchNature,
+    grounds: &BTreeMap<String, Ground>,
     sources: &mut Vec<Source>,
-) -> Result<BTreeMap<String, AssetId>, BenchError> {
+) -> Result<AssetId, String> {
+    let mut stems: Vec<&str> = vec![nature.ground.as_str()];
+    for area in &nature.areas {
+        if !stems.contains(&area.ground.as_str()) {
+            stems.push(&area.ground);
+        }
+    }
+    let mut layers = Vec::new();
+    for (index, stem) in stems.iter().enumerate() {
+        let ground = grounds.get(*stem).ok_or_else(|| format!("no surface `surfaces/{stem}.ptex.ron`"))?;
+        layers.push(TerrainLayer {
+            name: (*stem).to_owned(),
+            albedo: ground.color,
+            normal: ground.normal,
+            tiling: TERRAIN_TILING,
+            low: (index >= MOBILE_LOW_LAYERS).then_some(0),
+        });
+    }
+    let table = TerrainLayersDocument { layers };
+    table.check().map_err(|error| format!("its terrain's layers: {error}"))?;
+    let layer =
+        |stem: &str| stems.iter().position(|held| *held == stem).expect("every ground is a layer") as u8;
+    let mut tiles = Vec::new();
+    for cell in land::CELLS.iter() {
+        let mut tile = land::tile(cell);
+        let corner = [cell.x as f32 * nature.cell_size, cell.z as f32 * nature.cell_size];
+        for j in 0..tile.side {
+            for i in 0..tile.side {
+                let at = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
+                let base = layer(nature.ground_at(at));
+                let index = tile.index_of(i, j);
+                tile.control[index] = Control { base, ..Control::default() }.pack();
+            }
+        }
+        let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
+        tiles.push(TerrainTileEntry { cell: [cell.x, cell.z], tile: asset_id(PART, &path) });
+        sources.push(Source::asset(path, tile.to_bytes(), ImportSettings::TerrainTile(Default::default())));
+    }
+    let layers_path = format!("{TERRAIN_DIR}/{PART}{LAYERS_SUFFIX}");
+    let document = TerrainDocument {
+        spacing: SPACING,
+        heights: land::HEIGHTS,
+        layers: asset_id(PART, &layers_path),
+        cells: land::CELLS,
+        tiles,
+    };
+    document.check().map_err(|error| format!("its terrain: {error}"))?;
+    let path = format!("{TERRAIN_DIR}/{PART}{TERRAIN_SUFFIX}");
+    let id = asset_id(PART, &path);
+    sources.push(Source::asset(
+        layers_path,
+        document_bytes(&table),
+        ImportSettings::TerrainLayers(Default::default()),
+    ));
+    sources.push(Source::asset(path, document_bytes(&document), ImportSettings::Terrain(Default::default())));
+    Ok(id)
+}
+
+/// A surface of `surfaces/`: its material, and its colour and normal maps, which its terrain layer reads.
+#[derive(Clone, Copy, Debug)]
+struct Ground {
+    material: AssetId,
+    color: AssetId,
+    normal: AssetId,
+}
+
+/// Every surface in `dir` (`surfaces/`) as a material reading its three maps at `size` texels, by its stem.
+fn grounds(dir: &Path, size: u32, sources: &mut Vec<Source>) -> Result<BTreeMap<String, Ground>, BenchError> {
     let mut materials = BTreeMap::new();
     let mut names: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|entry| entry.file_name());
@@ -829,7 +809,7 @@ fn grounds(
             .validate()
             .map_err(|error| BenchError::Invalid { path: path.clone(), why: format!("{error:#}") })?;
         let material_path = format!("materials/{stem}.material.ron");
-        materials.insert(stem.to_owned(), asset_id(PART, &material_path));
+        materials.insert(stem.to_owned(), Ground { material: asset_id(PART, &material_path), color, normal });
         sources.push(Source::asset(
             material_path,
             document_bytes(&material),
@@ -972,67 +952,9 @@ fn scatter(
     points
 }
 
-/// Value noise at `(x, z)` in lattice cells, from -1 to 1: each lattice point's value an integer hash, eased
-/// between by a smoothstep.
-fn value_noise(x: f32, z: f32, salt: u32) -> f32 {
-    let (fx, fz) = (x.floor(), z.floor());
-    let (ix, iz) = (fx as i32, fz as i32);
-    let corner = |dx: i32, dz: i32| {
-        2.0 * unit(seed(&[salt, ix.wrapping_add(dx) as u32, iz.wrapping_add(dz) as u32])) - 1.0
-    };
-    let (tx, tz) = (smoothstep(0.0, 1.0, x - fx), smoothstep(0.0, 1.0, z - fz));
-    let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * tx;
-    let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * tx;
-    top + (bottom - top) * tz
-}
-
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// How far along the segment from `a` to `b` the nearest point to `at` is, as a share, and how far `at` is from it.
-fn segment(at: [f32; 2], a: [f32; 2], b: [f32; 2]) -> (f32, f32) {
-    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-    let length = dx * dx + dz * dz;
-    let along = if length > 0.0 {
-        (((at[0] - a[0]) * dx + (at[1] - a[1]) * dz) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (along, distance(at, [a[0] + dx * along, a[1] + dz * along]))
-}
-
-/// How far `at` is outside the closed polygon `outline`, in metres: negative inside it (by crossings).
-fn from_outline(at: [f32; 2], outline: &[[f32; 2]]) -> f32 {
-    let mut inside = false;
-    let mut nearest = f32::MAX;
-    for (k, &a) in outline.iter().enumerate() {
-        let b = outline[(k + 1) % outline.len()];
-        nearest = nearest.min(segment(at, a, b).1);
-        if (a[1] > at[1]) != (b[1] > at[1]) && at[0] < a[0] + (at[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
-            inside = !inside;
-        }
-    }
-    if inside { -nearest } else { nearest }
-}
-
 /// How far `at` is from the polyline through `points`.
 fn from_polyline(at: [f32; 2], points: &[[f32; 2]]) -> f32 {
     points.windows(2).map(|leg| segment(at, leg[0], leg[1]).1).fold(f32::MAX, f32::min)
-}
-
-fn seed(values: &[u32]) -> u32 {
-    values.iter().fold(0x9e37_79b9, |seed, &value| noise::hash(seed ^ value))
-}
-
-/// A seed as a share from 0 to just under 1, exactly on every machine.
-fn unit(seed: u32) -> f32 {
-    (seed >> 8) as f32 / (1u32 << 24) as f32
-}
-
-fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
-    ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt()
 }
 
 #[cfg(test)]

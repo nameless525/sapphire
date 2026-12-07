@@ -341,3 +341,33 @@ fn each_refusal_names_its_field_or_its_tile() {
         refused("terrain-navigation", "navigation: Some((min: (0.0, 0.0), max: (32.0, 32.0))),", |_| {});
     assert!(navigation.contains("`navigation`") && navigation.contains("needs a spawner"), "{navigation}");
 }
+
+/// A zone on terrain lists an encounter as any zone does (M6 W13a, the nature zone's): the cook holds the
+/// encounter to the zone's triggers and spawners with its field left out, which only the cook makes, and still
+/// refuses one that doesn't fit.
+#[test]
+fn a_zone_on_terrain_holds_its_encounter_to_its_triggers_and_spawners() {
+    const YARD: AssetId = AssetId::from_bytes([0x72; 16]);
+    let zone = format!(
+        r##"spawners: [(name: "gate", position: (1.0, 0.0, 1.0), yaw_degrees: 0.0, spawns: "warrior")],
+            triggers: [(name: "yard", position: (0.0, 0.0, 0.0), volume: Sphere(radius: 2.0), event: "in_the_yard")],
+            encounters: ["{YARD}"],"##
+    );
+    let encounter = |tree: &Tree, event: &str| {
+        let text = format!(
+            r##"(type: "sapphire::zone::EncounterDocument", version: 1, data: (starts_on: "{event}", faction: 2,
+                tokens: 1, waves: [(when: Start, spawners: ["gate"])]))"##
+        );
+        let path = tree.write("yard.encounter.ron", text.as_bytes());
+        tree.sidecar(&path, YARD, ImportSettings::Encounter(encounter::EncounterSettings::default()));
+    };
+    let (tree, _) = terrain_tree("terrain-encounter", &zone, |_| {});
+    encounter(&tree, "in_the_yard");
+    let report = cook_on(&tree, Cook::Desktop, "out", 4).unwrap();
+    assert!(by_id(&report, YARD).output.exists());
+
+    let (tree, _) = terrain_tree("terrain-encounter-bad", &zone, |_| {});
+    encounter(&tree, "at_the_well");
+    let refused = chain(&cook_on(&tree, Cook::Desktop, "out", 4).unwrap_err());
+    assert!(refused.contains("encounters[0]") && refused.contains("at_the_well"), "{refused}");
+}

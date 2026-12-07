@@ -4,54 +4,39 @@
 // the zone runs 1,024 m either way east to west and 640 m north to south.
 (
     type: "sapphire::pipeline::BenchNature",
-    version: 1,
+    version: 2,
     data: (
         cell_size: 64.0,
-        // Terrain a tile a cell, at 4 m: the cell meshes W12's height fields replace.
-        hills: (amplitude: 7.0, wavelength: 160.0, octaves: 3, seed: 11),
+        // The land's hills and each area's rectangle and shape are the simulation's, compiled in
+        // (`sapphire_synthetic_zone::nature::land`), since the zone stands on its terrain (M6 W13a).
         ground: "meadow",
-        // The named areas, each plain ground shaped as its row asks, with a stone marker at its middle, until the
+        // The named areas, each the land's of its name, with its ground and a stone marker at its middle, until the
         // package named fills it in its own pull request (m6-plan, W1).
         areas: [
             (
                 name: "forest",
                 about: "the forest block, 1,024 m square (1.05 km²): today's trees densely, until G6a's and G2b's forest",
-                min: (-1024.0, -640.0),
-                max: (0.0, 384.0),
-                shape: Plain,
                 ground: "forest_floor",
                 forest: true,
             ),
             (
                 name: "coast",
                 about: "the coast, falling to the east: plain sand until H1b's ocean and shore",
-                min: (832.0, -640.0),
-                max: (1024.0, 640.0),
-                shape: Slope(6.0),
                 ground: "sand",
             ),
             (
                 name: "cave",
                 about: "the cave's hill: a rock mound until V2's and V3's cave",
-                min: (576.0, 416.0),
-                max: (768.0, 608.0),
-                shape: Mound(16.0),
                 ground: "rock",
             ),
             (
                 name: "valley",
                 about: "the valley: a rock bowl until V2's and V3's valley",
-                min: (448.0, -608.0),
-                max: (768.0, -288.0),
-                shape: Bowl(10.0),
                 ground: "rock",
             ),
             (
                 name: "frozen_pond",
                 about: "the frozen pond and its snowy ground: W2's frozen lake, plain until V6's ice",
-                min: (-640.0, 400.0),
-                max: (-320.0, 624.0),
-                shape: Plain,
                 ground: "snow",
             ),
         ],

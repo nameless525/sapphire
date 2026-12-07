@@ -3,12 +3,13 @@
 //! The benchmark district's simulation half is built in code (m5-plan §3, "The simulation's data"), in a crate
 //! no shipped build links, so a scenario that fights there can't find it among the documents a build compiles
 //! in. Whoever sets such a scenario up hands over the builder; this is what a builder makes, in the types the
-//! simulation already reads: the zone's document (its simulation half), the encounters it lists, and its collider
-//! set and navmesh, cooked.
+//! simulation already reads: the zone's document (its simulation half), the encounters it lists, its collider
+//! set and navmesh, cooked, and its terrain's field (M6 W13a), which a document can't hold.
 
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
+use crate::terrain::CookedTerrainField;
 use crate::{EncounterDocument, ZoneDocument};
 
 /// What a zone's builder makes (see the [module docs](self)).
@@ -24,6 +25,10 @@ pub struct BuiltZone {
     /// Its navmesh, cooked, if it has one: given to the simulation beside the zone, since a cook bakes a document
     /// zone's, which nothing here does.
     pub navmesh: Option<AlignedVec>,
+    /// Its terrain's field, if it stands on terrain: what a cook builds from its tiles, which a document names
+    /// but doesn't hold ([`ZoneDocument::simulation`] refuses one that names terrain), so its document names none
+    /// and this is given beside it.
+    pub terrain: Option<CookedTerrainField>,
 }
 
 /// A zone's builder: given the kinds of enemy a scenario names, by their names, it builds the zone with its

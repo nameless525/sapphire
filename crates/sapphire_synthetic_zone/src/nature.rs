@@ -1,14 +1,16 @@
 //! The benchmark nature zone's simulation half (M6 W1): its water, its spawners, the clearing's encounter
-//! volume, its checkpoint, the clearing's fight, the colliders that fight touches and a navmesh over the
-//! clearing, built here in code as [`super::district`]'s are.
+//! volume, its checkpoint, the clearing's fight, the colliders that fight touches, a navmesh over the clearing
+//! and, since M6 W13a, the terrain the whole zone stands on ([`land`]), built here in code as
+//! [`super::district`]'s are.
 //!
-//! The zone itself is generated: `sapphire_pipeline`'s `bench::nature` writes its terrain, trees, grass, day,
-//! weather plan, probes and walks from `bench/nature/` into a zone document that cooks like any other. What a
-//! simulation reads of it stays compiled in (m5-plan §3, "The simulation's data"), so a fight there builds it
-//! from here: the generator writes [`water`], [`spawners`], [`triggers`], [`checkpoints`], [`encounter`] and
-//! [`colliders`] into its documents, and `sapphire_pipeline`'s nature tests hold the generated document's
-//! simulation to [`simulation`], byte for byte, and its ground flat under [`CLEARING`]. [`built`] is what a
-//! scenario on the zone stands its simulation on (`content/scenarios/nature-encounter.scenario.ron`).
+//! The zone itself is generated: `sapphire_pipeline`'s `bench::nature` writes its terrain's tiles and look,
+//! trees, grass, day, weather plan, probes and walks from `bench/nature/` into a zone document that cooks like
+//! any other. What a simulation reads of it stays compiled in (m5-plan §3, "The simulation's data"), so a fight
+//! there builds it from here: the generator writes [`water`], [`spawners`], [`triggers`], [`checkpoints`],
+//! [`encounter`], [`colliders`] and each cell's [`land::tile`] into its documents, and `sapphire_pipeline`'s
+//! nature tests hold the generated document's simulation to [`simulation`], byte for byte, its terrain's field
+//! among it, and its ground flat under [`CLEARING`]. [`built`] is what a scenario on the zone stands its
+//! simulation on (`content/scenarios/nature-encounter.scenario.ron`).
 //!
 //! # Where things are
 //!
@@ -22,9 +24,11 @@
 //!
 //! # What a body meets
 //!
-//! Only what the clearing's fight can touch: [`colliders`] is the flat ground under it, its top at 0, and
-//! [`navmesh`] the clearing's square, a body's radius in from its edge. Terrain, trees and grass are
-//! presentation, and nothing collides with them.
+//! The terrain everywhere ([`land::terrain_field`]), and over the clearing [`colliders`], the flat ground under
+//! the fight, its top at 0, where the terrain is 0 too; [`navmesh`] is the clearing's square, a body's radius in
+//! from its edge. Trees and grass are presentation, and nothing collides with them.
+
+pub mod land;
 
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_navmesh::{NO_NEIGHBOUR, NavMesh};
@@ -238,15 +242,19 @@ pub fn navmesh() -> NavMesh {
     }
 }
 
-/// The zone's simulation half, as a cook of its generated document makes it.
+/// The zone's simulation half, as a cook of its generated document makes it: the document's, with the terrain's
+/// field the cook builds from the generated tiles.
 #[must_use]
 pub fn simulation() -> ZoneSimulation {
-    document(&["warrior", "lancer"])
+    let mut simulation = document(&["warrior", "lancer"])
         .simulation()
-        .expect("the nature zone's simulation half is a valid zone's")
+        .expect("the nature zone's simulation half is a valid zone's");
+    simulation.terrain = Some(land::terrain_field());
+    simulation
 }
 
-/// The zone's simulation half as a document, the clearing's enemies spawning `kinds` in turn.
+/// The zone's simulation half as a document, the clearing's enemies spawning `kinds` in turn. It names no
+/// terrain (a document that does is the cook's to read); [`built`] hands the field over beside it.
 fn document(kinds: &[&str]) -> ZoneDocument {
     ZoneDocument {
         grid: Grid { cell_size: CELL_SIZE },
@@ -306,6 +314,7 @@ pub fn built(enemies: &[&str]) -> Result<BuiltZone, String> {
         encounters: vec![(encounter_id(), encounter())],
         colliders,
         navmesh: Some(navmesh),
+        terrain: Some(land::terrain_field()),
     })
 }
 

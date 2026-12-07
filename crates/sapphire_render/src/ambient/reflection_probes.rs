@@ -26,12 +26,26 @@
 //! A probe is out of date when the keys' weights change, when the authored sky jumps, and while the sky
 //! cube redraws its faces after a jump ([`ComposeSchedule`]); one is composed a frame, the oldest first and
 //! the nearest the camera among equals, so after a jump the nearest goes first and a slowly moving hour
-//! turns through them all. Nothing is dispatched while every probe is current. The frame a set is shown
-//! composes all of it, so no probe is ever read before it's whole, and a capture does the same
-//! ([`ComposeSchedule::finish`]). Mobile-Low composes each probe once at the tier's 32 from its nearest key
-//! and again only when the hour or the sky jumps ([`ProbeMode::CharactersOnce`]).
+//! turns through them all. Nothing is dispatched while every probe is current. Mobile-Low composes each probe
+//! once at the tier's 32 from its nearest key and again only when the hour or the sky jumps
+//! ([`ProbeMode::CharactersOnce`]).
+//!
+//! # Showing a set
+//!
+//! No probe is ever read before it's whole. A show nothing covers composes all of it in its first frame: a stand's
+//! (the first frame drawn with a zone stood up), a tier's new renderer and a new version, each whole on the frame
+//! it first draws, at about 115 µs a 128² probe (B4's district's 24 on `ci`, 120 dispatches, about 2.8 ms
+//! on Desktop-High; `budget`'s 40 about 4.6 ms). One shown under a cover (M6 E4: a trip's arrival under its wipe,
+//! [`Renderer::set_reflection_probes_covered`]) is made over frames instead, the tier's bound a frame
+//! ([`ProbeMode::spread`]: four, one on Mobile-Low), the nearest the camera first, and until the frame that makes
+//! it whole it reads as no set, the sky's reflection alone, as a zone without probes does; the cover waits for it
+//! ([`Renderer::reflection_probes_whole`]). So that district's 24 take six frames of 20. A capture composes every
+//! probe due at once either way
+//! ([`ComposeSchedule::finish`]), so no golden depends on the spread or the rotation.
 //!
 //! [`FramePacket::reflection_keys`]: crate::FramePacket::reflection_keys
+//! [`Renderer::set_reflection_probes_covered`]: crate::Renderer::set_reflection_probes_covered
+//! [`Renderer::reflection_probes_whole`]: crate::Renderer::reflection_probes_whole
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -96,6 +110,16 @@ impl ProbeMode {
             Self::CharactersOnce => None,
             Self::Plain => Some(1.0),
             Self::Parallax => Some(2.0),
+        }
+    }
+
+    /// Probes a frame composes while a set shown under a cover is made (M6 E4, [`ComposeSchedule::spread`]): four
+    /// where the environment reads probes (the desktops and Mobile-High: about 0.46 ms at L3's 115 µs a 128²
+    /// probe), one on Mobile-Low, whose composition at 32 is a single dispatch chain a probe.
+    pub(crate) fn spread(self) -> usize {
+        match self {
+            Self::CharactersOnce => 1,
+            Self::Plain | Self::Parallax => 4,
         }
     }
 }
@@ -314,13 +338,20 @@ pub(crate) struct ComposeSchedule {
     frozen: bool,
     /// Compose every probe out of date in the next frame: a set just shown, or a capture's.
     finish: bool,
+    /// The probes not yet composed since the set was shown, as bits (M6 E4): while any is, the set is being made
+    /// and nothing reads it. A jump makes no probe unmade again.
+    unmade: u64,
+    /// Probes a frame composes while any is unmade: the whole set for one shown at once, which its first frame
+    /// finishes, the tier's bound for one shown under a cover ([`Self::spread`]).
+    bound: usize,
 }
 
 impl ComposeSchedule {
     /// A set of `count` probes just shown: the next frame composes them all.
     pub(crate) fn new(count: usize, frozen: bool) -> Self {
+        let count = count.min(MAX_PROBES);
         Self {
-            count: count.min(MAX_PROBES),
+            count,
             epoch: 1,
             composed: [0; MAX_PROBES],
             keys: ProbeKeys::default(),
@@ -328,12 +359,32 @@ impl ComposeSchedule {
             settling: 0,
             frozen,
             finish: true,
+            unmade: (1 << count) - 1,
+            bound: MAX_PROBES,
         }
+    }
+
+    /// A set of `count` probes just shown under a cover (a trip's wipe, M6 E4): `bound` of them a frame, the
+    /// nearest the camera first, until every one is made; a capture still finishes them at once
+    /// ([`Self::finish`]).
+    pub(crate) fn spread(count: usize, frozen: bool, bound: usize) -> Self {
+        Self { finish: false, bound: bound.max(1), ..Self::new(count, frozen) }
     }
 
     /// Composes every probe out of date in the next frame (a capture's, which no rotation may decide).
     pub(crate) fn finish(&mut self) {
         self.finish = true;
+    }
+
+    /// Whether every probe has been composed since the set was shown.
+    pub(crate) fn whole(&self) -> bool {
+        self.unmade == 0
+    }
+
+    /// Whether the set is whole once the next frame has composed: every probe is made, or that frame makes the
+    /// rest, since it finishes or they're within its bound. The set is read from that frame on, never before.
+    pub(crate) fn whole_after_next(&self) -> bool {
+        self.finish || self.unmade.count_ones() as usize <= self.bound
     }
 
     /// Whether any probe is out of date.
@@ -376,9 +427,27 @@ impl ComposeSchedule {
                     bits |= 1 << probe;
                 }
             }
+            self.unmade &= !bits;
             return bits;
         }
-        let distance = |probe: usize| eye.map_or(0.0, |eye| eye.distance_squared(boxes[probe].position));
+        let distance = |probe: usize| {
+            eye.zip(boxes.get(probe)).map_or(0.0, |(eye, probe)| eye.distance_squared(probe.position))
+        };
+        if self.unmade != 0 {
+            // A set shown under a cover: its unmade probes, the bound's worth a frame, nearest first.
+            let mut bits = 0u64;
+            for _ in 0..self.bound {
+                let unmade = self.unmade & !bits;
+                let next = (0..self.count)
+                    .filter(|&probe| unmade & (1 << probe) != 0)
+                    .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+                let Some(probe) = next else { break };
+                self.composed[probe] = epoch;
+                bits |= 1 << probe;
+            }
+            self.unmade &= !bits;
+            return bits;
+        }
         let composed = &self.composed;
         let next = (0..self.count.min(boxes.len()))
             .filter(|&probe| composed[probe] < epoch)
@@ -571,6 +640,11 @@ pub(crate) struct ActiveProbes {
     pub picker: ProbePicker,
     pub schedule: ComposeSchedule,
     pub bytes: u64,
+    /// The environment's view of the set (group 0's binding 19), written once the set is read (M6 E4).
+    pub uniforms: ProbeUniforms,
+    /// The environment and the characters read it: from the frame that makes it whole on. Until then it reads as
+    /// no set, the sky's reflection alone, as a zone without probes does.
+    pub read: bool,
     /// The prefilter's per-level uniforms, which its groups bind.
     _prefilter_uniforms: wgpu::Buffer,
 }
@@ -588,7 +662,8 @@ pub(crate) struct ActiveBindings<'a> {
 impl ActiveProbes {
     /// Shows `set` (`handle`) at a tier's reflection size `tier` read as `read`, Mobile-Low's way where
     /// `frozen`: makes its composed texture, cell table and groups, and writes the environment's uniforms
-    /// into `probe_uniforms`. Its first frame composes every probe.
+    /// into `probe_uniforms`, or none while it's made. Its first frame composes every probe, or with `spread`
+    /// (M6 E4, a show under a cover) that many a frame, the set read as none until the frame that makes it whole.
     #[expect(clippy::too_many_arguments, reason = "the set, the tier's choices and the pass's bindings")]
     pub(crate) fn new(
         device: &wgpu::Device,
@@ -598,6 +673,7 @@ impl ActiveProbes {
         tier: u32,
         read: ProbeRead,
         frozen: bool,
+        spread: Option<usize>,
         bindings: &ActiveBindings<'_>,
         probe_uniforms: &wgpu::Buffer,
     ) -> Self {
@@ -749,7 +825,14 @@ impl ActiveProbes {
                 position: probe.position.extend(0.0).to_array(),
             };
         }
-        queue.write_buffer(probe_uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let schedule = match spread {
+            Some(bound) => ComposeSchedule::spread(count as usize, frozen, bound),
+            None => ComposeSchedule::new(count as usize, frozen),
+        };
+        // Read from its first frame where that frame makes it whole: always, shown at once.
+        let read = schedule.whole_after_next();
+        let written = if read { uniforms } else { ProbeUniforms::zeroed() };
+        queue.write_buffer(probe_uniforms, 0, bytemuck::bytes_of(&written));
         Self {
             handle,
             size,
@@ -761,10 +844,23 @@ impl ActiveProbes {
             groups,
             boxes: set.boxes.clone(),
             picker: ProbePicker { boxes: set.boxes.clone() },
-            schedule: ComposeSchedule::new(count as usize, frozen),
+            schedule,
             bytes: composed_bytes(count, size),
+            uniforms,
+            read,
             _prefilter_uniforms: prefilter_uniforms,
         }
+    }
+
+    /// Before a frame lists its characters: the set is read from the frame that makes it whole (M6 E4), its
+    /// uniforms written into `probe_uniforms` then, ahead of the frame's passes. Returns whether that's this frame.
+    pub(crate) fn follow_read(&mut self, queue: &wgpu::Queue, probe_uniforms: &wgpu::Buffer) -> bool {
+        if self.read || !self.schedule.whole_after_next() {
+            return false;
+        }
+        self.read = true;
+        queue.write_buffer(probe_uniforms, 0, bytemuck::bytes_of(&self.uniforms));
+        true
     }
 
     /// The composition's uniforms for a frame blending `keys`.
@@ -946,6 +1042,71 @@ mod tests {
         schedule.frame(keys(0, 1, 0.6), sky, 0, eye, &boxes);
         schedule.finish();
         assert_eq!(schedule.frame(keys(0, 1, 0.6), sky, 0, eye, &boxes), 0b0111, "the three still due");
+    }
+
+    /// A set shown under a cover (M6 E4), as B4's district shows its 24 on `ci`: the bound a frame, the nearest the
+    /// camera first, each probe once, while the hour moves and even across a jump; read from the frame that makes
+    /// it whole and never before; then one a frame as any shown set. A capture finishes what's left at once.
+    #[test]
+    fn a_set_shown_under_a_cover_composes_its_bound_a_frame_nearest_first_and_is_read_only_whole() {
+        let boxes: Vec<ProbeBox> = (0..24)
+            .map(|i| {
+                let x = 4.0 * i as f32;
+                probe(Vec3::new(x, 1.0, 0.0), Vec3::new(x - 2.0, 0.0, -2.0), Vec3::new(x + 2.0, 3.0, 2.0))
+            })
+            .collect();
+        // Nearest the first, then each in turn.
+        let eye = Some(Vec3::new(-1.0, 1.0, 0.0));
+        let sky = Vec3::ONE;
+        for bound in [4, 1, 5] {
+            let mut schedule = ComposeSchedule::spread(24, false, bound);
+            let mut frames: Vec<u64> = Vec::new();
+            while !schedule.whole() {
+                let frame = frames.len();
+                let read = schedule.whole_after_next();
+                // The hour moves every frame, and jumps at the third.
+                let keys = if frame >= 2 { keys(2, 3, 0.001 * frame as f32) } else { keys(0, 1, 0.5) };
+                let bits = schedule.frame(keys, sky, 1, eye, &boxes);
+                assert_eq!(
+                    read,
+                    schedule.whole(),
+                    "{bound}: read from the frame that makes it whole, never before"
+                );
+                frames.push(bits);
+                assert!(frames.len() <= 24, "it never finished");
+            }
+            assert_eq!(frames.len(), 24usize.div_ceil(bound), "{bound}: {frames:?}");
+            for (frame, &bits) in frames.iter().enumerate() {
+                let (first, last) = (frame * bound, (frame * bound + bound).min(24));
+                assert_eq!(
+                    bits,
+                    ((1 << last) - 1) & !((1 << first) - 1),
+                    "{bound}: frame {frame}, nearest first"
+                );
+            }
+            // Whole: one a frame from here, as the hour moves, the oldest first.
+            let t = 0.001 * frames.len() as f32;
+            assert_eq!(schedule.frame(keys(2, 3, t + 0.001), sky, 0, eye, &boxes).count_ones(), 1);
+        }
+        // A capture under the cover finishes the rest at once, and the set is read from that frame.
+        let mut schedule = ComposeSchedule::spread(24, false, 4);
+        assert!(!schedule.whole_after_next());
+        assert_eq!(schedule.frame(keys(0, 1, 0.5), sky, 6, eye, &boxes), 0b1111);
+        schedule.finish();
+        assert!(schedule.whole_after_next());
+        assert_eq!(schedule.frame(keys(0, 1, 0.5), sky, 0, eye, &boxes), ((1 << 24) - 1) & !0b1111);
+        assert!(schedule.whole());
+        // Shown at once, as before: whole after its first frame, and read from it.
+        let mut schedule = ComposeSchedule::new(24, false);
+        assert!(schedule.whole_after_next() && !schedule.whole());
+        assert_eq!(schedule.frame(keys(0, 1, 0.5), sky, 6, eye, &boxes), (1 << 24) - 1);
+        assert!(schedule.whole());
+        // A set within its bound is read from its first frame, as one shown at once.
+        assert!(ComposeSchedule::spread(4, false, 4).whole_after_next());
+        assert_eq!(
+            [ProbeMode::Parallax, ProbeMode::Plain, ProbeMode::CharactersOnce].map(ProbeMode::spread),
+            [4, 4, 1]
+        );
     }
 
     #[test]

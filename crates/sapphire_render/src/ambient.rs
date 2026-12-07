@@ -710,6 +710,13 @@ pub struct AmbientStats {
     /// Probes the last recorded frame composed, and those composed since the renderer was created.
     pub composed_probes: u32,
     pub compositions: u64,
+    /// The shown set is still being made, shown under a cover with probes not yet composed (M6 E4), and so read
+    /// as none.
+    pub probes_making: bool,
+    /// The last recorded frame read the shown set while a probe of it was unmade, and the frames that did since
+    /// the renderer was created (M6 E4): none, by construction, which the counted walks hold.
+    pub read_unmade: bool,
+    pub frames_read_unmade: u64,
 }
 
 /// The renderer's ambient light and occlusion: the grid, the reflection cube, GTAO, their
@@ -1927,14 +1934,16 @@ impl Ambient {
 
     /// Shows `handle`'s probes in place of any shown, or none (`None`): their composed texture at the tier's
     /// size, cell table and groups are made, the composition's pipelines built if a load didn't expect
-    /// them, and the next frame composes every probe. The frame group and the environment pipelines must
-    /// then be rebuilt ([`Self::frame_entries`], [`Self::constants`]). Hiding them keeps their constants, as
-    /// a grid's leaving does: the environment finds no probe.
+    /// them, and the next frame composes every probe, or with `spread` (a show under a cover, M6 E4) the
+    /// tier's bound a frame, the set read as none until it's whole. The frame group and the environment
+    /// pipelines must then be rebuilt ([`Self::frame_entries`], [`Self::constants`]). Hiding them keeps their
+    /// constants, as a grid's leaving does: the environment finds no probe.
     pub(crate) fn show_probes(
         &mut self,
         queue: &wgpu::Queue,
         handle: Option<ReflectionProbesHandle>,
         sources: &ShaderSources,
+        spread: bool,
     ) -> Result<(), RenderError> {
         let Some(handle) = handle else {
             self.hide_probes(queue);
@@ -1957,6 +1966,7 @@ impl Ambient {
         };
         let frozen = self.probe_mode == ProbeMode::CharactersOnce;
         let size = self.reflections.cube_size;
+        let spread = spread.then(|| self.probe_mode.spread());
         let shown = ActiveProbes::new(
             &self.device,
             queue,
@@ -1965,6 +1975,7 @@ impl Ambient {
             size,
             self.read,
             frozen,
+            spread,
             &bindings,
             &self.probe_uniforms,
         );
@@ -1977,9 +1988,50 @@ impl Ambient {
             key_bytes = self.stats.probe_key_bytes,
             composed_size = self.stats.composed_size,
             composed_bytes = self.stats.composed_bytes,
+            spread = spread.unwrap_or(0),
             "reflection probes shown"
         );
         Ok(())
+    }
+
+    /// The set shown, if any: what shows it again ([`Renderer::show_reflection_probes_again`]).
+    ///
+    /// [`Renderer::show_reflection_probes_again`]: crate::Renderer::show_reflection_probes_again
+    pub(crate) fn shown_probes(&self) -> Option<ReflectionProbesHandle> {
+        self.shown.as_ref().map(|shown| shown.handle)
+    }
+
+    /// Hides the shown set and shows it again under a cover, composed afresh over frames (M6 E4): the timed
+    /// unit's stand-in for a trip's show. Nothing if none is shown.
+    pub(crate) fn show_probes_again(
+        &mut self,
+        queue: &wgpu::Queue,
+        sources: &ShaderSources,
+        spread: bool,
+    ) -> Result<(), RenderError> {
+        let Some(handle) = self.shown_probes() else { return Ok(()) };
+        self.hide_probes(queue);
+        self.show_probes(queue, Some(handle), sources, spread)
+    }
+
+    /// Before a frame lists its characters: the shown set is read from the frame that makes it whole (M6 E4).
+    /// Returns whether that's this frame, when what drew it as none (an inset's picture) must draw again.
+    pub(crate) fn follow_probe_read(&mut self, queue: &wgpu::Queue) -> bool {
+        // Nothing composes without the composition's pipelines, so nothing would be made.
+        let built = self.pipelines.compose.is_some();
+        let now = self
+            .shown
+            .as_mut()
+            .filter(|_| built)
+            .is_some_and(|shown| shown.follow_read(queue, &self.probe_uniforms));
+        self.stats.probes_making = self.shown.as_ref().is_some_and(|shown| !shown.read);
+        now
+    }
+
+    /// Whether the set shown is whole, as of the last frame recorded: every probe composed since it was shown, or
+    /// none is shown (M6 E4). What covers a show waits for it.
+    pub(crate) fn probes_whole(&self) -> bool {
+        self.shown.as_ref().is_none_or(|shown| shown.schedule.whole())
     }
 
     /// Hides the probes shown, if any: the environment's uniforms go back to none.
@@ -2000,7 +2052,8 @@ impl Ambient {
     ) -> Result<(), RenderError> {
         next.probe_sets = std::mem::take(&mut self.probe_sets);
         let shown = self.shown.as_ref().map(|shown| shown.handle);
-        if let Err(error) = next.show_probes(queue, shown, sources) {
+        // Whole on its first frame, as any tier's new renderer shows what it takes.
+        if let Err(error) = next.show_probes(queue, shown, sources, false) {
             self.probe_sets = std::mem::take(&mut next.probe_sets);
             next.update_probe_stats();
             return Err(error);
@@ -2019,13 +2072,14 @@ impl Ambient {
         }
     }
 
-    /// What picks a character's probe, while probes are shown.
+    /// What picks a character's probe, while probes are shown and read (M6 E4: not while a set is made).
     pub(crate) fn probe_picker(&self) -> Option<&ProbePicker> {
-        self.shown.as_ref().map(|shown| &shown.picker)
+        self.shown.as_ref().filter(|shown| shown.read).map(|shown| &shown.picker)
     }
 
     fn update_probe_stats(&mut self) {
         let shown = self.shown.as_ref();
+        self.stats.probes_making = shown.is_some_and(|shown| !shown.read);
         self.stats.probe_sets = self.probe_sets.len();
         self.stats.probe_key_bytes = self.probe_sets.bytes();
         self.stats.reflection_probes = shown.map_or(0, |shown| shown.groups.len() as u32);
@@ -2310,6 +2364,9 @@ impl Ambient {
         let shown: &Option<ActiveProbes> = shown;
         stats.composed_probes = composing.count_ones();
         stats.compositions += u64::from(composing.count_ones());
+        // The frame's passes read the set only once this frame's composition has made it whole (M6 E4).
+        stats.read_unmade = shown.as_ref().is_some_and(|shown| shown.read && !shown.schedule.whole());
+        stats.frames_read_unmade += u64::from(stats.read_unmade);
         // The projection is built with the first grid, reflective character or probes.
         if let (true, Some(projection), Some(projection_group)) =
             (grid.is_some() || reflected.is_some() || composing != 0, &pipelines.projection, projection_group)

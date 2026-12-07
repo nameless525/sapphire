@@ -428,6 +428,12 @@ pub struct RenderSettings {
     /// probe's before. Fixed for a renderer's life.
     #[doc(hidden)]
     pub probe_cell_classes: bool,
+    /// Reflection probes shown under a cover composed over frames (M6 E4,
+    /// [`Renderer::set_reflection_probes_covered`]): on by default and on every tier. Off is that package's arm, set
+    /// only by a dev sandbox's `--probe-show all`: every set composed whole on the frame it's shown, as compositions
+    /// were before it, to the byte, for the timed unit's before.
+    #[doc(hidden)]
+    pub spread_probe_shows: bool,
     /// The probe grid's lookups by path (M6 E3): the environment's and foliage's pipelines take
     /// `MEASURE_PROBE_PATHS`, so each opaque pixel that reads the grid per pixel writes its lookup's path into
     /// scene colour's alpha, and the measurement counters ([`Self::measure_pixels`]'s, built for either) count
@@ -536,6 +542,7 @@ impl Default for RenderSettings {
             hold_scene: true,
             half_precision: HalfPrecision::Off,
             probe_cell_classes: true,
+            spread_probe_shows: true,
             measure_probe_paths: false,
             patch_draw_list: true,
         }
@@ -3597,6 +3604,11 @@ impl Renderer {
             self.scene.slots(),
             self.meshes.records(),
         );
+        // A set shown under a cover is read from the frame that makes it whole (M6 E4), and an inset's picture
+        // drawn while it was made reflects the sky: it draws again.
+        if self.ambient.follow_probe_read(queue) {
+            self.insets.redraw();
+        }
         let picker = self.ambient.probe_picker();
         // Each material's family, as the draw list reads it: the characters' binds go on anime character
         // materials alone (M6 A21).
@@ -5617,10 +5629,54 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         profiling::scope!("Renderer::set_reflection_probes");
         self.checked_build(|renderer| {
-            renderer.ambient.show_probes(&renderer.queue, handle, &renderer.shaders)
+            renderer.ambient.show_probes(&renderer.queue, handle, &renderer.shaders, false)
         })?;
         self.reflection_probes_changed();
         Ok(())
+    }
+
+    /// Shows uploaded reflection probes as [`Self::set_reflection_probes`] does, under a cover that hides the frames
+    /// after (M6 E4: a trip's arrival under its wipe): the set is composed over frames, four probes a frame on the
+    /// tiers whose environment reads probes and one on Mobile-Low, the nearest the camera first, and reads as no set,
+    /// the sky's reflection alone, until the frame that makes it whole ([`Self::reflection_probes_whole`], which
+    /// the cover waits for). A capture still composes it whole on its first frame
+    /// ([`Self::finish_reflection_probes`]), and with [`RenderSettings::spread_probe_shows`] off this is
+    /// [`Self::set_reflection_probes`].
+    pub fn set_reflection_probes_covered(
+        &mut self,
+        handle: Option<ReflectionProbesHandle>,
+    ) -> Result<(), RenderError> {
+        profiling::scope!("Renderer::set_reflection_probes_covered");
+        let spread = self.settings.spread_probe_shows;
+        self.checked_build(|renderer| {
+            renderer.ambient.show_probes(&renderer.queue, handle, &renderer.shaders, spread)
+        })?;
+        self.reflection_probes_changed();
+        Ok(())
+    }
+
+    /// Hides the reflection probes shown and shows them again under a cover ([`Self::set_reflection_probes_covered`]),
+    /// composed afresh: a dev sandbox's `--reflection-reshow`, M6 E4's timed unit, which stands for a trip's show.
+    /// Nothing if none is shown.
+    #[doc(hidden)]
+    pub fn show_reflection_probes_again(&mut self) -> Result<(), RenderError> {
+        if self.ambient.shown_probes().is_none() {
+            return Ok(());
+        }
+        let spread = self.settings.spread_probe_shows;
+        self.checked_build(|renderer| {
+            renderer.ambient.show_probes_again(&renderer.queue, &renderer.shaders, spread)
+        })?;
+        self.reflection_probes_changed();
+        Ok(())
+    }
+
+    /// Whether the reflection probes shown are whole as of the last frame recorded: every probe composed since they
+    /// were shown, or none are shown (M6 E4). A set shown at once is whole after its first frame; one shown under a
+    /// cover ([`Self::set_reflection_probes_covered`]) after a few, which the cover waits for.
+    #[must_use]
+    pub fn reflection_probes_whole(&self) -> bool {
+        self.ambient.probes_whole()
     }
 
     /// Composes every reflection probe out of date with the next frame, however many: a capture's, which

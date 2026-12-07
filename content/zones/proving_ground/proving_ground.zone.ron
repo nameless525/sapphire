@@ -109,5 +109,9 @@
         effects: [
             (id: "effect-0", effect: "ember_drift", position: (0.5, 0.0, 3.0), hours: Some((from: 17.0, to: 19.5)), looped: true),
         ],
+        // Its shelter (M6 W6): it names no weather plan, but a tool's weather may rain on it, so it cooks a tile a
+        // cell of what stands highest over the ground, which the rain stops at. The `rain-shelter` and
+        // `snow-shelter` goldens look at the shelter in cell (-2, 1) under the tool's rain and snow.
+        shelter: true,
     ),
 )

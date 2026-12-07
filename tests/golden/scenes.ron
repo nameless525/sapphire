@@ -4735,15 +4735,18 @@
                 name: "weather-transition-early",
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "12", "--aa", "taa", "--capture-frames", "32",
-                       "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.3"],
+                       "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.3",
+                       "--precipitation", "off"],
                 ci_seconds: (lavapipe: 4.5, warp: 13.2),
             ),
-            // Two thirds of the way: the same courtyard nearly under the storm, the day's blue gone from the sky.
+            // Two thirds of the way: the same courtyard nearly under the storm, the day's blue gone from the sky. Both
+            // pin the storm's rain off (`--precipitation off`, M6 W6), as W8a drew them.
             (
                 name: "weather-transition-late",
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "12", "--aa", "taa", "--capture-frames", "32",
-                       "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.7"],
+                       "--shadows", "off", "--ao", "off", "--weather-state", "clear:storm@0.7",
+                       "--precipitation", "off"],
                 ci_seconds: (lavapipe: 4.4, warp: 11.9),
             ),
             // A defeat that falls (M6 A11): the graph's defeat lands (about tick 24) and the body goes over
@@ -4798,6 +4801,43 @@
                 args: ["--zone", "proving_ground:player_start", "--time-of-day", "18", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "60", "--capture-step", "1"],
                 ci_seconds: (lavapipe: 12.1, warp: 40.1),
+            ),
+            // Rain and snow (M6 W6), under the tool's weather: the proving ground's shelter by day, the character
+            // in the yard 2.7 m before its open front, facing in, the camera behind her. Streaks fall about her
+            // and before the shelter, splash on the paving, and none falls under the roof, which its cell's
+            // shelter tile stops them at. After the resolve (Desktop-High's TAA). Metal only.
+            (
+                name: "rain-shelter",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+            ),
+            // The same under the snow: slow flakes drifting on the wind, none under the roof.
+            (
+                name: "snow-shelter",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
+            ),
+            // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
+            // a phone's 3,000 drops. Metal only.
+            (
+                name: "rain-shelter-mobile-high",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+            ),
+            // The rain about a moving camera: the district's street at dusk, 8 m down it on the tour, as
+            // `zone-district-street-dusk` stands, the camera walking. Each drop is born of its slot and its fall's
+            // count on the world's clock and wrapped about the eye, so the same frames draw the same drops: two
+            // captures are the same bytes. Pins the district's probes off, as that scene does. Metal only.
+            (
+                name: "zone-district-rain-walk",
+                size: "480x270",
+                ticks: 1600,
+                args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--no-probe-grid",
+                       "--no-reflection-probes", "--weather-state", "rain"],
             ),
         ],
     ),

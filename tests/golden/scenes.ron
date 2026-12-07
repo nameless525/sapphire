@@ -1607,6 +1607,56 @@
                        "--capture-frames", "32", "--face", "surprised"],
                 ci_seconds: (lavapipe: 40.6, warp: 70.2),
             ),
+            // Expression binds (M6 A21): the look-dev character's sidecar expressions, `starEyes` swapping its
+            // irises for the eye atlas's star cell and `blush` moving its face's base color, each on four tiers.
+            (
+                name: "face-eyes-swap-desktop-high",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "starEyes"],
+            ),
+            (
+                name: "face-eyes-swap-desktop-low",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "starEyes"],
+            ),
+            (
+                name: "face-eyes-swap-mobile-high",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "starEyes"],
+            ),
+            (
+                name: "face-eyes-swap-mobile-low",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "starEyes"],
+            ),
+            (
+                name: "face-blush-desktop-high",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "blush"],
+            ),
+            (
+                name: "face-blush-desktop-low",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "blush"],
+            ),
+            (
+                name: "face-blush-mobile-high",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "blush"],
+            ),
+            (
+                name: "face-blush-mobile-low",
+                ticks: 90,
+                args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "32", "--face-custom", "blush"],
+            ),
             // The seam lip-sync drives (M5 C6): the rest face with its mouth open as a voice's envelope would
             // have it, `aa` over the resting expression.
             (

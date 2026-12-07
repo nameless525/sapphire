@@ -432,7 +432,8 @@ fn library(tree: &Tree, path: &str, sheets: &[AssetId]) {
 
 /// A sheet's wrong field and wrong painting are each named, an emitter naming what's no sheet is found on its
 /// library, and a library whose sheets pass the desktops' atlas but not the phones' is over on the mobile
-/// cook alone.
+/// cook alone; one of more layers than a device's texture array holds (M6 N4b) is over on both, though its bytes
+/// fit the desktops'.
 #[test]
 fn sheets_are_checked_by_field_and_libraries_by_their_atlas() {
     let tree = Tree::new("sheets");
@@ -445,6 +446,8 @@ fn sheets_are_checked_by_field_and_libraries_by_their_atlas() {
     library(&tree, "fx/fine.effects.ron", &[good, bad]);
     library(&tree, "fx/stray.effects.ron", &[good, map]);
     library(&tree, "fx/full.effects.ron", &[many, more, good]);
+    let deeper: Vec<AssetId> = (0..3).map(|n| sheet(&tree, &format!("deep{n}"), (8, 8, 64), 2048)).collect();
+    library(&tree, "fx/deep.effects.ron", &[many, more, deeper[0], deeper[1], deeper[2]]);
     let importer = ImportSettings::Effects(EffectsSettings::default());
     tree.source(
         "fx/broken.effects.ron",
@@ -459,6 +462,8 @@ fn sheets_are_checked_by_field_and_libraries_by_their_atlas() {
         [
             ("fx/bad.sheet.ron", Rule::Sheet, None, false),
             ("fx/broken.effects.ron", Rule::Sheet, None, false),
+            ("fx/deep.effects.ron", Rule::AtlasBudget, Some(Cook::Desktop), false),
+            ("fx/deep.effects.ron", Rule::AtlasBudget, Some(Cook::Mobile), false),
             ("fx/full.effects.ron", Rule::AtlasBudget, Some(Cook::Mobile), false),
             ("fx/small.sheet.ron", Rule::Sheet, None, false),
             ("fx/stray.effects.ron", Rule::Sheet, None, false),
@@ -474,6 +479,8 @@ fn sheets_are_checked_by_field_and_libraries_by_their_atlas() {
     );
     assert!(message("fx/full.effects.ron", Rule::AtlasBudget).contains("132 frames"), "{report}");
     assert!(message("fx/broken.effects.ron", Rule::Sheet).contains("doesn't read"), "{report}");
+    let deep = message("fx/deep.effects.ron", Rule::AtlasBudget);
+    assert!(deep.contains("320 frames are more layers"), "{report}");
 }
 
 /// A static glTF plant: a unit square of two triangles, with no skin.

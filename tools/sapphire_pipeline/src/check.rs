@@ -43,7 +43,7 @@
 //! | `duplicate-texture` | warning | A texture source with the same bytes as another, under its own ID. |
 //! | `unmarked-export` | warning | A glTF source that authors outline normals (`_OUTLINE_NORMAL`) with no mark of the Sapphire Blender add-on ([`gltf::addon_export`]): if Blender's exporter wrote it without the add-on, or the add-on before 0.3.1, its outline normals on a turned or scaled rig may be in another space than its normals, so re-export it with the add-on. Also a glTF whose JSON doesn't read, so its mark can't be (the cook refuses it with the reason). Only the JSON is read, a GLB's JSON chunk without its buffers ([`gltf::read_json`]). |
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
-//! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain. |
+//! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain, or more than [`ATLAS_MAX_LAYERS`] layers, the most a device's texture array holds. |
 //! | `stale-waiver`, `unexplained-waiver` | error | A waiver nothing needs, or one with no reason. |
 //! | `foliage-document` | error | A foliage document (M6 G1a) that doesn't read, a field of it that's wrong, named, a kind's model that isn't a static mesh source of the tree, or a `strokes` entry naming no foliage tile of the tree or one that doesn't read (M6 G7). |
 //! | `zone-document` | error | A zone document that doesn't read, a field of it that's wrong, named (an atmosphere volume's shape, blend or strength among them, and a wind volume's shape, radius, falloff, kind or count, M6 Y1b), or an atmosphere volume's look (M6 V1) that's missing, doesn't read as a day or keys `grade`. |
@@ -115,7 +115,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
-use sapphire_assets::effect_sheet::{ATLAS_BUDGET_DESKTOP, ATLAS_BUDGET_MOBILE, LAYER_SIZE, atlas_bytes};
+use sapphire_assets::effect_sheet::{
+    ATLAS_BUDGET_DESKTOP, ATLAS_BUDGET_MOBILE, ATLAS_MAX_LAYERS, LAYER_SIZE, atlas_bytes,
+};
 use sapphire_assets::material::{AnyMaterialDocument, RegionGi};
 use sapphire_assets::mesh::{Mesh, SlotMaterial};
 use serde::de::DeserializeOwned;
@@ -991,7 +993,13 @@ impl<'a> Checker<'a> {
             for (cook, budget) in [(Cook::Desktop, ATLAS_BUDGET_DESKTOP), (Cook::Mobile, ATLAS_BUDGET_MOBILE)]
             {
                 let bytes = atlas_bytes(layers);
-                if bytes > budget {
+                if layers > u64::from(ATLAS_MAX_LAYERS) {
+                    let message = format!(
+                        "its sheets' {layers} frames are more layers than one atlas has on a device \
+                         ({ATLAS_MAX_LAYERS}): name fewer sheets or frames, or split the library"
+                    );
+                    self.find(asset, Rule::AtlasBudget, Some(cook), message);
+                } else if bytes > budget {
                     let message = format!(
                         "its sheets' {layers} frames take {:.1} MiB of atlas at {LAYER_SIZE}² with their chains, \
                          over the {} cook's {} MiB: name fewer sheets or frames, or split the library",

@@ -11,9 +11,22 @@
 // otherwise in the main pass, against its depth, which nothing here can read.
 override VFX_AFTER_RESOLVE: bool = false;
 
+// `vfx::SHEETS_CONSTANT` (M6 N4b): the textured variant, which draws a frame with painted sheets in it, its sprites
+// that name one through their library's atlas (group 3's binding 2) and the rest as the plain pipeline does. Off,
+// nothing here reads the atlas, and the program is the plain one's.
+override VFX_SHEETS: bool = false;
+
 // `GpuVfxSprite::flags`: the shape's layer in the low byte, then whether it's lit.
 const VFX_LAYER_MASK: u32 = 255u;
 const VFX_LIT: u32 = 256u;
+// A painted sheet's frame in place of the shape (M6 N4b): its layer in the atlas in the high half, and whether
+// the atlas holds its coverage in alpha (ASTC's luminance and alpha) rather than green (BC5's).
+const VFX_SHEET: u32 = 512u;
+const VFX_COVERAGE_IN_ALPHA: u32 = 1024u;
+const VFX_SHEET_LAYER_SHIFT: u32 = 16u;
+// A sheet's grey shows in this many bands of its color, each edge a pixel wide: the stepped read of drawn
+// effects, not a soft ramp.
+const VFX_SHEET_BANDS: f32 = 3.0;
 // A ribbon's stretch in the varyings' `layer`, which reads no map.
 const VFX_RIBBON: u32 = 65535u;
 // How much of the key light a lit quad takes: a puff of dust scatters it every way, so no N·L.
@@ -74,6 +87,9 @@ struct VfxUniforms {
 @group(3) @binding(0) var vfx_map: texture_2d_array<f32>;
 // The scene prepass's depth over temporal AA's frame, else a 1×1 stand-in nothing reads.
 @group(3) @binding(1) var vfx_scene_depth: texture_depth_2d;
+// The textured variant's (M6 N4b): the library's effects atlas, each sheet's frames a layer. Only its fragment
+// entry points read it, so the plain pipelines' layout leaves it out.
+@group(3) @binding(2) var vfx_atlas: texture_2d_array<f32>;
 
 struct VfxVaryings {
     @builtin(position) clip_position: vec4<f32>,
@@ -149,6 +165,9 @@ fn vfx_sprite_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
     vfx_fogged(&out, world, color, vec3<f32>(0.0), sprite.additive);
     out.cross_section = vec3<f32>(0.0);
     out.layer = sprite.flags & VFX_LAYER_MASK;
+    if VFX_SHEETS && (sprite.flags & VFX_SHEET) != 0u {
+        out.layer = sprite.flags;
+    }
     return out;
 }
 
@@ -236,6 +255,65 @@ fn fs_vfx(in: VfxVaryings) -> @location(0) vec4<f32> {
     let opacity = in.color.a * vfx_scene_fade(in);
     let light = shape.glow * in.color.rgb + shape.band * in.core.rgb + shape.coverage * in.air.rgb;
     return vec4<f32>(light * opacity, shape.coverage * opacity * in.core.a);
+}
+
+// Whether the textured variant's quad shows a painted sheet: a sprite whose flags say so, never a ribbon's
+// stretch, whose `layer` has every low bit set.
+fn vfx_painted(in: VfxVaryings) -> bool {
+    return in.layer != VFX_RIBBON && (in.layer & VFX_SHEET) != 0u;
+}
+
+// A painted sheet's frame over the quad (M6 N4b), upright: its value (grey) lights it in bands of its color, and
+// its coverage erodes by the quad's alpha, which for a sheet is how much of it is left, not how faint it is: what
+// covers less than `1 − alpha` has gone, with an edge a pixel wide. Read for every quad of the textured variant, so
+// its derivatives stay in uniform control flow; only a painted one's is used.
+fn vfx_sheet(in: VfxVaryings, dx: vec2<f32>, dy: vec2<f32>) -> VfxShape {
+    let uv = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
+    let flip = vec2<f32>(1.0, -1.0);
+    let layer = in.layer >> VFX_SHEET_LAYER_SHIFT;
+    let texel = textureSampleGrad(vfx_atlas, vfx_sampler, uv, layer, dx * flip, dy * flip);
+    let coverage = select(texel.g, texel.a, (in.layer & VFX_COVERAGE_IN_ALPHA) != 0u);
+    let threshold = 1.0 - in.color.a;
+    let kept = coverage * saturate((coverage - threshold) / max(fwidth(coverage), 1.0 / 255.0));
+    let aa = max(fwidth(texel.r), 1.0 / 255.0);
+    var tone = 1.0;
+    for (var band = 1.0; band < VFX_SHEET_BANDS; band += 1.0) {
+        tone += smoothstep(band / VFX_SHEET_BANDS - aa, band / VFX_SHEET_BANDS + aa, texel.r);
+    }
+    return VfxShape(kept * tone / VFX_SHEET_BANDS, 0.0, kept);
+}
+
+// What the textured variant's quad shows, and its opacity: a painted one's sheet, whole but for the scene's fade;
+// any other's shape, as `fs_vfx` draws it.
+fn vfx_sheet_or_shape(in: VfxVaryings, fade: f32) -> vec4<f32> {
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    let painted = vfx_painted(in);
+    let sheet = vfx_sheet(in, dx, dy);
+    var shaped = in;
+    shaped.layer = select(in.layer, 0u, painted);
+    let shape = vfx_shape(shaped, dx, dy);
+    return vec4<f32>(
+        select(shape.glow, sheet.glow, painted),
+        select(shape.band, sheet.band, painted),
+        select(shape.coverage, sheet.coverage, painted),
+        select(in.color.a, 1.0, painted) * fade,
+    );
+}
+
+// `fs_vfx` for a frame with painted sheets (M6 N4b).
+@fragment
+fn fs_vfx_sheet(in: VfxVaryings) -> @location(0) vec4<f32> {
+    let drawn = vfx_sheet_or_shape(in, vfx_scene_fade(in));
+    let light = drawn.x * in.color.rgb + drawn.y * in.core.rgb + drawn.z * in.air.rgb;
+    return vec4<f32>(light * drawn.w, drawn.z * drawn.w * in.core.a);
+}
+
+// `fs_vfx_mask` for a frame with painted sheets (M6 N4b).
+@fragment
+fn fs_vfx_sheet_mask(in: VfxVaryings) -> @location(0) vec4<f32> {
+    let drawn = vfx_sheet_or_shape(in, 1.0);
+    return vec4<f32>(0.0, 0.0, 0.0, drawn.z * drawn.w);
 }
 
 // Writes scene color's alpha alone, in the main pass: the world's share of the pixel (post's

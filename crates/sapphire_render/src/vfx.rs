@@ -82,12 +82,26 @@
 //! middle can be the farther from the eye (review REN-001). A streak, turned about its axis, lies
 //! across depths, so for it this is a good guess, and two that cross have no one right order.
 //!
+//! # Painted sheets
+//!
+//! A library whose emitters name painted sheets (M6 N4b, the `atlas` module) loads one effects atlas, a
+//! texture array of its sheets' layers as cooked (BC5 or ASTC), through
+//! [`Renderer::load_effect_atlas`](crate::Renderer::load_effect_atlas), and lets it go with
+//! [`Renderer::release_effect_atlas`](crate::Renderer::release_effect_atlas). A sprite carrying a [`VfxSheetFrame`] of a resident atlas draws
+//! through the **textured variant**: two pipelines more (color and mask), built from the same module with the
+//! `VFX_SHEETS` constant on, a third texture in the textures group, and declared only where a library has
+//! sheets. A frame with such a sprite draws all its sprites and ribbons through it, the painted ones sampling
+//! their layer (grey banded under their color in three steps, coverage eroding by their alpha) and the rest
+//! as their shapes; every other frame takes the plain pipelines, whose program is today's to the byte. One
+//! atlas draws a frame: painted sprites naming another draw as their shapes.
+//!
 //! # Debug views
 //!
 //! The views replay the main pass's meshes, and effects aren't meshes, so they don't show there.
 
 use std::ops::Range;
 
+pub(crate) mod atlas;
 pub(crate) mod decal;
 pub(crate) mod distortion;
 #[cfg(test)]
@@ -97,7 +111,9 @@ mod pixels;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use sapphire_look::{VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
+use sapphire_look::{
+    VfxAtlasId, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSheetFrame, VfxSprite, VfxStats,
+};
 use sapphire_rhi::{TransientDesc, wgpu};
 
 use crate::CameraData;
@@ -110,6 +126,7 @@ use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
 use crate::shader_builds::Step;
 use crate::shaders::{self, BuildOn, Program, ShaderSources};
 use crate::view_cull::Frustum;
+use atlas::{AtlasGpu, Atlases};
 use decal::{DecalDraw, DecalGpu, DecalPipelines, DecalUpload, VfxDecals};
 use distortion::{
     DistortionDraw, DistortionPipeline, DistortionResolution, DistortionUpload, VfxDistortions,
@@ -129,6 +146,9 @@ pub(crate) const COPY_PASS: &str = "vfx copy";
 
 /// The name of the shader's constant: the pipeline draws over the resolved frame.
 const AFTER_RESOLVE_CONSTANT: &str = "VFX_AFTER_RESOLVE";
+
+/// The name of the shader's constant: the textured variant (M6 N4b), which reads the effects atlas.
+const SHEETS_CONSTANT: &str = "VFX_SHEETS";
 
 /// The shapes' map, a side. The largest a shape draws is a hit's flash, about a third of a frame
 /// at a blade's reach on a close camera.
@@ -173,6 +193,17 @@ pub struct VfxRenderStats {
     pub effects_tested: u32,
     /// Of them, those wholly outside the main view, which drew nothing: no sprite, ribbon, mesh, decal or bend.
     pub effects_culled: u32,
+    /// Sprites the last prepared frame drew as painted sheets' frames (M6 N4b, the `atlas` module): through the
+    /// textured variant, which draws the rest of its sprites and ribbons too. A frame whose painted sprites name
+    /// more than one atlas draws the first's (by name) and the others as their shapes.
+    pub textured_sprites: u32,
+    /// Sprites the last prepared frame drew as their shapes though they named a frame of a resident atlas: another
+    /// atlas than the frame's, which has one binding for an atlas (M6 N4b). Their alpha, an erosion on a sheet,
+    /// reads as a fade on a shape. 0 until two libraries' painted sprites share a frame.
+    pub sheets_as_shapes: u32,
+    /// The effects atlases resident (M6 N4b): their bytes on the GPU, at the levels they took, and their layers.
+    pub atlas_bytes: u64,
+    pub atlas_layers: u32,
     /// The pixels the last recorded frame's sprites and ribbons shade, every layer counted (M6 B5, the `pixels`
     /// module): their quads' area through the view, cut to the frame, at the size they draw at. An estimate of the
     /// effects' fill, with no depth test and no mask draw; 0 on a frame with none, one prepared and not recorded,
@@ -237,6 +268,12 @@ pub(crate) struct GpuVfxUniforms {
 /// `GpuVfxSprite::flags`' bit for a lit quad (`VFX_LIT`).
 const LIT: u32 = 256;
 
+/// `GpuVfxSprite::flags`' bits for a painted sheet's frame (M6 N4b, `VFX_SHEET`, `VFX_COVERAGE_IN_ALPHA`): the
+/// shape's byte stays, so the plain pipeline draws it as its shape, and its layer goes above `SHEET_LAYER_SHIFT`.
+const SHEET: u32 = 512;
+const COVERAGE_IN_ALPHA: u32 = 1024;
+const SHEET_LAYER_SHIFT: u32 = 16;
+
 /// `value` when it's finite and not negative, else 0, and at most `max`.
 fn sane(value: f32, max: f32) -> f32 {
     value.max(0.0).min(max)
@@ -268,6 +305,20 @@ impl GpuVfxSprite {
             soft: sane(sprite.soft, f32::MAX),
             flags: sprite.shape.layer() | lit,
         })
+    }
+}
+
+impl GpuVfxSprite {
+    /// It, showing `frame` if it names `atlas`, the frame's atlas, and a layer in it; as its shape otherwise. Says
+    /// which.
+    fn painted(mut self, frame: Option<VfxSheetFrame>, atlas: Option<&AtlasGpu>) -> (Self, bool) {
+        let painted =
+            frame.zip(atlas).filter(|(frame, atlas)| frame.atlas == atlas.id && atlas.holds(frame.layer));
+        if let Some((frame, atlas)) = painted {
+            let alpha = if atlas.coverage_in_alpha { COVERAGE_IN_ALPHA } else { 0 };
+            self.flags |= SHEET | alpha | frame.layer << SHEET_LAYER_SHIFT;
+        }
+        (self, painted.is_some())
     }
 }
 
@@ -438,6 +489,8 @@ fn generate_map(size: u32) -> Vec<Vec<Vec<u8>>> {
 struct Builder {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
+    /// The textured variant's (M6 N4b): group 3 with the atlas.
+    sheet_layout: wgpu::PipelineLayout,
     /// The main pass's sample count.
     samples: u32,
     /// The main pass's depth format (`pipelines::scene_depth_format`).
@@ -478,7 +531,9 @@ const MASK_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 impl Builder {
     /// A pipeline of `module`: `fragment`, over the resolved frame if `after_resolve` (one sample,
-    /// no depth), otherwise in the main pass, at its sample count against its depth.
+    /// no depth), otherwise in the main pass, at its sample count against its depth; the textured variant if
+    /// `sheets` (M6 N4b), in its own family.
+    #[expect(clippy::too_many_arguments, reason = "each says how one of the variants differs")]
     fn pipeline(
         &self,
         module: &wgpu::ShaderModule,
@@ -487,10 +542,18 @@ impl Builder {
         blend: wgpu::BlendState,
         write_mask: wgpu::ColorWrites,
         after_resolve: bool,
+        sheets: bool,
     ) -> wgpu::RenderPipeline {
-        let constants = [(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
-        let compilation_options =
-            wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let resolve = (AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 });
+        // The plain pipelines set only the constant they always have, so their program is what it was.
+        let both = [resolve, (SHEETS_CONSTANT, 1.0)];
+        let constants = if sheets { &both[..] } else { &both[..1] };
+        let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+        let (family, layout) = if sheets {
+            (PipelineFamily::EffectSheets, &self.sheet_layout)
+        } else {
+            (PipelineFamily::Effects, &self.layout)
+        };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
             format: self.depth_format,
             depth_write_enabled: Some(false),
@@ -501,10 +564,10 @@ impl Builder {
         let samples = if after_resolve { 1 } else { self.samples };
         self.builds.render(
             &self.device,
-            PipelineFamily::Effects,
+            family,
             &wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&self.layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
                     entry_point: Some("vs_vfx"),
@@ -535,13 +598,44 @@ impl Builder {
 
     fn color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
         let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
-        self.pipeline(module, "vfx", "fs_vfx", COLOR_BLEND, write, resolve)
+        self.pipeline(module, "vfx", "fs_vfx", COLOR_BLEND, write, resolve, false)
     }
 
     /// Always in the main pass, where scene color's alpha is.
     fn mask(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
-        self.pipeline(module, "vfx mask", "fs_vfx_mask", MASK_BLEND, wgpu::ColorWrites::ALPHA, false)
+        self.pipeline(module, "vfx mask", "fs_vfx_mask", MASK_BLEND, wgpu::ColorWrites::ALPHA, false, false)
     }
+
+    /// [`Self::color`]'s textured variant (M6 N4b).
+    fn sheet_color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
+        self.pipeline(module, "vfx sheets", "fs_vfx_sheet", COLOR_BLEND, write, resolve, true)
+    }
+
+    /// [`Self::mask`]'s textured variant (M6 N4b).
+    fn sheet_mask(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let write = wgpu::ColorWrites::ALPHA;
+        self.pipeline(module, "vfx sheets mask", "fs_vfx_sheet_mask", MASK_BLEND, write, false, true)
+    }
+
+    /// The pipeline `which` is.
+    fn build(&self, module: &wgpu::ShaderModule, which: Which) -> wgpu::RenderPipeline {
+        match which {
+            Which::Color => self.color(module),
+            Which::Mask => self.mask(module),
+            Which::SheetColor => self.sheet_color(module),
+            Which::SheetMask => self.sheet_mask(module),
+        }
+    }
+}
+
+/// One of the sprites' pipelines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Color,
+    Mask,
+    SheetColor,
+    SheetMask,
 }
 
 /// The pipelines built so far, the sprites' and the meshes': what [`Vfx::rebuild`] builds. `None` is what
@@ -570,35 +664,80 @@ pub(crate) struct SpritePipelines {
     module: wgpu::ShaderModule,
     color: Option<wgpu::RenderPipeline>,
     mask: Option<wgpu::RenderPipeline>,
+    /// The textured variant's two (M6 N4b), for a frame with painted sheets.
+    sheet_color: Option<wgpu::RenderPipeline>,
+    sheet_mask: Option<wgpu::RenderPipeline>,
 }
 
 impl SpritePipelines {
-    /// How many are built, for the shader builds' count.
-    pub(crate) fn count(&self) -> u32 {
-        u32::from(self.color.is_some()) + u32::from(self.mask.is_some())
+    fn new(module: wgpu::ShaderModule) -> Self {
+        Self { module, color: None, mask: None, sheet_color: None, sheet_mask: None }
     }
 
-    /// Builds the color pipeline and, with `mask`, the mask's, unless built, where `on` says.
-    fn build_missing(&mut self, builder: &Builder, mask: bool, on: BuildOn) {
-        let mut missing: Vec<bool> = Vec::new();
-        if self.color.is_none() {
-            missing.push(false);
+    /// How many are built, for the shader builds' count.
+    pub(crate) fn count(&self) -> u32 {
+        [&self.color, &self.mask, &self.sheet_color, &self.sheet_mask]
+            .iter()
+            .map(|slot| u32::from(slot.is_some()))
+            .sum()
+    }
+
+    fn slot(&mut self, which: Which) -> &mut Option<wgpu::RenderPipeline> {
+        match which {
+            Which::Color => &mut self.color,
+            Which::Mask => &mut self.mask,
+            Which::SheetColor => &mut self.sheet_color,
+            Which::SheetMask => &mut self.sheet_mask,
         }
-        if mask && self.mask.is_none() {
-            missing.push(true);
-        }
+    }
+
+    /// Whether every pipeline `mask` and `sheets` ask for is built.
+    fn holds(&self, mask: bool, sheets: bool) -> bool {
+        self.color.is_some()
+            && (!mask || self.mask.is_some())
+            && (!sheets || self.sheet_color.is_some())
+            && (!(sheets && mask) || self.sheet_mask.is_some())
+    }
+
+    /// Builds the color pipeline and, with `mask`, the mask's, and with `sheets` their textured variants (M6 N4b),
+    /// unless built, where `on` says.
+    fn build_missing(&mut self, builder: &Builder, mask: bool, sheets: bool, on: BuildOn) {
+        let wanted = [
+            (Which::Color, true),
+            (Which::Mask, mask),
+            (Which::SheetColor, sheets),
+            (Which::SheetMask, sheets && mask),
+        ];
+        let missing: Vec<Which> = wanted
+            .into_iter()
+            .filter(|&(which, wanted)| wanted && self.slot(which).is_none())
+            .map(|(which, _)| which)
+            .collect();
         if missing.is_empty() {
             return;
         }
         let module = &self.module;
-        let builds = missing
-            .iter()
-            .map(|&mask| move || if mask { builder.mask(module) } else { builder.color(module) })
-            .collect();
+        let builds = missing.iter().map(|&which| move || builder.build(module, which)).collect();
         let built = on.run(builds);
-        for (is_mask, pipeline) in missing.iter().zip(built) {
-            let slot = if *is_mask { &mut self.mask } else { &mut self.color };
-            *slot = Some(pipeline);
+        for (which, pipeline) in missing.into_iter().zip(built) {
+            *self.slot(which) = Some(pipeline);
+        }
+    }
+
+    /// Takes `warmed`'s pipelines where its own are missing.
+    fn adopt(&mut self, warmed: Self) {
+        let Self { color, mask, sheet_color, sheet_mask, .. } = warmed;
+        let pairs = [
+            (Which::Color, color),
+            (Which::Mask, mask),
+            (Which::SheetColor, sheet_color),
+            (Which::SheetMask, sheet_mask),
+        ];
+        for (which, pipeline) in pairs {
+            let slot = self.slot(which);
+            if slot.is_none() {
+                *slot = pipeline;
+            }
         }
     }
 }
@@ -628,9 +767,20 @@ impl VfxMaker {
             ],
             immediate_size: 0,
         });
+        let sheet_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("vfx sheets"),
+            bind_group_layouts: &[
+                Some(&self.frame_layout),
+                Some(&self.view_layout),
+                Some(&layouts.buffers),
+                Some(&layouts.sheet_textures),
+            ],
+            immediate_size: 0,
+        });
         let builder = Builder {
             device: device.clone(),
             layout,
+            sheet_layout,
             samples: self.samples,
             depth_format: self.depth_format,
             after_resolve: self.after_resolve,
@@ -651,7 +801,8 @@ pub(crate) struct WarmedVfx {
 
 /// Which of the effects' parts to build: the sprites' (with ribbons), the meshes' (M5 L5), the ground decals'
 /// (M5 L7), the bends' (M5 L6, only on a tier with them), and with sprites or meshes the mask's pipeline, where
-/// post reads scene color's alpha.
+/// post reads scene color's alpha. With sprites, `sheets` builds their textured variant too (M6 N4b), and its mask
+/// with `mask`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VfxParts {
     pub sprites: bool,
@@ -659,6 +810,7 @@ pub(crate) struct VfxParts {
     pub decals: bool,
     pub distortion: bool,
     pub mask: bool,
+    pub sheets: bool,
 }
 
 impl VfxParts {
@@ -694,14 +846,21 @@ pub(crate) struct VfxGpu {
     /// Group 3 with a 1×1 depth stand-in nothing reads: the main pass's draws.
     main_group: wgpu::BindGroup,
     /// Group 3 with the scene prepass's depth, the history pair's two.
-    depth_groups: CachedBindGroup<2>,
+    depth_groups: CachedBindGroup<3>,
+    /// The textured variant's group 3 (M6 N4b): its layout, with the atlas the frame draws through, and its groups
+    /// as the plain ones are, made when a frame first draws a sheet and again when its atlas changes.
+    sheet_textures_layout: wgpu::BindGroupLayout,
+    stand_in: wgpu::TextureView,
+    sheet_main_groups: CachedBindGroup<3>,
+    sheet_depth_groups: CachedBindGroup<3>,
 }
 
-/// What groups 2 and 3 are laid out as.
+/// What groups 2 and 3 are laid out as, and group 3 for the textured variant (M6 N4b).
 #[derive(Debug)]
 struct Layouts {
     buffers: wgpu::BindGroupLayout,
     textures: wgpu::BindGroupLayout,
+    sheet_textures: wgpu::BindGroupLayout,
 }
 
 impl Layouts {
@@ -741,32 +900,35 @@ impl Layouts {
                 },
             ],
         });
+        let array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: S::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let depth = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: S::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vfx textures"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: S::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: S::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &[array(0), depth],
         });
-        Self { buffers, textures }
+        let sheet_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("vfx sheet textures"),
+            entries: &[array(0), depth, array(2)],
+        });
+        Self { buffers, textures, sheet_textures }
     }
 }
 
@@ -880,6 +1042,10 @@ impl VfxGpu {
             map,
             main_group,
             depth_groups: CachedBindGroup::default(),
+            sheet_textures_layout: layouts.sheet_textures,
+            stand_in,
+            sheet_main_groups: CachedBindGroup::default(),
+            sheet_depth_groups: CachedBindGroup::default(),
         }
     }
 }
@@ -923,6 +1089,11 @@ pub(crate) struct Vfx {
     decals: VfxDecals,
     /// The bends' part (M5 L6), made only for a bend on a tier with them.
     distortions: VfxDistortions,
+    /// The libraries' effects atlases (M6 N4b), and the one this frame's painted sprites draw through.
+    atlases: Atlases,
+    frame_atlas: Option<VfxAtlasId>,
+    /// Whether a frame has drawn painted sprites as shapes, for want of a second binding: logged once.
+    told_sheets_as_shapes: bool,
     /// This frame's sprites from back to front, and the sort's keys, kept across frames so a warm
     /// frame allocates nothing.
     sprites: Vec<GpuVfxSprite>,
@@ -977,6 +1148,9 @@ impl Vfx {
             meshes: VfxMeshes::default(),
             decals: VfxDecals::default(),
             distortions: VfxDistortions::new(distortion),
+            atlases: Atlases::default(),
+            frame_atlas: None,
+            told_sheets_as_shapes: false,
             sprites: Vec::new(),
             order: Vec::new(),
             points: Vec::new(),
@@ -1002,12 +1176,12 @@ impl Vfx {
             if self.gpu.is_none() {
                 let (builder, layouts) = self.maker().builder();
                 let module = shaders::module(&self.device, Program::Vfx, sources);
-                let pipelines = SpritePipelines { module, color: None, mask: None };
+                let pipelines = SpritePipelines::new(module);
                 self.gpu =
                     Some(Box::new(VfxGpu::new(&self.device, &self.queue, builder, pipelines, layouts)));
             }
             let gpu = self.gpu.as_mut().expect("made above");
-            gpu.pipelines.build_missing(&gpu.builder, parts.mask, on);
+            gpu.pipelines.build_missing(&gpu.builder, parts.mask, parts.sheets, on);
         }
         if parts.meshes {
             self.meshes.build(&self.maker(), &self.queue, sources, parts.mask, on);
@@ -1097,6 +1271,7 @@ impl Vfx {
             .as_ref()
             .filter(|gpu| gpu.pipelines.color.is_some())
             .map(|gpu| gpu.pipelines.mask.is_some());
+        let sheets = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.sheet_color.is_some());
         let meshes = self.meshes.held();
         let decals = self.decals.held();
         let distortion = self.distortions.held();
@@ -1106,13 +1281,14 @@ impl Vfx {
             decals,
             distortion,
             mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
+            sheets,
         })
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::build`] would make and build of `parts`, where `on` says,
     /// for [`Self::adopt`]. `None` when it's built.
     pub(crate) fn warm(&self, parts: VfxParts, on: BuildOn) -> Option<Step<WarmedVfx>> {
-        let sprites = parts.sprites.then(|| self.warm_sprites(parts.mask, on)).flatten();
+        let sprites = parts.sprites.then(|| self.warm_sprites(parts.mask, parts.sheets, on)).flatten();
         let meshes =
             parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, parts.mask, on)).flatten();
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
@@ -1129,14 +1305,14 @@ impl Vfx {
         }))
     }
 
-    fn warm_sprites(&self, mask: bool, on: BuildOn) -> Option<Step<WarmedSprites>> {
+    fn warm_sprites(&self, mask: bool, sheets: bool, on: BuildOn) -> Option<Step<WarmedSprites>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.color.is_some() && (!mask || gpu.pipelines.mask.is_some()) {
+            if gpu.pipelines.holds(mask, sheets) {
                 return None;
             }
             let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, mask, on);
+                pipelines.build_missing(&builder, mask, sheets, on);
                 WarmedSprites::Pipelines(pipelines)
             }));
         }
@@ -1144,8 +1320,8 @@ impl Vfx {
         Some(Box::new(move |sources, _| {
             let (builder, layouts) = maker.builder();
             let module = shaders::module(&maker.device, Program::Vfx, sources);
-            let mut pipelines = SpritePipelines { module, color: None, mask: None };
-            pipelines.build_missing(&builder, mask, on);
+            let mut pipelines = SpritePipelines::new(module);
+            pipelines.build_missing(&builder, mask, sheets, on);
             WarmedSprites::Made(Box::new(VfxGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
         }))
     }
@@ -1155,10 +1331,7 @@ impl Vfx {
     pub(crate) fn adopt(&mut self, warmed: WarmedVfx) {
         match (warmed.sprites, &mut self.gpu) {
             (Some(WarmedSprites::Made(made)), None) => self.gpu = Some(made),
-            (Some(WarmedSprites::Pipelines(warmed)), Some(gpu)) => {
-                gpu.pipelines.color = gpu.pipelines.color.take().or(warmed.color);
-                gpu.pipelines.mask = gpu.pipelines.mask.take().or(warmed.mask);
-            }
+            (Some(WarmedSprites::Pipelines(warmed)), Some(gpu)) => gpu.pipelines.adopt(warmed),
             _ => {}
         }
         if let Some(meshes) = warmed.meshes {
@@ -1236,26 +1409,39 @@ impl Vfx {
         self.stats.rejected = 0;
         self.stats.bytes = 0;
         self.stats.color_draws = 0;
+        self.stats.textured_sprites = 0;
+        self.stats.sheets_as_shapes = 0;
         self.stats.pixels = 0;
+        self.frame_atlas = None;
         self.screen_share = 0.0;
         self.stats.simulation = frame.stats;
         let Some(camera) = camera.filter(|_| !frame.is_empty()) else {
             if let Some(gpu) = &mut self.gpu {
                 gpu.depth_groups = CachedBindGroup::default();
+                gpu.sheet_depth_groups = CachedBindGroup::default();
             }
             self.meshes.forget_depth();
             self.distortions.forget_depth();
             return;
         };
         let bends = self.distortions.resolution().any();
+        let atlases = &self.atlases;
         let parts_of = |frame: &VfxFrame| VfxParts {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
             meshes: !frame.meshes.is_empty(),
             decals: !frame.decals.is_empty(),
             distortion: !frame.distortions.is_empty() && bends,
             mask,
+            sheets: frame_atlas(&frame.sprites, atlases).is_some(),
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
+        self.frame_atlas = frame_atlas(&drawn.sprites, &self.atlases);
+        // A frame with nothing painted keeps no view of the prepass's depth in the textured variant's groups.
+        if self.frame_atlas.is_none()
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.sheet_depth_groups = CachedBindGroup::default();
+        }
         self.build(sources, built, on);
         self.emissive = 1.0 / exposure.max(1e-6);
         self.mask_read = mask;
@@ -1263,6 +1449,7 @@ impl Vfx {
             self.prepare_sprites(drawn, camera);
         } else if let Some(gpu) = &mut self.gpu {
             gpu.depth_groups = CachedBindGroup::default();
+            gpu.sheet_depth_groups = CachedBindGroup::default();
         }
         if parts.meshes {
             self.meshes.prepare(&drawn.meshes, camera, &self.device, &self.queue);
@@ -1310,8 +1497,30 @@ impl Vfx {
         );
         // Ties keep the frame's order; unstable, so sorting never allocates.
         self.order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.sprites
-            .extend(self.order.iter().filter_map(|&(_, index)| GpuVfxSprite::new(&sprites[index as usize])));
+        let (atlases, frame_atlas) = (&self.atlases, self.frame_atlas);
+        let atlas = frame_atlas.and_then(|id| atlases.get(id));
+        let (mut textured, mut as_shapes) = (0, 0);
+        self.sprites.extend(self.order.iter().filter_map(|&(_, index)| {
+            let sprite = &sprites[index as usize];
+            let (packed, painted) = GpuVfxSprite::new(sprite)?.painted(sprite.sheet, atlas);
+            textured += u32::from(painted);
+            let elsewhere = sprite.sheet.is_some_and(|frame| {
+                Some(frame.atlas) != frame_atlas
+                    && atlases.get(frame.atlas).is_some_and(|a| a.holds(frame.layer))
+            });
+            as_shapes += u32::from(elsewhere);
+            Some(packed)
+        }));
+        self.stats.textured_sprites = textured;
+        self.stats.sheets_as_shapes = as_shapes;
+        if as_shapes > 0 && !self.told_sheets_as_shapes {
+            self.told_sheets_as_shapes = true;
+            tracing::debug!(
+                target: crate::LOG_TARGET,
+                sprites = as_shapes,
+                "painted sprites of a second effects atlas drew as their shapes: a frame binds one atlas"
+            );
+        }
         let points = &frame.ribbon_points[..frame.ribbon_points.len().min(max_points)];
         pack_ribbon_points(points, &mut self.points);
         plan_color_draws(&self.sprites, &self.order, &self.points, camera, &mut self.plan);
@@ -1350,8 +1559,19 @@ impl Vfx {
         let (width, height) = if self.after_resolve { output } else { post_input };
         let pixels = (self.screen_share * f64::from(width) * f64::from(height)).round() as u64;
         let instances = (self.sprites.len() + self.points.len()) as u32;
+        // A frame with a painted sprite draws through the textured variant, with its atlas, once it's built.
+        let atlas = self
+            .frame_atlas
+            .filter(|_| self.stats.textured_sprites > 0)
+            .and_then(|id| self.atlases.get(id))
+            .map(|atlas| &atlas.view);
+        let device = &self.device;
         let sprites = self.gpu.as_mut().filter(|_| instances > 0).and_then(|gpu| {
-            let color = gpu.pipelines.color.as_ref()?;
+            let sheets = atlas.filter(|_| gpu.pipelines.sheet_color.is_some());
+            let (color, mask) = match sheets {
+                Some(_) => (gpu.pipelines.sheet_color.as_ref()?, gpu.pipelines.sheet_mask.as_ref()),
+                None => (gpu.pipelines.color.as_ref()?, gpu.pipelines.mask.as_ref()),
+            };
             let uniforms = GpuVfxUniforms {
                 target_size: [
                     output.0 as f32,
@@ -1371,19 +1591,39 @@ impl Vfx {
                 points: &self.points,
                 points_buffer: gpu.ribbon.buffer(),
             };
+            let textures = match sheets {
+                Some(atlas) => gpu.sheet_main_groups.get(
+                    device,
+                    Some("vfx sheet textures"),
+                    &gpu.sheet_textures_layout,
+                    &[&gpu.map, &gpu.stand_in, atlas],
+                ),
+                None => &gpu.main_group,
+            };
             let main = SpriteMain {
                 color: (!self.after_resolve).then_some(color),
-                mask: gpu.pipelines.mask.as_ref().filter(|_| self.mask_read),
+                mask: mask.filter(|_| self.mask_read),
                 buffers: &gpu.buffers_group,
-                textures: &gpu.main_group,
+                textures,
                 instances,
             };
-            let after = self.after_resolve.then_some(SpriteAfter {
-                color,
-                buffers: &gpu.buffers_group,
-                textures_layout: &gpu.textures_layout,
-                map: &gpu.map,
-                depth_groups: &mut gpu.depth_groups,
+            let after = self.after_resolve.then_some(match sheets {
+                Some(atlas) => SpriteAfter {
+                    color,
+                    buffers: &gpu.buffers_group,
+                    textures_layout: &gpu.sheet_textures_layout,
+                    map: &gpu.map,
+                    atlas: Some(atlas),
+                    depth_groups: &mut gpu.sheet_depth_groups,
+                },
+                None => SpriteAfter {
+                    color,
+                    buffers: &gpu.buffers_group,
+                    textures_layout: &gpu.textures_layout,
+                    map: &gpu.map,
+                    atlas: None,
+                    depth_groups: &mut gpu.depth_groups,
+                },
             });
             Some((upload, main, after))
         });
@@ -1437,12 +1677,16 @@ impl Vfx {
     ) -> Option<Step<VfxPipelines>> {
         let sprites = self.gpu.as_ref().filter(|_| sprites).map(|gpu| {
             let builder = gpu.builder.clone();
-            let (color, mask) = (gpu.pipelines.color.is_some(), gpu.pipelines.mask.is_some());
+            let built = &gpu.pipelines;
+            let (color, mask) = (built.color.is_some(), built.mask.is_some());
+            let (sheet_color, sheet_mask) = (built.sheet_color.is_some(), built.sheet_mask.is_some());
             move |sources: &ShaderSources| {
                 let module = shaders::module(&builder.device, Program::Vfx, sources);
                 SpritePipelines {
                     color: color.then(|| builder.color(&module)),
                     mask: mask.then(|| builder.mask(&module)),
+                    sheet_color: sheet_color.then(|| builder.sheet_color(&module)),
+                    sheet_mask: sheet_mask.then(|| builder.sheet_mask(&module)),
                     module,
                 }
             }
@@ -1486,6 +1730,63 @@ impl Vfx {
     pub(crate) fn stats(&self) -> VfxRenderStats {
         self.stats
     }
+
+    /// Uploads a library's sheets as its effects atlas (M6 N4b, the `atlas` module).
+    pub(crate) fn load_atlas(
+        &mut self,
+        gpu: &sapphire_rhi::GpuContext,
+        sheets: &[&sapphire_assets::effect_sheet::ArchivedEffectSheet],
+        top: sapphire_assets::effect_sheet::AtlasTop,
+    ) -> Result<atlas::EffectAtlas, atlas::EffectAtlasError> {
+        let loaded = self.atlases.load(gpu, sheets, top)?;
+        self.count_atlases();
+        Ok(loaded)
+    }
+
+    /// Lets the atlas `id` go, and the groups that held it, saying whether it was held: a sprite naming it shows
+    /// its shape from then on.
+    pub(crate) fn release_atlas(&mut self, id: VfxAtlasId) -> bool {
+        let released = self.atlases.release(id);
+        if released && let Some(gpu) = &mut self.gpu {
+            gpu.sheet_main_groups = CachedBindGroup::default();
+            gpu.sheet_depth_groups = CachedBindGroup::default();
+        }
+        if self.frame_atlas == Some(id) {
+            self.frame_atlas = None;
+            self.stats.textured_sprites = 0;
+        }
+        self.count_atlases();
+        released
+    }
+
+    /// Takes over `old`'s atlases, a tier change's (M4 T3): an atlas is a library's, not a tier's, so it keeps the
+    /// levels it was loaded with until its library loads again.
+    pub(crate) fn take_atlases(&mut self, old: &mut Self) {
+        self.atlases = std::mem::take(&mut old.atlases);
+        self.count_atlases();
+    }
+
+    fn count_atlases(&mut self) {
+        (self.stats.atlas_bytes, self.stats.atlas_layers) = self.atlases.resident();
+    }
+
+    /// Whether an effects atlas is resident (M6 N4b): what [`Renderer::prewarm_vfx`](crate::Renderer::prewarm_vfx)
+    /// builds the textured pair for.
+    pub(crate) fn has_atlases(&self) -> bool {
+        self.atlases.resident().1 > 0
+    }
+}
+
+/// The atlas a frame of `sprites` draws its painted ones through (M6 N4b): the first by name of those they name that
+/// `atlases` holds with their layer, or none, so a frame with nothing painted takes the plain pipelines. Its other
+/// atlases' sprites show their shapes.
+fn frame_atlas(sprites: &[VfxSprite], atlases: &Atlases) -> Option<VfxAtlasId> {
+    sprites
+        .iter()
+        .filter_map(|sprite| sprite.sheet)
+        .filter(|frame| atlases.get(frame.atlas).is_some_and(|atlas| atlas.holds(frame.layer)))
+        .map(|frame| frame.atlas)
+        .min()
 }
 
 /// The frame's effects' uploads.
@@ -1644,14 +1945,15 @@ impl VfxMainDraw<'_> {
     }
 }
 
-/// What draws the sprites over temporal AA's resolve.
+/// What draws the sprites over temporal AA's resolve: with an atlas, the textured variant (M6 N4b).
 #[derive(Debug)]
 struct SpriteAfter<'a> {
     color: &'a wgpu::RenderPipeline,
     buffers: &'a wgpu::BindGroup,
     textures_layout: &'a wgpu::BindGroupLayout,
     map: &'a wgpu::TextureView,
-    depth_groups: &'a mut CachedBindGroup<2>,
+    atlas: Option<&'a wgpu::TextureView>,
+    depth_groups: &'a mut CachedBindGroup<3>,
 }
 
 /// What draws over temporal AA's resolve.
@@ -1699,8 +2001,10 @@ impl VfxAfterResolve<'_> {
         let label = labels.then_some("vfx");
         let depth = ctx.view(targets.depth);
         let sprites = self.sprites.as_mut().map(|sprites| {
-            let textures =
-                sprites.depth_groups.get(self.device, label, sprites.textures_layout, &[sprites.map, depth]);
+            let (with, without) =
+                ([sprites.map, depth, sprites.atlas.unwrap_or(depth)], [sprites.map, depth]);
+            let views: &[&wgpu::TextureView] = if sprites.atlas.is_some() { &with } else { &without };
+            let textures = sprites.depth_groups.get(self.device, label, sprites.textures_layout, views);
             (sprites.color, SpriteBind { buffers: sprites.buffers, textures })
         });
         let meshes =
@@ -1757,6 +2061,7 @@ mod tests {
             soft: 0.02,
             shape: VfxShape::Star,
             light: VfxLight::Lit,
+            sheet: None,
         }
     }
 

@@ -19,6 +19,7 @@
 
 pub mod decal;
 pub mod mesh;
+pub mod sheet;
 pub mod stateless;
 
 use std::time::Duration;
@@ -27,6 +28,7 @@ use glam::{Vec2, Vec3};
 
 pub use decal::VfxDecal;
 pub use mesh::{VfxDistortion, VfxMesh};
+pub use sheet::{VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming};
 
 /// What a sprite shows: a layer of the generated map (see the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -162,6 +164,10 @@ pub struct VfxSprite {
     pub soft: f32,
     pub shape: VfxShape,
     pub light: VfxLight,
+    /// The painted frame it shows in place of [`Self::shape`] (M6 N4b, [`sheet`]): its sheet's grey in bands under
+    /// [`Self::color`], and [`Self::alpha`] as how far it has eroded rather than how faint it is. `None` shows the
+    /// shape.
+    pub sheet: Option<VfxSheetFrame>,
 }
 
 /// A point along a ribbon: two rails, and how the cross-section between them looks there. A
@@ -524,6 +530,7 @@ mod tests {
             soft: 0.0,
             shape: VfxShape::SoftDot,
             light: VfxLight::Emissive,
+            sheet: None,
         }
     }
 

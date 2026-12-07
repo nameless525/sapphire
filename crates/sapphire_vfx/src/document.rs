@@ -295,8 +295,10 @@ pub struct EmitterDesc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<[f32; 3]>,
     /// The painted sheet its quads show (M6 N4a), by the ID of its source (a `.sheet.ron`): a flipbook whose
-    /// frames turn as the sheet says, in place of `shape` once the effects atlas draws it (N4b). Nothing draws
-    /// one yet. Left out where its quads show `shape`.
+    /// frames turn as the sheet says, in place of `shape`, through its library's effects atlas (N4b,
+    /// [`VfxWorld::set_sheets`](crate::VfxWorld::set_sheets)); its `color` lights the sheet's grey in bands, and its
+    /// `alpha` erodes it rather than fading it. Its quads show `shape` while no atlas holds it. Left out where its
+    /// quads show `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<AssetId>,
     /// What its particles start as they're born, die or first meet its ground (M6 N3, [`ParticleEvent`]): another
@@ -644,6 +646,27 @@ impl EffectLibrary {
             .filter_map(|emitter| emitter.sheet)
             .collect();
         sheets.into_iter().collect()
+    }
+
+    /// Whether any of its emitters names a painted sheet (M6 N4a): what a scene declares so the renderer builds the
+    /// sprites' textured variant ahead (M6 N4b), and builds none of it otherwise.
+    #[must_use]
+    pub fn has_sheets(&self) -> bool {
+        self.effects.iter().flat_map(|effect| &effect.emitters).any(|emitter| emitter.sheet.is_some())
+    }
+
+    /// Names `sheet` on emitter `emitter` of effect `effect`, or none, saying whether it has one there: a sheet
+    /// changes only what its quads show, so the library stays valid. What a tool laying sheets over a library
+    /// calls (the sandbox's `--effect-sheets on`, M6 N4b); a world playing the library takes it again by
+    /// [`VfxWorld::set_library`](crate::VfxWorld::set_library).
+    pub fn set_sheet(&mut self, effect: EffectId, emitter: usize, sheet: Option<AssetId>) -> bool {
+        let Some(emitter) =
+            self.effects.get_mut(usize::from(effect.0)).and_then(|effect| effect.emitters.get_mut(emitter))
+        else {
+            return false;
+        };
+        emitter.sheet = sheet;
+        true
     }
 }
 

@@ -74,6 +74,7 @@ pub(super) fn dot(position: Vec3, half: f32, color: Vec3) -> VfxSprite {
         soft: 1e-3,
         shape: VfxShape::SoftDot,
         light: VfxLight::Emissive,
+        sheet: None,
     }
 }
 

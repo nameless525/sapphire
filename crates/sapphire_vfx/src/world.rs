@@ -3,7 +3,8 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSprite, VfxStats};
+use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite, VfxStats};
+use sapphire_serialize::AssetId;
 
 use crate::budget::VfxBudget;
 use crate::decal::DecalLayerDesc;
@@ -234,6 +235,10 @@ pub struct VfxWorld {
     links: Vec<Links>,
     /// This step's events, at most the budget's, and the counts of those fired and dropped.
     queue: Queue,
+    /// The painted sheets its library's atlas holds (M6 N4b, [`Self::set_sheets`]), and each emitter's, by the
+    /// effect's place and the emitter's.
+    sheets: Vec<(AssetId, VfxSheet)>,
+    emitter_sheets: Vec<[Option<VfxSheet>; MAX_EMITTERS]>,
     rings: Vec<TrailRing>,
     samples: Vec<TrailSample>,
     effects: u32,
@@ -255,6 +260,8 @@ impl VfxWorld {
         Self {
             links: links_of(&library),
             queue: Queue::new(budget.max_events),
+            sheets: Vec::new(),
+            emitter_sheets: Vec::new(),
             library,
             budget,
             seed,
@@ -304,7 +311,38 @@ impl VfxWorld {
             slot.generation = first_generation;
         }
         let (spawned, marks, wind) = (self.spawned, self.marks, self.wind);
-        *self = Self { spawned, marks, wind, first_generation, ..fresh };
+        let (sheets, emitter_sheets) =
+            (std::mem::take(&mut self.sheets), std::mem::take(&mut self.emitter_sheets));
+        *self = Self { spawned, marks, wind, first_generation, sheets, emitter_sheets, ..fresh };
+    }
+
+    /// Shows `sheets`, each a painted sheet's ID and where its library's effects atlas holds it (M6 N4b, what the
+    /// renderer's `load_effect_atlas` gives), on the emitters that name them: their quads show the frame of the
+    /// sheet each particle's age reaches ([`VfxSheet::frame`]) in place of their shapes. An emitter naming a sheet
+    /// not listed shows its shape; none shows every shape, as when the atlas is let go. Allocates; nothing else
+    /// moves, since a sheet changes what a quad shows and draws no random number.
+    pub fn set_sheets(&mut self, sheets: &[(AssetId, VfxSheet)]) {
+        self.sheets = sheets.to_vec();
+        self.resolve_sheets();
+    }
+
+    /// Each emitter's sheet, from [`Self::sheets`].
+    fn resolve_sheets(&mut self) {
+        let sheets = &self.sheets;
+        let of = |id: Option<AssetId>| {
+            id.and_then(|id| sheets.iter().find(|(named, _)| *named == id).map(|&(_, sheet)| sheet))
+        };
+        self.emitter_sheets = if sheets.is_empty() {
+            Vec::new()
+        } else {
+            self.library
+                .effects()
+                .iter()
+                .map(|effect| {
+                    std::array::from_fn(|place| of(effect.emitters.get(place).and_then(|e| e.sheet)))
+                })
+                .collect()
+        };
     }
 
     /// Replaces the effects (a reload), ending every effect playing: their places in the library
@@ -313,6 +351,7 @@ impl VfxWorld {
         self.clear();
         self.links = links_of(&library);
         self.library = library;
+        self.resolve_sheets();
     }
 
     /// Ends every effect playing at once.
@@ -872,7 +911,11 @@ impl VfxWorld {
             let Some(effect) = self.library.effect(EffectId(slot.effect)) else { continue };
             let Some(emitter) = effect.emitters.get(usize::from(particle.emitter)) else { continue };
             let floor = emitter.collide.map(|_| slot.ground);
-            frame.sprites.push(sprite(particle, emitter, unplayed * slot.step, floor));
+            let sheet = self
+                .emitter_sheets
+                .get(usize::from(slot.effect))
+                .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
+            frame.sprites.push(sprite(particle, emitter, unplayed * slot.step, floor, sheet));
             frame.owners.sprites.push(slot.drawn);
         }
         let mut ribbons = 0;
@@ -1391,7 +1434,13 @@ fn cone(axis: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
 /// `particle` as its emitter's curves show it at its age, `behind` seconds of its owner's clock before
 /// its latest step. It moved in a straight line over that step, so this is where it was, and no further
 /// back than its birth; and never under the `floor` it bounced on, if it collides (M6 N2).
-fn sprite(particle: &Particle, emitter: &EmitterDesc, behind: f32, floor: Option<f32>) -> VfxSprite {
+fn sprite(
+    particle: &Particle,
+    emitter: &EmitterDesc,
+    behind: f32,
+    floor: Option<f32>,
+    sheet: Option<VfxSheet>,
+) -> VfxSprite {
     let behind = behind.min(particle.age);
     let t = (particle.age - behind) / particle.lifetime;
     let half_width = emitter.size.sample(t) * particle.size;
@@ -1417,6 +1466,7 @@ fn sprite(particle: &Particle, emitter: &EmitterDesc, behind: f32, floor: Option
         soft: emitter.soft,
         shape: emitter.shape.into(),
         light: emitter.light.into(),
+        sheet: sheet.map(|sheet| sheet.at(particle.age - behind, particle.lifetime)),
     }
 }
 

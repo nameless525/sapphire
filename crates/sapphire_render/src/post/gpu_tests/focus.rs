@@ -340,6 +340,7 @@ fn effects_draw_over_the_blurred_frame_and_stay_sharp_across_the_subjects_edge()
         soft: 1e-3,
         shape: VfxShape::Chevron,
         light: VfxLight::Emissive,
+        sheet: None,
     };
     let effects = |packet: &mut FramePacket| {
         packet.vfx.meshes.push(bar);

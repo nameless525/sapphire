@@ -56,6 +56,9 @@ pub enum PipelineFamily {
     /// Bends (M5 L6): the offsets' pipeline and post's distorted composites, built only on a tier with them for a
     /// load whose effects bend.
     Distortion,
+    /// Painted sheets (M6 N4b): the sprites' textured variant and its mask, built only for a load whose effects
+    /// name sheets.
+    EffectSheets,
     Sky,
     Ui,
     /// An inset's resolve (M3 U6): its meshes draw through [`Self::Mesh`].
@@ -80,6 +83,7 @@ impl PipelineFamily {
             Self::EffectMeshes => "effect-meshes",
             Self::Decals => "decals",
             Self::Distortion => "distortion",
+            Self::EffectSheets => "effect-sheets",
             Self::Sky => "sky",
             Self::Ui => "ui",
             Self::Inset => "inset",
@@ -196,6 +200,9 @@ pub struct PipelineInventory {
     /// and post's distorted composites of the variants it's ready for, on a tier with bends; nothing on a tier
     /// without.
     pub distortion: bool,
+    /// Its effects show painted sheets (M6 N4b, `EffectLibrary::has_sheets`): the sprites' textured variant and its
+    /// mask, so a load whose effects name none builds neither.
+    pub effect_sheets: bool,
     /// It deforms meshes, with skinning or morphs.
     pub skinning: bool,
     /// It draws an interface: atlas quads and glyph pages go through the one pipeline this builds.
@@ -233,7 +240,8 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `skinning`, `ui`, `inset`, `focus`, `sky` and `ambient` as a miss names them, and `fades`, `wet` and `debug`.
+    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky` and `ambient` as a miss names them, and `fades`,
+    /// `wet` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -242,6 +250,7 @@ impl PipelineInventory {
             (PipelineFamily::EffectMeshes.name(), self.effect_meshes),
             (PipelineFamily::Decals.name(), self.decals),
             (PipelineFamily::Distortion.name(), self.distortion),
+            (PipelineFamily::EffectSheets.name(), self.effect_sheets),
             (PipelineFamily::Skinning.name(), self.skinning),
             (PipelineFamily::Ui.name(), self.ui),
             (PipelineFamily::Inset.name(), self.insets),
@@ -266,6 +275,7 @@ impl PipelineInventory {
             "effect-meshes" => self.effect_meshes = false,
             "decals" => self.decals = false,
             "distortion" => self.distortion = false,
+            "effect-sheets" => self.effect_sheets = false,
             "skinning" => self.skinning = false,
             "ui" => self.ui = false,
             "inset" => self.insets = false,
@@ -296,6 +306,7 @@ impl PipelineInventory {
             effect_meshes,
             decals,
             distortion,
+            effect_sheets,
             skinning,
             ui,
             insets,
@@ -314,6 +325,7 @@ impl PipelineInventory {
         self.effect_meshes |= effect_meshes;
         self.decals |= decals;
         self.distortion |= distortion;
+        self.effect_sheets |= effect_sheets;
         self.skinning |= skinning;
         self.ui |= ui;
         self.insets |= insets;

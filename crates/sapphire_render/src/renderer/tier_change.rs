@@ -186,6 +186,7 @@ impl Renderer {
         swap(&mut self.ambient, &mut next.ambient);
         swap(&mut self.fog_cards, &mut next.fog_cards);
         swap(&mut self.vfx, &mut next.vfx);
+        self.vfx.take_atlases(&mut next.vfx);
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);

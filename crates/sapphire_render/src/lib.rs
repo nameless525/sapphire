@@ -1083,9 +1083,9 @@ pub use sapphire_look::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,
     CloudLight, DirectionalLight, Fog, FogLayer, HeightFog, MAX_FOCUS_BLUR, Nebula, SkyDisc, SkyGradient,
     SkyLayers, UiAtlas, UiDrawList, UiFieldFormat, UiGlyphStats, UiPageState, UiPageUpload, UiQuad, UiRun,
-    UiSource, VfxBend, VfxBound, VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion,
-    VfxFlipbook, VfxFrame, VfxLight, VfxMesh, VfxMeshShape, VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape,
-    VfxSprite, VfxStats,
+    UiSource, VfxAtlasId, VfxBend, VfxBound, VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion,
+    VfxErosion, VfxFlipbook, VfxFrame, VfxLight, VfxMesh, VfxMeshShape, VfxOwners, VfxPattern,
+    VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxStats,
 };
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};
 pub use shaders::{ShaderError, ShaderFile, ShaderSources};
@@ -1095,6 +1095,7 @@ pub use sky::{SkySettings, SkyStats};
 pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats};
 pub use ui::{UI_PASS, UiStats};
 pub use vfx::VfxRenderStats;
+pub use vfx::atlas::{EffectAtlas, EffectAtlasError, layer_table as effect_atlas_layers};
 pub use vfx::distortion::{DistortionResolution, PASS as DISTORTION_PASS};
 pub use view_cull::{CullingMode, CullingThresholds, DrawnBy, FAR_PROXY_LINE, ViewCullingStats};
 pub use warm_up::{WarmUpProgress, WarmUpRequest, WarmUpStats};

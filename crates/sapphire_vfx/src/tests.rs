@@ -1429,3 +1429,58 @@ fn a_second_world_appends_its_effects_owned_by_its_own_bounds() {
     assert_eq!(together.owners.sprites.len(), together.sprites.len() - unowned, "still short of the list");
     assert_eq!(sapphire_look::VfxOwners::of(&together.owners.sprites, together.sprites.len()), None);
 }
+
+/// M6 N4b: an emitter naming a sheet its atlas holds shows the frame each particle's age reaches, on its sprites
+/// alone; one naming a sheet not listed, and every emitter once the sheets are taken away, shows its shape. Naming
+/// sheets moves no particle: the frames are the same but for what the sprites show.
+#[test]
+fn sheets_show_the_frame_each_particles_age_reaches() {
+    use sapphire_look::{VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming};
+    use sapphire_serialize::AssetId;
+
+    let (painted, other) = (AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16]));
+    let effect = Effect {
+        emitters: vec![
+            EmitterDesc { sheet: Some(painted), ..dots("painted", Spawn::Burst { count: 2 }) },
+            EmitterDesc { sheet: Some(other), ..dots("unlisted", Spawn::Burst { count: 2 }) },
+            dots("shaped", Spawn::Burst { count: 2 }),
+        ],
+        ..burst(0)
+    };
+    let sheet = VfxSheet { atlas: VfxAtlasId(3), first_layer: 5, frames: 4, timing: VfxSheetTiming::Life };
+    let run = |sheets: &[(AssetId, VfxSheet)]| {
+        let mut world = world_of(vec![effect.clone()], VfxBudget::DESKTOP_LOW);
+        world.set_sheets(sheets);
+        world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).expect("spawned");
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            world.advance(&ALL_RUN);
+            let mut frame = VfxFrame::default();
+            world.write_frame(&mut frame, 1.0);
+            frames.push(frame.sprites);
+        }
+        frames
+    };
+    let shown = run(&[(painted, sheet)]);
+    let plain = run(&[]);
+    let mut layers = Vec::new();
+    for (step, (shown, plain)) in shown.iter().zip(&plain).enumerate() {
+        assert_eq!(shown.len(), 6, "step {step}");
+        for (index, (shown, plain)) in shown.iter().zip(plain).enumerate() {
+            assert_eq!(plain.sheet, None);
+            assert_eq!(VfxSprite { sheet: None, ..*shown }, *plain, "step {step}: nothing else moved");
+            match shown.sheet {
+                Some(VfxSheetFrame { atlas, layer }) => {
+                    assert!(index < 2 && atlas == VfxAtlasId(3), "step {step}, sprite {index}");
+                    layers.push(layer);
+                }
+                None => assert!(index >= 2, "step {step}, sprite {index}: its emitter's sheet is listed"),
+            }
+        }
+    }
+    // Two particles over 40 steps of a sixtieth, in lives of 1 s: from the first of its four frames to the third, a
+    // quarter of the life each, never back.
+    assert_eq!(layers.len(), 80);
+    assert!(layers.is_sorted(), "{layers:?}");
+    assert_eq!((layers[0], layers[79]), (5, 7), "{layers:?}");
+}

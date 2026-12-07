@@ -92,7 +92,10 @@ pub use vfx::stateless::{
     StatelessFacing, StatelessInstance, StatelessNoise, StatelessParams, StatelessParticle, StatelessSource,
     StatelessSpawn,
 };
-pub use vfx::{VfxBound, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSprite, VfxStats};
+pub use vfx::{
+    VfxAtlasId, VfxBound, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame,
+    VfxSheetTiming, VfxSprite, VfxStats,
+};
 pub use weather::{
     Accumulation, DRYING, Drying, Precipitation, PrecipitationKind, Rainbow, SNOW_COVERS, ShareTarget,
     Temperature, Weather, WeatherAudio, WeatherEnvironment, WeatherFrame, WeatherWind,

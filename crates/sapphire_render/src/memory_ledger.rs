@@ -52,6 +52,10 @@ pub struct MemoryLedger {
     /// The held frame's picture (M6 F7, [`HoldStats::bytes`](crate::HoldStats::bytes)): the display's size at
     /// 4 bytes a pixel while a modal screen holds the scene, else 0.
     pub held_frame: u64,
+    /// The effects atlases resident (M6 N4b, [`VfxRenderStats::atlas_bytes`](crate::VfxRenderStats::atlas_bytes)):
+    /// every loaded library's painted sheets, against the tier's row (32 MiB a library on the desktops, 8 on the
+    /// phones): their one copy, since the asset server lets the cooked sheets go once they're up.
+    pub effects_atlas: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.
     pub process: u64,
 }
@@ -84,6 +88,7 @@ impl MemoryLedger {
             audio_decoded,
             audio_encoded,
             held_frame: render.hold.bytes,
+            effects_atlas: render.vfx.atlas_bytes,
             process,
         }
     }
@@ -99,7 +104,7 @@ pub struct LedgerRow {
 }
 
 /// Every row, in the order both readers show them.
-pub const LEDGER_ROWS: [LedgerRow; 14] = [
+pub const LEDGER_ROWS: [LedgerRow; 15] = [
     LedgerRow { field: "resident_mib", name: "Asset server, all", read: |ledger| ledger.resident },
     LedgerRow { field: "resident_meshes_mib", name: "  meshes", read: |ledger| ledger.resident_meshes },
     LedgerRow { field: "resident_textures_mib", name: "  textures", read: |ledger| ledger.resident_textures },
@@ -125,6 +130,7 @@ pub const LEDGER_ROWS: [LedgerRow; 14] = [
         read: |ledger| ledger.audio_encoded,
     },
     LedgerRow { field: "held_frame_mib", name: "Held frame", read: |ledger| ledger.held_frame },
+    LedgerRow { field: "effects_atlas_mib", name: "Effects atlases", read: |ledger| ledger.effects_atlas },
     LedgerRow { field: "process_mib", name: "Process", read: |ledger| ledger.process },
 ];
 
@@ -146,6 +152,7 @@ mod tests {
         let render = RenderStats {
             mesh_pool_bytes: 11_000,
             hold: crate::HoldStats { bytes: 43_000, ..Default::default() },
+            vfx: crate::VfxRenderStats { atlas_bytes: 47_000, ..Default::default() },
             mip_streaming: MipStreamingStats {
                 retiring_bytes: 13_000,
                 staging_bytes: 17_000,
@@ -175,6 +182,7 @@ mod tests {
                 ("audio_decoded_mib", 37_000),
                 ("audio_encoded_mib", 41_000),
                 ("held_frame_mib", 43_000),
+                ("effects_atlas_mib", 47_000),
                 ("process_mib", 31_000),
             ]
         );

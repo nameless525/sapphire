@@ -29,6 +29,7 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
             soft: 1.0,
             shape: VfxShape::SoftDot,
             light: VfxLight::Emissive,
+            sheet: None,
         }],
         ..VfxFrame::default()
     };
@@ -91,6 +92,7 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
         soft: 0.0,
         shape: VfxShape::SoftDot,
         light: VfxLight::Emissive,
+        sheet: None,
     };
     let active = VfxFrame { sprites: vec![sprite], ..VfxFrame::default() };
     for (after_resolve, pixels) in [(true, 200), (false, 50)] {

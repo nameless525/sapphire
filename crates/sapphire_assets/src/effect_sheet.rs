@@ -53,6 +53,11 @@ pub const ATLAS_BUDGET_DESKTOP: u64 = 32 << 20;
 /// Mobile-Low's quarter meets too.
 pub const ATLAS_BUDGET_MOBILE: u64 = 8 << 20;
 
+/// The most layers a library's atlas has on any cook (M6 N4b): the texture arrays a device holds under the
+/// downlevel limits the renderer asks for (`max_texture_array_layers`), 21.3 MiB at the whole chain, so the
+/// desktops' budget of 383 layers can't all be one array.
+pub const ATLAS_MAX_LAYERS: u32 = 256;
+
 /// The format a cook's sheets are encoded in: two channels, value and coverage. BC5 holds them in R and G;
 /// ASTC as luminance and alpha, which a two-channel mask's swizzle (`ra01`) reads back as R and G: the
 /// atlas's view (N4b) applies it on the mobile cook.
@@ -281,6 +286,7 @@ mod tests {
         }
         assert_eq!(ATLAS_BUDGET_DESKTOP / LAYER_BYTES, 383);
         assert_eq!(ATLAS_BUDGET_MOBILE / LAYER_BYTES, 95);
+        assert_eq!(atlas_bytes(u64::from(ATLAS_MAX_LAYERS)), 22_376_448, "21.3 MiB, under the desktops' 32");
         assert_eq!(AtlasTop::Half.bytes(1), 21_872, "Mobile-Low's layer, from 128 down");
     }
 

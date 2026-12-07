@@ -158,6 +158,7 @@ mod tests {
             soft: 0.0,
             shape: VfxShape::SoftDot,
             light: VfxLight::Emissive,
+            sheet: None,
         })
         .expect("finite")
     }

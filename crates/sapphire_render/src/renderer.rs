@@ -90,6 +90,7 @@ use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInpu
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiHeld, UiPicture, UiStats};
 use crate::unseen::{UnseenCounter, UnseenDraws};
+use crate::vfx::atlas::{EffectAtlas, EffectAtlasError};
 use crate::vfx::distortion::{self, DistortionResolution};
 use crate::vfx::{self, AfterResolveTargets, Vfx, VfxParts, VfxRenderStats};
 use crate::view_cull::{
@@ -2828,9 +2829,32 @@ impl Renderer {
     /// game calls it at load when it has effects to play, so its first hit doesn't compile a
     /// pipeline on the frame it lands. A frame with effects that wasn't prewarmed builds them
     /// itself; a renderer that's never given any makes none of this (see the [`vfx`] module). A
-    /// [`Self::prewarm`], so it waits for the warm-up.
+    /// [`Self::prewarm`], so it waits for the warm-up. With an effects atlas resident
+    /// ([`Self::load_effect_atlas`], M6 N4b) it builds the textured pair too, as a prewarm of an inventory with
+    /// [`PipelineInventory::effect_sheets`] does: a game loads its libraries' atlases first, then calls it.
     pub fn prewarm_vfx(&mut self) {
-        self.prewarm(&PipelineInventory { effects: true, ..PipelineInventory::default() });
+        let effect_sheets = self.vfx.has_atlases();
+        self.prewarm(&PipelineInventory { effects: true, effect_sheets, ..PipelineInventory::default() });
+    }
+
+    /// Uploads an effects library's painted sheets, in the order its simulation lists them, as the library's
+    /// atlas (M6 N4b, [`EffectAtlas`]): every frame a layer, from `top`'s level down (Mobile-Low's from 128²), the
+    /// whole of it resident until [`Self::release_effect_atlas`]. What it returns is what the library's effects
+    /// world plays the sheets by. Builds no pipeline: a load whose effects name sheets declares
+    /// [`PipelineInventory::effect_sheets`], or calls [`Self::prewarm_vfx`] after this.
+    pub fn load_effect_atlas(
+        &mut self,
+        gpu: &GpuContext,
+        sheets: &[&sapphire_assets::effect_sheet::ArchivedEffectSheet],
+        top: sapphire_assets::effect_sheet::AtlasTop,
+    ) -> Result<EffectAtlas, EffectAtlasError> {
+        self.vfx.load_atlas(gpu, sheets, top)
+    }
+
+    /// Lets an effects atlas go with its library (M6 N4b): its sprites show their shapes from then on. Says whether
+    /// it was held.
+    pub fn release_effect_atlas(&mut self, id: sapphire_look::VfxAtlasId) -> bool {
+        self.vfx.release_atlas(id)
     }
 
     /// Starts building everything `inventory` lists that isn't built on the warm-up's threads, which no frame
@@ -2980,6 +3004,7 @@ impl Renderer {
                     decals: inventory.decals,
                     distortion: inventory.distortion,
                     mask: true,
+                    sheets: inventory.effect_sheets,
                 },
                 on,
             ),
@@ -3100,6 +3125,7 @@ impl Renderer {
                 decals: inventory.decals,
                 distortion: inventory.distortion,
                 mask: true,
+                sheets: inventory.effect_sheets,
             };
             if parts.any() {
                 renderer.vfx.build(&renderer.shaders, parts, on);

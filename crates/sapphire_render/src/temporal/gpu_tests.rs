@@ -357,6 +357,7 @@ fn a_resolve_lets_go_of_its_groups_on_the_frames_it_does_not_run() {
         soft: 0.05,
         shape: VfxShape::SoftDot,
         light: VfxLight::Emissive,
+        sheet: None,
     };
     let view = ViewData::new(camera());
     let holding = |frames: &Frames, pipeline: usize| {

@@ -1005,6 +1005,7 @@ fn the_resolve_outputs_draw_the_same_frames_inline_and_separate() {
         soft: 0.05,
         shape: VfxShape::SoftDot,
         light: VfxLight::Emissive,
+        sheet: None,
     };
     let mut compared = 0;
     for id in [TierId::DesktopHigh, TierId::DesktopLow] {

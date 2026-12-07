@@ -44,7 +44,9 @@ pub mod write;
 pub mod zone;
 
 pub use binary::{BinaryDocument, BinaryKind, BinaryStep, Layout, Run, WriteRefused};
-pub use document::{Document, Mark, Outcome, ReadFailure, Rebased, Refused, RefusedRecord, StepId};
+pub use document::{
+    Document, Mark, Outcome, ReadFailure, Rebased, Refused, RefusedRecord, StepId, UnsavedMark,
+};
 pub use identity::IdentityError;
 pub use journal::{Journal, JournalEntry, JournalStats, Offer};
 pub use kinds::{Kind, Schema, registry_of};

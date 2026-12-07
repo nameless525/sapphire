@@ -189,14 +189,14 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     let steps = editor.current().map(|current| current.document().history().1);
     editor.close_journal();
     // A script that drew passes (`Idle`) says what they took, a stats line a measure (M6 T12): a headless walk's
-    // output, with its journal's writes against the steps its document holds.
+    // output, with its journal's writes (whole, and changes appended, M6 T12f) against the steps its document holds.
     if editor.timings().pass.taken() > 0 {
         eprint!("{}", editor.timings().report());
-        if let Some([(writes_name, writes), (bytes_name, bytes)]) = journal {
+        if let Some(counters) = journal {
+            let counters: Vec<String> =
+                counters.iter().map(|(name, count)| format!("{name} {count}")).collect();
             let steps = steps.map_or_else(|| "no document's".to_owned(), |steps| steps.to_string());
-            eprintln!(
-                "{writes_name} {writes}, {bytes_name} {bytes}, over {steps} steps of its document's history"
-            );
+            eprintln!("{}, over {steps} steps of its document's history", counters.join(", "));
         }
     }
     ran?;

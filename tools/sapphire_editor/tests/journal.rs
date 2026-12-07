@@ -209,7 +209,11 @@ fn a_drag_writes_its_entry_once_a_frame_at_most() {
     harness.run_steps(3);
     let commands =
         |harness: &Harness<'_, Editor>| harness.state().recorded().expect("recording").commands.len();
-    let writes = |harness: &Harness<'_, Editor>| harness.state().journal().expect("kept").stats().writes;
+    // Whole writes and changes appended (M6 T12f) alike: either is a write of the frame's.
+    let writes = |harness: &Harness<'_, Editor>| {
+        let stats = harness.state().journal().expect("kept").stats();
+        stats.writes + stats.changes
+    };
     let (ran, wrote) = (commands(&harness), writes(&harness));
 
     let start = harness.get_by_label("hit volumes light_1_hit 7..11 start").rect().center();
@@ -366,7 +370,10 @@ fn a_frame_of_two_edits_writes_its_entry_once() {
             editor,
         );
     harness.run_steps(3);
-    let writes = |harness: &Harness<'_, Editor>| harness.state().journal().expect("kept").stats().writes;
+    let writes = |harness: &Harness<'_, Editor>| {
+        let stats = harness.state().journal().expect("kept").stats();
+        stats.writes + stats.changes
+    };
     let commands =
         |harness: &Harness<'_, Editor>| harness.state().recorded().expect("recording").commands.len() as u64;
     let before = harness.state().current().expect("the moves").text().to_owned();

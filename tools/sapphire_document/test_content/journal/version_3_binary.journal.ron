@@ -1,0 +1,9 @@
+(
+    version: 3,
+    id: "1b306add-9160-458b-9fa1-c414bc89b408",
+    path: "cell.testtile",
+    disk: "218613844979db8f6d02deb416ba79e38897667706a16ab562bfd701ce1043e5",
+    text: "",
+    text_hash: Some("af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
+    unsaved: Bytes("2fff8021da343b6ff9bdb824fd3e50aba7b1214fcd24a1081f45ba15ea5a98e5"),
+)

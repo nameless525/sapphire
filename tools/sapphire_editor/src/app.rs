@@ -728,9 +728,10 @@ impl Editor {
     /// kept goes. An editor that stops any other way leaves it for the next to offer.
     pub fn close_journal(&mut self) {
         let Some(journal) = self.journal.take() else { return };
-        let [(_, writes), (_, bytes)] = journal.stats().counters();
+        let [(_, writes), (_, changes), (_, bytes)] = journal.stats().counters();
         tracing::info!(
             editor.journal_writes = writes,
+            editor.journal_changes = changes,
             editor.journal_bytes = bytes,
             "the journal's session closed"
         );

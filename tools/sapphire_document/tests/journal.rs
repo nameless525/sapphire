@@ -13,9 +13,13 @@ use std::time::Duration;
 use std::{env, fs, process};
 
 use sapphire_assets::AssetId;
-use sapphire_document::journal::{JOURNAL_VERSION, STALE_MAKING, Unsaved};
+use sapphire_document::journal::{
+    BINARY_JOURNAL_VERSION, CHANGES_BEFORE_WHOLE, JOURNAL_VERSION, JournalChange, STALE_MAKING,
+    TEXT_JOURNAL_VERSION, Unsaved,
+};
 use sapphire_document::{
-    DocumentSet, Journal, JournalEntry, Kind, Noticed, Outcome, SetError, kinds, registry_of,
+    Change, DocumentSet, HistoryStep, Journal, JournalEntry, Kind, Noticed, Outcome, SetError, kinds,
+    registry_of,
 };
 use sapphire_moves::MoveSetDocument;
 use support::{read, tile};
@@ -212,8 +216,26 @@ fn history_that_cannot_say_keeps_what_its_edits_were_made_over() {
     assert!(again.is_dirty(id));
 }
 
+/// The one entry this session holds, as its file reads, its last change laid on it.
+fn the_entry(journal: &Journal) -> JournalEntry {
+    JournalEntry::parse(&fs::read_to_string(the_entry_file(journal)).expect("an entry")).expect("it reads")
+}
+
+/// The file of the one entry this session holds.
+fn the_entry_file(journal: &Journal) -> PathBuf {
+    let mut files: Vec<PathBuf> = fs::read_dir(journal.session())
+        .expect("its folder")
+        .filter_map(|file| file.ok().map(|file| file.path()))
+        .filter(|file| file.to_string_lossy().ends_with(".journal.ron"))
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files.remove(0)
+}
+
 /// A document whose text hasn't changed is passed over by its revision however often the journal is asked, and
-/// each change, a gesture's frames among them, is one write; a move to another path is one more.
+/// each change is one write; a move to another path is one more. A gesture's frames (M6 T12f) are one whole write
+/// at its first, then a change appended a frame, each the size of what the gesture changed, and one whole write at
+/// its end: each frame's file reads as the text as it stands.
 #[test]
 fn an_unchanged_document_is_passed_over_and_each_change_is_one_write() {
     let dir = TestDir::new("revision");
@@ -226,21 +248,292 @@ fn an_unchanged_document_is_passed_over_and_each_change_is_one_write() {
         assert!(journal.write(&set).is_empty());
     }
     assert_eq!(journal.stats().writes, 1, "written once, passed over after");
+    assert_eq!(the_entry(&journal).version, TEXT_JOURNAL_VERSION, "no gesture under way, so as before");
     set.any_mut(id).expect("open").begin_gesture("drag");
-    for _ in 0..10 {
+    let whole = journal.stats().bytes;
+    for frame in 0..10 {
         bump(&mut set, id, "active");
         assert!(journal.write(&set).is_empty());
         assert!(journal.write(&set).is_empty());
+        let entry = the_entry(&journal);
+        assert_eq!((entry.version, &entry.text), (JOURNAL_VERSION, &text(&set, id)), "frame {frame}");
     }
-    assert_eq!(journal.stats().writes, 11, "a write for each of the gesture's changes, and none between");
+    let stats = journal.stats();
+    assert_eq!((stats.writes, stats.changes), (2, 9), "whole at the gesture's first frame, then its changes");
+    // A change holds the gesture's step: its splice, a few bytes, and its record, whose guard is the move whole.
+    let changes = stats.bytes - 2 * whole;
+    assert!(
+        changes < 9 * 2048 && changes < whole,
+        "each the size of the gesture's: {changes} B, {whole} B whole"
+    );
     set.any_mut(id).expect("open").end_gesture();
     assert!(journal.write(&set).is_empty());
-    assert_eq!(journal.stats().writes, 11, "the gesture's end changes no text");
+    assert_eq!(journal.stats().writes, 3, "the gesture's end writes it whole, though it changes no text");
+    let entry = the_entry(&journal);
+    assert_eq!((entry.version, &entry.text), (TEXT_JOURNAL_VERSION, &text(&set, id)));
+    assert!(journal.write(&set).is_empty());
+    assert_eq!(journal.stats().writes, 3, "and once only");
+
+    // A gesture of one frame writes once: its end has nothing appended to write whole.
+    set.any_mut(id).expect("open").begin_gesture("nudge");
+    bump(&mut set, id, "recovery");
+    assert!(journal.write(&set).is_empty());
+    set.any_mut(id).expect("open").end_gesture();
+    assert!(journal.write(&set).is_empty());
+    assert_eq!((journal.stats().writes, journal.stats().changes), (4, 9));
     set.move_to(id, &dir.0.join("b.moves.ron")).expect("moved");
     assert!(journal.write(&set).is_empty());
-    assert_eq!(journal.stats().writes, 12, "its new path");
-    let [(_, writes), _] = journal.stats().counters();
-    assert_eq!(writes, 12);
+    assert_eq!(journal.stats().writes, 5, "its new path");
+    let [(_, writes), (_, changes), _] = journal.stats().counters();
+    assert_eq!((writes, changes), (5, 9));
+}
+
+/// Anything but the gesture moving since its entry was written whole writes it whole again: a gesture ended and
+/// another begun between two frames, an undo of a step before the gesture, a save. So does each
+/// [`CHANGES_BEFORE_WHOLE`]th change.
+#[test]
+fn a_gesture_appends_only_while_nothing_else_has_moved() {
+    let dir = TestDir::new("appends");
+    // A long comment, so that the changes up to the count come to fewer bytes than the entry whole, and one holding
+    // what begins a change on a line of its own, which the entry's text writes as `\n`, so no change starts there.
+    let padded = format!("/*\n#change 9 00\n*/\n// {}\n{}", "x".repeat(1 << 20), read(PLAYER));
+    let path = dir.write("a.moves.ron", &padded);
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path);
+    let mut journal = dir.journal();
+    let frame = |set: &mut DocumentSet, journal: &mut Journal, field: &str| {
+        bump(set, id, field);
+        assert!(journal.write(set).is_empty());
+        assert_eq!(the_entry(journal).text, text(set, id));
+        let stats = journal.stats();
+        (stats.writes, stats.changes)
+    };
+    set.any_mut(id).expect("open").begin_gesture("drag");
+    assert_eq!(frame(&mut set, &mut journal, "active"), (1, 0));
+    assert_eq!(frame(&mut set, &mut journal, "active"), (1, 1));
+    // Ended and begun again between two frames: the first is a step of its own now.
+    set.any_mut(id).expect("open").begin_gesture("drag again");
+    assert_eq!(frame(&mut set, &mut journal, "startup"), (2, 1));
+    assert_eq!(frame(&mut set, &mut journal, "startup"), (2, 2));
+    // An undo of the gesture itself leaves the steps before it where they stood, so a new gesture's frames still go
+    // on as changes: each is laid on what those steps left, whichever gesture it is.
+    assert!(set.any_mut(id).expect("open").undo());
+    set.any_mut(id).expect("open").begin_gesture("drag after the undo");
+    assert_eq!(frame(&mut set, &mut journal, "recovery"), (2, 3));
+    // An undo past it takes a step back from under the gesture: what's unsaved moved, so it's whole.
+    assert!(set.any_mut(id).expect("open").undo());
+    assert!(set.any_mut(id).expect("open").undo());
+    set.any_mut(id).expect("open").begin_gesture("drag after two undos");
+    assert_eq!(frame(&mut set, &mut journal, "recovery"), (3, 3));
+    assert_eq!(frame(&mut set, &mut journal, "recovery"), (3, 4));
+
+    // Up to the count, then whole again.
+    for _ in 1..CHANGES_BEFORE_WHOLE {
+        frame(&mut set, &mut journal, "recovery");
+    }
+    assert_eq!(journal.stats().changes, 3 + u64::from(CHANGES_BEFORE_WHOLE));
+    assert_eq!(frame(&mut set, &mut journal, "recovery"), (4, 3 + u64::from(CHANGES_BEFORE_WHOLE)));
+    set.save(id).expect("saved");
+    assert!(journal.write(&set).is_empty());
+    assert_eq!(entries(&journal), 0, "saved, so no entry");
+}
+
+/// A gesture of the first move and the last: its splice spans most of the text, so two changes of it hold more
+/// than the entry's own bytes (which holds the gesture's step too), and at most one goes after each whole write.
+#[test]
+fn changes_never_come_to_more_bytes_than_the_entry_whole() {
+    let dir = TestDir::new("both_ends");
+    let path = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path);
+    let mut journal = dir.journal();
+    let last = set.get::<MoveSetDocument>(id).expect("moves").value().expect("reads").moves.len() - 1;
+    let (writes, changes) = (journal.stats().writes, journal.stats().changes);
+    set.any_mut(id).expect("open").begin_gesture("both ends");
+    for _ in 0..4 {
+        bump_move(&mut set, id, 0, "startup");
+        bump_move(&mut set, id, last, "startup");
+        assert!(journal.write(&set).is_empty());
+        assert_eq!(the_entry(&journal).text, text(&set, id));
+    }
+    let stats = journal.stats();
+    let (writes, changes) = (stats.writes - writes, stats.changes - changes);
+    assert!(writes >= 2 && changes <= writes, "{writes} whole, {changes} changes");
+}
+
+/// A kill mid-append leaves a change cut short at the file's end: it reads as none, and the entry comes back as
+/// the change before it left it, its undo walking back to the file. The same with the cut anywhere in that last
+/// change, its frame's header among them.
+#[test]
+fn a_kill_mid_append_recovers_the_changes_before_it() {
+    let dir = TestDir::new("torn");
+    let path = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path);
+    bump(&mut set, id, "startup");
+    let mut journal = dir.journal();
+    assert!(journal.write(&set).is_empty());
+    set.any_mut(id).expect("open").begin_gesture("drag");
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        bump(&mut set, id, "active");
+        assert!(journal.write(&set).is_empty());
+        texts.push(text(&set, id));
+    }
+    assert_eq!((journal.stats().writes, journal.stats().changes), (2, 3));
+    let file = the_entry_file(&journal);
+    let whole = fs::read_to_string(&file).expect("the entry");
+    let last = whole.rfind("\n#change ").expect("a change");
+    drop(journal);
+    drop(set);
+
+    for cut in [1, 9, 20, (whole.len() - last) / 2, whole.len() - last - 1] {
+        fs::write(&file, &whole[..whole.len() - cut]).expect("cut short");
+        let journal = dir.journal();
+        assert!(journal.unreadable().is_empty(), "{:?}", journal.unreadable());
+        let entry = journal.offer(&path).expect("offered").entry.clone();
+        assert_eq!(entry.text, texts[2], "cut {cut} B short: the change before the torn one");
+        let mut again = dir.set();
+        assert!(Kind::Moves.recover(&mut again, &entry).expect("taken").is_empty());
+        assert_eq!(text(&again, id), texts[2]);
+        let document = again.any_mut(id).expect("open");
+        assert_eq!(document.undo_label(), Some("drag"), "the gesture is a step");
+        while document.undo() {}
+        assert_eq!(document.text(), read(PLAYER), "undo walks back to the file");
+        drop(journal);
+    }
+    // Whole, it's the last frame.
+    fs::write(&file, &whole).expect("whole again");
+    let journal = dir.journal();
+    assert_eq!(journal.offer(&path).expect("offered").entry.text, texts[3]);
+    drop(journal);
+    // A change whose bytes have their hash but don't lay on the entry, which only a writer's fault leaves, is passed
+    // over for the one before it, and named: one from a step the entry hasn't, one whose splice isn't in its text,
+    // and one that doesn't read. With none before it that lays, the entry comes back as it was written whole.
+    let unlaid = [
+        ron::to_string(&JournalChange { from: 9, steps: Vec::new() }).expect("plain data"),
+        ron::to_string(&JournalChange {
+            from: 0,
+            steps: vec![HistoryStep {
+                label: "drag".to_owned(),
+                change: Change { at: 0, removed: "not the text".to_owned(), inserted: String::new() },
+                records: Vec::new(),
+            }],
+        })
+        .expect("plain data"),
+        "(from: 1, steps: [], by: \"someone\")".to_owned(),
+    ];
+    let first = whole.find("\n#change ").expect("a change");
+    for (payload, why) in unlaid.iter().zip(["a change from step 9", "doesn't lay on its text", "by"]) {
+        let hash = sapphire_document::journal::hash_of(payload.as_bytes());
+        let bad = format!("\n#change {} {hash}\n{payload}", payload.len());
+        for (kept, text, at) in [(&whole[..], &texts[3], 4), (&whole[..first], &texts[0], 1)] {
+            fs::write(&file, format!("{kept}{bad}")).expect("written");
+            let journal = dir.journal();
+            assert_eq!(journal.offer(&path).expect("still offered").entry.text, *text, "{why}");
+            let named = journal.unreadable();
+            assert_eq!(named.len(), 1, "{named:?}");
+            assert!(
+                named[0].contains(&format!("its change {at} doesn't lay")) && named[0].contains(why),
+                "{named:?}"
+            );
+        }
+    }
+}
+
+/// An append that fails could leave a torn change that hides those after it, so the next write is whole: the poll's
+/// retry with nothing new writes the entry whole again, the gesture's next frame appends to it, and what's offered
+/// is the text as it stands.
+#[test]
+fn a_failed_append_is_tried_again_whole() {
+    let dir = TestDir::new("failed_append");
+    let path = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path);
+    let mut journal = dir.journal();
+    set.any_mut(id).expect("open").begin_gesture("drag");
+    bump(&mut set, id, "active");
+    assert!(journal.write(&set).is_empty());
+    let file = the_entry_file(&journal);
+    fs::remove_file(&file).expect("taken away under it");
+    bump(&mut set, id, "active");
+    let failed = journal.write(&set);
+    assert_eq!(failed.len(), 1, "the append has no file to go on");
+    let stats = journal.stats();
+    assert_eq!((stats.writes, stats.changes, stats.failed), (1, 0, 1));
+
+    assert!(journal.write(&set).is_empty(), "tried again with nothing new");
+    assert_eq!((journal.stats().writes, journal.stats().changes), (2, 0), "whole");
+    assert_eq!(the_entry(&journal).text, text(&set, id));
+    assert!(journal.write(&set).is_empty());
+    assert_eq!(journal.stats().writes, 2, "and once");
+    bump(&mut set, id, "active");
+    assert!(journal.write(&set).is_empty());
+    assert_eq!((journal.stats().writes, journal.stats().changes), (2, 1), "the next frame appends again");
+    let unsaved = text(&set, id);
+    drop(journal);
+    drop(set);
+
+    let journal = dir.journal();
+    let entry = journal.offer(&path).expect("offered").entry.clone();
+    assert_eq!(entry.text, unsaved);
+    let mut again = dir.set();
+    assert!(Kind::Moves.recover(&mut again, &entry).expect("taken").is_empty());
+    let document = again.any_mut(id).expect("open");
+    while document.undo() {}
+    assert_eq!(document.text(), read(PLAYER), "undo walks back to the file");
+}
+
+/// Every version an editor wrote still reads, from bytes committed when version 4 came (M6 T12f): 1 (no hash of
+/// its text), 2 (a text's, the hash), 3 (a text's, and a binary document's with its bytes beside it) and 4 (a
+/// gesture's entry with changes after it, the last cut short as a kill mid-append leaves it). Each comes back over
+/// the document it was written on, its undo walking back to it.
+#[test]
+fn every_older_version_reads_from_committed_bytes() {
+    let fixtures = support::repository_root().join("tools/sapphire_document/test_content/journal");
+    let base = fs::read_to_string(fixtures.join("chaser.moves.ron")).expect("the document");
+    let original = MoveSetDocument::parse(&base).expect("reads").moves[0].clone();
+    for (version, active) in [(1, 1), (2, 1), (3, 1), (4, 3)] {
+        let dir = TestDir::new(&format!("version_{version}"));
+        let path = dir.write("chaser.moves.ron", &base);
+        let file = fixtures.join(format!("version_{version}.journal.ron"));
+        let mut entry = JournalEntry::parse(&fs::read_to_string(&file).expect("committed"))
+            .unwrap_or_else(|why| panic!("version {version}: {why}"));
+        assert_eq!(entry.version, version);
+        assert_eq!(entry.path, Path::new("chaser.moves.ron"));
+        entry.path.clone_from(&path);
+        let mut set = dir.set();
+        Kind::Moves.recover(&mut set, &entry).unwrap_or_else(|why| panic!("version {version}: {why}"));
+        let moves =
+            set.get::<MoveSetDocument>(entry.id).expect("moves").value().expect("reads").moves.clone();
+        assert_eq!(
+            (moves[0].startup, moves[0].active),
+            (original.startup + 1, original.active + active),
+            "version {version}: a step and the gesture under way"
+        );
+        assert!(set.is_dirty(entry.id));
+        let document = set.any_mut(entry.id).expect("open");
+        assert_eq!(document.undo_label(), Some("drag"), "version {version}");
+        while document.undo() {}
+        assert_eq!(document.text(), base, "version {version}: undo walks back to the file");
+    }
+
+    let dir = TestDir::new("version_3_binary");
+    let path = dir.0.join("cell.testtile");
+    fs::write(&path, tile::tile(3, 1)).expect("a tile");
+    let file = fixtures.join("version_3_binary.journal.ron");
+    let mut entry = JournalEntry::parse(&fs::read_to_string(file).expect("committed")).expect("reads");
+    assert_eq!((entry.version, entry.text.as_str()), (BINARY_JOURNAL_VERSION, ""));
+    entry.path.clone_from(&path);
+    let mut set = dir.set();
+    set.recover_binary(&entry, tile::tile(3, 2), &tile::TILE).expect("taken");
+    assert_eq!(set.binary(entry.id).expect("a tile").bytes(), tile::tile(3, 2));
+    assert!(set.undo(entry.id).expect("undone").moved());
+    assert_eq!(
+        set.binary(entry.id).expect("a tile").bytes(),
+        tile::tile(3, 1),
+        "undo walks back to the file"
+    );
 }
 
 /// `folder`, opened to set its times. Windows opens a directory only with backup semantics, and setting its
@@ -344,14 +637,14 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     assert!(matches!(refused, SetError::Journal { .. }), "{refused}");
     assert_eq!(again.stats().open, 0);
 
-    let later = entry.to_text().replacen("version: 2", "version: 4", 1);
-    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 4"));
+    let later = entry.to_text().replacen("version: 2", "version: 5", 1);
+    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 5"));
     let unknown = entry.to_text().replacen("text:", "by: \"me\",\n    text:", 1);
     assert!(JournalEntry::parse(&unknown).is_err());
     // A later entry, with a field this editor doesn't know: refused by its version, not by the field.
-    let later = unknown.replacen("version: 2", "version: 4", 1);
+    let later = unknown.replacen("version: 2", "version: 5", 1);
     let why = JournalEntry::parse(&later).expect_err("another version");
-    assert!(why.contains("an entry of version 4"), "{why}");
+    assert!(why.contains("an entry of version 5"), "{why}");
 
     // Version 2 holds its text's hash: a text changed since doesn't read, and isn't taken back. A text's entry
     // stays at 2 beside binary documents' 3, so an editor from before them reads it.
@@ -368,9 +661,24 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     assert!(JournalEntry::parse(&unhashed.to_text()).expect_err("no hash").contains("no hash"));
     // A text's entry that says 3 reads as one at 2 does, and comes back.
     let mut third = entry.clone();
-    third.version = JOURNAL_VERSION;
+    third.version = BINARY_JOURNAL_VERSION;
     assert_eq!(JournalEntry::parse(&third.to_text()), Ok(third.clone()));
     Kind::Moves.recover(&mut dir.set(), &third).expect("a text's version 3 entry comes back");
+    // Changes go only after a version 4 entry, which is a gesture's, with steps; one at 4 with none reads.
+    let change = ron::to_string(&JournalChange { from: 0, steps: Vec::new() }).expect("plain data");
+    let hash = sapphire_document::journal::hash_of(change.as_bytes());
+    let changed = format!("{}\n#change {} {hash}\n{change}", entry.to_text(), change.len());
+    let why = JournalEntry::parse(&changed).expect_err("changes after a version 2 entry");
+    assert!(why.contains("only 4 has"), "{why}");
+    let mut fourth = entry.clone();
+    fourth.version = JOURNAL_VERSION;
+    assert_eq!(JournalEntry::parse(&fourth.to_text()), Ok(fourth.clone()));
+    let changed = format!("{}\n#change {} {hash}\n{change}", fourth.to_text(), change.len());
+    let undone = JournalEntry::parse(&changed).expect("a change that takes the step back");
+    assert_eq!((undone.text, undone.unsaved), (read(PLAYER), Unsaved::Steps(Vec::new())));
+    let mut over = set.journal_entry(id).expect("dirty");
+    (over.version, over.unsaved) = (JOURNAL_VERSION, Unsaved::Over(read(PLAYER)));
+    assert!(JournalEntry::parse(&over.to_text()).expect_err("not a gesture's").contains("a gesture's"));
     // Version 1 had none, and still reads and comes back.
     let mut first = entry.clone();
     (first.version, first.text_hash) = (1, None);
@@ -449,7 +757,7 @@ fn a_binary_stroke_killed_mid_way_is_offered_back_byte_for_byte() {
     let mut next = dir.journal();
     assert_eq!(next.offers().len(), 1, "{:?}", next.unreadable());
     let offer = next.offer(&path).expect("offered by its path").clone();
-    assert_eq!(offer.entry.version, JOURNAL_VERSION);
+    assert_eq!(offer.entry.version, BINARY_JOURNAL_VERSION);
     assert!(matches!(offer.entry.unsaved, Unsaved::Bytes(_)));
     let bytes = offer.bytes().expect("its bytes, beside it");
     assert_eq!(bytes, unsaved);
@@ -520,8 +828,10 @@ fn a_binary_entry_is_held_to_its_hashes_and_a_save_leaves_nothing() {
     stamp(&mut set, id, 12);
     let entry = set.journal_entry(id).expect("dirty");
     assert_eq!(JournalEntry::parse(&entry.to_text()), Ok(entry.clone()));
-    let old = entry.to_text().replacen(&format!("version: {JOURNAL_VERSION}"), "version: 2", 1);
+    let old = entry.to_text().replacen(&format!("version: {BINARY_JOURNAL_VERSION}"), "version: 2", 1);
     assert!(JournalEntry::parse(&old).expect_err("binary at 2").contains("only 3 has"));
+    let later = entry.to_text().replacen(&format!("version: {BINARY_JOURNAL_VERSION}"), "version: 4", 1);
+    assert!(JournalEntry::parse(&later).is_err(), "a binary document's entry is never a gesture's at 4");
     let mut with_text = entry.clone();
     with_text.text = "text".to_owned();
     with_text.text_hash = Some(sapphire_document::journal::hash_of(b"text"));

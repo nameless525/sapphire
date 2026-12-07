@@ -33,7 +33,7 @@ use sapphire_assets::AssetId;
 
 use crate::binary::{BinaryDocument, BinaryKind};
 use crate::disk::{self, Temporary};
-use crate::document::{Document, Mark, Outcome, Rebased, Refused, StepId};
+use crate::document::{Document, Mark, Outcome, Rebased, Refused, StepId, UnsavedMark};
 use crate::identity::{self, IdentityError, Sidecars};
 use crate::journal::{self, JournalEntry, Unsaved};
 use crate::kinds::Schema;
@@ -134,6 +134,10 @@ pub trait AnyDocument: FileDocument {
     fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::unsaved`].
     fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    /// [`Document::unsaved_mark`].
+    fn unsaved_mark(&self) -> Option<UnsavedMark>;
+    /// [`Document::gesture_step`].
+    fn gesture_step(&self) -> Option<HistoryStep>;
     #[doc(hidden)]
     fn rebase_on_disk(&mut self, disk: String) -> Rebased;
 }
@@ -323,6 +327,14 @@ where
 
     fn unsaved(&self) -> Option<Vec<HistoryStep>> {
         Self::unsaved(self)
+    }
+
+    fn unsaved_mark(&self) -> Option<UnsavedMark> {
+        Self::unsaved_mark(self)
+    }
+
+    fn gesture_step(&self) -> Option<HistoryStep> {
+        Self::gesture_step(self)
     }
 
     fn rebase_on_disk(&mut self, disk: String) -> Rebased {

@@ -63,6 +63,26 @@ pub(crate) fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where a text's unsaved history stands short of a gesture under way (M6 T12f): the save's place in undo, how many
+/// steps undo holds and the newest's ID. While it's the same, a gesture under way is the only thing that can have
+/// changed what's unsaved, so the journal appends that gesture's step to its entry rather than writing it whole
+/// ([`crate::journal`]). A step's ID is new to the process, so an undo and a new step leave a different mark, and so
+/// does the cap letting the oldest go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsavedMark {
+    saved: usize,
+    steps: usize,
+    newest: Option<StepId>,
+}
+
+impl UnsavedMark {
+    /// How many steps past the save it holds: [`Document::unsaved`]'s, short of a gesture under way.
+    #[must_use]
+    pub const fn steps(&self) -> usize {
+        self.steps - self.saved
+    }
+}
+
 /// A step as history holds it.
 #[derive(Clone, Debug)]
 struct Held {
@@ -990,16 +1010,27 @@ where
     pub fn unsaved(&self) -> Option<Vec<HistoryStep>> {
         let saved = self.saved_at.filter(|saved| *saved <= self.undo.len())?;
         let mut steps: Vec<HistoryStep> = self.undo[saved..].iter().map(|held| held.step.clone()).collect();
-        if let Some(gesture) = &self.gesture
-            && gesture.start != self.text
-        {
-            steps.push(HistoryStep {
-                label: gesture.label.clone(),
-                change: Change::between(&gesture.start, &self.text),
-                records: gesture.records.clone(),
-            });
-        }
+        steps.extend(self.gesture_step());
         Some(steps)
+    }
+
+    /// Where [`Self::unsaved`] stands short of a gesture under way: `None` where it can't say.
+    #[must_use]
+    pub fn unsaved_mark(&self) -> Option<UnsavedMark> {
+        let saved = self.saved_at.filter(|saved| *saved <= self.undo.len())?;
+        Some(UnsavedMark { saved, steps: self.undo.len(), newest: self.undo.last().map(|held| held.id) })
+    }
+
+    /// The gesture under way as the step it would end as: `None` with none, or with one that hasn't changed the
+    /// text.
+    #[must_use]
+    pub fn gesture_step(&self) -> Option<HistoryStep> {
+        let gesture = self.gesture.as_ref().filter(|gesture| gesture.start != self.text)?;
+        Some(HistoryStep {
+            label: gesture.label.clone(),
+            change: Change::between(&gesture.start, &self.text),
+            records: gesture.records.clone(),
+        })
     }
 
     /// The last step of undo.

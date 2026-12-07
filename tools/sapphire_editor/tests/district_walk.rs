@@ -297,3 +297,83 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     // What it counted, for a reader with `--nocapture`: the times say nothing under a test's load.
     eprintln!("opened: {opened:?}\n{}", editor.timings().report());
 }
+
+/// A placement of the district dragged 64 frames, as the walk drags one, with a journal kept (M6 T12f): the zone is
+/// written whole at the drag's first frame and at its end, and each frame between appends a change the size of the
+/// moved placement's step, not of the zone. An editor that stops mid-drag, as a crash stops it, loses nothing: the
+/// next takes the zone back as the last frame left it.
+#[test]
+fn a_district_drag_journals_each_frames_change_and_a_crash_loses_nothing() {
+    let (dir, mut editor) = editor_on("district_journal", &zone_text());
+    let root = dir.0.join("journal");
+    editor.keep_journal_at(&root);
+    let stats = |editor: &Editor| editor.journal().expect("kept").stats();
+    let at = 3000;
+    let (x, z) = placed(at);
+    // The placement standing at `x` dragged `frames` frames of half a metre, and the size of its entry's file after
+    // each.
+    let drag = |editor: &mut Editor, x: f32, frames: usize| -> Vec<u64> {
+        let (from, toward) = down(x + 0.5, z);
+        run(editor, vec![pick(x, z), idle(2), Command::Grab { handle: Handle::Move(Axis::X), from, toward }]);
+        let mut sizes = Vec::new();
+        for frame in 1..=frames {
+            let (from, toward) = down(x + 0.5 + 0.5 * frame as f32, z);
+            run(editor, vec![Command::DragTo { from, toward }, idle(1)]);
+            let session = editor.journal().expect("kept").session().to_owned();
+            let entry = fs::read_dir(session)
+                .expect("its folder")
+                .filter_map(|file| file.ok())
+                .find(|file| file.file_name().to_string_lossy().ends_with(".journal.ron"))
+                .expect("an entry");
+            sizes.push(entry.metadata().expect("its size").len());
+        }
+        sizes
+    };
+    let sizes = drag(&mut editor, x, 64);
+    let dragged = stats(&editor);
+    assert_eq!((dragged.writes, dragged.changes), (1, 63), "whole at the first frame, then a change a frame");
+    let whole = editor.current().expect("the zone").text().len() as u64;
+    assert!(
+        whole > 800_000 && sizes[0] > whole,
+        "the district's zone whole: {whole} B, its entry {} B",
+        sizes[0]
+    );
+    let each = sizes.windows(2).map(|pair| pair[1] - pair[0]).max().expect("63");
+    assert!(each < 2048, "a change is the size of the placement's step: {each} B");
+    assert_eq!(dragged.bytes, sizes[63], "every byte written is in the file");
+    run(&mut editor, vec![Command::End, idle(1)]);
+    let ended = stats(&editor);
+    assert_eq!((ended.writes, ended.changes), (2, 63), "written whole at its end");
+
+    // A second drag, and a crash in its middle.
+    drag(&mut editor, x + 32.0, 10);
+    assert!(editor.current().expect("the zone").in_gesture());
+    assert_eq!((stats(&editor).writes, stats(&editor).changes), (3, 72));
+    let unsaved = editor.current().expect("the zone").text().to_owned();
+    let path = editor.current().expect("the zone").path().to_owned();
+    eprintln!(
+        "the district's zone {whole} B, its entry whole {} B, a change at most {each} B; the 64-frame drag {dragged:?}, \
+         ended {ended:?}, with the second {:?}",
+        sizes[0],
+        stats(&editor)
+    );
+    drop(editor);
+
+    let mut next = Editor::new(Options {
+        file: None,
+        content: Some(dir.0.join("no cook here")),
+        link: Some("127.0.0.1:9".parse().expect("an address")),
+        pipeline: None,
+        game: None,
+    });
+    next.keep_journal_at(&root);
+    assert_eq!(next.journal().expect("kept").offers().len(), 1);
+    next.run(Command::Recover(path.clone())).expect("taken back");
+    let current = next.current().expect("the zone");
+    assert_eq!(current.text(), unsaved, "as the last frame left it");
+    assert!(current.is_dirty());
+    let zone = ZoneDocument::from_ron(current.text()).expect("reads");
+    let moved = zone.placements[at].at[0] - x;
+    assert!((moved - 37.0).abs() < 1e-3, "the second drag's 5 m on the first's 32: {moved}");
+    assert_eq!(fs::read_to_string(&path).expect("the file"), zone_text(), "no source written");
+}

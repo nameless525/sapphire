@@ -13,7 +13,8 @@
 //!   made; a stage stood for it is the viewport's, and isn't in it.
 //! - [`SAVE_TO_PIXEL_MS`]: a save that cooks, from the save to the end of the first pass after its cook landed.
 //!
-//! Journal writes a step are the journal's own counters (`editor.journal_writes`).
+//! Journal writes a step are the journal's own counters: `editor.journal_writes` whole, and `editor.journal_changes`
+//! appended (M6 T12f).
 //!
 //! The times are the OS clock's, through [`Stopwatch`], and say nothing a test can hold to under load; the counts
 //! are exact, and a test holds those.

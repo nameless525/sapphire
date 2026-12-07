@@ -20,10 +20,24 @@
 //! ([`Unsaved::Bytes`], [`crate::DocumentSet::recover_binary`]). The bytes are written first, through a temporary
 //! of their own, and the entry after them, so a kill between the two leaves the last entry and the bytes it names;
 //! the bytes it named before go once the new entry is in place.
+//!
+//! A gesture's frames (M6 T12f, version 4) aren't each the entry whole: on a district's zone that was megabytes a
+//! frame for as long as a person drags. An entry written whole while a gesture is under way says version 4, and
+//! each frame after it appends to its file a change ([`JournalChange`]): the gesture as the step it would end as,
+//! in place of the entry's steps from the gesture on. The gesture's step holds the splice from where it began, so a
+//! change is the size of what the gesture changed, not of the file, and the last one whole is all a reader needs.
+//! Each is framed by its length and hash, so a kill mid-append leaves a torn last change that reads as none, and
+//! the one before it stands. The entry is written whole again when the gesture ends, after
+//! [`CHANGES_BEFORE_WHOLE`] changes, when the changes would come to more bytes than the entry whole, and when
+//! anything but the gesture moved; what's unsaved with no gesture under way is written whole at version 2, as
+//! before (but for an entry a gesture's last frame wrote whole, which stays at 4 until the next change). Reading an
+//! entry ([`JournalEntry::read`]) lays its last change on it, so an offer is the entry as the last frame left it; a
+//! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
+//! it, and named.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -31,17 +45,28 @@ use sapphire_assets::AssetId;
 use serde::{Deserialize, Serialize};
 
 use crate::disk::Temporary;
+use crate::document::UnsavedMark;
 use crate::record::HistoryStep;
 use crate::set::DocumentSet;
 
-/// The newest version an entry says: a binary document's ([`Unsaved::Bytes`]) is written at 3.
-pub const JOURNAL_VERSION: u32 = 3;
-/// What a text's entry says: 2 holds its text's hash ([`JournalEntry::text_hash`]), and 3 says no more of a
-/// text, so a text's entry stays at 2, which an editor from before binary documents reads.
+/// The newest version an entry says: a text's written whole while a gesture is under way, which changes may follow
+/// in its file ([`JournalChange`], M6 T12f).
+pub const JOURNAL_VERSION: u32 = 4;
+/// What a binary document's entry ([`Unsaved::Bytes`]) says.
+pub const BINARY_JOURNAL_VERSION: u32 = 3;
+/// What a text's entry says with no gesture under way: 2 holds its text's hash ([`JournalEntry::text_hash`]), and
+/// 3 says no more of a text, so a text's entry stays at 2, which an editor from before binary documents reads.
 pub const TEXT_JOURNAL_VERSION: u32 = 2;
-/// The versions an entry may say: 1, the first, had no hash of its text, and 2 no binary documents; all still
-/// read, a text's at 3 too.
-const READS_VERSIONS: [u32; 3] = [1, 2, JOURNAL_VERSION];
+/// The versions an entry may say: 1, the first, had no hash of its text, 2 no binary documents and 3 no changes
+/// after it; all still read, a text's at 3 too.
+const READS_VERSIONS: [u32; 4] = [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION];
+/// How many changes a version 4 entry takes before it's written whole again, so a gesture held for minutes
+/// leaves a file a reader goes through quickly: on the district walk's zone (3.9 MB), at most one whole write each
+/// 256 frames, about four seconds of a drag at 60 frames a second.
+pub const CHANGES_BEFORE_WHOLE: u32 = 256;
+/// What begins each change after a version 4 entry, which then says its payload's length and blake3 hash in hex
+/// and a line's end. An entry's own text can't hold it: RON writes a string's line ends as `\n`.
+const CHANGE_MARK: &str = "\n#change ";
 /// What an entry's file name ends with.
 const ENTRY_SUFFIX: &str = ".journal.ron";
 /// What the file of a binary document's bytes beside its entry ends with.
@@ -58,7 +83,8 @@ const SESSION_NAMES: u32 = 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry {
-    /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a binary document's.
+    /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a text's written while a gesture is under
+    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's.
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
@@ -115,7 +141,7 @@ impl JournalEntry {
         let text = String::new();
         let text_hash = Some(hash_of(text.as_bytes()));
         let unsaved = Unsaved::Bytes(hash_of(bytes));
-        Self { version: JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+        Self { version: BINARY_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
     }
 
     /// The name of the file beside it that holds a binary document's bytes, by their hash: `None` for a text's.
@@ -127,9 +153,83 @@ impl JournalEntry {
         }
     }
 
-    /// Reads an entry's text. One of a version this editor doesn't read, with anything it doesn't know, or (from
-    /// version 2) whose text doesn't have the hash it holds, is refused.
-    pub fn parse(text: &str) -> Result<Self, String> {
+    /// Reads an entry's file, with the last of the changes after it that lays laid on it (version 4): the entry as
+    /// the last frame that reached the file left it. One of a version this editor doesn't read, with anything it
+    /// doesn't know, or (from version 2) whose text doesn't have the hash it holds, is refused. [`Self::read`] says
+    /// which changes were passed over.
+    pub fn parse(file: &str) -> Result<Self, String> {
+        Self::read(file).map(|(entry, _)| entry)
+    }
+
+    /// [`Self::parse`], with why each change that was whole and had its hash but was passed over didn't lay: a
+    /// writer's fault, never a kill's, so the entry comes back as the last change before it that lays left it (or
+    /// as written whole, if none does), and what was passed over is for a person to see. A torn change, from a
+    /// kill mid-append, and what follows it read as none, and say nothing.
+    pub fn read(file: &str) -> Result<(Self, Vec<String>), String> {
+        let (whole, changes) = match file.find(CHANGE_MARK) {
+            Some(at) => file.split_at(at),
+            None => (file, ""),
+        };
+        let entry = Self::parse_whole(whole)?;
+        if !changes.is_empty() && entry.version != JOURNAL_VERSION {
+            return Err(format!(
+                "a version {} entry with changes after it, which only {JOURNAL_VERSION} has",
+                entry.version
+            ));
+        }
+        let mut passed_over = Vec::new();
+        for (at, payload) in JournalChange::intact_in(changes).into_iter().enumerate().rev() {
+            match ron::from_str(payload)
+                .map_err(|error| error.to_string())
+                .and_then(|change| entry.laid(change))
+            {
+                Ok(laid) => return Ok((laid, passed_over)),
+                Err(why) => {
+                    passed_over.push(format!("its change {} doesn't lay, and was passed over: {why}", at + 1))
+                }
+            }
+        }
+        Ok((entry, passed_over))
+    }
+
+    /// A version 4 entry with a change laid on it: its steps from the change's `from` on are undone from its text,
+    /// and the change's done in their place.
+    fn laid(&self, change: JournalChange) -> Result<Self, String> {
+        let Unsaved::Steps(steps) = &self.unsaved else {
+            return Err("a change after an entry with no steps".to_owned());
+        };
+        if change.from > steps.len() {
+            return Err(format!("a change from step {} of an entry of {}", change.from, steps.len()));
+        }
+        let mut text = self.text.clone();
+        for step in steps[change.from..].iter().rev() {
+            text = step
+                .change
+                .undo(&text)
+                .ok_or_else(|| format!("its step `{}` doesn't undo from its text", step.label))?;
+        }
+        for step in &change.steps {
+            text = step
+                .change
+                .redo(&text)
+                .ok_or_else(|| format!("its change's step `{}` doesn't lay on its text", step.label))?;
+        }
+        let mut steps = steps[..change.from].to_vec();
+        steps.extend(change.steps);
+        let text_hash = Some(hash_of(text.as_bytes()));
+        Ok(Self {
+            version: self.version,
+            id: self.id,
+            path: self.path.clone(),
+            disk: self.disk.clone(),
+            text,
+            text_hash,
+            unsaved: Unsaved::Steps(steps),
+        })
+    }
+
+    /// Reads an entry's text, with no changes after it.
+    fn parse_whole(text: &str) -> Result<Self, String> {
         /// Only the version, passing over the rest. It's read first, so an entry of a later version is refused as
         /// that, not by the first field it has that this editor doesn't know.
         #[derive(Deserialize)]
@@ -150,19 +250,22 @@ impl JournalEntry {
             (1, Some(_)) => {
                 return Err("a version 1 entry with a hash of its text, which only 2 has".to_owned());
             }
-            (2 | JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
-            (2 | JOURNAL_VERSION, Some(_)) => {
+            (2..=JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
+            (2..=JOURNAL_VERSION, Some(_)) => {
                 return Err("its text doesn't have the hash it holds".to_owned());
             }
-            (version @ (2 | JOURNAL_VERSION), None) => {
+            (version @ 2..=JOURNAL_VERSION, None) => {
                 return Err(format!("a version {version} entry with no hash of its text"));
             }
             (version, _) => return Err(refuse(version)),
         }
+        if entry.version == JOURNAL_VERSION && !matches!(entry.unsaved, Unsaved::Steps(_)) {
+            return Err(format!("a version {JOURNAL_VERSION} entry is a gesture's, with steps"));
+        }
         if let Unsaved::Bytes(hash) = &entry.unsaved {
-            if entry.version < JOURNAL_VERSION {
+            if entry.version != BINARY_JOURNAL_VERSION {
                 return Err(format!(
-                    "a version {} entry of a binary document, which only 3 has",
+                    "a version {} entry of a binary document, which only {BINARY_JOURNAL_VERSION} has",
                     entry.version
                 ));
             }
@@ -217,6 +320,47 @@ pub fn hash_of(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// What a frame of a gesture appends to a version 4 entry's file (M6 T12f): the entry's steps from `from` on (the
+/// gesture as it stood when the entry was written whole, if it had changed the text by then) give way to `steps`
+/// (the gesture as it stands now, if it has). Each is laid on the entry as it was written whole, never on the
+/// change before it, so the last one whole is the entry now, and one lost leaves the one before it standing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalChange {
+    /// How many of the entry's steps stand: those before the gesture.
+    pub from: usize,
+    /// The gesture as the step it would end as, or none if it hasn't changed the text.
+    pub steps: Vec<HistoryStep>,
+}
+
+impl JournalChange {
+    /// The bytes it appends: [`CHANGE_MARK`], its payload's length and hash, a line's end, and the payload.
+    fn framed(&self) -> String {
+        let payload = ron::to_string(self).expect("a change is plain data");
+        format!("{CHANGE_MARK}{} {}\n{payload}", payload.len(), hash_of(payload.as_bytes()))
+    }
+
+    /// The payloads of the changes framed in `changes` that are whole and have their hash, oldest first: what they
+    /// say is read by [`JournalEntry::read`]. One whose frame is cut short, or whose payload doesn't have its hash,
+    /// is a torn append and ends them.
+    fn intact_in(mut changes: &str) -> Vec<&str> {
+        let mut intact = Vec::new();
+        while let Some(rest) = changes.strip_prefix(CHANGE_MARK) {
+            let Some((header, rest)) = rest.split_once('\n') else { break };
+            let Some((length, hash)) = header.split_once(' ') else { break };
+            let Some(payload) = length.parse().ok().and_then(|length: usize| rest.get(..length)) else {
+                break;
+            };
+            if hash_of(payload.as_bytes()) != hash {
+                break;
+            }
+            intact.push(payload);
+            changes = &rest[payload.len()..];
+        }
+        intact
+    }
+}
+
 /// Unsaved text from a session that ended without closing, waiting for a person to take it or let it go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
@@ -246,13 +390,16 @@ impl Offer {
 }
 
 /// What a journal has done, for a panel and a log (R9): the editor logs [`Self::counters`] when its session
-/// closes. The plan's row is one write a step: a step that changes no document's text writes nothing, and an
-/// editor writes once a frame at most, however many steps the frame took.
+/// closes. The plan's row is one write a step: a step that changes no document's text writes nothing, an editor
+/// writes once a frame at most, however many steps the frame took, and a gesture's frames append changes, its
+/// entry written whole at its first frame, its end and at most once each [`CHANGES_BEFORE_WHOLE`] changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JournalStats {
     /// Entries written whole since it opened.
     pub writes: u64,
-    /// Their bytes.
+    /// Changes appended to entries since it opened (M6 T12f).
+    pub changes: u64,
+    /// The bytes of both.
     pub bytes: u64,
     /// Entries whose write failed since it opened: each one tried.
     pub failed: u64,
@@ -264,14 +411,16 @@ pub struct JournalStats {
 
 /// [`JournalStats::writes`] by name.
 pub const JOURNAL_WRITES: &str = "editor.journal_writes";
+/// [`JournalStats::changes`] by name.
+pub const JOURNAL_CHANGES: &str = "editor.journal_changes";
 /// [`JournalStats::bytes`] by name.
 pub const JOURNAL_BYTES: &str = "editor.journal_bytes";
 
 impl JournalStats {
     /// The counters by name.
     #[must_use]
-    pub const fn counters(&self) -> [(&'static str, u64); 2] {
-        [(JOURNAL_WRITES, self.writes), (JOURNAL_BYTES, self.bytes)]
+    pub const fn counters(&self) -> [(&'static str, u64); 3] {
+        [(JOURNAL_WRITES, self.writes), (JOURNAL_CHANGES, self.changes), (JOURNAL_BYTES, self.bytes)]
     }
 }
 
@@ -282,6 +431,34 @@ struct Written {
     revision: u64,
     /// A binary document's bytes, beside its entry.
     bytes: Option<PathBuf>,
+    /// A text's entry written whole while a gesture was under way, which takes changes.
+    appending: Option<Appending>,
+}
+
+/// A version 4 entry that changes are appended to.
+#[derive(Clone, Copy, Debug)]
+struct Appending {
+    /// Where the document's history stood short of the gesture when the entry was written whole: a change is
+    /// appended only while it still stands there.
+    mark: UnsavedMark,
+    /// Changes appended since.
+    changes: u32,
+    /// Their bytes, which may not come to more than the entry's own.
+    appended: u64,
+    /// The entry's bytes, written whole.
+    whole: u64,
+}
+
+impl Appending {
+    /// Whether a change may go after the entry, the document's history standing at `mark` now.
+    fn takes(&self, mark: Option<UnsavedMark>) -> bool {
+        mark == Some(self.mark) && self.changes < CHANGES_BEFORE_WHOLE
+    }
+
+    /// Whether `framed` more bytes keep the changes to no more than the entry's own.
+    const fn has_room(&self, framed: usize) -> bool {
+        self.appended + framed as u64 <= self.whole
+    }
 }
 
 /// One editor's session of the journal.
@@ -294,12 +471,14 @@ pub struct Journal {
     /// The locks of the ended sessions whose entries it offers, by their folders.
     adopted: BTreeMap<PathBuf, File>,
     offers: Vec<Offer>,
-    /// Entries it couldn't read, each with why: left where they are for a person to look at.
+    /// Entries it couldn't read, each with why, and changes of entries it offers that it passed over: left where
+    /// they are for a person to look at.
     unreadable: Vec<String>,
     /// What it last wrote of each document: its path, its bytes' revision ([`crate::Document::revision`]), and for
     /// a binary document the file its bytes are in.
     written: BTreeMap<AssetId, Written>,
     writes: u64,
+    changes: u64,
     failed: u64,
     bytes: u64,
 }
@@ -328,6 +507,7 @@ impl Journal {
             unreadable: Vec::new(),
             written: BTreeMap::new(),
             writes: 0,
+            changes: 0,
             failed: 0,
             bytes: 0,
         };
@@ -366,9 +546,13 @@ impl Journal {
         for file in entries_in(session) {
             match fs::read_to_string(&file)
                 .map_err(|error| error.to_string())
-                .and_then(|text| JournalEntry::parse(&text))
+                .and_then(|text| JournalEntry::read(&text))
             {
-                Ok(entry) => self.offers.push(Offer { entry, file }),
+                Ok((entry, passed_over)) => {
+                    let named = passed_over.into_iter().map(|why| format!("{}: {why}", file.display()));
+                    self.unreadable.extend(named);
+                    self.offers.push(Offer { entry, file });
+                }
                 Err(why) => self.unreadable.push(format!("{}: {why}", file.display())),
             }
         }
@@ -394,7 +578,7 @@ impl Journal {
         self.offers.iter().find(|offer| same_path(&offer.entry.path, path))
     }
 
-    /// Entries it couldn't read, each with why.
+    /// Entries it couldn't read, and changes of those it offers that it passed over, each with why.
     #[must_use]
     pub fn unreadable(&self) -> &[String] {
         &self.unreadable
@@ -434,8 +618,9 @@ impl Journal {
     }
 
     /// Writes an entry for each document in `documents` whose path or bytes changed since it last did, and
-    /// takes this session's entry away for each that's saved, settled or closed. What failed is returned, and
-    /// is tried again on the next call.
+    /// takes this session's entry away for each that's saved, settled or closed. While only a gesture under way has
+    /// moved since a text's entry was written whole, its change is appended instead (M6 T12f); when the gesture
+    /// ends, the entry is written whole again. What failed is returned, and is tried again on the next call.
     pub fn write(&mut self, documents: &DocumentSet) -> Vec<(AssetId, io::Error)> {
         let mut failed = Vec::new();
         let mut kept = BTreeMap::new();
@@ -449,23 +634,62 @@ impl Journal {
             // document that hasn't changed, however large. (`is_dirty`, above, is a text's compare with the file's
             // bytes, one a frame, and a binary document's count.)
             let revision = document.revision();
-            if let Some(stamp) = written.remove(&id) {
-                if stamp.path == path && stamp.revision == revision {
+            let in_gesture = document.in_gesture();
+            if let Some(mut stamp) = written.remove(&id) {
+                // A gesture that ended after changes were appended is written whole, though its end changed no text.
+                let ended = !in_gesture && stamp.appending.is_some_and(|appending| appending.changes > 0);
+                if stamp.path == path && stamp.revision == revision && !ended {
                     kept.insert(id, stamp);
                     continue;
                 }
+                let text = document.as_text().filter(|_| stamp.path == path && in_gesture);
+                if let (Some(text), Some(appending)) = (text, &mut stamp.appending)
+                    && appending.takes(text.unsaved_mark())
+                {
+                    let change = JournalChange {
+                        from: appending.mark.steps(),
+                        steps: text.gesture_step().into_iter().collect(),
+                    };
+                    let framed = change.framed();
+                    if appending.has_room(framed.len()) {
+                        match self.append(id, &framed) {
+                            Ok(()) => {
+                                appending.changes += 1;
+                                appending.appended += framed.len() as u64;
+                                stamp.revision = revision;
+                            }
+                            Err(error) => {
+                                // A torn change would hide those after it: the next try writes the entry whole.
+                                stamp.appending = None;
+                                self.failed += 1;
+                                failed.push((id, error));
+                            }
+                        }
+                        kept.insert(id, stamp);
+                        continue;
+                    }
+                }
                 written.insert(id, stamp);
             }
-            let Some(entry) = documents.journal_entry(id) else { continue };
+            let Some(mut entry) = documents.journal_entry(id) else { continue };
+            // A text's written while a gesture is under way takes the gesture's frames after it as changes.
+            let mark = document
+                .as_text()
+                .filter(|_| in_gesture && matches!(entry.unsaved, Unsaved::Steps(_)))
+                .and_then(|text| text.unsaved_mark());
+            if mark.is_some() {
+                entry.version = JOURNAL_VERSION;
+            }
             match self.write_entry(&entry, document.bytes()) {
-                Ok(bytes) => {
+                Ok((bytes, whole)) => {
                     let old = written.remove(&id);
                     // The bytes the entry named before go once the new one is in place.
                     if let Some(old) = old.and_then(|old| old.bytes).filter(|old| Some(old) != bytes.as_ref())
                     {
                         let _ = fs::remove_file(old);
                     }
-                    kept.insert(id, Written { path: path.to_owned(), revision, bytes });
+                    let appending = mark.map(|mark| Appending { mark, changes: 0, appended: 0, whole });
+                    kept.insert(id, Written { path: path.to_owned(), revision, bytes, appending });
                 }
                 Err(error) => {
                     // What it last wrote of this one stays, which is older but still the document's.
@@ -491,8 +715,19 @@ impl Journal {
         failed
     }
 
-    /// Writes one entry, and for a binary document its `bytes` beside it first: the file they're in, if they are.
-    fn write_entry(&mut self, entry: &JournalEntry, bytes: &[u8]) -> io::Result<Option<PathBuf>> {
+    /// Appends a change, framed, to a version 4 entry's file. It isn't flushed to the disk either: a kill can cut it
+    /// short, which a reader takes as no change.
+    fn append(&mut self, id: AssetId, framed: &str) -> io::Result<()> {
+        let mut file = fs::OpenOptions::new().append(true).open(self.entry_file(id))?;
+        file.write_all(framed.as_bytes())?;
+        self.changes += 1;
+        self.bytes += framed.len() as u64;
+        Ok(())
+    }
+
+    /// Writes one entry, and for a binary document its `bytes` beside it first: the file they're in, if they are,
+    /// and the entry's own bytes.
+    fn write_entry(&mut self, entry: &JournalEntry, bytes: &[u8]) -> io::Result<(Option<PathBuf>, u64)> {
         // Neither is flushed to the disk: the rename keeps each whole however the editor ends, which is what it's for.
         let beside = entry.bytes_file_name().map(|name| self.session.join(name));
         if let Some(beside) = &beside {
@@ -504,7 +739,7 @@ impl Journal {
         Temporary::beside_unflushed(&file, &text)?.replace(&file)?;
         self.writes += 1;
         self.bytes += text.len() as u64;
-        Ok(beside)
+        Ok((beside, text.len() as u64))
     }
 
     fn entry_file(&self, id: AssetId) -> PathBuf {
@@ -516,6 +751,7 @@ impl Journal {
     pub fn stats(&self) -> JournalStats {
         JournalStats {
             writes: self.writes,
+            changes: self.changes,
             failed: self.failed,
             bytes: self.bytes,
             entries: self.written.len(),

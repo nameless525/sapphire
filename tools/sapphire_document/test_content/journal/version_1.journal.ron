@@ -1,0 +1,69 @@
+(
+    version: 1,
+    id: "1b306add-9160-458b-9fa1-c414bc89b408",
+    path: "chaser.moves.ron",
+    disk: "12ec53530123d6804e07dbc1b17f745b444f098bb7eb40a66ce74db70a58e7cb",
+    text: "// Moves for a brain that only chases (M3 P3, the `nav-chase` scenario): a fighter who walks in and stands.\n// Its one attack reaches 0.2 m, and it keeps 1.2 m off, so it never lands one, and a replay of it holds\n// paths, a crowd and the controller with no fight to read past. It scores that attack every tick, as any\n// brain whose patience has run out does, so what it costs is the whole of what a brain costs to pace.\n// Its brain is its kind\'s, `chaser.enemy.ron` (M3 B3).\n(\n    type: \"sapphire::moves::MoveSetDocument\",\n    version: 1,\n    data: (\n        intents: [\n            (name: \"poke\", buffer: 6, priority: 1),\n        ],\n        neutral: [\n            (intent: \"poke\", move: \"poke\"),\n        ],\n        fighter: (\n            health: 100,\n            poise: 10,\n            poise_refill: 240,\n            hurtboxes: [\n                (name: \"body\", offset: (0.0, 0.9, 0.0), shape: Capsule(radius: 0.3, length: 1.0)),\n            ],\n        ),\n        moves: [\n            (name: \"poke\", startup: 3, active: 3, recovery: 2),\n        ],\n    ),\n)\n",
+    unsaved: Steps([
+        (
+            label: "bump startup",
+            change: (
+                at: 1011,
+                removed: "2",
+                inserted: "3",
+            ),
+            records: [
+                (
+                    path: [
+                        Field("moves"),
+                        Index(0),
+                        Field("startup"),
+                    ],
+                    op: Set,
+                    old: Some("2"),
+                    new: Some("3"),
+                    comments_lost: 0,
+                    rewrote_whole: false,
+                    guard: (
+                        owner: [
+                            Field("moves"),
+                            Index(0),
+                        ],
+                        was: Some("(name: \"poke\", startup: 2, active: 2, recovery: 2)"),
+                    ),
+                    guard_absorbed: false,
+                ),
+            ],
+        ),
+        (
+            label: "drag",
+            change: (
+                at: 1022,
+                removed: "2",
+                inserted: "3",
+            ),
+            records: [
+                (
+                    path: [
+                        Field("moves"),
+                        Index(0),
+                        Field("active"),
+                    ],
+                    op: Set,
+                    old: Some("2"),
+                    new: Some("3"),
+                    comments_lost: 0,
+                    rewrote_whole: false,
+                    guard: (
+                        owner: [
+                            Field("moves"),
+                            Index(0),
+                        ],
+                        was: Some("(name: \"poke\", startup: 3, active: 2, recovery: 2)"),
+                    ),
+                    guard_absorbed: false,
+                ),
+            ],
+        ),
+    ]),
+)

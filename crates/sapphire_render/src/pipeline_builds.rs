@@ -242,6 +242,11 @@ pub struct PipelineInventory {
     /// override or a tool's state): the one pipeline of the [`precipitation`](crate::precipitation) pass, so the
     /// first drop builds nothing. Undeclared, the first frame with drops builds it as a first use.
     pub precipitation: bool,
+    /// It draws a zone's terrain (M6 W13a, `Renderer::set_terrain`): terrain's pipelines, its main pass's, its
+    /// prepass's, its `Equal` twin where the main pass may test against the prepass's depth and its caster where
+    /// shadows are drawn, built with the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`]
+    /// expect, so that setting the terrain builds nothing.
+    pub terrain: bool,
     /// Its characters may fade (M1 C7, `--fade` or the proximity fade): the alpha-tested variants of the anime
     /// character surfaces built by then and of [`Self::meshes`]' own, with their outlines, eyes through hair and
     /// the prepasses' masked pipelines, which a fading character's opaque draws move to.
@@ -256,8 +261,8 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient` and `precipitation` as a
-    /// miss names them, and `fades`, `wet` and `debug`.
+    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient`, `precipitation` and `terrain`
+    /// as a miss names them, and `fades`, `wet` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -274,6 +279,7 @@ impl PipelineInventory {
             (PipelineFamily::Sky.name(), !self.sky.is_empty()),
             (PipelineFamily::Water.name(), self.water),
             (PipelineFamily::Ambient.name(), self.probe_grid || self.reflection_probes),
+            (PipelineFamily::Terrain.name(), self.terrain),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
@@ -304,6 +310,7 @@ impl PipelineInventory {
                 self.probe_grid = false;
                 self.reflection_probes = false;
             }
+            "terrain" => self.terrain = false,
             "fades" => self.fades = false,
             "wet" => self.wet_surfaces = false,
             "precipitation" => self.precipitation = false,
@@ -337,6 +344,7 @@ impl PipelineInventory {
             reflection_probes,
             wet_surfaces,
             precipitation,
+            terrain,
             fades,
             debug_draw,
             color_vision,
@@ -362,6 +370,7 @@ impl PipelineInventory {
         self.reflection_probes |= reflection_probes;
         self.wet_surfaces |= wet_surfaces;
         self.precipitation |= precipitation;
+        self.terrain |= terrain;
         self.fades |= fades;
         self.debug_draw |= debug_draw;
         for dichromacy in color_vision {

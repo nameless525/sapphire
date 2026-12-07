@@ -4,6 +4,7 @@
 //! model's height within the decode's precision.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 use glam::camera::rh::{proj::directx, view::look_to_mat4};
 use sapphire_math::{Mat4, Vec3};
@@ -183,7 +184,8 @@ impl Raster {
     fn new(frame: &TerrainFrame, size: [u32; 2], points: bool) -> Self {
         let gpu = gpu();
         let device = gpu.device();
-        let terrain = TerrainGpu::new(device, gpu.queue(), frame).expect("fits");
+        let group_layout = TerrainGpu::group_layout(device);
+        let terrain = TerrainGpu::new(device, gpu.queue(), frame, &group_layout).expect("fits");
         let source =
             [ShaderFile::Terrain.compiled_in(), ShaderFile::TerrainFetch.compiled_in(), TEST_WGSL].join("\n");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -207,7 +209,7 @@ impl Raster {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&view_layout), Some(&empty), Some(terrain.bind_group_layout())],
+            bind_group_layouts: &[Some(&view_layout), Some(&empty), Some(&group_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -474,4 +476,45 @@ fn every_vertex_stands_at_the_models_height_within_the_decodes_precision() {
     }
     assert!(checked > 20_000, "{checked} vertices");
     assert!(missed * 100 <= checked, "{missed} of {checked} samples had no vertex on the GPU");
+}
+
+#[test]
+fn a_cascade_casts_no_finer_than_its_texels_tell_apart() {
+    let frame = frame();
+    // The test terrain's squares are 1 m at level 0, twice as wide a level up, and it has four levels.
+    let finest: Vec<u32> = [0.25, 1.0, 1.5, 2.0, 3.9, 4.0, 100.0].map(|texel| frame.finest_for(texel)).into();
+    assert_eq!(finest, [0, 0, 1, 1, 2, 2, 3]);
+}
+
+#[test]
+fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
+    let mut frame = frame();
+    let eye = [0.0, 20.0, 0.0];
+    frame.prepare(eye, None);
+    let main = frame.instances().len() as u32;
+    let main_patches = frame.stats().patches;
+    // A cascade over the whole terrain from above, and one that sees none of it.
+    let cascade = |middle: Vec3| {
+        let view = look_to_mat4(middle + Vec3::Y * 400.0, Vec3::NEG_Y, Vec3::NEG_Z);
+        let projection = directx::orthographic(-200.0, 200.0, -200.0, 200.0, 800.0, 1.0);
+        sapphire_math::Frustum::from_view_proj(&(projection * view))
+    };
+    let (near, far) = (cascade(Vec3::ZERO), cascade(Vec3::new(5000.0, 0.0, 0.0)));
+    frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)]);
+    assert_eq!(frame.stats().patches, main_patches, "the main view's counts stand");
+    assert_eq!(frame.cast_range(0).map(|range| range.start), Some(main), "after the main view's");
+    let (fine, coarse) = (frame.cast_range(0).expect("cast"), frame.cast_range(1).expect("cast"));
+    assert_eq!(fine.end, coarse.start);
+    assert_eq!(coarse.end, frame.instances().len() as u32);
+    assert!(frame.cast_range(2).is_none(), "a cascade that sees none of it casts nothing");
+    let levels =
+        |range: Range<u32>| frame.instances()[range.start as usize..range.end as usize].iter().map(|q| q[2]);
+    assert!(levels(coarse.clone()).all(|level| level >= 2), "no finer than it asked");
+    assert!(levels(fine.clone()).any(|level| level < 2), "the near cascade's own finest");
+    assert!(coarse.len() < fine.len());
+    let quarters = (fine.len() + coarse.len()) as u32;
+    assert!(frame.stats().cast_patches > 0 && frame.stats().cast_patches <= quarters);
+    // The next frame starts again: no cascade is kept from the last.
+    frame.prepare(eye, None);
+    assert!(frame.cast_range(0).is_none() && frame.instances().len() as u32 == main);
 }

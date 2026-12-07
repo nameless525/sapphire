@@ -282,11 +282,13 @@ pub(crate) struct GpuTerrain {
 pub struct TerrainStats {
     /// The main view's patches at each level, a quarter counting as a patch.
     pub patches: [u32; MAX_LEVELS],
+    /// The shadow cascades' patches, every cascade's added up, a quarter counting as a patch.
+    pub cast_patches: u32,
     /// Tiles resident as pages.
     pub pages_resident: u32,
     /// Pages uploaded this frame.
     pub pages_uploaded: u32,
-    /// The main view's quadtree walk, in microseconds.
+    /// The quadtree's walks, the main view's and the cascades', in microseconds.
     pub quadtree_us: u32,
 }
 

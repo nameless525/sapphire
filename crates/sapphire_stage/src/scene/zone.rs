@@ -353,10 +353,13 @@ impl NextZone {
                     matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_precipitate());
                 let precipitation = falls && (plan_falls || carried.falls);
                 // And its placed effects' (M6 N9), as unsaid.
+                // And terrain's (M6 W13a), for a zone whose ground it draws.
+                let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
                     precipitation,
                     water: !water.is_empty(),
+                    terrain,
                     ..PipelineInventory::default()
                 };
                 EffectPipelines::placed(presentation, library).declare(&mut look);

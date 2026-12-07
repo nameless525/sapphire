@@ -225,6 +225,8 @@ pub(crate) struct ZoneLookPipelines {
     pub falls: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
+    /// Its ground is terrain the renderer draws (M6 W13a): terrain's pipelines.
+    pub terrain: bool,
 }
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
@@ -1451,8 +1453,8 @@ impl Content {
         (self.character_asked, self.sky_id)
     }
 
-    /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1): for a renderer
-    /// to prewarm before any of them is uploaded.
+    /// What the mounted packs' meshes draw through, and the skinning that deforms theirs (M3 K1), and the zone on
+    /// stage's water and terrain (M6 W3b, W13a): for a renderer to prewarm before any of them is uploaded.
     pub fn pipeline_inventory(&self) -> PipelineInventory {
         PipelineInventory {
             meshes: self.server.pipeline_keys(),
@@ -1460,6 +1462,7 @@ impl Content {
             probe_grid: self.zone_probes.is_some(),
             reflection_probes: self.zone_reflections.is_some(),
             water: !self.zone_water.is_empty(),
+            terrain: self.zone_terrain.is_some(),
             ..PipelineInventory::default()
         }
     }
@@ -1497,6 +1500,11 @@ impl Content {
     #[must_use]
     pub fn zone_ground(&self) -> ZoneGround {
         self.ground
+    }
+
+    /// Whether the renderer draws a zone's ground as terrain ([`ZoneGround::Terrain`]) for a zone that has one.
+    pub(crate) fn draws_terrain(&self, presentation: &ArchivedZonePresentation) -> bool {
+        self.ground == ZoneGround::Terrain && presentation.terrain.is_some()
     }
 
     /// Whether zones' reflection probes are asked for ([`Self::without_reflection_probes`]).
@@ -2531,8 +2539,8 @@ impl Content {
     }
 
     /// What the zone whose source's stem is `stem` draws through as [`Self::open_zone`] opens it: its pack's keys,
-    /// the ambient pass and the grid's constants if a probe grid comes with it, and its wet surfaces if it may go
-    /// wet (M5 L4). Its pack is mounted and its
+    /// the ambient pass and the grid's constants if a probe grid comes with it, its wet surfaces if it may go
+    /// wet (M5 L4), and its water and terrain if it draws them (M6 W3b, W13a). Its pack is mounted and its
     /// zone read, not uploaded, to say, so what else is loading waits for an uploader. For a boot that warms its
     /// first zone up off the frame before it stands it (M4 H2), so the open's prewarm finds everything built.
     pub fn zone_pipelines(&mut self, stem: &str) -> Result<PipelineInventory, AppInitError> {
@@ -2546,6 +2554,8 @@ impl Content {
         let reflection_probes = self.reflection_probes && read.view().presentation.reflections.is_some();
         let wet_surfaces = scene::may_be_wet(&read.view().presentation);
         let precipitation = self.precipitation && scene::may_precipitate(&read.view().presentation);
+        let water = self.water && !drawn_water(&read.view().presentation).is_empty();
+        let terrain = self.draws_terrain(&read.view().presentation);
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
@@ -2553,6 +2563,8 @@ impl Content {
             reflection_probes,
             wet_surfaces,
             precipitation,
+            water,
+            terrain,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -2638,11 +2650,19 @@ impl Content {
             .get(&zone)
             .filter(|_| self.water)
             .map_or_else(Vec::new, |zone| drawn_water(&zone.presentation));
+        let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
         let falls = falls && self.precipitation;
-        let look = ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water: !water.is_empty() };
+        let look = ZoneLookPipelines {
+            probe_grid,
+            reflection_probes,
+            wet,
+            falls,
+            water: !water.is_empty(),
+            terrain,
+        };
         self.mount_zone_pack(pack, look, renderer)?;
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
         if probes.is_some() {
@@ -2836,6 +2856,9 @@ impl Content {
             probe_grid: self.probe_grids
                 && !self.server.assets_of_kind(pack, AssetKind::ProbeGrid).is_empty(),
             reflection_probes: self.reflection_probes && reflections,
+            // Terrain's, for a pack holding a terrain whose ground is drawn as terrain (M6 W13a).
+            terrain: self.ground == ZoneGround::Terrain
+                && !self.server.assets_of_kind(pack, AssetKind::TerrainLayers).is_empty(),
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -2936,7 +2959,7 @@ impl Content {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water } = look;
+        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water, terrain } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid,
@@ -2944,6 +2967,7 @@ impl Content {
             wet_surfaces: wet,
             precipitation: falls,
             water,
+            terrain,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {

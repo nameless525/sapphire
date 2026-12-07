@@ -142,7 +142,16 @@ pub(crate) struct Warmed {
     pub water: Option<WaterPipelines>,
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
+    pub terrain: Option<WarmedTerrain>,
 }
+
+/// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
+/// generation and the ambient constants.
+pub(crate) type WarmedTerrain = (crate::pipelines::TerrainPipelines, TerrainStamp);
+
+/// What terrain's pipelines were built from: the shader sources' generation and the mesh pipelines' ambient
+/// constants.
+pub(crate) type TerrainStamp = (u32, Vec<(&'static str, f64)>);
 
 /// One owner's built pipelines, as a step returns them: boxed, as their sizes differ by a kilobyte.
 enum Part {
@@ -157,6 +166,7 @@ enum Part {
     Water(Box<WaterPipelines>),
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
+    Terrain(Box<WarmedTerrain>),
 }
 
 /// A warm-up: each owner's step, for the sources the renderer builds from.
@@ -176,6 +186,7 @@ pub(crate) struct Job {
     pub water: Option<Step<WaterPipelines>>,
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
+    pub terrain: Option<Step<WarmedTerrain>>,
 }
 
 type PartStep = Box<dyn FnOnce(&ShaderSources, &Cancel) -> Part + Send>;
@@ -201,6 +212,7 @@ impl Job {
             water,
             debug_draw,
             precipitation,
+            terrain,
         } = self;
         let parts = [
             part(mesh, |built| Part::Mesh(Box::new(built))),
@@ -214,6 +226,7 @@ impl Job {
             part(water, |built| Part::Water(Box::new(built))),
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
+            part(terrain, |built| Part::Terrain(Box::new(built))),
         ];
         (sources, device, edited, parts.into_iter().flatten().collect())
     }
@@ -232,6 +245,7 @@ impl Job {
             self.water.is_some(),
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
+            self.terrain.is_some(),
         ];
         has.into_iter().filter(|&has| has).count() as u32
     }
@@ -280,6 +294,7 @@ impl Job {
                 Part::Water(water) => warmed.water = Some(*water),
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
+                Part::Terrain(built) => warmed.terrain = Some(*built),
             }
         }
         Some(Ok(warmed))

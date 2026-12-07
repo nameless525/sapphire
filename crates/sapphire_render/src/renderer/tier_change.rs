@@ -11,6 +11,10 @@
 //! [`Renderer::build_tier`] starts it, [`TierBuild::is_ready`] says when it's done, and
 //! [`Renderer::take_tier`] swaps it in, refusing one built for pipelines or shaders that have changed since, so a
 //! frame after it never builds what the live renderer had (`frame_thread_builds` stays 0).
+//!
+//! A zone's terrain (M6 W13a) is the one thing laid out by the tier: its levels and pages are the tier's, and its
+//! pipelines are built for the tier's target. The build builds its pipelines, and the take lays its tiles out
+//! again on the new owners before anything changes hands, refusing the tier if its pages can't hold them.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -42,6 +46,8 @@ struct Held {
     precipitation: bool,
     /// The water's pipelines (M6 W3b).
     water: bool,
+    /// Terrain's pipelines, with terrain set (M6 W13a).
+    terrain: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
 }
@@ -94,6 +100,9 @@ pub enum TierRefused {
     /// Its build failed, or the probe grid didn't fit it.
     #[error("the tier's renderer failed: {0}")]
     Failed(#[from] RenderError),
+    /// The zone's terrain doesn't fit it: its pages can't hold what an eye can reach, say (M6 W13a).
+    #[error("the zone's terrain doesn't fit the tier: {0}")]
+    Terrain(#[from] crate::terrain::TerrainError),
 }
 
 impl Renderer {
@@ -153,8 +162,12 @@ impl Renderer {
         if build.held != self.held() {
             return Err(TierRefused::Stale);
         }
-        // The fallible part first, on the new owners alone.
+        // The fallible part first, on the new owners alone: the terrain's tiles laid out again on the new
+        // tier's levels and pages, through the pipelines the build built.
         next.set_probe_grid(grid)?;
+        if let Some(terrain) = &self.terrain {
+            next.set_terrain(Some(terrain.frame.tiles().clone()))?;
+        }
         // Every reflection probe set goes over, the one shown composed again at the new tier's size (M5 L3).
         self.ambient.hand_probes_to(&mut next.ambient, &next.queue, &next.shaders)?;
         self.settle_last_frame();
@@ -173,6 +186,7 @@ impl Renderer {
             sky: self.sky.ready(),
             precipitation: self.precipitation.is_some(),
             water: self.water.held(),
+            terrain: self.terrain.is_some(),
             shader_rebuilds: self.stats.shader_rebuilds,
         }
     }
@@ -197,6 +211,11 @@ impl Renderer {
         // The water's bodies go over to the new tier's owner, and its default material with them.
         swap(&mut self.water, &mut next.water);
         self.water.take_bodies(&mut next.water);
+        // The terrain laid out for the new tier, its pipelines and the layout they and its group were made with.
+        swap(&mut self.terrain, &mut next.terrain);
+        swap(&mut self.terrain_built, &mut next.terrain_built);
+        swap(&mut self.terrain_layout, &mut next.terrain_layout);
+        self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         swap(&mut self.post, &mut next.post);
         swap(&mut self.insets, &mut next.insets);
         swap(&mut self.temporal, &mut next.temporal);
@@ -262,6 +281,10 @@ fn build(
     }
     if held.water {
         next.water.build(&next.shaders, on);
+    }
+    if held.terrain {
+        // Kept for the take's terrain, which finds them built so.
+        next.terrain_pipelines();
     }
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);

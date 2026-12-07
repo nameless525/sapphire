@@ -109,7 +109,8 @@ impl SlotCaster {
 /// frame's far and kept instances, and the least size in a cascade's texels (0 for none); and what
 /// it chooses their levels of detail by (M5 D4): the frame's settings, and what draws level 0
 /// alone ([`Culled::whole`]); and a scale debug view's cull pose (M5 X1), which the cascades fit
-/// and cull by in the main view's camera's place; and what the foliage field casts (M6 G2a).
+/// and cull by in the main view's camera's place; and what the foliage field casts (M6 G2a), and
+/// whether terrain does (M6 W13a).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CasterCull<'a> {
     pub culled: Culled<'a>,
@@ -117,6 +118,9 @@ pub(crate) struct CasterCull<'a> {
     pub levels: LevelSettings,
     pub pose: Option<&'a CameraData>,
     pub field: FieldCasters,
+    /// Terrain casts (M6 W13a): its patches hold no instance slot, and the renderer chooses each
+    /// cascade's after the plan, so any cascade may hold them and none is skipped as empty.
+    pub terrain: bool,
 }
 
 impl CasterCull<'_> {
@@ -128,6 +132,7 @@ impl CasterCull<'_> {
         levels: LevelSettings::ON,
         pose: None,
         field: FieldCasters::NONE,
+        terrain: false,
     };
 }
 
@@ -323,13 +328,13 @@ impl ShadowPlan {
         } else {
             self.plan_cascades(settings, camera, light);
         }
-        let field = cull.field;
+        let (field, terrain) = (cull.field, cull.terrain);
         self.classify(characters, slots, (meshes, wind_margin), settings, camera, light, cull, capsules);
         if keeps {
             self.choose_kept_cascades(settings, slots, field);
         }
         self.receive(settings, light);
-        self.skip_empty(list, field.placed);
+        self.skip_empty(list, field.placed || terrain);
         if keeps {
             self.settle_kept_cascades(slots);
         }
@@ -997,11 +1002,13 @@ impl ShadowPlan {
     /// Leaves out the cascades picked this frame that nothing casts into while their maps hold
     /// nothing already: an empty map reads the same under any fit, so the new fit is kept as if
     /// it had been drawn. The others remember whether they hold anything.
-    fn skip_empty(&mut self, list: &DrawList, field_placed: bool) {
+    /// `unslotted` is whether something with no slot casts: the foliage field's plants or terrain.
+    fn skip_empty(&mut self, list: &DrawList, unslotted: bool) {
         // Slot bounds remain conservative, but only slots in the depth command stream can
         // populate a map. Transparent-only and disowned instances cast no depth. The foliage
-        // field's casting plants (M6 G2a), which the field culls after the plan, may be in any.
-        let mut cast = if field_placed { u8::MAX } else { 0 };
+        // field's casting plants (M6 G2a), which the field culls after the plan, and terrain's
+        // patches (M6 W13a), which the renderer chooses after it, may be in any.
+        let mut cast = if unslotted { u8::MAX } else { 0 };
 
         let mut include = |slot: u32| {
             cast |= self.casters.get(slot as usize).map_or(0, |caster| caster.cascades);
@@ -1402,6 +1409,18 @@ mod tests {
         capsules: usize,
         wind: f32,
     ) {
+        update_culled(plan, settings, packet, slots, (capsules, wind), CasterCull::NONE);
+    }
+
+    /// [`update_capped`] culling casters by `cull`.
+    fn update_culled(
+        plan: &mut ShadowPlan,
+        settings: &ShadowSettings,
+        packet: &FramePacket,
+        slots: &mut InstanceSlots,
+        (capsules, wind): (usize, f32),
+        cull: CasterCull<'static>,
+    ) {
         let mut list = CharacterList::default();
         list.update(packet, (&mut *slots, &[], &crate::characters::anime_family), false, None);
         let meshes = meshes();
@@ -1430,7 +1449,7 @@ mod tests {
             &list_of_draws,
             list.table(),
             (4096, 2048),
-            CasterCull::NONE,
+            cull,
             capsules,
         );
     }
@@ -1779,6 +1798,40 @@ mod tests {
         assert_eq!(plan.drawn_mask(), 0b1011, "cascade 3 is cleared of the cube that left");
         update(&mut plan, &SETTINGS, &stepped, &mut slots(&instances[..1]));
         assert_eq!(plan.drawn_mask() & 0b1100, 0, "and then left empty");
+    }
+
+    #[test]
+    fn a_cascade_terrain_may_cast_into_is_never_left_empty() {
+        // Terrain (M6 W13a) casts with no slot, its patches chosen after the plan: the far two
+        // cascades, which the cube alone leaves empty after the first frame, are drawn on their
+        // turns as for the foliage field's plants (M6 G2a), never left holding an old fit's ground.
+        let instances = vec![instance(1, 0, Vec3::ZERO)];
+        let masks = |cull: CasterCull<'static>| {
+            let mut plan = ShadowPlan::default();
+            let masks: Vec<u8> = (0..5)
+                .map(|_| {
+                    let packet = packet(Vec::new());
+                    update_culled(
+                        &mut plan,
+                        &SETTINGS,
+                        &packet,
+                        &mut slots(&instances),
+                        (MAX_CAPSULES, 0.0),
+                        cull,
+                    );
+                    plan.drawn_mask()
+                })
+                .collect();
+            masks
+        };
+        let alone = masks(CasterCull::NONE);
+        let with_terrain = masks(CasterCull { terrain: true, ..CasterCull::NONE });
+        let after_first = |masks: &[u8]| masks[1..].iter().fold(0, |all, mask| all | mask);
+        assert_eq!(after_first(&alone) & 0b1100, 0, "{alone:?}: left empty");
+        assert_eq!(after_first(&with_terrain), 0b1111, "{with_terrain:?}: each drawn on its turn");
+        for (alone, with_terrain) in alone.iter().zip(&with_terrain) {
+            assert_eq!(alone & with_terrain, *alone, "terrain only adds cascades");
+        }
     }
 
     /// Desktop-High's latch (`tiers.ron`).
@@ -2955,6 +3008,7 @@ mod tests {
                 levels: LevelSettings::ON,
                 pose: None,
                 field: FieldCasters::NONE,
+                terrain: false,
             };
             plan.update(
                 &SETTINGS,
@@ -3024,6 +3078,7 @@ mod tests {
                 levels,
                 pose: None,
                 field: FieldCasters::NONE,
+                terrain: false,
             };
             let table = characters.table();
             plan.update(

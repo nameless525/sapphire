@@ -8,6 +8,7 @@
 //! fills from a [`TerrainFrame`] and draws with whichever pipeline the pass binds.
 
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use sapphire_math::Frustum;
@@ -101,8 +102,15 @@ pub struct TerrainFrame {
     tree: Quadtree,
     pages: Pages,
     selection: Selection,
+    /// A shadow cascade's patches, each in turn ([`Self::prepare_casts`]).
+    cast: Selection,
+    /// The main view's quarters, then each cascade's.
     instances: Vec<QuarterInstance>,
-    eye: [f32; 2],
+    /// The main view's quarters among [`Self::instances`]: the first this many.
+    main: u32,
+    /// Each cascade that casts terrain this frame, by its index, and its quarters among [`Self::instances`].
+    casts: Vec<(usize, Range<u32>)>,
+    eye: [f32; 3],
     stats: TerrainStats,
 }
 
@@ -118,8 +126,11 @@ impl TerrainFrame {
             tree,
             pages,
             selection: Selection::default(),
+            cast: Selection::default(),
             instances: Vec::new(),
-            eye: [0.0; 2],
+            main: 0,
+            casts: Vec::new(),
+            eye: [0.0; 3],
             stats: TerrainStats::default(),
         })
     }
@@ -132,6 +143,14 @@ impl TerrainFrame {
     #[must_use]
     pub fn shape(&self) -> &TerrainShape {
         &self.tiles.shape
+    }
+
+    /// The tiles it was laid out over: what another tier lays out again ([`Renderer::take_tier`]).
+    ///
+    /// [`Renderer::take_tier`]: crate::Renderer::take_tier
+    #[must_use]
+    pub fn tiles(&self) -> &TerrainTiles {
+        &self.tiles
     }
 
     /// Squares a quarter of a patch has a side.
@@ -185,11 +204,14 @@ impl TerrainFrame {
             .collect()
     }
 
-    /// The page of the cell `cell` cells from the first: its tile's texels, row after row along +Z.
-    #[must_use]
-    pub fn page_texels(&self, cell: [u32; 2]) -> Vec<[u16; 2]> {
+    /// The page of the cell `cell` cells from the first into `texels`, cleared first: its tile's texels, row after
+    /// row along +Z.
+    pub fn page_texels_into(&self, cell: [u32; 2], texels: &mut Vec<[u16; 2]>) {
         let tile = self.tiles.tile(cell);
-        tile.heights.iter().zip(&tile.control).map(|(&height, &control)| [height, control as u16]).collect()
+        texels.clear();
+        texels.extend(
+            tile.heights.iter().zip(&tile.control).map(|(&height, &control)| [height, control as u16]),
+        );
     }
 
     /// The page slots, which the page array holds.
@@ -209,18 +231,59 @@ impl TerrainFrame {
     /// draws), its patches chosen and laid out as quarters, and the frame's counters.
     pub fn prepare(&mut self, eye: [f32; 3], frustum: Option<&Frustum>) -> Vec<(u32, [u32; 2])> {
         let stopwatch = sapphire_time::Stopwatch::start();
-        self.eye = [eye[0], eye[2]];
-        let uploads = self.pages.follow(self.eye).to_vec();
+        self.eye = eye;
+        let uploads = self.pages.follow([eye[0], eye[2]]).to_vec();
         self.tree.select(eye, frustum, 0, &mut self.selection);
         self.instances.clear();
+        self.casts.clear();
         quarters(&self.selection, &mut self.instances);
+        self.main = self.instances.len() as u32;
         self.stats = TerrainStats {
             patches: self.selection.by_level(),
+            cast_patches: 0,
             pages_resident: self.pages.resident(),
             pages_uploaded: uploads.len() as u32,
             quadtree_us: stopwatch.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
         };
         uploads
+    }
+
+    /// Each of `cascades`' patches after [`Self::prepare`], from the same eye (so their levels morph as the main
+    /// view's do, and meet without a crack): cascade `index` within its `frustum`, at no level finer than
+    /// `finest`, a coarse level for a far cascade, whose texels are wider than its squares
+    /// ([`Self::finest_for`]). Their quarters follow the main view's; their patches count in
+    /// [`TerrainStats::cast_patches`].
+    pub fn prepare_casts(&mut self, cascades: &[(usize, Frustum, u32)]) {
+        let stopwatch = sapphire_time::Stopwatch::start();
+        for (index, frustum, finest) in cascades {
+            self.tree.select(self.eye, Some(frustum), *finest, &mut self.cast);
+            let first = self.instances.len() as u32;
+            quarters(&self.cast, &mut self.instances);
+            let end = self.instances.len() as u32;
+            if end > first {
+                self.casts.push((*index, first..end));
+            }
+            self.stats.cast_patches += self.cast.by_level().iter().sum::<u32>();
+        }
+        let spent = stopwatch.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        self.stats.quadtree_us = self.stats.quadtree_us.saturating_add(spent);
+    }
+
+    /// The finest level a cascade of `texel` metres a texel casts terrain at: the first whose squares are at
+    /// least a texel wide, since a finer one only adds triangles the map can't tell apart.
+    #[must_use]
+    pub fn finest_for(&self, texel: f32) -> u32 {
+        let spacing = self.tiles.shape.spacing;
+        let mut level = 0;
+        while level < self.tree.top() && spacing * ((1u32 << level) as f32) < texel {
+            level += 1;
+        }
+        level
+    }
+
+    /// The quarters cascade `index` casts this frame, if any.
+    pub(crate) fn cast_range(&self, index: usize) -> Option<Range<u32>> {
+        self.casts.iter().find(|(cast, _)| *cast == index).map(|(_, range)| range.clone())
     }
 
     /// The last prepared frame's quarters.
@@ -250,7 +313,7 @@ impl TerrainFrame {
             *slot = [*r, *g, *b, 0.0];
         }
         GpuTerrainDraw {
-            terrain: self.tree.gpu(self.eye),
+            terrain: self.tree.gpu([self.eye[0], self.eye[2]]),
             sizes: [self.quarter_squares(), self.tree.settings().coarse_level, shape.side(), shape.cells[0]],
             cells: [shape.cells[1], self.tiles.layers.len() as u32, 0, 0],
             layers,
@@ -292,7 +355,6 @@ pub(crate) const INSTANCE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::Vert
 /// The GPU half of terrain's drawing (see the [module docs](crate::terrain)).
 #[derive(Debug)]
 pub(crate) struct TerrainGpu {
-    group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     uniforms: wgpu::Buffer,
     pages: wgpu::Texture,
@@ -300,7 +362,10 @@ pub(crate) struct TerrainGpu {
     indices: wgpu::Buffer,
     index_count: u32,
     instances: wgpu::Buffer,
+    /// The main view's quarters, the first of the buffer's.
     instance_count: u32,
+    /// A page's texels on their way to the page array, kept so an upload allocates once.
+    texels: Vec<[u16; 2]>,
 }
 
 impl TerrainGpu {
@@ -344,6 +409,7 @@ impl TerrainGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &TerrainFrame,
+        group_layout: &wgpu::BindGroupLayout,
     ) -> Result<Self, TerrainError> {
         let limits = device.limits();
         let side = frame.shape().side();
@@ -387,7 +453,6 @@ impl TerrainGpu {
             mapped_at_creation: false,
         });
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&quarter));
-        let group_layout = Self::group_layout(device);
         let view = |texture: &wgpu::Texture, dimension| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(dimension),
@@ -396,7 +461,7 @@ impl TerrainGpu {
         };
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain"),
-            layout: &group_layout,
+            layout: group_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: UNIFORMS_BINDING, resource: uniforms.as_entire_binding() },
                 wgpu::BindGroupEntry {
@@ -423,7 +488,6 @@ impl TerrainGpu {
             ],
         });
         Ok(Self {
-            group_layout,
             bind_group,
             uniforms,
             pages,
@@ -432,11 +496,8 @@ impl TerrainGpu {
             index_count: quarter.len() as u32,
             instances: instance_buffer(device, 256),
             instance_count: 0,
+            texels: Vec::new(),
         })
-    }
-
-    pub(crate) fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.group_layout
     }
 
     /// Copies in the last [`TerrainFrame::prepare`]'s pages (`uploads`), table, uniforms and quarters.
@@ -449,13 +510,8 @@ impl TerrainGpu {
     ) {
         let side = frame.shape().side();
         for &(slot, cell) in uploads {
-            write_texels(
-                queue,
-                &self.pages,
-                slot,
-                [side, side],
-                bytemuck::cast_slice(&frame.page_texels(cell)),
-            );
+            frame.page_texels_into(cell, &mut self.texels);
+            write_texels(queue, &self.pages, slot, [side, side], bytemuck::cast_slice(&self.texels));
         }
         if !uploads.is_empty() {
             write_texels(queue, &self.table, 0, frame.shape().cells, bytemuck::cast_slice(frame.table()));
@@ -469,26 +525,36 @@ impl TerrainGpu {
         if !instances.is_empty() {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
         }
-        self.instance_count = instances.len() as u32;
+        self.instance_count = frame.main;
     }
 
-    /// Draws every quarter through the pipeline `pass` has bound, its group 2 bound here.
+    /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.instance_count == 0 {
+        self.draw_range(pass, 0..self.instance_count);
+    }
+
+    /// Draws the quarters `range` of the buffer through the pipeline `pass` has bound, its group 2 bound here.
+    pub(crate) fn draw_range(&self, pass: &mut wgpu::RenderPass<'_>, range: Range<u32>) {
+        if range.is_empty() {
             return;
         }
         pass.set_bind_group(2, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..self.instance_count);
+        pass.draw_indexed(0..self.index_count, 0, range);
     }
 
     /// What [`Self::draw`] submits: one call of a quarter's triangles per quarter.
     pub(crate) fn counts(&self) -> PassCounts {
-        if self.instance_count == 0 {
+        self.range_counts(0..self.instance_count)
+    }
+
+    /// What [`Self::draw_range`] submits for `range`.
+    pub(crate) fn range_counts(&self, range: Range<u32>) -> PassCounts {
+        if range.is_empty() {
             return PassCounts::default();
         }
-        PassCounts::call(self.instance_count, u64::from(self.index_count / 3))
+        PassCounts::call(range.len() as u32, u64::from(self.index_count / 3))
     }
 }
 
@@ -520,28 +586,47 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, size: 
     );
 }
 
-/// Terrain as a renderer draws it (`Renderer::set_terrain`): the CPU half, the GPU half and the pipelines, built
-/// with the mesh pipelines' `ambient` constants (built again when those move: a probe grid arrived).
+/// Terrain as a renderer draws it (`Renderer::set_terrain`): the CPU half, the GPU half and the pipelines, and
+/// what those were `built` from (the shader sources' generation and the mesh pipelines' ambient constants: built
+/// again when either moves, a shader edited or a probe grid arrived).
 #[derive(Debug)]
 pub(crate) struct TerrainDraw {
     pub frame: TerrainFrame,
     pub gpu: TerrainGpu,
     pub pipelines: crate::pipelines::TerrainPipelines,
-    pub ambient: Vec<(&'static str, f64)>,
+    pub built: crate::warm_up::TerrainStamp,
+    /// Each cascade's index, frustum and finest level, which the renderer lists here each frame (kept, so a frame
+    /// allocates nothing).
+    pub casts: Vec<(usize, Frustum, u32)>,
 }
 
 impl TerrainDraw {
-    /// The CPU half for a frame seen from `eye` within `frustum`, its pages and quarters copied in.
+    /// The CPU half for a frame seen from `eye` within `frustum`, and for each of `cascades`
+    /// ([`TerrainFrame::prepare_casts`]), its pages and quarters copied in.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         eye: [f32; 3],
         frustum: &Frustum,
+        cascades: &[(usize, Frustum, u32)],
     ) -> TerrainStats {
         let uploads = self.frame.prepare(eye, Some(frustum));
+        if self.pipelines.caster.is_some() {
+            self.frame.prepare_casts(cascades);
+        }
         self.gpu.upload(device, queue, &self.frame, &uploads);
         self.frame.stats()
+    }
+
+    /// Draws cascade `index`'s quarters through the caster pipeline, if it casts any: what it submitted.
+    pub(crate) fn draw_cast(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) -> PassCounts {
+        let (Some(caster), Some(range)) = (&self.pipelines.caster, self.frame.cast_range(index)) else {
+            return PassCounts::default();
+        };
+        pass.set_pipeline(caster);
+        self.gpu.draw_range(pass, range.clone());
+        self.gpu.range_counts(range)
     }
 
     /// Draws the prepared frame's quarters through `pipeline`, its group 2 bound here.

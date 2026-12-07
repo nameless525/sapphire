@@ -1,5 +1,5 @@
 // Terrain's pipelines (M6 W13a; `sapphire_render::terrain`'s module docs have the design): its patches in the
-// main pass, the scene prepass and (from W13b) the shadow cascades, through terrain_fetch.wgsl's vertex.
+// main pass, the scene prepass and the shadow cascades, through terrain_fetch.wgsl's vertex.
 //
 // The plain shading (W13a): each pixel draws its nearest sample's dominant layer (the control map's base, bits
 // 0 to 2 of the page or map texel's G) in that layer's plain colour, lit as the environment lights the world
@@ -167,8 +167,8 @@ fn fs_terrain_prepass(in: ScenePrepassVaryings) -> ScenePrepassTargets {
     return scene_prepass_targets(in);
 }
 
-// The shadow casters: through the shadow view bound at the map's offset, positions only. No pipeline draws it
-// yet: the cascades need their own patches, which W13b chooses.
+// The shadow casters: through the shadow view bound at the cascade's offset, positions only, each cascade's own
+// patches (`TerrainFrame::prepare_casts`: coarse levels in the far cascades).
 @vertex
 fn vs_terrain_caster(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> @builtin(position) vec4<f32> {
     return view.clip_from_world * vec4<f32>(terrain_vertex(index, instance).position, 1.0);

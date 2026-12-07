@@ -2012,6 +2012,7 @@ impl StageView {
                                 Ok(false)
                             }
                             Err(TierRefused::Failed(error)) => Err(error.to_string()),
+                            Err(refused @ TierRefused::Terrain(_)) => Err(refused.to_string()),
                         }
                     };
                     match taken {

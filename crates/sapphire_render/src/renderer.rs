@@ -69,8 +69,8 @@ use crate::pipeline_builds::{
 use crate::pipelines::{
     Coverage, DEPTH_FORMAT, Drawn, FOG_CARD_DEPTH_BINDING, FOLIAGE_WIND_BINDING, FrameGroup, Layouts,
     MESH_FAMILIES, MeshPass, MeshPipelines, MeshWarm, NORMALS_FORMAT, OUTLINES_FORMAT, Part, Pipelines,
-    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, VELOCITY_FORMAT, frame_binding,
-    scene_depth_format, tie_stencil_ops,
+    PrepassDraws, SCENE_COLOR_FORMAT, Shading, SurfaceVariant, TerrainPipelines, VELOCITY_FORMAT,
+    frame_binding, scene_depth_format, tie_stencil_ops,
 };
 use crate::post::{
     DepthOfFieldSettings, InsetResolve, PostEffectSettings, PostInputs, PostProcess, PostStats, PostVariants,
@@ -106,8 +106,8 @@ use crate::view_cull::{
     self, CullInputs, CullView, CullingMode, CullingThresholds, DrawnBy, ViewCull, ViewCullingStats,
 };
 use crate::warm_up::{
-    Done as WarmUpDone, Job as WarmUpJob, WarmUpProgress, WarmUpRequest, WarmUpStats, WarmUps,
-    Warmed as WarmedParts,
+    Done as WarmUpDone, Job as WarmUpJob, TerrainStamp, WarmUpProgress, WarmUpRequest, WarmUpStats, WarmUps,
+    Warmed as WarmedParts, WarmedTerrain,
 };
 use crate::water::{Water, WaterHandle, WaterLook, WaterMaker, WaterSettings, WaterStats, WaterSurface};
 use crate::wind::{GpuWind, WindSettings};
@@ -1122,6 +1122,11 @@ pub struct Renderer {
     water: Box<Water>,
     /// A zone's terrain (M6 W13a, [`Self::set_terrain`]): nothing, and no pipeline, without one.
     terrain: Option<Box<TerrainDraw>>,
+    /// Group 2 of every terrain pipeline (`TerrainGpu::group_layout`), made once, which a warm-up builds with.
+    terrain_layout: wgpu::BindGroupLayout,
+    /// Terrain's pipelines as last built, by a warm-up that declared terrain or by [`Self::set_terrain`], and what
+    /// from: a terrain set later takes them if they're still what it would build.
+    terrain_built: Option<WarmedTerrain>,
     /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials.
     scene_bind_groups: [wgpu::BindGroup; MESH_FAMILIES.len()],
     /// Skinned and morphed instances' outputs and the pass that writes them.
@@ -1537,6 +1542,7 @@ impl Renderer {
             let depth = (depth_format, samples);
             Box::new(UnseenCounter::new(&device, &layouts, depth, &pipeline_builds, &shaders))
         });
+        let terrain_layout = TerrainGpu::group_layout(&device);
         let mut renderer = Self {
             builds: ShaderBuilds::default(),
             warm_ups: WarmUps::default(),
@@ -1584,6 +1590,8 @@ impl Renderer {
             vfx,
             water: Box::new(water),
             terrain: None,
+            terrain_layout,
+            terrain_built: None,
             scene_bind_groups,
             skinning,
             post,
@@ -3161,6 +3169,17 @@ impl Renderer {
             water: inventory.water.then(|| self.water.warm(on)).flatten(),
             debug_draw,
             precipitation,
+            terrain: inventory
+                .terrain
+                .then(|| {
+                    let ambient = if grid || probes {
+                        self.ambient.constants_expecting(grid, probes)
+                    } else {
+                        self.pipelines.ambient_constants().to_vec()
+                    };
+                    self.warm_terrain(ambient)
+                })
+                .flatten(),
         }
     }
 
@@ -3199,9 +3218,13 @@ impl Renderer {
             water,
             debug_draw,
             precipitation,
+            terrain,
         } = warmed;
         if let Some(pipelines) = water {
             self.water.adopt(pipelines);
+        }
+        if let Some(built) = terrain {
+            self.terrain_built = Some(built);
         }
         if let Some(casters) = shadows {
             self.shadows.adopt_casters(casters);
@@ -3331,6 +3354,9 @@ impl Renderer {
             if inventory.precipitation {
                 renderer.make_precipitation();
             }
+            if inventory.terrain {
+                renderer.terrain_pipelines();
+            }
         });
         self.prewarmed_keys.extend(inventory.meshes.iter().copied());
         let built = self.pipeline_builds.stats().prewarmed - before;
@@ -3347,10 +3373,10 @@ impl Renderer {
     }
 
     /// Draws a zone's terrain from the next frame on (M6 W13a, the [`terrain`](crate::terrain) module), replacing
-    /// the terrain the renderer had, or draws none (`None`). Builds its two pipelines and its textures on this
-    /// thread, a load's cost: a load holds [`Self::warm_load`] over it, so they count as prewarmed, and a renderer
-    /// never given terrain builds neither. Refused, keeping what it had, when a tile isn't its side's, the layers
-    /// don't fit, or the tier's pages or the device's textures can't hold it.
+    /// the terrain the renderer had, or draws none (`None`). Makes its textures on this thread, and takes its
+    /// pipelines from a warm-up that declared [`PipelineInventory::terrain`], else builds them here, as first
+    /// uses; a renderer never given terrain builds none. Refused, keeping what it had, when a tile isn't its
+    /// side's, the layers don't fit, or the tier's pages or the device's textures can't hold it.
     pub fn set_terrain(&mut self, tiles: Option<TerrainTiles>) -> Result<(), TerrainError> {
         let Some(tiles) = tiles else {
             self.terrain = None;
@@ -3359,11 +3385,10 @@ impl Renderer {
             return Ok(());
         };
         let frame = TerrainFrame::new(tiles, self.settings.terrain)?;
-        let gpu = TerrainGpu::new(&self.device, &self.queue, &frame)?;
-        let pipelines = self.checked_build(|renderer| renderer.terrain_pipelines(&gpu));
-        let ambient = self.pipelines.ambient_constants().to_vec();
-        self.terrain = Some(Box::new(TerrainDraw { frame, gpu, pipelines, ambient }));
-        self.stats.terrain_pipelines = crate::pipelines::TerrainPipelines::COUNT;
+        let gpu = TerrainGpu::new(&self.device, &self.queue, &frame, &self.terrain_layout)?;
+        let (pipelines, built) = self.terrain_pipelines();
+        self.terrain = Some(Box::new(TerrainDraw { frame, gpu, pipelines, built, casts: Vec::new() }));
+        self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         tracing::debug!(target: LOG_TARGET, "terrain set");
         Ok(())
     }
@@ -3374,29 +3399,84 @@ impl Renderer {
         self.terrain.is_some()
     }
 
-    /// Terrain's patches for the main view as `camera` draws it (M6 W13a): its pages and quarters copied in, its
-    /// pipelines built again first if a probe grid's ambient constants moved the mesh pipelines' (a first use,
-    /// as the environment's are, unless a load expected the grid). Whether it draws anything.
+    /// Terrain's patches for the main view as `camera` draws it, and for each cascade the frame draws (M6 W13a):
+    /// its pages and quarters copied in, its pipelines taken again first if new shader sources or a probe grid's
+    /// ambient constants moved the mesh pipelines' (a first use, as the environment's are, unless a load expected
+    /// the grid). Whether the main view draws any.
     fn prepare_terrain(&mut self, camera: &CameraData) -> bool {
         let Some(mut terrain) = self.terrain.take() else {
             self.stats.terrain = TerrainStats::default();
             return false;
         };
-        if terrain.ambient.as_slice() != self.pipelines.ambient_constants() {
-            terrain.pipelines = self.checked_build(|renderer| renderer.terrain_pipelines(&terrain.gpu));
-            terrain.ambient = self.pipelines.ambient_constants().to_vec();
+        // Compared in place: the stamp is built only when it moved.
+        let (rebuilds, ambient) = &terrain.built;
+        if *rebuilds != self.stats.shader_rebuilds || ambient[..] != *self.pipelines.ambient_constants() {
+            (terrain.pipelines, terrain.built) = self.terrain_pipelines();
+            self.stats.terrain_pipelines = terrain.pipelines.count();
         }
         let frustum = sapphire_math::Frustum::from_view_proj(&(camera.proj * camera.view));
-        self.stats.terrain = terrain.prepare(&self.device, &self.queue, camera.position.to_array(), &frustum);
+        // Each cascade the frame draws casts its own patches, no finer than its texels can tell apart (M6 W13a),
+        // listed in the terrain's own list, reused frame to frame.
+        let mut casts = std::mem::take(&mut terrain.casts);
+        casts.clear();
+        casts.extend(self.shadows.drawn_cascades().map(|(index, view_proj, texel)| {
+            (index, sapphire_math::Frustum::from_view_proj(&view_proj), terrain.frame.finest_for(texel))
+        }));
+        let eye = camera.position.to_array();
+        self.stats.terrain = terrain.prepare(&self.device, &self.queue, eye, &frustum, &casts);
+        terrain.casts = casts;
         let drawn = self.stats.terrain.patches_drawn() > 0;
         self.terrain = Some(terrain);
         drawn
     }
 
-    /// Terrain's pipelines for `gpu`'s group 2, from the current sources and the mesh pipelines' constants.
-    fn terrain_pipelines(&self, gpu: &TerrainGpu) -> crate::pipelines::TerrainPipelines {
-        let module = crate::shaders::module(&self.device, Program::Terrain, &self.shaders);
-        self.pipelines.terrain(&self.device, &self.layouts, gpu.bind_group_layout(), &module)
+    /// What terrain's pipelines are built from now: the shader sources' generation and the mesh pipelines' ambient
+    /// constants.
+    fn terrain_stamp(&self) -> TerrainStamp {
+        (self.stats.shader_rebuilds, self.pipelines.ambient_constants().to_vec())
+    }
+
+    /// Terrain's pipelines as they're built now ([`Self::terrain_stamp`]), and what they were built from: a
+    /// warm-up's, if it built them so, else built here (a first use, unless a load holds a warm-up) and kept for
+    /// the next terrain.
+    fn terrain_pipelines(&mut self) -> (TerrainPipelines, TerrainStamp) {
+        let stamp = self.terrain_stamp();
+        if let Some((pipelines, built)) = &self.terrain_built
+            && *built == stamp
+        {
+            return (pipelines.clone(), stamp);
+        }
+        let pipelines = self.checked_build(|renderer| {
+            let module = crate::shaders::module(&renderer.device, Program::Terrain, &renderer.shaders);
+            let group = (&renderer.terrain_layout, &module);
+            let ambient = renderer.pipelines.ambient_constants();
+            renderer.pipelines.terrain(
+                &renderer.device,
+                &renderer.layouts,
+                group,
+                ambient,
+                renderer.shadows.casts(),
+            )
+        });
+        self.terrain_built = Some((pipelines.clone(), stamp.clone()));
+        (pipelines, stamp)
+    }
+
+    /// A warm-up's step for terrain's pipelines (M6 W13a), built with the ambient constants the inventory expects:
+    /// `None` when they're built so already.
+    fn warm_terrain(&self, ambient: Vec<(&'static str, f64)>) -> Option<Step<WarmedTerrain>> {
+        let stamp: TerrainStamp = (self.stats.shader_rebuilds, ambient);
+        if self.terrain_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
+            return None;
+        }
+        let (device, layouts, pipelines) =
+            (self.device.clone(), self.layouts.clone(), self.pipelines.clone());
+        let (layout, casts) = (self.terrain_layout.clone(), self.shadows.casts());
+        Some(Box::new(move |sources, _| {
+            let module = crate::shaders::module(&device, Program::Terrain, sources);
+            let built = pipelines.terrain(&device, &layouts, (&layout, &module), &stamp.1, casts);
+            (built, stamp)
+        }))
     }
 
     /// Every pipeline built on first use so far, by name (M3 K1): what [`PipelineStats::first_use_builds`]
@@ -3589,6 +3669,7 @@ impl Renderer {
                 levels: self.level_settings(),
                 pose: pose.as_ref(),
                 field,
+                terrain: self.terrain.as_ref().is_some_and(|terrain| terrain.pipelines.caster.is_some()),
             },
             capsules,
         );
@@ -4283,8 +4364,6 @@ impl Renderer {
         });
         // The foliage field (M6 G2a) has no `Equal` twins: a frame that draws it keeps its own depth.
         let uncut = uncut || field.draws_main();
-        // Terrain draws its own depth in the main pass (W13a has no `Equal` twin of its pipeline).
-        let uncut = uncut || terrain_drawn;
         let main_depth =
             if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !uncut {
                 MainDepth::FromPrepass
@@ -4466,6 +4545,9 @@ impl Renderer {
             foliage_group: &scene_bind_groups[foliage_group],
             mesh: pipelines,
             field,
+            // The cascades cast terrain whatever the main view draws: their patches are their own selections, so
+            // a view tilted off the ground still shadows what stands on it.
+            terrain: terrain.as_deref(),
         };
         let (first, stride) = (FIRST_SHADOW_VIEW, view_stride);
         // The shadows cull by their plan, toward the light, not by the views' verdicts.
@@ -4823,7 +4905,13 @@ impl Renderer {
                 .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
                     if let Some(terrain) = terrain {
                         pass.set_bind_group(0, world, &[]);
-                        terrain.draw(pass, &terrain.pipelines.main);
+                        // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
+                        // terrain's prepass drew.
+                        let pipeline = match (main_depth, &terrain.pipelines.twin) {
+                            (MainDepth::FromPrepass, Some(twin)) => twin,
+                            _ => &terrain.pipelines.main,
+                        };
+                        terrain.draw(pass, pipeline);
                         counter.add(&terrain.counts());
                         pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                     }

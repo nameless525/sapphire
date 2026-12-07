@@ -312,7 +312,7 @@ use std::num::NonZeroU64;
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use sapphire_assets::mesh::PositionFormat;
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
@@ -1428,6 +1428,22 @@ impl Shadows {
         }
     }
 
+    /// Whether a caster can draw: shadows are on (M6 W13a: terrain's caster is built only then).
+    pub(crate) fn casts(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
+    /// Each cascade this frame draws, by its index, with its view-projection and its texel in metres: what terrain
+    /// chooses each cascade's patches by (M6 W13a).
+    pub(crate) fn drawn_cascades(&self) -> impl Iterator<Item = (usize, Mat4, f32)> + '_ {
+        let active = self.pipelines.is_some() && self.plan.active;
+        self.plan.drawn.iter().enumerate().filter(move |_| active).filter_map(|(index, fit)| {
+            let fit = fit.as_ref()?;
+            let camera = fit.camera();
+            Some((index, camera.proj * camera.view, fit.texel()))
+        })
+    }
+
     /// The finest level of detail the instance in `slot` casts at into a cascade, a character map or
     /// a spot tile this frame draws (M5 D4; a map's by its texel since M5 D5), or `None` if it casts
     /// into none: what skinning poses besides what the views draw (M5 D3).
@@ -1545,6 +1561,10 @@ impl Shadows {
                 draw_casters(&mut pass, pipelines, casters, &draws);
                 // Then the foliage field's (M6 G2a), which it culled for this cascade.
                 casters.field.view(FieldView::Cascade(index)).record(&mut pass, None, &draws);
+                // Then terrain's patches for this cascade (M6 W13a), binding its own group 2 and index buffer.
+                if let Some(terrain) = casters.terrain {
+                    draws.counter.add(&terrain.draw_cast(&mut pass, index));
+                }
             });
         }
         if let Some(settings) = self.settings.filter(|_| !self.plan.maps.is_empty()) {
@@ -1677,6 +1697,8 @@ pub(crate) struct CasterBindings<'f> {
     pub mesh: &'f Pipelines,
     /// The foliage field (M6 G2a), whose casters each cascade draws after the meshes'.
     pub field: &'f FoliageField,
+    /// A zone's terrain, which casts its own patches into each cascade (M6 W13a), if the frame draws one.
+    pub terrain: Option<&'f crate::terrain::TerrainDraw>,
 }
 
 /// Draws the depth-writing surfaces of the casters the pass's list holds: static meshes per

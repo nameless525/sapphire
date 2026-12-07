@@ -7,8 +7,11 @@
 //! a gently rolling terrain of four by four cells, looking down at it.
 
 use glam::Vec3;
+use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainShape, TerrainTile, TerrainTiles};
-use sapphire_render::{CameraData, DirectionalLight, FramePacket, Msaa, RenderSettings, ViewData};
+use sapphire_render::{
+    CameraData, DirectionalLight, FramePacket, MainDepth, Msaa, PipelineInventory, RenderSettings, ViewData,
+};
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
 
@@ -88,7 +91,11 @@ fn terrain_draws_each_cells_layer_in_the_main_pass_and_counts_its_patches() {
             frame = harness.render(view);
         }
         let stats = harness.renderer.stats();
-        assert_eq!(stats.terrain_pipelines, 2, "{path}");
+        // The main pass's and the prepass's, and the cascades' caster with shadows on.
+        assert_eq!(stats.terrain_pipelines, 2 + u32::from(settings.shadows.is_some()), "{path}");
+        if settings.shadows.is_some() {
+            assert!(stats.terrain.cast_patches > 0, "{path}: the cascades cast it");
+        }
         assert_eq!(stats.pipelines.first_use_builds, built, "{path}: a frame of terrain builds nothing");
         assert!(
             stats.terrain.patches[0] > 0 && stats.terrain.patches_drawn() > stats.terrain.patches[0],
@@ -134,4 +141,77 @@ fn terrain_the_tier_cant_hold_is_refused_and_the_renderer_keeps_none() {
     let frame = harness.render(view);
     assert_eq!(harness.renderer.stats().terrain_pipelines, 0);
     assert!(frame.linear((SIDE / 2, SIDE - 4)).abs_diff_eq(Vec3::splat(GREY), 0.02));
+}
+
+/// A tier changed in place (M4 T3) keeps the terrain: laid out again on the new tier's levels and pages and
+/// drawn through pipelines the tier's build built for its target. From Desktop-High (no MSAA) to Mobile-High
+/// (4x MSAA, half the pages, a level fewer), with no device error and nothing built on the frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_in_place_keeps_the_terrain_on_the_new_tiers_target() {
+    let table = TierTable::shipped();
+    let mut harness = Harness::new(table.get(TierId::DesktopHigh).render_settings());
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    let errors = harness.gpu.errors();
+    let mobile = table.get(TierId::MobileHigh).render_settings();
+    assert_eq!(mobile.msaa, Msaa::X4, "a tier of another sample count");
+    harness.change_tier(mobile);
+    assert!(harness.renderer.has_terrain(), "the terrain went over");
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render(view);
+    let stats = harness.renderer.stats();
+    assert_eq!(harness.gpu.errors(), errors, "drawn through pipelines of the new target");
+    assert_eq!(stats.pipelines.first_use_builds, built, "the tier's build built terrain's pipelines");
+    assert!(stats.terrain.patches_drawn() > 0, "{:?}", stats.terrain);
+    assert!(stats.terrain.pages_resident <= mobile.terrain.pages, "{:?}", stats.terrain);
+
+    // A tier whose pages can't hold the terrain is refused, and the live renderer goes on as it was.
+    let mut small = table.get(TierId::DesktopHigh).render_settings();
+    small.terrain.pages = 2;
+    let mut build = harness.renderer.build_tier(&harness.gpu, small).expect("builds");
+    while !build.is_ready() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let refused = harness.renderer.take_tier(build, None).expect_err("two pages can't hold it");
+    assert!(matches!(refused, sapphire_render::TierRefused::Terrain(_)), "{refused}");
+    assert!(harness.renderer.has_terrain());
+    assert_eq!(harness.renderer.settings().msaa, Msaa::X4, "the live tier stays");
+    harness.render(view);
+    assert_eq!(harness.gpu.errors(), errors);
+}
+
+/// Every pipeline family's debts (M6 W13a): a warm-up that declares terrain builds all of it, so setting the
+/// terrain and drawing it builds nothing; and where the main pass tests `Equal` against the prepass's depth (M6
+/// F5), terrain keeps it so, drawing through its `Equal` twin.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_warm_up_declaring_terrain_builds_it_and_its_twin_keeps_the_prepasss_depth() {
+    let settings = RenderSettings { main_depth: MainDepth::FromPrepass, ..temporal_settings() };
+    let mut harness = Harness::new(settings);
+    harness.render(view);
+    let built =
+        harness.renderer.prewarm(&PipelineInventory { terrain: true, ..PipelineInventory::default() });
+    assert!(built > 0, "the warm-up built terrain's pipelines");
+    let before = harness.renderer.stats().pipelines.first_use_builds;
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    let frame = harness.render(view);
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.pipelines.first_use_builds, before, "set and drawn with nothing built");
+    // The main pass tests `Equal` against the prepass's depth only on a device with 32-bit depth and a stencil.
+    let ties = harness.gpu.caps().depth32float_stencil8;
+    assert_eq!(stats.main_depth, if ties { MainDepth::FromPrepass } else { MainDepth::Own });
+    // The main pass's, the prepass's, the caster with shadows on and, where the main pass may test `Equal`, the
+    // twin.
+    let casts = u32::from(harness.renderer.settings().shadows.is_some());
+    assert_eq!(stats.terrain_pipelines, 2 + casts + u32::from(ties));
+    for y in SIDE / 2..SIDE {
+        for x in (0..SIDE).step_by(7) {
+            assert!(
+                !frame.linear((x, y)).abs_diff_eq(Vec3::splat(GREY), 0.01),
+                "sky at ({x}, {y}) under the ground"
+            );
+        }
+    }
 }

@@ -1,19 +1,37 @@
 // Terrain's pipelines (M6 W13a; `sapphire_render::terrain`'s module docs have the design): its patches in the
 // main pass, the scene prepass and the shadow cascades, through terrain_fetch.wgsl's vertex.
 //
-// The plain shading (W13a): each pixel draws its nearest sample's dominant layer (the control map's base, bits
-// 0 to 2 of the page or map texel's G) in that layer's plain colour, lit as the environment lights the world
-// (`environment.wgsl`, through frame.wgsl's and ambient.wgsl's helpers): the key light through the terminator,
-// wrapped, with the frame's shadow tint and cast shadows; the ambient hemisphere or the probe grid, with capsule
-// AO and GTAO where on; distance desaturation; local lights on the clustered path; the frame's fog. Terrain is a
-// rough dielectric with no highlight. W13b brings the layers' textures, the blend across the control map's
-// neighbours, the slope rule, the macro tint and holes.
+// The look (W13b): each pixel's ground is its square's layers (`terrain_square`), each corner's base and overlay
+// weighed by the blend and by the corner's distance, the slope rule's layer laid over steep ground, the two that
+// weigh most sampled from the layers' arrays and met at a sharp height threshold (`terrain_ground`), the
+// material's colour a layer and the tint channel over them. It's lit as the environment lights the world
+// (`environment.wgsl`, through frame.wgsl's and ambient.wgsl's helpers, none edited): the key light through the
+// terminator, wrapped, with the frame's shadow tint and cast shadows; the ambient hemisphere or the probe grid,
+// with capsule AO and GTAO where on; distance desaturation; local lights on the clustered path; the frame's fog.
+// Terrain is a rough dielectric with no highlight. Every parameter is the terrain material's (`TerrainParams`).
+//
+// The tier's constants (`TerrainSettings`), each compiled out where off: the noise that moves an edge, the normal
+// maps, and the slope rule's second sample (its layer seen side-on on steep ground). Mobile-Low draws none of
+// the three, and four layers.
+//
+// Holes: the quarters over a hole draw through an alpha-tested variant of each pipeline (`TerrainPipelines::holes`),
+// discarding where the field's hole bit is set (`terrain_hole`), and every other quarter through the plain ones,
+// which keep early depth: the main pass's (`TERRAIN_HOLES`), the scene prepass's and the caster's (their
+// `_holes` entries, which carry the world position the test needs).
 
-// The terrain's look at this tier, which the plain shading reads: the ground materials' (the benchmark's
-// `EnvironmentMaterial`s for its cell meshes). W13b's blend reads them from its material instead.
-const TERRAIN_WRAP: f32 = 0.4;
-const TERRAIN_TERMINATOR: vec2<f32> = vec2<f32>(0.06, 0.008);
-const TERRAIN_DISTANCE: vec4<f32> = vec4<f32>(30.0, 400.0, 0.4, 0.0);
+override TERRAIN_HOLES: bool = false;
+override TERRAIN_NOISE: bool = true;
+override TERRAIN_NORMAL_MAPS: bool = true;
+override TERRAIN_SIDE: bool = true;
+
+// How much a layer's texture height (its albedo's luminance and its bias) weighs against its share of the
+// square: up to half a sample's weight, so the heights decide only near an edge.
+const TERRAIN_HEIGHT_SHARE: f32 = 0.5;
+
+// The ground normal's Y below which the slope rule's layer starts to be seen side-on, and where it's side-on
+// alone.
+const TERRAIN_SIDE_FROM: f32 = 0.9;
+const TERRAIN_SIDE_TO: f32 = 0.6;
 
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
@@ -110,32 +128,190 @@ fn terrain_local_lights(
                 lit *= spot_visibility(u32(light.cone.z) - 1u, position, n, l, distance);
             }
         }
-        diffuse += light.radiance.rgb * (window * light_cone(light, l) * lit * wrapped(n_dot_l, TERRAIN_WRAP));
+        diffuse += light.radiance.rgb * (window * light_cone(light, l) * lit * wrapped(n_dot_l, terrain_draw.look.light.x));
     }
     return diffuse;
+}
+
+// A lattice point's value for the blend's noise, 0 to 1: an integer hash, so every backend agrees on it.
+fn terrain_hash(cell: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(cell.x) * 0x8da6b343u) ^ (bitcast<u32>(cell.y) * 0xd8163841u);
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    h = h ^ (h >> 16u);
+    return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+// Value noise over the plane, 0 to 1, smooth across lattice cells of side 1.
+fn terrain_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let t = p - cell;
+    let corner = vec2<i32>(cell);
+    let u = t * t * (3.0 - 2.0 * t);
+    let low = mix(terrain_hash(corner), terrain_hash(corner + vec2<i32>(1, 0)), u.x);
+    let high = mix(terrain_hash(corner + vec2<i32>(0, 1)), terrain_hash(corner + vec2<i32>(1, 1)), u.x);
+    return mix(low, high, u.y);
+}
+
+// The slot a control map's layer `layer` draws as: held below the table's layers, then through the tier's slots.
+fn terrain_drawn(layer: u32) -> u32 {
+    return terrain_slot(min(layer, max(terrain_draw.cells.y, 1u) - 1u));
+}
+
+// How much of the ground at `at` (in its square, 0 to 1) each slot weighs, before the heights: each corner's base
+// and overlay by the corner's bilinear weight and the overlay's blend, then the slope rule's layer over ground
+// whose normal's Y is `n_y`, the whole of it past the rule's end. The weights add up to 1.
+fn terrain_weights(square: TerrainSquare, at: vec2<f32>, n_y: f32) -> array<f32, 8> {
+    var weights: array<f32, 8>;
+    let corner = array<f32, 4>((1.0 - at.x) * (1.0 - at.y), at.x * (1.0 - at.y), (1.0 - at.x) * at.y, at.x * at.y);
+    for (var k = 0u; k < 4u; k++) {
+        let control = square.corners[k].y;
+        let blend = f32((control >> TERRAIN_BLEND_SHIFT) & 0xffu) / 255.0;
+        let base = terrain_drawn(control & TERRAIN_LAYER_MASK);
+        let overlay = terrain_drawn((control >> TERRAIN_OVERLAY_SHIFT) & TERRAIN_LAYER_MASK);
+        weights[base] += corner[k] * (1.0 - blend);
+        weights[overlay] += corner[k] * blend;
+    }
+    let slope = terrain_draw.look.modes.z;
+    if slope != 0u {
+        let rule = terrain_draw.look.slope;
+        let steep = 1.0 - smoothstep(rule.y, rule.x, n_y);
+        for (var layer = 0u; layer < 8u; layer++) {
+            weights[layer] *= 1.0 - steep;
+        }
+        weights[terrain_drawn(slope - 1u)] += steep;
+    }
+    return weights;
+}
+
+// A slot's albedo at world `xz` (its texture's colour, through the arrays' swizzle), its sample's footprint the
+// pixel's `dx` and `dy` in metres.
+fn terrain_albedo(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
+    let swizzles = vec4<u32>(terrain_draw.cells.w, 0u, 0u, 0u);
+    let sampled = textureSampleGrad(terrain_albedo_maps, terrain_sampler, uv, slot, dx, dy);
+    return material_swizzle(sampled, swizzles, 0u).rgb;
+}
+
+// A slot's normal map's tilt at `uv`, X and Y from −1 to 1.
+fn terrain_tilt(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+    let swizzles = vec4<u32>(terrain_draw.cells.w, 0u, 0u, 0u);
+    let sampled = textureSampleGrad(terrain_normal_maps, terrain_sampler, uv, slot, dx, dy);
+    return material_swizzle(sampled, swizzles, 1u).xy * 2.0 - 1.0;
+}
+
+// The ground's look at a pixel: its albedo (colour and tint in) and its normal.
+struct TerrainGround {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+}
+
+// The ground at world `position`, whose geometric normal is `n` and whose pixel spans `position_dx` and
+// `position_dy` (see the top of this file).
+fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, position_dy: vec3<f32>) -> TerrainGround {
+    let look = terrain_draw.look;
+    let xz = position.xz;
+    let square = terrain_square(xz);
+    var at = square.at;
+    if TERRAIN_NOISE {
+        let p = xz * look.blend.z;
+        let shift = vec2<f32>(terrain_noise(p), terrain_noise(p + vec2<f32>(17.3, -9.1))) - 0.5;
+        at = clamp(at + look.blend.y * shift, vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    let weights = terrain_weights(square, at, n.y);
+    // The two slots that weigh most: the second weighs nothing where one layer is the whole of the ground.
+    var a = 0u;
+    var b = 0u;
+    var weight_a = -1.0;
+    var weight_b = -1.0;
+    for (var slot = 0u; slot < 8u; slot++) {
+        let weight = weights[slot];
+        if weight > weight_a {
+            b = a;
+            weight_b = weight_a;
+            a = slot;
+            weight_a = weight;
+        } else if weight > weight_b {
+            b = slot;
+            weight_b = weight;
+        }
+    }
+    let tiling = vec2<f32>(terrain_tiling(a), terrain_tiling(b));
+    var albedo_a = terrain_albedo(a, xz * tiling.x, position_dx.xz * tiling.x, position_dy.xz * tiling.x);
+    let albedo_b = terrain_albedo(b, xz * tiling.y, position_dx.xz * tiling.y, position_dy.xz * tiling.y);
+    // The slope rule's second sample: its layer seen side-on, along whichever of X and Z the ground faces more,
+    // over steep ground, so its texture doesn't stretch down a cliff.
+    var side_albedo = vec3<f32>(0.0);
+    var side = 0.0;
+    var side_slot = 8u;
+    if TERRAIN_SIDE && look.modes.z != 0u {
+        side_slot = terrain_drawn(look.modes.z - 1u);
+        let along_x = abs(n.x) > abs(n.z);
+        let uv = select(position.xy, position.zy, along_x) * terrain_tiling(side_slot);
+        let dx = select(position_dx.xy, position_dx.zy, along_x) * terrain_tiling(side_slot);
+        let dy = select(position_dy.xy, position_dy.zy, along_x) * terrain_tiling(side_slot);
+        side_albedo = terrain_albedo(side_slot, vec2<f32>(uv.x, -uv.y), vec2<f32>(dx.x, -dx.y), vec2<f32>(dy.x, -dy.y));
+        // Low edge first: Metal leaves a reversed `smoothstep` undefined.
+        side = 1.0 - smoothstep(TERRAIN_SIDE_TO, TERRAIN_SIDE_FROM, n.y);
+    }
+    let seen_a = mix(albedo_a, side_albedo, select(0.0, side, a == side_slot));
+    let seen_b = mix(albedo_b, side_albedo, select(0.0, side, b == side_slot));
+    // The heights: the layer standing highest within the sharpness wins, so an edge reads painted.
+    let height_a = weight_a + TERRAIN_HEIGHT_SHARE * (dot(seen_a, LUMINANCE) + look.layers[a].w);
+    let height_b = select(-1e4, weight_b + TERRAIN_HEIGHT_SHARE * (dot(seen_b, LUMINANCE) + look.layers[b].w), weight_b > 0.0);
+    let threshold = max(height_a, height_b) - look.blend.x;
+    let share_a = max(height_a - threshold, 0.0);
+    let share_b = max(height_b - threshold, 0.0);
+    let total = max(share_a + share_b, 1e-6);
+    let blended = (seen_a * look.layers[a].rgb * share_a + seen_b * look.layers[b].rgb * share_b) / total;
+    // The tint channel, across the square's corners as the heights are.
+    let tints = array<vec3<f32>, 4>(
+        terrain_tint(square.corners[0]),
+        terrain_tint(square.corners[1]),
+        terrain_tint(square.corners[2]),
+        terrain_tint(square.corners[3]),
+    );
+    let tint = mix(mix(tints[0], tints[1], square.at.x), mix(tints[2], tints[3], square.at.x), square.at.y);
+    var out: TerrainGround;
+    out.albedo = blended * tint;
+    out.normal = n;
+    if TERRAIN_NORMAL_MAPS {
+        let tilt_a = terrain_tilt(a, xz * tiling.x, position_dx.xz * tiling.x, position_dy.xz * tiling.x);
+        let tilt_b = terrain_tilt(b, xz * tiling.y, position_dx.xz * tiling.y, position_dy.xz * tiling.y);
+        let tilt = look.blend.w * (tilt_a * share_a + tilt_b * share_b) / total;
+        // Mapped over the ground's plane, X along +X and the map's Y along −Z, as frame.wgsl's `mapped_normal`
+        // reads a map's Y against its V.
+        out.normal = safe_normalize(n + vec3<f32>(tilt.x, 0.0, -tilt.y));
+    }
+    return out;
 }
 
 @fragment
 fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     // Derivatives first, in uniform control flow.
-    let n = safe_normalize(in.world_normal);
+    let geometric = safe_normalize(in.world_normal);
     let position_dx = dpdx(in.world_position);
     let position_dy = dpdy(in.world_position);
-    let normal_dx = dpdx(n);
-    let normal_dy = dpdy(n);
+    let normal_dx = dpdx(geometric);
+    let normal_dy = dpdy(geometric);
+    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
+        discard;
+    }
     let to_camera = view.position.xyz - in.world_position;
     let distance = length(to_camera);
     let v = to_camera / max(distance, 1e-6);
-    let base = terrain_draw.layers[terrain_layer(in.world_position)].rgb;
-    let albedo = mix(base, vec3<f32>(dot(base, LUMINANCE)), TERRAIN_DISTANCE.z * distance_amount(distance, TERRAIN_DISTANCE));
+    let look = terrain_draw.look;
+    let ground = terrain_ground(in.world_position, geometric, position_dx, position_dy);
+    let n = ground.normal;
+    let base = ground.albedo;
+    let albedo = mix(base, vec3<f32>(dot(base, LUMINANCE)), look.distance.z * distance_amount(distance, look.distance));
 
     // The key light through the environment's terminator, its cast shadow entering it.
     let l = frame.sun_direction.xyz;
     let n_dot_l = dot(n, l);
-    let x = occluded(n_dot_l, shadow_visibility(in.world_position, n));
-    let width = TERRAIN_TERMINATOR.x + TERRAIN_TERMINATOR.y * distance;
+    let x = occluded(n_dot_l, shadow_visibility(in.world_position, geometric));
+    let width = look.light.y + look.light.z * distance;
     let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
-    let key = frame.sun_radiance.rgb * mix(frame.shadow_tint.rgb, vec3<f32>(1.0), lit * wrapped(n_dot_l, TERRAIN_WRAP));
+    let key = frame.sun_radiance.rgb * mix(frame.shadow_tint.rgb, vec3<f32>(1.0), lit * wrapped(n_dot_l, look.light.x));
     var color = albedo * (key + terrain_ambient(in, n, v, albedo));
     // A uniform branch: frames without clustered lights skip them.
     if frame.lights.y == LIGHT_LISTS_CLUSTERS {
@@ -149,9 +325,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
 
 // The scene prepass (frame.wgsl's targets): depth, normals and velocity. Terrain doesn't move, so its last
 // drawn position is where it stands now, seen through the last frame's camera.
-@vertex
-fn vs_terrain_prepass(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> ScenePrepassVaryings {
-    let vertex = terrain_vertex(index, instance);
+fn terrain_prepass_varyings(vertex: TerrainVertex) -> ScenePrepassVaryings {
     var out: ScenePrepassVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(vertex.position, 1.0);
     out.world_normal = vertex.normal;
@@ -162,9 +336,49 @@ fn vs_terrain_prepass(@builtin(vertex_index) index: u32, instance: TerrainPatch)
     return out;
 }
 
+@vertex
+fn vs_terrain_prepass(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> ScenePrepassVaryings {
+    return terrain_prepass_varyings(terrain_vertex(index, instance));
+}
+
 @fragment
 fn fs_terrain_prepass(in: ScenePrepassVaryings) -> ScenePrepassTargets {
     return scene_prepass_targets(in);
+}
+
+// The scene prepass's alpha-tested variant: its varyings and the world position, which the hole test reads.
+struct TerrainHolePrepassVaryings {
+    @builtin(position) @invariant clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) current: vec4<f32>,
+    @location(2) previous: vec4<f32>,
+    @location(3) world_xz: vec2<f32>,
+}
+
+@vertex
+fn vs_terrain_prepass_holes(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> TerrainHolePrepassVaryings {
+    let vertex = terrain_vertex(index, instance);
+    let plain = terrain_prepass_varyings(vertex);
+    var out: TerrainHolePrepassVaryings;
+    out.clip_position = plain.clip_position;
+    out.world_normal = plain.world_normal;
+    out.current = plain.current;
+    out.previous = plain.previous;
+    out.world_xz = vertex.position.xz;
+    return out;
+}
+
+@fragment
+fn fs_terrain_prepass_holes(in: TerrainHolePrepassVaryings) -> ScenePrepassTargets {
+    if terrain_hole(in.world_xz) {
+        discard;
+    }
+    var plain: ScenePrepassVaryings;
+    plain.clip_position = in.clip_position;
+    plain.world_normal = in.world_normal;
+    plain.current = in.current;
+    plain.previous = in.previous;
+    return scene_prepass_targets(plain);
 }
 
 // The shadow casters: through the shadow view bound at the cascade's offset, positions only, each cascade's own
@@ -172,4 +386,26 @@ fn fs_terrain_prepass(in: ScenePrepassVaryings) -> ScenePrepassTargets {
 @vertex
 fn vs_terrain_caster(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> @builtin(position) vec4<f32> {
     return view.clip_from_world * vec4<f32>(terrain_vertex(index, instance).position, 1.0);
+}
+
+// The casters' alpha-tested variant: the world position too, for the hole test.
+struct TerrainHoleCasterVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_xz: vec2<f32>,
+}
+
+@vertex
+fn vs_terrain_caster_holes(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> TerrainHoleCasterVaryings {
+    let position = terrain_vertex(index, instance).position;
+    var out: TerrainHoleCasterVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(position, 1.0);
+    out.world_xz = position.xz;
+    return out;
+}
+
+@fragment
+fn fs_terrain_caster_holes(in: TerrainHoleCasterVaryings) {
+    if terrain_hole(in.world_xz) {
+        discard;
+    }
 }

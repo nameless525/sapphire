@@ -2941,7 +2941,7 @@ impl Content {
     /// takes the last zone's off (the `terrain` module).
     fn follow_terrain(&mut self, renderer: &mut Renderer) {
         match &mut self.zone_terrain {
-            Some(terrain) => terrain.follow(&self.server, renderer),
+            Some(terrain) => terrain.follow(&mut self.server, renderer),
             None if renderer.has_terrain() => {
                 if let Err(error) = renderer.set_terrain(None) {
                     tracing::error!(target: LOG_TARGET, %error, "taking a zone's terrain off the renderer failed");

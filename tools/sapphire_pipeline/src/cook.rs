@@ -5155,7 +5155,8 @@ fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8
 }
 
 /// Cooks a terrain's layer table against its textures as this cook made them, each slot's held to one size, format
-/// and level count (M6 W12a): its bytes, and the textures' keys, which key it.
+/// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b): its
+/// bytes, and the textures', their levels' and its material's keys, which key it.
 fn cook_terrain_layers(
     path: &Path,
     bytes: &[u8],
@@ -5179,10 +5180,36 @@ fn cook_terrain_layers(
             read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
         let tail = sapphire_assets::texture::TextureTail::from_ktx2(&texture)
             .map_err(|source| error(LayersCookError::Cooked { id, source }))?;
-        shapes.insert(id, tail.whole());
+        keys.push(Dependency::Asset { id, key: cooked.key });
+        // Its levels above the tail, from the largest, then the tail's own.
+        let mut whole = Vec::new();
+        for level in 0..tail.above {
+            let level_id = TextureLevel::id(id, level);
+            let unread = |problem: String| error(LayersCookError::Level { id, level, problem });
+            let cooked = assets.cooked(level_id).ok_or_else(|| unread("it wasn't cooked".to_owned()))?;
+            let bytes = read_cooked(cooked)
+                .map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
+            whole.extend_from_slice(&TextureLevel::read(&bytes).map_err(|why| unread(why.to_string()))?.data);
+            keys.push(Dependency::Asset { id: level_id, key: cooked.key });
+        }
+        for level in &tail.texture.levels {
+            whole.extend_from_slice(level);
+        }
+        shapes.insert(id, (tail.whole(), whole));
+    }
+    // Its material (M6 W13b), held to the terrain family, which cooked in the materials' phase before this one.
+    let mut family = None;
+    if let Some(id) = document.material
+        && let Some(cooked) =
+            assets.get(id).filter(|planned| planned.is_material()).and_then(|_| assets.cooked(id))
+    {
+        let bytes =
+            read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
+        family = Material::read(&bytes).ok().map(|material| material.family);
         keys.push(Dependency::Asset { id, key: cooked.key });
     }
-    let cooked = terrain::cook_layers(bytes, |id| shapes.get(&id).copied()).map_err(error)?;
+    let texture = |id| shapes.get(&id).map(|(desc, whole): &(_, Vec<u8>)| (*desc, whole.as_slice()));
+    let cooked = terrain::cook_layers(bytes, texture, |_| family).map_err(error)?;
     Ok((cooked, keys))
 }
 

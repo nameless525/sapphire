@@ -16,8 +16,18 @@ pub(super) const SHAPE: TerrainShape = TerrainShape {
 
 /// Small patches over few levels, so the test terrain holds every level's borders: ranges of 40, 80, 160 and
 /// 320 m.
-pub(super) const SETTINGS: TerrainSettings =
-    TerrainSettings { patch: 8, near: 5.0, levels: 4, morph: 0.2, coarse_level: 2, pages: 512 };
+pub(super) const SETTINGS: TerrainSettings = TerrainSettings {
+    patch: 8,
+    near: 5.0,
+    levels: 4,
+    morph: 0.2,
+    coarse_level: 2,
+    pages: 512,
+    layers: 8,
+    noise: true,
+    normal_maps: true,
+    slope_side: true,
+};
 
 /// Rolling ground with a ridge, smooth enough that a pop shows as more than a step of the eye moves it.
 pub(super) fn raw(sample: [u32; 2]) -> u16 {
@@ -140,6 +150,8 @@ fn the_shipped_settings_hold_and_a_near_range_too_short_to_morph_whole_is_refuse
         (TerrainSettings { levels: 9, ..SETTINGS }, "terrain.levels"),
         (TerrainSettings { morph: 0.5, ..SETTINGS }, "terrain.morph"),
         (TerrainSettings { coarse_level: 0, ..SETTINGS }, "terrain.coarse_level"),
+        (TerrainSettings { layers: 3, ..SETTINGS }, "terrain.layers"),
+        (TerrainSettings { layers: 9, ..SETTINGS }, "terrain.layers"),
     ] {
         assert_eq!(settings.validate().unwrap_err().0, field);
     }

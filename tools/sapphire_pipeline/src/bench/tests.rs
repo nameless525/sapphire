@@ -71,9 +71,9 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "b77439e4b1e8004461bb512cd082f37b099940f027c3ab7b06c3263fb6cafa72"),
+        ("nature", "173f034e34bd7a7887d8cf274d373eb4ae5688df0f9ee4cd96b7293839728a7d"),
         ("nature/grass", "682d33944411dc8bbc6a3a9a51066bdeb666845447e5bc9cb8a9cc0c471e915e"),
-        ("nature/ground", "73c8ae7dcedad95b749a92c5e923aead95c30ccbee3e1fede5984f3d49c89492"),
+        ("nature/ground", "5225d2574ae62515f048e308235515a2dd5d0ff2a4f32cf2ffb54399fa8f8295"),
         ("nature/materials", "b7f4a5ffa29354ce656185c46925c330f55c656edd6d8080d226527aa11ce777"),
         ("nature/prefabs", "b77048e1c3441bb87338c631c08778f75bbf03445d5efcee98c32168832262f0"),
         ("nature/terrain", "2a7fb42b504afb3a38a5d7076ad94ad95739e13834f23fcdb01e14c21f665eed"),
@@ -113,13 +113,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "812e92b0b170a95e9dab54d01e05f97794f5e80eda7af638fcd15dd6f6137e77 \
-             2d5ea38eff5563450b862ead4a4f4ef1f3eaf28ed48e9e165bd1017146773d12",
+            "616e085c094abb5afa2ef003b39b0d8863876ee335d2c24f93dfc2acafe53f8f \
+             509aae722d138fd3a464743cee889ad3d5ce8033400eaa318cd2993d8fe04e18",
         ),
         (
             Preset::Budget,
-            "53537be7818cdada2eae4f6aca698bd9e2a1537de7a4f51e7ee76472e37eb44b \
-             b8b1f4b7a78b510ec1b69a8abfbc7e47297b659bb495fa5565be01d4b6f0fcaf",
+            "ee16c519ea506e976ef6423c51c5e2203487db99f57602143b1192a28ca2ab81 \
+             ee3fd750eba34a4d6075be214aabdb004cd63cb9d8edca6100353441feb7493d",
         ),
     ];
     let dir = TempDir::new("bench_nature");

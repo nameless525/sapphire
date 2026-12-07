@@ -6,8 +6,14 @@
 //! for all of them with the zone, at the zone's priority: a load screen waits for them as it waits for the zone's
 //! probe grid, and a zone coming next brings them in before it's ready to arrive in, so neither stalls a frame.
 //! The renderer keeps every tile on the CPU and streams them to the GPU as pages by where the eye is (the
-//! renderer's `terrain` module); the nature zone's 640 tiles are 15.6 MiB at 1 m (a height and a control word a
-//! sample) and 4.3 MiB at 2 m. Nothing here enters the simulation, which reads the zone's own field.
+//! renderer's `terrain` module); the nature zone's 640 tiles are 26.0 MiB at 1 m (a height, a control word and
+//! a tint a sample) and 7.2 MiB at 2 m. Nothing here enters the simulation, which reads the zone's own field.
+//!
+//! The look (M6 W13b) comes with the table: it holds its layers' textures whole, which the renderer copies into
+//! its arrays, and names the terrain material the ground draws with, its dependency, so in when the table is; a
+//! table naming none draws with the family's defaults. The renderer keeps the textures for a tier change, as the
+//! table's own bytes, shared with the server ([`CpuResident`]): one copy on the CPU, in the server's pool of
+//! layer tables.
 //!
 //! A tile may name a stand-in (`TerrainTileEntry::stand_in`): a mesh the zone places that draws the same ground,
 //! which the zone places undrawn while it has terrain
@@ -21,9 +27,13 @@
 //! its stand-ins in its place. It lies in the zone's space, as a stand in a zone and an arrival place the zone: the look-dev town's
 //! zone, the one zone the stage moves, has none.
 
-use sapphire_assets::{AssetId, AssetServer, Handle, LoadError, LoadPriority, LoadState};
+use sapphire_assets::material::{Material, TerrainMaterial};
+use sapphire_assets::texture::{Swizzle, TextureDesc, TextureFormat};
+use sapphire_assets::{AssetId, AssetServer, CpuResident, Handle, LoadError, LoadPriority, LoadState};
 use sapphire_render::Renderer;
-use sapphire_render::terrain::{MAX_LAYERS, TerrainShape, TerrainTile as DrawnTile, TerrainTiles};
+use sapphire_render::terrain::{
+    LayerTextures, TerrainLook, TerrainShape, TerrainTile as DrawnTile, TerrainTiles,
+};
 use sapphire_zone::terrain::{TerrainLayers, TerrainTile};
 use sapphire_zone::{Grid, Zone};
 
@@ -56,6 +66,10 @@ pub(crate) struct ZoneTerrain {
     given: Option<(u64, bool)>,
     /// The meshes its tiles name as their stand-ins, placed undrawn ([`Self::read_stand_ins`]).
     stand_ins: StandIns,
+    /// The terrain material its layer table names, once the table is in (M6 W13b): a dependency of the table, so
+    /// in when the table is.
+    material: Option<Handle<Material>>,
+    priority: LoadPriority,
 }
 
 /// The meshes a zone places undrawn while its terrain draws, sorted, and whether that list moved since the stage
@@ -123,7 +137,17 @@ impl ZoneTerrain {
             .map(|tile| server.load_with(tile, priority).map_err(failed))
             .collect::<Result<_, _>>()?;
         let stand_ins = StandIns::default();
-        Ok(Some(Self { zone: zone.id(), layers, tiles, shape, places, given: None, stand_ins }))
+        Ok(Some(Self {
+            zone: zone.id(),
+            layers,
+            tiles,
+            shape,
+            places,
+            given: None,
+            stand_ins,
+            material: None,
+            priority,
+        }))
     }
 
     /// Whether the table and every tile are in, or why one can't come.
@@ -163,18 +187,47 @@ impl ZoneTerrain {
         self.stand_ins.take_moved()
     }
 
-    /// Every generation added up: one moves whenever a new version of the table or of a tile is swapped in.
+    /// Every generation added up: one moves whenever a new version of the table, its material or a tile is
+    /// swapped in.
     fn generations(&self, server: &AssetServer) -> u64 {
         let tiles = self.tiles.iter().map(|tile| u64::from(server.generation(tile)));
-        u64::from(server.generation(&self.layers)) + tiles.sum::<u64>()
+        let material = self.material.as_ref().map_or(0, |material| u64::from(server.generation(material)));
+        u64::from(server.generation(&self.layers)) + material + tiles.sum::<u64>()
+    }
+
+    /// Holds the material the resident table names, asking for it when the table names another than it holds
+    /// (M6 W13b): whether it's in, or none is named. A table's material is its dependency, so it's in with the
+    /// table.
+    fn ask_material(&mut self, server: &mut AssetServer) -> Result<bool, String> {
+        let Some(table) = server.get(&self.layers) else { return Ok(false) };
+        let named = table.material.as_ref().copied();
+        if self.material.as_ref().map(Handle::id) != named {
+            self.material = named
+                .map(|id| server.load_with(id, self.priority))
+                .transpose()
+                .map_err(|error| format!("its terrain's material didn't load: {error}"))?;
+        }
+        Ok(self.material.as_ref().is_none_or(|material| server.state(material) == LoadState::Ready))
     }
 
     /// Gives `renderer` the terrain once it's all in, and again for a new version of any of it or for a renderer
     /// that has none (a new one); a refusal is logged once a version, the renderer draws none and the zone its
     /// stand-ins.
-    pub(crate) fn follow(&mut self, server: &AssetServer, renderer: &mut Renderer) {
+    pub(crate) fn follow(&mut self, server: &mut AssetServer, renderer: &mut Renderer) {
         if self.state(server) != LoadState::Ready {
             return;
+        }
+        match self.ask_material(server) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                if self.given.is_none() {
+                    tracing::error!(target: LOG_TARGET, zone = %self.zone, error, "a zone's terrain can't be drawn");
+                    self.stand_ins.refused();
+                    self.given = Some((self.generations(server), true));
+                }
+                return;
+            }
         }
         let generations = self.generations(server);
         match self.given {
@@ -206,14 +259,30 @@ impl ZoneTerrain {
         self.given = Some((generations, refused));
     }
 
-    /// The renderer's terrain from the resident table and tiles: each tile's heights and control map, each layer's
-    /// plain colour. Refused for a tile that isn't of the zone's cook.
+    /// The renderer's terrain from the resident table, its material and tiles: each tile's heights, control map
+    /// and tint, and the look (the table's textures, tiling and stand-ins, the material's block). Refused for a
+    /// tile that isn't of the zone's cook, or a material that isn't a terrain's.
     fn tiles(&self, server: &AssetServer) -> Result<TerrainTiles, String> {
-        let layers = server.get(&self.layers).ok_or("its layer table isn't resident")?;
-        let layers: Vec<[f32; 3]> = (layers.layers.iter())
-            .take(MAX_LAYERS)
-            .map(|layer| layer.color.each_ref().map(|channel| channel.to_native()))
-            .collect();
+        let resident = server.cpu_resident(&self.layers).ok_or("its layer table isn't resident")?;
+        let table = resident.view();
+        let params = match &self.material {
+            None => TerrainMaterial::default().gpu_params(),
+            Some(handle) => {
+                let material = server.get(handle).ok_or("its terrain's material isn't resident")?;
+                material
+                    .terrain_params()
+                    .ok_or_else(|| format!("material {} isn't a terrain's", handle.id()))?
+            }
+        };
+        let look = TerrainLook {
+            tiling: table.layers.iter().map(|layer| layer.tiling.to_native()).collect(),
+            low: table.low.to_vec(),
+            albedo: layer_textures(&resident, &table.albedo)
+                .map_err(|error| format!("its albedos: {error}"))?,
+            normal: layer_textures(&resident, &table.normal)
+                .map_err(|error| format!("its normal maps: {error}"))?,
+            params,
+        };
         let count = (self.shape.cells[0] * self.shape.cells[1]) as usize;
         let mut tiles = vec![DrawnTile::default(); count];
         let side = self.shape.side();
@@ -225,10 +294,52 @@ impl ZoneTerrain {
             tiles[place] = DrawnTile {
                 heights: tile.heights.iter().map(|height| height.to_native()).collect(),
                 control: tile.control.iter().map(|control| control.to_native()).collect(),
+                tint: tile.tint.to_vec(),
             };
         }
-        Ok(TerrainTiles { shape: self.shape, tiles, layers })
+        Ok(TerrainTiles { shape: self.shape, tiles, look })
     }
+}
+
+/// The cooked table's bytes, as the renderer's layers lie in them.
+struct TableBytes(CpuResident<TerrainLayers>);
+
+impl AsRef<[u8]> for TableBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.cooked_bytes()
+    }
+}
+
+/// A cooked table's slot of textures as the renderer takes them, `cooked` read from `resident`, whose bytes the
+/// layers stay in: refused for a format or swizzle it can't read.
+fn layer_textures(
+    resident: &CpuResident<TerrainLayers>,
+    cooked: &sapphire_zone::terrain::ArchivedLayerTextures,
+) -> Result<LayerTextures, String> {
+    let format = cooked.format.to_native();
+    let format =
+        TextureFormat::from_vk_format(format).ok_or(format!("format {format} isn't one this reads"))?;
+    let swizzle = Swizzle::from_ktx(&cooked.swizzle).ok_or("its swizzle isn't one this reads")?;
+    let desc = TextureDesc {
+        format,
+        width: cooked.width.to_native(),
+        height: cooked.height.to_native(),
+        mip_level_count: cooked.levels.to_native(),
+        swizzle,
+    };
+    // Each layer's place in the table's bytes, which its archived slice lies within.
+    let bytes = resident.cooked_bytes();
+    let start = bytes.as_ptr() as usize;
+    let layers = cooked
+        .layers
+        .iter()
+        .map(|layer| {
+            let at =
+                (layer.as_ptr() as usize).checked_sub(start).filter(|at| at + layer.len() <= bytes.len());
+            at.map(|at| at..at + layer.len()).ok_or("a layer lies outside its table")
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(LayerTextures { desc, bytes: std::sync::Arc::new(TableBytes(resident.clone())), layers })
 }
 
 /// The rectangle `coords` span on `grid`, at `terrain`'s spacing and heights: refused unless they fill it, each

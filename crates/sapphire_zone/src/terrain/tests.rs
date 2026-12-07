@@ -104,15 +104,35 @@ fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
         .collect();
     let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
     let document = TerrainLayersDocument::from_ron(&layers_text(&refs)).unwrap();
-    let cooked = document.cook();
+    // Six layers of a 4 × 4 RGBA8 texture with its three levels, 84 bytes each.
+    let textures = LayerTextures {
+        format: 43,
+        width: 4,
+        height: 4,
+        levels: 3,
+        swizzle: *b"rgba",
+        layers: vec![vec![7; 84]; names.len()],
+    };
+    let cooked = document.cook(textures.clone(), textures.clone());
     assert_eq!(cooked.low, [0, 1, 2, 3, 1, 2]);
     let bytes = cooked.to_cooked().unwrap();
     let read = TerrainLayers::read(&bytes).unwrap();
-    assert_eq!(read.references(), {
-        let mut both = vec![ALBEDO, NORMAL];
-        both.sort_unstable();
-        both
-    });
+    assert!(read.references().is_empty(), "it holds its textures and names no material");
+    assert_eq!(read.albedo.layers.len(), 6);
+    // A material is its one dependency.
+    let material = AssetId::from_bytes([9; 16]);
+    let named = TerrainLayersDocument { material: Some(material), ..document.clone() };
+    let bytes = named.cook(textures.clone(), textures.clone()).to_cooked().unwrap();
+    assert_eq!(TerrainLayers::read(&bytes).unwrap().references(), [material]);
+    // Its textures one for each layer, each of one size.
+    let mut short = textures.clone();
+    short.layers.pop();
+    let bytes = document.cook(short, textures.clone()).to_cooked().unwrap();
+    assert!(TerrainLayers::read(&bytes).unwrap_err().to_string().contains("albedo"));
+    let mut torn = textures.clone();
+    torn.layers[3].pop();
+    let bytes = document.cook(textures.clone(), torn).to_cooked().unwrap();
+    assert!(TerrainLayers::read(&bytes).unwrap_err().to_string().contains("normal"));
 
     let error =
         |layers: &[&str]| TerrainLayersDocument::from_ron(&layers_text(layers)).unwrap_err().to_string();

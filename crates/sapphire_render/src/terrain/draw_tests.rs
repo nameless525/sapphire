@@ -14,15 +14,21 @@ use super::tests::{SETTINGS, SHAPE, corners, eyes, raw, tiles};
 use super::*;
 use crate::shaders::ShaderFile;
 
+/// A tile of `heights`, every sample's control map `control` and its tint white.
+pub(super) fn tile(heights: Vec<u16>, control: u32) -> TerrainTile {
+    TerrainTile { control: vec![control; heights.len()], tint: vec![[255; 4]; heights.len()], heights }
+}
+
 /// The test terrain's tiles, a plain control map naming a layer by cell.
 fn terrain() -> TerrainTiles {
     let heights = tiles(&SHAPE, raw);
-    let tiles = heights
-        .into_iter()
-        .enumerate()
-        .map(|(index, heights)| TerrainTile { control: vec![index as u32 % 3; heights.len()], heights })
-        .collect();
-    TerrainTiles { shape: SHAPE, tiles, layers: vec![[0.3, 0.5, 0.2], [0.5, 0.4, 0.3], [0.6, 0.6, 0.6]] }
+    let tiles =
+        heights.into_iter().enumerate().map(|(index, heights)| tile(heights, index as u32 % 3)).collect();
+    TerrainTiles {
+        shape: SHAPE,
+        tiles,
+        look: TerrainLook::plain(&[[90, 140, 60], [140, 120, 100], [200; 3]]),
+    }
 }
 
 fn frame() -> TerrainFrame {
@@ -87,17 +93,49 @@ fn the_coarse_map_holds_every_coarse_sample_and_the_last() {
     let odd = TerrainShape { cells: [3, 1], cell_size: 24.0, ..SHAPE };
     let tiles = TerrainTiles {
         shape: odd,
-        tiles: tiles(&odd, raw)
-            .into_iter()
-            .map(|heights| TerrainTile { control: vec![0; heights.len()], heights })
-            .collect(),
-        layers: vec![[1.0; 3]],
+        tiles: tiles(&odd, raw).into_iter().map(|heights| tile(heights, 0)).collect(),
+        look: TerrainLook::plain(&[[255; 3]]),
     };
     let frame = TerrainFrame::new(tiles, SETTINGS).expect("draws");
     assert_eq!(frame.coarse_size(), [19, 7]);
     let texels = frame.coarse_texels();
     assert_eq!(texels[18][0], raw([72, 0]), "the last column holds the last sample");
     assert_eq!(texels[6 * 19][0], raw([0, 24]), "the last row too");
+}
+
+/// The coarse map's hole bit is its square's, set only where every square under it is a hole in the field, each
+/// read from its own tile: a whole coarse square of holes, one across a cell's edge (its sample the −X tile's
+/// edge sample, its squares the +X tile's), a lone hole on a coarse sample, and a hole bit on a tile's spare edge
+/// sample, which keys no square.
+#[test]
+fn the_coarse_maps_hole_is_set_only_where_every_square_under_it_is_one() {
+    let side = SHAPE.side();
+    let squares = side - 1;
+    let mut tiles = terrain();
+    let mut hole = |cell: [u32; 2], local: [u32; 2]| {
+        let tile = &mut tiles.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize];
+        tile.control[(local[1] * side + local[0]) as usize] |= HOLE_BIT;
+    };
+    for z in 8..12 {
+        for x in 8..12 {
+            hole([0, 0], [x, z]);
+        }
+    }
+    for z in 16..20 {
+        for x in 0..4 {
+            hole([1, 0], [x, z]);
+        }
+    }
+    hole([1, 0], [16, 12]);
+    hole([0, 0], [squares, 20]);
+    let frame = TerrainFrame::new(tiles, SETTINGS).expect("draws");
+    let [width, _] = frame.coarse_size();
+    let texels = frame.coarse_texels();
+    let cut: Vec<[u32; 2]> = (0..texels.len() as u32)
+        .filter(|&index| texels[index as usize][3] & 0x100 != 0)
+        .map(|index| [index % width, index / width])
+        .collect();
+    assert_eq!(cut, [[2, 2], [8, 4]], "the whole square, and the one across the edge; neither lone bit");
 }
 
 #[test]
@@ -112,11 +150,103 @@ fn a_terrain_it_cant_draw_is_refused() {
     torn.tiles[5].control.pop();
     assert!(matches!(TerrainFrame::new(torn, SETTINGS), Err(TerrainError::Tile { x: -1, z: 0, .. })));
     for layers in [0, MAX_LAYERS + 1] {
-        let colours = TerrainTiles { layers: vec![[0.5; 3]; layers], ..terrain() };
+        let colours = TerrainTiles { look: TerrainLook::plain(&vec![[128; 3]; layers]), ..terrain() };
         assert!(
             matches!(TerrainFrame::new(colours, SETTINGS), Err(TerrainError::Layers(found)) if found == layers)
         );
     }
+    // A look that doesn't fit its layers: a missing tint, a stand-in past the first four, a texture short of its
+    // levels, a slope rule past the table.
+    let look = |problem: &str, tiles: TerrainTiles| match TerrainFrame::new(tiles, SETTINGS) {
+        Err(TerrainError::Look(found)) => assert!(found.contains(problem), "{found}"),
+        Err(TerrainError::Tile { .. }) if problem == "tint" => {}
+        other => panic!("{problem}: {other:?}"),
+    };
+    let mut untinted = terrain();
+    untinted.tiles[2].tint.pop();
+    look("tint", untinted);
+    let mut five = terrain();
+    five.look = TerrainLook::plain(&[[128; 3]; 5]);
+    five.look.low[4] = 4;
+    look("layer 4 stand in", five);
+    let mut short = terrain();
+    short.look.albedo.layers[1].end -= 1;
+    look("albedo: layer 1", short);
+    let mut steep = terrain();
+    steep.look.params.modes[2] = 4;
+    look("layer 3 over slopes", steep);
+}
+
+#[test]
+fn a_texel_carries_the_height_the_control_maps_blend_the_tint_and_the_hole() {
+    let control = 2 | 5 << 4 | 200 << 8 | 1 << 16;
+    let mut tiles = terrain();
+    tiles.tiles[0].control[0] = control;
+    tiles.tiles[0].tint[0] = [10, 20, 30, 255];
+    let height = tiles.tiles[0].heights[0];
+    let frame = TerrainFrame::new(tiles, SETTINGS).expect("draws");
+    let mut texels = Vec::new();
+    frame.page_texels_into([0, 0], &mut texels);
+    assert_eq!(texels[0], [height, (control & 0xffff) as u16, 10 | 20 << 8, 30 | 1 << 8]);
+}
+
+#[test]
+fn a_tier_holding_fewer_layers_draws_the_later_ones_as_their_stand_ins() {
+    let mut tiles = terrain();
+    tiles.look = TerrainLook::plain(&[[128; 3]; 6]);
+    tiles.look.low[4] = 2;
+    tiles.look.low[5] = 1;
+    let all = TerrainFrame::new(tiles.clone(), SETTINGS).expect("draws");
+    assert_eq!(all.held_layers(), 6);
+    assert_eq!(all.slots(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    let low = TerrainFrame::new(tiles.clone(), TerrainSettings { layers: 4, ..SETTINGS }).expect("draws");
+    assert_eq!(low.held_layers(), 4);
+    assert_eq!(low.slots()[..6], [0, 1, 2, 3, 2, 1]);
+    // A tier holding five draws the fifth as itself and only the sixth as its stand-in.
+    let five = TerrainFrame::new(tiles, TerrainSettings { layers: 5, ..SETTINGS }).expect("draws");
+    assert_eq!(five.held_layers(), 5);
+    assert_eq!(five.slots()[..6], [0, 1, 2, 3, 4, 1]);
+    assert_eq!(low.uniforms().cells[2], 4, "the arrays hold four");
+}
+
+#[test]
+fn only_the_quarters_over_a_hole_draw_alpha_tested_and_after_the_rest() {
+    let plain = {
+        let mut frame = frame();
+        frame.prepare([0.0, 20.0, 0.0], None);
+        assert!(!frame.has_holes());
+        assert!(frame.main_range().holes.is_empty(), "a terrain with no hole draws none alpha-tested");
+        frame.instances().to_vec()
+    };
+    // A hole in one square of cell (1, 0): square (3, 5) of its own, keyed by its −X −Z sample.
+    let mut tiles = terrain();
+    let side = SHAPE.side();
+    let (i, j) = (3, 5);
+    tiles.tiles[1].control[(j * side + i) as usize] |= HOLE_BIT;
+    let mut frame = TerrainFrame::new(tiles, SETTINGS).expect("draws");
+    assert!(frame.has_holes());
+    frame.prepare([0.0, 20.0, 0.0], None);
+    let split = frame.main_range();
+    assert!(!split.holes.is_empty(), "the quarters over it");
+    assert_eq!(split.plain.end, split.holes.start);
+    assert_eq!(split.holes.end as usize, frame.instances().len());
+    let squares = frame.quarter_squares();
+    let hole = [(side - 1) + i, j];
+    let covers = |q: &QuarterInstance| {
+        let span = squares << q[2];
+        let [x, z] = [q[0] + (q[3] & 1) * span, q[1] + (q[3] >> 1) * span];
+        (x..x + span).contains(&hole[0]) && (z..z + span).contains(&hole[1])
+    };
+    let range = |range: Range<u32>| &frame.instances()[range.start as usize..range.end as usize];
+    assert_eq!(range(split.holes.clone()).len(), 1, "one quarter holds the one square");
+    assert!(range(split.holes.clone()).iter().all(covers));
+    assert!(!range(split.plain.clone()).iter().any(covers));
+    // The same quarters as with no hole, the one moved last.
+    let mut sorted = frame.instances().to_vec();
+    let mut before = plain;
+    sorted.sort_unstable();
+    before.sort_unstable();
+    assert_eq!(sorted, before);
 }
 
 /// A device, as the shader tests make one.
@@ -162,7 +292,35 @@ fn vs_test_points(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> 
 fn fs_test_points(in: TestPoint) -> @location(0) vec4<f32> {
     return vec4<f32>(in.height, 1.0, 0.0, 1.0);
 }
+struct TestGround {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) xz: vec2<f32>,
+}
+// The ground with its holes cut as the alpha-tested pipelines cut them.
+@vertex
+fn vs_test_holes(@builtin(vertex_index) index: u32, instance: TerrainPatch) -> TestGround {
+    let vertex = terrain_vertex(index, instance);
+    return TestGround(test_clip_from_world * vec4<f32>(vertex.position, 1.0), vertex.position.xz);
+}
+@fragment
+fn fs_test_holes(in: TestGround) -> @location(0) vec4<f32> {
+    if terrain_hole(in.xz) {
+        discard;
+    }
+    return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+}
 ";
+
+/// What a [`Raster`] draws.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Triangles, each pixel's height.
+    Triangles,
+    /// Each vertex standing on a sample as a point, with its height.
+    Points,
+    /// Triangles, discarding over a hole (`terrain_hole`).
+    Holes,
+}
 
 /// A target `size` pixels a side and what draws a frame's terrain into it.
 struct Raster {
@@ -180,8 +338,13 @@ struct Raster {
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 impl Raster {
-    /// Triangles, or with `points` each vertex standing on a sample as a point.
-    fn new(frame: &TerrainFrame, size: [u32; 2], points: bool) -> Self {
+    /// What `mode` draws.
+    fn new(frame: &TerrainFrame, size: [u32; 2], mode: Mode) -> Self {
+        let (vertex, fragment) = match mode {
+            Mode::Triangles => ("vs_test", "fs_test"),
+            Mode::Points => ("vs_test_points", "fs_test_points"),
+            Mode::Holes => ("vs_test_holes", "fs_test_holes"),
+        };
         let gpu = gpu();
         let device = gpu.device();
         let group_layout = TerrainGpu::group_layout(device);
@@ -217,13 +380,13 @@ impl Raster {
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some(if points { "vs_test_points" } else { "vs_test" }),
+                entry_point: Some(vertex),
                 compilation_options: Default::default(),
                 buffers: &[Some(INSTANCE_LAYOUT)],
             },
             // Both sides: a crack is any ray that crosses no triangle, whichever way it faces.
             primitive: wgpu::PrimitiveState {
-                topology: if points {
+                topology: if mode == Mode::Points {
                     wgpu::PrimitiveTopology::PointList
                 } else {
                     wgpu::PrimitiveTopology::TriangleList
@@ -241,7 +404,7 @@ impl Raster {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some(if points { "fs_test_points" } else { "fs_test" }),
+                entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(TARGET_FORMAT.into())],
             }),
@@ -395,7 +558,7 @@ fn patches_of_neighbouring_levels_raster_with_no_gap_between_them() {
     // the drawn surface. Folded triangles cover nothing and need cover nothing.
     let mut frame = frame();
     let size = [768, 768];
-    let mut raster = Raster::new(&frame, size, false);
+    let mut raster = Raster::new(&frame, size, Mode::Triangles);
     let (corner, far) = (SHAPE.corner(), SHAPE.far());
     let middle = Vec3::new((corner[0] + far[0]) / 2.0, 20.0, (corner[1] + far[1]) / 2.0);
     let mut levels = BTreeSet::new();
@@ -432,7 +595,7 @@ fn every_vertex_stands_at_the_models_height_within_the_decodes_precision() {
     // the height the vertex stage computed, which the model's height must be within the decode's precision of.
     let mut frame = frame();
     let samples = SHAPE.samples();
-    let mut raster = Raster::new(&frame, samples, true);
+    let mut raster = Raster::new(&frame, samples, Mode::Points);
     let (corner, far) = (SHAPE.corner(), SHAPE.far());
     // Pixel (i, j)'s centre is sample (i, j): the left edge half a sample before the corner, and +Z down.
     let half = SHAPE.spacing / 2.0;
@@ -479,6 +642,66 @@ fn every_vertex_stands_at_the_models_height_within_the_decodes_precision() {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
+fn a_hole_is_cut_exactly_where_the_field_has_one() {
+    // Holes keyed by their squares' −X −Z samples: one square, a 2 × 2 block across a cell's edge, and a tile's
+    // last square, whose +X +Z corners are the next tile's samples. Then in the last column of cells, which the
+    // eye leaves out of its pages: a whole coarse square of holes (4 m at the coarse level), a lone hole on a coarse
+    // sample, and a hole bit on the third column's spare edge sample at a coarse sample, which keys no square.
+    let mut tiles = terrain();
+    let [across, _] = SHAPE.cells;
+    let side = SHAPE.side();
+    let squares = side - 1;
+    let mut holes =
+        vec![[40, 5], [31, 20], [32, 20], [31, 21], [32, 21], [squares - 1, 2], [70, 30], [108, 48]];
+    holes.extend((40..44).flat_map(|z| (100..104).map(move |x| [x, z])));
+    for &[x, z] in &holes {
+        let cell = [x / squares, z / squares];
+        let tile = &mut tiles.tiles[(cell[1] * across + cell[0]) as usize];
+        tile.control[((z % squares) * side + x % squares) as usize] |= HOLE_BIT;
+    }
+    tiles.tiles[(across + 2) as usize].control[(12 * side + squares) as usize] |= HOLE_BIT;
+    let field = |x: u32, z: u32| holes.contains(&[x, z]);
+    // Where a tile isn't resident the coarse map's square decides: cut only if every square of it is a hole.
+    let step = 1 << SETTINGS.coarse_level;
+    let coarse = |x: u32, z: u32| {
+        let [x0, z0] = [x - x % step, z - z % step];
+        (z0..z0 + step).all(|z| (x0..x0 + step).all(|x| field(x, z)))
+    };
+    let mut frame = TerrainFrame::new(tiles, SETTINGS).expect("draws");
+    // From straight above, a pixel a square, its centre the square's.
+    let [width, depth] = SHAPE.samples().map(|samples| samples - 1);
+    let mut raster = Raster::new(&frame, [width, depth], Mode::Holes);
+    let (corner, far) = (SHAPE.corner(), SHAPE.far());
+    let view = look_to_mat4(Vec3::new(0.0, 200.0, 0.0), Vec3::NEG_Y, Vec3::NEG_Z);
+    let projection = directx::orthographic(corner[0], far[0], -far[1], -corner[1], 400.0, 1.0);
+    // 20 m off the −X edge: the pages reach about 105 m, so the last column of cells, 116 m off, isn't resident.
+    let eye = [corner[0] - 20.0, 20.0, corner[1] + 20.0];
+    let uploads = frame.prepare(eye, None);
+    let pixels = raster.draw(&frame, &uploads, projection * view);
+    let (mut checked, mut cut, mut far, mut far_cut) = (0, 0, 0, 0);
+    for z in 0..depth {
+        for x in 0..width {
+            let drawn = pixels[(z * width + x) as usize][1] > 0.5;
+            // Exact where the square's tile is resident, as wherever the finest levels draw; elsewhere the
+            // coarse map's square's, never more than the field's.
+            if frame.table()[((z / squares) * across + x / squares) as usize] == NO_PAGE {
+                assert_eq!(drawn, !coarse(x, z), "far square ({x}, {z})");
+                far += 1;
+                far_cut += u32::from(!drawn);
+                continue;
+            }
+            assert_eq!(drawn, !field(x, z), "square ({x}, {z})");
+            checked += 1;
+            cut += u32::from(!drawn);
+        }
+    }
+    assert_eq!(cut, 7, "every resident hole cut");
+    assert_eq!(far_cut, 16, "the far coarse square cut, the lone hole and the edge sample's bit not");
+    assert!(checked > 5_000 && far > 1_000, "{checked} squares, {far} far");
+}
+
+#[test]
 fn a_cascade_casts_no_finer_than_its_texels_tell_apart() {
     let frame = frame();
     // The test terrain's squares are 1 m at level 0, twice as wide a level up, and it has four levels.
@@ -502,8 +725,10 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
     let (near, far) = (cascade(Vec3::ZERO), cascade(Vec3::new(5000.0, 0.0, 0.0)));
     frame.prepare_casts(&[(0, near, 0), (1, near, 2), (2, far, 0)]);
     assert_eq!(frame.stats().patches, main_patches, "the main view's counts stand");
-    assert_eq!(frame.cast_range(0).map(|range| range.start), Some(main), "after the main view's");
+    assert_eq!(frame.cast_range(0).map(|split| split.plain.start), Some(main), "after the main view's");
     let (fine, coarse) = (frame.cast_range(0).expect("cast"), frame.cast_range(1).expect("cast"));
+    assert!(fine.holes.is_empty() && coarse.holes.is_empty(), "no hole, nothing alpha-tested");
+    let (fine, coarse) = (fine.plain, coarse.plain);
     assert_eq!(fine.end, coarse.start);
     assert_eq!(coarse.end, frame.instances().len() as u32);
     assert!(frame.cast_range(2).is_none(), "a cascade that sees none of it casts nothing");

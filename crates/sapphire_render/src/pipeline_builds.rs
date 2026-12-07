@@ -263,8 +263,9 @@ pub struct PipelineInventory {
     pub precipitation: bool,
     /// It draws a zone's terrain (M6 W13a, `Renderer::set_terrain`): terrain's pipelines, its main pass's, its
     /// prepass's, its `Equal` twin where the main pass may test against the prepass's depth and its caster where
-    /// shadows are drawn, built with the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`]
-    /// expect, so that setting the terrain builds nothing.
+    /// shadows are drawn, each with its alpha-tested variant for the quarters over a hole (M6 W13b), built with
+    /// the ambient constants [`Self::probe_grid`] and [`Self::reflection_probes`] expect, so that setting the
+    /// terrain builds nothing.
     pub terrain: bool,
     /// Its zone has fog volumes (M6 V2): every fogged pipeline (the mesh families' main passes and the sky's) with
     /// the tier's fog-volume constants on, kept from then on, so that the first frame with volumes builds

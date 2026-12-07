@@ -11,8 +11,10 @@
 //!   flat file [`tile`] describes, one a cell, its channels planar so a region of it is a set of byte ranges.
 //! - **`<name>.terrainlayers.ron`** ([`TerrainLayersDocument`], version 1): at most [`MAX_LAYERS`] layers, each
 //!   naming its albedo and normal textures by ID, its tiling and, past the fourth, the layer Mobile-Low draws in
-//!   its place. It cooks to [`TerrainLayers`] (`.sterrainlayers`), its textures its dependencies, which a cook
-//!   holds to one size and format a slot, since W13a copies them into one array a slot.
+//!   its place; and (M6 W13b) the terrain material the ground draws with, by ID (`material`, optional: none
+//!   draws with the family's defaults). It cooks to [`TerrainLayers`] (`.sterrainlayers`), which holds each
+//!   slot's textures whole, every level, held to one size and format a slot ([`LayerTextures`]), since the
+//!   renderer copies them into one array a slot; its only dependency is the material.
 //!
 //! # Seams
 //!
@@ -288,10 +290,16 @@ pub fn tile_side(grid: Grid) -> Result<u32, String> {
 pub struct TerrainLayersDocument {
     /// By the index a tile's control map names, at most [`MAX_LAYERS`].
     pub layers: Vec<TerrainLayer>,
+    /// The terrain family's material its ground draws with, by its sidecar's ID (M6 W13b,
+    /// `sapphire_assets::material::TerrainMaterial`): each layer's colour and height, the blend, the slope rule and
+    /// the light. None draws with the family's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<AssetId>,
 }
 
 impl Versioned for TerrainLayersDocument {
-    /// 1: M6 W12a.
+    /// 1: M6 W12a; its material (M6 W13b), optional, so a table naming none reads as it was. (W13a's plain
+    /// colour a layer moved to the material before either landed.)
     const VERSION: u32 = 1;
 }
 
@@ -308,28 +316,10 @@ pub struct TerrainLayer {
     pub normal: AssetId,
     /// How far one repeat of its textures reaches over the ground, in metres.
     pub tiling: f32,
-    /// Its plain colour, linear RGB from 0 to 1: what its ground draws in until W13b samples its albedo, and
-    /// then what that albedo is multiplied by (M6 W13a). White if left out.
-    #[serde(default = "white", skip_serializing_if = "is_white")]
-    pub color: [f32; 3],
     /// What Mobile-Low draws in its place, one of the first [`MOBILE_LOW_LAYERS`] by index: needed past them,
     /// and refused on them, which Mobile-Low draws as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<u8>,
-}
-
-/// A layer's colour when its document gives none.
-fn white() -> [f32; 3] {
-    [1.0; 3]
-}
-
-fn is_white(color: &[f32; 3]) -> bool {
-    *color == white()
-}
-
-/// Whether `color` is a linear colour a layer may have: every channel finite, from 0 to 1.
-fn real_color(color: [f32; 3]) -> bool {
-    color.iter().all(|channel| (0.0..=1.0).contains(channel))
 }
 
 impl TerrainLayersDocument {
@@ -355,10 +345,6 @@ impl TerrainLayersDocument {
                 let problem = format!("{} m isn't from above 0 to {MAX_TILING} m", layer.tiling);
                 return Err(ZoneError::invalid(field("tiling"), problem));
             }
-            if !real_color(layer.color) {
-                let problem = format!("{:?} isn't a linear colour from 0 to 1", layer.color);
-                return Err(ZoneError::invalid(field("color"), problem));
-            }
             match (index < MOBILE_LOW_LAYERS, layer.low) {
                 (true, None) => {}
                 (true, Some(_)) => {
@@ -382,28 +368,33 @@ impl TerrainLayersDocument {
         Ok(())
     }
 
-    /// The cooked table.
+    /// The cooked table, with each slot's textures as the cook made them, every layer's whole
+    /// ([`TerrainLayers::albedo`]).
     #[must_use]
-    pub fn cook(&self) -> TerrainLayers {
+    pub fn cook(&self, albedo: LayerTextures, normal: LayerTextures) -> TerrainLayers {
         TerrainLayers {
+            albedo,
+            normal,
             layers: (self.layers.iter())
                 .map(|layer| CookedTerrainLayer {
                     name: layer.name.clone(),
                     albedo: layer.albedo,
                     normal: layer.normal,
                     tiling: layer.tiling,
-                    color: layer.color,
                 })
                 .collect(),
             low: (self.layers.iter().enumerate())
                 .map(|(index, layer)| layer.low.unwrap_or(index as u8))
                 .collect(),
+            material: self.material,
         }
     }
 }
 
-/// A terrain's layer table, cooked (`.sterrainlayers`): an rkyv archive read in place. Its textures are its
-/// dependencies.
+/// A terrain's layer table, cooked (`.sterrainlayers`): an rkyv archive read in place. It holds its layers'
+/// textures whole, every level of each, as the renderer copies them into one array a slot (M6 W13b): fixed in
+/// size per cook and never streamed, so the server loads no texture of it and the streamer never meets them. Its
+/// material is its one dependency.
 #[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
 #[type_path = "sapphire::zone"]
@@ -413,11 +404,33 @@ pub struct TerrainLayers {
     /// Mobile-Low's layer for each of [`Self::layers`]: itself for the first [`MOBILE_LOW_LAYERS`], its stand-in
     /// past them. W13 remaps a control map's indices through it on that tier, so no tile changes.
     pub low: Vec<u8>,
+    /// The terrain material its ground draws with ([`TerrainLayersDocument::material`]), a dependency.
+    pub material: Option<AssetId>,
+    /// Every layer's albedo, whole, in the layers' order.
+    pub albedo: LayerTextures,
+    /// Every layer's normal map, likewise.
+    pub normal: LayerTextures,
 }
 
 impl Versioned for TerrainLayers {
-    /// 1: M6 W12a. 2: each layer's plain colour (M6 W13a).
-    const VERSION: u32 = 2;
+    /// 1: M6 W12a. 2: each layer's plain colour (M6 W13a). 3: the colour gone to its material, which it names, and
+    /// its textures held whole (M6 W13b).
+    const VERSION: u32 = 3;
+}
+
+/// One slot's textures of a table (its albedos or its normal maps), every layer's of one shape, as the cook made
+/// them (`sapphire_assets::texture`'s levels): the format by its `VkFormat` value, level 0's size, the levels, the
+/// swizzle, and each layer's levels from the largest, tightly packed, one after another.
+#[derive(Clone, Debug, Default, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct LayerTextures {
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    /// KTX2's `KTXswizzle`, four of `rgba01`.
+    pub swizzle: [u8; 4],
+    pub layers: Vec<Vec<u8>>,
 }
 
 /// One layer, cooked.
@@ -429,8 +442,6 @@ pub struct CookedTerrainLayer {
     pub normal: AssetId,
     /// Metres a repeat.
     pub tiling: f32,
-    /// Its plain colour, linear RGB from 0 to 1 ([`TerrainLayer::color`]).
-    pub color: [f32; 3],
 }
 
 impl TerrainLayers {
@@ -455,16 +466,28 @@ impl ArchivedTerrainLayers {
         if !(1..=MAX_LAYERS).contains(&count) || self.low.len() != count {
             return Err(invalid(format!("{count} layers and {} for Mobile-Low", self.low.len())));
         }
+        for (slot, textures) in [("albedo", &self.albedo), ("normal", &self.normal)] {
+            let (width, height) = (textures.width.to_native(), textures.height.to_native());
+            let levels = textures.levels.to_native();
+            let real =
+                (1..=16384).contains(&width) && (1..=16384).contains(&height) && (1..=15).contains(&levels);
+            if !real || textures.layers.len() != count {
+                return Err(invalid(format!(
+                    "its {slot} textures are {} of {width}×{height} with {levels} levels, for {count} layers",
+                    textures.layers.len()
+                )));
+            }
+            let first = textures.layers[0].len();
+            if first == 0 || textures.layers.iter().any(|layer| layer.len() != first) {
+                return Err(invalid(format!("its {slot} textures aren't of one size")));
+            }
+        }
         for (index, (layer, &low)) in self.layers.iter().zip(self.low.iter()).enumerate() {
             check_name(layer.name.as_str())
                 .map_err(|problem| invalid(format!("layer {index}: {problem}")))?;
             let tiling = layer.tiling.to_native();
             if !(tiling.is_finite() && tiling > 0.0 && tiling <= MAX_TILING) {
                 return Err(invalid(format!("layer {index} tiles every {tiling} m")));
-            }
-            let color = layer.color.map(|channel| channel.to_native());
-            if !real_color(color) {
-                return Err(invalid(format!("layer {index}'s colour is {color:?}")));
             }
             let low = usize::from(low);
             let good = if index < MOBILE_LOW_LAYERS { low == index } else { low < MOBILE_LOW_LAYERS };
@@ -475,14 +498,10 @@ impl ArchivedTerrainLayers {
         Ok(())
     }
 
-    /// Its textures, sorted, without repeats: what it depends on.
+    /// What it depends on: its material, if it names one. Its textures it holds.
     #[must_use]
     pub fn references(&self) -> Vec<AssetId> {
-        let mut references: Vec<AssetId> =
-            self.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]).collect();
-        references.sort_unstable();
-        references.dedup();
-        references
+        self.material.as_ref().copied().into_iter().collect()
     }
 }
 

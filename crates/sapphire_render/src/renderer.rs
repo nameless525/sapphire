@@ -922,7 +922,8 @@ pub struct RenderStats {
     /// What terrain drew in the last recorded frame (M6 W13a): its patches by level, its pages resident and
     /// uploaded, and its quadtree's walk on the CPU. Zero without terrain.
     pub terrain: TerrainStats,
-    /// Terrain's pipelines: 2 with terrain, else none.
+    /// Terrain's pipelines: with terrain, the main pass's and the prepass's, the caster's where shadows are on and
+    /// the `Equal` twin where it may test, each with its alpha-tested variant (M6 W13b); else none.
     pub terrain_pipelines: u32,
     /// Times new shader sources rebuilt pipelines since the renderer was created
     /// ([`Renderer::request_shader_sources`], [`Renderer::set_shader_sources`]).
@@ -3546,7 +3547,15 @@ impl Renderer {
             let group = (&renderer.terrain_layout, &module);
             let pipelines = &renderer.pipelines;
             let constants = (pipelines.ambient_constants(), pipelines.fog_volume_constants());
-            pipelines.terrain(&renderer.device, &renderer.layouts, group, constants, renderer.shadows.casts())
+            let look = &renderer.settings.terrain;
+            pipelines.terrain(
+                &renderer.device,
+                &renderer.layouts,
+                group,
+                constants,
+                renderer.shadows.casts(),
+                look,
+            )
         });
         self.terrain_built = Some((pipelines.clone(), stamp.clone()));
         (pipelines, stamp)
@@ -3565,10 +3574,12 @@ impl Renderer {
         }
         let (device, layouts, pipelines) =
             (self.device.clone(), self.layouts.clone(), self.pipelines.clone());
-        let (layout, casts) = (self.terrain_layout.clone(), self.shadows.casts());
+        let (layout, casts, look) =
+            (self.terrain_layout.clone(), self.shadows.casts(), self.settings.terrain);
         Some(Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Terrain, sources);
-            let built = pipelines.terrain(&device, &layouts, (&layout, &module), (&stamp.1, &stamp.2), casts);
+            let built =
+                pipelines.terrain(&device, &layouts, (&layout, &module), (&stamp.1, &stamp.2), casts, &look);
             (built, stamp)
         }))
     }
@@ -4875,8 +4886,7 @@ impl Renderer {
             // group out").
             if let Some(terrain) = prepass_terrain {
                 pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
-                terrain.draw(&mut pass, &terrain.pipelines.prepass);
-                scene_draws.counter.add(&terrain.counts());
+                scene_draws.counter.add(&terrain.draw(&mut pass, &terrain.pipelines.prepass));
             }
         });
         // The character prepass where the scene prepass drew the characters (M6 F4): their depth and
@@ -5042,12 +5052,11 @@ impl Renderer {
                         pass.set_bind_group(0, world, &[]);
                         // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
                         // terrain's prepass drew.
-                        let pipeline = match (main_depth, &terrain.pipelines.twin) {
+                        let pipelines = match (main_depth, &terrain.pipelines.twin) {
                             (MainDepth::FromPrepass, Some(twin)) => twin,
                             _ => &terrain.pipelines.main,
                         };
-                        terrain.draw(pass, pipeline);
-                        counter.add(&terrain.counts());
+                        counter.add(&terrain.draw(pass, pipelines));
                         pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
                     }
                     field_draws.record(pass, Some(world), &view_draws);

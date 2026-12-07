@@ -117,7 +117,9 @@ pub use self::environment::{EnvironmentMaterial, EnvironmentParams, Terminator, 
 pub use self::fog_card::{CardFacing, FogCardMaterial, FogCardParams};
 pub use self::foliage::{FoliageGradient, FoliageMaterial, FoliageParams, Translucency, Wind};
 pub use self::sky::{CloudLayer, CloudShading, Disc, Moon, SkyMaterial, SkyParams, Stars};
-pub use self::terrain::{TERRAIN_LAYERS, TerrainLayerLook, TerrainMaterial, TerrainParams};
+pub use self::terrain::{
+    TERRAIN_LAYERS, TerrainBlend, TerrainLayerLook, TerrainMaterial, TerrainParams, TerrainSlope,
+};
 pub use self::water::{
     DepthBands, DetailNormal, FOAM_BANK, Foam, GerstnerWave, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS,
     Ripples, Sparkles, WaterMaterial, WaterParams, Waves, band_color, depth_alpha, foam_cover,
@@ -379,6 +381,9 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 17: the terrain family's look (M6 W13b): each layer's colour and height bias, the blend's sharpness
+    /// and noise, the slope rule, the normal maps' strength and the light's wrap, terminator and distance;
+    /// no block an importer generates changes, so meshes keep their version.
     /// 16: the water family's waves (M6 H1a, [`WaterParams::waves`]): its block grows by the resolved wave set, 192
     /// bytes; no block an importer generates changes, so meshes keep version 17.
     /// 15: the terrain family (M6 W13a), a block of each layer's colour and no texture slots; no block an
@@ -417,7 +422,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 16;
+    const VERSION: u32 = 17;
 }
 
 /// What one texture slot binds.
@@ -639,6 +644,14 @@ impl ArchivedMaterial {
     /// The GPU block, as the shaders read it.
     pub fn params(&self) -> &[u8] {
         self.params.as_slice()
+    }
+
+    /// The terrain family's block, which terrain's own uniforms carry rather than a material buffer (M6 W13b):
+    /// `None` for another family.
+    pub fn terrain_params(&self) -> Option<TerrainParams> {
+        (self.family == MaterialFamily::Terrain)
+            .then(|| bytemuck::try_pod_read_unaligned::<TerrainParams>(self.params.as_slice()).ok())
+            .flatten()
     }
 
     /// Whether its draws read the reflection cube: an anime character material with a region

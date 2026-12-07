@@ -123,7 +123,7 @@ const MEMORY: [(&str, &str); 18] = [
     ("effects_atlas_mib", "Effects atlases"),
     ("water_mib", "Water bodies' surfaces"),
     ("terrain_gpu_mib", "A zone's terrain on the GPU"),
-    ("terrain_cpu_mib", "A zone's terrain's tiles the renderer keeps"),
+    ("terrain_cpu_mib", "A zone's terrain's tiles and layers' textures the renderer keeps"),
 ];
 
 /// What the report reads: the manifest, the commit's folder of logs and statuses, and the baseline's folder,

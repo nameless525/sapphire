@@ -8,7 +8,7 @@
 
 use glam::Vec3;
 use sapphire_render::quality::{TierId, TierTable};
-use sapphire_render::terrain::{TerrainShape, TerrainTile, TerrainTiles};
+use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
     CameraData, DirectionalLight, FramePacket, MainDepth, Msaa, PipelineInventory, RenderSettings, ViewData,
 };
@@ -25,8 +25,9 @@ const SHAPE: TerrainShape = TerrainShape {
     height_max: 48.0,
 };
 
-/// Each cell's layer: its column's, so the ground reads in three bands of colour along X (one repeated).
-const LAYERS: [[f32; 3]; 3] = [[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]];
+/// Each cell's layer: its column's, so the ground reads in three bands of colour along X (one repeated). Each
+/// layer's albedo is a texel of its colour, sRGB.
+const LAYERS: [[u8; 3]; 3] = [[230, 90, 90], [90, 230, 90], [90, 90, 230]];
 
 /// Rolling ground about 0 m, the samples' raw heights.
 fn raw([i, j]: [u32; 2]) -> u16 {
@@ -43,10 +44,29 @@ fn terrain() -> TerrainTiles {
             let origin = [x, z].map(|cell| cell * (side - 1));
             let samples = (0..side).flat_map(|j| (0..side).map(move |i| [origin[0] + i, origin[1] + j]));
             let heights = samples.map(raw).collect::<Vec<_>>();
-            tiles.push(TerrainTile { control: vec![x % 3; heights.len()], heights });
+            let tint = vec![[255; 4]; heights.len()];
+            tiles.push(TerrainTile { control: vec![x % 3; heights.len()], tint, heights });
         }
     }
-    TerrainTiles { shape: SHAPE, tiles, layers: LAYERS.to_vec() }
+    TerrainTiles { shape: SHAPE, tiles, look: TerrainLook::plain(&LAYERS) }
+}
+
+/// [`terrain`] with a hole 6 m square where [`camera`] looks, `x` −3 to 3 m and `z` −23 to −17 m: each
+/// square's hole bit on its −X −Z sample, as the field keys it (M6 W13b).
+fn holed() -> TerrainTiles {
+    let mut tiles = terrain();
+    let side = SHAPE.side();
+    let corner = SHAPE.corner();
+    for z in -23..-17 {
+        for x in -3..3 {
+            let sample = [x as f32 - corner[0], z as f32 - corner[1]].map(|at| at as u32);
+            let cell = sample.map(|at| at / (side - 1));
+            let local = [sample[0] - cell[0] * (side - 1), sample[1] - cell[1] * (side - 1)];
+            let tile = &mut tiles.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize];
+            tile.control[(local[1] * side + local[0]) as usize] |= 1 << 16;
+        }
+    }
+    tiles
 }
 
 /// Over the middle, 40 m up, looking down at the ground 30 m ahead along −Z.
@@ -92,7 +112,7 @@ fn terrain_draws_each_cells_layer_in_the_main_pass_and_counts_its_patches() {
         }
         let stats = harness.renderer.stats();
         // The main pass's and the prepass's, and the cascades' caster with shadows on.
-        assert_eq!(stats.terrain_pipelines, 2 + u32::from(settings.shadows.is_some()), "{path}");
+        assert_eq!(stats.terrain_pipelines, 2 * (2 + u32::from(settings.shadows.is_some())), "{path}");
         if settings.shadows.is_some() {
             assert!(stats.terrain.cast_patches > 0, "{path}: the cascades cast it");
         }
@@ -181,6 +201,95 @@ fn a_tier_change_in_place_keeps_the_terrain_on_the_new_tiers_target() {
     assert_eq!(harness.gpu.errors(), errors);
 }
 
+/// A hole (M6 W13b): the quarters over it draw through the alpha-tested variants, so the sky shows through it in
+/// the main pass on every path (its prepass and the `Equal` twin's too, which a frame keeping the prepass's depth
+/// tests against), and the ground stands whole around it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_sky_shows_through_a_hole_on_every_path() {
+    for (path, settings) in [
+        ("no MSAA", flat_settings()),
+        ("4x MSAA", RenderSettings { msaa: Msaa::X4, bloom_levels: 5, ..RenderSettings::default() }),
+        ("temporal AA, with the scene prepass", temporal_settings()),
+        (
+            "the main pass testing the prepass's depth",
+            RenderSettings { main_depth: MainDepth::FromPrepass, ..temporal_settings() },
+        ),
+    ] {
+        let mut harness = Harness::new(settings);
+        harness.renderer.set_terrain(Some(holed())).expect("the test terrain draws");
+        harness.render(view);
+        let frame = harness.render(view);
+        let stats = harness.renderer.stats();
+        assert!(stats.terrain.patches_drawn() > 0, "{path}");
+        // The middle of the view is the hole's middle: the sky through it, and the ground a quarter out.
+        let middle = (SIDE / 2, SIDE / 2);
+        assert!(frame.linear(middle).abs_diff_eq(Vec3::splat(GREY), 0.02), "{path}: sky through the hole");
+        for at in [(SIDE / 4, SIDE / 2), (3 * SIDE / 4, SIDE / 2), (SIDE / 2, 3 * SIDE / 4)] {
+            assert!(!frame.linear(at).abs_diff_eq(Vec3::splat(GREY), 0.01), "{path}: ground at {at:?}");
+        }
+    }
+}
+
+/// [`terrain`] in six layers, the first column's cells naming layer 5, red, whose stand-in is layer 1, green.
+fn six_layers() -> TerrainTiles {
+    let mut tiles = terrain();
+    tiles.look =
+        TerrainLook::plain(&[[90, 90, 230], [90, 230, 90], [90, 90, 230], [200; 3], [200; 3], [230, 90, 90]]);
+    tiles.look.low[4] = 0;
+    tiles.look.low[5] = 1;
+    for (index, tile) in tiles.tiles.iter_mut().enumerate() {
+        if (index as u32 % SHAPE.cells[0]).is_multiple_of(3) {
+            tile.control.fill(5);
+        }
+    }
+    tiles
+}
+
+/// The red pixels of the near half of `frame`: [`six_layers`]' layer 5 drawn as itself.
+fn reds(frame: &super::vfx::Frame) -> u32 {
+    let mut red = 0;
+    for y in SIDE / 2..SIDE {
+        for x in 0..SIDE {
+            let [r, g, b] = frame.linear((x, y)).to_array();
+            red += u32::from(r > g && r > b);
+        }
+    }
+    red
+}
+
+/// Mobile-Low's remap (M6 W13b): a tier holding four layers draws a later layer as its stand-in: on a tier
+/// holding eight [`six_layers`]' red shows, on one holding four none does.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_holding_four_layers_draws_a_later_one_as_its_stand_in() {
+    let mut counted = Vec::new();
+    for layers in [8, 4] {
+        let mut settings = flat_settings();
+        settings.terrain.layers = layers;
+        let mut harness = Harness::new(settings);
+        harness.renderer.set_terrain(Some(six_layers())).expect("the test terrain draws");
+        counted.push(reds(&harness.render(view)));
+    }
+    assert!(counted[0] > 100 && counted[1] == 0, "red pixels holding eight layers, then four: {counted:?}");
+}
+
+/// A tier changed in place from one holding four layers to one holding eight (M6 W13b's review): the renderer
+/// kept the layers its arrays didn't hold, so the new tier's draws the sixth as itself.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_from_four_layers_to_eight_draws_the_layers_the_first_didnt_hold() {
+    let mut four = flat_settings();
+    four.terrain.layers = 4;
+    let mut harness = Harness::new(four);
+    harness.renderer.set_terrain(Some(six_layers())).expect("the test terrain draws");
+    assert_eq!(reds(&harness.render(view)), 0, "four layers: the stand-in");
+    harness.change_tier(flat_settings());
+    assert!(harness.renderer.has_terrain(), "the terrain went over");
+    let red = reds(&harness.render(view));
+    assert!(red > 100, "eight layers: the sixth as itself, {red} red pixels");
+}
+
 /// Every pipeline family's debts (M6 W13a): a warm-up that declares terrain builds all of it, so setting the
 /// terrain and drawing it builds nothing; and where the main pass tests `Equal` against the prepass's depth (M6
 /// F5), terrain keeps it so, drawing through its `Equal` twin.
@@ -205,7 +314,7 @@ fn a_warm_up_declaring_terrain_builds_it_and_its_twin_keeps_the_prepasss_depth()
     // The main pass's, the prepass's, the caster with shadows on and, where the main pass may test `Equal`, the
     // twin.
     let casts = u32::from(harness.renderer.settings().shadows.is_some());
-    assert_eq!(stats.terrain_pipelines, 2 + casts + u32::from(ties));
+    assert_eq!(stats.terrain_pipelines, 2 * (2 + casts + u32::from(ties)));
     for y in SIDE / 2..SIDE {
         for x in (0..SIDE).step_by(7) {
             assert!(

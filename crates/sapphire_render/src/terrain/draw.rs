@@ -9,8 +9,11 @@
 
 use std::num::NonZeroU64;
 use std::ops::Range;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
+use sapphire_assets::material::TerrainParams;
+use sapphire_assets::texture::TextureDesc;
 use sapphire_math::Frustum;
 use sapphire_rhi::wgpu;
 
@@ -20,7 +23,7 @@ use super::{
     GpuTerrain, Pages, Quadtree, Selection, TerrainError, TerrainSettings, TerrainShape, TerrainStats,
 };
 
-/// The most layers the plain shading colours: the control map's base names one of eight.
+/// The most layers a terrain has: the control map's three bits name one of eight.
 pub const MAX_LAYERS: usize = 8;
 
 /// A square's two triangles, as `[i, j]` offsets from its −X −Z sample: cut on its −X −Z to +X +Z diagonal,
@@ -28,23 +31,143 @@ pub const MAX_LAYERS: usize = 8;
 /// and the navmesh's (a test holds the two equal).
 pub const SQUARE_TRIANGLES: [[[u32; 2]; 3]; 2] = [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]];
 
-/// One cell's tile as the renderer draws it: its heights and its control map, `side × side` each, row after row
-/// along +Z (`sapphire_zone::terrain::TileFile`'s channels of the same names).
+/// One cell's tile as the renderer draws it: its heights, its control map and its tint, `side × side` each, row
+/// after row along +Z (`sapphire_zone::terrain::TileFile`'s channels of the same names).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerrainTile {
     pub heights: Vec<u16>,
     pub control: Vec<u32>,
+    /// sRGB, the fourth byte spare.
+    pub tint: Vec<[u8; 4]>,
 }
 
 /// A zone's terrain, for [`Renderer::set_terrain`](crate::Renderer::set_terrain): where it lies, every cell's
-/// tile and each ground layer's plain colour.
+/// tile and its look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainTiles {
     pub shape: TerrainShape,
     /// Each cell's tile, row after row along +Z from [`TerrainShape::first`]: `cells[0] × cells[1]` of them.
     pub tiles: Vec<TerrainTile>,
-    /// Each layer's plain colour, linear RGB, in the zone's layer table's order: at most [`MAX_LAYERS`].
-    pub layers: Vec<[f32; 3]>,
+    pub look: TerrainLook,
+}
+
+/// A terrain's look (M6 W13b, the [module docs](super#the-look-m6-w13b)): its layer table's textures, tiling and
+/// Mobile-Low stand-ins, a layer each in the table's order, 1 to [`MAX_LAYERS`] of them, and its material's block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainLook {
+    /// Metres one repeat of each layer's textures reaches.
+    pub tiling: Vec<f32>,
+    /// The layer each draws as on a tier that holds fewer than the table: itself among the first
+    /// [`LOW_LAYERS`](super::LOW_LAYERS), one of those past them.
+    pub low: Vec<u8>,
+    pub albedo: LayerTextures,
+    pub normal: LayerTextures,
+    /// The terrain material's GPU block (`sapphire_assets::material::TerrainMaterial::gpu_params`).
+    pub params: TerrainParams,
+}
+
+impl TerrainLook {
+    /// A look of plain layers, for tests and tools: each layer's albedo a single sRGB texel of `colors`' colour,
+    /// its normal map flat, tiling every 4 m, past the fourth standing in as the first, with the terrain
+    /// material's defaults.
+    #[must_use]
+    pub fn plain(colors: &[[u8; 3]]) -> Self {
+        use sapphire_assets::texture::{Swizzle, TextureFormat};
+        let texel = |format| TextureDesc {
+            format,
+            width: 1,
+            height: 1,
+            mip_level_count: 1,
+            swizzle: Swizzle::IDENTITY,
+        };
+        Self {
+            tiling: vec![4.0; colors.len()],
+            low: (0..colors.len())
+                .map(|layer| if layer < super::LOW_LAYERS { layer as u8 } else { 0 })
+                .collect(),
+            albedo: LayerTextures::from_layers(
+                texel(TextureFormat::Rgba8UnormSrgb),
+                colors.iter().map(|&[r, g, b]| vec![r, g, b, 255]).collect(),
+            ),
+            normal: LayerTextures::from_layers(
+                texel(TextureFormat::Rg8Unorm),
+                vec![vec![128, 128]; colors.len()],
+            ),
+            params: sapphire_assets::material::TerrainMaterial::default().gpu_params(),
+        }
+    }
+}
+
+/// One slot's textures of a layer table, every layer's of one shape (the cook holds them so): copied whole into
+/// one array. The bytes are shared, not copied: a zone's are its cooked table's, which the asset server keeps for
+/// as long as the zone holds it, so the renderer keeps them for a tier change (a Mobile-Low renderer's arrays hold
+/// four layers, and the next tier's may want eight) with no copy of its own.
+#[derive(Clone)]
+pub struct LayerTextures {
+    pub desc: TextureDesc,
+    /// What the layers lie in.
+    pub bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    /// Each layer's levels in [`Self::bytes`], largest first, each tightly packed as a cooked texture's, one
+    /// after another.
+    pub layers: Vec<Range<usize>>,
+}
+
+impl std::fmt::Debug for LayerTextures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayerTextures").field("desc", &self.desc).field("layers", &self.layers).finish()
+    }
+}
+
+impl PartialEq for LayerTextures {
+    fn eq(&self, other: &Self) -> bool {
+        self.desc == other.desc
+            && self.layers.len() == other.layers.len()
+            && (0..self.layers.len()).all(|layer| self.layer(layer) == other.layer(layer))
+    }
+}
+
+impl LayerTextures {
+    /// Layers of their own bytes, each its levels one after another, for tests and tools.
+    #[must_use]
+    pub fn from_layers(desc: TextureDesc, layers: Vec<Vec<u8>>) -> Self {
+        let mut ranges = Vec::with_capacity(layers.len());
+        for layer in &layers {
+            let start = ranges.last().map_or(0, |range: &Range<usize>| range.end);
+            ranges.push(start..start + layer.len());
+        }
+        Self { desc, bytes: Arc::new(layers.concat()), layers: ranges }
+    }
+
+    /// Layer `layer`'s levels, empty where its range lies outside the bytes (which a terrain's validation refuses).
+    #[must_use]
+    pub fn layer(&self, layer: usize) -> &[u8] {
+        let bytes = (*self.bytes).as_ref();
+        self.layers.get(layer).and_then(|range| bytes.get(range.clone())).unwrap_or_default()
+    }
+
+    /// Its bytes, every layer's every level.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.layers.iter().map(|layer| layer.len() as u64).sum()
+    }
+
+    /// Checks each layer holds every level of its shape.
+    fn validate(&self, slot: &str, count: usize) -> Result<(), TerrainError> {
+        let problem = |problem: String| Err(TerrainError::Look(format!("{slot}: {problem}")));
+        if let Err(error) = self.desc.validate() {
+            return problem(error.to_string());
+        }
+        if self.layers.len() != count {
+            return problem(format!("{} textures for {count} layers", self.layers.len()));
+        }
+        let expected: u64 = (0..self.desc.mip_level_count).map(|level| self.desc.level_byte_len(level)).sum();
+        let within = (*self.bytes).as_ref().len();
+        let wrong = |layer: &Range<usize>| layer.len() as u64 != expected || layer.end > within;
+        if let Some(index) = self.layers.iter().position(wrong) {
+            return problem(format!("layer {index}'s levels aren't the {expected} bytes of its shape"));
+        }
+        Ok(())
+    }
 }
 
 impl TerrainTiles {
@@ -70,15 +193,42 @@ impl TerrainTiles {
                 return Err(TerrainError::Tile { x, z, found, expected });
             }
         }
-        if self.layers.is_empty() || self.layers.len() > MAX_LAYERS {
-            return Err(TerrainError::Layers(self.layers.len()));
+        let look = &self.look;
+        let count = look.tiling.len();
+        if count == 0 || count > MAX_LAYERS {
+            return Err(TerrainError::Layers(count));
         }
-        Ok(())
+        for (index, tile) in self.tiles.iter().enumerate() {
+            if tile.tint.len() != expected {
+                let cell = [index as u32 % across, index as u32 / across];
+                let [x, z] = [0, 1].map(|axis| self.shape.first[axis] + cell[axis] as i32);
+                return Err(TerrainError::Tile { x, z, found: tile.tint.len(), expected });
+            }
+        }
+        let problem = |problem: String| Err(TerrainError::Look(problem));
+        if look.low.len() != count {
+            return problem(format!("has {} stand-ins for {count} layers", look.low.len()));
+        }
+        if let Some(index) = (0..count).find(|&index| {
+            let low = usize::from(look.low[index]);
+            if index < super::LOW_LAYERS { low != index } else { low >= super::LOW_LAYERS }
+        }) {
+            return problem(format!("has layer {index} stand in as {}", look.low[index]));
+        }
+        if look.tiling.iter().any(|tiling| !(tiling.is_finite() && *tiling > 0.0)) {
+            return problem(format!("tiles its layers every {:?} m", look.tiling));
+        }
+        let slope = look.params.modes[2];
+        if slope as usize > count {
+            return problem(format!("lays layer {} over slopes, past its {count}", slope - 1));
+        }
+        look.albedo.validate("albedo", count)?;
+        look.normal.validate("normal", count)
     }
 }
 
 /// What group 2 of every terrain pipeline holds in its uniforms (WGSL `TerrainDraw` in
-/// `shaders/terrain_fetch.wgsl`, 336 bytes).
+/// `shaders/terrain_fetch.wgsl`, 512 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuTerrainDraw {
@@ -86,10 +236,14 @@ pub(crate) struct GpuTerrainDraw {
     /// Squares a quarter has a side, the first level the coarse map serves, a tile's samples a side, cells
     /// along X.
     pub sizes: [u32; 4],
-    /// Cells along Z, the layers' count, 0, 0.
+    /// Cells along Z, the table's layers, the layers the arrays hold, the arrays' swizzles (the albedo's code in
+    /// the low 12 bits, the normal map's above, as a material packs two slots).
     pub cells: [u32; 4],
-    /// Each layer's plain colour, `[r, g, b, 0]`.
-    pub layers: [[f32; 4]; MAX_LAYERS],
+    /// Each layer's slot in the arrays: its own, or its stand-in where the tier holds fewer.
+    pub slots: [u32; MAX_LAYERS],
+    /// One over each layer's tiling in metres.
+    pub tiling: [f32; MAX_LAYERS],
+    pub look: TerrainParams,
 }
 
 /// One instanced draw of the quarter mesh: its node's −X −Z sample, its level and which quarter (`x + 2 z`).
@@ -104,16 +258,24 @@ pub struct TerrainFrame {
     selection: Selection,
     /// A shadow cascade's patches, each in turn ([`Self::prepare_casts`]).
     cast: Selection,
-    /// The main view's quarters, then each cascade's.
+    /// The main view's quarters, then each cascade's, each view's with no hole first and those over one after.
     instances: Vec<QuarterInstance>,
-    /// The main view's quarters among [`Self::instances`]: the first this many.
-    main: u32,
+    /// The main view's quarters among [`Self::instances`], with no hole and over one ([`Split`]).
+    main: Split,
     /// Each cascade that casts terrain this frame, by its index, and its quarters among [`Self::instances`].
-    casts: Vec<(usize, Range<u32>)>,
+    casts: Vec<(usize, Split)>,
+    /// Each tile's holes' bounds, in squares from the terrain's first sample, `[x0, z0, x1, z1)`: the tiles with
+    /// a hole only.
+    holes: Vec<[u32; 4]>,
+    /// A view's quarters over a hole while its list is made (kept, so a frame allocates nothing).
+    holed: Vec<QuarterInstance>,
     eye: [f32; 3],
     stats: TerrainStats,
-    /// Every tile's heights and control words, in bytes ([`TerrainStats::cpu_bytes`]).
+    /// Every tile's heights, control words and tints and the layers' textures, in bytes
+    /// ([`TerrainStats::cpu_bytes`]): the textures a zone's cooked table's, shared ([`LayerTextures`]).
     cpu_bytes: u64,
+    /// The layers the arrays hold: the table's, at most the tier's.
+    held: u32,
 }
 
 impl TerrainFrame {
@@ -123,18 +285,28 @@ impl TerrainFrame {
         tiles.validate()?;
         let tree = Quadtree::new(tiles.shape, settings, |cell| tiles.tile(cell).heights.as_slice())?;
         let pages = Pages::new(tiles.shape, &settings)?;
-        let cpu_bytes = (tiles.tiles.iter())
-            .map(|tile| (size_of_val(tile.heights.as_slice()) + size_of_val(tile.control.as_slice())) as u64)
-            .sum();
+        let channels = |tile: &TerrainTile| {
+            size_of_val(tile.heights.as_slice())
+                + size_of_val(tile.control.as_slice())
+                + size_of_val(tile.tint.as_slice())
+        };
+        let cpu_bytes = tiles.tiles.iter().map(|tile| channels(tile) as u64).sum::<u64>()
+            + tiles.look.albedo.bytes()
+            + tiles.look.normal.bytes();
+        let held = (tiles.look.tiling.len() as u32).min(settings.layers);
+        let holes = hole_bounds(&tiles);
         Ok(Self {
             cpu_bytes,
+            held,
+            holes,
+            holed: Vec::new(),
             tiles,
             tree,
             pages,
             selection: Selection::default(),
             cast: Selection::default(),
             instances: Vec::new(),
-            main: 0,
+            main: Split::default(),
             casts: Vec::new(),
             eye: [0.0; 3],
             stats: TerrainStats::default(),
@@ -189,35 +361,81 @@ impl TerrainFrame {
         self.tiles.shape.samples().map(|samples| (samples - 1).div_ceil(step) + 1)
     }
 
-    /// The sample `[i, j]`'s texel: its height and its control map's low 16 bits.
-    fn texel(&self, sample: [u32; 2]) -> [u16; 2] {
+    /// The sample `[i, j]`'s texel ([`texel`]).
+    fn texel(&self, sample: [u32; 2]) -> Texel {
         let (cell, local) = self.tiles.shape.locate(sample);
-        let tile = self.tiles.tile(cell);
-        let index = (local[1] * self.tiles.shape.side() + local[0]) as usize;
-        [tile.heights[index], tile.control[index] as u16]
+        texel(self.tiles.tile(cell), (local[1] * self.tiles.shape.side() + local[0]) as usize)
+    }
+
+    /// The layers the arrays hold: the table's, at most the tier's [`TerrainSettings::layers`].
+    #[must_use]
+    pub fn held_layers(&self) -> u32 {
+        self.held
+    }
+
+    /// Each layer's slot in the arrays: itself where the arrays hold it (the first [`Self::held_layers`]), else
+    /// its stand-in, one of the first [`LOW_LAYERS`](super::LOW_LAYERS), which every tier holds.
+    #[must_use]
+    pub fn slots(&self) -> [u32; MAX_LAYERS] {
+        let look = &self.tiles.look;
+        std::array::from_fn(|layer| match look.low.get(layer) {
+            Some(&low) if layer as u32 >= self.held => u32::from(low),
+            _ => layer as u32,
+        })
+    }
+
+    /// The look the tiles were given with.
+    #[must_use]
+    pub fn look(&self) -> &TerrainLook {
+        &self.tiles.look
     }
 
     /// The coarse map's texels, row after row along +Z: texel `k` holds sample `k × 2^coarse_level`, the last
-    /// the terrain's last sample.
+    /// the terrain's last sample. Its hole bit is its square's: set only where every square of the field under
+    /// the coarse square it starts is a hole, each read from the tile that owns it (a sample on a cell's edge is
+    /// its −X −Z tile's, whose edge sample keys no square). So where a tile's page isn't resident, ground drawn
+    /// from the coarse map misses a hole smaller than its square and never cuts one larger than the field's.
     #[must_use]
-    pub fn coarse_texels(&self) -> Vec<[u16; 2]> {
+    pub fn coarse_texels(&self) -> Vec<Texel> {
         let step = 1u32 << self.tree.settings().coarse_level;
         let last = self.tiles.shape.samples().map(|samples| samples - 1);
         let [width, depth] = self.coarse_size();
+        let hole = u16::from_le_bytes([0, (HOLE_BIT >> 16) as u8]);
         (0..depth)
             .flat_map(|k| (0..width).map(move |i| [i, k]))
-            .map(|[i, k]| self.texel([(i * step).min(last[0]), (k * step).min(last[1])]))
+            .map(|[i, k]| {
+                let sample = [(i * step).min(last[0]), (k * step).min(last[1])];
+                let mut texel = self.texel(sample);
+                texel[3] &= !hole;
+                let end = [0, 1].map(|axis| (sample[axis] + step).min(last[axis]));
+                if self.all_holes(sample, end) {
+                    texel[3] |= hole;
+                }
+                texel
+            })
             .collect()
+    }
+
+    /// Whether every square from sample `from` up to, not including, sample `to` is a hole in the field (none
+    /// is when the range is empty), each read from the tile that owns it.
+    fn all_holes(&self, from: [u32; 2], to: [u32; 2]) -> bool {
+        let shape = &self.tiles.shape;
+        let squares = shape.side() - 1;
+        let owner = |at: u32, cells: u32| (at / squares).min(cells - 1);
+        let square = |x: u32, z: u32| {
+            let cell = [owner(x, shape.cells[0]), owner(z, shape.cells[1])];
+            let local = [x - cell[0] * squares, z - cell[1] * squares];
+            self.tiles.tile(cell).control[(local[1] * shape.side() + local[0]) as usize] & HOLE_BIT != 0
+        };
+        from[0] < to[0] && from[1] < to[1] && (from[1]..to[1]).all(|z| (from[0]..to[0]).all(|x| square(x, z)))
     }
 
     /// The page of the cell `cell` cells from the first into `texels`, cleared first: its tile's texels, row after
     /// row along +Z.
-    pub fn page_texels_into(&self, cell: [u32; 2], texels: &mut Vec<[u16; 2]>) {
+    pub fn page_texels_into(&self, cell: [u32; 2], texels: &mut Vec<Texel>) {
         let tile = self.tiles.tile(cell);
         texels.clear();
-        texels.extend(
-            tile.heights.iter().zip(&tile.control).map(|(&height, &control)| [height, control as u16]),
-        );
+        texels.extend((0..tile.heights.len()).map(|index| texel(tile, index)));
     }
 
     /// The page slots, which the page array holds.
@@ -242,8 +460,8 @@ impl TerrainFrame {
         self.tree.select(eye, frustum, 0, &mut self.selection);
         self.instances.clear();
         self.casts.clear();
-        quarters(&self.selection, &mut self.instances);
-        self.main = self.instances.len() as u32;
+        let squares = self.quarter_squares();
+        self.main = quarters(&self.selection, squares, &self.holes, &mut self.instances, &mut self.holed);
         self.stats = TerrainStats {
             patches: self.selection.by_level(),
             cast_patches: 0,
@@ -265,11 +483,10 @@ impl TerrainFrame {
         let stopwatch = sapphire_time::Stopwatch::start();
         for (index, frustum, finest) in cascades {
             self.tree.select(self.eye, Some(frustum), *finest, &mut self.cast);
-            let first = self.instances.len() as u32;
-            quarters(&self.cast, &mut self.instances);
-            let end = self.instances.len() as u32;
-            if end > first {
-                self.casts.push((*index, first..end));
+            let squares = self.quarter_squares();
+            let split = quarters(&self.cast, squares, &self.holes, &mut self.instances, &mut self.holed);
+            if !split.is_empty() {
+                self.casts.push((*index, split));
             }
             self.stats.cast_patches += self.cast.by_level().iter().sum::<u32>();
         }
@@ -290,8 +507,19 @@ impl TerrainFrame {
     }
 
     /// The quarters cascade `index` casts this frame, if any.
-    pub(crate) fn cast_range(&self, index: usize) -> Option<Range<u32>> {
-        self.casts.iter().find(|(cast, _)| *cast == index).map(|(_, range)| range.clone())
+    pub(crate) fn cast_range(&self, index: usize) -> Option<Split> {
+        self.casts.iter().find(|(cast, _)| *cast == index).map(|(_, split)| split.clone())
+    }
+
+    /// The main view's quarters this frame.
+    pub(crate) fn main_range(&self) -> Split {
+        self.main.clone()
+    }
+
+    /// Whether any tile has a hole.
+    #[must_use]
+    pub fn has_holes(&self) -> bool {
+        !self.holes.is_empty()
     }
 
     /// The last prepared frame's quarters.
@@ -316,28 +544,122 @@ impl TerrainFrame {
     #[must_use]
     pub(crate) fn uniforms(&self) -> GpuTerrainDraw {
         let shape = &self.tiles.shape;
-        let mut layers = [[0.0; 4]; MAX_LAYERS];
-        for (slot, [r, g, b]) in layers.iter_mut().zip(&self.tiles.layers) {
-            *slot = [*r, *g, *b, 0.0];
+        let look = &self.tiles.look;
+        let swizzle =
+            |textures: &LayerTextures| sapphire_assets::material::swizzle_code(textures.desc.swizzle);
+        let mut tiling = [1.0; MAX_LAYERS];
+        for (slot, metres) in tiling.iter_mut().zip(&look.tiling) {
+            *slot = 1.0 / metres;
         }
         GpuTerrainDraw {
             terrain: self.tree.gpu([self.eye[0], self.eye[2]]),
             sizes: [self.quarter_squares(), self.tree.settings().coarse_level, shape.side(), shape.cells[0]],
-            cells: [shape.cells[1], self.tiles.layers.len() as u32, 0, 0],
-            layers,
+            cells: [
+                shape.cells[1],
+                look.tiling.len() as u32,
+                self.held,
+                swizzle(&look.albedo) | swizzle(&look.normal) << 12,
+            ],
+            slots: self.slots(),
+            tiling,
+            look: look.params,
         }
     }
 }
 
-/// `selection`'s patches as quarters, into `out`: a whole patch is its four.
-fn quarters(selection: &Selection, out: &mut Vec<QuarterInstance>) {
-    for patch in selection.patches() {
-        for quarter in 0..4 {
-            if patch.quarters & (1 << quarter) != 0 {
-                out.push([patch.base[0], patch.base[1], u32::from(patch.level), quarter]);
+/// A page's or the coarse map's texel ([`TEXEL_FORMAT`]): the height; the control map's low 16 bits (base layer,
+/// overlay layer, blend); the tint's red and green bytes; its blue byte, and the control map's bits 16 to 23 above
+/// it (the hole and no-navigation bits).
+pub type Texel = [u16; 4];
+
+/// Sample `index` of `tile` as a texel.
+fn texel(tile: &TerrainTile, index: usize) -> Texel {
+    let control = tile.control[index];
+    let [r, g, b, _] = tile.tint[index];
+    [
+        tile.heights[index],
+        control as u16,
+        u16::from_le_bytes([r, g]),
+        u16::from_le_bytes([b, (control >> 16) as u8]),
+    ]
+}
+
+/// A view's quarters among a frame's: those with no hole, then those over one (M6 W13b), which draw through
+/// the pipelines' alpha-tested variant.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub plain: Range<u32>,
+    pub holes: Range<u32>,
+}
+
+impl Split {
+    fn is_empty(&self) -> bool {
+        self.plain.is_empty() && self.holes.is_empty()
+    }
+
+    /// Each list with the variant it draws through: `0` plain, `1` alpha-tested.
+    pub(crate) fn lists(&self) -> [(usize, Range<u32>); 2] {
+        [(0, self.plain.clone()), (1, self.holes.clone())]
+    }
+}
+
+/// Each tile's holes' bounds, in squares from the terrain's first sample, `[x0, z0, x1, z1)`, for the tiles with
+/// any: a square is a hole where its −X −Z sample's control word has the hole bit (the field's rule).
+fn hole_bounds(tiles: &TerrainTiles) -> Vec<[u32; 4]> {
+    let side = tiles.shape.side();
+    let squares = side - 1;
+    let mut bounds = Vec::new();
+    for (index, tile) in tiles.tiles.iter().enumerate() {
+        let cell = [index as u32 % tiles.shape.cells[0], index as u32 / tiles.shape.cells[0]];
+        let mut found: Option<[u32; 4]> = None;
+        for j in 0..squares {
+            for i in 0..squares {
+                if tile.control[(j * side + i) as usize] & HOLE_BIT == 0 {
+                    continue;
+                }
+                let [x, z] = [cell[0] * squares + i, cell[1] * squares + j];
+                found = Some(match found {
+                    None => [x, z, x + 1, z + 1],
+                    Some([x0, z0, x1, z1]) => [x0.min(x), z0.min(z), x1.max(x + 1), z1.max(z + 1)],
+                });
             }
         }
+        bounds.extend(found);
     }
+    bounds
+}
+
+/// The control word's hole bit (`sapphire_zone::terrain::Control::HOLE`).
+pub(crate) const HOLE_BIT: u32 = 1 << 16;
+
+/// `selection`'s patches as quarters, into `out`: a whole patch is its four, each `squares` squares a side at
+/// level 0. Those whose ground meets a tile's `holes` bounds follow the rest (`holed` holds them meanwhile).
+fn quarters(
+    selection: &Selection,
+    squares: u32,
+    holes: &[[u32; 4]],
+    out: &mut Vec<QuarterInstance>,
+    holed: &mut Vec<QuarterInstance>,
+) -> Split {
+    let first = out.len() as u32;
+    holed.clear();
+    for patch in selection.patches() {
+        let span = squares << patch.level;
+        for quarter in 0..4 {
+            if patch.quarters & (1 << quarter) == 0 {
+                continue;
+            }
+            let instance = [patch.base[0], patch.base[1], u32::from(patch.level), quarter];
+            let x = patch.base[0] + (quarter & 1) * span;
+            let z = patch.base[1] + (quarter >> 1) * span;
+            let over =
+                holes.iter().any(|&[x0, z0, x1, z1]| x < x1 && x0 < x + span && z < z1 && z0 < z + span);
+            if over { holed.push(instance) } else { out.push(instance) }
+        }
+    }
+    let plain = first..out.len() as u32;
+    out.extend_from_slice(holed);
+    Split { plain: plain.clone(), holes: plain.end..out.len() as u32 }
 }
 
 /// Group 2's bindings in every terrain pipeline (`terrain_fetch.wgsl`).
@@ -345,9 +667,18 @@ const UNIFORMS_BINDING: u32 = 2;
 const PAGES_BINDING: u32 = 3;
 const COARSE_BINDING: u32 = 4;
 const TABLE_BINDING: u32 = 5;
+const ALBEDO_BINDING: u32 = 6;
+const NORMAL_BINDING: u32 = 7;
+const SAMPLER_BINDING: u32 = 8;
 
-/// The texels the page array and the coarse map hold: the height and the control map's low 16 bits.
-const TEXEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Uint;
+/// The texels the page array and the coarse map hold ([`Texel`]), 8 bytes each.
+const TEXEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
+
+/// A [`Texel`]'s bytes.
+const TEXEL_BYTES: u32 = 8;
+
+/// How the layers' textures are filtered: trilinear, at most this many samples across.
+const ANISOTROPY: u16 = 8;
 
 /// The quarter instances' vertex buffer layout: `@location(0)`, four `u32`s an instance.
 pub(crate) const INSTANCE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -371,9 +702,10 @@ pub(crate) struct TerrainGpu {
     index_count: u32,
     instances: wgpu::Buffer,
     /// The main view's quarters, the first of the buffer's.
-    instance_count: u32,
+    /// The main view's quarters in [`Self::instances`].
+    main: Split,
     /// A page's texels on their way to the page array, kept so an upload allocates once.
-    texels: Vec<[u16; 2]>,
+    texels: Vec<Texel>,
     /// Its textures', uniforms' and indices' bytes, which don't change: the instance buffer's are added.
     fixed_bytes: u64,
 }
@@ -389,6 +721,17 @@ impl TerrainGpu {
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Uint,
                 view_dimension: dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
+        // The layers' arrays, filtered, read by the main pass's fragment stage alone.
+        let layers = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
@@ -409,12 +752,21 @@ impl TerrainGpu {
                 texture(PAGES_BINDING, wgpu::TextureViewDimension::D2Array),
                 texture(COARSE_BINDING, wgpu::TextureViewDimension::D2),
                 texture(TABLE_BINDING, wgpu::TextureViewDimension::D2),
+                layers(ALBEDO_BINDING),
+                layers(NORMAL_BINDING),
+                wgpu::BindGroupLayoutEntry {
+                    binding: SAMPLER_BINDING,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         })
     }
 
     /// The textures and buffers for `frame`'s terrain, the coarse map uploaded: refused when its pages are
-    /// more layers than the device's texture arrays hold, or its coarse map or table wider than its 2D textures.
+    /// more layers than the device's texture arrays hold, its coarse map or table wider than its 2D textures, or
+    /// its layers' textures of a format or size it can't hold ([`TerrainError::LayerArray`]).
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -432,6 +784,10 @@ impl TerrainGpu {
         if too_large {
             return Err(TerrainError::Device { slots, coarse, cells });
         }
+        let held = frame.held_layers() as usize;
+        let look = frame.look();
+        check_layers(device, "albedo", &look.albedo, held)?;
+        check_layers(device, "normal maps", &look.normal, held)?;
         let texture = |label, size: [u32; 3], format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -447,8 +803,27 @@ impl TerrainGpu {
         let pages = texture("terrain pages", [side, side, slots], TEXEL_FORMAT);
         let coarse_map = texture("terrain coarse map", [coarse[0], coarse[1], 1], TEXEL_FORMAT);
         let table = texture("terrain page table", [cells[0], cells[1], 1], wgpu::TextureFormat::R32Uint);
-        write_texels(queue, &coarse_map, 0, coarse, bytemuck::cast_slice(&frame.coarse_texels()));
-        write_texels(queue, &table, 0, cells, bytemuck::cast_slice(frame.table()));
+        write_texels(
+            queue,
+            &coarse_map,
+            0,
+            coarse,
+            TEXEL_BYTES,
+            bytemuck::cast_slice(&frame.coarse_texels()),
+        );
+        write_texels(queue, &table, 0, cells, 4, bytemuck::cast_slice(frame.table()));
+        let albedo = layer_array(device, queue, "terrain albedo", &look.albedo, held);
+        let normal = layer_array(device, queue, "terrain normal maps", &look.normal, held);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("terrain layers"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: ANISOTROPY,
+            ..Default::default()
+        });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("terrain uniforms"),
             size: size_of::<GpuTerrainDraw>() as u64,
@@ -463,7 +838,7 @@ impl TerrainGpu {
             mapped_at_creation: false,
         });
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&quarter));
-        // Both formats are 4 bytes a texel, uncompressed.
+        // Both formats are uncompressed, a texel a block.
         let fixed_bytes = [&pages, &coarse_map, &table]
             .iter()
             .map(|texture| {
@@ -472,6 +847,8 @@ impl TerrainGpu {
                 u64::from(size.width) * u64::from(size.height) * u64::from(size.depth_or_array_layers) * texel
             })
             .sum::<u64>()
+            + layer_bytes(&look.albedo, held)
+            + layer_bytes(&look.normal, held)
             + uniforms.size()
             + indices.size();
         let view = |texture: &wgpu::Texture, dimension| {
@@ -506,6 +883,24 @@ impl TerrainGpu {
                         wgpu::TextureViewDimension::D2,
                     )),
                 },
+                wgpu::BindGroupEntry {
+                    binding: ALBEDO_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&view(
+                        &albedo,
+                        wgpu::TextureViewDimension::D2Array,
+                    )),
+                },
+                wgpu::BindGroupEntry {
+                    binding: NORMAL_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&view(
+                        &normal,
+                        wgpu::TextureViewDimension::D2Array,
+                    )),
+                },
+                wgpu::BindGroupEntry {
+                    binding: SAMPLER_BINDING,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         Ok(Self {
@@ -516,7 +911,7 @@ impl TerrainGpu {
             indices,
             index_count: quarter.len() as u32,
             instances: instance_buffer(device, 256),
-            instance_count: 0,
+            main: Split::default(),
             texels: Vec::new(),
             fixed_bytes,
         })
@@ -533,10 +928,17 @@ impl TerrainGpu {
         let side = frame.shape().side();
         for &(slot, cell) in uploads {
             frame.page_texels_into(cell, &mut self.texels);
-            write_texels(queue, &self.pages, slot, [side, side], bytemuck::cast_slice(&self.texels));
+            write_texels(
+                queue,
+                &self.pages,
+                slot,
+                [side, side],
+                TEXEL_BYTES,
+                bytemuck::cast_slice(&self.texels),
+            );
         }
         if !uploads.is_empty() {
-            write_texels(queue, &self.table, 0, frame.shape().cells, bytemuck::cast_slice(frame.table()));
+            write_texels(queue, &self.table, 0, frame.shape().cells, 4, bytemuck::cast_slice(frame.table()));
         }
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&frame.uniforms()));
         let instances = frame.instances();
@@ -547,7 +949,7 @@ impl TerrainGpu {
         if !instances.is_empty() {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
         }
-        self.instance_count = frame.main;
+        self.main = frame.main_range();
     }
 
     /// What it holds on the GPU, in bytes ([`TerrainStats::gpu_bytes`]).
@@ -555,9 +957,29 @@ impl TerrainGpu {
         self.fixed_bytes + self.instances.size()
     }
 
-    /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here.
+    /// Draws the main view's quarters through the pipeline `pass` has bound, its group 2 bound here: both lists
+    /// (a test's, which binds one pipeline for both).
+    #[cfg(test)]
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, 0..self.instance_count);
+        self.draw_range(pass, self.main.plain.start..self.main.holes.end);
+    }
+
+    /// Draws `split`'s two lists through `pipelines`' plain and alpha-tested variant: what it submitted.
+    pub(crate) fn draw_split(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+        split: &Split,
+    ) -> PassCounts {
+        let mut counts = PassCounts::default();
+        for (variant, range) in split.lists() {
+            if !range.is_empty() {
+                pass.set_pipeline(&pipelines[variant]);
+                self.draw_range(pass, range.clone());
+                counts = counts.plus(&self.range_counts(range));
+            }
+        }
+        counts
     }
 
     /// Draws the quarters `range` of the buffer through the pipeline `pass` has bound, its group 2 bound here.
@@ -571,12 +993,7 @@ impl TerrainGpu {
         pass.draw_indexed(0..self.index_count, 0, range);
     }
 
-    /// What [`Self::draw`] submits: one call of a quarter's triangles per quarter.
-    pub(crate) fn counts(&self) -> PassCounts {
-        self.range_counts(0..self.instance_count)
-    }
-
-    /// What [`Self::draw_range`] submits for `range`.
+    /// What [`Self::draw_range`] submits for `range`: one call of a quarter's triangles per quarter.
     pub(crate) fn range_counts(&self, range: Range<u32>) -> PassCounts {
         if range.is_empty() {
             return PassCounts::default();
@@ -594,8 +1011,90 @@ fn instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::Buffer {
     })
 }
 
-/// Writes `bytes`, `size` texels of 4 bytes, into layer `layer` of `texture`.
-fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, size: [u32; 2], bytes: &[u8]) {
+/// Refuses the first `held` layers of `textures` where the device can't hold them as one array: a format whose
+/// features it lacks (BC on a phone, ASTC on most desktops), a side past its 2D textures, or more layers than its
+/// arrays.
+fn check_layers(
+    device: &wgpu::Device,
+    slot: &'static str,
+    textures: &LayerTextures,
+    held: usize,
+) -> Result<(), TerrainError> {
+    let limits = device.limits();
+    let desc = &textures.desc;
+    let format = crate::texture::wgpu_format(desc.format);
+    let lacking = !device.features().contains(format.required_features());
+    let side = desc.width.max(desc.height);
+    let layers = held as u32;
+    if lacking || side > limits.max_texture_dimension_2d || layers > limits.max_texture_array_layers {
+        return Err(TerrainError::LayerArray { slot, format: desc.format, side, layers });
+    }
+    Ok(())
+}
+
+/// The first `held` layers of `textures` as one array, every level written.
+fn layer_array(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    textures: &LayerTextures,
+    held: usize,
+) -> wgpu::Texture {
+    let desc = &textures.desc;
+    let format = crate::texture::wgpu_format(desc.format);
+    let array = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: held as u32 },
+        mip_level_count: desc.mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let (block_width, block_height) = desc.format.block_dimensions();
+    for layer in 0..held {
+        let bytes = textures.layer(layer);
+        let mut at = 0;
+        for level in 0..desc.mip_level_count {
+            let (width, height) = desc.level_extent(level);
+            let length = desc.level_byte_len(level) as usize;
+            let blocks = [width.div_ceil(block_width), height.div_ceil(block_height)];
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &array,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &bytes[at..at + length],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(blocks[0] * desc.format.block_bytes()),
+                    rows_per_image: Some(blocks[1]),
+                },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 }.physical_size(format),
+            );
+            at += length;
+        }
+    }
+    array
+}
+
+/// The bytes of the first `held` layers of `textures`.
+fn layer_bytes(textures: &LayerTextures, held: usize) -> u64 {
+    textures.layers.iter().take(held).map(|layer| layer.len() as u64).sum()
+}
+
+/// Writes `bytes`, `size` texels of `texel` bytes, into layer `layer` of `texture`.
+fn write_texels(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    layer: u32,
+    size: [u32; 2],
+    texel: u32,
+    bytes: &[u8],
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -606,7 +1105,7 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, size: 
         bytes,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(size[0] * 4),
+            bytes_per_row: Some(size[0] * texel),
             rows_per_image: Some(size[1]),
         },
         wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
@@ -646,24 +1145,21 @@ impl TerrainDraw {
         TerrainStats { gpu_bytes: self.gpu.bytes(), ..self.frame.stats() }
     }
 
-    /// Draws cascade `index`'s quarters through the caster pipeline, if it casts any: what it submitted.
+    /// Draws cascade `index`'s quarters through the caster pipelines, if it casts any: what it submitted.
     pub(crate) fn draw_cast(&self, pass: &mut wgpu::RenderPass<'_>, index: usize) -> PassCounts {
-        let (Some(caster), Some(range)) = (&self.pipelines.caster, self.frame.cast_range(index)) else {
+        let (Some(caster), Some(split)) = (&self.pipelines.caster, self.frame.cast_range(index)) else {
             return PassCounts::default();
         };
-        pass.set_pipeline(caster);
-        self.gpu.draw_range(pass, range.clone());
-        self.gpu.range_counts(range)
+        self.gpu.draw_split(pass, caster, &split)
     }
 
-    /// Draws the prepared frame's quarters through `pipeline`, its group 2 bound here.
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline) {
-        pass.set_pipeline(pipeline);
-        self.gpu.draw(pass);
-    }
-
-    /// What [`Self::draw`] submits.
-    pub(crate) fn counts(&self) -> PassCounts {
-        self.gpu.counts()
+    /// Draws the prepared frame's quarters through `pipelines`, the plain one and its alpha-tested variant for
+    /// the quarters over a hole, its group 2 bound here: what it submitted.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &[wgpu::RenderPipeline; 2],
+    ) -> PassCounts {
+        self.gpu.draw_split(pass, pipelines, &self.frame.main_range())
     }
 }

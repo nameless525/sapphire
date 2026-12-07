@@ -77,6 +77,9 @@
             // Standing off the forest's east edge 30 m over the ground, above its tallest trees (18 m), looking west
             // over its canopy: a few steps, then still.
             (name: "overlook", points: [(40.0, -118.0), (24.0, -120.0)], corridor: false, lift: 30.0),
+            // North along the forest's east edge, 6 m out on the meadow, where the two grounds meet: the terrain's
+            // blend up close (M6 W13b).
+            (name: "edge", points: [(6.0, -40.0), (6.0, -160.0)], corridor: false),
             // Along the coast, north to south, and down the beach to the east.
             (name: "coast", points: [(900.0, -560.0), (900.0, 560.0)]),
             (name: "coast_dive", points: [(850.0, 0.0), (1010.0, 0.0)]),

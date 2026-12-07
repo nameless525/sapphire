@@ -66,7 +66,7 @@ hand the district's builder over, so a `dev` sandbox plays it, with the hub's pe
 The nature zone (M6 W1) cooks beside the district, as `zone_nature.spack`, and opens the same way: `--zone
 nature --zone-walk walk --time-of-day 19.75` walks its 790 m from the north meadow down the river's west bank, past the
 lake's west shore into the clearing, in the rain its weather plan has from 19:00 (`--weather-state
-<state>` holds another of its states); `forest`, `overlook`, `coast`, `coast_dive` and `valley` (down into the
+<state>` holds another of its states); `forest`, `overlook`, `edge`, `coast`, `coast_dive` and `valley` (down into the
 valley's mist, M6 V2) are its other walks.
 Its fight is `content/scenarios/nature-encounter.scenario.ron` and `tests/replays/nature-encounter.sreplay`,
 the party of three against the clearing's six Ember Lancers, which only a `dev` build or the replay runner

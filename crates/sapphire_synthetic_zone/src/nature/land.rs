@@ -207,7 +207,8 @@ pub fn terrain_field() -> CookedTerrainField {
 
 /// Value noise at `(x, z)` in lattice cells, from -1 to 1: each lattice point's value an integer hash, eased
 /// between by a smoothstep.
-fn value_noise(x: f32, z: f32, salt: u32) -> f32 {
+#[must_use]
+pub fn value_noise(x: f32, z: f32, salt: u32) -> f32 {
     let (fx, fz) = (x.floor(), z.floor());
     let (ix, iz) = (fx as i32, fz as i32);
     let corner = |dx: i32, dz: i32| {

@@ -2564,24 +2564,26 @@ impl PipelineTarget {
     }
 }
 
-/// Terrain's pipelines (M6 W13a, the [`terrain`](crate::terrain) module): the main pass's plain shading and the
+/// Terrain's pipelines (M6 W13a, the [`terrain`](crate::terrain) module): the main pass's shading and the
 /// scene prepass's depth, normals and velocity, from `Program::Terrain`, on this renderer's targets and
-/// constants, group 2 terrain's own. Built only for a zone with terrain.
+/// constants, group 2 terrain's own. Built only for a zone with terrain. Each is a pair (M6 W13b): the plain
+/// pipeline, then its alpha-tested variant, which only the quarters over a hole draw through, discarding where
+/// the field's hole bit is set (`TerrainFrame`'s two lists).
 #[derive(Clone, Debug)]
 pub(crate) struct TerrainPipelines {
-    pub main: wgpu::RenderPipeline,
-    pub prepass: wgpu::RenderPipeline,
+    pub main: [wgpu::RenderPipeline; 2],
+    pub prepass: [wgpu::RenderPipeline; 2],
     /// The shadow cascades' caster, where shadows are on: `None` without.
-    pub caster: Option<wgpu::RenderPipeline>,
+    pub caster: Option<[wgpu::RenderPipeline; 2]>,
     /// The main pass's `Equal` twin (M6 F5), on a renderer whose main pass may take the scene prepass's depth:
     /// the same shading, testing `Equal` against that depth with the stencil's tie bit and writing none.
-    pub twin: Option<wgpu::RenderPipeline>,
+    pub twin: Option<[wgpu::RenderPipeline; 2]>,
 }
 
 impl TerrainPipelines {
     /// How many it holds.
     pub(crate) fn count(&self) -> u32 {
-        2 + u32::from(self.caster.is_some()) + u32::from(self.twin.is_some())
+        2 * (2 + u32::from(self.caster.is_some()) + u32::from(self.twin.is_some()))
     }
 }
 
@@ -2597,7 +2599,10 @@ impl Pipelines {
     /// on a renderer whose main pass may test `Equal`, the main pass's twin. `ambient` is the mesh pipelines'
     /// ambient constants they're built with ([`Self::ambient_constants`], or a warm-up's expected ones), and
     /// `fog_volumes` their fog volumes' (M6 V2, [`Self::fog_volume_constants`] or a warm-up's), which the main
-    /// pass and its twin take, since the ground ends in the fog as every surface does.
+    /// pass and its twin take, since the ground ends in the fog as every surface does; `look` the tier's terrain
+    /// settings, whose look constants the main pass takes (M6 W13b). Each comes with its alpha-tested variant: the
+    /// main pass's and its twin's with `TERRAIN_HOLES` on, the prepass's and the caster's through their `_holes`
+    /// entries, the caster's with a fragment stage for the test.
     pub(crate) fn terrain(
         &self,
         device: &wgpu::Device,
@@ -2605,6 +2610,7 @@ impl Pipelines {
         (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
         (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
         casts: bool,
+        look: &crate::terrain::TerrainSettings,
     ) -> TerrainPipelines {
         let target = &self.target;
         let layout = |label, frame: Option<&wgpu::BindGroupLayout>| {
@@ -2622,6 +2628,7 @@ impl Pipelines {
         let mut constants: Vec<(&str, f64)> = target.shadows.iter().flatten().copied().collect();
         constants.extend(ambient.iter().copied().filter(|&(name, _)| name != probes));
         constants.extend(fog_volumes.iter().copied());
+        constants.extend(look.constants());
         let prepass_constants = [target.velocity_constant()];
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
         let color = [Some(wgpu::ColorTargetState {
@@ -2630,6 +2637,8 @@ impl Pipelines {
             write_mask: wgpu::ColorWrites::ALL,
         })];
         let prepass_targets = target.scene_prepass_targets(None);
+        let mut holes_constants = constants.clone();
+        holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
         let build = |label,
                      layout: &wgpu::PipelineLayout,
                      entry: &str,
@@ -2682,17 +2691,17 @@ impl Pipelines {
                 },
             )
         };
-        let caster = casts.then(|| {
-            tracing::debug!(target: LOG_TARGET, pipeline = "terrain caster", "building a terrain pipeline");
+        let caster = |label, entry: &str, holes: bool| {
+            tracing::debug!(target: LOG_TARGET, pipeline = label, "building a terrain pipeline");
             target.builds.render(
                 device,
                 PipelineFamily::Terrain,
                 &wgpu::RenderPipelineDescriptor {
-                    label: Some("terrain caster"),
+                    label: Some(label),
                     layout: Some(&caster_layout),
                     vertex: wgpu::VertexState {
                         module,
-                        entry_point: Some("vs_terrain_caster"),
+                        entry_point: Some(&format!("vs_{entry}")),
                         compilation_options: Default::default(),
                         buffers: &instances,
                     },
@@ -2710,28 +2719,52 @@ impl Pipelines {
                         bias: crate::shadows::CASTER_BIAS,
                     }),
                     multisample: wgpu::MultisampleState::default(),
-                    fragment: None,
+                    fragment: holes.then(|| wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fs_terrain_caster_holes"),
+                        compilation_options: Default::default(),
+                        targets: &[],
+                    }),
                     multiview_mask: None,
                     cache: target.builds.cache(),
                 },
             )
+        };
+        let samples = target.sample_count;
+        let caster = casts.then(|| {
+            [
+                caster("terrain caster", "terrain_caster", false),
+                caster("terrain caster holes", "terrain_caster_holes", true),
+            ]
         });
         let twin = target.equal_depth.then(|| {
-            build("terrain equal", &main_layout, "terrain", &constants, target.sample_count, &color, true)
+            [
+                build("terrain equal", &main_layout, "terrain", &constants, samples, &color, true),
+                build(
+                    "terrain equal holes",
+                    &main_layout,
+                    "terrain",
+                    &holes_constants,
+                    samples,
+                    &color,
+                    true,
+                ),
+            ]
         });
+        let prepass = |label, entry| {
+            build(label, &prepass_layout, entry, &prepass_constants, 1, &prepass_targets, false)
+        };
         TerrainPipelines {
             caster,
             twin,
-            main: build("terrain", &main_layout, "terrain", &constants, target.sample_count, &color, false),
-            prepass: build(
-                "terrain prepass",
-                &prepass_layout,
-                "terrain_prepass",
-                &prepass_constants,
-                1,
-                &prepass_targets,
-                false,
-            ),
+            main: [
+                build("terrain", &main_layout, "terrain", &constants, samples, &color, false),
+                build("terrain holes", &main_layout, "terrain", &holes_constants, samples, &color, false),
+            ],
+            prepass: [
+                prepass("terrain prepass", "terrain_prepass"),
+                prepass("terrain prepass holes", "terrain_prepass_holes"),
+            ],
         }
     }
 

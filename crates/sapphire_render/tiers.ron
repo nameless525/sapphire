@@ -61,7 +61,11 @@
 //   `coarse_level` read the tiles as pages, at most `pages` of them resident, and the rest one coarse map.
 //   The desktops' 1 m samples: 16 m patches, 1 m squares to 80 m, pages for levels 0 and 1 (a 4 m coarse
 //   map). The phones' 2 m: 32 m patches, 2 m squares to 160 m, pages for level 0 alone (the same 4 m map).
-//   Every tier draws one patch mesh; Mobile-Low's difference is its layers' (the material's).
+//   Every tier draws one patch mesh. The look (M6 W13b): `layers` the most the layer arrays hold (8 on all
+//   but Mobile-Low's 4, whose table's later layers draw as their stand-ins), `noise` the noise moving an edge
+//   where two layers meet, `normal_maps` the layers' normal maps, `slope_side` the slope rule's second sample
+//   (its layer seen side-on on steep ground). The desktops draw all of it; Mobile-High drops the second
+//   sample; Mobile-Low drops all three.
 // - `fog_volumes` (M6 V2): how many of a zone's local fog volumes a frame draws, the nearest, and
 //   whether each thins with height; pipeline constants every fogged pipeline takes once a frame has
 //   volumes, so a zone without them builds and draws nothing for them. 8 on the desktops, 6 on
@@ -296,7 +300,8 @@
                 precipitation: (drops: 8000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
-                terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512),
+                terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
+                          layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
@@ -357,7 +362,8 @@
                 precipitation: (drops: 6000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
-                terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512),
+                terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
+                          layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true),
                 rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
@@ -417,7 +423,8 @@
                 precipitation: (drops: 3000, splashes: true),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4),
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60),
-                terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256),
+                terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
+                          layers: 8, noise: true, normal_maps: true, slope_side: false),
                 fog_volumes: (volumes: 6, falloff: true),
                 rain_surfaces: (ripples: 2, streaks: true),
                 reflections: (cube_size: 64),
@@ -484,7 +491,8 @@
                 precipitation: (drops: 1200, splashes: false),
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4),
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40),
-                terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256),
+                terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
+                          layers: 4, noise: false, normal_maps: false, slope_side: false),
                 fog_volumes: (volumes: 4, falloff: false),
                 rain_surfaces: (ripples: 0, streaks: false),
                 reflections: (cube_size: 32),

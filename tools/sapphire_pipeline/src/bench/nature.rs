@@ -23,8 +23,10 @@
 //!   its heights the simulation's land (`sapphire_synthetic_zone::nature::land`: rolling hills of value noise on
 //!   integer hashes, shaped by each named area, cut under every water body and flat at 0 over the clearing,
 //!   which the colliders stand for), its control map each sample's ground as a layer of
-//!   `ground/nature.terrainlayers.ron`, the grounds' colour and normal maps. The zone names it, so it collides,
-//!   navigates and draws as W12 and W13 have it, and the water's beds read it.
+//!   `ground/nature.terrainlayers.ron` blended across the areas' edges (W13b), the grounds' colour and normal
+//!   maps, its tint a broad macro tint (W13b), and its look `ground/nature.ground.material.ron` (W13b: the
+//!   family's defaults, rock over the steep slopes). The zone names it, so it collides, navigates and draws as
+//!   W12 and W13 have it, and the water's beds read it.
 //! - **Cell meshes** of the same land (`terrain/tile_<x>_<z>.glb`, an instance each, `tile_quads` a side): what
 //!   the probe grid bakes against, and the ground the terrain's drawing is measured against. Each draws the
 //!   ground of the area its middle stands in.
@@ -44,8 +46,8 @@
 //!   (`fog_volumes`) are the zone's own, each standing its `position.y` over the terrain at its `x, z`.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
-//!   over it, `coast` along the shore, `coast_dive` down the beach and `valley` down into the valley's mist
-//!   and out across its floor (M6 V2).
+//!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `coast` along the shore,
+//!   `coast_dive` down the beach and `valley` down into the valley's mist and out across its floor (M6 V2).
 //!
 //! # Presets
 //!
@@ -67,9 +69,8 @@ use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
     DetailNormal, DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, GerstnerWave,
-    MaterialDocument, Terminator, Translucency, WaterMaterial, Waves, Wind,
+    MaterialDocument, Terminator, TerrainMaterial, TerrainSlope, Translucency, WaterMaterial, Waves, Wind,
 };
-use sapphire_math::color::exact;
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
@@ -124,6 +125,8 @@ pub const GROUND_SLOT: &str = "ground";
 pub const TERRAIN_DIR: &str = "ground";
 /// How far one repeat of a terrain layer's textures reaches, in metres: the cell meshes' UVs repeat every 4 m.
 const TERRAIN_TILING: f32 = 4.0;
+/// The ground the terrain's slope rule lays over steep ground (M6 W13b).
+const SLOPE_GROUND: &str = "rock";
 /// The grass tuft's one slot.
 pub const BLADES_SLOT: &str = "blades";
 /// The grass tuft's model, in the part's output.
@@ -736,11 +739,26 @@ fn terrain_sources(
             albedo: ground.color,
             normal: ground.normal,
             tiling: TERRAIN_TILING,
-            color: ground.plain,
             low: (index >= MOBILE_LOW_LAYERS).then_some(0),
         });
     }
-    let table = TerrainLayersDocument { layers };
+    // Its look (M6 W13b): the family's defaults, and the rock ground over its steep slopes, if a ground is rock.
+    // The land is gentle: only the cave's mound passes the rule's 32 degrees, and the mound is rock already.
+    let material = TerrainMaterial {
+        slope: stems
+            .iter()
+            .position(|stem| *stem == SLOPE_GROUND)
+            .map(|layer| TerrainSlope { layer: layer as u8, ..TerrainSlope::default() }),
+        ..TerrainMaterial::default()
+    };
+    material.validate().map_err(|error| format!("its terrain's material: {error}"))?;
+    let material_path = format!("{TERRAIN_DIR}/{PART}.ground.material.ron");
+    sources.push(Source::asset(
+        material_path.clone(),
+        document_bytes(&material),
+        ImportSettings::Material(MaterialSettings::default()),
+    ));
+    let table = TerrainLayersDocument { layers, material: Some(asset_id(PART, &material_path)) };
     table.check().map_err(|error| format!("its terrain's layers: {error}"))?;
     let layer =
         |stem: &str| stems.iter().position(|held| *held == stem).expect("every ground is a layer") as u8;
@@ -751,9 +769,13 @@ fn terrain_sources(
         for j in 0..tile.side {
             for i in 0..tile.side {
                 let at = [corner[0] + i as f32 * SPACING, corner[1] + j as f32 * SPACING];
-                let base = layer(nature.ground_at(at));
+                let ground = nature.ground_at(at);
+                let base = layer(ground);
+                let (overlay, blend) =
+                    edge_blend(nature, at, ground).map_or((0, 0), |(other, blend)| (layer(other), blend));
                 let index = tile.index_of(i, j);
-                tile.control[index] = Control { base, ..Control::default() }.pack();
+                tile.control[index] = Control { base, overlay, blend, ..Control::default() }.pack();
+                tile.tint[index] = macro_tint(at);
             }
         }
         let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
@@ -791,15 +813,51 @@ fn cell_mesh_path([column, row]: [i32; 2]) -> String {
     format!("terrain/tile_{column:02}_{row:02}.glb")
 }
 
-/// A surface of `surfaces/`: its material, and its colour and normal maps, which its terrain layer reads, with
-/// its plain colour, the mean of its colour stops in linear RGB, which its layer draws in until W13b samples the
-/// maps.
+/// How far either side of an edge between two areas' grounds the control map blends them, in metres (M6 W13b).
+const EDGE_BLEND: f32 = 6.0;
+
+/// The ground across the nearest edge between areas' grounds within [`EDGE_BLEND`] of `at`, whose ground is
+/// `ground`, and how much of it the sample takes as its overlay: half at the edge, easing to none at the reach, so
+/// the samples either side agree and the material's noise and heights paint the edge (M6 W13b). Only the four
+/// axis directions look, since every area is a box.
+fn edge_blend<'a>(nature: &'a BenchNature, at: [f32; 2], ground: &str) -> Option<(&'a str, u8)> {
+    // Near an area's edge: how far outside its box `at` stands (inside, negative) on the farthest axis.
+    let near = land::AREAS.iter().any(|area| {
+        let outside = [area.min[0] - at[0], at[0] - area.max[0], area.min[1] - at[1], at[1] - area.max[1]];
+        outside.into_iter().fold(f32::MIN, f32::max).abs() <= EDGE_BLEND + SPACING
+    });
+    if !near {
+        return None;
+    }
+    let steps = (EDGE_BLEND / SPACING).ceil() as u32;
+    (1..=steps).find_map(|step| {
+        let reach = step as f32 * SPACING;
+        [[reach, 0.0], [-reach, 0.0], [0.0, reach], [0.0, -reach]].into_iter().find_map(|[dx, dz]| {
+            let other = nature.ground_at([at[0] + dx, at[1] + dz]);
+            (other != ground).then(|| {
+                let share = 0.5 * (1.0 - (reach - SPACING) / EDGE_BLEND);
+                (other, (share.clamp(0.0, 1.0) * 255.0).round() as u8)
+            })
+        })
+    })
+}
+
+/// The terrain's macro tint at `at` (M6 W13b), sRGB over the layers: broad patches a little darker and a little
+/// warmer or cooler, so a wide stretch of one ground doesn't read as one repeat. A function of the place alone,
+/// so neighbouring tiles agree on their shared edge.
+fn macro_tint(at: [f32; 2]) -> [u8; 4] {
+    let shade = 0.9 + 0.05 * (1.0 + land::value_noise(at[0] / 48.0, at[1] / 48.0, 0x7e47));
+    let warm = 0.04 * land::value_noise(at[0] / 23.0, at[1] / 23.0, 0x7e48);
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(shade * (1.0 + warm)), byte(shade), byte(shade * (1.0 - warm)), 255]
+}
+
+/// A surface of `surfaces/`: its material, and its colour and normal maps, which its terrain layer reads.
 #[derive(Clone, Copy, Debug)]
 struct Ground {
     material: AssetId,
     color: AssetId,
     normal: AssetId,
-    plain: [f32; 3],
 }
 
 /// Every surface in `dir` (`surfaces/`) as a material reading its three maps at `size` texels, by its stem.
@@ -850,14 +908,7 @@ fn grounds(dir: &Path, size: u32, sources: &mut Vec<Source>) -> Result<BTreeMap<
             .validate()
             .map_err(|error| BenchError::Invalid { path: path.clone(), why: format!("{error:#}") })?;
         let material_path = format!("materials/{stem}.material.ron");
-        let mut plain = [0.0; 3];
-        for (_, stop) in &surface.colors {
-            let [r, g, b] =
-                [0, 1, 2].map(|channel| exact::srgb_to_linear(f32::from(stop.0[channel]) / 255.0));
-            plain = [plain[0] + r, plain[1] + g, plain[2] + b];
-        }
-        let plain = plain.map(|sum| sum / surface.colors.len() as f32);
-        let ground = Ground { material: asset_id(PART, &material_path), color, normal, plain };
+        let ground = Ground { material: asset_id(PART, &material_path), color, normal };
         materials.insert(stem.to_owned(), ground);
         sources.push(Source::asset(
             material_path,

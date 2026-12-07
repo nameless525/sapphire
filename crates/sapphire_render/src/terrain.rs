@@ -56,8 +56,26 @@
 //! pages on the same heights. A zone's page budget ([`TerrainSettings::pages`]) is checked against the most
 //! tiles its cells can bring within reach at once ([`Pages::needed`]), so a view never lacks a page.
 //!
-//! What W13a leaves to W13b: the blend across a control map's neighbours, the slope rule, the macro tint and
-//! holes (the alpha-tested variant). Nothing here enters the simulation.
+//! # The look (M6 W13b)
+//!
+//! Every terrain pipeline binds the layers' textures as two arrays, the albedos and the normal maps, a layer a
+//! slice ([`TerrainLook`]): copied whole from the layer table's cooked textures, mips and all, never streamed, so
+//! the streamer never meets them. A tier holds at most [`TerrainSettings::layers`] of them; a table with more
+//! draws each layer past them as its Mobile-Low stand-in. The page and coarse-map texels carry the control map's
+//! layers and blend, the tint and the hole bit, so the fragment stage blends a pixel's square from its four
+//! corners (`terrain_draw.wgsl`'s `terrain_ground`): each corner's base and overlay layers by its distance and
+//! its blend, shifted by noise, the slope rule's layer laid over steep ground, then the two layers that weigh
+//! most met at a sharp height threshold, their albedos' luminance and the material's bias a layer as their
+//! heights, so an edge reads painted, not smeared. The terrain material ([`TerrainLook::params`],
+//! `sapphire_assets::material::TerrainParams`) holds every parameter. Nothing here enters the simulation.
+//!
+//! **Holes.** A square is a hole where its −X −Z sample's control word has the hole bit, as the simulation's
+//! field keys it. Each view's quarters are laid out in two lists, those whose ground meets no tile's holes'
+//! bounds and those that do ([`TerrainFrame`]), and every terrain pipeline comes with an alpha-tested variant
+//! the second list draws through, discarding where the pixel's square is a hole: the main pass's, its `Equal`
+//! twin's, the scene prepass's and the caster's. So the plain pipelines keep early depth, and a terrain with no
+//! hole draws nothing through the variants. The cut is exact against the field wherever the tile's page is
+//! resident, as it is wherever the finest levels draw; past the pages it reads the coarse map's square.
 
 mod draw;
 mod pages;
@@ -68,14 +86,19 @@ use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-pub(crate) use self::draw::GpuTerrainDraw;
+pub(crate) use self::draw::{GpuTerrainDraw, HOLE_BIT, QuarterInstance};
 pub(crate) use self::draw::{INSTANCE_LAYOUT, TerrainDraw, TerrainGpu};
-pub use self::draw::{MAX_LAYERS, SQUARE_TRIANGLES, TerrainFrame, TerrainTile, TerrainTiles};
+pub use self::draw::{
+    LayerTextures, MAX_LAYERS, SQUARE_TRIANGLES, TerrainFrame, TerrainLook, TerrainTile, TerrainTiles,
+};
 pub use self::pages::{NO_PAGE, PAGE_RETURN, Pages};
 pub use self::quadtree::{Patch, Quadtree, Selection};
 
 /// The most levels a quadtree may have: a root of a 16-square patch at 1 m is 2 km a side at this many.
 pub const MAX_LEVELS: usize = 8;
+
+/// The layers a stand-in may be (`sapphire_zone::terrain::MOBILE_LOW_LAYERS`): the fewest a tier holds.
+pub const LOW_LAYERS: usize = 4;
 
 /// The quarters of a node, as [`Patch::quarters`]' bits: `1 << (z × 2 + x)` for the quarter at `(x, z)`.
 pub const WHOLE: u8 = 0b1111;
@@ -99,6 +122,15 @@ pub struct TerrainSettings {
     /// The most tiles resident as pages at once: a zone gets as many slots as its cells can bring within an
     /// eye's reach ([`Pages::needed`]), refused past this.
     pub pages: u32,
+    /// The most layers the look's arrays hold, 4 to [`MAX_LAYERS`] (M6 W13b): a table with more draws each layer
+    /// past them as its Mobile-Low stand-in. 8 on every tier but Mobile-Low's 4.
+    pub layers: u32,
+    /// Whether noise moves the edge where two layers meet (the material's `blend.noise`).
+    pub noise: bool,
+    /// Whether the layers' normal maps tilt the ground's normal.
+    pub normal_maps: bool,
+    /// Whether the slope rule's layer is seen side-on on steep ground too: its second sample.
+    pub slope_side: bool,
 }
 
 /// Settings compare whole (`RenderSettings` is `Eq`): `near` and `morph` are finite where they're used
@@ -107,10 +139,31 @@ impl Eq for TerrainSettings {}
 
 impl Default for TerrainSettings {
     /// The desktop tiers': 16-square patches, the finest level out to five patches (80 m at 1 m), seven
-    /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them.
+    /// levels, a fifth of each range to morph over, and pages for levels 0 and 1, at most 512 of them; the look
+    /// whole, eight layers with noise, normal maps and the slope rule's second sample.
     fn default() -> Self {
-        Self { patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512 }
+        Self {
+            patch: 16,
+            near: 5.0,
+            levels: 7,
+            morph: 0.2,
+            coarse_level: 2,
+            pages: 512,
+            layers: MAX_LAYERS as u32,
+            noise: true,
+            normal_maps: true,
+            slope_side: true,
+        }
     }
+}
+
+/// The pipeline constants the look's tier settings set (`terrain_draw.wgsl`).
+pub(crate) mod override_constant {
+    pub const NOISE: &str = "TERRAIN_NOISE";
+    pub const NORMAL_MAPS: &str = "TERRAIN_NORMAL_MAPS";
+    pub const SIDE: &str = "TERRAIN_SIDE";
+    /// The main pass's alpha-tested variant (`TerrainPipelines`' second of each), not a tier's.
+    pub const HOLES: &str = "TERRAIN_HOLES";
 }
 
 impl TerrainSettings {
@@ -137,7 +190,24 @@ impl TerrainSettings {
         if self.pages == 0 {
             return Err(("terrain.pages", "must be at least 1"));
         }
+        if !(LOW_LAYERS as u32..=MAX_LAYERS as u32).contains(&self.layers) {
+            return Err((
+                "terrain.layers",
+                "must be within 4..=8: Mobile-Low's stand-ins are among the first 4",
+            ));
+        }
         Ok(())
+    }
+
+    /// The main pass's constants for the look: each of [`Self::noise`], [`Self::normal_maps`] and
+    /// [`Self::slope_side`], on or off.
+    pub(crate) fn constants(&self) -> [(&'static str, f64); 3] {
+        let on = |on: bool| f64::from(u8::from(on));
+        [
+            (override_constant::NOISE, on(self.noise)),
+            (override_constant::NORMAL_MAPS, on(self.normal_maps)),
+            (override_constant::SIDE, on(self.slope_side)),
+        ]
     }
 
     /// The least [`Self::near`] that keeps every border whole for `morph` (see the
@@ -245,14 +315,22 @@ pub enum TerrainError {
     /// Not a tile a cell.
     #[error("the terrain has {found} tiles for its {expected} cells")]
     Tiles { found: usize, expected: usize },
-    /// No layer colours, or more than the control map can name.
+    /// No layers, or more than the control map can name.
     #[error("the terrain has {0} layers, not 1 to 8")]
     Layers(usize),
+    /// Its look doesn't fit its layers: the problem.
+    #[error("the terrain's look {0}")]
+    Look(String),
     /// More than the device's textures hold.
     #[error(
         "the device's textures can't hold the terrain's {slots} pages, its {coarse:?} coarse map or its {cells:?} cells"
     )]
     Device { slots: u32, coarse: [u32; 2], cells: [u32; 2] },
+    /// The device can't hold a slot of its layers' textures as an array (M6 W13b).
+    #[error(
+        "the device can't hold the terrain's {slot} as an array: {layers} layers of {format:?}, {side} texels a side"
+    )]
+    LayerArray { slot: &'static str, format: sapphire_assets::texture::TextureFormat, side: u32, layers: u32 },
     /// The tier's pages can't hold what an eye can reach on this zone's cells.
     #[error(
         "the tier's {budget} terrain pages can't hold the {needed} tiles of {cell_size} m within an eye's reach"
@@ -290,9 +368,10 @@ pub struct TerrainStats {
     pub pages_uploaded: u32,
     /// The quadtree's walks, the main view's and the cascades', in microseconds.
     pub quadtree_us: u32,
-    /// What it holds on the GPU (the page array, the coarse map, the page table, the instance, index and uniform
-    /// buffers) and on the CPU (every tile's heights and control words, [`TerrainTiles`]), in bytes: the memory
-    /// ledger's terrain rows.
+    /// What it holds on the GPU (the page array, the coarse map, the page table, the layers' two arrays, the
+    /// instance, index and uniform buffers) and on the CPU (every tile's heights, control words and tints, and
+    /// the layers' textures, [`TerrainTiles`]), in bytes: the memory ledger's terrain rows. The textures are a
+    /// zone's cooked layer table's bytes, shared with the asset server, which counts them again in its pool.
     pub gpu_bytes: u64,
     pub cpu_bytes: u64,
 }

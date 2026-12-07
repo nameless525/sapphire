@@ -61,10 +61,11 @@ pub struct MemoryLedger {
     /// vertices and indices ([`WaterStats::mesh_bytes`](crate::WaterStats::mesh_bytes), 12 MiB and 3 MiB).
     pub water: u64,
     /// A zone's terrain on the renderer (M6 W13a, [`TerrainStats`](crate::terrain::TerrainStats)): on the GPU its
-    /// page array, coarse map, page table and buffers; on the CPU every tile's heights and control words, which
-    /// the renderer keeps to page from. The asset server's resident bytes hold the same tiles again, cooked, for
-    /// as long as the zone holds them (the stage's `ZoneTerrain`, which gives them to the renderer again on a hot
-    /// reload or a new renderer).
+    /// page array, coarse map, page table, layer arrays and buffers; on the CPU every tile's heights and control
+    /// words, which the renderer keeps to page from, and the layers' textures, which it keeps for a tier change.
+    /// The asset server's resident bytes hold the same tiles again, cooked, for as long as the zone holds them
+    /// (the stage's `ZoneTerrain`, which gives them to the renderer again on a hot reload or a new renderer); the
+    /// textures are the server's own bytes of the layer table, shared, not a second copy (M6 W13b).
     pub terrain_gpu: u64,
     pub terrain_cpu: u64,
     /// The process, as its OS counts it (`sapphire_platform::process_memory`): 0 where it isn't read.

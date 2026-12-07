@@ -152,10 +152,9 @@ fn the_test_terrain_cooks_in_a_zone_on_both_cooks_with_one_simulation() {
 
         let table = read_aligned(&by_id(report, layers).output);
         assert!(by_id(report, layers).output.ends_with("hills.sterrainlayers"));
-        let mut textures: Vec<AssetId> =
-            files.iter().filter(|file| file.path.ends_with(".png")).map(|file| file.sidecar.0).collect();
-        textures.sort_unstable();
-        assert_eq!(AssetKind::TerrainLayers.references(&table).unwrap(), textures);
+        // The table holds its layers' textures whole (M6 W13b): what it loads is its material alone.
+        let material = id_of(&files, ".ground.material.ron");
+        assert_eq!(AssetKind::TerrainLayers.references(&table).unwrap(), [material]);
         assert_eq!(TerrainLayers::read(&table).unwrap().low.as_slice(), [0, 1, 2, 3, 1]);
     }
 }

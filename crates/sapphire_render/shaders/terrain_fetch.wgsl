@@ -9,19 +9,46 @@
 // where its level reads pages (below `sizes.y`), else from the coarse map, which holds every `2^sizes.y`th
 // sample and the last: a vertex at those levels lies on them, and so do the neighbours its normal reads.
 
-// A page's or the coarse map's texel: R the height's 16 bits, G the control map's low 16.
+// A page's or the coarse map's texel (`terrain::draw::TEXEL_FORMAT`): R the height's 16 bits, G the control map's
+// low 16 (base layer, overlay layer, blend), B the tint's red and green bytes, A its blue byte and, above it, the
+// control map's bits 16 to 23 (the hole, bit 8 of A).
 const TERRAIN_LAYER_MASK: u32 = 7u;
+const TERRAIN_OVERLAY_SHIFT: u32 = 4u;
+const TERRAIN_BLEND_SHIFT: u32 = 8u;
+const TERRAIN_HOLE: u32 = 0x100u;
 
-// What group 2 holds for every terrain pipeline (`terrain::draw::GpuTerrainDraw`, 336 bytes).
+// The terrain family's block (`sapphire_assets::material::TerrainParams`, 224 bytes): the terrain's material.
+struct TerrainParams {
+    // Each layer's linear RGB colour, its height bias in A.
+    layers: array<vec4<f32>, 8>,
+    // x: the blend's sharpness; y: its noise; z: one over the noise's lattice in metres; w: the normal maps'
+    // strength.
+    blend: vec4<f32>,
+    // x, y: the slope rule's start and end, as the ground normal's Y.
+    slope: vec4<f32>,
+    // x: the key light's wrap; y, z: the terminator's width and growth a metre.
+    light: vec4<f32>,
+    // The distance stylization: start, end, desaturation.
+    distance: vec4<f32>,
+    // y: the material's layers; z: the slope rule's layer plus one, 0 for none.
+    modes: vec4<u32>,
+    swizzles: vec4<u32>,
+}
+
+// What group 2 holds for every terrain pipeline (`terrain::draw::GpuTerrainDraw`, 512 bytes).
 struct TerrainDraw {
     terrain: TerrainUniforms,
     // x: squares a quarter has a side; y: the first level the coarse map serves; z: a tile's samples a side;
     // w: cells along X.
     sizes: vec4<u32>,
-    // x: cells along Z; y: how many layers the colours hold.
+    // x: cells along Z; y: the table's layers; z: the layers the arrays hold; w: the arrays' swizzles, as a
+    // material's `swizzles.x` packs two slots (the albedo's in its low 12 bits, the normal map's above).
     cells: vec4<u32>,
-    // Each layer's plain colour, linear RGB.
-    layers: array<vec4<f32>, 8>,
+    // Each layer's slot in the arrays, four a vector: its own, or on a tier holding fewer, Mobile-Low's stand-in.
+    slots: array<vec4<u32>, 2>,
+    // One over each layer's tiling in metres, four a vector.
+    tiling: array<vec4<f32>, 2>,
+    look: TerrainParams,
 }
 
 @group(2) @binding(2) var<uniform> terrain_draw: TerrainDraw;
@@ -29,6 +56,10 @@ struct TerrainDraw {
 @group(2) @binding(4) var terrain_coarse: texture_2d<u32>;
 // Each cell's page slot, or `TERRAIN_NO_PAGE`: a texel a cell, `(x, z)` from the first.
 @group(2) @binding(5) var terrain_table: texture_2d<u32>;
+// The layers' albedos and normal maps, a layer a slice by its slot, and how they're sampled (repeating).
+@group(2) @binding(6) var terrain_albedo_maps: texture_2d_array<f32>;
+@group(2) @binding(7) var terrain_normal_maps: texture_2d_array<f32>;
+@group(2) @binding(8) var terrain_sampler: sampler;
 
 // A page slot no tile holds (`terrain::NO_PAGE`).
 const TERRAIN_NO_PAGE: u32 = 0xffffffffu;
@@ -106,25 +137,64 @@ fn terrain_vertex(index: u32, instance: TerrainPatch) -> TerrainVertex {
     return out;
 }
 
+// The ground's square under world `xz` (W13b's look): its four corners' texels, `−X −Z`, `+X −Z`, `−X +Z`,
+// `+X +Z`, and where in it `xz` lies, 0 to 1 along X and Z. From its tile's page where the tile is resident, its
+// corners all read from it (a tile holds its squares' every corner), else from the coarse map's square, whose
+// corners are `2^coarse` samples apart.
+struct TerrainSquare {
+    corners: array<vec4<u32>, 4>,
+    at: vec2<f32>,
+}
 
-
-// The dominant layer at world `position`: its nearest sample's, from its page where the tile is resident, else
-// from the coarse map's nearest.
-fn terrain_layer(position: vec3<f32>) -> u32 {
+fn terrain_square(xz: vec2<f32>) -> TerrainSquare {
     let terrain = terrain_draw.terrain;
-    let local = max((position.xz - terrain.corner) / terrain.spacing + 0.5, vec2<f32>(0.0));
-    let sample = min(vec2<u32>(local), terrain.last);
+    let local = clamp((xz - terrain.corner) / terrain.spacing, vec2<f32>(0.0), vec2<f32>(terrain.last));
     let squares = terrain_draw.sizes.z - 1u;
     let cells = vec2<u32>(terrain_draw.sizes.w, terrain_draw.cells.x);
-    let cell = min((max(sample, vec2<u32>(1u)) - 1u) / squares, cells - 1u);
-    var texel: vec2<u32>;
-    if textureLoad(terrain_table, cell, 0).x != TERRAIN_NO_PAGE {
-        texel = terrain_texel(sample, 0u);
+    // The square's −X −Z sample, held below the last so its +X +Z corner is a sample.
+    let first = min(vec2<u32>(local), max(terrain.last, vec2<u32>(1u)) - 1u);
+    let cell = min(first / squares, cells - 1u);
+    let slot = textureLoad(terrain_table, cell, 0).x;
+    var out: TerrainSquare;
+    if slot != TERRAIN_NO_PAGE {
+        let corner = first - cell * squares;
+        out.at = local - vec2<f32>(first);
+        for (var k = 0u; k < 4u; k++) {
+            out.corners[k] = textureLoad(terrain_pages, corner + vec2<u32>(k & 1u, k >> 1u), slot, 0);
+        }
     } else {
         let coarse = terrain_draw.sizes.y;
-        let step = 1u << coarse;
-        let nearest = min((sample + vec2<u32>(step / 2u)) / step * step, terrain.last);
-        texel = terrain_texel(nearest, coarse);
+        let size = textureDimensions(terrain_coarse);
+        let scaled = local / f32(1u << coarse);
+        let low = min(vec2<u32>(scaled), max(size, vec2<u32>(2u)) - 2u);
+        out.at = clamp(scaled - vec2<f32>(low), vec2<f32>(0.0), vec2<f32>(1.0));
+        for (var k = 0u; k < 4u; k++) {
+            out.corners[k] = textureLoad(terrain_coarse, min(low + vec2<u32>(k & 1u, k >> 1u), size - 1u), 0);
+        }
     }
-    return min(texel.y & TERRAIN_LAYER_MASK, max(terrain_draw.cells.y, 1u) - 1u);
+    return out;
+}
+
+// Whether the ground under world `xz` is a hole: its square's hole bit, which is its −X −Z corner's, as the
+// field keys it (`CookedTerrainField::holes`). Exact where the tile's page is resident, as it is wherever the
+// finest levels draw; elsewhere the coarse map's square's, set only where every square under it is a hole
+// (`TerrainFrame::coarse_texels`), so far ground may miss a small hole but never cuts more than the field.
+fn terrain_hole(xz: vec2<f32>) -> bool {
+    return (terrain_square(xz).corners[0].w & TERRAIN_HOLE) != 0u;
+}
+
+// Layer `layer`'s slot in the arrays (`TerrainDraw::slots`).
+fn terrain_slot(layer: u32) -> u32 {
+    return terrain_draw.slots[layer / 4u][layer % 4u];
+}
+
+// One over layer `layer`'s tiling, in metres.
+fn terrain_tiling(layer: u32) -> f32 {
+    return terrain_draw.tiling[layer / 4u][layer % 4u];
+}
+
+// A texel's tint, linear RGB.
+fn terrain_tint(texel: vec4<u32>) -> vec3<f32> {
+    let srgb = vec3<f32>(vec3<u32>(texel.z & 0xffu, texel.z >> 8u, texel.w & 0xffu)) / 255.0;
+    return select(pow((srgb + 0.055) / 1.055, vec3<f32>(2.4)), srgb / 12.92, srgb <= vec3<f32>(0.04045));
 }

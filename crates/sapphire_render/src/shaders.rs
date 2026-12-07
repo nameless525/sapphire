@@ -1175,7 +1175,17 @@ mod tests {
         (Program::Water, &["vs_water", "fs_water", "fs_water_underside"]),
         (
             Program::Terrain,
-            &["vs_terrain", "fs_terrain", "vs_terrain_prepass", "fs_terrain_prepass", "vs_terrain_caster"],
+            &[
+                "vs_terrain",
+                "fs_terrain",
+                "vs_terrain_prepass",
+                "fs_terrain_prepass",
+                "vs_terrain_caster",
+                "vs_terrain_prepass_holes",
+                "fs_terrain_prepass_holes",
+                "vs_terrain_caster_holes",
+                "fs_terrain_caster_holes",
+            ],
         ),
         (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
     ];
@@ -1759,6 +1769,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         let expected = [
             (Program::AnimeCharacter, "FrameUniforms", size_of::<FrameUniforms>()),
             (Program::Terrain, "TerrainDraw", size_of::<crate::terrain::GpuTerrainDraw>()),
+            (Program::Terrain, "TerrainParams", size_of::<sapphire_assets::material::TerrainParams>()),
             (Program::Terrain, "TerrainUniforms", size_of::<crate::terrain::GpuTerrain>()),
             (Program::AnimeCharacter, "FogUniforms", size_of::<GpuFog>()),
             (Program::AnimeCharacter, "ViewUniforms", size_of::<ViewUniforms>()),
@@ -2525,8 +2536,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
     }
 
     /// Terrain's pipelines (M6 W13a) set the receivers' shadow constants, the environment's ambient ones but the
-    /// reflection probes' and the scene prepass's velocity: its program declares each of them, the cell classes'
-    /// lookup and its counter (M6 E3) among them, and no reflection probes.
+    /// reflection probes', the scene prepass's velocity and the tier's look (M6 W13b): its program declares each of
+    /// them, the cell classes' lookup and its counter (M6 E3) among them, and no reflection probes.
     #[test]
     fn terrain_declares_the_constants_its_pipelines_set() {
         use crate::ambient::override_constant as ambient;
@@ -2544,6 +2555,10 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ambient::PROBES_PER_VERTEX,
             ambient::CAPSULE_AO,
             ambient::GTAO,
+            crate::terrain::override_constant::NOISE,
+            crate::terrain::override_constant::NORMAL_MAPS,
+            crate::terrain::override_constant::SIDE,
+            crate::terrain::override_constant::HOLES,
         ];
         for name in set {
             assert!(overrides.contains(&name), "{name} in {overrides:?}");

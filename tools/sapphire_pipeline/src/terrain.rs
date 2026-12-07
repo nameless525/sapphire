@@ -23,18 +23,21 @@
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
+use sapphire_assets::material::{MaterialDocument, MaterialFamily, TerrainMaterial, TerrainSlope};
 use sapphire_assets::texture::TextureDesc;
 use sapphire_math::det;
 use sapphire_zone::ZoneError;
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::{
-    CellRange, Control, HeightRange, LAYERS_SUFFIX, TERRAIN_SUFFIX, TerrainDocument, TerrainLayer,
-    TerrainLayers, TerrainLayersDocument, TerrainTileEntry, TileFile, tile::TILE_SUFFIX, tile_side,
+    CellRange, Control, HeightRange, LAYERS_SUFFIX, LayerTextures, TERRAIN_SUFFIX, TerrainDocument,
+    TerrainLayer, TerrainLayers, TerrainLayersDocument, TerrainTileEntry, TileFile, tile::TILE_SUFFIX,
+    tile_side,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Stage;
+use crate::material::MaterialSettings;
 use crate::meta::{AssetMeta, ImportSettings, sidecar_path};
 use crate::texture::{ColorSettings, NormalSettings, TextureClass, TextureSettings};
 
@@ -78,6 +81,10 @@ pub enum LayersCookError {
     NotATexture { field: String, id: AssetId },
     #[error("`{field}`: {found}, and `{first}` is {expected}: a slot's textures share one size and format")]
     Mismatch { field: String, found: String, first: String, expected: String },
+    #[error("`material`: {id} isn't a terrain material of this content tree, it's {found}")]
+    NotATerrainMaterial { id: AssetId, found: String },
+    #[error("texture {id}'s level {level} as this cook made it doesn't read: {problem}")]
+    Level { id: AssetId, level: u32, problem: String },
     #[error("texture {id} as this cook made it doesn't read")]
     Cooked {
         id: AssetId,
@@ -132,19 +139,35 @@ fn shape(desc: &TextureDesc) -> String {
 }
 
 /// Cooks a layer table's bytes, holding each slot's textures, as `texture` gives each cooked one (its whole
-/// shape, or none for an ID that's no texture), to one shape.
-pub fn cook_layers(
+/// shape and every level's bytes from the largest, or none for an ID that's no texture), to one shape, which the
+/// table then holds whole (M6 W13b), and its material, as `material` gives its family (none for an ID that's no
+/// material), to the terrain family.
+pub fn cook_layers<'a>(
     bytes: &[u8],
-    texture: impl Fn(AssetId) -> Option<TextureDesc>,
+    texture: impl Fn(AssetId) -> Option<(TextureDesc, &'a [u8])>,
+    material: impl Fn(AssetId) -> Option<MaterialFamily>,
 ) -> Result<Vec<u8>, LayersCookError> {
     let document = read_layers(bytes)?;
+    if let Some(id) = document.material {
+        match material(id) {
+            Some(MaterialFamily::Terrain) => {}
+            found => {
+                let found =
+                    found.map_or("no material".to_owned(), |family| format!("a {} material", family.name()));
+                return Err(LayersCookError::NotATerrainMaterial { id, found });
+            }
+        }
+    }
+    let mut slots = Vec::new();
     for slot in ["albedo", "normal"] {
         let mut first: Option<(String, TextureDesc)> = None;
+        let mut layers = Vec::new();
         for (index, layer) in document.layers.iter().enumerate() {
             let id = if slot == "albedo" { layer.albedo } else { layer.normal };
             let field = format!("layers[{index}].{slot}");
-            let desc =
+            let (desc, levels) =
                 texture(id).ok_or_else(|| LayersCookError::NotATexture { field: field.clone(), id })?;
+            layers.push(levels.to_vec());
             match &first {
                 None => first = Some((field, desc)),
                 Some((first, expected)) => {
@@ -161,8 +184,18 @@ pub fn cook_layers(
                 }
             }
         }
+        let (_, desc) = first.expect("a table has a layer");
+        slots.push(LayerTextures {
+            format: desc.format.vk_format(),
+            width: desc.width,
+            height: desc.height,
+            levels: desc.mip_level_count,
+            swizzle: desc.swizzle.to_ktx(),
+            layers,
+        });
     }
-    let cooked = document.cook().to_cooked()?;
+    let [albedo, normal] = <[LayerTextures; 2]>::try_from(slots).expect("two slots");
+    let cooked = document.cook(albedo, normal).to_cooked()?;
     TerrainLayers::read(&cooked)?;
     Ok(cooked.into_vec())
 }
@@ -244,7 +277,6 @@ pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generate
             albedo: generated_id(name, &albedo),
             normal: generated_id(name, &normal),
             tiling: 4.0,
-            color: colour.map(|channel| f32::from(channel) / 255.0),
             low: (index >= 4).then_some(1),
         });
         files.push(Generated {
@@ -258,7 +290,22 @@ pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generate
             bytes: normal_png,
         });
     }
-    let table = TerrainLayersDocument { layers };
+    // Its look (M6 W13b): rock over the steep ground, the cliff's face.
+    let material = TerrainMaterial {
+        slope: Some(TerrainSlope { layer: 1, ..TerrainSlope::default() }),
+        ..TerrainMaterial::default()
+    };
+    material
+        .validate()
+        .map_err(|error| ZoneError::Invalid { field: "material".to_owned(), problem: error.to_string() })?;
+    let material_path = format!("{name}.ground.material.ron");
+    let material_id = generated_id(name, &material_path);
+    files.push(Generated {
+        sidecar: (material_id, ImportSettings::Material(MaterialSettings::default())),
+        bytes: sapphire_serialize::to_ron(&material).expect("a terrain material writes").into_bytes(),
+        path: material_path,
+    });
+    let table = TerrainLayersDocument { layers, material: Some(material_id) };
     let table_path = format!("{name}{LAYERS_SUFFIX}");
     let table_id = generated_id(name, &table_path);
     let mut tiles = Vec::new();
@@ -396,7 +443,9 @@ mod tests {
         let table =
             read_layers(&files.iter().find(|file| file.path.ends_with(".terrainlayers.ron")).unwrap().bytes)
                 .unwrap();
-        assert_eq!(table.cook().low, [0, 1, 2, 3, 1]);
+        assert_eq!(table.cook(Default::default(), Default::default()).low, [0, 1, 2, 3, 1]);
+        assert!(table.material.is_some(), "it names its material");
+        assert!(files.iter().any(|file| file.path.ends_with(".ground.material.ron")));
     }
 
     #[test]
@@ -412,13 +461,37 @@ mod tests {
             mip_level_count: 1,
             swizzle: Default::default(),
         };
-        cook_layers(table, |_| Some(desc(64))).unwrap();
+        let level = vec![5; 64 * 64];
+        let terrain = Some(MaterialFamily::Terrain);
+        let cooked = cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| terrain).unwrap();
+        // It holds each slot's every layer whole.
+        let read = TerrainLayers::read(&cooked).unwrap();
+        assert_eq!(read.albedo.layers.len(), document.layers.len());
+        assert_eq!(read.normal.layers[0].as_slice(), level.as_slice());
+        assert_eq!(read.references(), [document.material.unwrap()], "its material is its one dependency");
         let odd = document.layers[2].albedo;
-        let error =
-            cook_layers(table, |id| Some(desc(if id == odd { 128 } else { 64 }))).unwrap_err().to_string();
+        let error = cook_layers(
+            table,
+            |id| Some((desc(if id == odd { 128 } else { 64 }), level.as_slice())),
+            |_| terrain,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("`layers[2].albedo`") && error.contains("`layers[0].albedo`"), "{error}");
         let missing = document.layers[1].normal;
-        let error = cook_layers(table, |id| (id != missing).then(|| desc(64))).unwrap_err().to_string();
+        let error =
+            cook_layers(table, |id| (id != missing).then(|| (desc(64), level.as_slice())), |_| terrain)
+                .unwrap_err()
+                .to_string();
         assert!(error.contains("`layers[1].normal`"), "{error}");
+        // Its material is the terrain family's.
+        let error =
+            cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| Some(MaterialFamily::Environment))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("`material`") && error.contains("environment"), "{error}");
+        let error =
+            cook_layers(table, |_| Some((desc(64), level.as_slice())), |_| None).unwrap_err().to_string();
+        assert!(error.contains("no material"), "{error}");
     }
 }

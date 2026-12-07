@@ -4608,10 +4608,11 @@
                 ci_seconds: (lavapipe: 35.6, warp: 72.4),
             ),
             // The nature zone's ground drawn as terrain (M6 W13a), from where the player arrives, at mid-morning, on
-            // each tier: the CDLOD patches from their pages in plain shading (each square its dominant layer's
-            // colour, W13b's blend to come), casting into the cascades at their coarser levels, the cell meshes
-            // placed undrawn as their tiles' stand-ins. The probe grid and reflection probes are pinned off, as the
-            // district's are, and the valley's fog volumes (M6 V2), which came after.
+            // each tier: the CDLOD patches from their pages with W13b's look (the layers' textures met at painted
+            // edges, the macro tint; Mobile-Low four layers, no noise and no normal maps), casting into the cascades
+            // at their coarser levels, the cell meshes placed undrawn as their tiles' stand-ins. The probe grid and
+            // reflection probes are pinned off, as the district's are, and the valley's fog volumes (M6 V2), which
+            // came after.
             (
                 name: "terrain-nature-desktop-high",
                 ticks: 90,
@@ -4639,6 +4640,24 @@
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-low", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 16.3, warp: 32.8),
+            ),
+            // Terrain's look up close (M6 W13b): north along the forest's east edge, where the meadow meets the
+            // forest floor and the control map blends them, so the edge shows the material's height threshold and
+            // noise. (No ground but rock is steep enough for the slope rule in this land.) Desktop-High draws every
+            // part of the look; Mobile-Low four layers, no noise, no normal maps and no side-on sample.
+            (
+                name: "terrain-blend-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "10", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
+            ),
+            (
+                name: "terrain-blend-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "10", "--tier", "mobile-low",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night

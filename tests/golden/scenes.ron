@@ -4546,6 +4546,35 @@
                        "--no-probe-grid", "--no-reflection-probes"],
                 ci_seconds: (lavapipe: 35.6, warp: 72.4),
             ),
+            // The nature zone's ground drawn as terrain (M6 W13a), from where the player arrives, at mid-morning, on
+            // each tier: the CDLOD patches from their pages in plain shading (each square its dominant layer's
+            // colour, W13b's blend to come), casting into the cascades at their coarser levels, the cell meshes
+            // placed undrawn as their tiles' stand-ins. The probe grid and reflection probes are pinned off, as the
+            // district's are.
+            (
+                name: "terrain-nature-desktop-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+            ),
+            (
+                name: "terrain-nature-desktop-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-low", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+            ),
+            (
+                name: "terrain-nature-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+            ),
+            (
+                name: "terrain-nature-mobile-low",
+                ticks: 90,
+                args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-low", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+            ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
             // sky beyond it; the lanterns' light streaks across the wet stone.

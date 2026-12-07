@@ -15,6 +15,7 @@ use sapphire_assets::mesh::{
 };
 use sapphire_assets::pack::{Codec, PackAsset, write_pack};
 use sapphire_assets::probes::{BOUNCE_COEFFICIENTS, BRICK_PROBES, ProbeData, ProbeGrid};
+use sapphire_assets::reflections::{ReflectionProbe, ReflectionProbes};
 use sapphire_assets::texture::Swizzle;
 use sapphire_assets::{
     AssetBudgets, AssetId, AssetKind, AssetServer, LoadPriority, MemoryPackSource, MountState, PipelineKey,
@@ -355,6 +356,9 @@ struct Trip {
     /// The longest frame's content update, while it loaded.
     worst_upload: Duration,
     pool: PoolTrip,
+    /// Over the arrival's frames (M6 E4): the most reflection probes one composed, and how many read the set shown
+    /// as still made.
+    probes: (u32, u32),
 }
 
 /// What the mesh pool did over a trip's arrival (M5 D9).
@@ -394,6 +398,7 @@ impl Walk {
             frames,
             worst_upload,
             pool: PoolTrip { before, peak: before, frames: 0 },
+            probes: (0, 0),
         };
         let arrived = self.scene.arrive_in_zone(room(to).zone, &mut self.content).expect("it's ready");
         if let Some(left) = arrived.left {
@@ -408,6 +413,8 @@ impl Walk {
             let stats = self.renderer.stats();
             trip.pool.peak = trip.pool.peak.max(stats.mesh_pool_capacity + stats.mesh_pool.retired);
             trip.pool.frames += 1;
+            trip.probes.0 = trip.probes.0.max(stats.ambient.composed_probes);
+            trip.probes.1 += u32::from(stats.ambient.probes_making);
         }
         let pool = self.renderer.stats().mesh_pool;
         assert!(self.scene.zone_arrived(&self.content), "{:?}, {pool:?}", self.scene.stream_stats());
@@ -470,7 +477,12 @@ struct RoomLook {
     wind_volumes: Vec<sapphire_zone::CookedWindVolume>,
     /// It has a pond with a drawn surface (M6 W3b).
     water: bool,
+    /// How many reflection probes it has, if any (M6 E4): one key each, at [`REFLECTION_SIZE`].
+    reflections: Option<u32>,
 }
+
+/// The rooms' reflection probes' size, texels a side: the least a cook makes.
+const REFLECTION_SIZE: u32 = sapphire_assets::reflections::MIN_SIZE;
 
 /// The look-dev day, which a room may name as its own.
 const LOOKDEV_DAY: &str = include_str!("../../../../content/lookdev/lookdev_day.ron");
@@ -490,6 +502,15 @@ impl RoomLook {
     /// Room `room`'s pond's drawn surface (M6 W3b).
     fn water_id(room: u32) -> AssetId {
         SyntheticZone::room_id(room).sub_asset("water")
+    }
+
+    fn reflections_id(room: u32) -> AssetId {
+        SyntheticZone::room_id(room).sub_asset("reflections")
+    }
+
+    /// The bytes of keys `probes` of the rooms' probes hold on a desktop renderer: six layers of one key each.
+    fn reflection_key_bytes(probes: u32) -> u64 {
+        u64::from(probes) * 6 * u64::from(REFLECTION_SIZE * REFLECTION_SIZE) * 8
     }
 
     /// Room `room`'s assets for this look, and what its presentation says of it.
@@ -518,6 +539,33 @@ impl RoomLook {
                 PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
             );
         }
+        if let Some(count) = self.reflections {
+            // Probes 4 m apart along the room's middle, each in a box of its own, black and shut to the sky.
+            let probes = (0..count)
+                .map(|index| {
+                    let x = 4.0 * index as f32;
+                    ReflectionProbe {
+                        name: format!("probe {index}"),
+                        position: [x, 1.5, 0.0],
+                        parallax_min: [x - 2.0, 0.0, -2.0],
+                        parallax_max: [x + 2.0, 3.0, 2.0],
+                    }
+                })
+                .collect();
+            let texels = count as usize * ReflectionProbes::cube_len(REFLECTION_SIZE);
+            let probes = ReflectionProbes {
+                size: REFLECTION_SIZE,
+                key_hours: vec![12.0],
+                probes,
+                texels: vec![0; texels],
+            };
+            let bytes = probes.to_cooked().expect("it cooks").into_vec();
+            let id = Self::reflections_id(room);
+            assets.push(
+                PackAsset::encode(id, AssetKind::ReflectionProbes, Codec::Lz4, &bytes, Vec::new(), 3)
+                    .unwrap(),
+            );
+        }
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
             if let Some((volume, _)) = pond {
@@ -534,6 +582,7 @@ impl RoomLook {
             let presentation = &mut zone.presentation;
             presentation.probes = look.grid.as_ref().map(|_| Self::grid_id(room));
             presentation.sky = look.sky.then(|| Self::sky_id(room));
+            presentation.reflections = look.reflections.map(|_| Self::reflections_id(room));
             presentation.day = look.day.then(|| LOOKDEV_DAY.to_owned());
             presentation.rigs = look.rigs.map(str::to_owned);
             presentation.wind = look.wind;
@@ -1877,6 +1926,69 @@ fn left_warm(walk: &mut Walk, left: u32) -> usize {
     let (held, budget) = (stats.resident[AssetKind::Mesh.index()], stats.budgets.resident(AssetKind::Mesh));
     assert!(held <= budget, "the meshes resident, {held} B, are within their budget, {budget} B");
     kept
+}
+
+/// A trip holds one zone's reflection probes at a time (M6 E4): two rooms with probes of their own, each the
+/// other's way back, which a hub keeps mounted and coming. A zone coming asks for no probes; the arrival asks for
+/// its own, shows them under the wipe made a bound a frame, never read before they're whole, and lets the room
+/// left's go though its pack stays: after each trip, out, back and out again, the renderer holds one set, the room
+/// arrived in's, its keys' bytes that room's alone, whole by the time the wipe may lift.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_holds_one_zones_reflection_probes() {
+    let settings = small_settings();
+    let probes = [6, 10];
+    let looks = probes.map(|count| RoomLook { reflections: Some(count), ..RoomLook::default() });
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    for (trip, to) in [0, 1, 0, 1].into_iter().enumerate() {
+        let left = 1 - to;
+        let arrival = walk.trip(to, settings);
+        assert!(walk.content.reflections_whole(), "trip {trip}: the wipe waited for its set whole");
+        // Made under the wipe the desktop's bound a frame: the 10 over three frames, read as made for two of them;
+        // the 6 over two, for one.
+        let making = probes[to as usize].div_ceil(4) - 1;
+        assert_eq!(
+            arrival.probes,
+            (4, making),
+            "trip {trip}: the most composed in a frame, the frames it was made"
+        );
+        // The room left's goes with the frees of the next update, and its retirement after.
+        walk.drain();
+        let ambient = walk.renderer.stats().ambient;
+        let one_room = (1, RoomLook::reflection_key_bytes(probes[to as usize]), probes[to as usize]);
+        assert_eq!(
+            (ambient.probe_sets, ambient.probe_key_bytes, ambient.reflection_probes),
+            one_room,
+            "trip {trip}: the room arrived in's set alone, shown",
+        );
+        assert!(!ambient.probes_making, "trip {trip}: and whole");
+        if trip > 0 {
+            let (server, _) = walk.content.streaming_parts();
+            assert!(
+                server.is_mounted(&room_pack(left)) && !server.is_resident(RoomLook::reflections_id(left)),
+                "trip {trip}: the room left's pack stays, its probes don't"
+            );
+        }
+        // The way back coming, as a hub has it, asks for none of its probes.
+        walk.scene.prefetch_exits(&mut walk.content, settings);
+        let mut frames = 0;
+        while walk.scene.zone_load(room(left).zone) != ZoneLoad::Ready {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 100_000, "it never came");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        walk.drain();
+        let ambient = walk.renderer.stats().ambient;
+        assert_eq!(
+            (ambient.probe_sets, ambient.probe_key_bytes),
+            (one_room.0, one_room.1),
+            "trip {trip}: the way back is ready with none of its keys held"
+        );
+    }
+    // Each arrival's set was made over frames, and never read half made.
+    assert_eq!(walk.renderer.stats().ambient.frames_read_unmade, 0);
 }
 
 /// A trip gives the mesh pool's room back under its wipe (M5 D9): around three rooms, each leading only to the

@@ -41,7 +41,6 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use sapphire_assets::material::Material;
 use sapphire_assets::probes::ProbeGrid;
-use sapphire_assets::reflections::ReflectionProbes;
 use sapphire_assets::{
     AssetId, AssetServer, Handle, LoadPriority, LoadState, MountError, MountState, UnmountReport,
 };
@@ -188,14 +187,15 @@ pub(super) struct NextZone {
 
 /// What of a zone's look comes in with it, ahead of its arrival: its probe grid, whose bytes wait aside in the
 /// server until the arrival puts them on the renderer; its sky material, on the renderer beside the app's; and
-/// its reflection probes (M5 L3), on the renderer unshown until the arrival shows them; and its water bodies'
-/// surfaces and materials (M6 W3b), the bodies on the renderer unshown until the arrival shows them. A hub that
-/// keeps an exit's pack mounted has them from that pack. They leave with the look: the handles go with it.
+/// its water bodies' surfaces and materials (M6 W3b), the bodies on the renderer unshown until the arrival shows
+/// them. A hub that keeps an exit's pack mounted has them from that pack. They leave with the look: the handles go
+/// with it. Its reflection probes (M5 L3) are only named: the arrival asks for them, under its wipe, so the
+/// renderer never holds a zone coming's keys beside the zone on stage's (M6 E4).
 #[derive(Default)]
 struct ComingLook {
     grid: Option<Handle<ProbeGrid>>,
     sky: Option<Handle<Material>>,
-    reflections: Option<Handle<ReflectionProbes>>,
+    reflections: Option<AssetId>,
     water: ComingWater,
     /// Its terrain's layer table and tiles (M6 W13a), which the arrival gives the renderer.
     terrain: Option<ZoneTerrain>,
@@ -209,8 +209,8 @@ struct ComingLook {
 type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>);
 
 impl ComingLook {
-    /// Asks for the grid, sky and reflection probes a zone's presentation names, and the water it draws, at
-    /// `priority`.
+    /// Asks for the grid and sky a zone's presentation names and the water it draws, at `priority`, and names its
+    /// reflection probes.
     fn ask(
         server: &mut AssetServer,
         (grid, sky, reflections): LookNames,
@@ -219,11 +219,10 @@ impl ComingLook {
     ) -> Result<Self, String> {
         let grid = grid.map(|grid| server.load_with(grid, priority)).transpose();
         let sky = sky.map(|sky| server.load_with(sky, priority)).transpose();
-        let reflections = reflections.map(|probes| server.load_with(probes, priority)).transpose();
         Ok(Self {
             grid: grid.map_err(|error| error.to_string())?,
             sky: sky.map_err(|error| error.to_string())?,
-            reflections: reflections.map_err(|error| error.to_string())?,
+            reflections,
             water: ComingWater::ask(server, water, priority)?,
             terrain: None,
             read: None,
@@ -235,16 +234,14 @@ impl ComingLook {
     fn follow(&mut self, server: &AssetServer) -> Result<(), String> {
         let grid = self.grid.as_ref().map_or(LoadState::Ready, |grid| server.state(grid));
         let sky = self.sky.as_ref().map_or(LoadState::Ready, |sky| server.state(sky));
-        let reflections = self.reflections.as_ref().map_or(LoadState::Ready, |probes| server.state(probes));
         if let Some(LoadState::Failed(error)) = self.terrain.as_ref().map(|terrain| terrain.state(server)) {
             return Err(format!("its terrain didn't load: {error}"));
         }
         let terrain = self.terrain.as_ref().is_none_or(|terrain| terrain.state(server) == LoadState::Ready);
-        match (grid, sky, reflections) {
-            (LoadState::Failed(error), _, _) => Err(format!("its probe grid didn't load: {error}")),
-            (_, LoadState::Failed(error), _) => Err(format!("its sky material didn't load: {error}")),
-            (_, _, LoadState::Failed(error)) => Err(format!("its reflection probes didn't load: {error}")),
-            (LoadState::Ready, LoadState::Ready, LoadState::Ready) if terrain => {
+        match (grid, sky) {
+            (LoadState::Failed(error), _) => Err(format!("its probe grid didn't load: {error}")),
+            (_, LoadState::Failed(error)) => Err(format!("its sky material didn't load: {error}")),
+            (LoadState::Ready, LoadState::Ready) if terrain => {
                 self.ready = self.water.follow(server)?;
                 Ok(())
             }
@@ -1350,11 +1347,14 @@ impl Scene {
 
     /// Whether a trip's arrival can end, its wipe let go: the zone's first cells are in, the renderer's mesh
     /// pool has given back what the zone left held, down to its floor (M5 D9,
-    /// [`Content::meshes_given_back`]), and the first view's streamed textures are at their plan (M5 Z2,
-    /// [`Content::textures_at_plan`]).
+    /// [`Content::meshes_given_back`]), the first view's streamed textures are at their plan (M5 Z2,
+    /// [`Content::textures_at_plan`]), and its reflection probes are whole (M6 E4, [`Content::reflections_whole`]).
     #[must_use]
     pub fn zone_arrived(&self, content: &Content) -> bool {
-        self.zone_settled() && content.meshes_given_back() && content.textures_at_plan()
+        self.zone_settled()
+            && content.meshes_given_back()
+            && content.textures_at_plan()
+            && content.reflections_whole()
     }
 
     /// The arrival's over: streaming goes by the camera's eye from here on, and the mesh pool grows as the

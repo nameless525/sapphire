@@ -341,13 +341,21 @@ struct GpuAssets {
     /// Every grid uploaded, by ID: its slot and version, which one put on from its bytes is held by.
     grids: HashMap<AssetId, (AssetSlot, u32)>,
     /// Every set of reflection probes uploaded, by ID, as its handle on the renderer and its key hours (M5 L3).
-    /// The renderer keeps their texels, which the server doesn't: a zone coming next's waits there unshown until
-    /// a trip arrives in it.
+    /// The renderer keeps their texels, which the server doesn't. Since M6 E4 that's the zone on stage's alone, but
+    /// for the trip's wipe that brings the next: a zone coming next asks for none until a trip arrives in it, and
+    /// the arrival lets the last zone's go ([`Content::arrive_in_zone`]).
     reflections: HashMap<AssetId, Held<(ReflectionProbesHandle, Vec<f32>)>>,
     /// The set the stage wants shown, the zone on stage's, or none.
     wanted_reflections: Option<AssetId>,
     /// The set shown, as the renderer was last told.
     shown_reflections: Option<AssetId>,
+    /// The wanted set is shown under a cover when it comes, made over frames (M6 E4): a trip's arrival, under its
+    /// wipe. A set nothing covers (a zone's stand, the first frame drawn with it stood up; a new version) is
+    /// whole on its first frame.
+    covered_show: bool,
+    /// The renderer's set shown was whole as of this update, every probe composed since it was shown
+    /// ([`Renderer::reflection_probes_whole`]).
+    reflections_whole: bool,
     /// Sets of reflection probes unloaded, for the next [`Self::free_stale`].
     stale_reflections: Vec<ReflectionProbesHandle>,
     /// Every water body's surface uploaded (`.swater`, M6 W3b), by ID, as its handle on the renderer.
@@ -407,6 +415,8 @@ impl GpuAssets {
             reflections: HashMap::new(),
             wanted_reflections: None,
             shown_reflections: None,
+            covered_show: false,
+            reflections_whole: true,
             stale_reflections: Vec::new(),
             water: HashMap::new(),
             water_looks: HashMap::new(),
@@ -846,15 +856,29 @@ impl GpuAssets {
     }
 
     /// Shows the set of reflection probes the stage wants, once it's uploaded, or none for a zone without
-    /// (M5 L3). A trip's arrival changes which it wants; a set that can't be shown is logged and the zone
-    /// reflects its sky.
+    /// (M5 L3). A trip's arrival changes which it wants, and shows it under its wipe, made over frames (M6 E4); a
+    /// set that can't be shown is logged and the zone reflects its sky.
     fn follow_wanted_reflections(&mut self, renderer: &mut Renderer) {
+        self.follow_shown_reflections(renderer);
+        // The cover's set is on, or nothing is wanted: anything shown after is whole at once.
+        if self.shown_reflections == self.wanted_reflections {
+            self.covered_show = false;
+        }
+        self.reflections_whole = renderer.reflection_probes_whole();
+    }
+
+    fn follow_shown_reflections(&mut self, renderer: &mut Renderer) {
         let wanted = self.wanted_reflections.filter(|id| self.reflections.contains_key(id));
         if self.shown_reflections == wanted {
             return;
         }
         let handle = wanted.and_then(|id| self.reflections.get(&id)).map(|held| held.object.0);
-        match renderer.set_reflection_probes(handle) {
+        let shown = if self.covered_show {
+            renderer.set_reflection_probes_covered(handle)
+        } else {
+            renderer.set_reflection_probes(handle)
+        };
+        match shown {
             Ok(()) => self.shown_reflections = wanted,
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, "a zone's reflection probes didn't reach the renderer");
@@ -2766,15 +2790,20 @@ impl Content {
     /// kept of it, in place of the last zone's, or the last zone's comes off for a zone with none; and the sky
     /// draws with the zone's material, or the app's again ([`Self::zone_sky_material`]). What the last zone had
     /// goes with its handles, so a tier's renderer built from here on takes this zone's grid
-    /// ([`Self::zone_probe_grid`]). Its reflection probes, uploaded as they came, are shown at the same update
-    /// in place of the last zone's, or none are (M5 L3). And the renderer's mesh pool gives back the room the
-    /// last zone's meshes held, from the next update on, under the trip's wipe ([`Self::meshes_given_back`],
-    /// M5 D9).
+    /// ([`Self::zone_probe_grid`]). And the renderer's mesh pool gives back the room the last zone's meshes held,
+    /// from the next update on, under the trip's wipe ([`Self::meshes_given_back`], M5 D9).
+    ///
+    /// Its reflection probes, `reflections` (M5 L3), come with the arrival rather than its prefetch, so the
+    /// renderer holds one zone's keys at a time (M6 E4): they're asked for here, shown under the wipe as they
+    /// come, made over frames, and the wipe waits for them whole ([`Self::reflections_whole`]). The last zone's
+    /// go now, from the server and then the renderer at the next update, though a pack that stays mounted (the
+    /// arrived zone's way back) would have kept them cached; until the new ones are shown the zone reflects its
+    /// sky, under the wipe.
     pub(crate) fn arrive_in_zone(
         &mut self,
         grid: Option<Handle<ProbeGrid>>,
         sky: Option<Handle<Material>>,
-        reflections: Option<Handle<ReflectionProbes>>,
+        reflections: Option<AssetId>,
         water: ComingWater,
         mut terrain: Option<ZoneTerrain>,
     ) {
@@ -2784,11 +2813,25 @@ impl Content {
             terrain.take_stand_ins_moved();
         }
         self.zone_terrain = terrain;
+        let reflections = reflections.and_then(|id| match self.server.load_with(id, LoadPriority::Critical) {
+            Ok(reflections) => Some(reflections),
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, %error, "a zone's reflection probes can't be asked for");
+                None
+            }
+        });
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.gpu.covered_show = true;
         self.zone_probes = grid;
         self.zone_sky = sky;
-        self.zone_reflections = reflections;
+        if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
+            let id = left.id();
+            drop(left);
+            if self.gpu.wanted_reflections != Some(id) {
+                self.server.unload(id);
+            }
+        }
         // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
         // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
         let ComingWater { meshes, materials, looks } = water;
@@ -2816,6 +2859,19 @@ impl Content {
             }
             None => {}
         }
+    }
+
+    /// Whether the zone on stage's reflection probes are whole on the renderer (M6 E4): shown, and every probe
+    /// composed since, or none are wanted, or they can't come (their load failed). A trip's arrival holds its
+    /// wipe until they are ([`crate::scene::Scene::zone_arrived`]), so it never opens on a set half made.
+    #[must_use]
+    pub fn reflections_whole(&self) -> bool {
+        let Some(wanted) = self.gpu.wanted_reflections else { return true };
+        let failed = self
+            .zone_reflections
+            .as_ref()
+            .is_some_and(|reflections| matches!(self.server.state(reflections), LoadState::Failed(_)));
+        failed || (self.gpu.shown_reflections == Some(wanted) && self.gpu.reflections_whole)
     }
 
     /// The zone on stage's sky material on the renderer, once it's there: what the sky draws with in place of the

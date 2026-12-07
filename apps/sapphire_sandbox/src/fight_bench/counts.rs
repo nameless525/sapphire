@@ -228,6 +228,12 @@ pub(crate) struct Counted {
     pub precipitation_drops: u32,
     pub precipitation_passes: u32,
     pub precipitation_shelter_bytes: u64,
+    /// The water surface (M6 W3b, `RenderStats::water`): its draws from above and below, the main view's pixels
+    /// the drawn bodies' bounds cover (an upper bound of what it shades), and its bodies' info textures' bytes.
+    pub water_draws: u32,
+    pub water_underside_draws: u32,
+    pub water_pixels: u64,
+    pub water_info_bytes: u64,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
@@ -423,6 +429,10 @@ impl Counted {
             textured_sprites: render.vfx.textured_sprites,
             effect_atlas_bytes: render.vfx.atlas_bytes,
             effect_atlas_layers: render.vfx.atlas_layers,
+            water_draws: render.water.draws,
+            water_underside_draws: render.water.underside_draws,
+            water_pixels: render.water.bound_pixels,
+            water_info_bytes: render.water.info_bytes,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -564,9 +574,10 @@ const PROBE_LOOKUPS: &str = "probe-grid lookups";
 const EFFECTS: &str = "effects";
 const RAGDOLLS: &str = "ragdolls";
 const FAR_WORLD: &str = "the far world";
+const WATER: &str = "water";
 /// Every group, in the rows' order (a test holds `COUNT_ROWS` to it).
 #[cfg(test)]
-const GROUPS: [&str; 18] = [
+const GROUPS: [&str; 19] = [
     FRAME,
     PASSES,
     CULLING,
@@ -585,6 +596,7 @@ const GROUPS: [&str; 18] = [
     EFFECTS,
     RAGDOLLS,
     FAR_WORLD,
+    WATER,
 ];
 
 /// What's logged, the frame's whole first, then pass by pass (spot lights' shadow tiles among them), the
@@ -592,9 +604,9 @@ const GROUPS: [&str; 18] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
-/// world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 190] = [
+/// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
+/// world's (M6 J7) and the water's (M6 W3b).
+pub(crate) static COUNT_ROWS: [CountRow; 194] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -907,6 +919,17 @@ pub(crate) static COUNT_ROWS: [CountRow; 190] = [
     row(FAR_WORLD, "cells drawn as proxies", |c| u64::from(c.proxied_cells)),
     row(FAR_WORLD, "instances proxies stood in for", |c| u64::from(c.replaced)),
     row(FAR_WORLD, "draws proxies stood in for", |c| u64::from(c.replaced_draws)),
+    // The water surface (M6 W3b): its draws from above and below, the pixels its drawn bodies' bounds cover, and
+    // its info textures' bytes against W3a's budget (4 MiB a zone on the desktops, 1 MiB on the phones).
+    row(WATER, "water draws", |c| u64::from(c.water_draws)),
+    row(WATER, "water underside draws", |c| u64::from(c.water_underside_draws)),
+    row(WATER, "water bound pixels", |c| c.water_pixels),
+    CountRow {
+        group: WATER,
+        name: "water info bytes",
+        read: |c| c.water_info_bytes,
+        budget: Budget::Tiers([Some(4 << 20), Some(4 << 20), Some(1 << 20), Some(1 << 20)]),
+    },
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.
@@ -1253,6 +1276,8 @@ mod tests {
                 ("streamed texture bytes", Budget::TexturePool),
                 ("ragdolls held", Budget::Tiers([Some(4), Some(2), Some(2), Some(1)])),
                 ("ragdoll ground dropped", Budget::Tiers([Some(0); 4])),
+                // W3a's water budget (M6 W3b): a zone's info textures.
+                ("water info bytes", Budget::Tiers([mib(4), mib(4), mib(1), mib(1)])),
             ]
         );
         // The pool's figures are the tier table's, which writes §3.4's row.

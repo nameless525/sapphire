@@ -330,8 +330,9 @@ impl AssetKind {
     /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
     /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
     /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a water mesh, a terrain tile, a terrain
-    /// layer table or a ragdoll profile is ready once it and its dependencies are decoded. A character variant uploads (M6 W19): it
+    /// effect sheet, a foliage's kinds, a scatter set, a terrain tile, a terrain
+    /// layer table or a ragdoll profile is ready once it and its dependencies are decoded. A water mesh uploads (M6 W3b): its
+    /// surface and info texture become a body of the renderer's. A character variant uploads (M6 W19): it
     /// becomes a mesh of the renderer's over its base's ranges.
     pub const fn uploads(self) -> bool {
         !matches!(
@@ -341,7 +342,6 @@ impl AssetKind {
                 | Self::EffectSheet
                 | Self::Foliage
                 | Self::Scatter
-                | Self::WaterMesh
                 | Self::TerrainTile
                 | Self::TerrainLayers
                 | Self::Ragdoll
@@ -382,7 +382,7 @@ impl AssetKind {
     /// skeletons, clips, collider sets,
     /// sounds, cues, move sets, animation graphs, zones, string tables, fonts, font chains, navmeshes,
     /// timelines, UI documents, encounters, scripts, dialogues, enemies, scores, voice lines, playable
-    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, water meshes, character
+    /// kinds, character motions, mixes, effects libraries, foliages' kinds, scatter sets, character
     /// variants, terrain tiles, terrain layer tables and ragdoll profiles are read on the CPU
     /// only, so they stay, and so does an effect sheet, whose library's atlas is built from its bytes (M6 N4b).
     pub const fn keeps_bytes(self) -> bool {
@@ -393,7 +393,6 @@ impl AssetKind {
                 | Self::EffectSheet
                 | Self::Foliage
                 | Self::Scatter
-                | Self::WaterMesh
                 | Self::Variant
                 | Self::TerrainTile
                 | Self::TerrainLayers

@@ -1725,6 +1725,7 @@ mod tests {
                                 || arg == "--spring-schedule"
                                 || arg.starts_with("--probe-cell-classes")
                                 || arg.starts_with("--far-proxies")
+                                || arg == "--water"
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

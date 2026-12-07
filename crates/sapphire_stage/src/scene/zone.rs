@@ -70,7 +70,7 @@ use sapphire_zone::{
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
-use crate::content::Content;
+use crate::content::{ComingWater, Content, DrawnWater, drawn_water};
 use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
@@ -181,19 +181,21 @@ pub(super) struct NextZone {
     hurried: bool,
     /// Where it's arrived at, once it can be read.
     focus: [f32; 3],
-    /// Its probe grid, sky and reflection probes, coming with it.
+    /// Its probe grid, sky, reflection probes and water, coming with it.
     look: ComingLook,
 }
 
 /// What of a zone's look comes in with it, ahead of its arrival: its probe grid, whose bytes wait aside in the
 /// server until the arrival puts them on the renderer; its sky material, on the renderer beside the app's; and
-/// its reflection probes (M5 L3), on the renderer unshown until the arrival shows them. A hub that keeps an
-/// exit's pack mounted has them from that pack. They leave with the look: the handles go with it.
+/// its reflection probes (M5 L3), on the renderer unshown until the arrival shows them; and its water bodies'
+/// surfaces and materials (M6 W3b), the bodies on the renderer unshown until the arrival shows them. A hub that
+/// keeps an exit's pack mounted has them from that pack. They leave with the look: the handles go with it.
 #[derive(Default)]
 struct ComingLook {
     grid: Option<Handle<ProbeGrid>>,
     sky: Option<Handle<Material>>,
     reflections: Option<Handle<ReflectionProbes>>,
+    water: ComingWater,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
     /// All are in, or the zone names none.
@@ -204,10 +206,12 @@ struct ComingLook {
 type LookNames = (Option<AssetId>, Option<AssetId>, Option<AssetId>);
 
 impl ComingLook {
-    /// Asks for the grid, sky and reflection probes a zone's presentation names, at `priority`.
+    /// Asks for the grid, sky and reflection probes a zone's presentation names, and the water it draws, at
+    /// `priority`.
     fn ask(
         server: &mut AssetServer,
         (grid, sky, reflections): LookNames,
+        water: &[DrawnWater],
         priority: LoadPriority,
     ) -> Result<Self, String> {
         let grid = grid.map(|grid| server.load_with(grid, priority)).transpose();
@@ -217,6 +221,7 @@ impl ComingLook {
             grid: grid.map_err(|error| error.to_string())?,
             sky: sky.map_err(|error| error.to_string())?,
             reflections: reflections.map_err(|error| error.to_string())?,
+            water: ComingWater::ask(server, water, priority)?,
             read: None,
             ready: false,
         })
@@ -232,7 +237,7 @@ impl ComingLook {
             (_, LoadState::Failed(error), _) => Err(format!("its sky material didn't load: {error}")),
             (_, _, LoadState::Failed(error)) => Err(format!("its reflection probes didn't load: {error}")),
             (LoadState::Ready, LoadState::Ready, LoadState::Ready) => {
-                self.ready = true;
+                self.ready = self.water.follow(server)?;
                 Ok(())
             }
             _ => Ok(()),
@@ -316,12 +321,14 @@ impl NextZone {
                 };
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
+                let draws_water = content.draws_water();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let presentation = &server.get(zone).expect("the zone is ready").presentation;
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
                 let names = (probes, presentation.sky.as_ref().copied(), reflections);
+                let water = if draws_water { drawn_water(presentation) } else { Vec::new() };
                 // Its wet surfaces, off the frame, if it may go wet (M5 L4): the pack's prewarm
                 // couldn't say, with the zone unread.
                 let day_wet = matches!(&parsed, Ok(look) if look.day.as_ref().is_some_and(TodTimeline::may_be_wet)
@@ -337,8 +344,12 @@ impl NextZone {
                     matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_precipitate());
                 let precipitation = falls && (plan_falls || carried.falls);
                 // And its placed effects' (M6 N9), as unsaid.
-                let mut look =
-                    PipelineInventory { wet_surfaces: wet, precipitation, ..PipelineInventory::default() };
+                let mut look = PipelineInventory {
+                    wet_surfaces: wet,
+                    precipitation,
+                    water: !water.is_empty(),
+                    ..PipelineInventory::default()
+                };
                 EffectPipelines::placed(presentation, library).declare(&mut look);
                 // Its day and rigs read before it's ready, so a look that doesn't read fails the trip
                 // before the arrival switches anything (Z3 review F4).
@@ -347,7 +358,7 @@ impl NextZone {
                     .map_err(|error| format!("its look: {error}"));
                 let priority = self.priority();
                 self.coming = match read.and_then(|read| {
-                    ComingLook::ask(server, names, priority)
+                    ComingLook::ask(server, names, &water, priority)
                         .map(|look| ComingLook { read: Some(read), ..look })
                 }) {
                     Ok(look) => {
@@ -1160,7 +1171,7 @@ impl Scene {
             .filter(|exit| exit.prefetch)
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
-        content.arrive_in_zone(look.grid, look.sky, look.reflections);
+        content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water);
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
         for mut next in std::mem::take(&mut self.next_zones) {

@@ -424,6 +424,8 @@
 //!   thunder as the weather's own. How a capture shows a strike at a frame it knows.
 //! - `--no-reflection-probes`: load no zone's reflection probes (M5 L3), so glossy surfaces reflect the
 //!   sky alone, which the golden scenes from before probes pin.
+//! - `--water off|on` (a development build's): load and draw no zone's water surface, or every one, the default
+//!   (M6 W3b): the arms of the water's timed probe (`bench/probes.ron`).
 //! - `--no-probe-grid`: load no zone's probe grid (M6 B4), so the environment and characters take the
 //!   hemisphere's ambient, as in a zone without one: what the benchmark district's runs and scenes from before
 //!   it had a grid pin, and its day runs' grid-off arm.

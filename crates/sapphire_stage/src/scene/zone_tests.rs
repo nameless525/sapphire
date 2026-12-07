@@ -29,8 +29,7 @@ use sapphire_time::Stopwatch;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::weather::WeatherOverride;
 use sapphire_zone::{
-    CookedExit, CookedWeatherPlan, WeatherChoice, WeatherSlot, ZoneFog, ZonePresentation, ZoneWeather,
-    ZoneWind,
+    CookedExit, CookedWeatherPlan, WeatherChoice, WeatherSlot, Zone, ZoneFog, ZoneWeather, ZoneWind,
 };
 
 use super::*;
@@ -469,6 +468,8 @@ struct RoomLook {
     atmosphere: sapphire_zone::CookedAtmosphere,
     /// Its wind volumes (M6 Y1b).
     wind_volumes: Vec<sapphire_zone::CookedWindVolume>,
+    /// It has a pond with a drawn surface (M6 W3b).
+    water: bool,
 }
 
 /// The look-dev day, which a room may name as its own.
@@ -486,8 +487,13 @@ impl RoomLook {
         SyntheticZone::room_id(room).sub_asset("sky")
     }
 
+    /// Room `room`'s pond's drawn surface (M6 W3b).
+    fn water_id(room: u32) -> AssetId {
+        SyntheticZone::room_id(room).sub_asset("water")
+    }
+
     /// Room `room`'s assets for this look, and what its presentation says of it.
-    fn assets(&self, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut ZonePresentation) + use<>) {
+    fn assets(&self, room: u32) -> (Vec<PackAsset>, impl FnOnce(&mut Zone) + use<>) {
         let mut assets = Vec::new();
         if let Some(hours) = &self.grid {
             let bytes = probe_grid(hours).to_cooked().expect("a grid").into_vec();
@@ -504,8 +510,28 @@ impl RoomLook {
             assets
                 .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
         }
+        let pond = self.water.then(pond);
+        if let Some((_, mesh)) = &pond {
+            let bytes = mesh.to_cooked().expect("a water mesh").into_vec();
+            let id = Self::water_id(room);
+            assets.push(
+                PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
+            );
+        }
         let look = self.clone();
-        let dress = move |presentation: &mut ZonePresentation| {
+        let dress = move |zone: &mut Zone| {
+            if let Some((volume, _)) = pond {
+                zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
+                    id: volume.id,
+                    material: None,
+                    probe: None,
+                    shore_margin: 0.5,
+                    mesh: Some(Self::water_id(room)),
+                    river: None,
+                });
+                zone.simulation.water.push(volume);
+            }
+            let presentation = &mut zone.presentation;
             presentation.probes = look.grid.as_ref().map(|_| Self::grid_id(room));
             presentation.sky = look.sky.then(|| Self::sky_id(room));
             presentation.day = look.day.then(|| LOOKDEV_DAY.to_owned());
@@ -534,7 +560,45 @@ fn dressed_room(zone: SyntheticZone, room: u32, rooms: u32, look: &RoomLook) -> 
         prefetch: true,
     };
     let (extra, dress) = look.assets(room);
-    zone.dressed_room_pack(room, vec![exit], extra, dress).expect("a pack")
+    zone.dressed_zone_pack(room, vec![exit], extra, dress).expect("a pack")
+}
+
+/// A pond 8 m across at the room's corner, half a metre up, and its drawn surface: one triangle over it and a
+/// 4 m texel's info texture (M6 W3b).
+fn pond() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
+    use sapphire_zone::water::{InfoTexture, WaterVertex};
+    let shape = sapphire_zone::WaterShape::Lake {
+        outline: vec![[4.0, 4.0], [12.0, 4.0], [12.0, 12.0], [4.0, 12.0]],
+        height: 0.5,
+    };
+    let (bounds_min, bounds_max) = shape.bounds();
+    let volume = sapphire_zone::CookedWaterVolume {
+        id: sapphire_core::Name::new("pond").as_u64(),
+        name: "pond".to_owned(),
+        shape,
+        surface: sapphire_zone::WaterSurface::Liquid,
+        swim: true,
+        bounds_min,
+        bounds_max,
+    };
+    let vertex = |x: f32, z: f32| WaterVertex { position: [x, 0.5, z], uv: [x, z] };
+    let mesh = sapphire_zone::WaterMesh {
+        body: volume.id,
+        kind: sapphire_zone::WaterKind::Lake,
+        vertices: vec![vertex(4.0, 4.0), vertex(12.0, 4.0), vertex(12.0, 12.0)],
+        indices: vec![0, 1, 2],
+        bounds_min: [4.0, 0.5, 4.0],
+        bounds_max: [12.0, 0.5, 12.0],
+        info: InfoTexture {
+            origin: [4.0, 4.0],
+            texel: 4.0,
+            width: 2,
+            height: 2,
+            flow_scale: 0.0,
+            texels: vec![[10, 0, 128, 128]; 4],
+        },
+    };
+    (volume, mesh)
 }
 
 /// `count` atmosphere volumes, spheres of 4 m 8 m apart along +X from the room's middle, each lifting the
@@ -1136,6 +1200,48 @@ fn a_zone_coming_next_places_nothing_until_it_is_arrived_in_and_then_the_last_on
     // Once it's all in, as the first room was counted.
     walk.holds();
     assert_eq!(walk.drawing(), drawing);
+}
+
+/// A trip brings the water of the zone it arrives in (M6 W3b): the coming zone's bodies are on the renderer
+/// unshown before it arrives, the arrival shows them, and the last zone's are freed with it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook { water: true, ..RoomLook::default() },
+        RoomLook::default(),
+        RoomLook { water: true, ..RoomLook::default() },
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+    for (to, shown) in [(0, 1), (1, 0), (2, 1), (0, 1)] {
+        walk.trip(to, settings);
+        // What the last zone let go of gone, and the next one coming, its water with it.
+        walk.holds();
+        walk.scene.prefetch_exits(&mut walk.content, settings);
+        let next = (to + 1) % 3;
+        let mut frames = 0;
+        while looks[next as usize].water
+            && !walk.content.water_on_renderer().contains(&RoomLook::water_id(next))
+        {
+            walk.frame();
+            frames += 1;
+            assert!(frames < 10_000, "room {next}'s pond never came");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        walk.frame();
+        let on_renderer = walk.content.water_on_renderer();
+        let stats = walk.renderer.stats().water;
+        assert_eq!(stats.shown, shown, "in room {to}, its own pond alone draws");
+        assert_eq!(on_renderer.contains(&RoomLook::water_id(to)), looks[to as usize].water, "in room {to}");
+        let left = (to + 2) % 3;
+        assert!(
+            !on_renderer.contains(&RoomLook::water_id(left)),
+            "in room {to}, room {left}'s pond is freed"
+        );
+        assert_eq!(stats.bodies as usize, on_renderer.len(), "in room {to}");
+    }
 }
 
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the

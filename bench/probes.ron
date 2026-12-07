@@ -1406,6 +1406,27 @@
                 rows: ["draw list", "draw list patched", "draw list rebuilt", "render"],
                 settles: ["J6b"],
             ),
+            // W3b: the water surface on the nature walk at dusk (the batch's `nature-walk` by its exact arguments,
+            // down the river and past the lake), with every body drawn and with none (`--water off|on`, `dev` builds
+            // alone): the pair prices the water's draws on each tier. The kill line: over 1.0 ms of `gpu main` on
+            // Desktop-High, twice the row's 0.5, drops the sparkles and the second ripple layer to the low tiers' path
+            // (`tiers.ron`'s `water`). `water draws`, `water bound pixels` and `water info bytes` are the counts' rows.
+            (
+                name: "water-surface",
+                about: "the nature walk at dusk with its lake's and river's surfaces drawn and with none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--water", "on"]),
+                    (name: "off", args: ["--water", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "draw calls"],
+                settles: ["W3"],
+            ),
         ],
     ),
 )

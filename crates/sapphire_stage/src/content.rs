@@ -134,7 +134,8 @@ use sapphire_render::quality::QualityTier;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     MaterialHandle, MeshHandle, PipelineInventory, RaiseStaging, ReflectionProbesHandle, Renderer,
-    StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, texture_streams,
+    StreamedTops, VariantSlot, WarmUpProgress, WarmUpRequest, WaterHandle, WaterInfo, WaterLook,
+    WaterSurface, texture_streams,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
@@ -166,7 +167,7 @@ use crate::texture_levels::{
 use crate::vfx::LoadedAtlas;
 use sapphire_loc::StringTable;
 use sapphire_world::streaming::{StreamSettings, Streamer};
-use sapphire_zone::Zone;
+use sapphire_zone::{ArchivedZonePresentation, WaterMesh, Zone};
 
 /// The pack string tables go in.
 const LOC_PACK: &str = "loc";
@@ -221,6 +222,8 @@ pub(crate) struct ZoneLookPipelines {
     pub wet: bool,
     /// Rain or snow may fall in it: the precipitation pipeline (M6 W6).
     pub falls: bool,
+    /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
+    pub water: bool,
 }
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
@@ -344,6 +347,14 @@ struct GpuAssets {
     shown_reflections: Option<AssetId>,
     /// Sets of reflection probes unloaded, for the next [`Self::free_stale`].
     stale_reflections: Vec<ReflectionProbesHandle>,
+    /// Every water body's surface uploaded (`.swater`, M6 W3b), by ID, as its handle on the renderer.
+    water: HashMap<AssetId, Held<WaterHandle>>,
+    /// How the zone on stage draws each of its bodies, by its surface's ID: its material's ID, its reflection
+    /// probe and its margin onto land, from its presentation. A body draws with its material once that's
+    /// uploaded, the renderer's own look until then ([`Self::follow_water_looks`]).
+    water_looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+    /// Water surfaces unloaded, for the next [`Self::free_stale`].
+    stale_water: Vec<WaterHandle>,
     /// Meshes and materials of assets unloaded, for the next [`Self::free_stale`].
     stale_meshes: Vec<MeshHandle>,
     stale_materials: Vec<MaterialHandle>,
@@ -394,6 +405,9 @@ impl GpuAssets {
             wanted_reflections: None,
             shown_reflections: None,
             stale_reflections: Vec::new(),
+            water: HashMap::new(),
+            water_looks: HashMap::new(),
+            stale_water: Vec::new(),
             stale_meshes: Vec::new(),
             stale_materials: Vec::new(),
             give_back: GiveBack::Idle,
@@ -468,6 +482,14 @@ impl GpuAssets {
         if self.shown_reflections.is_some_and(|id| !self.reflections.contains_key(&id)) {
             self.shown_reflections = None;
         }
+        let stale_water = &mut self.stale_water;
+        self.water.retain(|&id, held| {
+            let kept = resident(id);
+            if !kept {
+                stale_water.push(held.object);
+            }
+            kept
+        });
     }
 
     /// Frees what's been let go of, on the renderer it's held on.
@@ -482,6 +504,26 @@ impl GpuAssets {
         for probes in self.stale_reflections.drain(..) {
             renderer.free_reflection_probes(probes);
         }
+        for water in self.stale_water.drain(..) {
+            renderer.free_water(water);
+        }
+    }
+
+    /// Gives each water body on the renderer the look the zone on stage names for it: its material once that's
+    /// uploaded, its probe and its margin (M6 W3b). A few bodies a zone, so each update sets them all.
+    fn follow_water_looks(&self, renderer: &mut Renderer) {
+        for (id, held) in &self.water {
+            renderer.set_water_look(held.object, self.water_look(*id));
+        }
+    }
+
+    /// How the body `id` draws: shown if it's the zone on stage's, with that zone's look; unshown if it's the
+    /// zone a trip is bringing's, until the arrival hands its looks over (M6 W3b).
+    fn water_look(&self, id: AssetId) -> WaterLook {
+        let look = self.water_looks.get(&id).copied();
+        let (material, probe, shore_margin) = look.unwrap_or((None, None, 0.0));
+        let material = material.and_then(|material| self.materials.get(&material)).map(|held| held.object);
+        WaterLook { material, probe, shore_margin, shown: look.is_some() }
     }
 
     /// Nothing uploaded, for a new renderer, which is told what this one was: the server sends it
@@ -494,6 +536,7 @@ impl GpuAssets {
             kept_meshes: self.kept_meshes.iter().map(|(id, _)| (*id, None)).collect(),
             wanted_grid: self.wanted_grid,
             wanted_reflections: self.wanted_reflections,
+            water_looks: self.water_looks.clone(),
             ..Self::new(self.character, self.keep_character)
         }
     }
@@ -740,6 +783,43 @@ impl GpuAssets {
             }
             renderer.set_probe_grid(Some(grid))?;
             self.probe_grid = Some((id, Held { slot, generation, object: grid.key_hours().collect() }));
+        } else if let Some(mesh) = upload.get::<WaterMesh>() {
+            // A body's drawn surface (M6 W3b), its look given by `follow_water_looks`. A new version (hot reload)
+            // replaces the old.
+            if self.water.get(&id).is_some_and(|held| held.slot == slot && held.generation >= generation) {
+                return Ok(());
+            }
+            let vertices: Vec<[f32; 5]> = mesh
+                .vertices
+                .iter()
+                .map(|vertex| {
+                    let [x, y, z] = vertex.position.each_ref().map(|value| value.to_native());
+                    let [u, v] = vertex.uv.each_ref().map(|value| value.to_native());
+                    [x, y, z, u, v]
+                })
+                .collect();
+            let indices: Vec<u32> = mesh.indices.iter().map(|index| index.to_native()).collect();
+            let info = &mesh.info;
+            let texels: &[[u8; 4]] = info.texels.as_slice();
+            let surface = WaterSurface {
+                vertices: &vertices,
+                indices: &indices,
+                bounds: (
+                    sapphire_math::Vec3::from(mesh.bounds_min.each_ref().map(|value| value.to_native())),
+                    sapphire_math::Vec3::from(mesh.bounds_max.each_ref().map(|value| value.to_native())),
+                ),
+                info: WaterInfo {
+                    origin: info.origin.each_ref().map(|value| value.to_native()),
+                    texel: info.texel.to_native(),
+                    width: info.width.to_native(),
+                    height: info.height.to_native(),
+                    texels,
+                },
+            };
+            let handle = renderer.upload_water(surface, self.water_look(id))?;
+            if let Some(previous) = self.water.insert(id, Held { slot, generation, object: handle }) {
+                renderer.free_water(previous.object);
+            }
         } else if let Some(probes) = upload.get::<ReflectionProbes>() {
             // Every set goes on the renderer as it comes, which keeps their texels; the one wanted is shown by
             // `follow_wanted_reflections`. A new version (hot reload) replaces the old, which is hidden as it goes.
@@ -887,6 +967,11 @@ impl GpuAssets {
             if self.shown_reflections == Some(id) {
                 self.shown_reflections = None;
             }
+        }
+        if self.water.get(&id).is_some_and(|held| held.slot == slot)
+            && let Some(held) = self.water.remove(&id)
+        {
+            self.stale_water.push(held.object);
         }
     }
 }
@@ -1140,9 +1225,16 @@ pub struct Content {
     zone_reflections: Option<Handle<ReflectionProbes>>,
     /// What [`Self::ask_for_zone_look`] asked for, held loading until [`Self::begin_zone`] takes it on.
     asked_look: Option<AskedLook>,
+    /// The zone on stage's water: each body's drawn surface and the materials they name (M6 W3b), which the
+    /// renderer holds once uploaded. Let go of with the zone.
+    zone_water: Vec<Handle<WaterMesh>>,
+    zone_water_materials: Vec<Handle<Material>>,
     /// Zones' reflection probes are asked for; off, none is loaded and the sky alone is reflected
     /// (`--no-reflection-probes`, which the scenes captured before them keep).
     reflection_probes: bool,
+    /// Zones' water surfaces are loaded and drawn (M6 W3b); off, none is (`--water off`, a development build's
+    /// arm for the water's timed probe).
+    water: bool,
     /// Zones' probe grids are asked for; off, none is loaded and the environment keeps the hemisphere
     /// (`--no-probe-grid`, M6 B4: what the benchmark's district drew before it had one).
     probe_grids: bool,
@@ -1361,6 +1453,7 @@ impl Content {
             skinning: true,
             probe_grid: self.zone_probes.is_some(),
             reflection_probes: self.zone_reflections.is_some(),
+            water: !self.zone_water.is_empty(),
             ..PipelineInventory::default()
         }
     }
@@ -1375,6 +1468,16 @@ impl Content {
     /// their sky alone, as before probes, and nothing of theirs is loaded, built or composed.
     pub fn without_reflection_probes(&mut self) {
         self.reflection_probes = false;
+    }
+
+    /// Loads and draws no zone's water surface from the next zone on (M6 W3b): the water probe's `off` arm.
+    pub fn without_water(&mut self) {
+        self.water = false;
+    }
+
+    /// Whether zones' water surfaces are loaded and drawn ([`Self::without_water`]).
+    pub(crate) fn draws_water(&self) -> bool {
+        self.water
     }
 
     /// Whether zones' reflection probes are asked for ([`Self::without_reflection_probes`]).
@@ -1602,7 +1705,10 @@ impl Content {
             zone_sky: None,
             zone_reflections: None,
             asked_look: None,
+            zone_water: Vec::new(),
+            zone_water_materials: Vec::new(),
             reflection_probes: true,
+            water: true,
             probe_grids: true,
             precipitation: true,
             zone_prewarms: Vec::new(),
@@ -1643,6 +1749,7 @@ impl Content {
         self.server.upload(|upload| assets.upload(upload, renderer, gpu));
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
+        self.gpu.follow_water_looks(renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
         self.gpu.follow_give_back(renderer);
@@ -2330,6 +2437,12 @@ impl Content {
         Ok(self.gpu.meshes.get(&environment::ARCADE).expect("a ready mesh was uploaded here").object.handle)
     }
 
+    /// The water bodies on the renderer, by their surfaces' IDs, shown or not (M6 W3b).
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn water_on_renderer(&self) -> Vec<AssetId> {
+        self.gpu.water.keys().copied().collect()
+    }
+
     /// The hours of the time-of-day keys the uploaded probe grid was baked at, for time of day
     /// to pick the keys a frame blends (`TimeOfDay::probe_keys`); empty without a grid.
     pub fn probe_hours(&self) -> &[f32] {
@@ -2496,11 +2609,17 @@ impl Content {
                 let air = (scene::may_be_wet(presentation), scene::may_precipitate(presentation));
                 (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, air)
             });
+        // Each water body's drawn surface, and how it draws (M6 W3b).
+        let water: Vec<DrawnWater> = self
+            .server
+            .get(&zone)
+            .filter(|_| self.water)
+            .map_or_else(Vec::new, |zone| drawn_water(&zone.presentation));
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
         let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
         let falls = falls && self.precipitation;
-        let look = ZoneLookPipelines { probe_grid, reflection_probes, wet, falls };
+        let look = ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water: !water.is_empty() };
         self.mount_zone_pack(pack, look, renderer)?;
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
         if probes.is_some() {
@@ -2538,10 +2657,37 @@ impl Content {
                 Ok::<_, AppInitError>(probes)
             })
             .transpose()?;
+        // Its water: the materials first, so each body draws with its own from its first frame.
+        self.gpu.water_looks = water_looks(&water);
+        self.zone_water_materials = water
+            .iter()
+            .filter_map(|&(_, material, _, _)| material)
+            .map(|material| {
+                let material =
+                    self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                let assets = &mut self.gpu;
+                self.server
+                    .finish(&material, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("water material"))?;
+                Ok::<_, AppInitError>(material)
+            })
+            .collect::<Result<_, _>>()?;
+        self.zone_water = water
+            .iter()
+            .map(|&(mesh, ..)| {
+                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
+                let assets = &mut self.gpu;
+                self.server
+                    .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("water surface"))?;
+                Ok::<_, AppInitError>(mesh)
+            })
+            .collect::<Result<_, _>>()?;
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
         self.gpu.wanted_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
+        self.gpu.follow_water_looks(renderer);
         // What was asked for it is held by the zone's own handles now; another zone's goes.
         self.asked_look = None;
         Ok(zone)
@@ -2561,12 +2707,19 @@ impl Content {
         grid: Option<Handle<ProbeGrid>>,
         sky: Option<Handle<Material>>,
         reflections: Option<Handle<ReflectionProbes>>,
+        water: ComingWater,
     ) {
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.zone_probes = grid;
         self.zone_sky = sky;
         self.zone_reflections = reflections;
+        // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
+        // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
+        let ComingWater { meshes, materials, looks } = water;
+        self.zone_water = meshes;
+        self.zone_water_materials = materials;
+        self.gpu.water_looks = looks;
         self.gpu.give_back = GiveBack::Arrived;
     }
 
@@ -2708,13 +2861,14 @@ impl Content {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls } = look;
+        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls, water } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid,
             reflection_probes,
             wet_surfaces: wet,
             precipitation: falls,
+            water,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -7708,5 +7862,74 @@ mod source_revision_tests {
         assert!(result.is_err());
         assert_eq!((view.graph, view.len, view.revision), (None, 0, 0));
         assert_eq!(clock.get(), u64::MAX);
+    }
+}
+
+/// A water body a zone draws (M6 W3b): its surface's mesh, the material it names, its probe and its margin.
+pub(crate) type DrawnWater = (AssetId, Option<AssetId>, Option<u32>, f32);
+
+/// The water bodies `presentation` draws, in its order: those with a surface mesh (the sea's has none yet).
+pub(crate) fn drawn_water(presentation: &ArchivedZonePresentation) -> Vec<DrawnWater> {
+    presentation
+        .water
+        .iter()
+        .filter_map(|surface| {
+            let mesh = surface.mesh.as_ref().copied()?;
+            let material = surface.material.as_ref().copied();
+            let probe = surface.probe.as_ref().map(|probe| probe.to_native());
+            Some((mesh, material, probe, surface.shore_margin.to_native()))
+        })
+        .collect()
+}
+
+/// Each body's look, by its surface's ID, as [`GpuAssets`] holds them for the zone on stage.
+fn water_looks(water: &[DrawnWater]) -> HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)> {
+    water.iter().map(|&(mesh, material, probe, margin)| (mesh, (material, probe, margin))).collect()
+}
+
+/// The water of a zone a trip is bringing (M6 W3b), asked for ahead of its arrival with the rest of its look:
+/// its surfaces, uploaded unshown as they come, the materials they name, and how each draws, which
+/// [`Content::arrive_in_zone`] hands to the stage in place of the last zone's.
+#[derive(Default)]
+pub(crate) struct ComingWater {
+    meshes: Vec<Handle<WaterMesh>>,
+    materials: Vec<Handle<Material>>,
+    looks: HashMap<AssetId, (Option<AssetId>, Option<u32>, f32)>,
+}
+
+impl ComingWater {
+    /// Asks for `water`'s surfaces and materials at `priority`.
+    pub(crate) fn ask(
+        server: &mut AssetServer,
+        water: &[DrawnWater],
+        priority: LoadPriority,
+    ) -> Result<Self, String> {
+        let materials = water
+            .iter()
+            .filter_map(|&(_, material, _, _)| material)
+            .map(|material| server.load_with(material, priority))
+            .collect::<Result<_, _>>();
+        let meshes =
+            water.iter().map(|&(mesh, ..)| server.load_with(mesh, priority)).collect::<Result<_, _>>();
+        Ok(Self {
+            meshes: meshes.map_err(|error| error.to_string())?,
+            materials: materials.map_err(|error| error.to_string())?,
+            looks: water_looks(water),
+        })
+    }
+
+    /// Whether all of it is in, or why it can't come.
+    pub(crate) fn follow(&self, server: &AssetServer) -> Result<bool, String> {
+        let states = self.meshes.iter().map(|mesh| ("surface", server.state(mesh)));
+        let states = states.chain(self.materials.iter().map(|material| ("material", server.state(material))));
+        let mut ready = true;
+        for (what, state) in states {
+            match state {
+                LoadState::Failed(error) => return Err(format!("a water {what} didn't load: {error}")),
+                LoadState::Loading => ready = false,
+                LoadState::Ready => {}
+            }
+        }
+        Ok(ready)
     }
 }

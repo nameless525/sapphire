@@ -661,6 +661,9 @@ pub(crate) struct Options {
     /// hemisphere's ambient, as in a zone without one: the benchmark district's grid-off arm, and what its runs
     /// from before it had a grid pin.
     pub no_probe_grid: bool,
+    /// `--water off|on` (a development build's): whether zones' water surfaces load and draw (M6 W3b), on by
+    /// default; off is the water probe's arm without them.
+    pub no_water: bool,
     /// `--stream`: how the town's zone streams.
     pub stream: StreamChoice,
     /// `--fog off`: no fog (M1 W3): time of day's fog left out of every frame, and no fog cards
@@ -1243,6 +1246,9 @@ impl Options {
         }
         if self.precipitation == Some(false) {
             content.without_precipitation();
+        }
+        if self.no_water {
+            content.without_water();
         }
         for pack in &self.mount {
             content.mount_pack(pack)?;
@@ -2043,6 +2049,14 @@ impl Options {
                 "--plain-sky" => options.plain_sky = true,
                 "--no-reflection-probes" => options.no_reflection_probes = true,
                 "--no-probe-grid" => options.no_probe_grid = true,
+                #[cfg(feature = "dev")]
+                "--water" => {
+                    options.no_water = match value("--water")?.as_str() {
+                        "off" => true,
+                        "on" => false,
+                        other => return Err(format!("--water expects off or on, got {other:?}")),
+                    };
+                }
                 "--stream" => options.stream = StreamChoice::parse(&value("--stream")?)?,
                 "--zone" => {
                     let raw = value("--zone")?;
@@ -4323,6 +4337,12 @@ mod tests {
         let (options, _) = parse(&["--cloud-cover", "0", "--view=120,-15", "--plain-sky"]).unwrap();
         assert_eq!((options.cloud_cover, options.view), (Some(0.0), Some((120.0, -15.0))));
         assert!(options.plain_sky && !Options::default().plain_sky);
+        #[cfg(feature = "dev")]
+        {
+            assert!(parse(&["--water", "off"]).unwrap().0.no_water);
+            assert!(!parse(&["--water", "on"]).unwrap().0.no_water && !Options::default().no_water);
+            assert!(parse(&["--water", "dry"]).is_err());
+        }
         let probes = parse(&["--no-reflection-probes"]).unwrap().0;
         assert!(probes.no_reflection_probes && !Options::default().no_reflection_probes);
         let grid = parse(&["--no-probe-grid"]).unwrap().0;

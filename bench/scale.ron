@@ -628,7 +628,7 @@
             // order stay as they were.
             (
                 name: "nature-walk",
-                about: "the nature walk at dusk in the plan's rain, a lap at every tier: down the river, past the lake, toward the clearing (the water isn't drawn until W3; rain falls from W6 and W8b)",
+                about: "the nature walk at dusk in the plan's rain, a lap at every tier: down the river, past the lake, toward the clearing (the lake and river drawn since W3b; rain falls from W6 and W8b)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -654,7 +654,7 @@
             ),
             (
                 name: "nature-fight",
-                about: "the clearing's encounter at dusk in the rain: the party of three against six (the water isn't drawn until W3; rain falls from W6 and W8b)",
+                about: "the clearing's encounter at dusk in the rain: the party of three against six (the lake and river drawn since W3b; rain falls from W6 and W8b)",
                 args: [
                     "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
                     "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -705,7 +705,7 @@
             // `counted-day` does.
             (
                 name: "counted-nature",
-                about: "the nature walk's counts at dusk in the plan's rain, a lap at every tier, a frame in seven drawn (the water isn't drawn until W3; rain falls from W6 and W8b)",
+                about: "the nature walk's counts at dusk in the plan's rain, a lap at every tier, a frame in seven drawn (the lake and river drawn since W3b; rain falls from W6 and W8b)",
                 args: [
                     "--draw-every", "7", "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75",
                     "--no-hot-reload", "--live-link", "off",

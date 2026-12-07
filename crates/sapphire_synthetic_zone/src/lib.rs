@@ -137,7 +137,7 @@ impl SyntheticZone {
     /// If the zone it builds isn't one a cook could make.
     pub fn proxied_pack(self) -> Result<Vec<u8>, PackError> {
         self.pack_under(ROOT, Vec::new(), Vec::new(), |zone| {
-            zone.proxies = vec![Some(Self::instance_mesh()); zone.cells.len()];
+            zone.presentation.proxies = vec![Some(Self::instance_mesh()); zone.presentation.cells.len()];
         })
     }
 
@@ -186,6 +186,22 @@ impl SyntheticZone {
         extra: Vec<PackAsset>,
         dress: impl FnOnce(&mut ZonePresentation),
     ) -> Result<Vec<u8>, PackError> {
+        self.pack_under(room_root(room), exits, extra, |zone| dress(&mut zone.presentation))
+    }
+
+    /// As [`Self::dressed_room_pack`], the whole zone dressed by `dress`: a look its simulation has to match, as
+    /// a water body's drawn surface has to its volume (M6 W3b).
+    ///
+    /// # Panics
+    ///
+    /// If the zone it builds isn't one a cook could make.
+    pub fn dressed_zone_pack(
+        self,
+        room: u32,
+        exits: Vec<CookedExit>,
+        extra: Vec<PackAsset>,
+        dress: impl FnOnce(&mut Zone),
+    ) -> Result<Vec<u8>, PackError> {
         self.pack_under(room_root(room), exits, extra, dress)
     }
 
@@ -194,7 +210,7 @@ impl SyntheticZone {
         root: AssetId,
         exits: Vec<CookedExit>,
         extra: Vec<PackAsset>,
-        dress: impl FnOnce(&mut ZonePresentation),
+        dress: impl FnOnce(&mut Zone),
     ) -> Result<Vec<u8>, PackError> {
         let material_id = root.sub_asset("material");
         let mut assets = extra;
@@ -317,7 +333,7 @@ impl SyntheticZone {
                 shelter: None,
             },
         };
-        dress(&mut zone.presentation);
+        dress(&mut zone);
         let bytes = zone.to_cooked().expect("a synthetic zone is a valid one");
         assets.push(asset(root.sub_asset("zone"), AssetKind::Zone, &bytes));
         write_pack(assets)

@@ -319,3 +319,21 @@ fn looks_blend_between_states_never_through_to_the_day() {
     document.apply_looks(WeatherBlend::settled(0), &mut alone, 12.0);
     assert_eq!(out, alone);
 }
+
+/// Rain and snow above nothing fall (M6 W6); hail and dust have no draw yet, and a density of 0 is none.
+#[test]
+fn a_state_lets_fall_rain_and_snow_above_nothing() {
+    let document = document(
+        r#"states: [
+            (name: "clear"),
+            (name: "rain", precipitation: Some((kind: Rain, density: 0.7))),
+            (name: "snow", precipitation: Some((kind: Snow, density: 0.2))),
+            (name: "still", precipitation: Some((kind: Rain, density: 0.0))),
+            (name: "hail", precipitation: Some((kind: Hail, density: 0.5))),
+            (name: "dust", precipitation: Some((kind: Dust, density: 0.5))),
+        ]"#,
+    )
+    .expect("a good document");
+    let falls: Vec<bool> = document.states().iter().map(WeatherState::lets_fall).collect();
+    assert_eq!(falls, [false, true, true, false, false, false]);
+}

@@ -465,7 +465,7 @@ struct Reference {
 }
 
 impl Reference {
-    fn rates(state: Option<&sapphire_tod::weather::WeatherState>, shares: [f64; 5]) -> [f64; 5] {
+    fn rates(state: Option<&WeatherState>, shares: [f64; 5]) -> [f64; 5] {
         use sapphire_tod::weather::{ShareKey, TemperatureKey};
         let key = state.and_then(|state| state.accumulation).unwrap_or_default();
         let pair = |share: Option<ShareKey>| {
@@ -507,7 +507,7 @@ impl Reference {
         })
     }
 
-    fn advance(&mut self, state: Option<&sapphire_tod::weather::WeatherState>, seconds: f64) {
+    fn advance(&mut self, state: Option<&WeatherState>, seconds: f64) {
         let steps = (seconds / 0.005).round().max(1.0) as u32;
         let h = seconds / f64::from(steps);
         let add = |a: [f64; 5], b: [f64; 5], scale: f64| -> [f64; 5] {
@@ -891,4 +891,44 @@ fn a_scrub_shows_a_slot_at_midnight_and_a_region_as_played() {
         "in the region"
     );
     assert_eq!(plan.played(&document, at(12.0), Vec3::ZERO), WeatherBlend::settled(rain), "outside it");
+}
+
+/// What may rain or snow, so what declares the precipitation pipeline and cooks a zone's shelter (M6 W6): a
+/// plan's state or a region's that lets rain or snow fall, drizzle and blizzard included; never hail, dust or
+/// a dry sky; a cutscene's from the shot's first resolve; an override's state; either side of the tool's blend.
+#[test]
+fn a_plan_may_precipitate_by_its_states_an_override_and_the_tool() {
+    let document = default_weather();
+    let plan_of = |names: &[&str]| {
+        let slots =
+            names.iter().enumerate().map(|(slot, name)| (slot as f32, vec![(index(&document, name), 1)]));
+        WeatherPlan::new(WeatherSchedule::new(0, slots.collect(), 10).expect("valid"), Vec::new())
+    };
+    let falls = |names: &[&str]| plan_of(names).may_precipitate(&document);
+    assert!(!falls(&["clear", "overcast", "mist"]), "dry skies");
+    assert!(!falls(&["hail", "sandstorm"]), "hail and dust have no draw");
+    assert!(falls(&["clear", "drizzle"]) && falls(&["storm"]) && falls(&["snow"]) && falls(&["blizzard"]));
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 },
+        priority: 0,
+        state: index(&document, "rain"),
+    };
+    let regioned = WeatherPlan::new(WeatherSchedule::always(index(&document, "clear")), vec![region]);
+    assert!(regioned.may_precipitate(&document), "a region's state counts");
+
+    let (clear, rain, snow) = (index(&document, "clear"), index(&document, "rain"), index(&document, "snow"));
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(plan_of(&["clear"])));
+    assert!(!system.may_precipitate() && !system.override_falls() && !system.tool_falls());
+    let at = clock(0.0, 900.0);
+    system.resolve(at, Vec3::ZERO, Some(("rain", 0.5)));
+    assert!(system.may_precipitate(), "a rainy shot");
+    system.resolve(at, Vec3::ZERO, None);
+    assert!(!system.may_precipitate(), "the shot over");
+    system.set_override(Some(WeatherOverride { state: rain, seconds: None })).expect("a state");
+    assert!(system.override_falls() && system.may_precipitate(), "a story flag's rain");
+    system.set_override(None).expect("cleared");
+    system.set_tool(Some(WeatherBlend { from: Some(snow), to: clear, weight: 0.5 })).expect("states");
+    assert!(system.tool_falls() && system.may_precipitate(), "the blend's from side snows");
+    system.set_tool(Some(WeatherBlend::settled(clear))).expect("a state");
+    assert!(!system.tool_falls() && !system.may_precipitate());
 }

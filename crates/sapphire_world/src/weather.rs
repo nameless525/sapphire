@@ -86,7 +86,7 @@ use sapphire_look::{Accumulation, Rainbow, Temperature, Weather, WeatherFrame};
 use sapphire_math::{Ease, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_tod::DAY_HOURS;
-use sapphire_tod::weather::{WeatherBlend, WeatherDocument, WeatherError, WeatherSchedule};
+use sapphire_tod::weather::{WeatherBlend, WeatherDocument, WeatherError, WeatherSchedule, WeatherState};
 use sapphire_zone::CookedWeatherPlan;
 
 use crate::tod::{TimeOfDay, VolumeShape};
@@ -195,6 +195,17 @@ impl WeatherPlan {
     pub fn may_be_wet(&self, document: &WeatherDocument) -> bool {
         self.states().any(|state| wets(document, Some(state)))
     }
+
+    /// Whether any state the plan may show lets rain or snow fall (M6 W6, [`falls`]): what a stage declares
+    /// the precipitation pipeline by, and what a zone cooks its shelter by.
+    pub fn may_precipitate(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| falls(document, Some(state)))
+    }
+}
+
+/// Whether `state` of `document` lets rain or snow fall (M6 W6, [`WeatherState::lets_fall`]).
+pub fn falls(document: &WeatherDocument, state: Option<usize>) -> bool {
+    state.and_then(|state| document.states().get(state)).is_some_and(WeatherState::lets_fall)
 }
 
 /// What the shares move toward under `state` of `document` (none: dry), and at what temperature.
@@ -387,6 +398,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show wets surfaces (M6 Y2, [`WeatherPlan::may_be_wet`]).
     pub fn may_be_wet(&self) -> bool {
         self.plan.may_be_wet(&self.document)
+    }
+
+    /// Whether a state its plan may show lets rain or snow fall (M6 W6, [`WeatherPlan::may_precipitate`]).
+    pub fn may_precipitate(&self) -> bool {
+        self.plan.may_precipitate(&self.document)
     }
 }
 
@@ -729,6 +745,28 @@ impl WeatherSystem {
         self.shares.now.is_wet()
             || self.plan.as_ref().is_some_and(|plan| plan.may_be_wet(&self.document))
             || self.override_wets()
+    }
+
+    /// Whether rain or snow may fall here (M6 W6): a state the plan may show, the override's, the tool's
+    /// blend or the last resolve's cutscene's (from the shot's first frame, as [`Self::may_strike`]) lets it.
+    /// What a stage declares the precipitation pipeline by.
+    pub fn may_precipitate(&self) -> bool {
+        self.tool_falls()
+            || self.override_falls()
+            || self.shot.is_some_and(|(state, _)| falls(&self.document, Some(state)))
+            || self.plan.as_ref().is_some_and(|plan| plan.may_precipitate(&self.document))
+    }
+
+    /// Whether the override's state lets rain or snow fall (M6 W6), as [`Self::override_wets`].
+    pub fn override_falls(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| falls(&self.document, Some(request.state)))
+    }
+
+    /// Whether either state of the tool's blend lets rain or snow fall (M6 W6): a tool's weather lies over any
+    /// zone's.
+    pub fn tool_falls(&self) -> bool {
+        self.tool()
+            .is_some_and(|blend| falls(&self.document, blend.from) || falls(&self.document, Some(blend.to)))
     }
 
     /// Whether the override's state wets (M6 Y2): a new plan keeps it by its name ([`Self::set_plan`]), so

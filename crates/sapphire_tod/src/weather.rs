@@ -666,6 +666,15 @@ impl WeatherDocument {
 }
 
 impl WeatherState {
+    /// Whether rain or snow falls in it (M6 W6), at any density: what a zone cooks its shelter by and a stage
+    /// declares the precipitation pipeline by. Hail and dust have no draw yet.
+    #[must_use]
+    pub fn lets_fall(&self) -> bool {
+        self.precipitation.is_some_and(|key| {
+            matches!(key.kind, PrecipitationKindKey::Rain | PrecipitationKindKey::Snow) && key.density > 0.0
+        })
+    }
+
     /// Checks every value the state sets is in range. Returns the field and what's wrong.
     fn check(&self) -> Result<(), (String, String)> {
         let field = |name: &str| name.to_owned();

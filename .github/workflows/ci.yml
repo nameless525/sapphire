@@ -298,7 +298,10 @@ jobs:
     name: Prepare golden inputs (dx12-warp)
     runs-on: windows-2025
     # 28 m 18 s and 29 m 58 s on M3's last two runs (2026-11-10): the Windows build is the slowest step.
-    timeout-minutes: 45
+    # Since A16b's dev build it takes 34 to 45 minutes with the cache cold (2026-12-07: 27 to 30 building,
+    # about 16 cooking), and a run past its limit saves no cache, so the next one is cold too. An hour
+    # holds a cold run with room, as the WARP GPU tests' build job does.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust (job targets)

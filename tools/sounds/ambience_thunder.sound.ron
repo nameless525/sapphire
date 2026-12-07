@@ -1,0 +1,15 @@
+// A lightning strike's thunder (M6 W8b): a crack and a low rumble rolling away over six seconds. Not looped: its cue
+// plays it once, a strike's distance behind the strike.
+(
+    type: "sapphire::soundgen::Sound",
+    version: 1,
+    data: (
+        path: "audio/generated/ambience/thunder.ogg",
+        sound: Stem((
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            bars: 3,
+            part: Thunder((seed: 4243)),
+        )),
+    ),
+)

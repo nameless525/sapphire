@@ -1,6 +1,6 @@
 # Generated audio
 
-The fight's placeholder score (M3 A1) and a zone's ambience (M6 U7, `ambience/`); its voice lines moved to [`content/vo/`](../../vo) as masters
+The fight's placeholder score (M3 A1), a zone's ambience (M6 U7, `ambience/`) and the weather's thunder (M6 W8b, `ambience/thunder.ogg`); its voice lines moved to [`content/vo/`](../../vo) as masters
 (M6 U11). Not third-party: every sound here is the project's own work, synthesized by
 [`tools/sapphire_soundgen`](../../../tools/sapphire_soundgen) from a spec each in
 [`tools/sounds/`](../../../tools/sounds) (M4 R4), with no recordings, samples, downloads or
@@ -10,7 +10,7 @@ text-to-speech voices. Licensed with the rest of the workspace.
 |---|---|
 | **Author** | The Sapphire project |
 | **Made by** | `cargo run -p sapphire_soundgen`, from the workspace root: `tools/sounds/*.sound.ron` into `content/` |
-| **Made on** | macOS on arm64, 2026-11-09 (UTC); the ambience 2026-11-30 |
+| **Made on** | macOS on arm64, 2026-11-09 (UTC); the ambience 2026-11-30; the thunder 2026-12-07 |
 | **Format** | Ogg Vorbis, mono, 24 kHz, quality 0.3 (`vorbis_rs`, a fixed stream serial for each file) |
 | **License** | The workspace's |
 
@@ -33,6 +33,7 @@ here: the tests check that this table names every file a spec makes.
 | `ambience/rain.ogg` | Rain's bright, steady hiss, four bars (8 s): a zone's bed (M6 U7) | `0fbbfe27ec969a641b335a2e4011bc5190f69d48e6c89019a9fe15c25588ff12` |
 | `ambience/trickle.ogg` | A trickle of water's mid hush, two bars (4 s): a zone's emitter (M6 U7) | `8fec42756c326755cec4fab1fed94873ce767a3592cee17ca2ad96e8948fab0f` |
 | `ambience/chirp.ogg` | A bird's call, four pairs of quick upward chirps in one bar (2 s): a scatterer's one-shot (M6 U7) | `63ebd895395be75e5976087bf028991ac8355ff0956ed0d4a318ef1f8ddc668a` |
+| `ambience/thunder.ogg` | A thunderclap's crack and a low rumble rolling four times as it dies away, three bars (6 s): a lightning strike's one-shot (M6 W8b) | `b543a7929584a6963d4bba1ebc208fa33d740259d96b65a6bc79a91605acd3f2` |
 
 The score's `.ron` document beside them, the ambience's cues (`content/audio/ambience/`) and every `.meta` sidecar
 are written by hand, not by the generator.

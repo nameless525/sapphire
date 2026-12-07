@@ -5,7 +5,7 @@
 use std::f64::consts::TAU;
 
 use crate::SAMPLE_RATE;
-use crate::spec::{Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Toll, Vowel};
+use crate::spec::{Bed, Bells, Chirp, Drums, Line, Pad, Part, Pulse, Stem, Syllable, Thunder, Toll, Vowel};
 
 /// A stem's samples, its loop's length.
 pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
@@ -26,6 +26,7 @@ pub(crate) fn stem(stem: &Stem) -> Vec<f32> {
         Part::Toll(toll) => play_toll(&mut ring, &clock, toll),
         Part::Bed(bed) => play_bed(&mut ring, &clock, bed),
         Part::Chirp(chirp) => play_chirp(&mut ring, &clock, chirp),
+        Part::Thunder(thunder) => play_thunder(&mut ring, thunder),
     }
     ring.0
 }
@@ -236,6 +237,45 @@ fn play_chirp(ring: &mut Ring, clock: &Clock, chirp: &Chirp) {
                 (TAU * phase).sin() * up * twice
             });
         }
+    }
+}
+
+/// A thunderclap over the whole stem: a bright crack of noise over its first tenth of a second, then a rumble of
+/// noise twice low-passed at 110 Hz with a little through 420 Hz, rising in a quarter second and dying away over a
+/// couple of seconds, swelling again at four rolls drawn from the seed in the first two thirds, and drawn down to
+/// silence by the stem's end, so nothing rings round to its start.
+fn play_thunder(ring: &mut Ring, thunder: &Thunder) {
+    let rate = f64::from(SAMPLE_RATE);
+    let frames = ring.0.len();
+    let seconds = frames as f64 / rate;
+    let mut noise = Noise(thunder.seed);
+    let pole = |hz: f64| 1.0 - (-TAU * hz / rate).exp();
+    let (low, mid, bright) = (pole(110.0), pole(420.0), pole(3_000.0));
+    // Each roll: when it peaks, how long it swells, how high.
+    let rolls: [(f64, f64, f64); 4] = std::array::from_fn(|_| {
+        let unit = |noise: &mut Noise| 0.5 * (noise.next() + 1.0);
+        let at = 0.4 + unit(&mut noise) * (seconds * 0.66 - 0.4);
+        (at, 0.6 + unit(&mut noise), 0.5 + unit(&mut noise))
+    });
+    let (mut first, mut second, mut middle, mut crack) = (0.0, 0.0, 0.0, 0.0);
+    for (frame, slot) in ring.0.iter_mut().enumerate() {
+        let t = frame as f64 / rate;
+        let n = noise.next();
+        first += low * (n - first);
+        second += low * (first - second);
+        middle += mid * (n - middle);
+        crack += bright * (n - crack);
+        let swells: f64 = rolls
+            .iter()
+            .map(|&(at, length, height)| {
+                let x = (t - at) / length;
+                if x.abs() < 1.0 { height * 0.5 * (1.0 + (std::f64::consts::PI * x).cos()) } else { 0.0 }
+            })
+            .sum();
+        let end = (1.0 - t / seconds).max(0.0);
+        let body = (t / 0.25).min(1.0) * (-t / 1.8).exp() * (1.0 + swells) * end * end;
+        let snap = (-t / 0.03).exp() * (1.0 - (t / 0.1).min(1.0));
+        *slot += ((8.0 * second + 1.5 * middle) * body + 0.6 * crack * snap) as f32;
     }
 }
 

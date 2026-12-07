@@ -1,0 +1,18 @@
+// A lightning strike's thunder (M6 W8b): played once where each strike fell, its distance over sound's speed after
+// it, by the weather (`sapphire_stage::audio::THUNDER_CUE`). Its level is its attenuation over that distance: as loud
+// as it is at 300 m (the nearest a strike falls) and nearer, falling inversely with the distance (-14.5 dB at 1.6 km,
+// the farthest), to silence at 4 km. Through the ambience's bus, as the weather's rain and wind are.
+// Nobody has listened to it: every level here is a guess for someone who can hear it, and a recorded clap replaces it.
+(
+    type: "sapphire::assets::Cue",
+    version: 4,
+    data: (
+        play: Sound("8b3e6f21-94d7-4c05-a1e8-2f6d9c0b7a53"), // generated/ambience/thunder
+        volume_db: (-6.0, -3.0),
+        pitch: (0.85, 1.1),
+        attenuation: Some((near: 300.0, far: 4000.0, curve: Inverse)),
+        bus: Ambience,
+        priority: 40,
+        limit: Some((max: 3, rule: StopOldest)),
+    ),
+)

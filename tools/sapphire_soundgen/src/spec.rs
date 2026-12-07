@@ -88,6 +88,9 @@ pub enum Part {
     Bed(Bed),
     /// A bird's chirps (M6 U7) on each beat that has a note: a quick upward sweep from it, a scatterer's one-shot.
     Chirp(Chirp),
+    /// A thunderclap (M6 W8b): a crack, then a low rumble rolling a few times as it dies away by the stem's end, its
+    /// noise and its rolls from `seed`. A lightning strike's one-shot.
+    Thunder(Thunder),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -144,6 +147,13 @@ pub struct Bed {
     /// How deep each bar's swell is, from 0 (steady) to 1 (from silence).
     pub swell: f64,
     /// The noise's seed, not 0.
+    pub seed: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thunder {
+    /// The noise's and the rolls' seed, not 0.
     pub seed: u64,
 }
 
@@ -364,6 +374,11 @@ impl Stem {
                 }
             }
             Part::Chirp(chirp) => self.tune(&chirp.tune)?,
+            Part::Thunder(thunder) => {
+                if thunder.seed == 0 {
+                    return problem("sound.part.seed", "0 makes no noise");
+                }
+            }
         }
         Ok(())
     }

@@ -416,13 +416,14 @@ impl Harness {
 
     /// Uploads and shows `probes`.
     fn show(&mut self, probes: &ReflectionProbes) -> ReflectionProbesHandle {
-        let bytes = probes.to_cooked().expect("cook");
-        let handle = self
-            .renderer
-            .upload_reflection_probes(ReflectionProbes::read(&bytes).expect("valid"))
-            .expect("fits");
+        let handle = self.upload(probes);
         self.renderer.set_reflection_probes(Some(handle)).expect("shown");
         handle
+    }
+
+    fn upload(&mut self, probes: &ReflectionProbes) -> ReflectionProbesHandle {
+        let bytes = probes.to_cooked().expect("cook");
+        self.renderer.upload_reflection_probes(ReflectionProbes::read(&bytes).expect("valid")).expect("fits")
     }
 
     fn set_grid(&mut self, grid: &ProbeGrid) {
@@ -431,6 +432,15 @@ impl Harness {
     }
 
     fn draw(&mut self) {
+        self.frame(true);
+    }
+
+    /// Prepares and records a frame whose graph never runs, as a lost frame's.
+    fn drop_a_frame(&mut self) {
+        self.frame(false);
+    }
+
+    fn frame(&mut self, runs: bool) {
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         let packet = self.packets.begin();
         packet.views.push(ViewData::new(self.camera));
@@ -452,7 +462,9 @@ impl Harness {
         let mut graph = FrameGraph::new();
         let target = graph.import_texture("target", &view);
         self.renderer.record(&mut graph, target).expect("a view and a target");
-        self.graph.execute(&self.gpu, graph).expect("a valid graph");
+        if runs {
+            self.graph.execute(&self.gpu, graph).expect("a valid graph");
+        }
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
     }
@@ -711,6 +723,67 @@ fn hiding_and_freeing_probes_leaves_the_sky() {
     assert_near(freed.at(Vec3::ZERO), sky.at(Vec3::ZERO), "freed, the sky");
     assert_eq!((freed.stats.ambient.probe_sets, freed.stats.ambient.probe_key_bytes), (0, 0));
     assert!(harness.renderer.set_reflection_probes(Some(handle)).is_err(), "a freed set is unknown");
+}
+
+/// M6 E4: a set shown under a cover (a trip's arrival under its wipe) is made four probes a frame on a desktop, the
+/// nearest the camera first, and reads as the sky until the frame whose composition makes it whole. Shown again
+/// after a frame whose graph was lost, it is made afresh, never taking that frame's schedule, the old showing's,
+/// for its own. With `spread_probe_shows` off (`--probe-show all`) the same show is whole on its first frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_set_shown_under_a_cover_reads_the_sky_until_the_frame_that_makes_it_whole() {
+    let red = Vec3::new(0.5, 0.02, 0.02);
+    // The floor's room and five more far beyond the view, every one red: six probes.
+    let mut probes =
+        vec![(Vec3::new(0.0, 1.0, 0.0), Vec3::new(-4.0, 0.0, -4.0), Vec3::new(4.0, 4.0, 4.0), red)];
+    probes.extend((0..5).map(|index| {
+        let x = 20.0 + 10.0 * index as f32;
+        (Vec3::new(x, 1.0, 0.0), Vec3::new(x - 4.0, 0.0, -4.0), Vec3::new(x + 4.0, 4.0, 4.0), red)
+    }));
+    let probes = rooms(&probes);
+    let mut harness = Harness::new(desktop(), 0.0, false);
+    let sky = harness.settle(2);
+    let handle = harness.upload(&probes);
+    harness.renderer.set_reflection_probes_covered(Some(handle)).expect("shown");
+    for showing in ["shown", "shown again after a lost frame"] {
+        let making = harness.settle(1);
+        let ambient = making.stats.ambient;
+        assert_eq!(
+            (ambient.composed_probes, ambient.probes_making, ambient.read_unmade),
+            (4, true, false),
+            "{showing}"
+        );
+        assert!(!harness.renderer.reflection_probes_whole(), "{showing}");
+        for point in POINTS {
+            assert_near(
+                making.at(point),
+                sky.at(point),
+                &format!("{showing}: the sky's reflection while it's made"),
+            );
+        }
+        let whole = harness.settle(1);
+        let ambient = whole.stats.ambient;
+        assert_eq!(
+            (ambient.composed_probes, ambient.probes_making, ambient.read_unmade),
+            (2, false, false),
+            "{showing}"
+        );
+        assert!(harness.renderer.reflection_probes_whole(), "{showing}");
+        for point in POINTS {
+            assert_near(whole.at(point), red, &format!("{showing}: red from the frame that makes it whole"));
+        }
+        harness.drop_a_frame();
+        harness.renderer.show_reflection_probes_again().expect("shown again");
+    }
+    assert_eq!(harness.renderer.stats().ambient.frames_read_unmade, 0);
+
+    let mut all = Harness::new(RenderSettings { spread_probe_shows: false, ..desktop() }, 0.0, false);
+    all.settle(2);
+    let handle = all.upload(&probes);
+    all.renderer.set_reflection_probes_covered(Some(handle)).expect("shown");
+    let frame = all.settle(1);
+    assert_eq!((frame.stats.ambient.composed_probes, frame.stats.ambient.probes_making), (6, false));
+    assert_near(frame.at(Vec3::ZERO), red, "all of it on its first frame");
 }
 
 #[test]

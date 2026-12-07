@@ -1980,6 +1980,9 @@ impl Ambient {
             &self.probe_uniforms,
         );
         self.shown = Some(shown);
+        // The last recorded frame composed another set, or this one before it was hidden and shown again (M6
+        // E4's reshow): should that frame turn out lost, its schedule isn't this set's to take back.
+        self.probes_before.0 = None;
         self.update_probe_stats();
         tracing::info!(
             target: LOG_TARGET,

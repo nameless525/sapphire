@@ -511,7 +511,13 @@ fn the_probe_says_whether_a_killed_fragment_runs_whole() {
             .filter(|verdict| verdict.shape == shape)
             .map(|verdict| {
                 let word = if verdict.whole { "whole" } else { "NOT whole" };
-                format!("killed {:?} {word}", verdict.killed)
+                let not_whole: Vec<_> =
+                    verdict.kills.iter().filter(|(_, whole, _)| !whole).map(|(kill, ..)| kill).collect();
+                if not_whole.is_empty() {
+                    format!("killed {:?} {word}", verdict.killed)
+                } else {
+                    format!("killed {:?} {word} ({not_whole:?})", verdict.killed)
+                }
             })
             .collect();
         eprintln!(
@@ -522,10 +528,12 @@ fn the_probe_says_whether_a_killed_fragment_runs_whole() {
         );
     }
     for verdict in verdicts.iter().filter(|verdict| !verdict.whole) {
-        eprintln!(
-            "killed_fragments: {} killed at {:?}: occluded {:?}, open {:?}",
-            verdict.shape, verdict.killed, verdict.occluded, verdict.open
-        );
+        for (kill, _, texels) in verdict.kills.iter().filter(|(_, whole, _)| !whole) {
+            eprintln!(
+                "killed_fragments: {} killed at {:?} {kill:?}: {texels:?}, open {:?}",
+                verdict.shape, verdict.killed, verdict.open
+            );
+        }
     }
     let whole =
         verdicts.iter().filter(|verdict| LOOPED.contains(&verdict.shape)).all(|verdict| verdict.whole);

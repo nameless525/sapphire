@@ -3571,6 +3571,8 @@ impl Renderer {
         self.poll_warm_ups();
         // Then the weather's surfaces, before anything reads a pipeline (M5 L4).
         self.follow_weather(packet.weather.is_wet());
+        // And the sea's share, which the water's waves are drawn at (M6 H1a).
+        self.water.set_sea(packet.sea);
 
         if self.scene.prepare(device, queue, packet.frame, &packet.instances) {
             self.scene_bind_groups = create_scene_bind_groups(

@@ -123,6 +123,9 @@ pub struct FramePacket {
     /// The weather's wetness inputs, which the environment's wet surfaces read (M5 L4). The
     /// default is dry, which draws as the world drew before weather.
     pub weather: Weather,
+    /// The sea's share, 0 (calm) to 1 (a storm's), which scales every water body's waves (M6 H1a): the weather's
+    /// (`WeatherFrame::sea`) or a tool's. The default is calm: flat water.
+    pub sea: f32,
     /// The wind field foliage sways in (M1 W6, M6 Y1; `sapphire_look::wind`): the global wind,
     /// turbulence and the volumes alive this frame, strongest first. A tier's GPU readers take the
     /// first of them (`WindSettings::volumes`). The default is calm.
@@ -252,6 +255,7 @@ impl FramePacket {
             fog,
             shadow_tint,
             weather,
+            sea,
             wind,
             precipitation,
             character_light,
@@ -285,6 +289,7 @@ impl FramePacket {
         *fog = Fog::default();
         *shadow_tint = Vec3::ZERO;
         *weather = Weather::default();
+        *sea = 0.0;
         *wind = WindField::default();
         precipitation.clear();
         *character_light = CharacterLight::default();
@@ -340,6 +345,7 @@ impl Default for FramePacket {
             fog: Fog::default(),
             shadow_tint: Vec3::ZERO,
             weather: Weather::default(),
+            sea: 0.0,
             wind: WindField::default(),
             precipitation: PrecipitationFrame::default(),
             character_light: CharacterLight::default(),

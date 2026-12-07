@@ -127,6 +127,8 @@ pub enum ShaderFile {
     Precipitation,
     /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the water surface loops over it.
     Rings,
+    /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
+    Waves,
     /// The water surface (M6 W3b).
     Water,
     /// Terrain's vertex stage (M6 W13a): where a patch's vertex stands and its height, which terrain's
@@ -141,7 +143,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -181,6 +183,7 @@ impl ShaderFile {
         Self::PrecisionHalf,
         Self::Precipitation,
         Self::Rings,
+        Self::Waves,
         Self::Water,
         Self::Terrain,
         Self::TerrainFetch,
@@ -230,6 +233,7 @@ impl ShaderFile {
             Self::PrecisionHalf => "precision_half.wgsl",
             Self::Precipitation => "precipitation.wgsl",
             Self::Rings => "rings.wgsl",
+            Self::Waves => "waves.wgsl",
             Self::Water => "water.wgsl",
             Self::Terrain => "terrain.wgsl",
             Self::TerrainFetch => "terrain_fetch.wgsl",
@@ -285,6 +289,7 @@ impl ShaderFile {
             Self::PrecisionHalf => include_str!("../shaders/precision_half.wgsl"),
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
+            Self::Waves => include_str!("../shaders/waves.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
             Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
@@ -442,6 +447,7 @@ impl Program {
                 F::ProbeFaces,
                 F::Reflections,
                 F::Rings,
+                F::Waves,
                 F::Water,
             ],
             Self::Terrain => {
@@ -483,6 +489,7 @@ impl Program {
                 F::ProbeCubes,
                 F::Reflections,
                 F::Rings,
+                F::Waves,
                 F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
@@ -1799,6 +1806,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::FogCard, "InstanceData", size_of::<InstanceData>()),
             (Program::FogCard, "FogCardParams", size_of::<FogCardParams>()),
             (Program::Water, "WaterParams", size_of::<WaterParams>()),
+            (Program::Water, "Waves", size_of::<sapphire_look::water::ResolvedWaves>()),
             (Program::Water, "WaterBody", size_of::<crate::water::GpuWaterBody>()),
             (Program::Water, "ReflectionUniforms", size_of::<ProbeUniforms>()),
             (Program::Water, "FrameUniforms", size_of::<FrameUniforms>()),
@@ -1985,6 +1993,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     sparkles,
                     modes,
                     swizzles,
+                    waves,
                 }),
             ),
         ];

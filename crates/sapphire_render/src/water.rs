@@ -24,9 +24,16 @@
 //!   sparkles, the bed's band and the probe through its box; Mobile-High the probe along the reflected ray, no
 //!   sparkles, no bed band; Mobile-Low one ripple layer and the sky alone. The row's kill line drops the
 //!   sparkles and the second layer by the same settings.
+//! - **Waves** (M6 H1a; `sapphire_look::water`): a body's material holds its waves at a storm's sea share
+//!   ([`WaterParams::waves`]); each frame the renderer scales them by the frame's share
+//!   ([`FramePacket::sea`](crate::FramePacket::sea), [`SeaState`]) and the tier's count ([`WaterSettings::waves`])
+//!   before the uniforms go up, and grows each drawn body's bounds by the most they move it. The vertex stage
+//!   moves the cooked mesh's vertices as they are: a wave shorter than twice the mesh's squares (4 m on the
+//!   desktops' 2 m cook, 8 m on the phones' 4 m) aliases there, and one under four squares draws faceted, its
+//!   slope per pixel carrying the look; H1b's grid is the dense mesh. A calm body sums no wave.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
-//!   bounds cover (an upper bound of what the water shades), and the bytes of the info textures and meshes, the
-//!   info textures' also a row of the memory ledger.
+//!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
+//!   info textures' also a row of the memory ledger, and the waves the drawn bodies sum.
 //!
 //! [`Renderer::upload_water`]: crate::Renderer::upload_water
 //! [`PipelineInventory::water`]: crate::PipelineInventory::water
@@ -37,6 +44,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use sapphire_assets::material::{Material, MaterialFamily, WaterMaterial, WaterParams};
 use sapphire_assets::texture::Swizzle;
+use sapphire_look::water::{MAX_WAVES, SeaState};
 use sapphire_rhi::wgpu;
 use sapphire_rhi::wgpu::util::DeviceExt;
 use serde::{Deserialize, Serialize};
@@ -65,6 +73,7 @@ mod override_constant {
     pub const RIPPLE_LAYERS: &str = "WATER_RIPPLE_LAYERS";
     pub const SPARKLES: &str = "WATER_SPARKLES";
     pub const BED_BAND: &str = "WATER_BED_BAND";
+    pub const WAVES: &str = "WATER_WAVES";
 }
 
 /// What the water reflects ([`WaterSettings::reflection`]).
@@ -104,6 +113,9 @@ pub struct WaterSettings {
     pub sparkles: bool,
     /// The bed's colour through the shallows.
     pub bed_band: bool,
+    /// How many of a body's Gerstner waves it sums, 0 to 4 (M6 H1a): the first, as authored. Four on every
+    /// tier; the row's kill line takes Mobile-High to two and Desktop-Low to three.
+    pub waves: u8,
 }
 
 impl Default for WaterSettings {
@@ -115,6 +127,7 @@ impl Default for WaterSettings {
             ripple_layers: 2,
             sparkles: true,
             bed_band: true,
+            waves: MAX_WAVES as u8,
         }
     }
 }
@@ -128,11 +141,19 @@ impl WaterSettings {
         if !(1..=Self::MAX_RIPPLE_LAYERS).contains(&self.ripple_layers) {
             return Err(("water.ripple_layers", "must be 1 or 2"));
         }
+        if usize::from(self.waves) > MAX_WAVES {
+            return Err(("water.waves", "must be 0 to 4"));
+        }
         Ok(())
     }
 
+    /// How many Gerstner waves a body sums on this tier.
+    pub fn wave_count(&self) -> usize {
+        usize::from(self.waves).min(MAX_WAVES)
+    }
+
     /// The surface pipeline's constants, for a renderer that runs the scene prepass if `prepass`.
-    fn constants(self, prepass: bool) -> [(&'static str, f64); 5] {
+    fn constants(self, prepass: bool) -> [(&'static str, f64); 6] {
         let flag = |on: bool| if on { 1.0 } else { 0.0 };
         [
             (override_constant::SCENE_DEPTH, flag(self.scene_depth && prepass)),
@@ -143,6 +164,7 @@ impl WaterSettings {
             ),
             (override_constant::SPARKLES, flag(self.sparkles)),
             (override_constant::BED_BAND, flag(self.bed_band)),
+            (override_constant::WAVES, self.wave_count() as f64),
         ]
     }
 }
@@ -169,6 +191,9 @@ pub struct WaterStats {
     pub mesh_bytes: u64,
     /// Pipelines built: 0, or the surface's and the underside's.
     pub pipelines: u32,
+    /// The Gerstner waves the drawn bodies sum this frame, at the frame's sea state and the tier's count (M6 H1a):
+    /// none on a calm frame.
+    pub waves: u32,
 }
 
 /// One body's uniforms (`water.wgsl`'s `WaterBody`).
@@ -379,6 +404,10 @@ pub(crate) struct Water {
     default_material: Option<MaterialHandle>,
     /// This frame's draws: a body's slot, and whether its surface and its underside draw.
     drawn: Vec<Drawn>,
+    /// The sea's share this frame (M6 H1a), 0 calm to 1 a storm's, which scales every body's waves.
+    sea: f32,
+    /// The Gerstner waves a body sums on this tier ([`WaterSettings::waves`]).
+    wave_limit: usize,
     stats: WaterStats,
 }
 
@@ -470,8 +499,17 @@ impl Water {
             generations: Vec::new(),
             default_material: None,
             drawn: Vec::new(),
+            sea: 0.0,
+            wave_limit: maker.settings.wave_count(),
             stats: WaterStats::default(),
         }
+    }
+
+    /// Sets the sea's share the next prepared frame scales every body's waves by ([`FramePacket::sea`]).
+    ///
+    /// [`FramePacket::sea`]: crate::FramePacket::sea
+    pub(crate) fn set_sea(&mut self, share: f32) {
+        self.sea = share;
     }
 
     /// Whether its groups bind the scene prepass's depth.
@@ -694,6 +732,7 @@ impl Water {
         self.stats.underside_draws = 0;
         self.stats.triangles = 0;
         self.stats.bound_pixels = 0;
+        self.stats.waves = 0;
         self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
         let Some((eye, clip_from_world, size)) = camera else { return };
         if self.pipelines.is_none() {
@@ -701,8 +740,6 @@ impl Water {
         }
         for (slot, body) in self.bodies.iter().enumerate() {
             let Some(body) = body.as_ref().filter(|body| body.look.shown) else { continue };
-            let (min, max) = body.bounds;
-            let pixels = bound_pixels(clip_from_world, min, max, size);
             let water = |handle: &MaterialHandle| {
                 materials.record(*handle).is_some_and(|record| record.family == MaterialFamily::Water)
             };
@@ -710,6 +747,17 @@ impl Water {
             else {
                 continue;
             };
+            let mut params = materials
+                .params(material)
+                .and_then(WaterParams::from_block)
+                .unwrap_or_else(|| WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]));
+            // The waves at this frame's sea state and the tier's count, and the bounds grown by the most they move
+            // the surface: up and down by their amplitudes, across by their reaches.
+            params.waves = SeaState { storm: params.waves, share: self.sea }.waves(self.wave_limit);
+            let (rise, reach) = (params.waves.max_amplitude(), params.waves.max_reach());
+            let grow = Vec3::new(reach, rise, reach);
+            let (min, max) = (body.bounds.0 - grow, body.bounds.1 + grow);
+            let pixels = bound_pixels(clip_from_world, min, max, size);
             if pixels == 0 {
                 continue;
             }
@@ -722,11 +770,7 @@ impl Water {
             let triangles = u64::from(body.index_count / 3);
             self.stats.triangles += triangles * (u64::from(surface) + u64::from(underside));
             self.stats.bound_pixels += pixels;
-            let params = materials
-                .params(material)
-                .and_then(|block| block.get(..size_of::<WaterParams>()))
-                .map(bytemuck::pod_read_unaligned::<WaterParams>)
-                .unwrap_or_else(|| WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]));
+            self.stats.waves += params.waves.wave_count() as u32;
             let uniforms = GpuWaterBody {
                 params,
                 info: body.placement,
@@ -934,6 +978,25 @@ mod tests {
             let settings = WaterSettings { ripple_layers: layers, ..WaterSettings::default() };
             assert_eq!(settings.validate().unwrap_err().0, "water.ripple_layers");
         }
+    }
+
+    /// Every shipped tier sums four waves (M6 H1a), the shaders' limit; more is refused, and the count is the
+    /// pipeline's `WATER_WAVES`.
+    #[test]
+    fn the_tiers_sum_up_to_four_waves() {
+        assert_eq!(WaterSettings::default().wave_count(), MAX_WAVES);
+        let five = WaterSettings { waves: 5, ..WaterSettings::default() };
+        assert_eq!(five.validate().unwrap_err().0, "water.waves");
+        let two = WaterSettings { waves: 2, ..WaterSettings::default() };
+        assert_eq!(two.constants(true)[5], ("WATER_WAVES", 2.0));
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            assert_eq!(tier.render_settings().water.wave_count(), MAX_WAVES, "{:?}", tier.id);
+        }
+        // The waves run whole cycles in the shaders' clock's period.
+        assert_eq!(
+            f64::from(sapphire_look::water::WAVE_PERIOD),
+            sapphire_assets::material::SHADER_TIME_PERIOD
+        );
     }
 
     #[test]

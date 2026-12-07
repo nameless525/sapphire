@@ -340,6 +340,20 @@ struct FogCardParams {
 
 // --- Water (`WaterParams`): W3b's shader, which reads it from its body's uniforms.
 
+// A body's waves (M6 H1a, `sapphire_look::water::ResolvedWaves`), which `waves.wgsl` sums. 192 bytes.
+struct Waves {
+    // Each Gerstner wave's travel: xy its heading (x, z); z its cycles a metre; w its whole cycles an hour.
+    travel: array<vec4<f32>, 4>,
+    // Each wave's shape: x its amplitude A; y its reach across, Q A; z Q k A; w its peak slope, k A.
+    shape: array<vec4<f32>, 4>,
+    // Each detail normal's travel, as the waves'.
+    detail_travel: array<vec4<f32>, 2>,
+    // xy: each detail normal's peak slope.
+    detail_slope: vec4<f32>,
+    // x: the Gerstner waves summed; y: the detail normals.
+    live: vec4<u32>,
+}
+
 struct WaterParams {
     // rgb: the bed band; a: where the middle band begins, metres under the surface.
     bed: vec4<f32>,
@@ -362,6 +376,8 @@ struct WaterParams {
     // x: the texture flags; y: the highlight's colour, RGBA8 unorm.
     modes: vec4<u32>,
     swizzles: vec4<u32>,
+    // The frame's sea state of the waves (M6 H1a): the renderer writes it over the cooked storm's.
+    waves: Waves,
 }
 
 // --- Every family.

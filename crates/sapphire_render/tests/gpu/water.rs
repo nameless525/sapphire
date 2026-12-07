@@ -4,7 +4,10 @@
 //! underside draws only from below, a renderer without water builds no water pipeline (and one that declared
 //! water builds nothing when a body comes), a body draws on every shipped tier, and where the main pass loads the
 //! scene prepass's depth (M6 F5) it draws in the fog cards' pass, the same as with the main pass's own, and an
-//! opaque wall standing in it meets the water where the scene's depth says, within 0.03 of the model. Run with
+//! opaque wall standing in it meets the water where the scene's depth says, within 0.03 of the model. And its
+//! waves (M6 H1a): `waves.wgsl` moves a point and slopes the surface as the CPU's twin does
+//! (`sapphire_look::water::ResolvedWaves`), within 1e-3 m and 1e-3 of slope, and a calm sea draws a wavy body as
+//! one without waves, to the byte, where a storm moves it. Run with
 //! `cargo test -p sapphire_render --test gpu water:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are set per test so a pixel holds
@@ -12,22 +15,23 @@
 
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::{
-    DepthBands, EnvironmentMaterial, Foam, Material, MaterialDocument, Sparkles, WaterMaterial, band_color,
-    depth_alpha,
+    DepthBands, DetailNormal, EnvironmentMaterial, Foam, GerstnerWave, Material, MaterialDocument, Sparkles,
+    WaterMaterial, Waves, band_color, depth_alpha,
 };
 use sapphire_assets::mesh::{
     MaterialSlot, Mesh, PositionFormat, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags,
 };
 use sapphire_assets::texture::Swizzle;
+use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::quality::TierTable;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, FramePacketRing, InstanceId,
     MainDepth, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings,
-    RenderStats, Renderer, SkyGradient, ToneCurve, ViewData, Vignette, WaterHandle, WaterInfo, WaterLook,
-    WaterSurface,
+    RenderStats, Renderer, ShaderFile, SkyGradient, ToneCurve, ViewData, Vignette, WaterHandle, WaterInfo,
+    WaterLook, WaterSurface,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -185,6 +189,8 @@ struct Harness {
     camera: CameraData,
     light: Light,
     time: f64,
+    /// The sea's share (M6 H1a): calm unless a test raises it.
+    sea: f32,
     /// Opaque instances added with the next frame.
     added: Vec<MeshInstance>,
 }
@@ -218,6 +224,7 @@ impl Harness {
             camera: CameraData::look_at(Vec3::new(0.0, 6.0, 0.0), Vec3::ZERO, Vec3::NEG_Z, FOV, 1.0, 0.05),
             light,
             time: 0.0,
+            sea: 0.0,
             added: Vec::new(),
         }
     }
@@ -246,6 +253,7 @@ impl Harness {
         let ambient = Vec3::splat(self.light.ambient);
         packet.ambient = AmbientLight { sky: ambient, ground: ambient, intensity: 1.0 };
         packet.time_seconds = self.time;
+        packet.sea = self.sea;
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         self.renderer.prepare(&self.gpu, self.packets.current());
@@ -625,4 +633,192 @@ fn water_meets_an_opaque_wall_where_the_scene_depth_says() {
         }
     }
     assert!(above > 50 && below > 50, "{above} pixels above the waterline, {below} below");
+}
+
+/// A storm on a small lake (M6 H1a): four waves 2.6 to 7 m long across each other, their fold sum about 0.7, and
+/// two detail normals.
+fn stormy() -> Waves {
+    let wave = |direction, wavelength, amplitude| GerstnerWave {
+        direction,
+        wavelength,
+        amplitude,
+        steepness: 0.8,
+        speed: None,
+    };
+    Waves {
+        gerstner: vec![
+            wave([1.0, 0.3], 7.0, 0.3),
+            wave([0.4, 1.0], 5.0, 0.2),
+            wave([-0.8, 1.0], 3.6, 0.12),
+            wave([1.0, -0.6], 2.6, 0.06),
+        ],
+        details: vec![
+            DetailNormal { direction: [0.2, 1.0], wavelength: 0.9, amplitude: 0.01, speed: None },
+            DetailNormal { direction: [-1.0, 0.3], wavelength: 0.6, amplitude: 0.006, speed: Some(0.4) },
+        ],
+    }
+}
+
+/// `waves.wgsl`'s sums run in a compute pass over points that arrive through storage, so the compiler folds none of
+/// the maths under test: each point's rest position, its time and the waves it sums.
+struct WaveSampler {
+    gpu: GpuContext,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl WaveSampler {
+    fn new() -> Self {
+        let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+        let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+        // The water program's order: frame.wgsl and materials.wgsl (`Waves`), then waves.wgsl.
+        let source = format!(
+            "{}\n{}\n{}
+@group(3) @binding(0) var<uniform> tested: Waves;
+@group(3) @binding(1) var<storage, read> points: array<vec4<f32>>;
+@group(3) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn cs_waves(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let point = points[id.x];
+    let count = u32(point.w);
+    results[2u * id.x] = vec4<f32>(waves_displacement(tested, count, point.xy, point.z), 0.0);
+    results[2u * id.x + 1u] = vec4<f32>(waves_slope(tested, count, point.xy, point.z), 0.0, 0.0);
+}}
+",
+            ShaderFile::Frame.compiled_in(),
+            ShaderFile::Materials.compiled_in(),
+            ShaderFile::Waves.compiled_in(),
+        );
+        let module = gpu.device().create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wave sampler"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = gpu.device().create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("wave sampler"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs_waves"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { gpu, pipeline }
+    }
+
+    /// The GPU's displacement and slope at each point (rest x, rest z, time, waves summed).
+    fn sample(&self, waves: &ResolvedWaves, points: &[[f32; 4]]) -> Vec<(Vec3, Vec2)> {
+        let (device, queue) = (self.gpu.device(), self.gpu.queue());
+        let buffer = |size: usize, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: size as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let bytes = 2 * size_of_val(points);
+        let uniforms =
+            buffer(size_of::<ResolvedWaves>(), wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let inputs = buffer(size_of_val(points), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let results = buffer(bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(waves));
+        queue.write_buffer(&inputs, 0, bytemuck::cast_slice(points));
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(3),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: inputs.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: results.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(3, &group, &[]);
+            pass.dispatch_workgroups(points.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
+        queue.submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let values: Vec<[f32; 4]> = {
+            let mapped = read.get_mapped_range(..).expect("mapped");
+            bytemuck::pod_collect_to_vec(&mapped[..])
+        };
+        read.unmap();
+        values
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[moved, slope]| (Vec3::from_slice(&moved[..3]), Vec2::new(slope[0], slope[1])))
+            .collect()
+    }
+}
+
+/// GPU against CPU (M6 H1a): the water shader's displacement and slope, at 64 rest points across 200 m and at three
+/// times (an hour's wrap among them), for a storm, half a storm and each tier's count of waves, within 1e-3 m and
+/// 1e-3 of slope of the twin's.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_gpu_moves_and_slopes_the_surface_as_the_twin_does() {
+    const TOLERANCE: f32 = 1e-3;
+    let sampler = WaveSampler::new();
+    let set = stormy().set().expect("valid").resolve();
+    for share in [1.0, 0.5] {
+        for limit in [MAX_WAVES, 3, 2] {
+            let waves = SeaState { storm: set, share }.waves(limit);
+            let mut points = Vec::new();
+            for time in [0.0_f32, 41.37, 3599.9] {
+                for index in 0..64 {
+                    let at = Vec2::new((index % 8) as f32 * 27.1 - 100.0, (index / 8) as f32 * 25.3 - 90.0);
+                    points.push([at.x, at.y, time, limit as f32]);
+                }
+            }
+            let drawn = sampler.sample(&waves, &points);
+            let mut worst = (0.0_f32, 0.0_f32);
+            for (point, (moved, slope)) in points.iter().zip(&drawn) {
+                let rest = Vec2::new(point[0], point[1]);
+                let twin = (waves.displacement(rest, point[2]), waves.slope(rest, point[2]));
+                worst = (worst.0.max(moved.distance(twin.0)), worst.1.max(slope.distance(twin.1)));
+                assert!(
+                    moved.distance(twin.0) <= TOLERANCE && slope.distance(twin.1) <= TOLERANCE,
+                    "{share} of a storm, {limit} waves, {point:?}: the GPU's {moved} and {slope}, the twin's {twin:?}"
+                );
+            }
+            assert!(waves.max_amplitude() > 0.1, "the waves move the surface");
+            eprintln!("{share} of a storm, {limit} waves: within {} m and {} of slope", worst.0, worst.1);
+        }
+    }
+}
+
+/// A calm sea draws a body with waves as the same body without them, to the byte, and sums none; a storm moves it,
+/// sums the tier's count and grows what its bounds cover.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_calm_sea_draws_a_wavy_body_flat_and_a_storm_moves_it() {
+    let lake = Lake::new([(10, 200), (20, 200), (30, 200), (40, 200)], 16);
+    let flat_document = WaterMaterial { reflection: 0.0, ..WaterMaterial::default() };
+    let wavy_document = WaterMaterial { waves: stormy(), ..flat_document.clone() };
+    let mut settings = settings();
+    settings.water.waves = 3;
+    let draw = |document: &WaterMaterial, sea: f32| {
+        let mut harness = Harness::new(settings, AMBIENT);
+        harness.camera =
+            CameraData::look_at(Vec3::new(0.0, 3.0, 4.0), Vec3::new(0.0, 0.0, -0.5), Vec3::Y, FOV, 1.0, 0.05);
+        harness.time = 12.5;
+        harness.sea = sea;
+        let material = harness.material(document);
+        harness.lake(&lake, Some(material));
+        harness.settle(2)
+    };
+    let flat = draw(&flat_document, 1.0);
+    let calm = draw(&wavy_document, 0.0);
+    assert_eq!(calm.stats.water.waves, 0, "a calm sea sums none");
+    assert!(calm.pixels == flat.pixels, "a calm sea draws as no waves");
+    let storm = draw(&wavy_document, 1.0);
+    assert_eq!(storm.stats.water.waves, 3, "the tier's three of four");
+    assert!(storm.stats.water.bound_pixels > calm.stats.water.bound_pixels, "the bounds grow by the waves");
+    let moved = storm.pixels.iter().zip(&calm.pixels).filter(|(a, b)| a != b).count();
+    assert!(moved > storm.pixels.len() / 4, "a storm moves the surface: {moved} pixels");
 }

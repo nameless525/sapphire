@@ -2,9 +2,13 @@
 // cooked mesh (`sapphire_zone::water::drawn`), drawn in the main pass after the transparent surfaces and before
 // the fog cards, blended over what the pass drew under it and writing no depth. The program is frame.wgsl,
 // materials.wgsl, lights.wgsl, ambient.wgsl, the probes' read and reflections.wgsl (the light, fog and probe
-// helpers it shares with the environment, called as they stand), then rings.wgsl (W7's ring include) and this
-// file.
+// helpers it shares with the environment, called as they stand), then rings.wgsl (W7's ring include), waves.wgsl
+// (H1a's waves) and this file.
 //
+// - **Waves** (M6 H1a): each cooked vertex moves by the body's waves at the frame's sea state (`waves.wgsl`,
+//   `WATER_WAVES` of them at most, the tier's), and each pixel bends by their slope at its rest point, which the
+//   vertex stage passes on; the CPU's twin (`sapphire_look::water::ResolvedWaves`) sums the same. A calm body sums
+//   none and draws as flat water did.
 // - **Depth:** the bed's, from the body's info texture (R, 0.1 m a step), and where the frame has a readable
 //   scene depth (`WATER_SCENE_DEPTH`: the desktops, whose temporal AA runs the scene prepass) the water's own
 //   thickness down to whatever the prepass holds behind it, if that's shallower: a rock, a pier's post, a
@@ -16,7 +20,7 @@
 //   to the shore in metres, which across a straight shore is linear in position whatever its direction, so the
 //   filtered value draws a diagonal river's banks (2 m texels on the desktops) straight, never stair-stepped.
 // - **Ripples:** a normal map read at two sizes scrolling two ways (`WATER_RIPPLE_LAYERS`, one on Mobile-Low), or
-//   with none bound, the renderer's own gradient noise; then H1a's wave slope (`water_wave_slope`) and the live
+//   with none bound, the renderer's own gradient noise; then the waves' slope (`water_wave_slope`) and the live
 //   rings' slopes (`rings.wgsl`).
 // - **Light:** the bands lit by the key light (its cascades' shadow, tinted) and the frame's ambient; the sun's
 //   highlight; **sparkles**, footprint-sized glints of the sun, one a world cell where its hash passes the
@@ -68,8 +72,10 @@ override WATER_RIPPLE_LAYERS: u32 = 2u;
 override WATER_SPARKLES: bool = false;
 // Whether the bed's band is drawn (the desktops).
 override WATER_BED_BAND: bool = false;
+// The most Gerstner waves summed, 0 to 4 (M6 H1a; `WaterSettings::waves`).
+override WATER_WAVES: u32 = 4u;
 
-// One body's uniforms (`water::GpuWaterBody`). 224 bytes.
+// One body's uniforms (`water::GpuWaterBody`). 416 bytes.
 struct WaterBody {
     params: WaterParams,
     // xy: the info texture's origin (x, z), metres; zw: one over its width and its height, metres.
@@ -105,16 +111,19 @@ struct WaterVaryings {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    // Where the point was at rest (world X and Z), which the waves' slope is read at.
+    @location(2) rest: vec2<f32>,
 }
 
-// H1a's waves: how far the rest surface's point `rest` moves at `time`, metres. None until H1a fills it.
+// The waves (M6 H1a): how far the rest surface's point `rest` moves at `time`, metres.
 fn water_displacement(rest: vec3<f32>, time: f32) -> vec3<f32> {
-    return vec3<f32>(0.0);
+    return waves_displacement(water_body.params.waves, WATER_WAVES, rest.xz, time);
 }
 
-// H1a's waves: the surface's slope (rise per metre along world X and Z) at `ground` at `time`. None until H1a.
-fn water_wave_slope(ground: vec2<f32>, time: f32) -> vec2<f32> {
-    return vec2<f32>(0.0);
+// The waves: the surface's slope (rise per metre along world X and Z) where the point at rest at `rest` has moved
+// to at `time`.
+fn water_wave_slope(rest: vec2<f32>, time: f32) -> vec2<f32> {
+    return waves_slope(water_body.params.waves, WATER_WAVES, rest, time);
 }
 
 @vertex
@@ -124,6 +133,7 @@ fn vs_water(vertex: WaterVertex) -> WaterVaryings {
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.world_position = world;
     out.uv = vertex.uv;
+    out.rest = vertex.position.xz;
     return out;
 }
 
@@ -278,7 +288,7 @@ fn water_fogged(color: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
     return result;
 }
 
-// The surface's slope at a pixel: the ripples, H1a's waves and the live rings.
+// The surface's slope at a pixel: the ripples, the waves and the live rings.
 fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec2<f32> {
     let params = water_body.params;
     var slope = water_ripple(in.uv, params.ripple_sizes.x, params.ripple_scroll.xy, 0u, uv_dx, uv_dy);
@@ -286,7 +296,7 @@ fn water_slope(in: WaterVaryings, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec2<f3
         slope += water_ripple(in.uv, params.ripple_sizes.y, params.ripple_scroll.zw, 1u, uv_dx, uv_dy);
     }
     slope *= params.surface.y;
-    slope += water_wave_slope(in.world_position.xz, frame.time.x);
+    slope += water_wave_slope(in.rest, frame.time.x);
     for (var ring = 0u; ring < ring_events(); ring++) {
         slope += ring_slope(ring, in.world_position.xz, frame.time.x);
     }

@@ -62,8 +62,8 @@ use std::path::Path;
 use bevy_reflect::TypePath;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{
-    DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, MaterialDocument, Terminator,
-    Translucency, Wind,
+    DetailNormal, DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, GerstnerWave,
+    MaterialDocument, Terminator, Translucency, WaterMaterial, Waves, Wind,
 };
 use sapphire_math::color::exact;
 use sapphire_reflect::Versioned;
@@ -399,6 +399,11 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         document_bytes(&grass_material(&nature.grass)),
         ImportSettings::Material(MaterialSettings::default()),
     ));
+    sources.push(Source::asset(
+        LAKE_MATERIAL,
+        document_bytes(&lake_material()),
+        ImportSettings::Material(MaterialSettings::default()),
+    ));
 
     // The areas' markers: a stone block at each one's middle, merged into its cell.
     sources.push(Source::uncooked(
@@ -467,7 +472,11 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         ambient: None,
         water: simulation::water()
             .into_iter()
-            .map(|body| WaterBody { probe: Some(body.name.clone()), ..body })
+            .map(|body| WaterBody {
+                probe: Some(body.name.clone()),
+                material: (body.name == "lake").then(|| asset_id(PART, LAKE_MATERIAL)),
+                ..body
+            })
             .collect(),
         rooms: Vec::new(),
         weather_plan: Some(ZoneWeatherPlan { states: WEATHER.to_owned(), ..nature.weather_plan.clone() }),
@@ -907,6 +916,36 @@ fn grass_material(grass: &Grass) -> FoliageMaterial {
         distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: 0.45 },
         ..FoliageMaterial::default()
     }
+}
+
+/// The lake's water material (M6 H1a), which the river and the frozen pond don't name.
+pub const LAKE_MATERIAL: &str = "water/lake.material.ron";
+
+/// The lake's look (M6 H1a): the renderer's own, with a storm's waves that the plan's sea share scales (the rain's
+/// 0.45 at dusk, so the walks see them), each 16 m or longer, four squares of every tier's mesh, so none aliases;
+/// between the vertices the drawn surface parts from the twin's by at most 4 cm at a storm on the desktops and 14 cm
+/// on the phones. Two detail normals carry the chop. The waves' timed probe (`water-waves`) draws the lake calm and
+/// at a storm's.
+fn lake_material() -> WaterMaterial {
+    let wave = |direction, wavelength, amplitude, steepness| GerstnerWave {
+        direction,
+        wavelength,
+        amplitude,
+        steepness,
+        speed: None,
+    };
+    let detail =
+        |direction, wavelength, amplitude| DetailNormal { direction, wavelength, amplitude, speed: None };
+    let waves = Waves {
+        gerstner: vec![
+            wave([1.0, 0.3], 24.0, 0.32, 0.7),
+            wave([0.4, 1.0], 20.0, 0.2, 0.7),
+            wave([-0.8, 1.0], 17.0, 0.12, 0.6),
+            wave([1.0, -0.5], 16.0, 0.06, 0.6),
+        ],
+        details: vec![detail([0.3, 1.0], 2.2, 0.015), detail([-1.0, 0.2], 1.4, 0.008)],
+    };
+    WaterMaterial { waves, ..WaterMaterial::default() }
 }
 
 /// A named area's marker, a stone block 2 m a side and 3 m tall in one slot, which its cell merges.

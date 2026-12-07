@@ -250,7 +250,11 @@ fn the_zone_brings_its_day_weather_and_probes() {
             "{}",
             body.name
         );
+        // The lake alone has waves (M6 H1a): its material, generated beside it; the river and the pond draw flat.
+        let material = (body.name == "lake").then(|| asset_id(PART, LAKE_MATERIAL));
+        assert_eq!(body.material, material, "{}", body.name);
     }
+    assert!(sources.contains_key(LAKE_MATERIAL));
 }
 
 #[test]

@@ -5053,6 +5053,34 @@
                        "--tier", "mobile-low"],
                 ci_seconds: (lavapipe: 3.6, warp: 8.6),
             ),
+            // The pond's waves (M6 H1a), its swell and the three waves across it moving the surface and bending the
+            // light, with its two detail normals' chop: on Desktop-High at a light sea's share (0.2, the snow preset's
+            // sea) and at a storm's, then the same on Mobile-Low (one ripple layer and the sky). The water garden has
+            // no weather plan, so `--sea` alone sets it. Metal only.
+            (
+                name: "water-waves-calm",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
+            ),
+            (
+                name: "water-waves-storm",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
+            ),
+            (
+                name: "water-waves-calm-mobile-low",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
+            ),
+            (
+                name: "water-waves-storm-mobile-low",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
+                       "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
+            ),
         ],
     ),
 )

@@ -989,7 +989,10 @@
             // a GPU family chooses between. The fight that ships (`fight-ships`, by its exact arguments: its fog
             // cards draw in a render pass of their own after the main pass's on the prepass arms) and the tour, on
             // both desktops. `main_depth_prepass` must say every frame on the prepass arms and no frame on the
-            // others; the report names a mix. Read on `gpu main`, the GPU frame and `render`.
+            // others; the report names a mix. Read on `gpu main`, the GPU frame and `render`. F5b's kill line reads them
+            // with the stencil's own cost in (`gpu prepasses` pay for its clear and store): per desktop tier, `own`
+            // against `prepass`, p95. A tier's entry goes when `gpu main`'s fall, net of `gpu prepasses`' rise, is
+            // under 5% of `own`'s `gpu main` on both units, or when the GPU frame's p95 doesn't fall on either.
             (
                 name: "main-depth-stencil-fight",
                 about: "the fight that ships with the main pass's own depth against the prepass's and its stencil, runs on and off",
@@ -1008,7 +1011,7 @@
                     (name: "prepass-runs", args: ["--main-depth", "prepass", "--draw-runs", "every-opaque"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
-                settles: ["F5"],
+                settles: ["F5", "F5b"],
             ),
             (
                 name: "main-depth-stencil-tour",
@@ -1027,7 +1030,7 @@
                     (name: "prepass-runs", args: ["--main-depth", "prepass", "--draw-runs", "every-opaque"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
-                settles: ["F5"],
+                settles: ["F5", "F5b"],
             ),
             // J1b: the Low tiers' worst secondary-motion frame, `fight-springs-entry`'s fight with the clothes'
             // clearance spread as every tier ships it (`shipped`: by measured costs, a cut's interval at a cut's

@@ -3,7 +3,7 @@
 // with the sun's glint painted in three warm steps.
 (
     type: "sapphire::render::WaterMaterial",
-    version: 1,
+    version: 2,
     data: (
         bands: (
             bed: (0.45, 0.75, 0.62),
@@ -20,5 +20,23 @@
         reflection: 0.6,
         sparkles: (size: 0.12, threshold: 0.8, intensity: 6.0),
         highlight: (color: (1.0, 0.96, 0.86), intensity: 2.0, size: 1.6, steps: 3),
+        // A storm's waves (M6 H1a), which the weather's sea share scales: flat in calm weather. A swell from the west
+        // and three waves across it, each 16 m or longer: four squares of every tier's mesh (2 m on the desktops, 4 m
+        // on the phones), so none aliases. The mesh is linear between its vertices, so the drawn surface parts from
+        // the twin's between them, by at most 2 cm at a storm on the desktops and 7 cm on the phones (an eighth of
+        // the square's side squared times the sum of A·k²). The chop is two detail normals, which bend the light and
+        // move nothing.
+        waves: (
+            gerstner: [
+                (direction: (1.0, 0.35), wavelength: 22.0, amplitude: 0.14, steepness: 0.9),
+                (direction: (0.5, 1.0), wavelength: 19.0, amplitude: 0.1, steepness: 0.9),
+                (direction: (-0.7, 1.0), wavelength: 17.0, amplitude: 0.06, steepness: 0.8),
+                (direction: (1.0, -0.4), wavelength: 16.0, amplitude: 0.04, steepness: 0.8),
+            ],
+            details: [
+                (direction: (0.2, 1.0), wavelength: 1.6, amplitude: 0.014),
+                (direction: (-1.0, 0.3), wavelength: 0.9, amplitude: 0.008),
+            ],
+        ),
     ),
 )

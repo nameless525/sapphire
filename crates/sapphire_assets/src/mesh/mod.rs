@@ -168,9 +168,9 @@ impl Versioned for Mesh {
 
 // Meshes embed generated materials, so a new material block layout or packing is a new mesh
 // format too, unless it can't change a block an importer generates (`Material::VERSION` 13; 14, M6 W3b's water
-// family, and 15, M6 W13a's terrain family, change none).
+// family, 15, M6 W13a's terrain family, and 16, M6 H1a's water waves, change none).
 const _: () = assert!(
-    Mesh::VERSION == 17 && Material::VERSION == 15,
+    Mesh::VERSION == 17 && Material::VERSION == 16,
     "Material::VERSION changed: bump Mesh::VERSION with it, then update this pair"
 );
 

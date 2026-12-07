@@ -379,7 +379,7 @@ fn swizzles_pack_two_slots_to_a_word() {
 #[test]
 fn gpu_blocks_have_their_documented_sizes() {
     let sizes = MaterialFamily::ALL.map(MaterialFamily::params_size);
-    assert_eq!(sizes, [1872, 144, 160, 96, 80, 176, 160]);
+    assert_eq!(sizes, [1872, 144, 160, 96, 80, 368, 160]);
     assert!(sizes.iter().all(|size| size % 16 == 0), "WGSL storage arrays stride by 16");
     assert_eq!(size_of::<AnimeCharacterRegion>(), 96);
     for family in MaterialFamily::ALL {
@@ -1372,4 +1372,68 @@ fn a_water_material_out_of_its_ranges_is_refused_by_field() {
     // A document reads back by its type's name.
     let text = to_ron(&WaterMaterial::default()).unwrap();
     assert!(matches!(AnyMaterialDocument::from_ron(&text), Ok(AnyMaterialDocument::Water(_))));
+}
+
+/// A water material's waves (M6 H1a): packed through the wave model at a storm's share, refused by their field and
+/// the number that broke the rule, flat where it names none, and a version 1 document reads as it was, flat.
+#[test]
+fn a_water_materials_waves_pack_and_are_refused_by_field_with_their_number() {
+    let swell =
+        GerstnerWave { direction: [1.0, 1.0], wavelength: 10.0, amplitude: 0.3, steepness: 0.8, speed: None };
+    let ripple = DetailNormal { direction: [0.0, 1.0], wavelength: 0.8, amplitude: 0.01, speed: None };
+    let material = WaterMaterial {
+        waves: Waves {
+            gerstner: vec![swell, GerstnerWave { wavelength: 5.0, ..swell }],
+            details: vec![ripple],
+        },
+        ..WaterMaterial::default()
+    };
+    let cooked = Material::from_document(&material, &[Swizzle::IDENTITY; 2]).unwrap();
+    assert_eq!(cooked.params.len(), 368);
+    let params: WaterParams = bytemuck::pod_read_unaligned(&cooked.params);
+    assert_eq!(params.waves, material.waves.set().unwrap().resolve());
+    assert_eq!(params.waves.live[..2], [2, 1]);
+    assert!((params.waves.max_amplitude() - 0.6).abs() < 1e-6);
+    assert!(WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]).waves.is_flat(), "none is flat");
+    let refused = |gerstner: Vec<GerstnerWave>| match (WaterMaterial {
+        waves: Waves { gerstner, details: vec![] },
+        ..WaterMaterial::default()
+    })
+    .validate()
+    {
+        Err(MaterialError::OutOfRange { field, value, .. }) => (field, value),
+        other => panic!("{other:?}"),
+    };
+    let refused_none = |gerstner: Vec<GerstnerWave>| {
+        (WaterMaterial { waves: Waves { gerstner, details: vec![] }, ..WaterMaterial::default() })
+            .validate()
+            .is_ok()
+    };
+    // Four at k A = 2π × 0.3 / 6 and full steepness, about 1.26, fold.
+    let steep = GerstnerWave { steepness: 1.0, wavelength: 6.0, ..swell };
+    assert!(refused_none(vec![steep; 3]), "three of them don't");
+    let (field, value) = refused(vec![steep; 4]);
+    assert_eq!(field, "waves.gerstner");
+    assert!((value - 4.0 * std::f32::consts::TAU * 0.05).abs() < 1e-5, "{value}");
+    assert_eq!(
+        refused(vec![swell, GerstnerWave { wavelength: 2.0, ..swell }]),
+        ("waves.gerstner[1].amplitude".into(), 0.3)
+    );
+    assert_eq!(
+        refused(vec![GerstnerWave { wavelength: 30.0, amplitude: 0.4, ..swell }]).0,
+        "waves.gerstner[0].amplitude"
+    );
+    let error = refused(vec![swell; 5]);
+    assert_eq!(error, ("waves.gerstner".into(), 5.0));
+    let bad_detail = WaterMaterial {
+        waves: Waves { gerstner: vec![], details: vec![DetailNormal { wavelength: -1.0, ..ripple }] },
+        ..WaterMaterial::default()
+    };
+    let message = bad_detail.validate().unwrap_err().to_string();
+    assert!(message.starts_with("`waves.details[0].wavelength` "), "{message}");
+    // Version 1, before waves: the same look, flat.
+    let text = to_ron(&WaterMaterial::default()).unwrap().replace("version: 2", "version: 1");
+    assert!(text.contains("version: 1"), "{text}");
+    let Ok(AnyMaterialDocument::Water(read)) = AnyMaterialDocument::from_ron(&text) else { panic!("{text}") };
+    assert_eq!(read, WaterMaterial::default());
 }

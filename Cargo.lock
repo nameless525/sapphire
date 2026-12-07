@@ -4264,6 +4264,7 @@ dependencies = [
  "sapphire_core",
  "sapphire_dialogue",
  "sapphire_jobs",
+ "sapphire_look",
  "sapphire_math",
  "sapphire_moves",
  "sapphire_navmesh",

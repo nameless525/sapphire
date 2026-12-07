@@ -10,7 +10,7 @@
 //! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 160 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
 //! | Sky | [`SkyMaterial`] | [`SkyParams`], 96 B | moon, stars, Milky Way, clouds, cirrus, nebula | the sky (W2), which reads the block on the CPU |
 //! | Fog card | [`FogCardMaterial`] | [`FogCardParams`], 80 B | map | the fog card shader (M1 W3), on meshes |
-//! | Water | [`WaterMaterial`] | [`WaterParams`], 176 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
+//! | Water | [`WaterMaterial`] | [`WaterParams`], 368 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
 //!
 //! Each document is a `Versioned` type with a stable name under `sapphire::render`
 //! (`(type: "sapphire::render::AnimeCharacterMaterial", version: 2, data: (...))`), registered
@@ -119,8 +119,8 @@ pub use self::foliage::{FoliageGradient, FoliageMaterial, FoliageParams, Translu
 pub use self::sky::{CloudLayer, CloudShading, Disc, Moon, SkyMaterial, SkyParams, Stars};
 pub use self::terrain::{TERRAIN_LAYERS, TerrainLayerLook, TerrainMaterial, TerrainParams};
 pub use self::water::{
-    DepthBands, FOAM_BANK, Foam, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS, Ripples, Sparkles,
-    WaterMaterial, WaterParams, band_color, depth_alpha, foam_cover,
+    DepthBands, DetailNormal, FOAM_BANK, Foam, GerstnerWave, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS,
+    Ripples, Sparkles, WaterMaterial, WaterParams, Waves, band_color, depth_alpha, foam_cover,
 };
 use crate::AssetId;
 use crate::texture::Swizzle;
@@ -379,10 +379,12 @@ pub struct Material {
 }
 
 impl Versioned for Material {
-    /// 14: the water family (M6 W3b, [`MaterialFamily::Water`]), a sixth value of the archived family; no block
-    /// an importer generates changes, so meshes keep version 17.
+    /// 16: the water family's waves (M6 H1a, [`WaterParams::waves`]): its block grows by the resolved wave set, 192
+    /// bytes; no block an importer generates changes, so meshes keep version 17.
     /// 15: the terrain family (M6 W13a), a block of each layer's colour and no texture slots; no block an
     /// importer generates changes, so meshes keep their version.
+    /// 14: the water family (M6 W3b, [`MaterialFamily::Water`]), a sixth value of the archived family; no block
+    /// an importer generates changes, so meshes keep version 17.
     /// 13: the anime character family's regions carry their control values (M6 K4): a vector a
     /// region after the dissolve's (the highlight's mask, the shadow bias, the highlight's
     /// threshold), which the shader reads without a control map and the cook fills where it folds
@@ -415,7 +417,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 15;
+    const VERSION: u32 = 16;
 }
 
 /// What one texture slot binds.
@@ -454,6 +456,10 @@ pub enum MaterialError {
     /// convention of a field's path in backticks first (M6 T6), so a problem lands on its field.
     #[error("`{field}` {reason}")]
     Invalid { field: String, reason: &'static str },
+    /// A field out of its range, as [`Self::Invalid`], with the number that broke the rule (a water material's
+    /// waves, M6 H1a: an amplitude, or the waves' sum that would fold them).
+    #[error("`{field}` {reason} ({value})")]
+    OutOfRange { field: String, reason: &'static str, value: f32 },
     #[error("the {family} family has {expected} texture slots, not {found}")]
     SlotCount { family: MaterialFamily, expected: usize, found: usize },
     #[error("the {family} family's GPU block is {expected} bytes, not {found}")]

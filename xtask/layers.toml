@@ -211,6 +211,9 @@ edges = [
     ["sapphire_assets", "sapphire_reflect"],
     # Packs hold move sets, checked as the simulation reads them.
     ["sapphire_assets", "sapphire_moves"],
+    # A water material's waves are validated and resolved by the one wave model (M6 H1a), which depends on L0
+    # alone.
+    ["sapphire_assets", "sapphire_look"],
     # Baked tables are cooked the same way.
     ["sapphire_moves", "sapphire_serialize"],
     ["sapphire_moves", "sapphire_reflect"],

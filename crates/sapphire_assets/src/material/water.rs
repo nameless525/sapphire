@@ -9,17 +9,23 @@
 //! body's **reflection probe, or the sky**. Its depth is the scene's where the frame has a readable depth, and the
 //! info texture's cooked bed depth everywhere.
 //!
+//! **Waves** (M6 H1a, [`WaterMaterial::waves`]): at most four Gerstner waves and two detail normals, a storm's,
+//! validated and resolved by the one wave model (`sapphire_look::water`) into [`WaterParams::waves`]; the
+//! renderer scales them by the frame's sea share before the shader reads them, and the stage's twin by the same.
+//! None is flat water at any share.
+//!
 //! The renderer reads the block on the CPU, one body at a time, and folds it into the body's own uniforms, as
 //! the sky does its family's: the family's GPU buffer is never bound. A body naming no material draws with the
 //! renderer's own, [`WaterMaterial::default`].
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use sapphire_reflect::Versioned;
+use sapphire_look::water::{self as model, ResolvedWaves, WaveSet};
+use sapphire_reflect::{Decoder, VersionError, Versioned};
 use sapphire_serialize::ReflectDocument;
 use serde::{Deserialize, Serialize};
 
-use super::common::{bound_bits, color, gpu_block, invalid, non_negative, pack_swizzles, unit, whole_cycles};
+use super::common::{GpuBlock, bound_bits, color, invalid, non_negative, pack_swizzles, unit, whole_cycles};
 use super::{MaterialDocument, MaterialError, MaterialFamily, MaterialFlags, TextureSlot, TextureUsage};
 use crate::AssetId;
 use crate::texture::Swizzle;
@@ -27,7 +33,7 @@ use crate::texture::Swizzle;
 /// The most rows a ramp holds (`AnimeCharacterMaterial`'s ramps: 16), so the most a band row may be.
 pub const MAX_BAND_ROW: u32 = 15;
 
-/// A water material, as a document (`sapphire::render::WaterMaterial`, version 1). Colours are linear.
+/// A water material, as a document (`sapphire::render::WaterMaterial`, version 2). Colours are linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[reflect(Document)]
@@ -58,10 +64,113 @@ pub struct WaterMaterial {
     pub sparkles: Sparkles,
     /// The sun's glint on the surface, painted: its colour, strength and size, and the bands it steps in.
     pub highlight: Highlight,
+    /// The surface's waves at a storm's sea share (M6 H1a), which the weather's share scales: none is flat water.
+    pub waves: Waves,
 }
 
 impl Versioned for WaterMaterial {
-    const VERSION: u32 = 1;
+    /// 1: M6 W3b. 2: M6 H1a's [`WaterMaterial::waves`], which a version 1 document leaves out: it reads as it is,
+    /// flat, every other field as it was.
+    const VERSION: u32 = 2;
+
+    fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
+        match version {
+            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            found => Err(VersionError::TooOld { found, oldest: 1 }),
+        }
+    }
+}
+
+/// A water material's waves ([`WaterMaterial::waves`]), a storm's: at most four Gerstner waves, the first drawn
+/// first where a tier draws fewer, and at most two detail normals. Their rules are the wave model's
+/// (`sapphire_look::water::WaveSet::new`): no amplitude past a fourteenth of its wavelength or 0.35 m, and the
+/// Gerstner waves' `steepness × 2π / wavelength × amplitude` adding to at most 1, so no crest folds over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default)]
+pub struct Waves {
+    pub gerstner: Vec<GerstnerWave>,
+    pub details: Vec<DetailNormal>,
+}
+
+/// One Gerstner wave ([`Waves::gerstner`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default)]
+pub struct GerstnerWave {
+    /// The way it travels, (x, z) in the zone: any length but zero.
+    pub direction: [f32; 2],
+    /// Crest to crest, metres.
+    pub wavelength: f32,
+    /// How far it rises over rest at a storm's share, metres.
+    pub amplitude: f32,
+    /// How sharp its crests are, 0 (a sine) to 1.
+    pub steepness: f32,
+    /// How fast it travels, metres a second: none for the deep-water speed for its length, `√(9.81 λ / 2π)`.
+    pub speed: Option<f32>,
+}
+
+impl Default for GerstnerWave {
+    fn default() -> Self {
+        Self { direction: [1.0, 0.0], wavelength: 8.0, amplitude: 0.1, steepness: 0.5, speed: None }
+    }
+}
+
+/// One detail normal ([`Waves::details`]): a short wave that bends the surface's normal and moves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default)]
+pub struct DetailNormal {
+    /// The way it travels, (x, z) in the zone: any length but zero.
+    pub direction: [f32; 2],
+    /// Crest to crest, metres.
+    pub wavelength: f32,
+    /// The height its slope is drawn from at a storm's share, metres.
+    pub amplitude: f32,
+    /// How fast it travels, metres a second: none for the deep-water speed for its length.
+    pub speed: Option<f32>,
+}
+
+impl Default for DetailNormal {
+    fn default() -> Self {
+        Self { direction: [1.0, 0.0], wavelength: 1.0, amplitude: 0.01, speed: None }
+    }
+}
+
+impl Waves {
+    /// The waves checked by the wave model, or the field that breaks a rule (its path under `waves`) and the number
+    /// that broke it.
+    pub fn set(&self) -> Result<WaveSet, MaterialError> {
+        let waves: Vec<model::Wave> = self
+            .gerstner
+            .iter()
+            .map(|wave| model::Wave {
+                direction: wave.direction,
+                wavelength: wave.wavelength,
+                amplitude: wave.amplitude,
+                steepness: wave.steepness,
+                speed: wave.speed,
+            })
+            .collect();
+        let details: Vec<model::DetailNormal> = self
+            .details
+            .iter()
+            .map(|detail| model::DetailNormal {
+                direction: detail.direction,
+                wavelength: detail.wavelength,
+                amplitude: detail.amplitude,
+                speed: detail.speed,
+            })
+            .collect();
+        WaveSet::new(&waves, &details).map_err(|error| {
+            // The model names its lists `waves` and `details`; the document names the Gerstner waves `gerstner`.
+            let field = match error.field.strip_prefix("waves") {
+                Some(rest) => format!("waves.gerstner{rest}"),
+                None => format!("waves.{}", error.field),
+            };
+            MaterialError::OutOfRange { field, reason: error.reason, value: error.value }
+        })
+    }
 }
 
 impl Default for WaterMaterial {
@@ -83,6 +192,7 @@ impl Default for WaterMaterial {
             reflection: 1.0,
             sparkles: Sparkles::default(),
             highlight: Highlight::default(),
+            waves: Waves::default(),
         }
     }
 }
@@ -206,7 +316,7 @@ impl Default for Sparkles {
     }
 }
 
-/// The water family's GPU block (WGSL `WaterParams`). 176 bytes.
+/// The water family's GPU block (WGSL `WaterParams`). 368 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct WaterParams {
@@ -232,9 +342,43 @@ pub struct WaterParams {
     pub modes: [u32; 4],
     /// Each texture slot's swizzle code, two to a word.
     pub swizzles: [u32; 4],
+    /// The waves (M6 H1a): cooked at a storm's share; the renderer writes the frame's sea state over them
+    /// (`sapphire_look::water::SeaState`) before the shader reads them.
+    pub waves: ResolvedWaves,
 }
 
-gpu_block!(WaterParams { bed, middle, deep, depths, foam, surface, ripple_sizes, ripple_scroll, sparkles });
+impl WaterParams {
+    /// The block in a water material's cooked bytes (`ArchivedMaterial::params`), or `None` if they're short:
+    /// what the renderer uploads, and the waves the stage's twin samples (M6 H1a).
+    #[must_use]
+    pub fn from_block(block: &[u8]) -> Option<Self> {
+        block.get(..size_of::<Self>()).map(bytemuck::pod_read_unaligned)
+    }
+}
+
+impl GpuBlock for WaterParams {
+    fn is_finite(&self) -> bool {
+        let waves = &self.waves;
+        let vectors = [self.bed, self.middle, self.deep, self.depths, self.foam, self.surface];
+        let more = [self.ripple_sizes, self.ripple_scroll, self.sparkles, waves.detail_slope];
+        vectors
+            .iter()
+            .chain(&more)
+            .chain(&waves.travel)
+            .chain(&waves.shape)
+            .chain(&waves.detail_travel)
+            .flatten()
+            .all(|value| value.is_finite())
+    }
+
+    fn modes(&self) -> [u32; 4] {
+        self.modes
+    }
+
+    fn swizzles(&self) -> [u32; 4] {
+        self.swizzles
+    }
+}
 
 impl WaterMaterial {
     pub const BAND_MAP: usize = 0;
@@ -265,6 +409,8 @@ impl WaterMaterial {
             sparkles: [self.sparkles.size, self.sparkles.threshold, self.sparkles.intensity, 0.0],
             modes: [bound_bits(&self.textures()), unorm8(self.highlight.color), 0, 0],
             swizzles: pack_swizzles(swizzles),
+            // Validated before packing: a set the model refuses packs flat.
+            waves: self.waves.set().map(|set| set.resolve()).unwrap_or_default(),
         }
     }
 }
@@ -330,6 +476,7 @@ impl MaterialDocument for WaterMaterial {
         if self.highlight.steps > MAX_HIGHLIGHT_STEPS {
             return Err(invalid("highlight.steps", "must be 0 to 8"));
         }
+        self.waves.set()?;
         Ok(())
     }
 

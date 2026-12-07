@@ -40,7 +40,7 @@
 //!
 //! The character (pixiv's VRM sample, A6) brings its own textures, extracted byte for byte under
 //! `content/third_party/`; its look-dev materials, ramps, face map and masks are in `character/`.
-//! Five of its maps are made here:
+//! Six of its maps are made here:
 //!
 //! | File (in `character/`) | What |
 //! |---|---|
@@ -49,7 +49,9 @@
 //! | `face/face_mask.png` | C3's face mask ([`face_mask_png`]): a nose line and a highlight on the nose's tip, painted in code on the model's face UVs (X1 part 2c) |
 //! | `face/face_expression.png` | C3's expression map ([`face_expression_png`]): a blush over each cheek and the nose's bridge (X1 part 2c) |
 //! | `neck_shadow.png` | The shadow under the chin ([`neck_shadow_png`]), the shadow bias of the body's ILM map (`body.ilm.ron`), measured from the model's face and body meshes (X1 part 2c) |
+//! | `eye_atlas.png` | The shapes the character's expressions swap into its irises ([`eye_atlas`], M6 A21): a heart, a star, a spiral and a pinpoint, a placeholder painted in code |
 
+pub mod eye_atlas;
 pub mod mountains;
 pub mod sky_maps;
 
@@ -178,6 +180,7 @@ pub fn content_files() -> Vec<Output> {
     generated.push(Output::new(format!("{SKY_DIR}/nebula.png"), sky_maps::nebula_png));
     generated.push(Output::new(FACE_MASK, face_mask_png));
     generated.push(Output::new(FACE_EXPRESSION, face_expression_png));
+    generated.push(Output::new(eye_atlas::EYE_ATLAS, eye_atlas::eye_atlas_png));
     generated.extend(mountains::files());
     generated
 }

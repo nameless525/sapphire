@@ -142,6 +142,10 @@ impl CookPlan {
     /// runs it, with the pipeline at `pipeline`, or where that command builds it if none is named
     /// (`<repository>/target/tools/sapphire_pipeline`). `Err` says why there's none.
     pub fn for_cook(packs: &Path, pipeline: Option<&Path>) -> Result<Self, String> {
+        // Absolute, so the repository is a folder even when `--content` is `target/content/<cook>` from it: its
+        // parents would end at an empty path, which the pipeline can't read as `--code`.
+        let packs =
+            &std::path::absolute(packs).map_err(|error| format!("the packs {}: {error}", packs.display()))?;
         let cook = packs.file_name().and_then(|name| name.to_str()).unwrap_or_default();
         let (target, editor) = match cook {
             "desktop" => ("desktop", false),
@@ -834,6 +838,18 @@ mod tests {
             assert!(CookPlan::for_cook(&dir.join(wrong), None).is_err(), "{wrong}");
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `--content target/content/editor`, as the editor is run from the repository: the code is the repository
+    /// as a folder, never the empty path that ends a relative path's parents (M6 T21).
+    #[test]
+    fn a_relative_plan_names_the_repository_as_a_folder() {
+        // Tests run in the crate's folder, two below the repository.
+        let plan = CookPlan::for_cook(Path::new("../../target/content/editor"), None).expect("a plan");
+        let code = plan.code.clone().expect("the code");
+        assert!(code.is_absolute(), "{}", code.display());
+        assert!(code.join("content").is_dir(), "{}", code.display());
+        assert!(plan.source.is_absolute() && plan.packs.is_absolute(), "{plan:?}");
     }
 
     #[test]

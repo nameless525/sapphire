@@ -984,6 +984,7 @@ mod draw;
 mod environment;
 pub mod fog;
 pub mod foliage;
+pub mod foliage_field;
 mod frame;
 mod gpu_types;
 pub mod graph;
@@ -1041,6 +1042,7 @@ pub use draw::{DrawRuns, RunStats};
 pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
 pub use fog::FogStats;
 pub use foliage::{FoliageSettings, LocalAir};
+pub use foliage_field::{FieldChunk, FieldError, FieldInstance, FieldKind, FieldSettings, FieldStats};
 pub use frame::{
     CameraData, CellPart, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, FaceExpression,
     FramePacket, FramePacketRing, HeadBasis, InsetCutIn, InsetView, InstanceDeltas, InstanceId, LightKind,

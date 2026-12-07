@@ -127,12 +127,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AmbientOcclusion, CharacterSwitches, CullingMode, CullingThresholds, DepthOfFieldSettings,
-    DistortionResolution, DrawRuns, EnvironmentSettings, FoliageSettings, GtaoSettings, HalfPrecision,
-    InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS, MAX_LIGHTS,
-    MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
+    DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings, FoliageSettings, GtaoSettings,
+    HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS,
+    MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
     ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WaterSettings,
-    WindSettings,
-    renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -305,6 +304,10 @@ pub struct QualityTier {
     /// The water surface's tier (M6 W3b, [`RenderSettings::water`]). A table without it gets the desktops'.
     #[serde(default)]
     pub water: WaterSettings,
+    /// The foliage field's level distances and draw cap (M6 G2a,
+    /// [`RenderSettings::foliage_field`]). A table without it gets the desktops'.
+    #[serde(default)]
+    pub foliage_field: FieldSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -592,6 +595,7 @@ impl QualityTier {
             wind: self.wind,
             precipitation: self.precipitation,
             water: self.water,
+            foliage_field: self.foliage_field,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -708,6 +712,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.water.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.foliage_field.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

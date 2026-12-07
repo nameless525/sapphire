@@ -109,20 +109,47 @@ impl SlotCaster {
 /// frame's far and kept instances, and the least size in a cascade's texels (0 for none); and what
 /// it chooses their levels of detail by (M5 D4): the frame's settings, and what draws level 0
 /// alone ([`Culled::whole`]); and a scale debug view's cull pose (M5 X1), which the cascades fit
-/// and cull by in the main view's camera's place.
+/// and cull by in the main view's camera's place; and what the foliage field casts (M6 G2a).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CasterCull<'a> {
     pub culled: Culled<'a>,
     pub least_texels: f32,
     pub levels: LevelSettings,
     pub pose: Option<&'a CameraData>,
+    pub field: FieldCasters,
 }
 
 impl CasterCull<'_> {
     /// No culling beyond the cascades' volumes, and every caster at level 0.
     #[cfg(test)]
-    pub(crate) const NONE: CasterCull<'static> =
-        CasterCull { culled: Culled::NONE, least_texels: 0.0, levels: LevelSettings::ON, pose: None };
+    pub(crate) const NONE: CasterCull<'static> = CasterCull {
+        culled: Culled::NONE,
+        least_texels: 0.0,
+        levels: LevelSettings::ON,
+        pose: None,
+        field: FieldCasters::NONE,
+    };
+}
+
+/// What the foliage field (M6 G2a) casts into the cascades, whose plants hold no instance slot:
+/// the field culls them for each cascade drawn after the plan, so the plan keeps its maps by these
+/// alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FieldCasters {
+    /// It has plants placed of a kind that casts, which any cascade may hold: none is skipped as
+    /// empty.
+    pub placed: bool,
+    /// Some of them move in the frame's wind: with a cache that keeps, the fresh cascades are drawn
+    /// every frame, as for a windy instance.
+    pub windy: bool,
+    /// The cascades whose field casters changed level since the field last listed them (all of
+    /// them, as the field can't tell which cascades a kept map holds a chunk in): they are stale.
+    pub changed: u8,
+}
+
+impl FieldCasters {
+    /// No field.
+    pub(crate) const NONE: FieldCasters = FieldCasters { placed: false, windy: false, changed: 0 };
 }
 
 /// Whether an instance slot is a character this frame (it has an entry in the character
@@ -296,12 +323,13 @@ impl ShadowPlan {
         } else {
             self.plan_cascades(settings, camera, light);
         }
+        let field = cull.field;
         self.classify(characters, slots, (meshes, wind_margin), settings, camera, light, cull, capsules);
         if keeps {
-            self.choose_kept_cascades(settings, slots);
+            self.choose_kept_cascades(settings, slots, field);
         }
         self.receive(settings, light);
-        self.skip_empty(list);
+        self.skip_empty(list, field.placed);
         if keeps {
             self.settle_kept_cascades(slots);
         }
@@ -573,8 +601,15 @@ impl ShadowPlan {
     /// With a cache that keeps (M5 D8), once the casters are classified: marks each cascade's map
     /// stale whose casters changed since it drew (one came or left, changed level, or changes its
     /// depth by itself), and draws, beside the cascades refitted, the fresh ones and the cached one
-    /// whose turn it is that are stale.
-    fn choose_kept_cascades(&mut self, settings: &ShadowSettings, slots: &InstanceSlots) {
+    /// whose turn it is that are stale. The foliage field's casters (M6 G2a) count as a windy
+    /// instance in every fresh cascade while they move in the wind, and change every cascade when
+    /// one changes level.
+    fn choose_kept_cascades(
+        &mut self,
+        settings: &ShadowSettings,
+        slots: &InstanceSlots,
+        field: FieldCasters,
+    ) {
         let cascades = settings.cascades as usize;
         let fresh = cascades - settings.cached_cascades as usize;
         let period = u64::from(settings.cached_cascades).max(2);
@@ -582,7 +617,7 @@ impl ShadowPlan {
         let turn = self.turn.wrapping_sub(1);
         let fresh_mask = (1u8 << fresh) - 1;
         self.kept.resize(slots.len(), KeptCaster::default());
-        let mut changed = 0u8;
+        let mut changed = field.changed | if field.windy { fresh_mask } else { 0 };
         // What the maps held of an instance that left, and of one that came or changed mesh, in
         // its slot (whatever they held of the slot's last instance included).
         for &slot in slots.freed() {
@@ -962,10 +997,12 @@ impl ShadowPlan {
     /// Leaves out the cascades picked this frame that nothing casts into while their maps hold
     /// nothing already: an empty map reads the same under any fit, so the new fit is kept as if
     /// it had been drawn. The others remember whether they hold anything.
-    fn skip_empty(&mut self, list: &DrawList) {
+    fn skip_empty(&mut self, list: &DrawList, field_placed: bool) {
         // Slot bounds remain conservative, but only slots in the depth command stream can
-        // populate a map. Transparent-only and disowned instances cast no depth.
-        let mut cast = 0u8;
+        // populate a map. Transparent-only and disowned instances cast no depth. The foliage
+        // field's casting plants (M6 G2a), which the field culls after the plan, may be in any.
+        let mut cast = if field_placed { u8::MAX } else { 0 };
+
         let mut include = |slot: u32| {
             cast |= self.casters.get(slot as usize).map_or(0, |caster| caster.cascades);
         };
@@ -2917,6 +2954,7 @@ mod tests {
                 least_texels: 0.0,
                 levels: LevelSettings::ON,
                 pose: None,
+                field: FieldCasters::NONE,
             };
             plan.update(
                 &SETTINGS,
@@ -2980,7 +3018,13 @@ mod tests {
         culled[1] = crate::view_cull::SlotCull::whole();
         let plan_with = |meshes: &[MeshRecord], levels: LevelSettings| {
             let mut plan = ShadowPlan::default();
-            let cull = CasterCull { culled: Culled::new(&culled), least_texels: 0.0, levels, pose: None };
+            let cull = CasterCull {
+                culled: Culled::new(&culled),
+                least_texels: 0.0,
+                levels,
+                pose: None,
+                field: FieldCasters::NONE,
+            };
             let table = characters.table();
             plan.update(
                 &SETTINGS,

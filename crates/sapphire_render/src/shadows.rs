@@ -321,6 +321,7 @@ use crate::buffer;
 use crate::characters::{CharacterTable, GpuCharacter, GpuReceived};
 use crate::counts::{Counted, PassCounters};
 use crate::draw::{CasterTests, DrawSet, MeshDraws, Walk};
+use crate::foliage_field::{FieldView, FoliageField};
 use crate::gpu_types::ViewUniforms;
 use crate::graph::FrameGraph;
 use crate::mesh_pool::MeshRecord;
@@ -1483,6 +1484,13 @@ impl Shadows {
         self.plan.kept()
     }
 
+    /// The fits of the cascades drawn this frame (none while the plan draws nothing): what the
+    /// foliage field (M6 G2a) tests its chunks against, a held cascade keeping the field's casters it
+    /// was drawn with.
+    pub(crate) fn drawn_fits(&self) -> [Option<fit::CascadeFit>; MAX_CASCADES] {
+        if self.pipelines.is_none() || !self.plan.active { [None; MAX_CASCADES] } else { self.plan.drawn }
+    }
+
     /// The view of cascade `index` (below [`MAX_CASCADES`]), of character map `index −
     /// MAX_CASCADES` (below [`SPOT_VIEW`]), or of spot tile `index − SPOT_VIEW`, among the shadows'
     /// views.
@@ -1535,6 +1543,8 @@ impl Shadows {
                 draws.count_left_out();
                 // The cascade's list holds its casters alone.
                 draw_casters(&mut pass, pipelines, casters, &draws);
+                // Then the foliage field's (M6 G2a), which it culled for this cascade.
+                casters.field.view(FieldView::Cascade(index)).record(&mut pass, None, &draws);
             });
         }
         if let Some(settings) = self.settings.filter(|_| !self.plan.maps.is_empty()) {
@@ -1665,6 +1675,8 @@ pub(crate) struct CasterBindings<'f> {
     pub foliage_group: &'f wgpu::BindGroup,
     /// The mesh pipelines, which hold foliage's casters.
     pub mesh: &'f Pipelines,
+    /// The foliage field (M6 G2a), whose casters each cascade draws after the meshes'.
+    pub field: &'f FoliageField,
 }
 
 /// Draws the depth-writing surfaces of the casters the pass's list holds: static meshes per

@@ -42,6 +42,9 @@ use crate::draw::{
 use crate::environment::EnvironmentSettings;
 use crate::fog::{FogAdmission, FogCards, FogStats, GpuFog};
 use crate::foliage::{self, FoliageSettings, WindPush};
+use crate::foliage_field::{
+    FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldSettings, FieldStats, FieldView, FoliageField,
+};
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
 use crate::held::{HELD_CLEAR_PASS, Hold, HoldStats};
@@ -278,6 +281,9 @@ pub struct RenderSettings {
     /// Foliage's wind levels, alpha-to-coverage under MSAA and translucency (M1 W6, the
     /// [`foliage`] module).
     pub foliage: FoliageSettings,
+    /// The foliage field's levels and draw cap, and whether it draws (M6 G2a, the
+    /// [`foliage_field`](crate::foliage_field) module).
+    pub foliage_field: FieldSettings,
     /// How many of the wind field's volumes the tier's readers take (M6 Y1, the [`wind`](crate::wind)
     /// module): the GPU's loop is a pipeline constant every reader of the air takes.
     pub wind: WindSettings,
@@ -496,6 +502,7 @@ impl Default for RenderSettings {
             post_effects: PostEffectSettings::default(),
             post_variants: PostVariants::COMPOSITING,
             foliage: FoliageSettings::default(),
+            foliage_field: FieldSettings::default(),
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
             water: WaterSettings::default(),
@@ -545,6 +552,7 @@ impl RenderSettings {
         self.post_effects.validate()?;
         self.foliage.validate()?;
         self.water.validate()?;
+        self.foliage_field.validate()?;
         self.ambient_occlusion.validate()?;
         self.reflections.validate()?;
         self.inset.validate()?;
@@ -765,6 +773,8 @@ pub struct RenderStats {
     /// Foliage pipelines built (surface variants, and their scene prepass and shadow casters,
     /// across position formats), likewise.
     pub foliage_pipelines: u32,
+    /// The foliage field's (M6 G2a): what it holds, culls and draws, and its pipelines.
+    pub foliage_field: FieldStats,
     /// Instances in the persistent scene after the last prepared frame.
     pub instances: u32,
     /// Of [`Self::instances`], those in slots past the instance buffer's limit (a storage
@@ -1072,6 +1082,8 @@ pub struct Renderer {
     shadows: Box<Shadows>,
     /// The wind foliage sways in, this frame's and the last drawn one's.
     wind: GpuWind,
+    /// A zone's scattered plants (M6 G2a). Boxed: its lists and buffers are a renderer's to move.
+    field: Box<FoliageField>,
     /// The ambient probe grid, the reflection cube, GTAO and their passes (M1 W5).
     ambient: Box<Ambient>,
     meshes: MeshPool,
@@ -1469,6 +1481,7 @@ impl Renderer {
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
         let shelter = ShelterTexture::new(&device, gpu.queue());
+        let field = Box::new(FoliageField::new(&device, &layouts));
         let scene_bind_groups =
             create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind);
         let skinning = Skinning::new(&device);
@@ -1546,6 +1559,7 @@ impl Renderer {
             character_scratch: Vec::new(),
             shadows: Box::new(shadows),
             wind,
+            field,
             ambient,
             meshes,
             materials,
@@ -1803,6 +1817,40 @@ impl Renderer {
             self.update_pool_stats();
         }
         result
+    }
+
+    /// Sets the kinds of the foliage field (M6 G2a, the [`foliage_field`](crate::foliage_field)
+    /// module): the plants a zone's cells place, each a static foliage mesh uploaded already, in
+    /// the order its scatter sets number them. Takes every cell out, and builds the field's pipelines
+    /// for the kinds' meshes, on this thread (the zone's load): a zone without scatter sets none and
+    /// builds none. An empty list clears the field.
+    pub fn set_field_kinds(&mut self, kinds: &[FieldKind]) -> Result<(), FieldError> {
+        self.field.set_kinds(kinds, &self.meshes, self.materials.records())?;
+        self.shadows.forget_maps();
+        if self.settings.foliage_field.enabled && self.field.has_kinds() {
+            let (device, pipelines, meshes) = (&self.device, &self.pipelines, &self.meshes);
+            self.field.build_pipelines(device, pipelines, meshes);
+        }
+        Ok(())
+    }
+
+    /// Places a cell's plants in the foliage field (M6 G2a): `chunks`, each one kind's plants in one
+    /// chunk square, replacing what `cell` held. What a zone's cell activation calls with its cooked
+    /// scatter set's chunks (G2b's `place_scatter`). The plant buffer is written again on the next
+    /// frame, and the cascades drawn again on their turns.
+    pub fn place_field_cell(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<(), FieldError> {
+        self.field.place(cell, chunks)?;
+        self.shadows.forget_maps();
+        Ok(())
+    }
+
+    /// Takes a cell's plants out of the foliage field (M6 G2a); whether it held any.
+    pub fn remove_field_cell(&mut self, cell: [i32; 2]) -> bool {
+        let removed = self.field.remove(cell);
+        if removed {
+            self.shadows.forget_maps();
+        }
+        removed
     }
 
     /// Validates and uploads a cooked mesh, read in place ([`sapphire_assets::mesh::Mesh::read`]),
@@ -3458,6 +3506,8 @@ impl Renderer {
         let margin = |record: &MeshRecord| wind_margin(materials, record, &push);
         let least_texels =
             if self.settings.view_culling.thresholds() { self.settings.culling.least_texels } else { 0.0 };
+        // What the foliage field casts (M6 G2a), which the cascades keep their maps by.
+        let field = self.field.casters(self.settings.foliage_field.enabled, &self.meshes, &margin);
         self.shadows.prepare(
             packet,
             self.scene.slots(),
@@ -3470,6 +3520,7 @@ impl Renderer {
                 least_texels,
                 levels: self.level_settings(),
                 pose: pose.as_ref(),
+                field,
             },
             capsules,
         );
@@ -3477,6 +3528,7 @@ impl Renderer {
         if packet.main_view().is_some() {
             self.characters.receive(self.shadows.received());
         }
+        self.prepare_field(device, queue, packet, &push);
 
         // The interface's pipelines (the held frame's too, where it may hold) with its first quads. On a lost device
         // nothing draws.
@@ -4002,6 +4054,7 @@ impl Renderer {
             ref mut character_values_group,
             ref shadows,
             ref wind,
+            ref field,
             ref mut ambient,
             ref meshes,
             ref mut materials,
@@ -4157,6 +4210,8 @@ impl Renderer {
             list.has(Source::Deformed, variant)
                 || PositionFormat::ALL.into_iter().any(|format| list.has(Source::Static(format), variant))
         });
+        // The foliage field (M6 G2a) has no `Equal` twins: a frame that draws it keeps its own depth.
+        let uncut = uncut || field.draws_main();
         let main_depth =
             if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !uncut {
                 MainDepth::FromPrepass
@@ -4337,6 +4392,7 @@ impl Renderer {
             scene_group: &scene_bind_groups[0],
             foliage_group: &scene_bind_groups[foliage_group],
             mesh: pipelines,
+            field,
         };
         let (first, stride) = (FIRST_SHADOW_VIEW, view_stride);
         // The shadows cull by their plan, toward the light, not by the views' verdicts.
@@ -4487,6 +4543,12 @@ impl Renderer {
                     let foliage = MeshPass::FoliagePrepass;
                     scene_draws.draw_static(&mut pass, foliage, format, variant, DrawSet::Surfaces);
                 }
+            }
+            // The foliage field's plants (M6 G2a), displaced and cut out alike, on its own group 2.
+            let field_draws = field.view(FieldView::Prepass);
+            if !field_draws.is_empty() {
+                field_draws.record(&mut pass, Some(groups.frame.get(FrameGroup::World)), &scene_draws);
+                foliage_bound = true;
             }
             if foliage_bound {
                 pass.set_bind_group(0, characters, &[]);
@@ -4668,19 +4730,25 @@ impl Renderer {
                 sky_draw.draw(pass);
                 view_draws.counter.add(&PassCounts::fullscreen());
             };
-            // Ground decals over the opaque world, under outlines and everything after (M5 L7).
+            // The foliage field's plants (M6 G2a) after the opaque and alpha-tested surfaces, the
+            // world's frame group bound, then the ground decals over the opaque world, under outlines and
+            // everything after (M5 L7). Each binds its own groups 0 and 2; what follows binds its own again.
             let counter = &view_draws.counter;
-            let decals = vfx_decals.map(|decals| {
+            let field_draws = field.view(FieldView::Main);
+            let world = groups.frame.get(FrameGroup::World);
+            let after_surfaces = (vfx_decals.is_some() || !field_draws.is_empty()).then_some(
                 move |pass: &mut wgpu::RenderPass<'_>| {
-                    counter.add(&decals.draw(pass, groups.frame.get(FrameGroup::World)));
-                }
-            });
-            let decals = decals.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
+                    field_draws.record(pass, Some(world), &view_draws);
+                    if let Some(decals) = vfx_decals {
+                        counter.add(&decals.draw(pass, world));
+                    }
+                },
+            );
+            let decals = after_surfaces.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
             // The water binds its own groups 0, 2 and 3 and index buffer, then the view's again.
-            let water_frame = groups.frame.get(FrameGroup::World);
             let water = water_draw.as_ref().map(|draw| {
                 move |pass: &mut wgpu::RenderPass<'_>| {
-                    counter.add(&draw.draw(pass, water_frame));
+                    counter.add(&draw.draw(pass, world));
                     bind(pass);
                 }
             });
@@ -5232,6 +5300,37 @@ impl Renderer {
         }
     }
 
+    /// The foliage field's frame (M6 G2a): its pipelines where a shader edit or a tier change dropped
+    /// them, then its culling, levels and draws in the main view and each cascade drawn.
+    fn prepare_field(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packet: &FramePacket,
+        push: &WindPush,
+    ) {
+        let settings = self.settings.foliage_field;
+        if settings.enabled && self.field.has_kinds() {
+            let (pipelines, meshes) = (&self.pipelines, &self.meshes);
+            self.field.build_pipelines(device, pipelines, meshes);
+        }
+        let materials = &self.materials;
+        let margin = |record: &MeshRecord| wind_margin(materials, record, push);
+        let view = packet.main_view();
+        let inputs = FieldFrameInputs {
+            meshes: &self.meshes,
+            materials: self.materials.records(),
+            camera: view.map(|view| (&view.camera, self.stats.scene_size)),
+            cut: view.is_some_and(|view| view.cut),
+            settings,
+            margin: &margin,
+            cascades: self.shadows.drawn_fits(),
+            foliage_materials: self.materials.buffer(MaterialFamily::Foliage),
+            wind: self.wind.buffer(),
+        };
+        self.field.prepare(device, queue, &inputs);
+    }
+
     /// Counters from the last [`Self::prepare`] plus pool totals, and the last recorded scene
     /// size, sky cube faces and ambient textures.
     pub fn stats(&self) -> RenderStats {
@@ -5241,6 +5340,7 @@ impl Renderer {
             character_pipelines: self.pipelines.built(MaterialFamily::AnimeCharacter),
             environment_pipelines: self.pipelines.built(MaterialFamily::Environment),
             foliage_pipelines: self.pipelines.built(MaterialFamily::Foliage),
+            foliage_field: FieldStats { pipelines: self.field.pipelines_built(), ..self.field.stats() },
             sky: self.sky.stats(),
             water: self.water.stats(),
             fog: FogStats { card_pipelines: self.pipelines.built(MaterialFamily::FogCard), ..self.stats.fog },

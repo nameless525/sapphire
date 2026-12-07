@@ -44,6 +44,11 @@
 //   the probe along the reflected ray without the box, two layers, no sparkles and no bed band; Mobile-Low one
 //   layer and the sky alone. The row's kill line (over 1.0 ms of `gpu main` on Desktop-High, twice the row's 0.5) would drop the sparkles and the
 //   second layer by the same fields.
+// - `foliage_field` (M6 G2a): the foliage field's distances, in whole metres, past which a chunk
+//   of plants draws its mesh's level 1, 2 and 3 (finer again only within 90% of a switch), and the
+//   most field draws a view makes, the exit test 11 foliage row's 150 / 150 / 60 / 40, the coarsest
+//   left out past it. Phones switch nearer, as their frames are fewer rows. Proposals until the
+//   `foliage-field` probe and the forest's walks measure them.
 // - `ambient_occlusion` (M1 W5): capsule AO from the characters' bodies on every tier, a short
 //   loop per pixel; GTAO at half resolution on desktop (two slices of four steps out to 1 m, the
 //   same on both desktop tiers, as with the sky) and Mobile-High (one slice of four steps, out to
@@ -95,7 +100,8 @@
 //   (the goldens still move with it: the crate docs' "What still moves"). The table refuses it on a tier without
 //   temporal AA and one sample (the desktops have both); on a device without 32-bit depth and a stencil the main
 //   pass keeps its own, with a warning. It composes with `opaque_runs`. Left out,
-//   every tier is `Own` until the timed sitting reads `bench/probes.ron`'s `main-depth-stencil-*` runs.
+//   every tier is `Own` until the timed sitting reads `bench/probes.ron`'s `main-depth-stencil-*` runs. A frame
+//   drawing the foliage field (M6 G2a) resolves to `Own` whatever this says: the field has no `Equal` twins.
 // - `by_gpu` (M6 F5, P7; `sapphire_render::quality::GpuChoice`): a GPU family's choices within a tier,
 //   `(when: <a select_when rule>, main_depth: ..., opaque_runs: ...)` and optionally `half_precision: ...`, the
 //   first whose rule the device meets in place of the tier's `main_depth`, `opaque_runs` and, where it names one,
@@ -263,6 +269,7 @@
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: 2, cutin_side: 1920),
                 depth_of_field: (view: true, insets: true),
@@ -319,6 +326,7 @@
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: 2, cutin_side: 1440),
                 depth_of_field: (view: true, insets: true),
@@ -374,6 +382,7 @@
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false),
+                foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: 1, cutin_side: 1280),
                 depth_of_field: (insets: true),
@@ -436,6 +445,7 @@
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false),
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false),
+                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: 1, cutin_side: 960),
                 culling: (distance: 4500, least_pixels: 1.5, least_texels: 1.0),

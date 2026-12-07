@@ -1133,7 +1133,7 @@ mod tests {
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
-    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 18] = [
+    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 21] = [
         (Program::AnimeCharacter, "vs_anime_character", MeshPass::Main),
         (Program::AnimeCharacter, "vs_through_hair", MeshPass::Main),
         (Program::Environment, "vs_environment", MeshPass::Main),
@@ -1152,6 +1152,9 @@ mod tests {
         (Program::Foliage, "vs_foliage", MeshPass::Foliage),
         (Program::Foliage, "vs_foliage_prepass", MeshPass::FoliagePrepass),
         (Program::Foliage, "vs_foliage_caster", MeshPass::FoliageShadow),
+        (Program::Foliage, "vs_foliage_field", MeshPass::Field),
+        (Program::Foliage, "vs_foliage_field_prepass", MeshPass::FieldPrepass),
+        (Program::Foliage, "vs_foliage_field_caster", MeshPass::FieldShadow),
     ];
 
     /// The compiled-in `program`, checked as the renderer checks sources.
@@ -1665,8 +1668,14 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 // The main pass's shaders read every stream they bind, as the hull's prepass and
                 // foliage's do; a prepass or caster may bind a stream for one of its attributes
                 // (the scene prepass ignores outline normals, foliage's casters vertex colors).
-                let exact =
-                    [MeshPass::Main, MeshPass::OutlinePrepass, MeshPass::Foliage, MeshPass::FoliagePrepass];
+                let exact = [
+                    MeshPass::Main,
+                    MeshPass::OutlinePrepass,
+                    MeshPass::Foliage,
+                    MeshPass::FoliagePrepass,
+                    MeshPass::Field,
+                    MeshPass::FieldPrepass,
+                ];
                 if exact.contains(&pass) {
                     assert_eq!(
                         inputs.keys().collect::<Vec<_>>(),
@@ -2422,6 +2431,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 override_constant::WIND_LEVELS,
                 override_constant::LOCAL_AIR,
                 override_constant::TRANSLUCENCY,
+                // The field's plants, which skip the per-object light list (M6 G2a).
+                override_constant::FIELD,
                 // The ambient terms, by the names the environment shader's take (M1 W5).
                 crate::ambient::override_constant::PROBES,
                 crate::ambient::override_constant::PROBES_PER_VERTEX,

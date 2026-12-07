@@ -268,6 +268,13 @@ pub(crate) enum MeshPass {
     FoliagePrepass,
     /// Foliage's shadow casters: positions, the surface stream's UVs and the foliage stream.
     FoliageShadow,
+    /// The foliage field's main pass draws (M6 G2a, the `foliage_field` module): foliage's streams
+    /// without the draw record, whose block the field binds at a dynamic offset instead.
+    Field,
+    /// The field in the scene prepass: foliage's prepass streams without the draw record.
+    FieldPrepass,
+    /// The field's shadow casters: foliage's caster streams without the draw record.
+    FieldShadow,
 }
 
 impl MeshPass {
@@ -280,6 +287,7 @@ impl MeshPass {
                 | Self::Shadow
                 | Self::MaskedShadow
                 | Self::FoliageShadow
+                | Self::FieldShadow
         )
     }
 
@@ -295,11 +303,26 @@ impl MeshPass {
                 | Self::OutlinePrepass
                 | Self::MaskedOutlinePrepass
                 | Self::FoliagePrepass
+                | Self::FieldPrepass
         )
     }
 
     pub(crate) fn reads_foliage(self) -> bool {
-        matches!(self, Self::Foliage | Self::FoliagePrepass | Self::FoliageShadow)
+        matches!(
+            self,
+            Self::Foliage
+                | Self::FoliagePrepass
+                | Self::FoliageShadow
+                | Self::Field
+                | Self::FieldPrepass
+                | Self::FieldShadow
+        )
+    }
+
+    /// Whether the pass reads the draw record, stepped per instance from slot 0: all but the
+    /// field's, whose instances are its plants (M6 G2a).
+    pub(crate) fn reads_draw_record(self) -> bool {
+        !matches!(self, Self::Field | Self::FieldPrepass | Self::FieldShadow)
     }
 
     /// Whether the pass shades with materials, binding each draw's group 3: the main pass, and
@@ -313,6 +336,9 @@ impl MeshPass {
                 | Self::Foliage
                 | Self::FoliagePrepass
                 | Self::FoliageShadow
+                | Self::Field
+                | Self::FieldPrepass
+                | Self::FieldShadow
                 | Self::MaskedCharacterPrepass
                 | Self::MaskedScenePrepass
                 | Self::MaskedOutlinePrepass
@@ -330,7 +356,7 @@ impl MeshPass {
             })
         };
         [
-            Some(wgpu::VertexBufferLayout {
+            self.reads_draw_record().then_some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<DrawData>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &DRAW_ATTRIBUTES,
@@ -2281,6 +2307,10 @@ pub(crate) struct Pipelines {
     /// sources for them, new ambient constants), so copies of them can tell they are stale
     /// ([`Self::generation`]).
     generation: u32,
+    /// Counts the times what the foliage field's pipelines read changed (M6 G2a): the foliage
+    /// module (new shader sources) and the ambient constants, so the field builds its own again
+    /// then and not when the weather turns ([`Self::field_generation`]).
+    field_generation: u32,
     /// Something reads the scene prepass, so its pipelines are built with what draws through them:
     /// a tier that never reads it, as Mobile-Low, pays nothing for a pass the frame graph culls
     /// ([`Self::keep_scene_prepass`]).
@@ -2684,6 +2714,7 @@ impl Pipelines {
             target,
             modules,
             generation: 0,
+            field_generation: 0,
             scene_prepass,
             other_weather,
             character_depth,
@@ -2998,6 +3029,7 @@ impl Pipelines {
         // Copies of the main pass's pipelines are stale once any of them is built again.
         let main = changed.iter().any(|&program| program.is_mesh() && program != Program::Prepass);
         let generation = self.generation + u32::from(main);
+        let field_generation = self.field_generation + u32::from(changed.contains(&Program::Foliage));
         let scene_prepass = self.scene_prepass;
         let character_depth = self
             .character_depth
@@ -3008,6 +3040,7 @@ impl Pipelines {
             target: self.target.clone(),
             modules,
             generation,
+            field_generation,
             scene_prepass,
             other_weather,
             character_depth,
@@ -3173,6 +3206,7 @@ impl Pipelines {
         }
         self.target.ambient = constants;
         self.generation += 1;
+        self.field_generation += 1;
         let mut built = 0;
         for format in PositionFormat::ALL {
             let Some(mesh) = self.mesh[format_index(format)].as_mut() else { continue };
@@ -3323,6 +3357,11 @@ impl Pipelines {
         self.generation
     }
 
+    /// What the foliage field's pipelines were built from (M6 G2a): a new value drops them.
+    pub(crate) fn field_generation(&self) -> u32 {
+        self.field_generation
+    }
+
     /// A debug view's copy of the main pass's `pipeline` for meshes in `format`, which must have
     /// been prepared: the same shaders, constants, layout and vertex streams with `replay`'s
     /// state ([`Replay`], the `debug_view` module). Built on this thread, as a new variant's are.
@@ -3402,18 +3441,7 @@ fn build_surface(
             "fog card"
         }
         Shading::Foliage => {
-            constants.extend(target.foliage.constants(&target.wind));
-            // Foliage reads no reflection probes, and its module doesn't declare their constant.
-            let probes = ambient::override_constant::REFLECTION_PROBES;
-            constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
-            constants.push((foliage::override_constant::SAMPLES, f64::from(target.sample_count)));
-            // Alpha-to-coverage under MSAA, where the tier asks for it.
-            if variant.coverage == Coverage::AlphaTest && target.foliage.covers(target.sample_count) {
-                fragment = Some("fs_foliage_coverage");
-            }
-            // Cards and blades show both sides, lit alike by their volume normals; opaque foliage
-            // (wood, solid canopies) is closed, so its back faces are culled.
-            cull = foliage::cull(variant.coverage);
+            (fragment, cull) = foliage_surface(target, variant.coverage, &mut constants);
             "foliage"
         }
     };
@@ -3444,6 +3472,116 @@ fn build_surface(
                 .then_some(DebugEntries { vertex: None, fragment: "fs_anime_character_debug" }),
         },
     )
+}
+
+/// Adds a foliage surface's tier constants to `constants` (its coverage's and the shadows' already
+/// there), and returns its fragment stage, if not `fs_foliage`, and the faces it culls: what an
+/// entity's surface ([`build_surface`]) and the field's (M6 G2a) share.
+fn foliage_surface(
+    target: &PipelineTarget,
+    coverage: Coverage,
+    constants: &mut Vec<(&'static str, f64)>,
+) -> (Option<&'static str>, Option<wgpu::Face>) {
+    constants.extend(target.foliage.constants(&target.wind));
+    // Foliage reads no reflection probes, and its module doesn't declare their constant.
+    let probes = ambient::override_constant::REFLECTION_PROBES;
+    constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
+    constants.push((foliage::override_constant::SAMPLES, f64::from(target.sample_count)));
+    // Alpha-to-coverage under MSAA, where the tier asks for it.
+    let covers = coverage == Coverage::AlphaTest && target.foliage.covers(target.sample_count);
+    // Cards and blades show both sides, lit alike by their volume normals; opaque foliage (wood,
+    // solid canopies) is closed, so its back faces are culled.
+    (covers.then_some("fs_foliage_coverage"), foliage::cull(coverage))
+}
+
+/// The foliage field's pipelines (M6 G2a, the `foliage_field` module), each of a coverage: foliage's
+/// own, through the field's vertex stages on the field's layouts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldPiece {
+    /// The main pass's, which shades as foliage's surface of the coverage does.
+    Surface(Coverage),
+    /// The scene prepass's.
+    Prepass(Coverage),
+    /// The shadow casters'.
+    Caster(Coverage),
+}
+
+/// The field's pipeline layouts: its surfaces' and prepasses' (the world's frame group, the view,
+/// the field's group 2 and foliage's group 3) and its casters' (no group 0, as foliage's casters).
+pub(crate) struct FieldLayouts {
+    pub surfaces: wgpu::PipelineLayout,
+    pub casters: wgpu::PipelineLayout,
+}
+
+impl Pipelines {
+    /// The field's `piece` for meshes in `format`, built on this thread from the renderer's foliage
+    /// program and tier settings; on `layouts`, made with the field's group 2 by the field.
+    pub(crate) fn build_field(
+        &self,
+        device: &wgpu::Device,
+        layouts: &FieldLayouts,
+        format: PositionFormat,
+        piece: FieldPiece,
+    ) -> wgpu::RenderPipeline {
+        let (target, modules) = (&self.target, &self.modules);
+        let field = (foliage::override_constant::FIELD, 1.0);
+        match piece {
+            FieldPiece::Surface(coverage) => {
+                let variant = SurfaceVariant::foliage(coverage);
+                let mut constants = variant.constants();
+                constants.extend(target.shadows.iter().flatten());
+                let (fragment, cull) = foliage_surface(target, coverage, &mut constants);
+                constants.push(field);
+                target.build_with(
+                    device,
+                    &layouts.surfaces,
+                    PassDesc {
+                        name: "foliage field",
+                        fragment: Some(fragment.unwrap_or("fs_foliage")),
+                        module: &modules.foliage,
+                        vertex_buffers: &MeshPass::Field.buffers(format),
+                        cull,
+                        depth_write: true,
+                        depth_compare: wgpu::CompareFunction::Greater,
+                        shader_depth: false,
+                        blend: None,
+                        constants: &constants,
+                        debug: None,
+                    },
+                )
+            }
+            FieldPiece::Prepass(coverage) => {
+                let mut constants = coverage.constants().to_vec();
+                constants.extend(target.foliage.wind_constants(&target.wind));
+                constants.push(target.velocity_constant());
+                target.build_prepass_through(
+                    device,
+                    ("foliage field prepass", foliage::cull(coverage), target.depth_format()),
+                    ("vs_foliage_field_prepass", "fs_foliage_prepass"),
+                    &modules.foliage,
+                    &MeshPass::FieldPrepass.buffers(format),
+                    &target.scene_prepass_targets(None),
+                    (&layouts.surfaces, &constants),
+                )
+            }
+            FieldPiece::Caster(coverage) => {
+                let caster =
+                    ("foliage field shadow caster", "vs_foliage_field_caster", MeshPass::FieldShadow);
+                build_caster_of(device, target, modules, format, coverage, &layouts.casters, caster)
+            }
+        }
+    }
+
+    /// Whether the renderer's shadows are on, so foliage casts into them.
+    pub(crate) fn casts_shadows(&self) -> bool {
+        self.target.foliage_caster_layout.is_some()
+    }
+
+    /// Whether something reads the scene prepass, so its pipelines are built
+    /// ([`Self::keep_scene_prepass`]).
+    pub(crate) fn reads_scene_prepass(&self) -> bool {
+        self.scene_prepass
+    }
 }
 
 /// The outline hull pipeline of `coverage`, one that writes depth, for meshes in `format`; under
@@ -3630,23 +3768,38 @@ fn build_foliage_caster(
     coverage: Coverage,
 ) -> wgpu::RenderPipeline {
     let layout = target.foliage_caster_layout.as_ref().expect("built while shadows are on");
+    let caster = ("foliage shadow caster", "vs_foliage_caster", MeshPass::FoliageShadow);
+    build_caster_of(device, target, modules, format, coverage, layout, caster)
+}
+
+/// A foliage caster of `coverage` for meshes in `format` on `layout`, through the vertex stage
+/// `vs` reading `pass`'s streams: foliage's own ([`build_foliage_caster`]) or the field's (M6 G2a).
+fn build_caster_of(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+    coverage: Coverage,
+    layout: &wgpu::PipelineLayout,
+    (label, vs, pass): (&'static str, &'static str, MeshPass),
+) -> wgpu::RenderPipeline {
     let mut constants = coverage.constants().to_vec();
     constants.extend(target.foliage.wind_constants(&target.wind));
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let cut_out = coverage == Coverage::AlphaTest;
-    tracing::debug!(target: LOG_TARGET, pipeline = "foliage shadow caster", cut_out, "building a mesh pipeline");
+    tracing::debug!(target: LOG_TARGET, pipeline = label, cut_out, "building a mesh pipeline");
     let pipeline = target.builds.render(
         device,
         PipelineFamily::Mesh,
         &wgpu::RenderPipelineDescriptor {
-            label: Some("foliage shadow caster"),
+            label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &modules.foliage,
-                entry_point: Some("vs_foliage_caster"),
+                entry_point: Some(vs),
                 compilation_options: compilation_options.clone(),
-                buffers: &MeshPass::FoliageShadow.buffers(format),
+                buffers: &pass.buffers(format),
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -3673,7 +3826,7 @@ fn build_foliage_caster(
             cache: target.builds.cache(),
         },
     );
-    tracing::debug!(target: LOG_TARGET, pipeline = "foliage shadow caster", "built a mesh pipeline");
+    tracing::debug!(target: LOG_TARGET, pipeline = label, "built a mesh pipeline");
     pipeline
 }
 
@@ -3890,6 +4043,30 @@ impl PipelineTarget {
     ) -> wgpu::RenderPipeline {
         let entry = name.replace(' ', "_");
         let (vs, fs) = (format!("vs_{entry}"), format!("fs_{entry}"));
+        let shaders = (vs.as_str(), fs.as_str());
+        self.build_prepass_through(
+            device,
+            (name, cull, depth),
+            shaders,
+            module,
+            vertex_buffers,
+            color_targets,
+            (layout, constants),
+        )
+    }
+
+    /// [`Self::build_prepass`] through the entry points `(vs, fs)`.
+    #[expect(clippy::too_many_arguments, reason = "build_prepass's, with the entry points")]
+    fn build_prepass_through(
+        &self,
+        device: &wgpu::Device,
+        (name, cull, depth): (&'static str, Option<wgpu::Face>, wgpu::TextureFormat),
+        (vs, fs): (&str, &str),
+        module: &wgpu::ShaderModule,
+        vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        color_targets: &[Option<wgpu::ColorTargetState>],
+        (layout, constants): (&wgpu::PipelineLayout, &[(&str, f64)]),
+    ) -> wgpu::RenderPipeline {
         let targets = color_targets.len();
         let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
         tracing::debug!(target: LOG_TARGET, pipeline = name, targets, "building a mesh pipeline");
@@ -3901,7 +4078,7 @@ impl PipelineTarget {
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some(&vs),
+                    entry_point: Some(vs),
                     compilation_options: compilation_options.clone(),
                     buffers: vertex_buffers,
                 },
@@ -3919,9 +4096,9 @@ impl PipelineTarget {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState::default(),
-                fragment: (!color_targets.is_empty()).then(|| wgpu::FragmentState {
+                fragment: (!color_targets.is_empty()).then_some(wgpu::FragmentState {
                     module,
-                    entry_point: Some(&fs),
+                    entry_point: Some(fs),
                     compilation_options,
                     targets: color_targets,
                 }),

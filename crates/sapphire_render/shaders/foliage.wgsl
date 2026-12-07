@@ -102,6 +102,9 @@ override FOLIAGE_TRANSLUCENCY: bool = true;
 // `ambient::override_constant`): a probe grid, read per vertex on the tiers that say so, and the
 // tier's capsule AO and GTAO. Pipelines without them compile to the shader as it was without
 // them.
+// The foliage field's pipelines (M6 G2a, the end of this file): their plants have no instance slot,
+// so on the per-object light path, which lists lights by slot, they take no local lights.
+override FOLIAGE_FIELD: bool = false;
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
 override CAPSULE_AO: bool = false;
@@ -441,7 +444,7 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
     // either way, in uniform control flow.
     let normal_dx = dpdx(n);
     let normal_dy = dpdy(n);
-    if frame.lights.y != LIGHT_LISTS_NONE {
+    if frame.lights.y != LIGHT_LISTS_NONE && !(FOLIAGE_FIELD && frame.lights.y == LIGHT_LISTS_OBJECTS) {
         let list = light_list(in.clip_position, in.instance);
         let local = foliage_local_lights(
             n,
@@ -622,4 +625,175 @@ fn fs_foliage_caster(in: FoliageCasterVaryings) {
     if !foliage_covered(in.material, in.uv) {
         discard;
     }
+}
+
+// The foliage field (M6 G2a, `sapphire_render::foliage_field`): a zone's scattered plants, 16 bytes
+// each, drawn as one instanced draw a view, kind, level and submesh. A draw's plants are the runs
+// of the field's instances its visible chunks hold, and `instance_index` counts across them from
+// 0, so no draw needs a first instance or a base vertex: each vertex finds its plant by a binary
+// search over the draw's runs (`field_plant`). The draw's record (its material and the mesh's
+// dequantization) is a uniform block at a dynamic offset, since an instance-stepped record would
+// step with the plants. A plant's transform is built from its packed yaw and scale; from there each
+// entry is its entity twin's above, line for line, so a plant drawn here and the same mesh drawn as
+// an entity at the same transform shade alike. Plants stand still: last frame's transform is this
+// one's, and only the wind moves them. The main pass's fragment stages are the entities' own.
+
+// A field draw's record: `foliage_field::FieldDrawBlock`.
+struct FieldDraw {
+    position_offset: vec3<f32>,
+    material: u32,
+    position_scale: vec3<f32>,
+    // The draw's first run in `field_runs`, and how many it has.
+    first_run: u32,
+    uv_transform: vec4<f32>,
+    run_count: u32,
+}
+
+// A plant: its root in world space, and its yaw (bits 0 to 7, `yaw · 2π / 256` about +Y), scale (8
+// to 15, `0.5 · 4^(byte / 255)`), tint and flags (`sapphire_zone::foliage::ScatterInstance`).
+struct FieldPlant {
+    position: vec3<f32>,
+    packed: u32,
+}
+
+@group(2) @binding(3) var<uniform> field_draw: FieldDraw;
+// Each run: x its first plant in `field_plants`, y how many of the draw's plants come before it.
+@group(2) @binding(4) var<storage, read> field_runs: array<vec2<u32>>;
+@group(2) @binding(5) var<storage, read> field_plants: array<FieldPlant>;
+
+// The draw's record, as an entity's draw record holds it (its instance unused).
+fn field_record() -> DrawRecord {
+    return DrawRecord(0u, field_draw.material, field_draw.position_offset, field_draw.position_scale, field_draw.uv_transform);
+}
+
+// The draw's `index`th plant: in the last run starting at or before it, found by halving the
+// draw's runs.
+fn field_plant(index: u32) -> FieldPlant {
+    var low = field_draw.first_run;
+    var high = field_draw.first_run + max(field_draw.run_count, 1u);
+    // 32 halvings cover any count of runs a u32 holds.
+    for (var step = 0u; step < 32u; step++) {
+        if high - low <= 1u {
+            break;
+        }
+        let middle = low + (high - low) / 2u;
+        if field_runs[middle].y <= index {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let run = field_runs[low];
+    return field_plants[run.x + index - run.y];
+}
+
+// A plant's object-to-world transform: its scale, then its yaw about +Y, then its root
+// (`foliage_field::FieldInstance::world_from_object`).
+fn field_world_from_object(plant: FieldPlant) -> mat4x4<f32> {
+    let yaw = f32(plant.packed & 255u) * (TAU / 256.0);
+    let scale = 0.5 * exp2(2.0 * f32((plant.packed >> 8u) & 255u) / 255.0);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return mat4x4<f32>(
+        vec4<f32>(c * scale, 0.0, -s * scale, 0.0),
+        vec4<f32>(0.0, scale, 0.0, 0.0),
+        vec4<f32>(s * scale, 0.0, c * scale, 0.0),
+        vec4<f32>(plant.position, 1.0),
+    );
+}
+
+// Its normals' transform, the inverse transpose of its upper 3×3: its rotation over its scale.
+fn field_normal_from_object(world_from_object: mat4x4<f32>) -> mat3x3<f32> {
+    let inverse = 1.0 / world_from_object[1].y;
+    let squared = inverse * inverse;
+    return mat3x3<f32>(
+        world_from_object[0].xyz * squared,
+        world_from_object[1].xyz * squared,
+        world_from_object[2].xyz * squared,
+    );
+}
+
+// `vs_foliage` for a field plant.
+@vertex
+fn vs_foliage_field(
+    @builtin(vertex_index) index: u32,
+    @builtin(instance_index) plant_index: u32,
+    packed: PackedVertex,
+    foliage: FoliageVertex,
+) -> FoliageVaryings {
+    let draw = field_record();
+    let vertex = decode_vertex(packed, draw);
+    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let response = foliage_materials[draw.material].wind;
+    let world = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    var out: FoliageVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    out.world_position = world;
+    out.world_normal = field_normal_from_object(world_from_object) * vertex.normal;
+    out.uv = vertex.uv;
+    out.shape = vec2<f32>(vertex.color.r, foliage.shape.x);
+    out.material = draw.material;
+    out.instance = 0u;
+    out.card = index;
+    if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
+        let normal = safe_normalize(out.world_normal);
+        let grid = grid_lookup(world, normal, safe_normalize(view.position.xyz - world));
+        out.probe = vec4<f32>(grid_irradiance(grid, normal), grid.weight);
+    }
+    return out;
+}
+
+// `vs_foliage_prepass` for a field plant, which stands where it stood last frame; its fragment stage
+// is `fs_foliage_prepass`.
+@vertex
+fn vs_foliage_field_prepass(
+    @builtin(instance_index) plant_index: u32,
+    packed: PackedVertex,
+    @location(10) previous_position: vec4<f32>,
+    foliage: FoliageVertex,
+) -> FoliagePrepassVaryings {
+    let draw = field_record();
+    let vertex = decode_vertex(packed, draw);
+    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let response = foliage_materials[draw.material].wind;
+    let world = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, response);
+    var out: FoliagePrepassVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    if SCENE_PREPASS_VELOCITY {
+        let previous_object = object_position(previous_position, draw);
+        let previous = foliage_position(
+            wind.previous,
+            MAX_WIND_VOLUMES,
+            world_from_object,
+            previous_object,
+            foliage.wind,
+            response,
+        );
+        out.current = view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
+        out.previous = view.previous_clip_from_world * vec4<f32>(previous, 1.0);
+    }
+    out.world_normal = field_normal_from_object(world_from_object) * vertex.normal;
+    out.uv = vertex.uv;
+    out.material = draw.material;
+    return out;
+}
+
+// `vs_foliage_caster` for a field plant; its fragment stage is `fs_foliage_caster`.
+@vertex
+fn vs_foliage_field_caster(
+    @builtin(instance_index) plant_index: u32,
+    @location(0) position: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    foliage: FoliageVertex,
+) -> FoliageCasterVaryings {
+    let draw = field_record();
+    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let response = foliage_materials[draw.material].wind;
+    let object = object_position(position, draw);
+    let world = foliage_position(wind.current, 0u, world_from_object, object, foliage.wind, response);
+    var out: FoliageCasterVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
+    out.material = draw.material;
+    return out;
 }

@@ -1,0 +1,334 @@
+//! The field's CPU side: levels and their hysteresis, culling by chunk, the casters it leaves out,
+//! the draw cap, and the runs a vertex stage searches.
+
+use glam::{Mat4, Vec3};
+
+use super::*;
+use crate::frame::CameraData;
+
+/// `foliage.wgsl`'s `field_plant`, operation for operation: the plant buffer's index of a draw's
+/// `index`th plant, halving the draw's runs.
+fn plant_of(runs: &[Run], block: &FieldDrawBlock, index: u32) -> u32 {
+    let mut low = block.first_run;
+    let mut high = block.first_run + block.run_count.max(1);
+    for _ in 0..32 {
+        if high - low <= 1 {
+            break;
+        }
+        let middle = low + (high - low) / 2;
+        if runs[middle as usize][1] <= index {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let run = runs[low as usize];
+    run[0] + index - run[1]
+}
+
+/// A kind of `levels` levels, each one opaque submesh, reaching 1 m past its roots.
+fn kind(levels: usize) -> KindDraws {
+    let submesh = |level: u32| KindSubmesh {
+        indices: (level * 300, 300),
+        material: MaterialHandle::from_raw(1),
+        slot: 7,
+        coverage: Coverage::Opaque,
+    };
+    KindDraws {
+        format: Some(PositionFormat::Unorm16),
+        first_vertex: 11,
+        foliage: 5,
+        reach: 1.0,
+        levels: (0..levels as u32).map(|level| vec![submesh(level)]).collect(),
+        ..KindDraws::default()
+    }
+}
+
+/// A row of `n` plants of kind `kind` along +x from `x`, in one chunk.
+fn chunk_plants(x: f32, z: f32, n: usize) -> Vec<FieldInstance> {
+    (0..n).map(|i| FieldInstance::new(Vec3::new(x + i as f32, 0.0, z), 0, 127, 0, 0)).collect()
+}
+
+fn chunk(kind: u32, plants: &[FieldInstance]) -> FieldChunk<'_> {
+    let min = plants.iter().fold(Vec3::splat(f32::MAX), |min, plant| min.min(plant.position.into()));
+    let max = plants.iter().fold(Vec3::splat(f32::MIN), |max, plant| max.max(plant.position.into()));
+    FieldChunk { kind, roots_min: min, roots_max: max, instances: plants }
+}
+
+/// Lists with `kinds`, whose casting each says, resolved as `resolved`.
+fn lists(kinds: &[bool], resolved: Vec<KindDraws>) -> FieldLists {
+    let kinds = kinds.iter().map(|&casts_shadows| FieldKind { mesh: MeshHandle::from_raw(0), casts_shadows });
+    FieldLists { kinds: kinds.collect(), resolved, ..FieldLists::default() }
+}
+
+/// A camera at the origin, 2 m up, looking down −Z.
+fn camera() -> CameraData {
+    CameraData::look_at(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 2.0, -1.0), Vec3::Y, 1.0, 16.0 / 9.0, 0.1)
+}
+
+fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
+    CullFrame {
+        frustum: Frustum::new(camera.proj * camera.view, (1600, 900), PAD_PIXELS + 1.0),
+        eye: camera.position,
+        settings,
+        cut: false,
+        cascades: [None; MAX_CASCADES],
+    }
+}
+
+fn cull(lists: &mut FieldLists, frame: &CullFrame<'_>) {
+    lists.begin();
+    lists.cull(frame);
+}
+
+#[test]
+fn levels_go_coarser_at_once_and_finer_within_the_return_share() {
+    let settings = FieldSettings::default();
+    let [first, second, _] = settings.level_distances.map(|distance| distance as f32);
+    // Fresh: the switches each distance is past, clamped to the mesh's levels.
+    assert_eq!(settings.level(first - 0.01, 4, None), 0);
+    assert_eq!(settings.level(first + 0.01, 4, None), 1);
+    assert_eq!(settings.level(second + 0.01, 4, None), 2);
+    assert_eq!(settings.level(1e6, 4, None), 3);
+    assert_eq!(settings.level(1e6, 2, None), 1, "a mesh of two levels");
+    assert_eq!(settings.level(1e6, 1, None), 0, "a mesh of one");
+    // Held at 1: back to 0 only within the return share of the switch.
+    let inside = first * LEVEL_RETURN;
+    assert_eq!(settings.level(first - 0.01, 4, Some(1)), 1, "within the band");
+    assert_eq!(settings.level(inside + 0.01, 4, Some(1)), 1, "within the band");
+    assert_eq!(settings.level(inside - 0.01, 4, Some(1)), 0);
+    // Coarser at once, and two levels at once where the distance is past both.
+    assert_eq!(settings.level(second + 0.01, 4, Some(0)), 2);
+    // A held level past the mesh's levels clamps.
+    assert_eq!(settings.level(0.0, 1, Some(3)), 0);
+}
+
+#[test]
+fn settings_validate_their_distances_and_cap() {
+    assert!(FieldSettings::default().validate().is_ok());
+    let descending = FieldSettings { level_distances: [50, 40, 160], ..FieldSettings::default() };
+    assert_eq!(descending.validate().unwrap_err().0, "foliage_field.level_distances");
+    let zero = FieldSettings { level_distances: [0, 40, 160], ..FieldSettings::default() };
+    assert!(zero.validate().is_err());
+    let none = FieldSettings { max_draws: 0, ..FieldSettings::default() };
+    assert_eq!(none.validate().unwrap_err().0, "foliage_field.max_draws");
+}
+
+#[test]
+fn a_plants_transform_is_its_scale_then_yaw_then_root() {
+    let plant = FieldInstance::new(Vec3::new(3.0, 1.0, -2.0), 64, 255, 9, 0);
+    assert_eq!(plant.scale(), MAX_SCALE);
+    assert_eq!(FieldInstance::new(Vec3::ZERO, 0, 0, 0, 0).scale(), MIN_SCALE);
+    let expected = Mat4::from_scale_rotation_translation(
+        Vec3::splat(2.0),
+        glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        Vec3::new(3.0, 1.0, -2.0),
+    );
+    assert!(plant.world_from_object().abs_diff_eq(expected, 1e-6), "{}", plant.world_from_object());
+    // Its bytes are the cooked instance's layout: position, then yaw, scale, tint and flags.
+    let bytes = bytemuck::bytes_of(&plant);
+    assert_eq!(&bytes[12..], &[64, 255, 9, 0]);
+}
+
+#[test]
+fn chunks_out_of_view_draw_nothing_and_in_view_draw_once_a_kind_and_level() {
+    let mut lists = lists(&[true, true], vec![kind(1), kind(1)]);
+    let ahead = chunk_plants(-4.0, -20.0, 8);
+    let behind = chunk_plants(-4.0, 30.0, 8);
+    let beside = chunk_plants(200.0, -10.0, 8);
+    let other = chunk_plants(-4.0, -24.0, 5);
+    let chunks = [chunk(0, &ahead), chunk(0, &behind), chunk(0, &beside), chunk(1, &other)];
+    lists.place([0, 0], &chunks).unwrap();
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    let stats = lists.stats;
+    assert_eq!((stats.chunks_tested, stats.chunks_culled, stats.chunks_drawn), (4, 2, 2));
+    assert_eq!(stats.plants_by_level, [13, 0, 0, 0]);
+    // One draw a kind at its level, each over its own chunk's plants.
+    let draws = &lists.draws[lists.main.clone()];
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws.iter().map(|draw| draw.plants).collect::<Vec<_>>(), [8, 5]);
+    assert_eq!(draws[0].indices, 0..300);
+    assert_eq!((draws[0].first_vertex, draws[0].foliage), (11, 5));
+    assert_eq!(lists.blocks[draws[0].block as usize].material, 7);
+    // Nothing in view: no draws at all.
+    let away =
+        CameraData::look_at(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 2.0, 1.0), Vec3::Y, 0.3, 1.0, 0.1);
+    lists.chunks_behind_only(&away);
+}
+
+impl FieldLists {
+    /// Culls for `camera`, whose view holds only the chunk behind the first test's camera.
+    fn chunks_behind_only(&mut self, camera: &CameraData) {
+        cull(self, &frame(camera, FieldSettings::default()));
+        assert_eq!((self.stats.chunks_drawn, self.stats.draws), (1, 1));
+        self.cells.clear();
+        self.repack();
+        cull(self, &frame(camera, FieldSettings::default()));
+        assert!(self.draws.is_empty() && self.stats.chunks_tested == 0);
+    }
+}
+
+#[test]
+fn every_plant_of_a_draw_is_found_by_halving_its_runs() {
+    // One kind over three cells: neighbouring chunks in a cell merge into one run, the others don't.
+    let mut lists = lists(&[true], vec![kind(1)]);
+    let rows: Vec<Vec<FieldInstance>> =
+        (0..7).map(|row| chunk_plants(-3.0, -10.0 - row as f32 * 2.0, 1 + row * 3)).collect();
+    lists.place([0, 0], &[chunk(0, &rows[0]), chunk(0, &rows[1]), chunk(0, &rows[2])]).unwrap();
+    lists.place([0, 1], &[chunk(0, &rows[3])]).unwrap();
+    lists.place([1, 0], &[chunk(0, &rows[4]), chunk(0, &rows[5]), chunk(0, &rows[6])]).unwrap();
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    let draws = &lists.draws[lists.main.clone()];
+    assert_eq!(draws.len(), 1, "one kind at one level");
+    let block = lists.blocks[draws[0].block as usize];
+    // The cells lie one after another in the buffer, and so in one run.
+    assert_eq!(block.run_count, 1);
+    let total: u32 = rows.iter().map(|row| row.len() as u32).sum();
+    assert_eq!(draws[0].plants, total);
+    let found: Vec<u32> = (0..total).map(|index| plant_of(&lists.runs, &block, index)).collect();
+    assert_eq!(found, (0..total).collect::<Vec<_>>());
+
+    // Take the middle cell out of view: three runs, every plant still found, none of the hidden.
+    lists.place([0, 1], &[chunk(0, &chunk_plants(-3.0, 40.0, 10))]).unwrap();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    let draws = &lists.draws[lists.main.clone()];
+    let block = lists.blocks[draws[0].block as usize];
+    let hidden = lists.cells[&[0, 1]].chunks[0];
+    assert_eq!(block.run_count, 2, "the first cell's run and the last's");
+    let shown = total - rows[3].len() as u32;
+    assert_eq!(draws[0].plants, shown);
+    let mut found: Vec<u32> = (0..shown).map(|index| plant_of(&lists.runs, &block, index)).collect();
+    found.dedup();
+    assert_eq!(found.len() as u32, shown, "each plant once");
+    assert!(found.iter().all(|&plant| !(hidden.first..hidden.first + hidden.count).contains(&plant)));
+    let plants = &lists.plants;
+    assert!(found.iter().all(|&plant| plants[plant as usize].position[2] < 0.0), "only those ahead");
+}
+
+#[test]
+fn levels_hold_by_chunk_and_a_cut_chooses_afresh() {
+    let mut lists = lists(&[true], vec![kind(4)]);
+    let settings = FieldSettings::default();
+    let first = settings.level_distances[0] as f32;
+    // A chunk just past the first switch, straight ahead.
+    let plants = chunk_plants(0.0, -(first + 2.0), 1);
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    let level = |lists: &FieldLists| lists.draws[lists.main.clone()][0].level;
+    cull(&mut lists, &frame(&at(0.0), settings));
+    assert_eq!(level(&lists), 1);
+    // Two metres nearer: within the band, it holds its level.
+    cull(&mut lists, &frame(&at(-2.5), settings));
+    assert_eq!(level(&lists), 1);
+    // A cut at the same place chooses afresh.
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(-2.5), settings) });
+    assert_eq!(level(&lists), 0);
+    // And drawn at 0, it stays there going back out within the band.
+    cull(&mut lists, &frame(&at(-0.5), settings));
+    assert_eq!(level(&lists), 1, "past the switch, coarser at once");
+}
+
+#[test]
+fn cascades_leave_out_the_kinds_that_cast_no_shadow() {
+    // Trees cast; grass doesn't, on any tier.
+    let mut lists = lists(&[true, false], vec![kind(1), kind(1)]);
+    let trees = chunk_plants(-2.0, -12.0, 4);
+    let grass = chunk_plants(-2.0, -14.0, 40);
+    lists.place([0, 0], &[chunk(0, &trees), chunk(1, &grass)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let nothing = |_: &Sphere| false;
+    let camera = camera();
+    let cascades = [
+        Some(&everything as &dyn Fn(&Sphere) -> bool),
+        Some(&nothing as &dyn Fn(&Sphere) -> bool),
+        None,
+        None,
+    ];
+    cull(&mut lists, &CullFrame { cascades, ..frame(&camera, FieldSettings::default()) });
+    assert_eq!(lists.main.len(), 2, "the main view draws both");
+    let cascade = &lists.draws[lists.cascades[0].clone()];
+    assert_eq!(cascade.len(), 1);
+    assert_eq!(cascade[0].plants, 4, "the trees alone");
+    assert!(lists.cascades[1].is_empty() && lists.cascades[2].is_empty());
+    assert_eq!(
+        (lists.stats.caster_chunks, lists.stats.casters_left_out, lists.stats.caster_draws),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn draws_past_the_cap_are_left_out_coarsest_first() {
+    let mut lists = lists(&[true, true, true], vec![kind(4), kind(4), kind(4)]);
+    let settings = FieldSettings { max_draws: 2, ..FieldSettings::default() };
+    let near = chunk_plants(-2.0, -10.0, 3);
+    let far = chunk_plants(-2.0, -120.0, 3);
+    lists.place([0, 0], &[chunk(0, &far), chunk(1, &near), chunk(2, &near)]).unwrap();
+    cull(&mut lists, &frame(&camera(), settings));
+    let levels: Vec<u8> = lists.draws[lists.main.clone()].iter().map(|draw| draw.level).collect();
+    assert_eq!(levels, [0, 0]);
+    assert_eq!((lists.stats.draws, lists.stats.draws_over_cap), (2, 1));
+}
+
+#[test]
+fn within_a_level_the_cap_leaves_out_the_farthest_group_and_counts_caster_drops() {
+    // Three kinds at level 0, one, two and three plants, at 10, 30 and 20 m: the cap of 2 keeps the
+    // nearest two groups, whatever their kinds' order, in the main view and in a cascade alike.
+    let mut lists = lists(&[true, true, true], vec![kind(1), kind(1), kind(1)]);
+    let settings = FieldSettings { max_draws: 2, ..FieldSettings::default() };
+    let (near, far, middle) =
+        (chunk_plants(-0.5, -10.0, 1), chunk_plants(-1.0, -30.0, 2), chunk_plants(-1.5, -20.0, 3));
+    lists.place([0, 0], &[chunk(0, &near), chunk(1, &far), chunk(2, &middle)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
+    cull(&mut lists, &CullFrame { cascades, ..frame(&camera(), settings) });
+    let plants = |range: Range<usize>| lists.draws[range].iter().map(|draw| draw.plants).collect::<Vec<_>>();
+    assert_eq!(plants(lists.main.clone()), [1, 3]);
+    assert_eq!(plants(lists.cascades[0].clone()), [1, 3]);
+    assert_eq!((lists.stats.draws_over_cap, lists.stats.caster_draws_over_cap), (1, 1));
+}
+
+#[test]
+fn a_casting_chunk_changing_level_leaves_the_cascades_stale() {
+    let mut lists = lists(&[true, false], vec![kind(4), kind(4)]);
+    let settings = FieldSettings::default();
+    let trees = chunk_plants(-0.5, -35.0, 1);
+    let grass = chunk_plants(0.5, -35.0, 1);
+    lists.place([0, 0], &[chunk(0, &trees), chunk(1, &grass)]).unwrap();
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 2.0, z), Vec3::new(0.0, 2.0, z - 1.0), Vec3::Y, 1.0, 1.6, 0.1)
+    };
+    cull(&mut lists, &frame(&at(0.0), settings));
+    assert!(!std::mem::take(&mut lists.cast_changed), "placed: the plan forgets its maps then");
+    cull(&mut lists, &frame(&at(1.0), settings));
+    assert!(!std::mem::take(&mut lists.cast_changed), "the same level");
+    // Ten metres back the trees cast a level coarser; the grass, which casts none, changes nothing.
+    cull(&mut lists, &frame(&at(10.0), settings));
+    assert!(std::mem::take(&mut lists.cast_changed));
+    let [trees, grass] = [0, 1].map(|index| lists.cells[&[0, 0]].chunks[index].cast);
+    assert_eq!((trees, grass), (Some(1), None));
+    // A frame that doesn't draw the field draws no casters either.
+    lists.forget_levels();
+    assert!(lists.cast_changed);
+}
+
+#[test]
+fn a_cell_is_refused_for_a_kind_it_lacks_or_a_box_inside_out() {
+    let mut lists = lists(&[true], vec![kind(1)]);
+    let plants = chunk_plants(0.0, 0.0, 2);
+    let wrong = FieldChunk { kind: 1, ..chunk(0, &plants) };
+    assert_eq!(lists.place([0, 0], &[wrong]), Err(FieldError::NoKind { chunk: 0, kind: 1, kinds: 1 }));
+    let inside_out = FieldChunk { roots_min: Vec3::ONE, roots_max: Vec3::ZERO, ..chunk(0, &plants) };
+    assert_eq!(lists.place([0, 0], &[inside_out]), Err(FieldError::BadBox { chunk: 0 }));
+    assert!(lists.cells.is_empty());
+    // Replacing a cell and taking it out repacks what's left.
+    lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
+    lists.place([5, 5], &[chunk(0, &chunk_plants(9.0, 0.0, 3))]).unwrap();
+    assert_eq!(lists.plants.len(), 5);
+    assert!(lists.remove([0, 0]) && !lists.remove([0, 0]));
+    assert_eq!(lists.plants.len(), 3);
+    assert_eq!(lists.cells[&[5, 5]].chunks[0].first, 0);
+}

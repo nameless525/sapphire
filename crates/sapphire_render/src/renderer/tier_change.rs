@@ -207,6 +207,9 @@ impl Renderer {
         self.sky.share_default_material(&next.sky);
         // Made by the first frame that shows one again: they're a development build's.
         self.debug_views = None;
+        // The foliage field keeps its plants; its pipelines are built again for the new tier on the
+        // next frame (M6 G2a).
+        self.field.forget_pipelines();
         self.characters.set_capsule_ao(self.settings.ambient_occlusion.capsules);
         self.shadows.set_character_buffer(&self.device, self.characters.buffer());
         self.ambient.set_character_buffer(self.characters.buffer());

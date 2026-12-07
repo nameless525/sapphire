@@ -1,0 +1,28 @@
+// A lightning strike's flash (M6 W8b): the partial day a strike pulses over the weather's states and under the
+// atmosphere volumes (`sapphire_world::weather::lightning`), by a weight that leaps up and falls away in about half a
+// second, twice over, so a near strike lights the sky, the cloud deck, the world's ambient and the characters' key
+// a cold white and a far one only lifts them. The same at every hour: a flash at noon lifts a storm's grey and one at
+// midnight cuts through its dark. It keys no direction, so no shadow turns, and no exposure or grade, so the frame
+// keeps its look and the flash reads as light.
+//
+// - Sky: a pale blue-white, brightest at the horizon, where the strike lights the cloud's underside.
+// - Clouds: lit nearly white with a bright rim, the deck kept closed (coverage 1, no cirrus), as a storm's is.
+// - Ambient: a cold sky over a dim floor, so the ground and walls catch the flash and keep their shapes.
+// - The characters' key: cold and strong, so a face lights with the world.
+//
+// Every number is a starting point for art direction, not a measurement.
+(
+    type: "sapphire::world::TodTimeline",
+    version: 1,
+    data: (
+        keys: [
+            (
+                time: 0.0,
+                sky: (zenith: (0.55, 0.62, 0.9), horizon: (0.85, 0.9, 1.0), ground: (0.3, 0.33, 0.45)),
+                ambient: (sky: (0.6, 0.68, 0.95), ground: (0.18, 0.2, 0.3), intensity: 0.7),
+                character: (color: (0.82, 0.88, 1.0), intensity: 1.6),
+                clouds: (lit: (0.9, 0.94, 1.0), shade: (0.42, 0.47, 0.66), rim: (1.2, 1.25, 1.4), coverage: 1.0, cirrus: 0.0),
+            ),
+        ],
+    ),
+)

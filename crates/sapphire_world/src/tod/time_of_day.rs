@@ -42,6 +42,9 @@ pub struct TimeOfDay {
     /// Whether the weather system's accumulated shares stand for the day's keyed weather (M6 Y2): a weather
     /// plan is live, so the base timeline's and the states' keyed weather give way to them.
     weather_shares: bool,
+    /// A lightning strike's flash (M6 W8b): the weight its partial day lies at, over the weather's states and under
+    /// the volumes; 0 with none.
+    lightning_flash: f32,
     frame: TodFrame,
     /// The hours whose looks the last resolve blended, with their weights: the clock's, and a
     /// playing cutscene's own hour by the track's weight (see [`Self::probe_keys`]).
@@ -155,6 +158,7 @@ impl TimeOfDay {
             weather_blend: None,
             weather_shot: None,
             weather_shares: false,
+            lightning_flash: 0.0,
             frame,
             probe_hours: [(hours, 1.0), (0.0, 0.0)],
             stats: TodStats::default(),
@@ -269,6 +273,20 @@ impl TimeOfDay {
         self.weather_shares = shares;
     }
 
+    /// A lightning strike's flash this frame (M6 W8b), 0 to 1: the weight its partial day
+    /// ([`crate::weather::lightning::flash_look`]) lies at in [`Self::resolve`]'s step 2, over the weather's states and
+    /// under the volumes, so a volume that keys the sky or the ambient keeps it out. The weather's lightning's
+    /// ([`crate::weather::lightning::Lightning::flash`]); 0 lays none, and a value that isn't a number is none.
+    pub fn set_lightning_flash(&mut self, weight: f32) {
+        self.lightning_flash = if weight.is_nan() { 0.0 } else { weight.clamp(0.0, 1.0) };
+    }
+
+    /// The flash [`Self::set_lightning_flash`] set: what lifts the darkness a fog volume holds (M6 V3), as it lifts
+    /// the sky.
+    pub fn lightning_flash(&self) -> f32 {
+        self.lightning_flash
+    }
+
     /// The weather document [`Self::set_weather`] set, if any.
     pub fn weather(&self) -> Option<&Arc<WeatherDocument>> {
         self.weather.as_ref()
@@ -294,7 +312,8 @@ impl TimeOfDay {
     /// 1. the base timeline at the clock's hour;
     /// 2. the weather's states as [`Self::set_weather_blend`] blends them (M6 W8a), at the same hour,
     ///    over it ([`WeatherDocument::apply_looks`]); with [`Self::set_weather_shares`], the keyed weather
-    ///    of these two steps cleared, the accumulated shares standing for it (M6 Y2);
+    ///    of these two steps cleared, the accumulated shares standing for it (M6 Y2); then a lightning strike's
+    ///    flash, by [`Self::set_lightning_flash`]'s weight (M6 W8b);
     /// 3. each zone volume's timeline at the same hour, over them, by the volume's weight at the
     ///    probe, in priority order;
     /// 4. the playing cutscene track, by its weight: a crossfade to steps 1 to 3 at the shot's
@@ -435,6 +454,10 @@ impl TimeOfDay {
         if self.weather_shares {
             // The shares lie over the day's keyed weather; volumes and a cutscene's keys over them.
             look.weather = KeyedWeather::default();
+        }
+        // A strike's flash over the weather, under the volumes (M6 W8b).
+        if self.lightning_flash > 0.0 {
+            crate::weather::lightning::flash_look().apply(&mut look, hours, self.lightning_flash);
         }
         let mut active = 0;
         for (_, volume) in &self.volumes {

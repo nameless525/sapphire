@@ -1387,6 +1387,50 @@ fn weather_states_lie_over_the_day_under_volumes_and_cutscenes() {
     assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look.sky, base.look.sky, "the day's sky back");
 }
 
+/// M6 W8b's flash in time of day's order: over the weather's states, by its weight, and under the volumes, so a volume
+/// that keys the sky keeps it out; it leaves every group it doesn't key (the sun, exposure) as the states left them.
+#[test]
+fn a_lightning_flash_lies_over_the_states_and_under_volumes() {
+    use crate::weather::lightning::flash_look;
+    use weather::WeatherBlend;
+    let (_, mut tod) = time_of_day(DAY);
+    tod.set_weather(Some(two_states()));
+    tod.set_weather_blend(Some(WeatherBlend::settled(0)));
+    let grey = *tod.resolve(Vec3::ZERO, 0.0);
+    tod.set_lightning_flash(1.0);
+    let flashed = *tod.resolve(Vec3::ZERO, 0.0);
+    let flash_sky = flash_look().keys()[0].sky.expect("the flash keys the sky");
+    assert_eq!(flashed.look.sky.zenith, Vec3::from(flash_sky.zenith), "at full weight, the flash's sky");
+    assert_eq!(
+        (flashed.look.exposure, flashed.look.sun),
+        (grey.look.exposure, grey.look.sun),
+        "and nothing else's"
+    );
+    assert!(flashed.look.ambient.intensity > grey.look.ambient.intensity, "the world's ambient lifted");
+    tod.set_lightning_flash(0.5);
+    let half = *tod.resolve(Vec3::ZERO, 0.0);
+    let lab = |color: Vec3| Vec3::from(linear_srgb_to_oklab(color.to_array()));
+    let between = lab(Vec3::splat(0.5)).lerp(lab(Vec3::from(flash_sky.zenith)), 0.5);
+    assert!(lab(half.look.sky.zenith).abs_diff_eq(between, 1e-4), "half over the state's grey");
+    assert_eq!(tod.lightning_flash(), 0.5, "what V3's darkness is lifted by");
+
+    let shape = VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 };
+    tod.add_volume(TodVolume::new(shape, zone(TodKey { sky: sky([0.0, 0.0, 0.1]), ..key(0.0) })));
+    assert_eq!(
+        tod.resolve(Vec3::ZERO, 0.0).look.sky.zenith,
+        Vec3::new(0.0, 0.0, 0.1),
+        "a volume over the flash"
+    );
+    tod.set_lightning_flash(f32::NAN);
+    assert_eq!(tod.lightning_flash(), 0.0);
+    tod.set_lightning_flash(0.0);
+    let volumes: Vec<_> = tod.volumes().map(|(id, _)| id).collect();
+    for id in volumes {
+        tod.remove_volume(id);
+    }
+    assert_eq!(tod.resolve(Vec3::ZERO, 0.0).look, grey.look, "no flash, the states' look exactly");
+}
+
 /// A cutscene may set the weather alone, by a name a state may take; its document says which.
 #[test]
 fn a_cutscene_may_set_only_the_weather() {

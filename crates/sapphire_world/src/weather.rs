@@ -70,6 +70,12 @@
 //! digest covers it: the schedule hashes the presentation's clock, a zone's plan lies in its
 //! presentation, never its simulation, and the shares are re-warmed rather than saved.
 //!
+//! # Lightning (M6 W8b)
+//!
+//! The frame's lightning rate strikes by [`lightning`]: when and where a pure function of the world's clock, the
+//! plan's seed and the camera's cell, each strike a flash laid in time of day's look after the states and before the
+//! volumes, a bolt among the world's effects and a thunder its distance behind.
+//!
 //! # Later
 //!
 //! - **V**'s packages read the shares as covers (snow, sand, ice), the environment's cover, rings,
@@ -90,6 +96,8 @@ use sapphire_tod::weather::{WeatherBlend, WeatherDocument, WeatherError, Weather
 use sapphire_zone::CookedWeatherPlan;
 
 use crate::tod::{TimeOfDay, VolumeShape};
+
+pub mod lightning;
 
 /// What the audio reads of the weather each frame (M6 W8a, Y3), as the stage publishes it.
 pub use sapphire_look::WeatherAudio;
@@ -217,6 +225,11 @@ fn accumulation(document: &WeatherDocument, state: Option<usize>) -> (Accumulati
         ),
         None => (Accumulation::default(), Temperature::default()),
     }
+}
+
+/// Whether `state` of `document` strikes: its lightning's rate is above 0 (M6 W8b).
+fn strikes(document: &WeatherDocument, state: usize) -> bool {
+    document.states().get(state).and_then(|state| state.lightning).is_some_and(|key| key.per_minute > 0.0)
 }
 
 /// Whether `state` of `document` wets surfaces.
@@ -767,6 +780,20 @@ impl WeatherSystem {
     pub fn tool_falls(&self) -> bool {
         self.tool()
             .is_some_and(|blend| falls(&self.document, blend.from) || falls(&self.document, Some(blend.to)))
+    }
+
+    /// Whether lightning may strike here (M6 W8b): a state the plan may show, the override's, the tool's or the last
+    /// resolve's cutscene's (from the shot's first frame) has a rate above 0. What a stage declares the bolt's
+    /// pipelines and loads the thunder by.
+    pub fn may_strike(&self) -> bool {
+        let strikes = |state: usize| strikes(&self.document, state);
+        self.plan.as_ref().is_some_and(|plan| plan.states().any(strikes))
+            || self.request.as_ref().is_some_and(|(request, _)| strikes(request.state))
+            || self.shot.is_some_and(|(state, _)| strikes(state))
+            || self
+                .tool
+                .as_ref()
+                .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(strikes))
     }
 
     /// Whether the override's state wets (M6 Y2): a new plan keeps it by its name ([`Self::set_plan`]), so

@@ -87,7 +87,8 @@
 //   first whose rule the device meets in place of the tier's `main_depth`, `opaque_runs` and, where it names one,
 //   `half_precision` (Apple silicon is an integrated GPU on Metal, whose hidden-surface removal already takes
 //   opaque overdraw). A rule tells GPUs apart by kind and graphics API: Apple's from Android's, not an Adreno from
-//   a Mali. None yet.
+//   a Mali. One entry a family: the table refuses an entry whose every device an earlier entry's rule takes
+//   first, since it could never be taken. None yet.
 // - `upscaler` (M5 L14, `sapphire_render::post`'s `upscale` module): how a frame below render scale 1
 //   reaches the output where no temporal AA upsamples it. The phones take `Edge`: post's fused pass writes
 //   the scene's size, then an edge-adaptive upscale and a sharpen (after FSR 1's two passes) take it to the

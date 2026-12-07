@@ -336,7 +336,8 @@ pub struct QualityTier {
     pub main_depth: MainDepth,
     /// The choices for particular GPUs (M6 F5, P7): the first entry whose rule the device meets sets
     /// [`Self::main_depth`] and [`Self::opaque_runs`] in place of the tier's own, and [`Self::half_precision`]
-    /// where it names one, so Apple's GPUs and the others can differ within one tier. A table without it has none.
+    /// where it names one, so Apple's GPUs and the others can differ within one tier. One entry a family: the table
+    /// refuses an entry an earlier one's rule leaves no device for ([`TierRule::covers`]). A table without it has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_gpu: Vec<GpuChoice>,
     /// Light shafts from a low sun (M5 L13, [`RenderSettings::shafts`]). A table without it draws none.
@@ -433,6 +434,19 @@ impl TierRule {
         (self.gpus.is_empty() || self.gpus.contains(&device.gpu))
             && (self.backends.is_empty() || self.backends.contains(&device.backend))
             && device.ram_mib >= self.min_ram_mib
+    }
+
+    /// Whether this rule matches every device `other` matches, so an entry under `other` after one under this
+    /// rule could never be taken (M6 F5b, [`QualityTier::by_gpu`]). Pairwise only: an entry that several earlier
+    /// ones cover between them (`backends: [Metal]`, then the other backends, then `gpus: [Integrated]`) isn't
+    /// caught, and a list naming every variant isn't read as "any".
+    pub fn covers(&self, other: &TierRule) -> bool {
+        fn within<T: PartialEq>(mine: &[T], theirs: &[T]) -> bool {
+            mine.is_empty() || (!theirs.is_empty() && theirs.iter().all(|kind| mine.contains(kind)))
+        }
+        within(&self.gpus, &other.gpus)
+            && within(&self.backends, &other.backends)
+            && self.min_ram_mib <= other.min_ram_mib
     }
 }
 
@@ -702,6 +716,13 @@ impl QualityTier {
             && !taken.main_depth_from_prepass()
         {
             return invalid("main_depth", "takes the prepass's depth only with temporal AA and one sample");
+        }
+        // One entry a GPU family, carrying each of its choices (M6 F5b): an entry whose every device an earlier
+        // entry's rule takes first would never be taken, and what it says would be silently lost.
+        for (index, choice) in self.by_gpu.iter().enumerate() {
+            if self.by_gpu[..index].iter().any(|earlier| earlier.when.covers(&choice.when)) {
+                return invalid("by_gpu", "an earlier entry's rule takes every device this entry's does");
+            }
         }
         // The half upscale, the tier's or a GPU family's, only where the tier upscales along edges (M6 P7).
         let halves = |arm: HalfPrecision| arm.upscaler();
@@ -1769,6 +1790,56 @@ mod tests {
         );
         let character = edited(TierId::DesktopHigh, |tier| tier.half_precision = HalfPrecision::Character);
         assert!(TierTable::new(character).is_ok(), "the character's arm needs no upscale");
+    }
+
+    /// M6 F5b: a tier's GPU entries are one a family. An entry that no device reaches, since an earlier entry's
+    /// rule takes every device its rule does, is refused (pairwise: [`TierRule::covers`]) rather than silently skipped; a narrower rule before a
+    /// wider one is the way to give one family its own choices within another's.
+    #[test]
+    fn a_gpu_entry_an_earlier_entry_covers_is_refused() {
+        let rule = |gpus: &[GpuKind], backends: &[GpuBackend], min_ram_mib| TierRule {
+            gpus: gpus.to_vec(),
+            backends: backends.to_vec(),
+            min_ram_mib,
+        };
+        let apple = rule(&[GpuKind::Integrated], &[GpuBackend::Metal], 0);
+        let integrated = rule(&[GpuKind::Integrated], &[], 0);
+        assert!(apple.covers(&apple));
+        assert!(integrated.covers(&apple) && !apple.covers(&integrated));
+        assert!(TierRule::default().covers(&apple), "a rule with no conditions takes every device");
+        let roomy_apple = rule(&[GpuKind::Integrated], &[GpuBackend::Metal], 16_000);
+        assert!(apple.covers(&roomy_apple) && !roomy_apple.covers(&apple), "by RAM");
+        let either = rule(&[GpuKind::Integrated, GpuKind::Discrete], &[GpuBackend::Metal], 0);
+        assert!(either.covers(&apple) && !apple.covers(&either), "by kind");
+        let vulkan = rule(&[GpuKind::Integrated], &[GpuBackend::Vulkan], 0);
+        assert!(!apple.covers(&vulkan) && !vulkan.covers(&apple), "disjoint");
+
+        let choice = |when: &TierRule, main_depth| GpuChoice {
+            when: when.clone(),
+            main_depth,
+            opaque_runs: false,
+            half_precision: None,
+        };
+        let table = |entries: Vec<GpuChoice>| {
+            TierTable::new(edited(TierId::DesktopHigh, |tier| tier.by_gpu = entries))
+        };
+        // Apple's within the integrated GPUs, then the rest of them: each reached.
+        let narrow_first =
+            table(vec![choice(&apple, MainDepth::FromPrepass), choice(&integrated, MainDepth::Own)]);
+        let tier = narrow_first.expect("valid").get(TierId::DesktopHigh).clone();
+        let mac = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Metal, 16);
+        let laptop = device(FormFactor::Desktop, GpuKind::Integrated, GpuBackend::Vulkan, 16);
+        assert_eq!(tier.render_settings_on(&mac).main_depth, MainDepth::FromPrepass);
+        assert_eq!(tier.render_settings_on(&laptop).main_depth, MainDepth::Own);
+        // The wider rule first leaves Apple's entry unreached, and two entries for one family leave the second so.
+        let refused = |entries| invalid_field(edited(TierId::DesktopHigh, |tier| tier.by_gpu = entries));
+        let wide_first = vec![choice(&integrated, MainDepth::Own), choice(&apple, MainDepth::FromPrepass)];
+        assert_eq!(refused(wide_first), "by_gpu");
+        let twice = vec![choice(&apple, MainDepth::FromPrepass), choice(&apple, MainDepth::Own)];
+        assert_eq!(refused(twice), "by_gpu");
+        let disjoint =
+            table(vec![choice(&apple, MainDepth::FromPrepass), choice(&vulkan, MainDepth::FromPrepass)]);
+        assert!(disjoint.is_ok(), "two families apart");
     }
 
     #[test]

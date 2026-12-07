@@ -88,6 +88,7 @@ mod environment;
 mod fog_card;
 mod foliage;
 mod sky;
+mod terrain;
 mod water;
 
 use std::fmt;
@@ -116,6 +117,7 @@ pub use self::environment::{EnvironmentMaterial, EnvironmentParams, Terminator, 
 pub use self::fog_card::{CardFacing, FogCardMaterial, FogCardParams};
 pub use self::foliage::{FoliageGradient, FoliageMaterial, FoliageParams, Translucency, Wind};
 pub use self::sky::{CloudLayer, CloudShading, Disc, Moon, SkyMaterial, SkyParams, Stars};
+pub use self::terrain::{TERRAIN_LAYERS, TerrainLayerLook, TerrainMaterial, TerrainParams};
 pub use self::water::{
     DepthBands, FOAM_BANK, Foam, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS, Ripples, Sparkles,
     WaterMaterial, WaterParams, band_color, depth_alpha, foam_cover,
@@ -135,6 +137,7 @@ pub fn register_types(registry: &mut TypeRegistry) {
     registry.register::<SkyMaterial>();
     registry.register::<FogCardMaterial>();
     registry.register::<WaterMaterial>();
+    registry.register::<TerrainMaterial>();
 }
 
 /// The material families. Each has a document type, a GPU block and texture slots of its own.
@@ -162,12 +165,21 @@ pub enum MaterialFamily {
     FogCard,
     /// A lake's or a river's surface (M6 W3b): not a mesh family; the water owner reads its block on the CPU.
     Water,
+    /// A zone's height field (M6 W13a): drawn by terrain's patches, never on a mesh.
+    Terrain,
 }
 
 impl MaterialFamily {
     /// Every family, in a stable order.
-    pub const ALL: [Self; 6] =
-        [Self::AnimeCharacter, Self::Environment, Self::Foliage, Self::Sky, Self::FogCard, Self::Water];
+    pub const ALL: [Self; 7] = [
+        Self::AnimeCharacter,
+        Self::Environment,
+        Self::Foliage,
+        Self::Sky,
+        Self::FogCard,
+        Self::Water,
+        Self::Terrain,
+    ];
 
     /// The family's position in [`Self::ALL`].
     pub fn index(self) -> usize {
@@ -183,6 +195,7 @@ impl MaterialFamily {
             Self::Sky => "sky",
             Self::FogCard => "fog card",
             Self::Water => "water",
+            Self::Terrain => "terrain",
         }
     }
 
@@ -195,6 +208,7 @@ impl MaterialFamily {
             Self::Sky => SkyMaterial::TEXTURE_SLOTS,
             Self::FogCard => FogCardMaterial::TEXTURE_SLOTS,
             Self::Water => WaterMaterial::TEXTURE_SLOTS,
+            Self::Terrain => TerrainMaterial::TEXTURE_SLOTS,
         }
     }
 
@@ -207,6 +221,7 @@ impl MaterialFamily {
             Self::Sky => size_of::<SkyParams>(),
             Self::FogCard => size_of::<FogCardParams>(),
             Self::Water => size_of::<WaterParams>(),
+            Self::Terrain => size_of::<TerrainParams>(),
         }
     }
 }
@@ -366,6 +381,8 @@ pub struct Material {
 impl Versioned for Material {
     /// 14: the water family (M6 W3b, [`MaterialFamily::Water`]), a sixth value of the archived family; no block
     /// an importer generates changes, so meshes keep version 17.
+    /// 15: the terrain family (M6 W13a), a block of each layer's colour and no texture slots; no block an
+    /// importer generates changes, so meshes keep their version.
     /// 13: the anime character family's regions carry their control values (M6 K4): a vector a
     /// region after the dissolve's (the highlight's mask, the shadow bias, the highlight's
     /// threshold), which the shader reads without a control map and the cook fills where it folds
@@ -398,7 +415,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 14;
+    const VERSION: u32 = 15;
 }
 
 /// What one texture slot binds.
@@ -504,6 +521,9 @@ impl Material {
             MaterialFamily::Water => {
                 check_finite_block::<WaterParams>(&params)?;
             }
+            MaterialFamily::Terrain => {
+                check_finite_block::<TerrainParams>(&params)?;
+            }
         }
         Ok(Self { family, flags: document.flags().bits(), params, textures: bindings })
     }
@@ -585,6 +605,7 @@ impl ArchivedMaterial {
             MaterialFamily::Sky => self.check_block::<SkyParams>(params),
             MaterialFamily::FogCard => self.check_block::<FogCardParams>(params),
             MaterialFamily::Water => self.check_block::<WaterParams>(params),
+            MaterialFamily::Terrain => self.check_block::<TerrainParams>(params),
         }
     }
 
@@ -655,6 +676,7 @@ pub enum AnyMaterialDocument {
     Sky(SkyMaterial),
     FogCard(FogCardMaterial),
     Water(WaterMaterial),
+    Terrain(TerrainMaterial),
 }
 
 /// Calls `$body` with the document inside `$any`, bound to `$document`.
@@ -667,6 +689,7 @@ macro_rules! with_document {
             AnyMaterialDocument::Sky($document) => $body,
             AnyMaterialDocument::FogCard($document) => $body,
             AnyMaterialDocument::Water($document) => $body,
+            AnyMaterialDocument::Terrain($document) => $body,
         }
     };
 }
@@ -684,6 +707,7 @@ impl AnyMaterialDocument {
             name if name == stable_name::<SkyMaterial>() => Self::Sky(from_ron(text)?),
             name if name == stable_name::<FogCardMaterial>() => Self::FogCard(from_ron(text)?),
             name if name == stable_name::<WaterMaterial>() => Self::Water(from_ron(text)?),
+            name if name == stable_name::<TerrainMaterial>() => Self::Terrain(from_ron(text)?),
             _ => {
                 return Err(DocumentError::WrongType {
                     expected: "a material family's document",

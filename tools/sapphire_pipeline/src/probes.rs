@@ -623,6 +623,8 @@ fn bake_material<'a>(
         AnyMaterialDocument::Foliage(material) => foliage_material(&material, input)?,
         AnyMaterialDocument::Sky(_) => Some((BakeMaterial::default(), None)),
         AnyMaterialDocument::FogCard(_) | AnyMaterialDocument::Water(_) => None,
+        // Terrain draws through its own patches, never on a mesh, so a mesh naming it draws nothing.
+        AnyMaterialDocument::Terrain(_) => None,
     })
 }
 

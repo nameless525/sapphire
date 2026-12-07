@@ -1034,7 +1034,10 @@ pub(crate) fn mesh_draw(
             let coverage = Coverage::of(flags.contains(MaterialFlags::ALPHA_TEST), false);
             Some((SurfaceVariant::foliage(coverage), false))
         }
-        MaterialFamily::Foliage | MaterialFamily::Sky | MaterialFamily::Water => None,
+        // The sky, the water and terrain draw through owners of their own, never on a mesh.
+        MaterialFamily::Foliage | MaterialFamily::Sky | MaterialFamily::Water | MaterialFamily::Terrain => {
+            None
+        }
     }
 }
 

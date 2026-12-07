@@ -797,7 +797,8 @@ mod tests {
     fn a_plan_is_cargo_xtask_contents_own_cook() {
         let dir = std::env::temp_dir().join(format!("sapphire_editor_plan_{}", std::process::id()));
         fs::create_dir_all(dir.join("content")).unwrap();
-        let packs = dir.join("target/content/editor");
+        // Joined a component at a time, as the plan names it, so Windows' arguments read `\` throughout.
+        let packs = dir.join("target").join("content").join("editor");
         let plan = CookPlan::for_cook(&packs, None).expect("a plan");
         let exe = std::env::consts::EXE_SUFFIX;
         assert_eq!(plan.pipeline, dir.join(format!("target/tools/sapphire_pipeline{exe}")));
@@ -829,7 +830,7 @@ mod tests {
                 path(&dir),
                 "--editor".to_owned(),
                 "--refusal".to_owned(),
-                path(&dir.join("target/content/editor.refusal.ron")),
+                path(&dir.join("target").join("content").join("editor.refusal.ron")),
             ]
         );
         let desktop = CookPlan::for_cook(&dir.join("target/content/desktop"), None).expect("a plan");

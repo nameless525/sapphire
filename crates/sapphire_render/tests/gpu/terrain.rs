@@ -1,6 +1,7 @@
 //! Terrain in the frame (M6 W13a): a renderer never given terrain builds nothing of it; given some, it draws
 //! the ground in the main pass in each cell's layer colour and in the scene prepass, counts its patches, pages
-//! and walk, and given none again draws none. Run with
+//! and walk, and given none again draws none. Its look (M6 W13b): holes, the Mobile-Low remap, the blend held to
+//! a CPU model of it, and the slope rule's switch. Run with
 //! `cargo test -p sapphire_render --test gpu terrain:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
@@ -321,6 +322,300 @@ fn a_warm_up_declaring_terrain_builds_it_and_its_twin_keeps_the_prepasss_depth()
                 !frame.linear((x, y)).abs_diff_eq(Vec3::splat(GREY), 0.01),
                 "sky at ({x}, {y}) under the ground"
             );
+        }
+    }
+}
+
+/// A terrain of [`SHAPE`] whose sample at world `[x, z]` (whole metres) stands at the height `height` gives,
+/// in metres, with the control word `control` gives, under a look of plain `layers` that loses no colour with
+/// distance.
+fn painted(
+    layers: &[[u8; 3]],
+    height: impl Fn([i32; 2]) -> f32,
+    control: impl Fn([i32; 2]) -> u32,
+) -> TerrainTiles {
+    let side = SHAPE.side();
+    let corner = SHAPE.corner().map(|at| at as i32);
+    let mut tiles = Vec::new();
+    for z in 0..SHAPE.cells[1] {
+        for x in 0..SHAPE.cells[0] {
+            let origin = [x, z].map(|cell| (cell * (side - 1)) as i32);
+            let samples = (0..side as i32)
+                .flat_map(|j| (0..side as i32).map(move |i| [origin[0] + i, origin[1] + j]))
+                .map(|[i, j]| [corner[0] + i, corner[1] + j])
+                .collect::<Vec<_>>();
+            let heights = samples.iter().map(|&at| raw_height(height(at))).collect::<Vec<_>>();
+            let tint = vec![[255; 4]; heights.len()];
+            tiles.push(TerrainTile {
+                control: samples.iter().map(|&at| control(at)).collect(),
+                tint,
+                heights,
+            });
+        }
+    }
+    let mut look = TerrainLook::plain(layers);
+    look.params.distance[2] = 0.0;
+    TerrainTiles { shape: SHAPE, tiles, look }
+}
+
+/// `metres`' raw height in [`SHAPE`]'s range.
+fn raw_height(metres: f32) -> u16 {
+    ((metres - SHAPE.height_min) / (SHAPE.height_max - SHAPE.height_min) * 65535.0).round() as u16
+}
+
+/// What a raw height stands at, in metres.
+fn metres(raw: u16) -> f32 {
+    SHAPE.height_min + f32::from(raw) / 65535.0 * (SHAPE.height_max - SHAPE.height_min)
+}
+
+/// A camera `height` m over `[x, z]`, looking straight down, −Z up the frame, over 90°.
+fn looking_down([x, z]: [f32; 2], height: f32) -> CameraData {
+    let eye = Vec3::new(x, height, z);
+    CameraData::look_at(eye, Vec3::new(x, 0.0, z), Vec3::NEG_Z, std::f32::consts::FRAC_PI_2, 1.0, 0.05)
+}
+
+/// The frame from `camera` under a white sun straight down.
+fn seen_from(camera: CameraData) -> impl Fn(&mut FramePacket) + Copy {
+    move |packet: &mut FramePacket| {
+        packet.views[0] = ViewData::new(camera);
+        packet.sun = DirectionalLight::default();
+    }
+}
+
+/// Where the ray through the frame's point `(x, y)` (in pixels from the top left) meets the level `level` m.
+fn ground_under(camera: &CameraData, (x, y): (f32, f32), level: f32) -> [f32; 2] {
+    let ndc = [x / SIDE as f32 * 2.0 - 1.0, 1.0 - y / SIDE as f32 * 2.0];
+    let inverse = (camera.proj * camera.view).inverse();
+    let near = inverse.project_point3(Vec3::new(ndc[0], ndc[1], 1.0));
+    let far = inverse.project_point3(Vec3::new(ndc[0], ndc[1], 0.5));
+    let at = near + (far - near) * ((level - near.y) / (far.y - near.y));
+    [at.x, at.z]
+}
+
+/// The pixel `point` projects into, seen from `camera`.
+fn pixel_from(camera: &CameraData, point: Vec3) -> (u32, u32) {
+    let ndc = (camera.proj * camera.view).project_point3(point);
+    (((ndc.x + 1.0) * 0.5 * SIDE as f32) as u32, ((1.0 - ndc.y) * 0.5 * SIDE as f32) as u32)
+}
+
+fn srgb_linear(value: u8) -> f32 {
+    let c = f32::from(value) / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn luminance(color: Vec3) -> f32 {
+    color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// The blend's lattice value (`terrain_hash` in terrain_draw.wgsl), 0 to 1.
+fn hash([x, y]: [i32; 2]) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841);
+    h = (h ^ (h >> 16)).wrapping_mul(0x7feb_352d);
+    h = (h ^ (h >> 15)).wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    (h >> 8) as f32 * (1.0 / 16_777_216.0)
+}
+
+/// The blend's value noise (`terrain_noise`), 0 to 1.
+fn noise([x, y]: [f32; 2]) -> f32 {
+    let cell = [x.floor(), y.floor()];
+    let t = [x - cell[0], y - cell[1]];
+    let corner = cell.map(|at| at as i32);
+    let u = t.map(|t| t * t * (3.0 - 2.0 * t));
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let at = |i, j| hash([corner[0] + i, corner[1] + j]);
+    lerp(lerp(at(0, 0), at(1, 0), u[0]), lerp(at(0, 1), at(1, 1), u[0]), u[1])
+}
+
+/// Which parts of the blend [`modelled`] models: the noise, and the height threshold.
+#[derive(Clone, Copy, Debug)]
+struct Model {
+    noise: bool,
+    threshold: bool,
+}
+
+/// The albedo of level ground at world `[x, z]` of the [`painted`] `tiles`, whose controls `control` gives and
+/// whose plain layers are `layers` (linear), as `terrain_ground` makes it: the square's position moved by the
+/// noise; each corner's base and overlay by its bilinear weight and blend; then the two layers that weigh most
+/// met at the height threshold, by their weights, their albedos' luminance and their bias. Without the
+/// threshold, the two by their weights.
+fn modelled(
+    tiles: &TerrainTiles,
+    layers: &[Vec3],
+    control: &impl Fn([i32; 2]) -> u32,
+    [x, z]: [f32; 2],
+    model: Model,
+) -> Vec3 {
+    let params = &tiles.look.params;
+    let corner = SHAPE.corner();
+    let local = [(x - corner[0]) / SHAPE.spacing, (z - corner[1]) / SHAPE.spacing];
+    let first = local.map(f32::floor);
+    let mut at = [local[0] - first[0], local[1] - first[1]];
+    if model.noise {
+        let p = [x * params.blend[2], z * params.blend[2]];
+        let shift = [noise(p) - 0.5, noise([p[0] + 17.3, p[1] - 9.1]) - 0.5];
+        at = [0, 1].map(|axis| (at[axis] + params.blend[1] * shift[axis]).clamp(0.0, 1.0));
+    }
+    let sample =
+        |i: i32, j: i32| control([(corner[0] + first[0]) as i32 + i, (corner[1] + first[1]) as i32 + j]);
+    let corners = [
+        (sample(0, 0), (1.0 - at[0]) * (1.0 - at[1])),
+        (sample(1, 0), at[0] * (1.0 - at[1])),
+        (sample(0, 1), (1.0 - at[0]) * at[1]),
+        (sample(1, 1), at[0] * at[1]),
+    ];
+    let mut weights = [0.0f32; 8];
+    for (word, weight) in corners {
+        let blend = ((word >> 8) & 0xff) as f32 / 255.0;
+        weights[(word & 7) as usize] += weight * (1.0 - blend);
+        weights[((word >> 4) & 7) as usize] += weight * blend;
+    }
+    // The two that weigh most, ties to the least index, as the shader takes them.
+    let (mut a, mut b, mut weight_a, mut weight_b) = (0, 0, -1.0f32, -1.0f32);
+    for (slot, &weight) in weights.iter().enumerate() {
+        if weight > weight_a {
+            (b, weight_b, a, weight_a) = (a, weight_a, slot, weight);
+        } else if weight > weight_b {
+            (b, weight_b) = (slot, weight);
+        }
+    }
+    let (share_a, share_b) = if model.threshold {
+        let height =
+            |slot: usize, weight: f32| weight + 0.5 * (luminance(layers[slot]) + params.layers[slot][3]);
+        let height_a = height(a, weight_a);
+        let height_b = if weight_b > 0.0 { height(b, weight_b) } else { -1e4 };
+        let threshold = height_a.max(height_b) - params.blend[0];
+        ((height_a - threshold).max(0.0), (height_b - threshold).max(0.0))
+    } else {
+        (weight_a, weight_b.max(0.0))
+    };
+    (layers[a] * share_a + layers[b] * share_b) / (share_a + share_b).max(1e-6)
+}
+
+/// Two layers meeting along x = 0 south of the middle, and north of it the first under the third as an overlay
+/// whose blend rises by 40 a metre from x = −3.
+fn blend_control([x, z]: [i32; 2]) -> u32 {
+    if z < 0 {
+        u32::from(x >= 0)
+    } else {
+        let blend = ((x + 3) * 40).clamp(0, 255) as u32;
+        (2 << 4) | (blend << 8)
+    }
+}
+
+const BLEND_LAYERS: [[u8; 3]; 3] = [[170, 60, 60], [60, 150, 60], [60, 60, 170]];
+
+/// The blend held to a CPU model of it (M6 W13b, owed by round 1): level ground under a sun straight down, seen
+/// from 6 m above, so a pixel's colour is its ground's albedo times one light. South of the middle a painted
+/// edge between two layers, which the noise moves by up to a quarter of a metre; north of it an overlay's blend
+/// rising across six metres, which the height threshold meets in a band. Every pixel whose model holds within
+/// half a pixel of its middle is its model's, lit, and among them are pixels the noise moved, pixels the
+/// threshold sharpened and pixels of two layers mixed.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_blend_draws_as_its_cpu_model_of_corners_noise_and_heights() {
+    let layers = BLEND_LAYERS.map(|color| Vec3::from_array(color.map(srgb_linear))).to_vec();
+    let control = blend_control;
+    let tiles = painted(&BLEND_LAYERS, |_| 0.0, control);
+    let level = metres(raw_height(0.0));
+    let camera = looking_down([0.0, 0.0], 6.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(tiles.clone())).expect("the test terrain draws");
+    // The second frame draws with every page resident.
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+
+    let full = Model { noise: true, threshold: true };
+    let at = |pixel: (f32, f32)| ground_under(&camera, pixel, level);
+    let model = |pixel, model| modelled(&tiles, &layers, &control, at(pixel), model);
+    // The light, from a pixel deep in the first layer.
+    let deep = (SIDE as f32 * 0.2 + 0.5, SIDE as f32 * 0.8 + 0.5);
+    assert_eq!(model(deep, full), layers[0], "deep in the first layer at {:?}", at(deep));
+    let light = frame.linear((deep.0 as u32, deep.1 as u32)).x / layers[0].x;
+    assert!(light > 0.5, "lit ({light})");
+
+    let (mut checked, mut moved, mut sharpened, mut mixed) = (0, 0, 0, 0);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let middle = (x as f32 + 0.5, y as f32 + 0.5);
+            let expected = model(middle, full);
+            let steady = [(-0.5, 0.0), (0.5, 0.0), (0.0, -0.5), (0.0, 0.5)].into_iter().all(|(dx, dy)| {
+                (model((middle.0 + dx, middle.1 + dy), full) - expected).abs().max_element() < 0.01
+            });
+            if !steady {
+                continue;
+            }
+            let actual = frame.linear((x, y));
+            assert!(
+                (actual - expected * light).abs().max_element() < 0.025,
+                "({x}, {y}) at {:?}: {actual} against the model's {}",
+                at(middle),
+                expected * light
+            );
+            checked += 1;
+            let apart = |other| (model(middle, other) - expected).abs().max_element() > 0.05;
+            moved += u32::from(apart(Model { noise: false, threshold: true }));
+            sharpened += u32::from(apart(Model { noise: true, threshold: false }));
+            mixed += u32::from(layers.iter().all(|layer| (*layer - expected).abs().max_element() > 0.005));
+        }
+    }
+    assert!(checked > SIDE * SIDE / 2, "{checked} pixels held to the model");
+    assert!(
+        moved > 20 && sharpened > 20 && mixed > 20,
+        "moved {moved}, sharpened {sharpened}, mixed {mixed}"
+    );
+}
+
+/// Ground in four strips along Z, each a ramp up +X at its own angle: strip k's samples run z = −10 + 5k to
+/// −6 + 5k, so its middle, −7.5 + 5k, is two samples from the next strip's.
+const STRIPS: [f32; 4] = [30.0, 36.5, 38.0, 45.0];
+
+fn strip_height([x, z]: [i32; 2]) -> f32 {
+    let strip = (z + 10).div_euclid(5).clamp(0, 3) as usize;
+    STRIPS[strip].to_radians().tan() * x.clamp(-6, 6) as f32
+}
+
+/// The strips' ground painted red, with the slope rule laying blue over it from 32° to 42° (`rule`), the two
+/// layers' luminance and bias making equal heights.
+fn strips(rule: bool) -> TerrainTiles {
+    let colors = [[170, 60, 60], [60, 60, 170]];
+    let mut tiles = painted(&colors, strip_height, |_| 0);
+    if rule {
+        let cosine = |degrees: f32| degrees.to_radians().cos();
+        tiles.look.params.slope = [cosine(32.0), cosine(42.0), 0.0, 0.0];
+        tiles.look.params.modes[2] = 2;
+    }
+    let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
+    tiles.look.params.layers[0][3] = 0.0;
+    tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
+    tiles
+}
+
+/// The slope rule's switch (M6 W13b, owed by round 1): with the layers' heights equal, the rule's layer takes
+/// the ground where its share passes a half, at 37.3° (the middle of the rule's cosines), and the height
+/// threshold's 0.15 keeps either side of it within a degree one layer: on the 30° and 36.5° strips the painted
+/// layer (red), on the 38° and 45° the rock (blue). Without the rule all four are red.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_slope_rule_switches_to_its_layer_past_its_middle_angle() {
+    let camera = looking_down([0.0, 0.0], 16.0);
+    for rule in [true, false] {
+        let mut harness = Harness::new(flat_settings());
+        harness.renderer.set_terrain(Some(strips(rule))).expect("the test terrain draws");
+        harness.render(seen_from(camera));
+        let frame = harness.render(seen_from(camera));
+        for (k, degrees) in STRIPS.into_iter().enumerate() {
+            let z = -7.5 + 5.0 * k as f32;
+            for x in [-2.5, 0.5, 2.5] {
+                let point = Vec3::new(x, degrees.to_radians().tan() * x, z);
+                let [r, _, b] = frame.linear(pixel_from(&camera, point)).to_array();
+                let rock = rule && degrees > 37.3;
+                assert!(
+                    if rock { b > 2.0 * r } else { r > 2.0 * b },
+                    "the {degrees}° strip at x {x}, the rule {rule}: red {r}, blue {b}, wanting {}",
+                    if rock { "the rock" } else { "the layer" }
+                );
+            }
         }
     }
 }

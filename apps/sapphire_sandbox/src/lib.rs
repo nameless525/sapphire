@@ -626,6 +626,14 @@
 //! - `--probe-cell-classes on|off`: whether the probe grid's lookup reads through the relight's cell classes (M6
 //!   E3's arm): `on`, the default and every tier's; `off` the lookup and the relight as they were before E3. It
 //!   changes the environment's and foliage's pipelines and the relight's constants, never a character's.
+//! - `--probe-show spread|all`: how a reflection probe set shown under a cover is composed (M6 E4's arm): `spread`,
+//!   the default and every tier's, the tier's bound a frame (four, one on Mobile-Low), the set read as the sky's
+//!   reflection until whole; `all` the whole set on the frame it's shown, as E4's compositions were before it (the
+//!   trip's loading of the set is E4's under either arm).
+//! - `--reflection-reshow <frames>` (with `--bench`): the zone's reflection probes hidden and shown again under a
+//!   cover every so many frames of a phase, so a timed phase holds show frames (E4's timed unit, in place of a trip:
+//!   the zones a trip reaches have at most two probes, within the bound, so none holds a spread show). Read the show
+//!   frames from `--bench-trace`'s `probe_dispatches`.
 //! - `--measure-pixels`: counts, on the GPU, the character and outline-hull pixels the main view shows and the
 //!   phones' edge upscaler's wholly flat 32-pixel groups (F1), as the bench's count rows `character pixels`,
 //!   `hull pixels`, `upscale groups` and `flat upscale groups`. It builds two compute pipelines and adds their

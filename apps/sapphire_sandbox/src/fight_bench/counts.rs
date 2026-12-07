@@ -55,6 +55,14 @@ pub(crate) struct Counted {
     /// (`AmbientStats::dispatches`, `AmbientStats::probe_dispatches`): compute work, which draws nothing.
     pub ambient_dispatches: u32,
     pub probe_dispatches: u32,
+    /// The reflection probes the frame composed (`AmbientStats::composed_probes`), and whether its passes read a set
+    /// shown under a cover before it was whole (`AmbientStats::read_unmade`, M6 E4: never, by construction).
+    pub probes_composed: u32,
+    pub read_unmade: bool,
+    /// The reflection probe sets the renderer holds and their keys' bytes (`AmbientStats::probe_sets`,
+    /// `AmbientStats::probe_key_bytes`, M6 E4): one zone's after a trip.
+    pub probe_sets: u32,
+    pub probe_key_bytes: u64,
     /// The instanced runs the view lists formed (M5 D2).
     pub runs: RunStats,
     /// Scene instances, and of the skinned ones those skinned this frame, their joints and vertices.
@@ -360,6 +368,10 @@ impl Counted {
             state_changes: render.state_changes,
             ambient_dispatches: render.ambient.dispatches,
             probe_dispatches: render.ambient.probe_dispatches,
+            probes_composed: render.ambient.composed_probes,
+            read_unmade: render.ambient.read_unmade,
+            probe_sets: render.ambient.probe_sets,
+            probe_key_bytes: render.ambient.probe_key_bytes,
             runs: render.runs,
             instances: render.instances,
             skinned: render.skinning.skinned,
@@ -623,7 +635,7 @@ const GROUPS: [&str; 21] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
 /// world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's terrain's (M6 W13a).
-pub(crate) static COUNT_ROWS: [CountRow; 218] = [
+pub(crate) static COUNT_ROWS: [CountRow; 222] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -673,6 +685,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 218] = [
     row(PASSES, "ui draws", |c| u64::from(c.passes.ui.draws)),
     row(PASSES, "ambient dispatches", |c| u64::from(c.ambient_dispatches)),
     row(PASSES, "probe dispatches", |c| u64::from(c.probe_dispatches)),
+    // A set shown under a cover is made a bound a frame (M6 E4: four, one on Mobile-Low) and read only whole, and a
+    // trip lets the last zone's keys go.
+    row(PASSES, "probes composed", |c| u64::from(c.probes_composed)),
+    row(PASSES, "probe set read unmade", |c| u64::from(c.read_unmade)),
+    row(PASSES, "probe sets held", |c| u64::from(c.probe_sets)),
+    row(PASSES, "probe key bytes", |c| c.probe_key_bytes),
     row(CULLING, "mesh draws considered", |c| u64::from(c.passes.total().considered)),
     row(CULLING, "culled by view", |c| u64::from(c.passes.total().culled_by_frustum)),
     row(CULLING, "culled by a pass", |c| u64::from(c.passes.total().culled_by_pass)),

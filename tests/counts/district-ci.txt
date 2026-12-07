@@ -123,11 +123,15 @@ desktop-high-dusk | precipitation drops | not exercised
 desktop-high-dusk | precipitation passes | not exercised
 desktop-high-dusk | precipitation shelter bytes | not exercised
 desktop-high-dusk | probe dispatches | not exercised
+desktop-high-dusk | probe key bytes | not exercised
 desktop-high-dusk | probe lookups at an edge | not exercised
 desktop-high-dusk | probe lookups by class | not exercised
 desktop-high-dusk | probe lookups in open cells | not exercised
 desktop-high-dusk | probe lookups outside the grid | not exercised
 desktop-high-dusk | probe lookups read whole | not exercised
+desktop-high-dusk | probe set read unmade | not exercised
+desktop-high-dusk | probe sets held | not exercised
+desktop-high-dusk | probes composed | not exercised
 desktop-high-dusk | ragdoll contacts | not exercised
 desktop-high-dusk | ragdoll ground dropped | not exercised
 desktop-high-dusk | ragdoll joint solves | not exercised
@@ -324,11 +328,15 @@ desktop-high-night | precipitation drops | not exercised
 desktop-high-night | precipitation passes | not exercised
 desktop-high-night | precipitation shelter bytes | not exercised
 desktop-high-night | probe dispatches | not exercised
+desktop-high-night | probe key bytes | not exercised
 desktop-high-night | probe lookups at an edge | not exercised
 desktop-high-night | probe lookups by class | not exercised
 desktop-high-night | probe lookups in open cells | not exercised
 desktop-high-night | probe lookups outside the grid | not exercised
 desktop-high-night | probe lookups read whole | not exercised
+desktop-high-night | probe set read unmade | not exercised
+desktop-high-night | probe sets held | not exercised
+desktop-high-night | probes composed | not exercised
 desktop-high-night | ragdoll contacts | not exercised
 desktop-high-night | ragdoll ground dropped | not exercised
 desktop-high-night | ragdoll joint solves | not exercised
@@ -525,11 +533,15 @@ desktop-low-dusk | precipitation drops | not exercised
 desktop-low-dusk | precipitation passes | not exercised
 desktop-low-dusk | precipitation shelter bytes | not exercised
 desktop-low-dusk | probe dispatches | not exercised
+desktop-low-dusk | probe key bytes | not exercised
 desktop-low-dusk | probe lookups at an edge | not exercised
 desktop-low-dusk | probe lookups by class | not exercised
 desktop-low-dusk | probe lookups in open cells | not exercised
 desktop-low-dusk | probe lookups outside the grid | not exercised
 desktop-low-dusk | probe lookups read whole | not exercised
+desktop-low-dusk | probe set read unmade | not exercised
+desktop-low-dusk | probe sets held | not exercised
+desktop-low-dusk | probes composed | not exercised
 desktop-low-dusk | ragdoll contacts | not exercised
 desktop-low-dusk | ragdoll ground dropped | not exercised
 desktop-low-dusk | ragdoll joint solves | not exercised
@@ -726,11 +738,15 @@ desktop-low-night | precipitation drops | not exercised
 desktop-low-night | precipitation passes | not exercised
 desktop-low-night | precipitation shelter bytes | not exercised
 desktop-low-night | probe dispatches | not exercised
+desktop-low-night | probe key bytes | not exercised
 desktop-low-night | probe lookups at an edge | not exercised
 desktop-low-night | probe lookups by class | not exercised
 desktop-low-night | probe lookups in open cells | not exercised
 desktop-low-night | probe lookups outside the grid | not exercised
 desktop-low-night | probe lookups read whole | not exercised
+desktop-low-night | probe set read unmade | not exercised
+desktop-low-night | probe sets held | not exercised
+desktop-low-night | probes composed | not exercised
 desktop-low-night | ragdoll contacts | not exercised
 desktop-low-night | ragdoll ground dropped | not exercised
 desktop-low-night | ragdoll joint solves | not exercised
@@ -927,11 +943,15 @@ mobile-high-dusk | precipitation drops | not exercised
 mobile-high-dusk | precipitation passes | not exercised
 mobile-high-dusk | precipitation shelter bytes | not exercised
 mobile-high-dusk | probe dispatches | not exercised
+mobile-high-dusk | probe key bytes | not exercised
 mobile-high-dusk | probe lookups at an edge | not exercised
 mobile-high-dusk | probe lookups by class | not exercised
 mobile-high-dusk | probe lookups in open cells | not exercised
 mobile-high-dusk | probe lookups outside the grid | not exercised
 mobile-high-dusk | probe lookups read whole | not exercised
+mobile-high-dusk | probe set read unmade | not exercised
+mobile-high-dusk | probe sets held | not exercised
+mobile-high-dusk | probes composed | not exercised
 mobile-high-dusk | ragdoll contacts | not exercised
 mobile-high-dusk | ragdoll ground dropped | not exercised
 mobile-high-dusk | ragdoll joint solves | not exercised
@@ -1128,11 +1148,15 @@ mobile-high-night | precipitation drops | not exercised
 mobile-high-night | precipitation passes | not exercised
 mobile-high-night | precipitation shelter bytes | not exercised
 mobile-high-night | probe dispatches | not exercised
+mobile-high-night | probe key bytes | not exercised
 mobile-high-night | probe lookups at an edge | not exercised
 mobile-high-night | probe lookups by class | not exercised
 mobile-high-night | probe lookups in open cells | not exercised
 mobile-high-night | probe lookups outside the grid | not exercised
 mobile-high-night | probe lookups read whole | not exercised
+mobile-high-night | probe set read unmade | not exercised
+mobile-high-night | probe sets held | not exercised
+mobile-high-night | probes composed | not exercised
 mobile-high-night | ragdoll contacts | not exercised
 mobile-high-night | ragdoll ground dropped | not exercised
 mobile-high-night | ragdoll joint solves | not exercised
@@ -1329,11 +1353,15 @@ mobile-low-dusk | precipitation drops | not exercised
 mobile-low-dusk | precipitation passes | not exercised
 mobile-low-dusk | precipitation shelter bytes | not exercised
 mobile-low-dusk | probe dispatches | not exercised
+mobile-low-dusk | probe key bytes | not exercised
 mobile-low-dusk | probe lookups at an edge | not exercised
 mobile-low-dusk | probe lookups by class | not exercised
 mobile-low-dusk | probe lookups in open cells | not exercised
 mobile-low-dusk | probe lookups outside the grid | not exercised
 mobile-low-dusk | probe lookups read whole | not exercised
+mobile-low-dusk | probe set read unmade | not exercised
+mobile-low-dusk | probe sets held | not exercised
+mobile-low-dusk | probes composed | not exercised
 mobile-low-dusk | ragdoll contacts | not exercised
 mobile-low-dusk | ragdoll ground dropped | not exercised
 mobile-low-dusk | ragdoll joint solves | not exercised
@@ -1530,11 +1558,15 @@ mobile-low-night | precipitation drops | not exercised
 mobile-low-night | precipitation passes | not exercised
 mobile-low-night | precipitation shelter bytes | not exercised
 mobile-low-night | probe dispatches | not exercised
+mobile-low-night | probe key bytes | not exercised
 mobile-low-night | probe lookups at an edge | not exercised
 mobile-low-night | probe lookups by class | not exercised
 mobile-low-night | probe lookups in open cells | not exercised
 mobile-low-night | probe lookups outside the grid | not exercised
 mobile-low-night | probe lookups read whole | not exercised
+mobile-low-night | probe set read unmade | not exercised
+mobile-low-night | probe sets held | not exercised
+mobile-low-night | probes composed | not exercised
 mobile-low-night | ragdoll contacts | not exercised
 mobile-low-night | ragdoll ground dropped | not exercised
 mobile-low-night | ragdoll joint solves | not exercised
@@ -1731,11 +1763,15 @@ nature-desktop-high-dusk | precipitation drops | p50 5600 p95 5600 worst 5600 to
 nature-desktop-high-dusk | precipitation passes | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 336199680
 nature-desktop-high-dusk | probe dispatches | not exercised
+nature-desktop-high-dusk | probe key bytes | p50 11796480 p95 11796480 worst 11796480 total 13447987200
 nature-desktop-high-dusk | probe lookups at an edge | not exercised
 nature-desktop-high-dusk | probe lookups by class | not exercised
 nature-desktop-high-dusk | probe lookups in open cells | not exercised
 nature-desktop-high-dusk | probe lookups outside the grid | not exercised
 nature-desktop-high-dusk | probe lookups read whole | not exercised
+nature-desktop-high-dusk | probe set read unmade | not exercised
+nature-desktop-high-dusk | probe sets held | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | probes composed | not exercised
 nature-desktop-high-dusk | ragdoll contacts | not exercised
 nature-desktop-high-dusk | ragdoll ground dropped | not exercised
 nature-desktop-high-dusk | ragdoll joint solves | not exercised
@@ -1932,11 +1968,15 @@ nature-desktop-low-dusk | precipitation drops | p50 4200 p95 4200 worst 4200 tot
 nature-desktop-low-dusk | precipitation passes | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 336199680
 nature-desktop-low-dusk | probe dispatches | not exercised
+nature-desktop-low-dusk | probe key bytes | p50 11796480 p95 11796480 worst 11796480 total 13447987200
 nature-desktop-low-dusk | probe lookups at an edge | not exercised
 nature-desktop-low-dusk | probe lookups by class | not exercised
 nature-desktop-low-dusk | probe lookups in open cells | not exercised
 nature-desktop-low-dusk | probe lookups outside the grid | not exercised
 nature-desktop-low-dusk | probe lookups read whole | not exercised
+nature-desktop-low-dusk | probe set read unmade | not exercised
+nature-desktop-low-dusk | probe sets held | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | probes composed | not exercised
 nature-desktop-low-dusk | ragdoll contacts | not exercised
 nature-desktop-low-dusk | ragdoll ground dropped | not exercised
 nature-desktop-low-dusk | ragdoll joint solves | not exercised
@@ -2133,11 +2173,15 @@ nature-mobile-high-dusk | precipitation drops | p50 2100 p95 2100 worst 2100 tot
 nature-mobile-high-dusk | precipitation passes | not exercised
 nature-mobile-high-dusk | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 84049920
 nature-mobile-high-dusk | probe dispatches | not exercised
+nature-mobile-high-dusk | probe key bytes | p50 2949120 p95 2949120 worst 2949120 total 3361996800
 nature-mobile-high-dusk | probe lookups at an edge | not exercised
 nature-mobile-high-dusk | probe lookups by class | not exercised
 nature-mobile-high-dusk | probe lookups in open cells | not exercised
 nature-mobile-high-dusk | probe lookups outside the grid | not exercised
 nature-mobile-high-dusk | probe lookups read whole | not exercised
+nature-mobile-high-dusk | probe set read unmade | not exercised
+nature-mobile-high-dusk | probe sets held | p50 1 p95 1 worst 1 total 1140
+nature-mobile-high-dusk | probes composed | not exercised
 nature-mobile-high-dusk | ragdoll contacts | not exercised
 nature-mobile-high-dusk | ragdoll ground dropped | not exercised
 nature-mobile-high-dusk | ragdoll joint solves | not exercised
@@ -2334,11 +2378,15 @@ nature-mobile-low-dusk | precipitation drops | p50 840 p95 840 worst 840 total 9
 nature-mobile-low-dusk | precipitation passes | not exercised
 nature-mobile-low-dusk | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 84049920
 nature-mobile-low-dusk | probe dispatches | not exercised
+nature-mobile-low-dusk | probe key bytes | p50 737280 p95 737280 worst 737280 total 840499200
 nature-mobile-low-dusk | probe lookups at an edge | not exercised
 nature-mobile-low-dusk | probe lookups by class | not exercised
 nature-mobile-low-dusk | probe lookups in open cells | not exercised
 nature-mobile-low-dusk | probe lookups outside the grid | not exercised
 nature-mobile-low-dusk | probe lookups read whole | not exercised
+nature-mobile-low-dusk | probe set read unmade | not exercised
+nature-mobile-low-dusk | probe sets held | p50 1 p95 1 worst 1 total 1140
+nature-mobile-low-dusk | probes composed | not exercised
 nature-mobile-low-dusk | ragdoll contacts | not exercised
 nature-mobile-low-dusk | ragdoll ground dropped | not exercised
 nature-mobile-low-dusk | ragdoll joint solves | not exercised

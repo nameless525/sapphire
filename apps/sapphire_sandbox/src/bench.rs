@@ -524,6 +524,13 @@ pub(crate) fn run(
         let mut stopwatch = Stopwatch::start();
         spin_insets(&mut stage, spin);
         stage.step();
+        // M6 E4's unit, on a walk as on a fight: the zone's reflection probes shown again under a cover.
+        if let Some(every) = options.reflection_reshow
+            && frame > 0
+            && frame.is_multiple_of(u64::from(every.get()))
+        {
+            stage.renderer.show_reflection_probes_again().map_err(AppInitError::msg)?;
+        }
         stage.render(&view, 1.0, |_, _| {})?;
         stage.scene.end_frame();
         let frame_cpu = stopwatch.lap();

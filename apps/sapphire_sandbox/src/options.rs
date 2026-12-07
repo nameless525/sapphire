@@ -100,6 +100,8 @@ Measuring the character pixel (dev builds; never a shipping look):
   --measure-material-read <how>  two-levels, fractional or whole
   --measure-control-unbound      Control maps never read
   --probe-cell-classes on|off    Probe lookup by cell class, or as before E3
+  --probe-show spread|all        Reflection probes shown under a cover: spread, or whole at once
+  --reflection-reshow <frames>   Show the zone's reflection probes again every n frames (--bench)
   --measure-pixels               Count character, hull and flat upscale pixels
   --measure-probe-paths          Count the probe grid's per-pixel lookups by path
   --measure-occlusion            Count the main view's draws the depth hides
@@ -757,6 +759,14 @@ pub(crate) struct Options {
     /// without the cell classes (`RenderSettings::probe_cell_classes`), that package's arm; `on`, the default and
     /// every tier's, reads through them.
     pub probe_cell_classes_off: bool,
+    /// `--probe-show all` (`dev` builds): every reflection probe set composed whole on the frame it's shown, as
+    /// compositions were before M6 E4 (`RenderSettings::spread_probe_shows`), that package's arm; `spread`, the
+    /// default and every tier's, composes a set shown under a cover over frames.
+    pub probe_show_all: bool,
+    /// `--reflection-reshow <frames>` (`dev` builds, with `--bench`): the zone's reflection probes hidden and shown
+    /// again under a cover every so many frames (M6 E4's timed unit, in place of a trip: the zones a trip reaches
+    /// have at most two probes, within the bound), so a timed phase holds show frames.
+    pub reflection_reshow: Option<NonZeroU32>,
     /// `--measure-probe-paths` (`dev` builds): count the probe grid's per-pixel lookups by path (M6 E3,
     /// `RenderSettings::measure_probe_paths`), for a counted run, never a timed one; apart from
     /// `--measure-pixels`, since the path rides in scene colour's alpha, which those counters read.
@@ -1345,6 +1355,7 @@ impl Options {
             patch_draw_list: !self.draw_list_rebuild,
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
             probe_cell_classes: !self.probe_cell_classes_off,
+            spread_probe_shows: !self.probe_show_all,
             measure_probe_paths: self.measure_probe_paths,
             shafts: tier.shafts && self.shafts != Some(Switch::Off),
             inset: InsetSettings {
@@ -2260,6 +2271,32 @@ impl Options {
                         ));
                     }
                     options.measure_probe_paths = true;
+                }
+                "--probe-show" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the reflection probes' spread show, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.probe_show_all = match value(name)?.as_str() {
+                        "spread" => false,
+                        "all" => true,
+                        other => return Err(format!("{name} expects spread or all, got {other:?}")),
+                    };
+                }
+                "--reflection-reshow" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} times the reflection probes' show, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    let frames = value(name)?;
+                    options.reflection_reshow =
+                        Some(frames.parse().map_err(|_| {
+                            format!("{name} expects a number of frames over 0, got {frames:?}")
+                        })?);
                 }
                 "--probe-cell-classes" => {
                     if cfg!(not(feature = "dev")) {
@@ -3183,6 +3220,11 @@ impl Options {
             return Err(format!(
                 "--bench-trace needs {BENCH_FLAG} of a fight or a walk: --replay, --fight with --script, or \
                  --zone-walk"
+            ));
+        }
+        if options.reflection_reshow.is_some() && !matches!(mode, Some(OffscreenMode::Bench { .. })) {
+            return Err(format!(
+                "--reflection-reshow needs {BENCH_FLAG}: it shows probes again by the bench's frames"
             ));
         }
         if options.zone_walk.is_some() && options.zone.is_none() {
@@ -5946,12 +5988,12 @@ mod tests {
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
-    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field` and W13a's
-    /// `--terrain`) sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev`
-    /// refuses them all.
+    /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field`, W13a's
+    /// `--terrain` and E4's `--probe-show`) sets its one switch in a dev build, the default is the shipping pixel, and
+    /// a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 25] = [
+        let flags: [&[&str]; 26] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5971,6 +6013,7 @@ mod tests {
             &["--hold-under-menus", "off"],
             &["--half-precision", "both"],
             &["--probe-cell-classes", "off"],
+            &["--probe-show", "all"],
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
             &["--foliage-field", "off"],
@@ -5990,6 +6033,7 @@ mod tests {
                 && !plain.hold_off
                 && plain.half_precision.is_none()
                 && !plain.probe_cell_classes_off
+                && !plain.probe_show_all
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
                 && plain.foliage_field.is_none()
@@ -6020,6 +6064,7 @@ mod tests {
                 + usize::from(options.hold_off)
                 + usize::from(options.half_precision.is_some())
                 + usize::from(options.probe_cell_classes_off)
+                + usize::from(options.probe_show_all)
                 + usize::from(options.measure_probe_paths)
                 + usize::from(options.far_proxies.is_some())
                 + usize::from(options.foliage_field.is_some())
@@ -6104,7 +6149,36 @@ mod tests {
             };
             assert!(classes(&["--probe-cell-classes", "on"]) && !classes(&["--probe-cell-classes=off"]));
             assert!(parse(&["--probe-cell-classes", "some"]).unwrap_err().contains("on or off"));
+            // M6 E4: `spread`, every tier's show under a cover, is the default; all restores the show before it.
+            let spread = |args: &[&str]| {
+                parse(args)
+                    .expect("good arguments")
+                    .0
+                    .render_settings_quietly(RenderSettings::default())
+                    .spread_probe_shows
+            };
+            assert!(spread(&[]) && spread(&["--probe-show", "spread"]) && !spread(&["--probe-show=all"]));
+            assert!(parse(&["--probe-show", "some"]).unwrap_err().contains("spread or all"));
         }
+    }
+
+    /// M6 E4's timed unit: `--reflection-reshow <frames>` shows the zone's reflection probes again every so many
+    /// frames, in a dev build alone, and needs a bench, whose frames it counts.
+    #[test]
+    fn the_reflection_reshow_takes_its_frames_in_dev_builds_alone() {
+        let (plain, _) = parse(&["--bench", "1"]).expect("no reshow");
+        assert_eq!(plain.reflection_reshow, None);
+        let reshown = parse(&["--bench", "1", "--reflection-reshow", "30"]);
+        if cfg!(not(feature = "dev")) {
+            let error = reshown.expect_err("a shipping build refuses it");
+            assert!(error.contains("--reflection-reshow") && error.contains("dev"), "{error}");
+            return;
+        }
+        assert_eq!(reshown.expect("a dev build takes it").0.reflection_reshow, NonZeroU32::new(30));
+        assert!(parse(&["--bench", "1", "--reflection-reshow", "0"]).unwrap_err().contains("over 0"));
+        assert!(
+            parse(&["--reflection-reshow", "30"]).unwrap_err().contains("--reflection-reshow needs --bench")
+        );
     }
 
     /// `--streamer-walk` and `--raise-staging` take their two values each, in `dev` builds only, and are the

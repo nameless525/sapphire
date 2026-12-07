@@ -1158,6 +1158,29 @@ mod tests {
         }
     }
 
+    /// M6 E4's probe is B4's `district-fight-day-probes` `both` arm by its exact arguments and frames on the two
+    /// desktops, with the set shown again every 30 frames so the timed phase holds show frames, composed whole
+    /// against spread over frames.
+    #[test]
+    fn the_probe_show_probe_is_the_district_day_fight_shown_again() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, day) =
+            (probes.run("e4-probe-show").unwrap(), batch.run("district-fight-day-probes").unwrap());
+        let both = day.variants.iter().find(|variant| variant.name == "both").unwrap();
+        assert!(both.args.is_empty(), "the `both` arm is the run's arguments alone");
+        let reshow = ["--reflection-reshow".to_owned(), "30".to_owned()];
+        assert_eq!(probe.args, [&day.args[..], &reshow[..]].concat());
+        assert_eq!((probe.frames, &probe.tiers), (day.frames, &day.tiers));
+        assert!(probe.trace, "the show frames are read from the trace");
+        let arms: Vec<(&str, &[String])> =
+            probe.variants.iter().map(|variant| (variant.name.as_str(), variant.args.as_slice())).collect();
+        let (all, spread) =
+            (["--probe-show".to_owned(), "all".to_owned()], ["--probe-show".to_owned(), "spread".to_owned()]);
+        assert_eq!(arms, [("all", &all[..]), ("spread", &spread[..])]);
+        assert_eq!(probe.settles, ["E4"]);
+    }
+
     /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on
     /// the two phone tiers, the shipping frame against each half-precision arm.
     #[test]
@@ -1262,14 +1285,14 @@ mod tests {
             assert_eq!((&probe.args, probe.frames), (&of.args, of.frames), "{}", probe.name);
         }
         // Every probe in the district but the fight that ships and the tour at midday (J6b's, by J6's walks) pins the
-        // probe grid and the reflection probes off, and M6 E3's, which price the grid's lookup and so read it as B4's
-        // `-probes` units' `both` arm does.
+        // probe grid and the reflection probes off, and M6 E3's and E4's, which price the grid's lookup and the
+        // reflection probes' show and so read them as B4's `-probes` units' `both` arm does.
         let day = &batch.run("tour-day").unwrap().args;
         for run in probes.runs.iter().filter(|run| run.args != *day) {
             let zone = run.args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("district"));
             let fight = run.args.iter().any(|arg| arg.ends_with("/district-encounter.sreplay"));
-            let reads_the_grid = run.settles == ["E3"];
-            if (zone || fight) && !reads_the_grid {
+            let reads_the_probes = run.settles == ["E3"] || run.settles == ["E4"];
+            if (zone || fight) && !reads_the_probes {
                 let pinned = |flag: &str| run.args.iter().any(|arg| arg == flag);
                 assert!(pinned("--no-probe-grid") && pinned("--no-reflection-probes"), "{}", run.name);
             }

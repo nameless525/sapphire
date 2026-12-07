@@ -744,6 +744,8 @@ struct Run<'a> {
     /// Ragdolls refused, lost and come to rest on frames not drawn since the last drawn one (M6 A11), for
     /// the next.
     ragdoll_events: [u32; 7],
+    /// `--reflection-reshow`: the frames between showing the zone's reflection probes again (M6 E4's timed unit).
+    reshow: Option<NonZeroU32>,
 }
 
 /// The render and compute pipelines the stage's device has: zero where its backend can't say.
@@ -800,6 +802,7 @@ pub(crate) fn run(
         next_run: None,
         on_the_arena: options.arena.is_some(),
         ragdoll_events: [0; 7],
+        reshow: options.reflection_reshow,
     };
     if option.is_none() && run.stage.scene.time_of_day().clock().day_length().is_some() {
         run.walk_hour = Some(run.stage.scene.time_of_day().clock().hours(1.0));
@@ -990,6 +993,14 @@ impl Run<'_> {
         }
         let audio_time = stopwatch.lap();
         stage.show.fight.show.end_cue_frame(&mut stage.scene, frame_dt, frame_dt, 1.0, &mut ());
+        // M6 E4's timed unit: the zone's reflection probes shown again under a cover, as a trip's arrival shows a
+        // set, so a timed phase holds show frames.
+        if let Some(every) = self.reshow
+            && frame > 0
+            && frame.is_multiple_of(every.get())
+        {
+            stage.renderer.show_reflection_probes_again().map_err(AppInitError::msg)?;
+        }
         stage.render(self.view, 1.0, |_, _| {})?;
         stage.scene.end_frame();
         let cpu = cpu.elapsed();
@@ -1731,6 +1742,8 @@ mod tests {
                                 || arg == "--raise-staging"
                                 || arg == "--spring-schedule"
                                 || arg.starts_with("--probe-cell-classes")
+                                || arg.starts_with("--probe-show")
+                                || arg == "--reflection-reshow"
                                 || arg.starts_with("--far-proxies")
                                 || arg == "--water"
                                 || arg == "--foliage-field"

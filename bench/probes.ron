@@ -11,7 +11,11 @@
 //
 // What they stand on. Every probe in the district pins its probe grid and reflection probes off
 // (`--no-probe-grid --no-reflection-probes`), as `bench/scale.ron`'s M5 units do, so each prices the frame M5
-// measured and the packages' rows quote; `cutin-supersample` alone is M6 B5's fight that ships, at midday with both.
+// measured and the packages' rows quote; `cutin-supersample` alone is M6 B5's fight that ships, at midday with both,
+// and E3's and E4's runs read them as B4's `-probes` units' `both` arm does. E4's timed unit is the reshow switch on
+// the district, not a trip: the zones a trip reaches have at most two probes (the proving hub one, the proving ground
+// two), within the bound, so no trip holds a spread show, and the district's 24 show once, in the cold phase (M6 B4),
+// which no timed row reads; so `e4-probe-show` shows the set again every 30 frames.
 // `party-kinds` and `district-fight` are the batch's units by their exact arguments, so a probe's base is the
 // batch's row. B6's switches are pipeline-override constants at their shipping values unless an arm sets one
 // (`--measure-*`, `dev` builds alone, as the prepared sandbox is). B4 to B8's units are the batch's
@@ -22,8 +26,6 @@
 // Left out, until the package that adds the switch lands:
 // - E2's 1.5× supersample: `InsetSettings::supersample` is a whole 1 or 2, so `cutin-supersample` prices 2
 //   against 1, the bound; E2 adds the fractional field, and its 1.5 arm, in its own pull request.
-// - E4's trip unit with 20 or more reflection probes: no zone a trip reaches has probes, and the district's first
-//   show of its set lands in the cold phase alone (M6 B4), which no timed row reads. E4 adds the unit.
 // - X3 and Z1 wait on B9 but read the phone session and the exit run. F4's `character-prepass` probes and J4's
 //   counted streaming arm, `counted-streaming-cpu`, joined at the end in their own pull requests, F5's
 //   `main-depth-stencil-fight` and `main-depth-stencil-tour` in its, and P7's `half-precision` pair in its.
@@ -1474,6 +1476,36 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
                 settles: ["W13"],
+            ),
+            // E4: B4's `district-fight-day-probes` `both` arm by its exact arguments, with the district's reflection
+            // probes hidden and shown again every 30 frames (`--reflection-reshow 30`, `dev` builds alone) as a
+            // trip's arrival shows a set, so its timed phase holds show frames. `all` (`--probe-show all`) composes
+            // the set whole on the frame it's shown, as before E4; `spread`, the default, composes the tier's bound a
+            // frame (4 on the desktops), the nearest the camera first, and reads the set as none until it's whole:
+            // the budget preset's 40 probes over ten frames. The compositions sit in the ambient pass, inside
+            // `gpu clustering and ao`; `--bench-trace` gives each frame's `probe_dispatches`, which names the show
+            // frames. The kill line (E4's row): the show frame's ambient pass under 1 ms on Desktop-High under `all`
+            // (40 probes here, B4's 24 on `ci`) retires the spread. The count rows `probes composed` and `probe set read unmade` (0 on every frame)
+            // say what each arm made.
+            (
+                name: "e4-probe-show",
+                about: "the district's encounter at midday with its reflection probes shown again every 30 frames, composed whole or spread",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--reflection-reshow", "30",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                trace: true,
+                variants: [
+                    (name: "all", args: ["--probe-show", "all"]),
+                    (name: "spread", args: ["--probe-show", "spread"]),
+                ],
+                rows: ["cpu frame", "gpu frame", "gpu clustering and ao", "probe dispatches", "probes composed",
+                    "probe set read unmade"],
+                settles: ["E4"],
             ),
         ],
     ),

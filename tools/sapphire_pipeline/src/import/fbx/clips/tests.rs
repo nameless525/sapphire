@@ -456,3 +456,108 @@ fn nonfinite_blend_offsets_cannot_disappear_as_noise() {
     let error = FbxClips::import(invalid.as_bytes(), true).err().expect("invalid morph");
     assert!(error.to_string().contains("morph target"), "{error}");
 }
+
+/// How far a planted foot may slide, meters: M6 A4's bound, exit test 12's clause.
+const LOCKED: f32 = 0.005;
+
+/// `humanoid_walk.fbx` (`tools/blender/fbx_fixtures.py`): the synthetic capture's walk, written by
+/// Blender, exported on a frame where every node holds its rest.
+fn walk() -> (Vec<u8>, FbxClips) {
+    let bytes = fixture("humanoid_walk.fbx");
+    let clips = FbxClips::import(&bytes, true).unwrap();
+    (bytes, clips)
+}
+
+/// The walk on its own rig, on the look-dev character and on the enemy's warrior, as the cook would make
+/// each, with the sidecar a Blender walk would have: the capture's humanoid map (its bones are the
+/// capture's) and root motion from the hips.
+fn walk_on_every_rig(mut each: impl FnMut(&str, &SampledClip, crate::clip::retarget::Rig<'_>)) {
+    use crate::clip::foot_lock;
+    use crate::clip::retarget::tests::{character, warrior};
+    use crate::clip::retarget::{HumanMap, RetargetOptions, Rig, retarget};
+    let (_, clips) = walk();
+    let settings = crate::import::bvh::tests::synthetic_settings().clips;
+    assert_eq!(names_of(&clips.scene).len(), 1, "one action");
+    let sampled = clips.sample(0, &settings).unwrap();
+    let skeleton = Skeleton::new(clips.joints());
+    let map = HumanMap::from_names(&settings.humanoid, &skeleton).unwrap();
+    let source = Rig { skeleton: &skeleton, map: &map };
+    each("its own rig", &sampled, source);
+    let (character_skeleton, character_map) = character();
+    let (_, warrior_skeleton, warrior_map) = warrior();
+    for (who, target) in [
+        ("the character", Rig { skeleton: character_skeleton, map: character_map }),
+        ("the warrior", Rig { skeleton: &warrior_skeleton, map: &warrior_map }),
+    ] {
+        let mut moved = retarget(&sampled, source, target, &RetargetOptions::default()).unwrap();
+        foot_lock::lock_feet(&mut moved, target, &settings.contacts);
+        each(who, &moved, target);
+    }
+}
+
+/// Exit test 12's FBX half (M6 A21): a Blender-written humanoid FBX clip cooks onto two characters, the
+/// look-dev character and the warrior, with every planted foot sliding under [`LOCKED`]; on its own rig
+/// too, since its feet are solved to stay planted. `--nocapture` prints every planted run.
+#[test]
+fn a_blender_walk_cooks_onto_two_characters_with_its_feet_planted() {
+    #![allow(clippy::print_stdout, reason = "the runs, with --nocapture")]
+    use crate::clip::contacts::{ContactSettings, planted_runs};
+    use crate::clip::report::Positions;
+    use sapphire_assets::rig::HumanBone::{LeftFoot, RightFoot};
+    walk_on_every_rig(|who, sampled, rig| {
+        let positions = Positions::of(sampled, rig.skeleton);
+        let runs = planted_runs(sampled, rig.skeleton, rig.map, &positions, &ContactSettings::default());
+        for run in &runs {
+            println!("{who}: {:?} ticks {}..={}: {:.4} m", run.foot, run.first, run.last, run.slide);
+        }
+        // Two strides: each foot plants at least twice.
+        for foot in [LeftFoot, RightFoot] {
+            assert!(runs.iter().filter(|run| run.foot == foot).count() >= 2, "{who}: {foot:?} plants");
+        }
+        let worst = runs.iter().map(|run| run.slide).fold(0.0f32, f32::max);
+        assert!(worst < LOCKED, "{who}: a planted foot slides {worst} m");
+    });
+}
+
+/// The walk's file, its skeleton and its clip on each rig, by their bytes: Blender wrote the file once,
+/// and the importer and retarget are deterministic, so these hold on every architecture CI runs.
+#[test]
+fn the_blender_walk_and_its_clips_hash_the_same_on_every_architecture() {
+    use crate::clip::{self, ClipOptions, ClipTarget};
+    use sapphire_assets::AssetId;
+    let hash = |bytes: &[u8]| blake3::hash(bytes).to_hex().to_string();
+    let (bytes, clips) = walk();
+    let mut found: Vec<(String, String)> = vec![
+        ("file".to_owned(), hash(&bytes)),
+        ("skeleton".to_owned(), hash(&Skeleton::new(clips.joints()).to_cooked().unwrap())),
+    ];
+    walk_on_every_rig(|who, sampled, rig| {
+        let target = ClipTarget {
+            skeleton: Some((AssetId::from_bytes([1; 16]), rig.skeleton)),
+            morph_defaults: &[],
+            map: Some(rig.map),
+        };
+        let cooked = clip::cook(sampled, &target, &ClipOptions::default()).to_cooked().unwrap();
+        found.push((who.to_owned(), hash(&cooked)));
+    });
+    let pinned = [
+        ("file", WALK_FILE),
+        ("skeleton", WALK_SKELETON),
+        ("its own rig", WALK_OWN),
+        ("the character", WALK_CHARACTER),
+        ("the warrior", WALK_WARRIOR),
+    ];
+    let wrong: Vec<String> = found
+        .iter()
+        .zip(pinned)
+        .filter(|((_, found), (_, pinned))| found != pinned)
+        .map(|((what, found), _)| format!("{what}: {found}"))
+        .collect();
+    assert!(wrong.is_empty(), "these hash differently here:\n{}", wrong.join("\n"));
+}
+
+const WALK_FILE: &str = "624b1ef2dc1c8c204589bbe0dc8016b3e699dc6576eed5aebd1024adcddd64b9";
+const WALK_SKELETON: &str = "c53ad3e1dc9d006cad0c71ddf922d92a5a3553e4a683322d2103e58f756d3f5e";
+const WALK_OWN: &str = "c63eda20da535895c9d12f10826d0241c2c11b56a9a8d216f5f147e10129a49f";
+const WALK_CHARACTER: &str = "76a6b5135b2f0342450d6d066e56c952ff57818d545ed406f5e7b91d74c7d9cd";
+const WALK_WARRIOR: &str = "358e8348a78a92d2ff2ea5cfc0bd878af980a3689467eaedcb54a3091213f04a";

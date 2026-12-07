@@ -24,6 +24,14 @@ are the project's own (MIT):
   vertical. Both are sampled on every frame by both exporters, so their keys agree. Its tests compare
   the two files' clips, so it holds no shape key: Blender 5.2's actions and its glTF exporter's merge
   rules make those another fixture's problem, and hand-written ASCII tests blend weights.
+- **humanoid_walk** (FBX only, M6 A21): `tools/motion/capture.py`'s hierarchy as Blender bones (its
+  A-pose, Y up turned to Blender's Z up), walking its two strides at 30 frames a second: the hips
+  travel and bob as the capture's do, each leg is solved by the capture's own inverse kinematics so a
+  planted foot stays where it landed (the capture's injected slide left out, and its noise), the spine
+  bobs and the arms swing, every turn about X. A tube skinned to the hips stands for a body. Its one
+  action is an NLA strip from frame 1 that extends nothing, and the scene exports on frame 0, where no
+  strip holds a bone, so every bone's node default is its rest: the reference pose a retarget reads
+  (a Blender FBX's node defaults are the export frame's pose).
 - **textured** (FBX only, as `textured_external.fbx` naming `textures/checker.png` and
   `textures/bumps.png` beside it, and `textured_embedded.fbx` embedding them): a box whose
   material samples a base color texture and a normal map, for `extract-materials`.
@@ -498,6 +506,129 @@ def reproducible_fbx():
     export_fbx_bin._gen_vid_path = relative_only
 
 
+def humanoid_walk():
+    """The capture's walk on Blender bones; see the module docs."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "motion"))
+    import capture  # noqa: E402: the walk's numbers, from tools/motion
+
+    # The walk alone: no injected slide.
+    capture.SLIDE = 0.0
+    import mathutils
+
+    scene = empty_scene()
+    collection = scene.collection
+    scene.render.fps = capture.FPS
+
+    def blender(point):
+        """The capture's Y-up point (x, y, z) in Blender's Z up: a quarter turn about X."""
+        x, y, z = point
+        return (x, -z, y)
+
+    # At rest the hips stand where the legs, hanging straight, put each ankle at the height a planted
+    # ankle stands, so a sole's height over its rest is its height over the ground, as a retarget's
+    # contacts read it.
+    hips_rest = (0.0, capture.ANKLE + capture.THIGH + capture.SHIN + capture.SOCKET_DROP, 0.0)
+    heads = {}
+    for name, parent, offset in capture.JOINTS:
+        base = hips_rest if parent is None else heads[parent]
+        heads[name] = tuple(base[i] + offset[i] for i in range(3))
+    tails = {}
+    for name, parent, _ in capture.JOINTS:
+        children = [child for child, of, _ in capture.JOINTS if of == name]
+        if name in capture.END_SITES:
+            tails[name] = tuple(heads[name][i] + capture.END_SITES[name][i] for i in range(3))
+        else:
+            tails[name] = heads[children[0]]
+
+    armature_data = bpy.data.armatures.new("Rig")
+    armature = bpy.data.objects.new("Rig", armature_data)
+    collection.objects.link(armature)
+    bpy.context.view_layer.objects.active = armature
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, parent, _ in capture.JOINTS:
+        bone = armature_data.edit_bones.new(name)
+        bone.head, bone.tail = blender(heads[name]), blender(tails[name])
+        bone.roll = 0.0
+        if parent is not None:
+            bone.parent = armature_data.edit_bones[parent]
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    vertices, triangles, _ = prism(8, 0.15, 0.5, 0.7)
+    body = mesh_object("Body", vertices, triangles, ["Cloth"], [0] * len(triangles), collection)
+    body.parent = armature
+    modifier = body.modifiers.new("Armature", "ARMATURE")
+    modifier.object = armature
+    body.vertex_groups.new(name="Hips").add(list(range(len(vertices))), 1.0, "REPLACE")
+
+    armature.animation_data_create()
+    pose = armature.pose.bones
+    for bone in pose:
+        bone.rotation_mode = "QUATERNION"
+    rests = {bone.name: bone.bone.matrix_local.to_quaternion() for bone in pose}
+
+    def about_x(degrees):
+        return mathutils.Quaternion((1.0, 0.0, 0.0), math.radians(degrees))
+
+    walk = bpy.data.actions.new("Walk")
+    armature.animation_data.action = walk
+    for frame in range(capture.FRAMES):
+        t = frame / capture.FPS
+        phase = t / capture.CYCLE - math.floor(t / capture.CYCLE)
+        hips = capture.hips_at(t)
+        # Each joint's turn in armature space about X, degrees: the capture's, whose frames rest
+        # aligned with the world, so a bone's pose is that turn seen in its own rest axes.
+        turns = {}
+        for side in ("Left", "Right"):
+            thigh, knee, foot = capture.solve_leg(hips, capture.ankle_at(frame, side)[0], side)
+            turns[side + "UpLeg"] = math.degrees(thigh)
+            turns[side + "Leg"] = math.degrees(knee)
+            turns[side + "Foot"] = math.degrees(foot)
+        swing = math.cos(2.0 * math.pi * phase)
+        turns["Spine"] = 3.0 + 1.5 * math.sin(4.0 * math.pi * phase)
+        turns["LeftArm"] = 14.0 * swing
+        turns["RightArm"] = -14.0 * swing
+        for bone in pose:
+            rest = rests[bone.name]
+            bone.rotation_quaternion = rest.inverted() @ about_x(turns.get(bone.name, 0.0)) @ rest
+            bone.keyframe_insert(data_path="rotation_quaternion", frame=frame + 1)
+        moved = mathutils.Vector(blender(hips)) - mathutils.Vector(blender(hips_rest))
+        pose["Hips"].location = rests["Hips"].inverted() @ moved
+        pose["Hips"].keyframe_insert(data_path="location", frame=frame + 1)
+    armature.animation_data.action = None
+    track = armature.animation_data.nla_tracks.new()
+    track.name = "Walk"
+    strip = track.strips.new("Walk", 1, walk)
+    strip.name = "Walk"
+    strip.extrapolation = "NOTHING"
+    for bone in pose:
+        bone.location = (0.0, 0.0, 0.0)
+        bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        bone.scale = (1.0, 1.0, 1.0)
+    # The export frame: before the strip, so every node default is the rest.
+    scene.frame_start, scene.frame_end = 1, capture.FRAMES
+    scene.frame_set(0)
+
+
+def export_walk(out, name):
+    """The walk's FBX: every NLA strip baked on every frame, the scene's frame its node defaults."""
+    fbx = os.path.join(out, f"{name}.fbx")
+    bpy.ops.export_scene.fbx(
+        filepath=fbx,
+        object_types={"ARMATURE", "MESH"},
+        colors_type="LINEAR",
+        add_leaf_bones=False,
+        bake_anim=True,
+        bake_anim_use_all_actions=False,
+        bake_anim_use_nla_strips=True,
+        bake_anim_use_all_bones=True,
+        bake_anim_force_startend_keying=True,
+        bake_anim_step=1.0,
+        bake_anim_simplify_factor=0.0,
+        use_metadata=False,
+    )
+    print(f"wrote {fbx}")
+
+
 def export(out, name):
     fbx = os.path.join(out, f"{name}.fbx")
     glb = os.path.join(out, f"{name}.glb")
@@ -565,6 +696,8 @@ def main():
     export_textured(arguments.out, "textured_shared")
     animated_clips()
     export_animated(arguments.out, "animated_clips")
+    humanoid_walk()
+    export_walk(arguments.out, "humanoid_walk")
 
 
 if __name__ == "__main__":

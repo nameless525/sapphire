@@ -1,0 +1,14 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "04f29cc0-f0fe-472c-93a0-1d9bcd16bfe4",
+        importer: Texture((
+            class: Mask((
+                mips: true,
+                channels: Three,
+                astc_block: B4x4,
+            )),
+        )),
+    ),
+)

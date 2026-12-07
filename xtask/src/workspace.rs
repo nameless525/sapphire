@@ -72,8 +72,9 @@ pub enum BuildProfile {
     Release,
     /// Optimized offline tools without cross-crate LTO, in Cargo's separate `tools` directory.
     Tools,
-    /// Store builds (`xtask package`): fat LTO, one codegen unit, `panic = "abort"`, and full debug info
-    /// split from the binary (a dSYM, a PDB or a `.dwp`).
+    /// Store builds (`xtask package`): fat LTO, one codegen unit, `panic = "abort"`, and limited debug
+    /// information (functions, inlined calls and lines, without types or variables) kept from the same link
+    /// (a dSYM, a PDB, or the unstripped ELF).
     Shipping,
 }
 

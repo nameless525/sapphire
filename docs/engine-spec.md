@@ -6173,9 +6173,11 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = "full"
+debug = "limited"             # functions, inlined calls and lines: what a crash report reads
 split-debuginfo = "packed"    # PDB / dSYM / .dwp uploaded to Sentry, then stripped
 ```
+
+- **As built (M6, 2026-12-07): the store builds keep `limited` debug information, not `full`.** The nightly packages' fat-LTO link of `game_app` had outgrown GitHub's runners. On the five nights from 2026-12-02, rustc was killed for memory on Linux (16 GB) on three, the Android runner lost contact or shut down during the build on three, and macOS and iOS (7 GB, 3 cores) spent about an hour in that one link and ran out their jobs' time, macOS on all five and iOS on four. `full` adds every type and variable, which no reader of a package's symbols uses: `sapphire_symbols`' `.sym` writer reads functions by linkage name, inlined calls and line tables (§5.2, M4 C2), and so do Play's native symbols. `limited` keeps all three. `line-tables-only` would not: on a test crate it dropped our own functions' `DW_AT_linkage_name`, so a frame would name `leaf` and not `m::inner::leaf`. On an Apple M5, the `game_app` link's rustc peaked at 7.77 GiB in 299 s with `full` and 5.51 GiB in 121 s with `limited`, and the dSYM shrank from 467 to 251 MB. What a shipped build no longer carries is a debugger's view of its locals and types; a crash still reads to function, file and line, with each inlined call.
 
 - **Desktop dev builds** add an `sapphire_dylib` crate (`crate-type = ["dylib"]`) that re-exports the engine. `game_app` links it behind a `dynamic` feature, as in Bevy's dynamic-linking mode. This is the single biggest compile-time win.
 - **Keep gameplay code in `game_app` during iteration**, because `subsecond` hot-patching only patches the top-level crate.

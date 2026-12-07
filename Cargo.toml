@@ -460,14 +460,19 @@ lto = false
 # Local importer edits reuse optimized code; CI keeps CARGO_INCREMENTAL=0.
 incremental = true
 
-# Store builds (`cargo xtask package`): full symbols kept from the same link, and a stripped binary.
+# Store builds (`cargo xtask package`): symbols kept from the same link, and a stripped binary.
 # `packed` is Apple's dSYM, made at the link (Windows' PDB is always split). A profile can't differ by
 # target, so xtask overrides it per target: `strip` on Apple, after the dSYM, and no split on Linux and
 # Android, whose stripped copy is made from the whole ELF (xtask/src/platforms/symbols.rs).
+#
+# `limited` keeps every function with its linkage name, the calls inlined into it and the line tables,
+# which is all a crash report reads (`sapphire_symbols`' `.sym` writer, Play's native symbols); `full`
+# adds the types and variables, which nothing reads, and its fat-LTO link of `game_app` outgrew CI's
+# runners (spec §7.2). `line-tables-only` would drop our functions' linkage names, leaving bare names.
 [profile.shipping]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = "full"
+debug = "limited"
 split-debuginfo = "packed"

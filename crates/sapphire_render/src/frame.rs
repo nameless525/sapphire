@@ -287,6 +287,7 @@ impl FramePacket {
         characters.clear();
         instances.changed.clear();
         instances.removed.clear();
+        instances.cells.clear();
         skinned.clear();
         palettes.clear();
         morph_weights.clear();
@@ -502,7 +503,7 @@ pub struct InstanceId(pub u64);
 
 /// Changes to the set of mesh instances since the previous packet. The renderer applies
 /// [`Self::removed`] first, then [`Self::changed`] in order, so an instance removed and added
-/// again within one frame survives.
+/// again within one frame survives, then [`Self::cells`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InstanceDeltas {
     /// Instances added, or whose mesh or transform changed, with their current state.
@@ -510,12 +511,25 @@ pub struct InstanceDeltas {
     /// Instances that stopped drawing. IDs the renderer doesn't know are ignored, so reporting
     /// one that was never drawn is harmless.
     pub removed: Vec<InstanceId>,
+    /// The zone cell each instance draws as part of (M6 J7b), sent with the instance or after it and
+    /// held until it is removed. IDs the renderer doesn't draw are ignored; an instance never named
+    /// here is no cell's.
+    pub cells: Vec<(InstanceId, CellPart)>,
 }
 
 impl InstanceDeltas {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty()
+        self.changed.is_empty() && self.removed.is_empty() && self.cells.is_empty()
     }
+}
+
+/// What a mesh instance is of a zone's cell (M6 J7b): what the far line takes as one. A cell is far
+/// when every one of its instances lies wholly past the line from the main view's camera, so its
+/// bounds are its instances' together, whatever the zone says they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CellPart {
+    /// The cell, unique among the frame's cells (the stage's zone's cell index).
+    pub cell: u32,
 }
 
 /// A skinned or morphed instance's pose this frame (spec §4.6, §5.12 "Skinning and morph

@@ -9,7 +9,7 @@ use crate::levels::LevelsMode;
 use crate::materials::MaterialHandle;
 use crate::mesh_pool::{DeformSource, MeshStreams, Placement, SubmeshDraw, SubmeshMaterial};
 use crate::scene::DrawLimits;
-use crate::{InstanceDeltas, InstanceId, MeshHandle, MeshInstance};
+use crate::{CellPart, InstanceDeltas, InstanceId, MeshHandle, MeshInstance};
 
 const SIZE: (u32, u32) = (640, 360);
 const NEAR: f32 = 0.05;
@@ -198,7 +198,7 @@ fn place(id: u64, mesh: u32, transform: Mat4) -> MeshInstance {
 /// A frame of `instances`: their slots and draw list.
 fn scene(meshes: &[MeshRecord], instances: &[MeshInstance]) -> (InstanceSlots, DrawList) {
     let mut slots = InstanceSlots::default();
-    slots.apply(&InstanceDeltas { changed: instances.to_vec(), removed: Vec::new() });
+    slots.apply(&InstanceDeltas { changed: instances.to_vec(), ..InstanceDeltas::default() });
     let mut list = DrawList::default();
     list.build(meshes, kind, |_| 0, &slots, DrawLimits::NONE);
     (slots, list)
@@ -370,6 +370,65 @@ fn each_instance_is_banded_by_its_nearest_point_from_the_camera() {
     assert_eq!(culling.levels().band(5), 0);
     assert_eq!(culling.levels().band(0), 2, "80 m less its radius");
     assert_eq!(far_band(Vec3::ZERO, &Sphere { center: Vec3::NAN, radius: 1.0 }), 0, "not finite: near");
+}
+
+/// A zone cell's instances take their cell's band (M6 J7b): the least of theirs, so a cell is past a distance
+/// only when all of it is; a member that isn't tested holds its cell near; an instance of no cell is band 0;
+/// and a cell named for an instance the renderer doesn't draw changes nothing.
+#[test]
+fn a_cells_instances_take_the_least_band_among_them() {
+    let meshes = meshes();
+    let ahead = |meters: f32| Mat4::from_translation(Vec3::NEG_Z * meters);
+    let projective =
+        Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::new(0.0, 0.0, 1.0, 0.5), Vec4::new(0.0, 0.0, 200.0, 1.0));
+    let instances = [
+        // Cell 4: bands 3 and 2, so 2 (past 64 m, not 128).
+        place(0, 0, ahead(200.0)),
+        place(1, 0, ahead(100.0)),
+        // Cell 0: bands 3 and 0, so near.
+        place(2, 0, ahead(300.0)),
+        place(3, 0, ahead(10.0)),
+        // Cell 9: one far member and one untested, so near.
+        place(4, 0, ahead(300.0)),
+        place(5, 0, projective),
+        // No cell's.
+        place(6, 0, ahead(300.0)),
+    ];
+    let (mut slots, list) = scene(&meshes, &instances);
+    let part = |id: u64, cell: u32| (InstanceId(id), CellPart { cell });
+    let cells = vec![part(0, 4), part(1, 4), part(2, 0), part(3, 0), part(4, 9), part(5, 9), part(99, 4)];
+    slots.apply(&InstanceDeltas { cells, ..InstanceDeltas::default() });
+    let mut culling = ViewCull::default();
+    cull(
+        &mut culling,
+        (CullingMode::On, CullingThresholds::NONE),
+        &camera(),
+        &meshes,
+        (&slots, &list),
+        &[],
+        0.0,
+        &[],
+    );
+    let bands: Vec<u8> = (0..7).map(|slot| culling.levels().band(slot)).collect();
+    assert_eq!(bands, [3, 2, 3, 0, 3, 0, 3]);
+    let cell_bands: Vec<u8> = (0..7).map(|slot| culling.levels().cell_band(slot)).collect();
+    assert_eq!(cell_bands, [2, 2, 0, 0, 0, 0, 0]);
+    // The near member walked off: its cell is as far as what's left of it.
+    slots.apply(&InstanceDeltas { removed: vec![InstanceId(3)], ..InstanceDeltas::default() });
+    let mut list = DrawList::default();
+    list.build(&meshes, kind, |_| 0, &slots, DrawLimits::NONE);
+    cull(
+        &mut culling,
+        (CullingMode::On, CullingThresholds::NONE),
+        &camera(),
+        &meshes,
+        (&slots, &list),
+        &[],
+        0.0,
+        &[],
+    );
+    assert_eq!(culling.levels().cell_band(2), 3);
+    assert_eq!(culling.levels().cell_band(3), 0, "a free slot is no cell's");
 }
 
 #[test]

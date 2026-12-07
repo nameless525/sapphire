@@ -521,7 +521,7 @@ mod tests {
     }
 
     fn apply(slots: &mut InstanceSlots, changed: &[MeshInstance]) {
-        slots.apply(&InstanceDeltas { changed: changed.to_vec(), removed: Vec::new() });
+        slots.apply(&InstanceDeltas { changed: changed.to_vec(), ..InstanceDeltas::default() });
     }
 
     /// Flushes, returning the runs written (first slot, list count).

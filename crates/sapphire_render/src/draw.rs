@@ -253,10 +253,10 @@ impl MeshDraws<'_> {
     }
 
     /// Counts the instance in `slot`, drawn with `indices` indices, among `counts`' far draws by its band (M6
-    /// J7): a run's instances one by one.
+    /// J7) and its cell's (M6 J7b): a run's instances one by one.
     fn count_far(&self, counts: &mut PassCounts, slot: u32, indices: u32) {
         if let Some(levels) = self.levels {
-            counts.far(levels.band(slot), indices / 3);
+            counts.far(levels.band(slot), levels.cell_band(slot), indices / 3);
         }
     }
 }

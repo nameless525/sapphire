@@ -370,6 +370,8 @@ struct Slot {
     /// Its pose's object-space bounds, where they aren't its mesh's cooked ones (M2 N4; the `bounds`
     /// module).
     posed: Option<Sphere>,
+    /// The zone cell it draws as part of (M6 J7b, [`InstanceDeltas::cells`]).
+    cell: Option<u32>,
 }
 
 impl InstanceSlots {
@@ -428,7 +430,17 @@ impl InstanceSlots {
                 self.dirty.push(slot);
             }
         }
+        for (id, part) in &deltas.cells {
+            if let Some(&slot) = self.ids.get(id) {
+                self.slots[slot as usize].cell = Some(part.cell);
+            }
+        }
         drawn_changed
+    }
+
+    /// The zone cell the live instance in `slot` draws as part of (M6 J7b), if any.
+    pub(crate) fn cell(&self, slot: u32) -> Option<u32> {
+        self.slots.get(slot as usize).filter(|entry| entry.id.is_some()).and_then(|entry| entry.cell)
     }
 
     /// Points the live instance in `slot` at entry `index` of the frame's character buffer (0,
@@ -505,7 +517,7 @@ impl InstanceSlots {
 
     fn allocate(&mut self, id: InstanceId, mesh: MeshHandle) -> u32 {
         let slot = self.free.pop().unwrap_or_else(|| {
-            self.slots.push(Slot { id: None, mesh, dirty: false, posed: None });
+            self.slots.push(Slot { id: None, mesh, dirty: false, posed: None, cell: None });
             self.data.push(InstanceData::zeroed());
             to_u32(self.slots.len() - 1)
         });
@@ -513,6 +525,7 @@ impl InstanceSlots {
         entry.id = Some(id);
         entry.mesh = mesh;
         entry.posed = None;
+        entry.cell = None;
         slot
     }
 
@@ -964,6 +977,7 @@ mod tests {
         InstanceDeltas {
             changed: changed.to_vec(),
             removed: removed.iter().copied().map(InstanceId).collect(),
+            cells: Vec::new(),
         }
     }
 

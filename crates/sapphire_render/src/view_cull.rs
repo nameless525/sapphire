@@ -86,6 +86,13 @@
 //! `counts::FAR_METERS` its bounds lie wholly past from the main view's camera, which every pass's
 //! counts read ([`Culled::band`]) to split its draws by distance, the shadows' too. It changes
 //! nothing drawn; an inset's instances, and anything untested, are band 0.
+//!
+//! # How far a cell is, for the counts (M6 J7b)
+//!
+//! A zone cell's instances (`InstanceSlots::cell`, the stage's streamed cells) then take their cell's band
+//! ([`Culled::cell_band`]): the least of its instances' bands, so a cell is past a distance only when all of
+//! it is, which is what a far cell's proxy could stand in for. A member the main view doesn't test holds its
+//! cell near. Everything else is no cell's, band 0.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -441,6 +448,10 @@ pub(crate) struct SlotCull {
     /// How many of `counts::FAR_METERS` its bounds lie wholly past from the main view's camera this frame
     /// (M6 J7, [`far_band`]): 0 in an inset, or where it isn't tested.
     band: u8,
+    /// The zone cell it is part of ([`NO_CELL`] for none), and that cell's band this frame: the least of
+    /// its instances' (M6 J7b), 0 for none.
+    cell: u32,
+    cell_band: u8,
     /// The character it is a part of, if that character chooses its level by error (M5 D5,
     /// [`CharacterDetail::ByError`]): its body's group, whose level every part takes ([`NO_GROUP`]
     /// if not).
@@ -456,6 +467,7 @@ impl SlotCull {
             far: verdict == Verdict::Distance,
             group: NO_GROUP,
             character: NO_GROUP,
+            cell: NO_CELL,
             ..SlotCull::default()
         };
         verdicts.iter().map(cull).collect()
@@ -463,18 +475,27 @@ impl SlotCull {
 
     /// A drawn slot that draws level 0 alone (M5 D4).
     pub(crate) fn whole() -> SlotCull {
-        SlotCull { whole: true, group: NO_GROUP, character: NO_GROUP, ..SlotCull::default() }
+        SlotCull { whole: true, group: NO_GROUP, character: NO_GROUP, cell: NO_CELL, ..SlotCull::default() }
     }
 
     /// Drawn slots at these levels of detail (M5 D4).
     pub(crate) fn at_levels(levels: &[u8]) -> Vec<SlotCull> {
-        let cull = |&level| SlotCull { level, group: NO_GROUP, character: NO_GROUP, ..SlotCull::default() };
+        let cull = |&level| SlotCull {
+            level,
+            group: NO_GROUP,
+            character: NO_GROUP,
+            cell: NO_CELL,
+            ..SlotCull::default()
+        };
         levels.iter().map(cull).collect()
     }
 }
 
 /// No group: [`SlotCull::group`] of an instance that isn't an ambient character's part.
 const NO_GROUP: u32 = u32::MAX;
+
+/// No cell: [`SlotCull::cell`] of an instance that isn't a zone cell's (M6 J7b).
+const NO_CELL: u32 = u32::MAX;
 
 const BY_VIEW: u8 = 1;
 const BY_SHADOW: u8 = 2;
@@ -549,6 +570,12 @@ impl Culled<'_> {
     pub(crate) fn band(&self, slot: u32) -> u8 {
         self.slots.get(slot as usize).map_or(0, |cull| cull.band)
     }
+
+    /// How many of `counts::FAR_METERS` all of `slot`'s zone cell lies wholly past from the main view's camera
+    /// this frame (M6 J7b): 0 for an instance that is no cell's, and past the slots.
+    pub(crate) fn cell_band(&self, slot: u32) -> u8 {
+        self.slots.get(slot as usize).map_or(0, |cull| cull.cell_band)
+    }
 }
 
 /// How many of `counts::FAR_METERS` `sphere` lies wholly past from `camera` (M6 J7): its nearest point's
@@ -593,6 +620,8 @@ pub(crate) struct ViewCull {
     group_levels: Vec<u8>,
     /// Per group, below the least size this frame.
     small_groups: Vec<bool>,
+    /// Per zone cell by its index, the least band of its instances this frame (M6 J7b).
+    cell_bands: Vec<u8>,
     mode: CullingMode,
     thresholds: CullingThresholds,
     stats: ViewCullingStats,
@@ -619,7 +648,13 @@ impl ViewCull {
         profiling::scope!("ViewCull::prepare");
         self.mode = mode;
         self.thresholds = thresholds;
-        let blank = SlotCull { fresh: true, group: NO_GROUP, character: NO_GROUP, ..SlotCull::default() };
+        let blank = SlotCull {
+            fresh: true,
+            group: NO_GROUP,
+            character: NO_GROUP,
+            cell: NO_CELL,
+            ..SlotCull::default()
+        };
         self.slots.resize(slots.len(), blank);
         for cull in &mut self.slots {
             cull.fresh = false;
@@ -632,8 +667,9 @@ impl ViewCull {
         // What is kept: fog cards, named characters and characters without a body. Ambient
         // characters join their group. An inset's instances are kept by the record, which knows
         // this frame's insets.
-        for cull in &mut self.slots {
+        for (slot, cull) in (0..).zip(&mut self.slots) {
             (cull.kept, cull.group, cull.whole, cull.character) = (false, NO_GROUP, false, NO_GROUP);
+            cull.cell = slots.cell(slot).unwrap_or(NO_CELL);
         }
         for candidate in &list.cullable {
             let cull = &mut self.slots[candidate.slot as usize];
@@ -798,6 +834,26 @@ impl ViewCull {
         };
         let [coarser, finer] = switched.map(AtomicU32::into_inner);
         self.level_stats = LevelStats { coarser, finer };
+        self.band_cells(candidates);
+    }
+
+    /// Gives each zone cell's instances their cell's band (M6 J7b, [`Culled::cell_band`]): the least of the
+    /// bands its listed instances took this frame.
+    fn band_cells(&mut self, candidates: &[CullCandidate]) {
+        let Self { slots, cell_bands, .. } = self;
+        cell_bands.clear();
+        for candidate in candidates {
+            let cull = &slots[candidate.slot as usize];
+            let Some(index) = (cull.cell != NO_CELL).then_some(cull.cell as usize) else { continue };
+            if cell_bands.len() <= index {
+                cell_bands.resize(index + 1, u8::MAX);
+            }
+            cell_bands[index] = cell_bands[index].min(cull.band);
+        }
+        for cull in slots.iter_mut() {
+            cull.cell_band =
+                cell_bands.get(cull.cell as usize).map_or(0, |&band| band.min(FAR_METERS.len() as u8));
+        }
     }
 
     /// Chooses the level of each character that chooses its level by error (M5 D5), before the

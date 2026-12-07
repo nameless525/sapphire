@@ -2,8 +2,9 @@
 //!
 //! A cell's mesh is an ordinary entity with a [`RenderMesh`] and a [`RenderTransform`], and a cell's
 //! light an ordinary [`RenderLight`], so what activation changes reaches the renderer as the frame's
-//! instance deltas and lights, and the packet doesn't know zones exist (R4). Nothing here runs in a fixed
-//! step: a cell's activation is presentation only.
+//! instance deltas and lights, and the packet doesn't know zones exist (R4). A cell's mesh and instances
+//! carry its index as a `RenderCell` (M6 J7b), all the renderer knows of a cell: which instances are one.
+//! Nothing here runs in a fixed step: a cell's activation is presentation only.
 //!
 //! The zone lies moved by `-stand` in the world, as the look-dev town's other pieces do, so its focus is
 //! the camera's eye moved back. A zone arrived in lies where it is, as its simulation does.
@@ -51,7 +52,7 @@ use sapphire_math::{Mat4, Vec3};
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, PipelineInventory, Renderer,
+    CellPart, Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, PipelineInventory, Renderer,
     Weather, Wind, WindVolume,
 };
 use sapphire_rhi::GpuContext;
@@ -70,7 +71,7 @@ use sapphire_zone::{
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
 use crate::content::Content;
-use crate::extract::{RenderLight, RenderMesh, RenderPose, RenderTransform};
+use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
 use crate::turntable::Turntable;
@@ -1498,8 +1499,11 @@ struct Host<'a, F> {
 impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     type Placed = ZoneEntity;
 
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4) -> ZoneEntity {
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> ZoneEntity {
         let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
+        if let Some(cell) = cell {
+            entity.insert(RenderCell(CellPart { cell }));
+        }
         match (self.find)(mesh) {
             Some(handle) => {
                 entity.insert(RenderMesh(handle));

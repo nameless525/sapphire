@@ -267,7 +267,7 @@ mod tests {
                 transform,
             })
             .collect();
-        slots.apply(&InstanceDeltas { changed, removed: Vec::new() });
+        slots.apply(&InstanceDeltas { changed, ..InstanceDeltas::default() });
         let mut list = DrawList::default();
         for (draw_id, &(_, _, material, hull)) in draws.iter().enumerate() {
             let draw_id = draw_id as u32;

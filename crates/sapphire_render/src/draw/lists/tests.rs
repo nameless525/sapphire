@@ -68,7 +68,7 @@ fn slots(meshes: &[u32]) -> InstanceSlots {
         })
         .collect();
     let mut slots = InstanceSlots::default();
-    slots.apply(&InstanceDeltas { changed, removed: Vec::new() });
+    slots.apply(&InstanceDeltas { changed, ..InstanceDeltas::default() });
     slots
 }
 

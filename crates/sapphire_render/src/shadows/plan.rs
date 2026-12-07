@@ -1334,7 +1334,7 @@ mod tests {
 
     fn slots(instances: &[MeshInstance]) -> InstanceSlots {
         let mut slots = InstanceSlots::default();
-        slots.apply(&InstanceDeltas { changed: instances.to_vec(), removed: Vec::new() });
+        slots.apply(&InstanceDeltas { changed: instances.to_vec(), ..InstanceDeltas::default() });
         slots
     }
 
@@ -1943,7 +1943,7 @@ mod tests {
                 update(plan, settings, packet, slots);
                 slots.settle_drawn();
                 // The next frame's deltas, none, as the renderer applies them every frame.
-                slots.apply(&InstanceDeltas { changed: Vec::new(), removed: Vec::new() });
+                slots.apply(&InstanceDeltas::default());
                 plan.drawn_mask()
             })
             .collect()
@@ -1962,7 +1962,7 @@ mod tests {
         // at once and the cached ones on their turns, once each.
         let far = plan.casters[1].cascades;
         let moved = instance(2, 0, Vec3::new(1.0, 0.0, -80.0));
-        slots.apply(&InstanceDeltas { changed: vec![moved], removed: Vec::new() });
+        slots.apply(&InstanceDeltas { changed: vec![moved], ..InstanceDeltas::default() });
         update(&mut plan, &KEPT, &packet, &mut slots);
         assert_eq!(plan.stats.moving_casters, 1);
         let far = far | plan.casters[1].cascades;
@@ -1999,7 +1999,7 @@ mod tests {
         let mut frame = |plan: &mut ShadowPlan| {
             update_capped(plan, &KEPT, &packet(Vec::new()), &mut slots, MAX_CAPSULES, 1.0);
             slots.settle_drawn();
-            slots.apply(&InstanceDeltas { changed: Vec::new(), removed: Vec::new() });
+            slots.apply(&InstanceDeltas::default());
             plan.drawn_mask()
         };
         assert_eq!(frame(&mut plan), 0b1111);
@@ -2032,7 +2032,7 @@ mod tests {
             update(plan, settings, &walk(0.5), slots);
             assert_eq!(plan.drawn_mask() & 0b0011, 0b0011, "{:?}: the fresh two refit", settings.cache);
             plan.not_drawn();
-            slots.apply(&InstanceDeltas { changed: Vec::new(), removed: Vec::new() });
+            slots.apply(&InstanceDeltas::default());
         }
         let [(turns, _, turns_slots), (kept, _, kept_slots)] = &mut plans;
         let lost = kept.drawn_mask();
@@ -2083,10 +2083,13 @@ mod tests {
         // The near cube leaves and another comes into its slot, the same size where it stood: the
         // cascades it is in are drawn again.
         let near = plan.casters[0].cascades;
-        slots.apply(&InstanceDeltas { changed: Vec::new(), removed: vec![InstanceId(1)] });
+        slots.apply(&InstanceDeltas { removed: vec![InstanceId(1)], ..InstanceDeltas::default() });
         let left = masks(&mut plan, &KEPT, &packet, &mut slots, 2).iter().fold(0, |all, mask| all | mask);
         assert_eq!(left, near, "drawn without it");
-        slots.apply(&InstanceDeltas { changed: vec![instance(3, 0, Vec3::ZERO)], removed: Vec::new() });
+        slots.apply(&InstanceDeltas {
+            changed: vec![instance(3, 0, Vec3::ZERO)],
+            ..InstanceDeltas::default()
+        });
         assert_eq!(slots.meshed(), [0], "into its slot");
         let came = masks(&mut plan, &KEPT, &packet, &mut slots, 2).iter().fold(0, |all, mask| all | mask);
         assert_eq!(came, near, "drawn with it");

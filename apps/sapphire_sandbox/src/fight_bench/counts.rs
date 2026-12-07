@@ -538,7 +538,7 @@ const GROUPS: [&str; 18] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
 /// world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 170] = [
+pub(crate) static COUNT_ROWS: [CountRow; 180] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -822,6 +822,21 @@ pub(crate) static COUNT_ROWS: [CountRow; 170] = [
     row(FAR_WORLD, "uncovered draws", |c| u64::from(c.unseen.uncovered)),
     row(FAR_WORLD, "uncovered triangles", |c| c.unseen.uncovered_triangles),
     row(FAR_WORLD, "draws untested for unseen", |c| u64::from(c.unseen.untested)),
+    // A zone cell's instances whose whole cell lies past each distance (M6 J7b): what a far cell's proxy takes.
+    row(FAR_WORLD, "main draws in cells past 32 m", |c| u64::from(c.passes.main.cell_draws[0])),
+    row(FAR_WORLD, "main draws in cells past 64 m", |c| u64::from(c.passes.main.cell_draws[1])),
+    row(FAR_WORLD, "main draws in cells past 128 m", |c| u64::from(c.passes.main.cell_draws[2])),
+    row(FAR_WORLD, "main triangles in cells past 32 m", |c| c.passes.main.cell_triangles[0]),
+    row(FAR_WORLD, "main triangles in cells past 64 m", |c| c.passes.main.cell_triangles[1]),
+    row(FAR_WORLD, "main triangles in cells past 128 m", |c| c.passes.main.cell_triangles[2]),
+    row(FAR_WORLD, "scene prepass draws in cells past 64 m", |c| {
+        u64::from(c.passes.scene_prepass.cell_draws[1])
+    }),
+    row(FAR_WORLD, "scene prepass triangles in cells past 64 m", |c| {
+        c.passes.scene_prepass.cell_triangles[1]
+    }),
+    row(FAR_WORLD, "shadow draws in cells past 64 m", |c| u64::from(c.passes.shadows().cell_draws[1])),
+    row(FAR_WORLD, "shadow triangles in cells past 64 m", |c| c.passes.shadows().cell_triangles[1]),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

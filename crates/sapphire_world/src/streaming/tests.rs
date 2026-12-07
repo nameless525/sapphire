@@ -20,6 +20,8 @@ const FAR: [f32; 3] = [100_000.0, 0.0, 100_000.0];
 struct Ledger {
     next: u32,
     meshes: Vec<(u32, AssetId, Mat4)>,
+    /// Each mesh placed, with the cell it was placed as part of.
+    cells: Vec<(AssetId, Option<u32>)>,
     lights: Vec<u32>,
     effects: Vec<u32>,
     removed: u64,
@@ -28,9 +30,10 @@ struct Ledger {
 impl CellHost for Ledger {
     type Placed = u32;
 
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4) -> u32 {
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> u32 {
         self.next += 1;
         self.meshes.push((self.next, mesh, transform));
+        self.cells.push((mesh, cell));
         self.next
     }
 
@@ -170,6 +173,15 @@ fn what_exists_is_what_the_focus_is_near() {
     assert_eq!(scale, Vec3::splat(2.0));
     assert_eq!(position.y, 0.0);
     assert!(position.x > 0.0 && position.z > 0.0);
+    // Each is placed as part of its cell (M6 J7b), the backdrop as no cell's.
+    let cell_of = |mesh| host.cells.iter().find(|&&(placed, _)| placed == mesh).map(|&(_, cell)| cell);
+    assert_eq!(cell_of(SyntheticZone::backdrop_mesh()), Some(None));
+    assert_eq!(cell_of(SyntheticZone::cell_mesh(0, 0)), Some(Some(0)));
+    let cells: BTreeSet<_> = host.cells.iter().filter_map(|&(_, cell)| cell).collect();
+    assert_eq!(cells.len() as u32, within);
+    assert!(
+        host.cells.iter().all(|&(mesh, cell)| cell.is_some() != (mesh == SyntheticZone::backdrop_mesh()))
+    );
 }
 
 #[test]

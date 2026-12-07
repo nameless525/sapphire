@@ -100,8 +100,10 @@ pub trait CellHost {
     /// One thing placed, to be given back to [`Self::remove`].
     type Placed;
 
-    /// Places `mesh`, which is ready in the asset server, at `transform`.
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4) -> Self::Placed;
+    /// Places `mesh`, which is ready in the asset server, at `transform`, as part of the zone's cell `cell`
+    /// (its index in the zone's cells), or of the backdrop for `None`: what the renderer's far line takes as one
+    /// (M6 J7b).
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> Self::Placed;
 
     /// Places `light`.
     fn place_light(&mut self, light: &ArchivedCookedLight) -> Self::Placed;
@@ -721,7 +723,8 @@ impl<P> Streamer<P> {
                     break 'placing;
                 }
                 let item = place.placed.len();
-                place.placed.push(place_item(item, contents, place.effects.clone(), zone, host));
+                let cell = (place.index != BACKDROP).then_some(place.index);
+                place.placed.push(place_item(item, cell, contents, place.effects.clone(), zone, host));
                 count += 1;
             }
         }
@@ -826,9 +829,11 @@ fn take_loaded<P>(place: &mut StreamPlace<P>) {
     }
 }
 
-/// Places item `item` of `contents`: its whole mesh, its instances, its lights, then its `effects`.
+/// Places item `item` of `contents`, cell `cell`'s or the backdrop's: its whole mesh, its instances, its lights,
+/// then its `effects`.
 fn place_item<H: CellHost>(
     mut item: usize,
+    cell: Option<u32>,
     contents: &ArchivedPlaceContents,
     effects: std::ops::Range<usize>,
     zone: &ArchivedZonePresentation,
@@ -837,7 +842,7 @@ fn place_item<H: CellHost>(
     if let Some(&mesh) = contents.mesh.as_ref() {
         if item == 0 {
             // Its vertices are in the zone's space.
-            return host.place_mesh(mesh, Mat4::IDENTITY);
+            return host.place_mesh(mesh, Mat4::IDENTITY, cell);
         }
         item -= 1;
     }
@@ -849,7 +854,7 @@ fn place_item<H: CellHost>(
             Quat::from_array(instance.rotation()),
             Vec3::from(instance.position()),
         );
-        return host.place_mesh(instance.mesh, transform);
+        return host.place_mesh(instance.mesh, transform, cell);
     }
     item -= instances.len();
     let lights = contents.lights();

@@ -33,6 +33,9 @@
 //!   camera, and their triangles, whatever view the pass draws: what a far impostor, a cluster hierarchy
 //!   or a coarser cell could take, which no culling does. Each instance of a run counts by its own
 //!   bounds, as [`PassCounts::levels`] counts it.
+//! - **The far cells** (M6 J7b, [`PassCounts::cell_draws`] and [`PassCounts::cell_triangles`]): of those, the
+//!   zone cells' instances whose whole cell lies past each distance (the `view_cull` module's cell band), what
+//!   a cell's merged proxy could stand in for: a cell straddling a distance keeps all its instances.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -102,6 +105,11 @@ pub struct PassCounts {
     pub far_draws: [u32; FAR_METERS.len()],
     /// Their triangles, as [`Self::far_draws`] counts them.
     pub far_triangles: [u64; FAR_METERS.len()],
+    /// Of the mesh instances drawn, a zone cell's whose whole cell lies past each of [`FAR_METERS`] from the
+    /// main view's camera (M6 J7b): each within the [`Self::far_draws`] beside it.
+    pub cell_draws: [u32; FAR_METERS.len()],
+    /// Their triangles, as [`Self::cell_draws`] counts them.
+    pub cell_triangles: [u64; FAR_METERS.len()],
 }
 
 impl PassCounts {
@@ -127,11 +135,17 @@ impl PassCounts {
     }
 
     /// One mesh instance drawn of `triangles`, `band` of [`FAR_METERS`] from the main view's camera: past the
-    /// first `band` of them (M6 J7, the `view_cull` module's band). Counted beside [`Self::mesh_call`], an
-    /// instance at a time, so a run's instances count each by its own bounds.
-    pub(crate) fn far(&mut self, band: u8, triangles: u32) {
+    /// first `band` of them (M6 J7, the `view_cull` module's band), and its zone cell, if it is one's, past the
+    /// first `cell_band` (M6 J7b). Counted beside [`Self::mesh_call`], an instance at a time, so a run's
+    /// instances count each by its own bounds.
+    pub(crate) fn far(&mut self, band: u8, cell_band: u8, triangles: u32) {
         let past = usize::from(band).min(FAR_METERS.len());
         for (draws, sum) in self.far_draws[..past].iter_mut().zip(&mut self.far_triangles[..past]) {
+            *draws += 1;
+            *sum += u64::from(triangles);
+        }
+        let past = usize::from(cell_band).min(FAR_METERS.len());
+        for (draws, sum) in self.cell_draws[..past].iter_mut().zip(&mut self.cell_triangles[..past]) {
             *draws += 1;
             *sum += u64::from(triangles);
         }
@@ -178,6 +192,9 @@ impl PassCounts {
         }
         let far_draws = std::array::from_fn(|band| self.far_draws[band] + other.far_draws[band]);
         let far_triangles = std::array::from_fn(|band| self.far_triangles[band] + other.far_triangles[band]);
+        let cell_draws = std::array::from_fn(|band| self.cell_draws[band] + other.cell_draws[band]);
+        let cell_triangles =
+            std::array::from_fn(|band| self.cell_triangles[band] + other.cell_triangles[band]);
         Self {
             draws: self.draws + other.draws,
             instances: self.instances + other.instances,
@@ -194,6 +211,8 @@ impl PassCounts {
             levels,
             far_draws,
             far_triangles,
+            cell_draws,
+            cell_triangles,
         }
     }
 }
@@ -403,6 +422,8 @@ pub(crate) struct Counter {
     levels: [AtomicU32; MESH_LEVELS],
     far_draws: [AtomicU32; FAR_METERS.len()],
     far_triangles: [AtomicU64; FAR_METERS.len()],
+    cell_draws: [AtomicU32; FAR_METERS.len()],
+    cell_triangles: [AtomicU64; FAR_METERS.len()],
 }
 
 impl Counter {
@@ -439,13 +460,22 @@ impl Counter {
         for (counter, &value) in self.levels.iter().zip(&counts.levels) {
             add(counter, value);
         }
+        let add_wide = |counter: &AtomicU64, value: u64| {
+            if value != 0 {
+                counter.fetch_add(value, Ordering::Relaxed);
+            }
+        };
         for (counter, &value) in self.far_draws.iter().zip(&counts.far_draws) {
             add(counter, value);
         }
         for (counter, &value) in self.far_triangles.iter().zip(&counts.far_triangles) {
-            if value != 0 {
-                counter.fetch_add(value, Ordering::Relaxed);
-            }
+            add_wide(counter, value);
+        }
+        for (counter, &value) in self.cell_draws.iter().zip(&counts.cell_draws) {
+            add(counter, value);
+        }
+        for (counter, &value) in self.cell_triangles.iter().zip(&counts.cell_triangles) {
+            add_wide(counter, value);
         }
     }
 
@@ -467,6 +497,8 @@ impl Counter {
             levels: self.levels.each_ref().map(read),
             far_draws: self.far_draws.each_ref().map(read),
             far_triangles: self.far_triangles.each_ref().map(|counter| counter.load(Ordering::Relaxed)),
+            cell_draws: self.cell_draws.each_ref().map(read),
+            cell_triangles: self.cell_triangles.each_ref().map(|counter| counter.load(Ordering::Relaxed)),
         }
     }
 
@@ -491,7 +523,8 @@ impl Counter {
         self.character_triangles.store(0, Ordering::Relaxed);
         self.levels.iter().for_each(zero);
         self.far_draws.iter().for_each(zero);
-        for counter in &self.far_triangles {
+        self.cell_draws.iter().for_each(zero);
+        for counter in self.far_triangles.iter().chain(&self.cell_triangles) {
             counter.store(0, Ordering::Relaxed);
         }
     }
@@ -632,13 +665,16 @@ mod tests {
     #[test]
     fn far_draws_count_past_each_distance_their_band_is_beyond() {
         let mut counts = PassCounts::default();
-        // Bands 0 to 4 of a list's draws, triangles 1, 10, 100, 1,000 and 10,000.
+        // Bands 0 to 4 of a list's draws, triangles 1, 10, 100, 1,000 and 10,000, their cells' a band nearer
+        // (M6 J7b; the first is no cell's).
         for (band, triangles) in [(0, 1), (1, 10), (2, 100), (3, 1_000), (9, 10_000)] {
             counts.mesh_call(1, triangles * 3, 0, false);
-            counts.far(band, triangles);
+            counts.far(band, band.saturating_sub(1), triangles);
         }
         assert_eq!(counts.far_draws, [4, 3, 2]);
         assert_eq!(counts.far_triangles, [11_110, 11_100, 11_000]);
+        assert_eq!(counts.cell_draws, [3, 2, 1]);
+        assert_eq!(counts.cell_triangles, [11_100, 11_000, 10_000]);
         assert!(counts.far_draws.iter().all(|&far| far <= counts.mesh_instances()));
         let counters = PassCounters::default();
         counters.get(Counted::Main).add(&counts);
@@ -647,6 +683,7 @@ mod tests {
         assert_eq!(frame.main.far_draws, [4, 3, 2]);
         assert_eq!(frame.total().far_draws, [8, 6, 4]);
         assert_eq!(frame.shadows().far_triangles, [11_110, 11_100, 11_000]);
+        assert_eq!(frame.total().cell_draws, [6, 4, 2]);
         counters.reset();
         assert_eq!(counters.read(), FrameCounts::default());
     }

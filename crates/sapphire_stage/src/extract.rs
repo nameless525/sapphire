@@ -5,7 +5,8 @@
 //!   a [`RenderLight`]. Its [`RenderTransform`] (required, identity by default) is where it draws
 //!   or lights from this frame; whatever poses the entity writes it, only when it moves. An
 //!   entity drawing a skinned or morphed mesh also has a [`RenderPose`], its skinning palette and
-//!   morph weights, which animation writes only when they change.
+//!   morph weights, which animation writes only when they change. A zone cell's mesh and instances also
+//!   have a `RenderCell`, sent with the instance, which the renderer's far line takes as one (M6 J7b).
 //! - **[`RenderExtract`]** holds the packet ring, and whether the next extraction resends
 //!   everything, or every pose.
 //! - **[`extract_instances`]** writes instance deltas with bevy change detection: `Changed`
@@ -27,7 +28,7 @@
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4};
 use sapphire_render::{
-    FramePacket, FramePacketRing, InstanceId, LightKind, LocalLight, MeshHandle, MeshInstance,
+    CellPart, FramePacket, FramePacketRing, InstanceId, LightKind, LocalLight, MeshHandle, MeshInstance,
 };
 
 /// The mesh an entity draws. Adding it starts drawing; removing it (or despawning the entity)
@@ -35,6 +36,11 @@ use sapphire_render::{
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(RenderTransform)]
 pub struct RenderMesh(pub MeshHandle);
+
+/// The zone cell a [`RenderMesh`] draws as part of (M6 J7b), which the renderer's far line takes as one: a
+/// streamed cell's merged mesh and its instances have it, nothing else does.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderCell(pub CellPart);
 
 /// A light an entity casts. Its position and spot direction are in the entity's space, placed by
 /// its [`RenderTransform`]; its range is in world meters, whatever the transform's scale.
@@ -109,10 +115,10 @@ pub(crate) fn instance_id(entity: Entity) -> InstanceId {
 }
 
 /// A render proxy as extraction reads it.
-type Proxy<'a> = (Entity, &'a RenderMesh, &'a RenderTransform);
+type Proxy<'a> = (Entity, &'a RenderMesh, &'a RenderTransform, Option<&'a RenderCell>);
 
-/// Proxies added since extraction last ran, or whose mesh or transform changed.
-type Touched = Or<(Changed<RenderMesh>, Changed<RenderTransform>)>;
+/// Proxies added since extraction last ran, or whose mesh, transform or cell changed.
+type Touched = Or<(Changed<RenderMesh>, Changed<RenderTransform>, Changed<RenderCell>)>;
 
 /// Writes this frame's instance deltas. Runs in `Extract`.
 pub(crate) fn extract_instances(
@@ -130,15 +136,18 @@ pub(crate) fn extract_instances(
     let lost_transform = removed_transforms.read().filter(|&entity| meshes.contains(entity));
     deltas.removed.extend(removed_meshes.read().chain(lost_transform).map(instance_id));
 
-    let instance = |(entity, mesh, transform): Proxy<'_>| MeshInstance {
-        id: instance_id(entity),
-        mesh: mesh.0,
-        transform: transform.0,
+    // An instance's cell goes with it each time it's sent: a cell's instances hold still, so that's once.
+    let mut send = |(entity, mesh, transform, cell): Proxy<'_>| {
+        let id = instance_id(entity);
+        deltas.changed.push(MeshInstance { id, mesh: mesh.0, transform: transform.0 });
+        if let Some(cell) = cell {
+            deltas.cells.push((id, cell.0));
+        }
     };
     if resend {
-        deltas.changed.extend(all.iter().map(instance));
+        all.iter().for_each(&mut send);
     } else {
-        deltas.changed.extend(changed.iter().map(instance));
+        changed.iter().for_each(&mut send);
     }
 }
 
@@ -244,6 +253,27 @@ mod tests {
 
     fn find(deltas: &InstanceDeltas, id: InstanceId) -> MeshInstance {
         *deltas.changed.iter().find(|instance| instance.id == id).expect("extracted")
+    }
+
+    /// A zone cell's instance sends its cell with it (M6 J7b), each time it's sent and only then; an entity of no
+    /// cell sends none, and a cell given to one drawing already sends it again.
+    #[test]
+    fn a_cells_instances_send_their_cell_with_them() {
+        let mut ecs = ecs();
+        let world = ecs.world_mut();
+        let part = |cell| RenderCell(CellPart { cell });
+        let a = world.spawn((mesh(0), at(1.0), part(7))).id();
+        let b = world.spawn((mesh(0), at(2.0))).id();
+        let [a_id, b_id] = [a, b].map(instance_id);
+        let added = frame(&mut ecs);
+        assert_eq!(ids(&added), sorted([a_id, b_id]));
+        assert_eq!(added.cells, [(a_id, CellPart { cell: 7 })]);
+        assert!(frame(&mut ecs).is_empty());
+        ecs.world_mut().entity_mut(b).insert(part(3));
+        let joined = frame(&mut ecs);
+        assert_eq!((ids(&joined), joined.cells), (vec![b_id], vec![(b_id, CellPart { cell: 3 })]));
+        ecs.world_mut().resource_mut::<RenderExtract>().resend_all();
+        assert_eq!(frame(&mut ecs).cells.len(), 2, "a resend sends every cell");
     }
 
     #[test]

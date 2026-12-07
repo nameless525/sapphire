@@ -2791,6 +2791,7 @@ pub fn cook(
         water: plan.cooked_water(),
         rivers,
         terrain: plan.terrain.as_ref().map(|terrain| terrain.cook_halves(plan.id, cook)).transpose()?,
+        terrain_layers: plan.terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.layer_names().to_vec()),
         proxies,
         shelter: plan.cooked_shelter(cook),
     };

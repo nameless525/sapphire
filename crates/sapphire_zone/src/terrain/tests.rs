@@ -465,3 +465,48 @@ fn a_fields_height_is_its_squares_triangles_and_none_over_a_hole_or_off_it() {
         assert_eq!(field.height_at(x, z), archived.height_at(x, z));
     }
 }
+
+/// A footstep's layer (M6 W13b): the layer that weighs most in its square, each corner's base and overlay by the
+/// corner's bilinear weight and the blend, the least index winning a tie, on the tile of the cell under it and
+/// none off the tiles; a cell's −X −Z corner at its coordinate times its size, on both cooks' spacings.
+#[test]
+fn ground_layers_name_the_layer_that_weighs_most_under_a_point() {
+    // Cell (0, 0): meadow (0); its +X half from i = 4 rock (2). Cell (-1, 0), west of it: path (1) under a 3/4
+    // blend of rock.
+    let mut meadow = TileFile::filled(9, Control { base: 0, ..Control::default() }, [255; 4], 0, [0, 0]);
+    for j in 0..9 {
+        for i in 4..9 {
+            meadow.control[(j * 9 + i) as usize] = Control { base: 2, ..Control::default() }.pack();
+        }
+    }
+    let path = TileFile::filled(
+        9,
+        Control { base: 1, overlay: 2, blend: 191, ..Control::default() },
+        [255; 4],
+        0,
+        [0, 0],
+    );
+    let tiles = [
+        TerrainTile::of(CellCoord { x: 0, z: 0 }, meadow.clone(), 1, [0.0, 10.0], None),
+        TerrainTile::of(CellCoord { x: -1, z: 0 }, path, 1, [0.0, 10.0], None),
+    ];
+    let bytes: Vec<_> = tiles.iter().map(|tile| tile.to_cooked().unwrap()).collect();
+    let read: Vec<_> = bytes.iter().map(|bytes| TerrainTile::read(bytes).unwrap()).collect();
+    let layers = GroundLayers::of_tiles(read.iter().copied()).unwrap();
+    assert_eq!(layers.layer_at(1.2, 3.0), Some(0), "the meadow");
+    assert_eq!(layers.layer_at(3.4, 3.0), Some(0), "the meadow's corners weigh 0.6");
+    assert_eq!(layers.layer_at(3.6, 3.0), Some(2), "rock's weigh 0.6");
+    assert_eq!(layers.layer_at(3.5, 3.0), Some(0), "a tie: the least index");
+    assert_eq!(layers.layer_at(7.9, 7.9), Some(2), "rock to the cell's last sample");
+    assert_eq!(layers.layer_at(-4.0, 2.0), Some(2), "rock's 3/4 over the path");
+    assert_eq!(layers.layer_at(-4.0, 9.0), None, "off the tiles");
+    assert_eq!(layers.layer_at(f32::NAN, 0.0), None);
+    // The mobile cook's halved tile: rock still from its sample 2 (4 m) on.
+    let halved = TerrainTile::of(CellCoord { x: 0, z: 0 }, halve(&meadow), MOBILE_STEP, [0.0, 10.0], None);
+    let bytes = halved.to_cooked().unwrap();
+    let mobile = GroundLayers::of_tiles([TerrainTile::read(&bytes).unwrap()]).unwrap();
+    assert_eq!(mobile.layer_at(1.0, 1.0), Some(0));
+    assert_eq!(mobile.layer_at(3.2, 1.0), Some(2), "rock's corner weighs 0.6 at 2 m");
+    let mixed = GroundLayers::of_tiles([read[0], TerrainTile::read(&bytes).unwrap()]);
+    assert!(mixed.is_err(), "two spacings");
+}

@@ -106,7 +106,7 @@ use sapphire_ui::{
     BossBar, FighterValues, HudValues, OtherFoes, PartyMember, PartyValues, SkillValues, UltimateValues,
 };
 use sapphire_zone::terrain::ArchivedCookedTerrainField;
-use sapphire_zone::{SurfaceMap, WaterVolumes};
+use sapphire_zone::{ArchivedZonePresentation, GroundLayers, SurfaceMap, TerrainTile, WaterVolumes};
 
 use crate::combat_views::{self, Canvas};
 use crate::enemy;
@@ -404,6 +404,38 @@ pub struct ArenaGround {
     /// The kinds of ground its colliders are, by the zone's `surfaces` (M6 A6): empty for ground no zone names,
     /// where every footstep plays its cue's default.
     surfaces: SurfaceMap,
+    /// The layers its terrain's tiles paint (M6 W13b), read only where its surfaces name a layer's kind.
+    layers: Option<Arc<GroundLayers>>,
+}
+
+/// The tiles of a zone's terrain whose layers a footstep reads (M6 W13b): every tile, if its `surfaces` name a
+/// terrain layer's kind, else none, so a zone naming none reads no tile.
+pub(crate) fn layered_tiles(presentation: &ArchivedZonePresentation) -> Vec<AssetId> {
+    let names = presentation.surfaces.as_ref().is_some_and(|surfaces| !surfaces.layers.is_empty());
+    match presentation.terrain.as_ref() {
+        Some(terrain) if names => terrain.cells.iter().map(|cell| cell.tile).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The layers `tiles` paint ([`layered_tiles`]), each tile's cooked bytes from `bytes`, for footsteps (M6 W13b):
+/// `None` for no tile, refused for a tile that isn't there or doesn't read.
+pub(crate) fn ground_layers<'a>(
+    tiles: &[AssetId],
+    bytes: impl Fn(AssetId) -> Option<&'a [u8]>,
+) -> Result<Option<Arc<GroundLayers>>, String> {
+    if tiles.is_empty() {
+        return Ok(None);
+    }
+    let read = tiles
+        .iter()
+        .map(|&id| {
+            let bytes = bytes(id).ok_or_else(|| format!("terrain tile {id} isn't loaded"))?;
+            TerrainTile::read(bytes).map_err(|error| format!("terrain tile {id}: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let layers = GroundLayers::of_tiles(read).map_err(|error| error.to_string())?;
+    Ok(Some(Arc::new(layers)))
 }
 
 impl ArenaGround {
@@ -431,7 +463,7 @@ impl ArenaGround {
         if place.statics != world.statics_digest() {
             return Err(ArenaError::StaleCook);
         }
-        Ok(Self { world: Arc::new(world), spawns, surfaces: SurfaceMap::default() })
+        Ok(Self { world: Arc::new(world), spawns, surfaces: SurfaceMap::default(), layers: None })
     }
 
     /// The ground, with its colliders' kinds of ground (M6 A6): a zone's `surfaces` resolved against the set it
@@ -441,10 +473,17 @@ impl ArenaGround {
         Self { surfaces, ..self }
     }
 
+    /// The ground, with the layers its terrain's tiles paint (M6 W13b, [`ground_layers`]), which a footstep on
+    /// the terrain reads its kind by where the surfaces name a layer's kind.
+    #[must_use]
+    pub fn with_layers(self, layers: Option<Arc<GroundLayers>>) -> Self {
+        Self { layers, ..self }
+    }
+
     /// What a footstep's ray is cast on and names the ground by (M6 A6): the statics-only world, so it never
-    /// reaches the simulation's counters.
+    /// reaches the simulation's counters, and the terrain's layers (M6 W13b).
     pub(crate) fn underfoot(&self) -> Underfoot<'_> {
-        Underfoot { world: &self.world, surfaces: &self.surfaces }
+        Underfoot { world: &self.world, surfaces: &self.surfaces, layers: self.layers.as_deref() }
     }
 
     /// Where the fight stands its two fighters.
@@ -455,7 +494,7 @@ impl ArenaGround {
     /// A zone's collision, as a trip arrives in it (M3 W4), with the fighters standing at `spawns`: its
     /// spawners are the zone's to check.
     pub(crate) fn of_zone(world: Arc<PhysicsWorld>, spawns: ArenaSpawns) -> Self {
-        Self { world, spawns, surfaces: SurfaceMap::default() }
+        Self { world, spawns, surfaces: SurfaceMap::default(), layers: None }
     }
 
     /// The world, for what else reads it: IK's casts for a character's feet ([`sapphire_stage::ik::IkDriver`]).
@@ -1661,6 +1700,7 @@ impl ArenaActors {
         cast: &[ActorId],
         ground: Arc<PhysicsWorld>,
         surfaces: SurfaceMap,
+        layers: Option<Arc<GroundLayers>>,
     ) {
         let mut spawns = self.ground.spawns();
         self.followed_run = Some((simulation.world().id(), simulation.run_generation(), simulation.tick()));
@@ -1682,7 +1722,7 @@ impl ArenaActors {
                 _ => {}
             }
         }
-        self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces);
+        self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces).with_layers(layers);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
             camera.start_over();

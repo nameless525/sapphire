@@ -21,7 +21,7 @@ use sapphire_core::Name;
 use sapphire_gameplay::ActorId;
 use sapphire_math::{Affine3A, Quat, Vec3};
 use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, QueryFilter, RayTally};
-use sapphire_zone::{Ground, SurfaceMap};
+use sapphire_zone::{Ground, GroundLayers, SurfaceMap};
 
 /// How far over a foot's joint its ray starts, in metres: past an ankle's height over its sole on a slope, so a foot
 /// planted on a step's edge still finds the step.
@@ -55,11 +55,15 @@ pub struct Contact {
 }
 
 /// The world a footstep's ray is cast in and the kinds of its ground: a zone's collision as presentation holds it, and
-/// its surfaces resolved against the same colliders.
+/// its surfaces resolved against the same colliders, and the layers its terrain's tiles paint (M6 W13b), where the
+/// surfaces name a layer's kind: a ray that meets the terrain takes the kind of the layer that weighs most where
+/// it met it.
 #[derive(Clone, Copy)]
 pub struct Underfoot<'a> {
     pub world: &'a PhysicsWorld,
     pub surfaces: &'a SurfaceMap,
+    /// `None` without terrain, or where its surfaces name no layer's kind: all of it is then the terrain's kind.
+    pub layers: Option<&'a GroundLayers>,
 }
 
 /// The ground a ray down met: where, its normal out of it, and its kind (`None` for ground no row names).
@@ -86,7 +90,10 @@ impl Underfoot<'_> {
             return None;
         }
         let ground = match hit.target {
-            HitTarget::Static(id) => self.surfaces.ground(id.0),
+            HitTarget::Static(id) => {
+                let layer = || self.layers.and_then(|layers| layers.layer_at(hit.point.x, hit.point.z));
+                self.surfaces.ground_on(id.0, layer)
+            }
             HitTarget::Body(_) => None,
         };
         Some(Footing { at: hit.point, normal: hit.normal, ground })

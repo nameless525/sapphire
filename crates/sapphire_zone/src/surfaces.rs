@@ -17,19 +17,25 @@
 //!     ],
 //!     colliders: [(collider: "lawn_0", surface: "grass"), (collider: "square", surface: "stone")],
 //!     terrain: Some("grass"),
+//!     layers: [(layer: "rock", surface: "stone")],
 //! )),
 //! ```
 //!
-//! **Terrain is one kind, a field of its own.** A zone's terrain stands in the physics world past its collider set's
-//! IDs, a cell a collider, and has no name in the set, so `terrain` names the kind of all of it. A kind per terrain
-//! layer would need the layer weights under the foot, which live in the drawn tiles' splat textures, not in what
-//! the physics world holds: a reading of its own, not a row here. A field rather than a row named `terrain`, so a
-//! collider called that can't be mistaken for it.
+//! **Terrain is a field of its own, and a kind a layer.** A zone's terrain stands in the physics world past its
+//! collider set's IDs, a cell a collider, and has no name in the set, so `terrain` names the kind of all of it. A
+//! field rather than a row named `terrain`, so a collider called that can't be mistaken for it. Since M6 W13b
+//! `layers` names a kind for a layer of the terrain's layer table, by the layer's name there: a foot on terrain
+//! takes the kind of the layer that weighs most under it ([`GroundLayers`](crate::terrain::GroundLayers), read
+//! from the cooked tiles' control maps), and a layer no row names takes `terrain`'s, as all of it did before. The
+//! zone names the kinds rather than the table, since the zone defines its kinds and one table may serve several
+//! zones. The cook resolves each row to the layer's index in the table it reads and refuses a name the table
+//! lacks (`surfaces.layers[i].layer`); the zone cooks again when its table moves, since it depends on it.
 //!
 //! **Checked by field.** The document's check refuses a kind named twice, a row naming no kind the table defines, a
-//! collider named twice, rows on a zone that names no `colliders`, `terrain` on one with no terrain and a print
-//! out of range; the cook refuses a row naming a collider the zone's set doesn't have (`sapphire_pipeline`'s zone
-//! cook, which holds the set). The cooked table is read back by the same rules (`Zone::read`).
+//! collider named twice, rows on a zone that names no `colliders`, `terrain` or `layers` on one with no terrain, a
+//! layer named twice and a print out of range; the cook refuses a row naming a collider the zone's set doesn't
+//! have or a layer its table doesn't (`sapphire_pipeline`'s zone cook, which holds both). The cooked table is
+//! read back by the same rules (`Zone::read`).
 //!
 //! **Presentation only:** it cooks into [`ZonePresentation::surfaces`](crate::ZonePresentation), which no digest
 //! reads, so giving a zone surfaces moves no replay. A zone with none cooks `None`.
@@ -42,6 +48,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cooked::ArchivedZonePresentation;
 use crate::document::{MAX_ENTRIES, ZoneError, check_name};
+use crate::terrain::MAX_LAYERS;
 
 /// The most kinds of ground a zone may name: a cooked row's kind is a byte.
 pub const MAX_SURFACE_KINDS: usize = 32;
@@ -61,9 +68,24 @@ pub struct ZoneSurfaces {
     /// plays the step cue's default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colliders: Vec<ColliderSurface>,
-    /// The kind of all of its terrain, if it has terrain.
+    /// The kind of all of its terrain, if it has terrain: of each layer [`Self::layers`] doesn't name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<String>,
+    /// The kind of a layer of its terrain (M6 W13b), by the layer's name in the terrain's layer table, each layer
+    /// once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerSurface>,
+}
+
+/// A terrain layer's kind of ground (M6 W13b).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::zone"]
+#[serde(deny_unknown_fields)]
+pub struct LayerSurface {
+    /// The layer's name in the terrain's layer table.
+    pub layer: String,
+    /// One of the table's kinds.
+    pub surface: String,
 }
 
 /// A kind of ground.
@@ -182,6 +204,19 @@ pub struct CookedSurfaces {
     pub colliders: Vec<CookedColliderSurface>,
     /// The terrain's kind, by its place in [`Self::kinds`].
     pub terrain: Option<u8>,
+    /// Each terrain layer's kind the document names (M6 W13b), by ascending layer index in the terrain's layer
+    /// table, each layer once.
+    pub layers: Vec<CookedLayerSurface>,
+}
+
+/// A terrain layer's kind, cooked (M6 W13b).
+#[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(Debug))]
+pub struct CookedLayerSurface {
+    /// The layer's index in the terrain's layer table, below [`MAX_LAYERS`].
+    pub layer: u8,
+    /// A kind's place in [`CookedSurfaces::kinds`].
+    pub surface: u8,
 }
 
 /// A kind of ground, cooked.
@@ -254,14 +289,39 @@ pub(crate) fn check(surfaces: &ZoneSurfaces, colliders: bool, terrain: bool) -> 
             return Err(ZoneError::invalid("surfaces.terrain", undefined(kind)));
         }
     }
+    if surfaces.layers.len() > MAX_LAYERS {
+        let problem =
+            format!("{} rows is more than a layer table's {MAX_LAYERS} layers", surfaces.layers.len());
+        return Err(ZoneError::invalid("surfaces.layers", problem));
+    }
+    if !surfaces.layers.is_empty() && !terrain {
+        return Err(ZoneError::invalid(
+            "surfaces.layers",
+            "the zone has no `terrain` for its layers to be of",
+        ));
+    }
+    let mut layers = BTreeSet::new();
+    for (index, row) in surfaces.layers.iter().enumerate() {
+        let field = |name: &str| format!("surfaces.layers[{index}].{name}");
+        check_name(&row.layer).map_err(invalid(field("layer")))?;
+        if !layers.insert(row.layer.as_str()) {
+            return Err(ZoneError::invalid(field("layer"), format!("`{}` is named twice", row.layer)));
+        }
+        if !defined(&row.surface) {
+            return Err(ZoneError::invalid(field("surface"), undefined(&row.surface)));
+        }
+    }
     Ok(())
 }
 
-/// A checked document's surfaces, cooked: rows by ascending collider name, kinds by their place.
+/// A checked document's surfaces, cooked: rows by ascending collider name, kinds by their place, and layers' rows
+/// by their index among `layers`, the names of its terrain's layer table in order (M6 W13b), refusing a row that
+/// names a layer the table lacks.
 pub(crate) fn cook(
     surfaces: &ZoneSurfaces,
     colliders: bool,
     terrain: bool,
+    layers: &[String],
 ) -> Result<CookedSurfaces, ZoneError> {
     check(surfaces, colliders, terrain)?;
     let place =
@@ -274,6 +334,17 @@ pub(crate) fn cook(
         })
         .collect();
     rows.sort_unstable_by(|first, second| first.collider.cmp(&second.collider));
+    let mut layer_rows = Vec::with_capacity(surfaces.layers.len());
+    for (index, row) in surfaces.layers.iter().enumerate() {
+        let layer = layers.iter().position(|name| *name == row.layer).filter(|&layer| layer < MAX_LAYERS);
+        let Some(layer) = layer else {
+            let problem = format!("`{}` isn't one of the terrain's layers", row.layer);
+            return Err(ZoneError::invalid(format!("surfaces.layers[{index}].layer"), problem));
+        };
+        let surface = place(&row.surface).expect("a checked row names a kind");
+        layer_rows.push(CookedLayerSurface { layer: layer as u8, surface });
+    }
+    layer_rows.sort_unstable_by_key(|row| row.layer);
     Ok(CookedSurfaces {
         kinds: surfaces
             .kinds
@@ -282,12 +353,14 @@ pub(crate) fn cook(
             .collect(),
         colliders: rows,
         terrain: surfaces.terrain.as_deref().and_then(place),
+        layers: layer_rows,
     })
 }
 
 /// Whether a cooked zone's surfaces are ones a cook would write, whatever wrote them: at most
 /// [`MAX_SURFACE_KINDS`] kinds, each named once and its print good, rows by ascending collider name each naming a
-/// kind, and the terrain's kind one of them.
+/// kind, the terrain's kind one of them, and its layers' rows by ascending layer below [`MAX_LAYERS`], each naming
+/// a kind.
 pub(crate) fn validate(presentation: &ArchivedZonePresentation) -> Result<(), ZoneError> {
     let Some(surfaces) = presentation.surfaces.as_ref() else { return Ok(()) };
     let invalid =
@@ -331,6 +404,17 @@ pub(crate) fn validate(presentation: &ArchivedZonePresentation) -> Result<(), Zo
             "names kind {terrain}, past the {kinds} there are"
         )));
     }
+    let mut previous: Option<u8> = None;
+    for row in surfaces.layers.iter() {
+        let what = format!("layer {}", row.layer);
+        if usize::from(row.layer) >= MAX_LAYERS || previous.is_some_and(|previous| previous >= row.layer) {
+            return Err(invalid(what)("is out of order or past a table's layers".to_owned()));
+        }
+        previous = Some(row.layer);
+        if usize::from(row.surface) >= kinds {
+            return Err(invalid(what)(format!("names kind {}, past the {kinds} there are", row.surface)));
+        }
+    }
     Ok(())
 }
 
@@ -356,14 +440,19 @@ pub struct Ground {
 }
 
 /// A zone's surfaces resolved against the colliders its physics world stands on, once, at load: a collider's ID (its
-/// place in the set the world was built from) to its kind, and every ID past the set to the terrain's. What a
-/// footstep looks the ground under a foot up in, allocating nothing.
+/// place in the set the world was built from) to its kind, and every ID past the set to the terrain's, or to the
+/// kind of the terrain layer under the foot where the zone names one (M6 W13b). What a footstep looks the ground
+/// under a foot up in, allocating nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceMap {
     kinds: Vec<Ground>,
     /// A kind's place in `kinds`, by collider ID.
     by_collider: Vec<Option<u8>>,
     terrain: Option<u8>,
+    /// A kind's place in `kinds`, by terrain layer: `terrain`'s for a layer no row names.
+    layers: [Option<u8>; MAX_LAYERS],
+    /// Whether any row names a layer's kind, so a footstep on terrain asks which layer it's on.
+    names_layers: bool,
 }
 
 impl SurfaceMap {
@@ -387,18 +476,42 @@ impl SurfaceMap {
                 Some(rows[found].surface)
             })
             .collect();
-        Self { kinds, by_collider, terrain: surfaces.terrain.as_ref().copied() }
+        let terrain = surfaces.terrain.as_ref().copied();
+        let mut layers = [terrain; MAX_LAYERS];
+        for row in surfaces.layers.iter() {
+            if let Some(layer) = layers.get_mut(usize::from(row.layer)) {
+                *layer = Some(row.surface);
+            }
+        }
+        Self { kinds, by_collider, terrain, layers, names_layers: !surfaces.layers.is_empty() }
     }
 
     /// The kind of ground collider `id` is: a collider of the set by its row, an ID past the set the terrain's.
     /// `None` for ground no row names, which plays the step cue's default.
     #[must_use]
     pub fn ground(&self, id: u32) -> Option<Ground> {
+        self.ground_on(id, || None)
+    }
+
+    /// As [`Self::ground`], where an ID past the set (the terrain) takes the kind of the layer `layer` says is
+    /// under the foot (M6 W13b), if the zone names any layer's kind, and `layer` is asked only then. A layer no
+    /// row names, or none (`None`: off the tiles, or no tiles read), takes the terrain's kind.
+    #[must_use]
+    pub fn ground_on(&self, id: u32, layer: impl FnOnce() -> Option<u8>) -> Option<Ground> {
         let place = match self.by_collider.get(id as usize) {
             Some(place) => *place,
+            None if self.names_layers => {
+                layer().and_then(|layer| self.layers.get(usize::from(layer)).copied()).unwrap_or(self.terrain)
+            }
             None => self.terrain,
         }?;
         self.kinds.get(usize::from(place)).copied()
+    }
+
+    /// Whether it names a kind for any terrain layer (M6 W13b): only then does a footstep read the layers.
+    #[must_use]
+    pub fn names_layers(&self) -> bool {
+        self.names_layers
     }
 
     /// Whether it names no ground at all: a zone with no surfaces.
@@ -420,6 +533,7 @@ mod tests {
     }
 
     const COLLIDERS: &str = r#", colliders: Some("0aec06e8-ef8a-4f60-8dce-1e159cc277fa")"#;
+    const TERRAIN: &str = r#", terrain: Some("7c1f3c52-9a0e-4d1c-8f43-5b2e6a1d9c70")"#;
     const KINDS: &str = r#"kinds: [(name: "stone"), (name: "grass", print: Some((shape: 1, shade: (0.85, 0.9, 0.8), lifetime: 20.0)))]"#;
 
     fn field_of(result: Result<ZoneDocument, ZoneError>) -> String {
@@ -440,7 +554,7 @@ mod tests {
         let written = sapphire_serialize::to_ron(&read).expect("writes");
         assert!(!written.contains("refill") && !written.contains("terrain"), "{written}");
         assert_eq!(ZoneDocument::from_ron(&written).expect("reads back"), read);
-        let cooked = cook(surfaces, true, false).expect("cooks");
+        let cooked = cook(surfaces, true, false, &[]).expect("cooks");
         let rows: Vec<(&str, u8)> =
             cooked.colliders.iter().map(|row| (row.collider.as_str(), row.surface)).collect();
         assert_eq!(rows, [("lawn", 1), ("square", 0)]);
@@ -452,6 +566,8 @@ mod tests {
         let row =
             |collider: &str, surface: &str| format!(r#"(collider: "{collider}", surface: "{surface}")"#);
         let rows = |rows: &[String]| format!("{KINDS}, colliders: [{}]", rows.join(", "));
+        let layer = |layer: &str, surface: &str| format!(r#"(layer: "{layer}", surface: "{surface}")"#);
+        let layers = |rows: &[String]| format!("{KINDS}, layers: [{}]", rows.join(", "));
         let cases = [
             (rows(&[row("lawn", "sand")]), COLLIDERS, "surfaces.colliders[0].surface"),
             (
@@ -464,6 +580,10 @@ mod tests {
             (r#"kinds: [(name: "stone"), (name: "stone")]"#.to_owned(), "", "surfaces.kinds[1].name"),
             (r#"kinds: [(name: "")]"#.to_owned(), "", "surfaces.kinds[0].name"),
             (format!(r#"{KINDS}, terrain: Some("grass")"#), "", "surfaces.terrain"),
+            (layers(&[layer("rock", "stone")]), "", "surfaces.layers"),
+            (layers(&[layer("rock", "stone"), layer("rock", "grass")]), TERRAIN, "surfaces.layers[1].layer"),
+            (layers(&[layer("rock", "sand")]), TERRAIN, "surfaces.layers[0].surface"),
+            (layers(&[layer("", "stone")]), TERRAIN, "surfaces.layers[0].layer"),
             (
                 r#"kinds: [(name: "mud", print: Some((shape: 8, shade: (1.0, 1.0, 1.0), lifetime: 1.0)))]"#
                     .to_owned(),
@@ -505,8 +625,9 @@ mod tests {
                 ColliderSurface { collider: "lawn".to_owned(), surface: "grass".to_owned() },
             ],
             terrain: Some("grass".to_owned()),
+            layers: Vec::new(),
         };
-        let cooked = cook(&surfaces, true, true).expect("cooks");
+        let cooked = cook(&surfaces, true, true, &[]).expect("cooks");
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("archives");
         let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
         // The world's set, sorted by name as a cooked set is: `crate`, `lawn`, `square`, then the terrain's cells.
@@ -517,11 +638,52 @@ mod tests {
         assert_eq!(name(2), Some(Name::new("stone")));
         assert_eq!(name(3), Some(Name::new("grass")), "the terrain's first cell");
         assert_eq!(name(40), Some(Name::new("grass")));
-        let flat = cook(&ZoneSurfaces { terrain: None, ..surfaces }, true, false).expect("cooks");
+        let flat = cook(&ZoneSurfaces { terrain: None, ..surfaces }, true, false, &[]).expect("cooks");
         let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&flat).expect("archives");
         let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
         let flat = SurfaceMap::new(archived, ["lawn"]);
         assert_eq!(flat.ground(0).map(|ground| ground.name), Some(Name::new("grass")));
         assert_eq!(flat.ground(1), None, "with no terrain kind, past the set is nothing");
+    }
+
+    /// A layer's row (M6 W13b) cooks to the layer's index in the table and names the terrain's kind where that
+    /// layer is under the foot; a layer no row names, and ground off the tiles, keep the terrain's kind; a row
+    /// naming a layer the table lacks is refused by its field. Colliders never ask for a layer.
+    #[test]
+    fn a_layers_row_names_the_terrain_under_a_foot_on_that_layer() {
+        let surfaces = ZoneSurfaces {
+            kinds: vec![
+                SurfaceKind { name: "stone".to_owned(), print: None },
+                SurfaceKind { name: "grass".to_owned(), print: None },
+                SurfaceKind { name: "dirt".to_owned(), print: None },
+            ],
+            colliders: vec![ColliderSurface { collider: "square".to_owned(), surface: "stone".to_owned() }],
+            terrain: Some("grass".to_owned()),
+            layers: vec![
+                LayerSurface { layer: "rock".to_owned(), surface: "stone".to_owned() },
+                LayerSurface { layer: "path".to_owned(), surface: "dirt".to_owned() },
+            ],
+        };
+        let table = ["meadow", "path", "rock"].map(str::to_owned);
+        let cooked = cook(&surfaces, true, true, &table).expect("cooks");
+        let rows: Vec<(u8, u8)> = cooked.layers.iter().map(|row| (row.layer, row.surface)).collect();
+        assert_eq!(rows, [(1, 2), (2, 0)], "by ascending layer");
+        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("archives");
+        let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
+        let map = SurfaceMap::new(archived, ["square"]);
+        assert!(map.names_layers());
+        let on = |id, layer: Option<u8>| map.ground_on(id, || layer).map(|ground| ground.name);
+        assert_eq!(on(1, Some(2)), Some(Name::new("stone")), "rock");
+        assert_eq!(on(1, Some(1)), Some(Name::new("dirt")), "the path");
+        assert_eq!(on(1, Some(0)), Some(Name::new("grass")), "the meadow, no row's: the terrain's");
+        assert_eq!(on(1, None), Some(Name::new("grass")), "off the tiles: the terrain's");
+        assert_eq!(on(0, Some(2)), Some(Name::new("stone")), "a collider's own row");
+        let plain = map.ground(1).map(|ground| ground.name);
+        assert_eq!(plain, Some(Name::new("grass")), "no layer read: the terrain's");
+        let short = ["meadow", "path"].map(str::to_owned);
+        match cook(&surfaces, true, true, &short) {
+            Err(ZoneError::Invalid { field, .. }) => assert_eq!(field, "surfaces.layers[0].layer"),
+            other => panic!("{other:?}"),
+        }
     }
 }

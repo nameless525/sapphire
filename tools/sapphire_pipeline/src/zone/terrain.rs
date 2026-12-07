@@ -76,8 +76,9 @@ pub struct TerrainPlan {
     pub document: ReadFile,
     pub layers: ReadFile,
     terrain: TerrainDocument,
-    /// How many layers the table holds, which a control map's indices stay below.
-    layer_count: usize,
+    /// Its table's layers' names in order (M6 W13b): how many there are, which a control map's indices stay
+    /// below, and what a zone's `surfaces.layers` name a layer by.
+    layer_names: Vec<String>,
     /// A source tile's samples a side.
     side: u32,
     cell_size: f32,
@@ -166,7 +167,7 @@ impl TerrainPlan {
         Ok(Self {
             document,
             layers,
-            layer_count: table.layers.len(),
+            layer_names: table.layers.iter().map(|layer| layer.name.clone()).collect(),
             side,
             cell_size: zone.grid.cell_size,
             terrain,
@@ -174,6 +175,11 @@ impl TerrainPlan {
             navigation: navigation.finalize(),
             bed: bed.finalize(),
         })
+    }
+
+    /// Its layer table's layers' names, in the table's order (M6 W13b).
+    pub fn layer_names(&self) -> &[String] {
+        &self.layer_names
     }
 
     /// Each cell's tile, by ascending `[x, z]`.
@@ -236,7 +242,7 @@ impl TerrainPlan {
         }
         let error = |source| ZoneCookError::Tile { path: file.path.clone(), cell: [cell.x, cell.z], source };
         let tile = TileFile::read(&bytes).map_err(error)?;
-        tile.check(self.side, self.cell_size, self.layer_count).map_err(error)?;
+        tile.check(self.side, self.cell_size, self.layer_names.len()).map_err(error)?;
         Ok(tile)
     }
 

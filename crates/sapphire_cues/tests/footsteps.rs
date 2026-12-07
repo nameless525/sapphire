@@ -52,7 +52,12 @@ fn slab(id: u32, x: f32) -> StaticCollider {
 /// name in ID order as a cooked set has them, and its surfaces as the cook writes them, archived.
 fn ground() -> (PhysicsWorld, Vec<u8>) {
     let world = PhysicsWorld::new(vec![slab(0, -2.0), slab(1, 2.0), slab(2, 6.0)], 0).expect("a world");
-    let cooked = CookedSurfaces {
+    (world, rkyv::to_bytes::<rkyv::rancor::Error>(&cooked_surfaces()).expect("archives").to_vec())
+}
+
+/// The surfaces [`ground`] archives: stone and grass, the lawn grass and the path stone.
+fn cooked_surfaces() -> CookedSurfaces {
+    CookedSurfaces {
         kinds: vec![
             CookedSurfaceKind { name: "stone".to_owned(), print: None },
             CookedSurfaceKind { name: "grass".to_owned(), print: None },
@@ -62,8 +67,8 @@ fn ground() -> (PhysicsWorld, Vec<u8>) {
             CookedColliderSurface { collider: "path".to_owned(), surface: 0 },
         ],
         terrain: None,
-    };
-    (world, rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("archives").to_vec())
+        layers: Vec::new(),
+    }
 }
 
 const COLLIDERS: [&str; 3] = ["lawn", "path", "step"];
@@ -134,7 +139,7 @@ fn grass_is_heard_over_a_grass_collider_and_stone_over_a_stone_one() {
     let (world, bytes) = ground();
     let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
     let surfaces = SurfaceMap::new(archived, COLLIDERS);
-    let underfoot = Underfoot { world: &world, surfaces: &surfaces };
+    let underfoot = Underfoot { world: &world, surfaces: &surfaces, layers: None };
     let (grass, stone) = (ids(&GRASS), ids(&STONE));
 
     let mut tally = RayTally::default();
@@ -180,6 +185,57 @@ fn an_event_no_row_names_fires_nothing_and_is_counted() {
     assert!(mixer.cues.contacts().is_empty(), "a frame's contacts are the frame's");
 }
 
+/// A foot on terrain takes the kind of the layer painted under it (M6 W13b): a terrain cell, meadow west and rock
+/// east, under surfaces naming rock stone and the terrain grass, sounds grass on the meadow and stone on the rock;
+/// with no layer's row, or no layers read, it's all the terrain's one kind, as A6 made it. Colliders keep their
+/// rows either way.
+#[test]
+fn a_foot_on_terrain_takes_the_kind_of_the_layer_under_it() {
+    use sapphire_zone::terrain::{Control, TerrainTile, TileFile};
+    use sapphire_zone::{CellCoord, CookedLayerSurface, GroundLayers};
+
+    // One 16 m cell at (1, 0), x from 16 to 32 m, standing past the set's three colliders as a terrain's cells do:
+    // a slab its size under it is its collider here.
+    let cell = StaticCollider {
+        id: ColliderId(3),
+        shape: StaticShape::Convex(Shape::Box { half_extents: Vec3::new(8.0, 0.5, 8.0) }),
+        pose: Pose::new(Vec3::new(24.0, -0.5, 8.0), Quat::IDENTITY),
+        memberships: Group::World.mask(),
+    };
+    let world = PhysicsWorld::new(vec![slab(0, -2.0), slab(1, 2.0), slab(2, 6.0), cell], 0).expect("a world");
+    let mut tile = TileFile::filled(17, Control::default(), [255; 4], 0, [0, 0]);
+    for j in 0..17 {
+        for i in 8..17 {
+            tile.control[j * 17 + i] = Control { base: 1, ..Control::default() }.pack();
+        }
+    }
+    let cooked =
+        TerrainTile::of(CellCoord { x: 1, z: 0 }, tile, 1, [0.0, 1.0], None).to_cooked().expect("cooks");
+    let layers = GroundLayers::of_tiles([TerrainTile::read(&cooked).expect("reads")]).expect("one tile");
+    let surfaces = |rows: Vec<CookedLayerSurface>| {
+        let cooked = CookedSurfaces { terrain: Some(1), layers: rows, ..cooked_surfaces() };
+        rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("archives")
+    };
+    // The lawn and the path stand about z = 0; the cell from z = 0 to 16.
+    let named = |bytes: &[u8], layers: Option<&GroundLayers>, x: f32| {
+        let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(bytes).expect("reads");
+        let map = SurfaceMap::new(archived, COLLIDERS);
+        let underfoot = Underfoot { world: &world, surfaces: &map, layers };
+        let z = if x < 16.0 { 0.0 } else { 4.0 };
+        let footing = underfoot.footing(Vec3::new(x, 0.08, z), &mut RayTally::default());
+        footing.expect("ground").ground.map(|ground| ground.name)
+    };
+    let (grass, stone) = (Some(Name::new("grass")), Some(Name::new("stone")));
+    let rock = surfaces(vec![CookedLayerSurface { layer: 1, surface: 0 }]);
+    assert_eq!(named(&rock[..], Some(&layers), 18.0), grass, "the meadow, no row's: the terrain's");
+    assert_eq!(named(&rock[..], Some(&layers), 30.0), stone, "the rock");
+    assert_eq!(named(&rock[..], Some(&layers), -2.0), grass, "the lawn's own row");
+    assert_eq!(named(&rock[..], Some(&layers), 2.0), stone, "the path's own row");
+    assert_eq!(named(&rock[..], None, 30.0), grass, "no layers read: the terrain's");
+    let one = surfaces(Vec::new());
+    assert_eq!(named(&one[..], Some(&layers), 30.0), grass, "no layer's row: A6's one kind");
+}
+
 #[test]
 fn a_footstep_fires_and_finds_its_ground_with_no_allocation_once_warmed() {
     if !PER_THREAD_COUNTS {
@@ -188,7 +244,7 @@ fn a_footstep_fires_and_finds_its_ground_with_no_allocation_once_warmed() {
     let (world, bytes) = ground();
     let archived = rkyv::access::<ArchivedCookedSurfaces, rkyv::rancor::Error>(&bytes).expect("reads");
     let surfaces = SurfaceMap::new(archived, COLLIDERS);
-    let underfoot = Underfoot { world: &world, surfaces: &surfaces };
+    let underfoot = Underfoot { world: &world, surfaces: &surfaces, layers: None };
     let mut mixer = Mixer::new();
     let fire = |mixer: &mut Mixer| {
         let mut tally = RayTally::default();

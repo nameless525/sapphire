@@ -46,7 +46,7 @@ use sapphire_stage::content::Content;
 use sapphire_stage::scene::{Scene, ZoneLoad, ZoneTarget};
 use sapphire_time::Stopwatch;
 use sapphire_world::streaming::StreamSettings;
-use sapphire_zone::SurfaceMap;
+use sapphire_zone::{GroundLayers, SurfaceMap};
 
 use super::{Fight, FightShow};
 use crate::LOG_TARGET;
@@ -429,7 +429,7 @@ impl Fight {
         if trip.error.is_some() && !same && scene.zone_load(target.zone) != ZoneLoad::Ready {
             return;
         }
-        let (ground, surfaces) = match zone_ground(content, target.zone) {
+        let (ground, surfaces, layers) = match zone_ground(content, target.zone) {
             Ok(ground) => ground,
             Err(error) => {
                 trip.error.get_or_insert(error);
@@ -453,7 +453,7 @@ impl Fight {
             // where they came in.
             show.follow_roster(scene, combat.simulation(), combat.cast());
             if let Some(arena) = &mut show.arena {
-                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces);
+                arena.arrive(combat.simulation(), combat.cast(), Arc::clone(&ground), surfaces, layers);
             }
         }
         // Every ragdoll stands up and gathers its ground from the new zone (M6 A11).
@@ -465,10 +465,15 @@ impl Fight {
     }
 }
 
+/// What [`zone_ground`] finds: the world, its surfaces and its terrain's layers.
+type Arrived = (Arc<PhysicsWorld>, SurfaceMap, Option<Arc<GroundLayers>>);
+
 /// What the stage stands on in zone `zone`: its colliders and its terrain, as the simulation's are, or none.
 /// The zone's collision as presentation stands on it, and the kinds of ground its `surfaces` name there (M6 A6),
-/// resolved against the same collider set, so a trip's fight hears its zone's ground as a loaded one does.
-fn zone_ground(content: &Content, zone: AssetId) -> Result<(Arc<PhysicsWorld>, SurfaceMap), String> {
+/// resolved against the same collider set, so a trip's fight hears its zone's ground as a loaded one does, with the
+/// layers its terrain's tiles paint where those name a layer's kind (M6 W13b): the zone brings its tiles in before
+/// it's ready to arrive in, and a tile that isn't there leaves the terrain its one kind, warned of.
+fn zone_ground(content: &Content, zone: AssetId) -> Result<Arrived, String> {
     let bytes = content.cooked_bytes(zone).ok_or_else(|| format!("zone {zone} isn't loaded"))?;
     let read = sapphire_zone::Zone::read(bytes).map_err(|error| error.to_string())?;
     let set = match read.simulation.colliders.as_ref().copied() {
@@ -488,7 +493,13 @@ fn zone_ground(content: &Content, zone: AssetId) -> Result<(Arc<PhysicsWorld>, S
         (None, _) => SurfaceMap::default(),
     };
     let statics = zone_statics(set, read.simulation.terrain.as_ref()).map_err(|error| error.to_string())?;
-    Ok((Arc::new(PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?), surfaces))
+    let tiles = crate::arena::layered_tiles(&read.presentation);
+    let layers = crate::arena::ground_layers(&tiles, |id| content.cooked_bytes(id)).unwrap_or_else(|error| {
+        tracing::warn!(target: LOG_TARGET, %error, "footsteps on the terrain hear its one kind");
+        None
+    });
+    let world = PhysicsWorld::new(statics, 0).map_err(|error| error.to_string())?;
+    Ok((Arc::new(world), surfaces, layers))
 }
 
 #[cfg(test)]

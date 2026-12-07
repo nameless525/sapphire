@@ -181,12 +181,12 @@ pub use sounds::{
 };
 pub use surfaces::{
     ArchivedCookedSurfaces, ArchivedPrint, ArchivedRefill, ColliderSurface, CookedColliderSurface,
-    CookedSurfaceKind, CookedSurfaces, Ground, MAX_PRINT_LIFETIME, MAX_SURFACE_KINDS, PRINT_SHAPES, Print,
-    Refill, SurfaceKind, SurfaceMap, ZoneSurfaces,
+    CookedLayerSurface, CookedSurfaceKind, CookedSurfaces, Ground, LayerSurface, MAX_PRINT_LIFETIME,
+    MAX_SURFACE_KINDS, PRINT_SHAPES, Print, Refill, SurfaceKind, SurfaceMap, ZoneSurfaces,
 };
 pub use terrain::{
-    ArchivedTerrainLayers, ArchivedTerrainTile, TERRAIN_LAYERS_EXTENSION, TERRAIN_TILE_EXTENSION,
-    TerrainDocument, TerrainLayers, TerrainLayersDocument, TerrainTile,
+    ArchivedTerrainLayers, ArchivedTerrainTile, GroundLayers, TERRAIN_LAYERS_EXTENSION,
+    TERRAIN_TILE_EXTENSION, TerrainDocument, TerrainLayers, TerrainLayersDocument, TerrainTile,
 };
 pub use water::{
     ArchivedCookedWaterSurface, ArchivedCookedWaterVolume, ArchivedWaterMesh, CookedRiver,

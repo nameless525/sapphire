@@ -361,6 +361,40 @@ fn each_refusal_names_its_field_or_its_tile() {
     assert!(navigation.contains("`navigation`") && navigation.contains("needs a spawner"), "{navigation}");
 }
 
+/// A kind of ground a terrain layer (M6 W13b): the cook resolves each `surfaces.layers` row to the layer's index
+/// in the table it reads, sorted by layer, and the zone's footsteps read them; a name the table lacks is refused
+/// by its row's field.
+#[test]
+fn a_zones_surfaces_name_a_kind_for_a_terrain_layer_by_its_name() {
+    let surfaces = |rows: &str| {
+        format!(
+            r#"surfaces: Some((kinds: [(name: "stone"), (name: "grass"), (name: "gravel")], terrain: Some("grass"),
+                layers: [{rows}])),"#
+        )
+    };
+    let rows = r#"(layer: "scree", surface: "gravel"), (layer: "rock", surface: "stone")"#;
+    let (tree, _) = terrain_tree("terrain-surfaces", &surfaces(rows), |_| {});
+    let report = cook_on(&tree, Cook::Desktop, "out", 4).unwrap();
+    let bytes = read_aligned(&by_id(&report, ZONE).output);
+    let zone = Zone::read(&bytes).unwrap();
+    let cooked = zone.presentation.surfaces.as_ref().expect("surfaces");
+    let rows: Vec<(u8, u8)> = cooked.layers.iter().map(|row| (row.layer, row.surface)).collect();
+    // The table's grass, rock, sand, soil, scree: rock is 1, scree 4; the kinds stone 0, gravel 2.
+    assert_eq!(rows, [(1, 0), (4, 2)]);
+    let map = sapphire_zone::SurfaceMap::new(cooked, std::iter::empty());
+    assert!(map.names_layers());
+    let kind = |layer: Option<u8>| map.ground_on(1_000_000, || layer).map(|ground| ground.name.to_string());
+    assert_eq!(kind(Some(1)).as_deref(), Some("stone"));
+    assert_eq!(kind(Some(4)).as_deref(), Some("gravel"));
+    assert_eq!(kind(Some(2)).as_deref(), Some("grass"), "a layer no row names takes the terrain's kind");
+    assert_eq!(kind(None).as_deref(), Some("grass"));
+
+    let (tree, _) =
+        terrain_tree("terrain-surfaces-bad", &surfaces(r#"(layer: "moss", surface: "stone")"#), |_| {});
+    let refused = chain(&cook_on(&tree, Cook::Desktop, "out", 1).unwrap_err());
+    assert!(refused.contains("surfaces.layers[0].layer") && refused.contains("`moss`"), "{refused}");
+}
+
 /// A zone on terrain lists an encounter as any zone does (M6 W13a, the nature zone's): the cook holds the
 /// encounter to the zone's triggers and spawners with its field left out, which only the cook makes, and still
 /// refuses one that doesn't fit.

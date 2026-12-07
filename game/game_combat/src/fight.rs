@@ -52,7 +52,7 @@ use sapphire_world::fade::ProximityFade;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 #[cfg(feature = "dev")]
 use sapphire_world::screen_effects::EffectLibrary;
-use sapphire_zone::SurfaceMap;
+use sapphire_zone::{SurfaceMap, TerrainTile};
 
 use crate::LOG_TARGET;
 use crate::arena::{
@@ -948,6 +948,20 @@ impl FightShow {
             Some(surfaces) => ground.with_surfaces(SurfaceMap::new(surfaces, names)),
             None => ground,
         };
+        // The layers its terrain's tiles paint, where its surfaces name a layer's kind (M6 W13b), so a foot on the
+        // rock hears rock: its tiles held until they're in and read once here, none for a zone naming none.
+        let tiles = content
+            .read(&zone)
+            .map(|zone| crate::arena::layered_tiles(&zone.presentation))
+            .unwrap_or_default();
+        let held = tiles
+            .iter()
+            .map(|&tile| content.hold::<TerrainTile>(tile, renderer, gpu))
+            .collect::<Result<Vec<_>, _>>()?;
+        let layers = crate::arena::ground_layers(&tiles, |id| content.cooked_bytes(id))
+            .map_err(|error| AppInitError::msg(format!("zone {stem}'s terrain: {error}")))?;
+        drop(held);
+        let ground = ground.with_layers(layers);
         self.assets.colliders = Some(handle);
         Ok(ground)
     }

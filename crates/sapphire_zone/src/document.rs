@@ -640,6 +640,9 @@ pub struct ZoneGeometry {
     /// The document's `terrain` as the cook made it (M6 W12a): its field for the simulation and its tiles at the
     /// cook's spacing for the presentation.
     pub terrain: Option<(CookedTerrainField, CookedZoneTerrain)>,
+    /// The names of its terrain's layer table's layers, in the table's order (M6 W13b): what its `surfaces`'
+    /// `layers` rows name a layer by. Empty for a zone with no terrain.
+    pub terrain_layers: Vec<String>,
     /// Each cell's proxy (M6 J7b, [`ZonePresentation::proxies`]), for a zone whose sidecar asks for them: a cell
     /// with none has none.
     pub proxies: BTreeMap<Place, AssetId>,
@@ -1088,6 +1091,7 @@ impl ZoneDocument {
             return Err(ZoneError::invalid("terrain", problem));
         }
         let (field, terrain) = geometry.terrain.unzip();
+        let terrain_layers = geometry.terrain_layers;
         simulation.terrain = field;
         if geometry.exit_packs.len() != self.exits.len() {
             let problem = format!("{} packs for {} exits", geometry.exit_packs.len(), self.exits.len());
@@ -1168,7 +1172,9 @@ impl ZoneDocument {
             terrain,
             wind_volumes: wind_volumes::cook(&self.wind_volumes)?,
             surfaces: (self.surfaces.as_ref())
-                .map(|table| surfaces::cook(table, self.colliders.is_some(), self.terrain.is_some()))
+                .map(|table| {
+                    surfaces::cook(table, self.colliders.is_some(), self.terrain.is_some(), &terrain_layers)
+                })
                 .transpose()?,
             sounds: sounds::cook(self.sounds.as_ref())?,
             effects: Vec::with_capacity(self.effects.len()),

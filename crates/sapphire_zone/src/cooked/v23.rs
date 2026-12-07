@@ -5,6 +5,7 @@ use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 
+use super::v24::SurfacesV24;
 use super::{
     CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
     ZonePresentation, ZoneSimulation,
@@ -15,7 +16,6 @@ use crate::look::{ZoneFog, ZoneWeather, ZoneWind};
 use crate::rooms::CookedRoom;
 use crate::shelter::CookedZoneShelter;
 use crate::sounds::CookedZoneSounds;
-use crate::surfaces::CookedSurfaces;
 use crate::terrain::CookedZoneTerrain;
 use crate::water::CookedWaterSurface;
 use crate::weather::CookedWeatherPlan;
@@ -61,7 +61,7 @@ pub(super) struct PresentationV23 {
     pub atmosphere: CookedAtmosphere,
     pub terrain: Option<CookedZoneTerrain>,
     pub wind_volumes: Vec<CookedWindVolume>,
-    pub surfaces: Option<CookedSurfaces>,
+    pub surfaces: Option<SurfacesV24>,
     pub sounds: CookedZoneSounds,
     pub effects: Vec<CookedEffect>,
     pub proxies: Vec<Option<AssetId>>,
@@ -120,7 +120,7 @@ impl From<PresentationV23> for ZonePresentation {
             atmosphere,
             terrain,
             wind_volumes,
-            surfaces,
+            surfaces: surfaces.map(Into::into),
             sounds,
             effects,
             proxies,
@@ -185,7 +185,7 @@ impl From<ZonePresentation> for PresentationV23 {
             atmosphere,
             terrain,
             wind_volumes,
-            surfaces,
+            surfaces: surfaces.map(Into::into),
             sounds,
             effects,
             proxies,

@@ -60,6 +60,7 @@ mod v20;
 mod v21;
 mod v22;
 mod v23;
+mod v24;
 mod v8;
 mod v9;
 
@@ -87,8 +88,9 @@ impl Versioned for Zone {
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
     /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
     /// proxy, in the presentation's (M6 J7b). 23: shelter tiles, in the presentation's (M6 W6). 24: fog volumes,
-    /// in the presentation's (M6 V2). Versions 8 to 23 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 24;
+    /// in the presentation's (M6 V2). 25: each terrain layer's kind of ground, in the presentation's surfaces
+    /// (M6 W13b). Versions 8 to 24 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 25;
 }
 
 impl Versioned for ZoneSimulation {
@@ -424,8 +426,9 @@ impl Zone {
     /// no drawn water, version 14 as one with no river readings, version 15 as one with no terrain, version 16 as
     /// one with no wind volumes, version 17 as one with no surfaces, version 18 as one with no anchors, version 19
     /// as one with no sounds, version 20 as one with no placed effects, version 21 as one with no cell proxies,
-    /// version 22 as one with no shelter tiles and version 23 as one with no fog volumes, each with the digest it
-    /// had (cooker rule 2, for one release); an old zone reads as having no fog volumes, none before 23 has shelter
+    /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes and version 24 as one whose
+    /// surfaces name no terrain layer's kind, each with the digest it had (cooker rule 2, for one release); an old
+    /// zone reads as having surfaces that name no layer's kind, none before 24 has fog volumes, none before 23 shelter
     /// (rain and snow fall through it as through open sky), none before 22 proxies, none before 21 placed effects,
     /// none before 20 sounds, none before 19 anchors, none before 18 surfaces, none before 17 wind volumes, none
     /// before 16 terrain, none before 15 a river's reading,
@@ -453,6 +456,7 @@ impl Zone {
             v21::VERSION => v21::read(bytes)?,
             v22::VERSION => v22::read(bytes)?,
             v23::VERSION => v23::read(bytes)?,
+            v24::VERSION => v24::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -1261,7 +1265,7 @@ mod tests {
     use crate::grid::Place;
     use crate::rooms::{MAX_ROOMS, ZoneRoom};
     use crate::shape::ZoneShape;
-    use crate::surfaces::{ColliderSurface, Print, Refill, SurfaceKind, ZoneSurfaces};
+    use crate::surfaces::{ColliderSurface, CookedLayerSurface, Print, Refill, SurfaceKind, ZoneSurfaces};
     use crate::water::{RiverPoint, WaterBody, WaterKind, WaterVolumes};
     use crate::weather::{ArchivedWeatherSlot, WeatherChoice, WeatherRegion, WeatherSlot, ZoneWeatherPlan};
     use crate::wind_volumes::{WindKind, ZoneWindVolume};
@@ -1411,6 +1415,7 @@ mod tests {
             water: std::collections::BTreeMap::new(),
             rivers: std::collections::BTreeMap::new(),
             terrain: None,
+            terrain_layers: Vec::new(),
             proxies: std::collections::BTreeMap::new(),
             shelter: None,
         }
@@ -2893,6 +2898,7 @@ mod tests {
                 ColliderSurface { collider: "crate".to_owned(), surface: "stone".to_owned() },
             ],
             terrain: None,
+            layers: Vec::new(),
         });
         cook(&document)
     }
@@ -2926,7 +2932,13 @@ mod tests {
     #[test]
     fn cooked_surfaces_the_document_would_refuse_are_refused() {
         type Tamper = fn(&mut CookedSurfaces);
-        let cases: [(&str, &str, Tamper); 5] = [
+        let cases: [(&str, &str, Tamper); 7] = [
+            ("a layer's kind", "past the 2", |surfaces| {
+                surfaces.layers = vec![CookedLayerSurface { layer: 3, surface: 2 }];
+            }),
+            ("a layer twice", "out of order", |surfaces| {
+                surfaces.layers = vec![CookedLayerSurface { layer: 3, surface: 0 }; 2];
+            }),
             ("an order", "out of order", |surfaces| surfaces.colliders.swap(0, 1)),
             ("a kind", "past the 2", |surfaces| surfaces.colliders[0].surface = 2),
             ("a terrain", "past the 2", |surfaces| surfaces.terrain = Some(7)),
@@ -3166,6 +3178,56 @@ mod tests {
         short.presentation.proxies = vec![None];
         let error = Zone::read(&short.to_cooked().expect("writes")).expect_err("one short").to_string();
         assert!(error.contains("proxies"), "{error}");
+    }
+
+    /// A zone with surfaces as version 24's own code cooked it (M6 V2's, before W13b): the surface zone's bytes,
+    /// written by that version's live types, not through the frozen reader that reads them.
+    const SURFACES_V24: &[u8] = include_bytes!("../testdata/surfaces.v24.szone");
+
+    /// Version 24 bytes, as M6 V2 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone whose surfaces name no layer's kind and whose bytes are those it had at this version (so
+    /// its digest is the one it had). The frozen reader writes those very bytes again, so its layout is version
+    /// 24's, not today's.
+    #[test]
+    fn a_version_24_cook_upgrades_to_surfaces_naming_no_layers_kind() {
+        let mut old: AlignedVec = AlignedVec::new();
+        old.extend_from_slice(SURFACES_V24);
+        assert_eq!(sapphire_serialize::cooked::schema_version::<Zone>(&old).expect("a zone's header"), 24);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 24") && message.contains("recook"), "{message}");
+        let current = surface_zone();
+        assert_eq!(v24::write(&current).as_slice(), SURFACES_V24, "the frozen reader is version 24's layout");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 24 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+    }
+
+    /// Every frozen reader from version 18's surfaces (M6 A6) to the last before a layer's kind reads them as
+    /// they were written, with no layers' rows: a zone written with one comes back with its colliders' rows and
+    /// none of a layer's, so none reads today's surfaces type in their place.
+    #[test]
+    fn every_frozen_reader_since_surfaces_reads_them_with_no_layers_kind() {
+        let mut layered = surface_zone();
+        let surfaces = layered.presentation.surfaces.as_mut().expect("surfaces");
+        surfaces.layers = vec![CookedLayerSurface { layer: 2, surface: 0 }];
+        type Writer = fn(&Zone) -> AlignedVec;
+        let writers: [(u32, Writer); 7] = [
+            (18, v18::write),
+            (19, v19::write),
+            (20, v20::write),
+            (21, v21::write),
+            (22, v22::write),
+            (23, v23::write),
+            (24, v24::write),
+        ];
+        for (version, write) in writers {
+            let old = write(&layered);
+            assert_eq!(sapphire_serialize::cooked::schema_version::<Zone>(&old).expect("header"), version);
+            let upgraded = Zone::upgrade(&old).expect("reads").expect("rewritten");
+            let read = Zone::read(&upgraded).expect("read");
+            let surfaces = read.presentation.surfaces.as_ref().expect("surfaces");
+            assert!(surfaces.layers.is_empty(), "version {version}: no layer's kind");
+            assert_eq!(surfaces.colliders.len(), 2, "version {version}: its collider rows kept");
+        }
     }
 
     /// Version 21 bytes, as M6 N9 cooked them, read for one release (cooker rule 2): `upgrade` makes them this

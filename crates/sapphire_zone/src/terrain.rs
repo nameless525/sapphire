@@ -778,6 +778,101 @@ impl ArchivedCookedFieldCell {
     }
 }
 
+/// The layers a terrain's cooked tiles paint, as a footstep reads them (M6 W13b): each tile's control map kept
+/// whole but its square bits (the low 16 bits a sample: base layer, overlay layer, blend), and the layer that
+/// weighs most at a point ([`Self::layer_at`]). It's the drawn blend's weighing without its noise or the slope
+/// rule, which are the look's ([`Self::layer_at`] says how), so a foot hears the layer painted under it.
+///
+/// Built from the presentation's tiles, which a stage holds on the CPU, with no renderer: on the mobile cook they
+/// hold every second sample, so there a kind's edge can fall up to a sample (2 m) from the desktop's. Footsteps
+/// are presentation and enter no checksum. A 64 m cell keeps 65² × 2 = 8,450 bytes at 1 m.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroundLayers {
+    /// Between samples, in metres.
+    spacing: f32,
+    /// A tile's samples a side.
+    side: u32,
+    /// Each tile's `[x, z]` and its control map's low 16 bits, by ascending `[x, z]`.
+    cells: Vec<([i32; 2], Vec<u16>)>,
+}
+
+impl GroundLayers {
+    /// The layers of `tiles`, a zone's cooked tiles: refused if two differ in their spacing or side, or a cell
+    /// comes twice.
+    pub fn of_tiles<'a>(tiles: impl IntoIterator<Item = &'a ArchivedTerrainTile>) -> Result<Self, ZoneError> {
+        let mut layers = Self::default();
+        for tile in tiles {
+            let (spacing, side) = (tile.spacing.to_native(), tile.side.to_native());
+            if layers.cells.is_empty() {
+                (layers.spacing, layers.side) = (spacing, side);
+            } else if (spacing, side) != (layers.spacing, layers.side) {
+                let problem =
+                    format!("a tile of {side} samples {spacing} m apart among others' {}", layers.side);
+                return Err(ZoneError::invalid("terrain", problem));
+            }
+            let control = tile.control.iter().map(|bits| bits.to_native() as u16).collect();
+            layers.cells.push((tile.coord.each_ref().map(|value| value.to_native()), control));
+        }
+        layers.cells.sort_unstable_by_key(|(coord, _)| *coord);
+        if layers.cells.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(ZoneError::invalid("terrain", "a cell's tile comes twice".to_owned()));
+        }
+        Ok(layers)
+    }
+
+    /// Whether it holds no tile.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The index in the terrain's layer table of the layer that weighs most at world `(x, z)`, `None` off its
+    /// tiles: as the drawn blend weighs its square (`terrain_draw.wgsl`'s `terrain_weights`), each of the
+    /// square's four corners by its bilinear weight, its base by one less its blend and its overlay by its
+    /// blend, the least index winning a tie. The cell's −X −Z corner is at its coordinate times its size.
+    /// Allocates nothing.
+    #[must_use]
+    pub fn layer_at(&self, x: f32, z: f32) -> Option<u8> {
+        if self.side < 2 || !(x.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let squares = self.side - 1;
+        let size = squares as f32 * self.spacing;
+        let (cell_x, cell_z) = ((x / size).floor(), (z / size).floor());
+        if cell_x.abs() > MAX_COORDINATE || cell_z.abs() > MAX_COORDINATE {
+            return None;
+        }
+        let coord = [cell_x as i32, cell_z as i32];
+        let found = self.cells.binary_search_by_key(&coord, |(coord, _)| *coord).ok()?;
+        let control = &self.cells[found].1;
+        let local = |value: f32, cell: f32| ((value - cell * size) / self.spacing).clamp(0.0, squares as f32);
+        let (u, v) = (local(x, cell_x), local(z, cell_z));
+        // The square's −X −Z sample, held below the last so its +X +Z corner is a sample.
+        let (i, j) = ((u as u32).min(squares - 1), (v as u32).min(squares - 1));
+        let (s, t) = (u - i as f32, v - j as f32);
+        let corners = [
+            ((i, j), (1.0 - s) * (1.0 - t)),
+            ((i + 1, j), s * (1.0 - t)),
+            ((i, j + 1), (1.0 - s) * t),
+            ((i + 1, j + 1), s * t),
+        ];
+        let mut weights = [0.0_f32; MAX_LAYERS];
+        for ((i, j), weight) in corners {
+            let bits = control[(j * self.side + i) as usize];
+            let blend = f32::from(bits >> 8) / 255.0;
+            weights[usize::from(bits & 7)] += weight * (1.0 - blend);
+            weights[usize::from(bits >> 4 & 7)] += weight * blend;
+        }
+        let mut best = 0;
+        for layer in 1..MAX_LAYERS {
+            if weights[layer] > weights[best] {
+                best = layer;
+            }
+        }
+        Some(best as u8)
+    }
+}
+
 /// The presentation's terrain (see the [module docs](self#what-a-cook-makes)): its layer table and a tile a cell
 /// at this cook's spacing.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]

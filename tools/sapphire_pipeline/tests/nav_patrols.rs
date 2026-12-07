@@ -46,6 +46,7 @@ fn proving_ground_zone() -> sapphire_serialize::cooked::AlignedVec {
         water: BTreeMap::new(),
         rivers: BTreeMap::new(),
         terrain: None,
+        terrain_layers: Vec::new(),
         proxies: BTreeMap::new(),
         shelter: None,
     };

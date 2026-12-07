@@ -4936,6 +4936,24 @@
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32"],
             ),
+            // The foliage field (M6 G2a) by day: the grove's two trees and three bushes and a bed of grass
+            // round the character, every plant one of the field's instances, drawn one instanced call a kind,
+            // level and submesh, the grass's kind casting no shadow. As `foliage-day` shows the grove as
+            // entities, in the same held breeze.
+            (
+                name: "forest-field-day",
+                ticks: 90,
+                args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field",
+                       "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
+            ),
+            // The field on Mobile-Low: its four pipelines (no scene prepass), cards' edges through
+            // alpha-to-coverage under 4× MSAA, two wind levels and no translucency.
+            (
+                name: "forest-field-mobile",
+                ticks: 90,
+                args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field",
+                       "--tier", "mobile-low"],
+            ),
         ],
     ),
 )

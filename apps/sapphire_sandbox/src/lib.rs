@@ -418,6 +418,10 @@
 //! - `--weather-state <state>` or `--weather-state <from>:<to>@<weight>`: show this weather state, or a
 //!   transition `weight` (0 to 1) of the way between two, by name (`sapphire_world::weather`'s shipped ten
 //!   unless a zone's plan names others), in place of the plan's, a story flag's and a cutscene's (M6 W8a).
+//! - `--strike <seconds>,<bearing>,<metres>`: a lightning strike falling when the world's clock reaches `seconds`
+//!   (M6 W8b, `Scene::strike`), at `bearing` (-1 to 1, a share of the strike's spread either side of where the
+//!   camera looks, +1 to its right) and `metres` from the camera, whatever the weather's rate: its flash, bolt and
+//!   thunder as the weather's own. How a capture shows a strike at a frame it knows.
 //! - `--no-reflection-probes`: load no zone's reflection probes (M5 L3), so glossy surfaces reflect the
 //!   sky alone, which the golden scenes from before probes pin.
 //! - `--no-probe-grid`: load no zone's probe grid (M6 B4), so the environment and characters take the

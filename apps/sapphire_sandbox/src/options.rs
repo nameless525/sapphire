@@ -21,6 +21,7 @@ use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
 use sapphire_world::tod::CharacterShadeKey;
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument};
+use sapphire_world::weather::lightning::Strike;
 
 use crate::screen::{DialoguePreview, ScreenOptions};
 use game_combat::arena::ArenaShot;
@@ -650,6 +651,9 @@ pub(crate) struct Options {
     /// place of the plan's, a story flag's and a cutscene's (M6 W8a): one state, or a transition `weight` of
     /// the way from one to the other.
     pub weather_state: Option<WeatherStateArg>,
+    /// `--strike <seconds>,<bearing>,<metres>`: a lightning strike laid beside the weather's (M6 W8b,
+    /// `Scene::strike`), falling when the world's clock reaches `seconds`.
+    pub strike: Option<Strike>,
     /// `--no-reflection-probes`: no zone's reflection probes loaded (M5 L3), so glossy surfaces reflect the
     /// sky alone, as in the scenes captured before them.
     pub no_reflection_probes: bool,
@@ -1077,6 +1081,9 @@ impl Options {
         if let Some(state) = &self.weather_state {
             let blend = state.blend(scene.weather_system().document())?;
             scene.set_weather_state(Some(blend)).map_err(|error| format!("--weather-state: {error}"))?;
+        }
+        if let Some(strike) = self.strike {
+            scene.strike(strike);
         }
         scene.set_fog(!self.fog_off);
         scene.set_plain_post(self.plain_post);
@@ -1971,6 +1978,7 @@ impl Options {
                 "--weather-state" => {
                     options.weather_state = Some(WeatherStateArg::parse(&value("--weather-state")?)?);
                 }
+                "--strike" => options.strike = Some(parse_strike(&value("--strike")?)?),
                 "--view" => options.view = Some(parse_view(&value("--view")?)?),
                 "--fov" => {
                     let degrees: f32 = number(&value("--fov")?, "--fov")?;
@@ -3415,6 +3423,28 @@ fn parse_cull_pose(raw: &str) -> Result<CullPose, String> {
     Ok(CullPose { position: Vec3::new(x, y, z), yaw: yaw.to_radians(), pitch: pitch.to_radians() })
 }
 
+/// `--strike`'s `<seconds>,<bearing>,<metres>` (M6 W8b): when on the world's clock, the bearing from -1 to 1, and the
+/// distance from the camera, at least a metre.
+fn parse_strike(raw: &str) -> Result<Strike, String> {
+    let invalid = || format!("--strike expects <seconds>,<bearing -1 to 1>,<metres, 1 or more>, got {raw:?}");
+    let numbers = raw
+        .split(',')
+        .map(|text| text.trim().parse::<f64>().map_err(|_| invalid()))
+        .collect::<Result<Vec<_>, _>>()?;
+    match numbers[..] {
+        [at, bearing, distance]
+            if at.is_finite()
+                && at >= 0.0
+                && (-1.0..=1.0).contains(&bearing)
+                && distance >= 1.0
+                && distance.is_finite() =>
+        {
+            Ok(Strike { at, bearing: bearing as f32, distance: distance as f32 })
+        }
+        _ => Err(invalid()),
+    }
+}
+
 /// `--weather`'s `<wetness>,<puddles>` (M5 L4) or all five accumulated shares, `<wetness>,<puddles>,<snow>,<sand>,<ice>`
 /// (M6 Y8), each a share from 0 to 1, or `dry`.
 fn parse_weather(raw: &str) -> Result<Weather, String> {
@@ -4321,6 +4351,13 @@ mod tests {
         assert!(WeatherStateArg { state: "monsoon".into(), to: None }.blend(&document).is_err());
         for wrong in ["", "clear:storm", "clear:storm@2", ":storm@0.5", "clear:@0.5", "clear:storm@x"] {
             assert!(parse(&["--weather-state", wrong]).is_err(), "{wrong:?}");
+        }
+        let strike = parse(&["--strike", "1.37,0.2,400"]).unwrap().0.strike.expect("given");
+        assert_eq!(strike, Strike { at: 1.37, bearing: 0.2, distance: 400.0 });
+        for wrong in
+            ["", "1,0", "1,0,400,2", "-1,0,400", "1,1.5,400", "1,0,0.5", "1,0,inf", "NaN,0,400", "a,0,400"]
+        {
+            assert!(parse(&["--strike", wrong]).is_err(), "{wrong:?}");
         }
         assert!(parse(&["--cloud-cover", "1.5"]).is_err());
         assert!(parse(&["--cloud-cover", "NaN"]).is_err());

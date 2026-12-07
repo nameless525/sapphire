@@ -638,7 +638,7 @@
             ),
             (
                 name: "nature-rain",
-                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, and lightning and cover on W8b and V5, while W6's rain and snow fall by the blend; the water isn't drawn until W3)",
+                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, and cover on V5, while W6's rain and snow fall by the blend and the storm's arm strikes lightning (W8b) by it; the water isn't drawn until W3)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
@@ -689,15 +689,15 @@
             ),
             (
                 name: "nature-storm-effects",
-                about: "the nature walk in the storm with its world effects (the rain falls since W6; lightning, motes and placed effects wait on W8b, N8b and N10)",
+                about: "the nature walk in the storm with its world effects (the rain falls since W6, its lightning's bolts since W8b; motes and placed effects wait on N8b and N10)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
                     "--no-hot-reload", "--live-link", "off",
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts, Pipelines],
-                // The world's own effects on and off (M6 N9's Measure first): the same storm until N10 places
-                // effects in the nature zone, so the pair prices their step and append alone till then.
+                // The world's own effects on and off (M6 N9's Measure first): the same storm, whose lightning's
+                // bolts are world effects (W8b), until N10 places effects in the nature zone.
                 variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
             ),

@@ -504,14 +504,17 @@ impl App for SandboxApp {
             )?,
             // A zone on stage plays its sounds with no fight's cues (the review of M6 U7), and audio opens for one
             // without sounds too, for those of a zone a trip brings: nothing is loaded at the open, and
-            // `follow_zone` loads the zone's on the first frame.
-            (None, None) if scene.zone_on_stage().is_some() => DeviceAudio::for_show(
-                &ShowSounds::default(),
-                platform,
-                &mut content,
-                &mut renderer.renderer,
-                &device.gpu,
-            )?,
+            // `follow_zone` loads the zone's on the first frame. So does a weather that may strike, for its thunder
+            // (M6 W8b).
+            (None, None) if scene.zone_on_stage().is_some() || !scene.ambience_cues().is_empty() => {
+                DeviceAudio::for_show(
+                    &ShowSounds::default(),
+                    platform,
+                    &mut content,
+                    &mut renderer.renderer,
+                    &device.gpu,
+                )?
+            }
             (None, None) => None,
         };
         if let Some(hud) = options.hud {

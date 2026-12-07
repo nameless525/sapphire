@@ -131,6 +131,9 @@ use sapphire_world::light_rig::{
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack, tick_screen_effects};
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument, WeatherError};
 use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
+use sapphire_world::weather::lightning::{
+    BOLT_EFFECT, Lightning, LightningStats, LightningView, Strike, Thunder,
+};
 use sapphire_world::weather::{WeatherAudio, WeatherClock, WeatherPlan, WeatherSystem};
 
 use crate::LOG_TARGET;
@@ -743,6 +746,11 @@ pub struct Scene {
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
+    /// The weather's lightning (M6 W8b): the strikes the world's clock passes at the weather's rate, their flashes
+    /// laid in time of day's look, their bolts among the world's effects and their thunders for the audio. A
+    /// field, as the weather is, and boxed: only a storm's runs strike, and a scene moves on the main thread
+    /// (`a_scene_is_small_enough_to_move_on_the_main_thread`).
+    lightning: Box<Lightning>,
     /// The hour, the ground's wetness and the world's clock of the last frame written, for the zone's ambience (M6
     /// U7).
     ambience_air: (f32, f32, f64),
@@ -828,6 +836,8 @@ impl Scene {
         let lamps = ecs.world_mut().query();
         let players = ecs.world_mut().query();
         let graph_players = ecs.world_mut().query();
+        // The lightning's flash look (M6 W8b), parsed here once so the first strike's frame allocates nothing.
+        let _ = sapphire_world::weather::lightning::flash_look();
         Self {
             ecs,
             character,
@@ -938,6 +948,7 @@ impl Scene {
             precipitation_on: true,
             shelter: shelter::ShelterWindow::default(),
             weather_audio: WeatherAudio::default(),
+            lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
             plain_post: false,
             debug_draw: Collector::new(),
@@ -3092,6 +3103,41 @@ impl Scene {
         self.world_effects.step(seconds);
     }
 
+    /// The bolts of this frame's lightning strikes (M6 W8b), among the world's own effects where each fell, facing the
+    /// camera: they draw from the next frame, as anything spawned there does. None while the world's effects are off
+    /// (`--world-effects off`), whose flashes and thunders still come. Allocates nothing.
+    fn spawn_bolts(&mut self) {
+        if !self.world_effects_on {
+            return;
+        }
+        if self.lightning.bolts().next().is_none() {
+            return;
+        }
+        let Some(bolt) = self.world_effects.find(BOLT_EFFECT) else { return };
+        for strike in self.lightning.bolts() {
+            let placement = sapphire_vfx::Placement { position: strike.place, rotation: strike.facing };
+            // A world full of effects counts the bolt dropped (`WorldEffectStats::vfx`).
+            let _ = self.world_effects.spawn(bolt, placement);
+        }
+    }
+
+    /// The weather's lightning (M6 W8b): its strikes, flash and thunders as of the last frame written.
+    pub fn lightning(&self) -> &Lightning {
+        &self.lightning
+    }
+
+    /// What the weather's lightning did as of the last frame written (rule R9).
+    pub fn lightning_stats(&self) -> LightningStats {
+        self.lightning.stats()
+    }
+
+    /// Lays `strike` beside the weather's (M6 W8b, [`Lightning::strike`]): it falls when the world's clock next passes
+    /// its time, whatever the weather's rate, its flash, bolt and thunder as any strike's. How a capture or a script
+    /// forces a strike (the sandbox's `--strike`).
+    pub fn strike(&mut self, strike: Strike) {
+        self.lightning.strike(strike);
+    }
+
     /// The world's own effects (M6 N9): what a system playing an effect in the world spawns it in
     /// ([`WorldEffects::spawn`], its effects found by [`WorldEffects::find`]), on the world's clock.
     pub fn world_effects_mut(&mut self) -> &mut WorldEffects {
@@ -3150,6 +3196,10 @@ impl Scene {
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
+        // The lightning's bolt (M6 W8b), while the weather may strike and the world's effects play.
+        if self.world_effects_on && self.weather_system.may_strike() {
+            zone::EffectPipelines::of([BOLT_EFFECT], self.world_effects.library()).declare(&mut inventory);
+        }
         show.declare_pipelines(&mut inventory);
         inventory
     }
@@ -3214,6 +3264,7 @@ impl Scene {
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
+        let lightning = &mut self.lightning;
         let ambience_air = &mut self.ambience_air;
         if let Some(aspect) = drawable_aspect(target_size) {
             self.view_aspect = aspect;
@@ -3249,6 +3300,25 @@ impl Scene {
             let shot_weather = time_of_day.cutscene_weather(alpha);
             let weather_frame = *weather_system.resolve(weather_clock, probe + zone_stand, shot_weather);
             weather_system.write(&mut time_of_day);
+            // The weather's lightning (M6 W8b) at its rate, about the camera, held inside the region the camera stands
+            // in only while that region's own state is the one striking (no override, tool or shot over it); its
+            // flash over the states and under the volumes.
+            let regions = weather_system.plan().map_or(&[][..], WeatherPlan::regions);
+            let stats = weather_system.stats();
+            let region = (stats.region)
+                .filter(|_| !stats.overridden && !stats.tool && stats.cutscene_weight == 0.0)
+                .and_then(|index| regions.get(index));
+            let inside =
+                region.map(|region| move |place: Vec3| region.shape.distance(place + zone_stand) <= 0.0);
+            let view = LightningView {
+                seconds: packet.time_seconds,
+                per_minute: weather_frame.lightning,
+                seed: weather_system.plan().map_or(0, |plan| u64::from(plan.schedule().seed())),
+                camera: probe,
+                looking: camera.listener().forward,
+            };
+            lightning.update(view, inside.as_ref().map(|inside| inside as &dyn Fn(Vec3) -> bool));
+            time_of_day.set_lightning_flash(lightning.flash());
             // The shares stand for the day's keyed weather while the zone's plan (or the stage's) is live.
             let shares_lead = zone_air.shares_lead(weather_system);
             time_of_day.set_weather_shares(shares_lead);
@@ -3308,6 +3378,7 @@ impl Scene {
                 packet.post.shafts = shafts;
             }
         }
+        self.spawn_bolts();
         // Lamps by night, before extraction writes the lights.
         let day_night = self.ecs.world().resource::<TimeOfDay>().frame().look.day_night;
         for (lamp, mut light) in self.lamps.iter_mut(self.ecs.world_mut()) {
@@ -3497,13 +3568,23 @@ impl Scene {
             hour: self.ambience_air.0,
             wetness: self.ambience_air.1,
             seconds: self.ambience_air.2,
+            thunders: {
+                let mut thunders: [Option<Thunder>; sapphire_world::weather::lightning::MAX_THUNDERS] =
+                    Default::default();
+                for (slot, thunder) in thunders.iter_mut().zip(self.lightning.thunders()) {
+                    *slot = Some(thunder);
+                }
+                thunders
+            },
         }
     }
 
-    /// The cues the zone on stage's ambience names (M6 U7), sorted, without repeats: what an app's
-    /// [`ShowSounds::ambience`](crate::audio::ShowSounds::ambience) loads for it. Empty with no zone.
+    /// The cues the zone on stage's ambience names (M6 U7), and the weather's thunder while its weather may strike
+    /// (M6 W8b, [`WeatherSystem::may_strike`]), sorted, without repeats: what an app's
+    /// [`ShowSounds::ambience`](crate::audio::ShowSounds::ambience) loads for it. Empty with no zone and no lightning.
     pub fn ambience_cues(&self) -> Vec<sapphire_assets::AssetId> {
-        self.zone.as_ref().map_or_else(Vec::new, |_| self.zone_air.sounds.cues())
+        let sounds = self.zone.as_ref().map(|_| self.zone_air.sounds.as_ref());
+        crate::audio::ambience_cues(sounds, self.weather_system.may_strike())
     }
 
     /// The world clock, for lifecycle pauses and time controls.
@@ -6423,9 +6504,46 @@ mod tests {
         zone::ZoneLook::read(&cooked.presentation).expect("its look reads")
     }
 
-    /// The look's order (M6 W8a, M6 V1): the zone's day, then the weather's state, then atmosphere volumes, then a
-    /// cutscene, then the tool. A state that keys exposure and the sky shows over the day; a zone's volume's
-    /// exposure over the state's, its sky left, by its sphere's falloff at the camera; a cutscene's keys over
+    /// A storm an override brings over a calm region the camera stands in strikes as it would anywhere (M6 W8b's
+    /// review): its strikes are held inside a region only while that region's own state is the one striking.
+    #[test]
+    fn a_storm_over_a_calm_region_strikes_outside_it() {
+        use sapphire_world::tod::VolumeShape;
+        use sapphire_world::tod::weather::WeatherSchedule;
+        use sapphire_world::weather::{WeatherOverride, WeatherRegion};
+        let states = r#"(
+            type: "sapphire::world::WeatherDocument",
+            version: 1,
+            data: (states: [
+                (name: "calm", look: (keys: [(time: 0.0, exposure: 1.0)])),
+                (name: "storm", look: (keys: [(time: 0.0, exposure: 1.0)]), lightning: (per_minute: 30.0)),
+            ]),
+        )"#;
+        let document = Arc::new(WeatherDocument::from_ron(states).expect("valid"));
+        let mut scene = scene();
+        let eye = scene.ecs.world().resource::<OrbitCamera>().eye();
+        let calm =
+            WeatherRegion { shape: VolumeShape::Sphere { center: eye, radius: 50.0 }, priority: 0, state: 0 };
+        scene.set_weather_plan(document, Some(WeatherPlan::new(WeatherSchedule::always(0), vec![calm])));
+        scene
+            .weather_system_mut()
+            .set_override(Some(WeatherOverride { state: 1, seconds: None }))
+            .expect("a state");
+        for _ in 0..1_200 {
+            scene.step();
+            scene.frame_packet(1.0, None, &mut ());
+            scene.end_frame();
+        }
+        assert_eq!(scene.weather_system().stats().region, Some(0), "the camera in the calm region");
+        let stats = scene.lightning_stats();
+        assert!(stats.strikes > 0, "{stats:?}");
+        assert_eq!(stats.outside, 0, "none held to the calm region");
+    }
+
+    /// The look's order (M6 W8a, M6 V1, M6 W8b): the zone's day, then the weather's state, then a lightning
+    /// strike's flash, then atmosphere volumes, then a cutscene, then the tool. A state that keys exposure and the
+    /// sky shows over the day; a zone's volume's exposure over the state's, its sky left, by its sphere's falloff at
+    /// the camera; a flash's sky over the state's, under the volume's exposure; a cutscene's keys over
     /// both, its own weather state over the world's; the tool's state over the cutscene's, and the tool's look (fog
     /// off) over everything.
     #[test]
@@ -6465,6 +6583,24 @@ mod tests {
         assert_eq!(scene.time_of_day().volumes().len(), 1, "a zone's look takes the last zone's volumes out");
         scene.take_zone_look(lifting_zone(eye, 6.0, 4.0)).expect("it takes");
         assert_eq!(look(&mut scene), (3.0, grey, day_fog), "a volume over the state");
+
+        // A strike's flash (M6 W8b) over the state, under the volume: the sky lifts toward the flash's blue-white,
+        // the volume's exposure stands, and both go back to the state's once the flash has passed.
+        let now = scene.frame_packet(1.0, None, &mut ()).time_seconds;
+        scene.end_frame();
+        scene.strike(Strike { at: now + 0.01, bearing: 0.0, distance: 300.0 });
+        scene.step();
+        scene.step();
+        let (exposure, sky, fog) = look(&mut scene);
+        assert_eq!(scene.lightning_stats().strikes, 1, "the forced strike fell");
+        assert!(scene.lightning().flash() > 0.0);
+        assert!(sky.z > grey.z && sky.y > grey.y, "the flash's sky over the state's: {sky}");
+        assert_eq!((exposure, fog), (3.0, day_fog), "the volume's exposure over the flash, the fog left");
+        for _ in 0..40 {
+            scene.step();
+        }
+        assert_eq!(look(&mut scene), (3.0, grey, day_fog), "the flash passed");
+        assert_eq!(scene.lightning().flash(), 0.0);
         // Closing the zone takes its volumes with it.
         let mut content = crate::content::new_renderer_tests::content();
         assert!(scene.close_zone(&mut content).is_none(), "no zone was open, only its look");

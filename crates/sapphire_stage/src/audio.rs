@@ -96,6 +96,7 @@ use sapphire_render::quality::TierId;
 use sapphire_rhi::GpuContext;
 use sapphire_time::Stopwatch;
 use sapphire_world::weather::WeatherAudio;
+use sapphire_world::weather::lightning::{MAX_THUNDERS, Thunder};
 use sapphire_zone::CookedZoneSounds;
 
 use crate::LOG_TARGET;
@@ -119,6 +120,12 @@ const CUES: [(&str, AssetId); 3] = [
     ("hit", AssetId::from_text("16e787b3-260f-4873-a443-40c8c52ef5c2")),
     ("swing", AssetId::from_text("e595fa42-bdd3-4e6e-845c-52684b76f8ed")),
 ];
+
+/// The weather's thunder (M6 W8b), `content/audio/ambience/thunder.cue.ron`, by its sidecar's ID: the cue each
+/// lightning strike's thunder plays at its strike's place, its strike's distance behind it, heard by the cue's
+/// attenuation over that distance. A stage whose weather may strike loads it among the ambience's cues
+/// ([`Scene::ambience_cues`](crate::scene::Scene::ambience_cues)); a test holds this to the sidecar.
+pub const THUNDER_CUE: AssetId = AssetId::from_text("5d0f3a8e-2c71-4b9a-9e64-7a1c3b52d8f0");
 
 /// The shipped mix, `content/audio/game.mix.ron`, by its sidecar's ID: what `--cue` plays through. A game
 /// names its mix in its cue table; a test holds this to the sidecar.
@@ -292,6 +299,8 @@ pub struct SceneSound {
     pub(crate) wetness: f32,
     /// The world's clock in the last frame written, in seconds: what the ambience's scatterers fall by.
     pub(crate) seconds: f64,
+    /// The weather's thunders due in the last frame written (M6 W8b): [`THUNDER_CUE`] at each one's place.
+    pub(crate) thunders: [Option<Thunder>; MAX_THUNDERS],
 }
 
 impl SceneSound {
@@ -418,6 +427,8 @@ pub struct DeviceAudio {
     ambience_streams: Vec<AssetId>,
     /// The zone on stage's cues on their way, when it brought some the mixer hadn't.
     zone_cues: ZoneCues,
+    /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
+    thunders: u64,
     /// Seconds until the next stats line.
     report_in: f32,
     desk: Desk,
@@ -501,6 +512,7 @@ impl DeviceAudio {
             ambience: Ambience::new(),
             ambience_streams,
             zone_cues,
+            thunders: 0,
             report_in: REPORT_EVERY,
             desk,
         })
@@ -532,6 +544,7 @@ impl DeviceAudio {
             &mut self.ambience_streams,
             &mut self.zone_cues,
             sounds.as_ref(),
+            scene.weather_system().may_strike(),
             |missing| begin_zone_cues(&missing, content, renderer, gpu),
         )
     }
@@ -559,6 +572,7 @@ impl DeviceAudio {
             occlusion: &mut self.occlusion,
             ambience: &mut self.ambience,
             ambience_streams: &self.ambience_streams,
+            thunders: &mut self.thunders,
         };
         let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
         let frame = AudioFrame {
@@ -679,6 +693,13 @@ impl DeviceAudio {
         self.system.set_background(background);
     }
 
+    /// The weather's thunders asked of the mixer since it opened (M6 W8b, rule R9): a thunder due while the mixer
+    /// hasn't the thunder's cue isn't asked, and isn't counted.
+    #[must_use]
+    pub fn thunders_asked(&self) -> u64 {
+        self.thunders
+    }
+
     /// The counters, for the overlay: the mixer's, what measuring occlusion did (M6 U6) and what the zone's ambience
     /// asked for (M6 U7).
     #[cfg(feature = "dev")]
@@ -758,7 +779,7 @@ impl DeviceAudio {
 }
 
 /// Room for a frame's starts without growing: far more than a fight asks for, and the ambience's most.
-const REQUESTS: usize = 64 + MAX_HEARD + 4 * sapphire_zone::sounds::MAX_SCATTERERS;
+const REQUESTS: usize = 64 + MAX_HEARD + 4 * sapphire_zone::sounds::MAX_SCATTERERS + MAX_THUNDERS;
 
 /// What a frame hands the mixer besides the fight's own: the emitters and starts it gathers into, the occlusion
 /// it measures and the zone's ambience it chooses (M6 U7), one path for the device and an offline mix.
@@ -768,6 +789,8 @@ struct Gathered<'a> {
     occlusion: &'a mut Occlusion,
     ambience: &'a mut Ambience,
     ambience_streams: &'a [AssetId],
+    /// The weather's thunders asked for, in all (M6 W8b).
+    thunders: &'a mut u64,
 }
 
 impl Gathered<'_> {
@@ -808,6 +831,15 @@ impl Gathered<'_> {
         let asked = self.ambience.frame(&hearing, fight.parameters, &knows);
         self.emitters.extend_from_slice(asked.points);
         self.requests.extend_from_slice(asked.requests);
+        // The weather's thunders due (M6 W8b), each where its strike fell, if the mixer has the cue (`follow_zone`
+        // loads it while the weather may strike).
+        if system.cue_reach(THUNDER_CUE).is_some() {
+            let thunders = scene.thunders.iter().flatten();
+            let asked = self.requests.len();
+            self.requests
+                .extend(thunders.map(|thunder| CueRequest::new(THUNDER_CUE, CueTarget::At(thunder.place))));
+            *self.thunders += (self.requests.len() - asked) as u64;
+        }
         occlude(self.occlusion, system, scene, fight, self.requests, self.emitters);
         // A bed is heard all round the listener: nothing stands between.
         self.emitters.extend_from_slice(asked.beds);
@@ -1451,6 +1483,8 @@ fn remove_voice_language<B: AudioBackend>(
 /// after the next failure.
 struct ZoneCues {
     zone: Option<Arc<CookedZoneSounds>>,
+    /// Whether the weather may strike as last seen (M6 W8b): the thunder is asked for with the zone's cues.
+    strikes: bool,
     /// The ambience cues the mixer was given, sorted: what a pushed pack's reload holds as a zone's (M6 U12b).
     held: Vec<AssetId>,
     decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
@@ -1461,7 +1495,7 @@ struct ZoneCues {
 impl ZoneCues {
     /// Following no zone yet, `held` (sorted) the ambience cues the load gave the mixer.
     const fn holding(held: Vec<AssetId>) -> Self {
-        Self { zone: None, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
+        Self { zone: None, strikes: false, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
     }
 
     /// A load that failed, or left some of the zone's cues out: wait, and wait twice as long after the next.
@@ -1478,6 +1512,17 @@ const ZONE_CUES_RETRY: u32 = 300;
 /// The longest wait between a zone's tries, about 30 seconds at 60 frames a second: a cue that never loads costs a
 /// read and a log line that often while its zone is on stage, in case its pack is mounted later.
 const ZONE_CUES_MOST_WAIT: u32 = 1_800;
+
+/// The ambience's cues (M6 U7, M6 W8b): those `sounds` (the zone on stage's) name, and the weather's thunder
+/// ([`THUNDER_CUE`]) while the weather may strike, sorted, without repeats. What `Scene::ambience_cues` names and
+/// [`follow_zone`] loads.
+pub(crate) fn ambience_cues(sounds: Option<&CookedZoneSounds>, strikes: bool) -> Vec<AssetId> {
+    let mut cues = sounds.map_or_else(Vec::new, CookedZoneSounds::cues);
+    if strikes && let Err(at) = cues.binary_search(&THUNDER_CUE) {
+        cues.insert(at, THUNDER_CUE);
+    }
+    cues
+}
 
 /// Reads `missing`'s cues on this frame, as [`SoundsLoad::begin`] reads a show's (a few milliseconds, the frame a
 /// zone arrives; the time is logged), and decodes them on the warm-up pool. They're read together, so a sound two of
@@ -1548,16 +1593,19 @@ fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
 
 /// [`DeviceAudio::follow_zone`] for `system`, whose ambience's streamed cues are `streams`: the decode in flight
 /// polled and, once done, added; then, if the zone on stage is another than the one last seen, `begin` asked for
-/// the cues its sounds name that `system` hasn't. A zone that arrives while a decode is in flight is seen once it's
-/// added. A load that failed, or left some of the zone's cues out, is logged and tried again for the cues still
-/// missing after [`ZONE_CUES_RETRY`] frames, twice that after the next failure and so on up to
-/// [`ZONE_CUES_MOST_WAIT`], or at once if another zone arrives, whose first wait is [`ZONE_CUES_RETRY`] again.
-/// Allocates only on the frame a zone arrives or its cues land.
+/// the cues its sounds name that `system` hasn't, with the weather's thunder ([`THUNDER_CUE`]) while `strikes`
+/// (M6 W8b, the stage's `WeatherSystem::may_strike`), zone or none: [`ambience_cues`], as `Scene::ambience_cues`
+/// names them. Whether the weather may strike turning is seen as another zone arriving is. A zone that arrives
+/// while a decode is in flight is seen once it's added. A load that failed, or left some of the cues out, is logged
+/// and tried again for the cues still missing after [`ZONE_CUES_RETRY`] frames, twice that after the next failure
+/// and so on up to [`ZONE_CUES_MOST_WAIT`], or at once if another zone arrives, whose first wait is
+/// [`ZONE_CUES_RETRY`] again. Allocates only on the frame a zone arrives, the weather turns or cues land.
 fn follow_zone<B: AudioBackend>(
     system: &mut AudioSystem<B>,
     streams: &mut Vec<AssetId>,
     follow: &mut ZoneCues,
     sounds: Option<&Arc<CookedZoneSounds>>,
+    strikes: bool,
     begin: impl FnOnce(ShowSounds) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError>,
 ) -> Result<(), AppInitError> {
     if let Some(decoding) = &follow.decoding {
@@ -1581,11 +1629,12 @@ fn follow_zone<B: AudioBackend>(
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
         }
-        let left_out = (follow.zone.as_ref())
-            .is_some_and(|zone| zone.cues().into_iter().any(|cue| system.cue_reach(cue).is_none()));
+        let left_out = ambience_cues(follow.zone.as_deref(), follow.strikes)
+            .into_iter()
+            .any(|cue| system.cue_reach(cue).is_none());
         if left_out {
             follow.failed();
-            tracing::warn!(target: LOG_TARGET, frames = follow.wait, "a zone's ambience is missing cues: asked again after a wait");
+            tracing::warn!(target: LOG_TARGET, frames = follow.wait, "the ambience is missing cues: asked again after a wait");
         }
     }
     // The wait over, what the zone still misses is asked for again.
@@ -1594,20 +1643,23 @@ fn follow_zone<B: AudioBackend>(
         follow.wait -= 1;
         again = follow.wait == 0;
     }
-    let same = match (sounds, &follow.zone) {
-        (Some(sounds), Some(seen)) => Arc::ptr_eq(sounds, seen),
-        (None, None) => true,
-        _ => false,
-    };
+    let same = strikes == follow.strikes
+        && match (sounds, &follow.zone) {
+            (Some(sounds), Some(seen)) => Arc::ptr_eq(sounds, seen),
+            (None, None) => true,
+            _ => false,
+        };
     if same && !again {
         return Ok(());
     }
     if !same {
-        (follow.zone, follow.wait, follow.backoff) = (sounds.cloned(), 0, ZONE_CUES_RETRY);
+        (follow.zone, follow.strikes, follow.wait, follow.backoff) =
+            (sounds.cloned(), strikes, 0, ZONE_CUES_RETRY);
     }
-    let Some(sounds) = sounds else { return Ok(()) };
-    let missing: Vec<AssetId> =
-        sounds.cues().into_iter().filter(|&cue| system.cue_reach(cue).is_none()).collect();
+    let missing: Vec<AssetId> = ambience_cues(sounds.map(Arc::as_ref), strikes)
+        .into_iter()
+        .filter(|&cue| system.cue_reach(cue).is_none())
+        .collect();
     if !missing.is_empty() {
         match begin(ShowSounds { ambience: missing, ..ShowSounds::default() }) {
             Ok(decoding) => follow.decoding = Some(decoding),
@@ -1698,6 +1750,8 @@ pub struct OfflineAudio {
     ambience: Ambience,
     ambience_streams: Vec<AssetId>,
     zone_cues: ZoneCues,
+    /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
+    thunders: u64,
     /// A frame's samples, interleaved, which nothing reads.
     block: Vec<f32>,
     /// `--offline-audio`'s `--cue` (M6 U12b), as [`DeviceAudio`]'s.
@@ -1748,6 +1802,7 @@ impl OfflineAudio {
             ambience: Ambience::new(),
             ambience_streams,
             zone_cues,
+            thunders: 0,
             block: vec![0.0; OFFLINE_RATE as usize],
             repeating: None,
             desk,
@@ -1781,6 +1836,7 @@ impl OfflineAudio {
             occlusion: &mut self.occlusion,
             ambience: &mut self.ambience,
             ambience_streams: &self.ambience_streams,
+            thunders: &mut self.thunders,
         };
         let (parameters, starts) = heard.gather(&self.system, dt, &scene, &fight, cues);
         let frame = AudioFrame {
@@ -1809,13 +1865,24 @@ impl OfflineAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
+        self.follow_with(scene, |missing| begin_zone_cues(&missing, content, renderer, gpu))
+    }
+
+    /// [`Self::follow_zone`] with `begin` reading the cues missing, as a test lands them.
+    fn follow_with(
+        &mut self,
+        scene: &Scene,
+        begin: impl FnOnce(ShowSounds) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError>,
+    ) -> Result<(), AppInitError> {
         let sounds = scene.sound().ambience;
+        let strikes = scene.weather_system().may_strike();
         follow_zone(
             &mut self.system,
             &mut self.ambience_streams,
             &mut self.zone_cues,
             sounds.as_ref(),
-            |missing| begin_zone_cues(&missing, content, renderer, gpu),
+            strikes,
+            begin,
         )
     }
 
@@ -1897,6 +1964,12 @@ impl OfflineAudio {
             took += stopwatch.elapsed();
         }
         took
+    }
+
+    /// As [`DeviceAudio::thunders_asked`].
+    #[must_use]
+    pub fn thunders_asked(&self) -> u64 {
+        self.thunders
     }
 
     /// What the mixer counted, with the occlusion measured and the ambience asked for beside it, as the device's.
@@ -2056,6 +2129,27 @@ mod tests {
         }
         let text = std::fs::read_to_string(folder.join("game.mix.ron.meta")).unwrap();
         assert!(text.contains(&SHIPPED_MIX.to_string()), "the mix's sidecar has another ID:\n{text}");
+        let text = std::fs::read_to_string(folder.join("ambience/thunder.cue.ron.meta")).unwrap();
+        assert!(text.contains(&THUNDER_CUE.to_string()), "the thunder's sidecar has another ID:\n{text}");
+    }
+
+    /// A strike's thunder (M6 W8b) is heard by its distance: as loud as it is at the nearest a strike falls, then
+    /// falling by the inverse distance law (6 dB a doubling) to the farthest, still well above silence there, on the
+    /// ambience's bus. Its delay is the strike's distance over sound's speed (`sapphire_world`'s lightning tests).
+    #[test]
+    fn the_thunder_is_heard_by_its_strikes_distance() {
+        use sapphire_world::weather::lightning::{FARTHEST, NEAREST};
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/audio");
+        let text = std::fs::read_to_string(folder.join("ambience/thunder.cue.ron")).unwrap();
+        let cue = Cue::from_document(&text).expect("the thunder's cue reads");
+        let attenuation = cue.attenuation.expect("placed where it fell");
+        assert_eq!(attenuation.gain_db(NEAREST), 0.0, "the nearest strike at the cue's own level");
+        let doubled = attenuation.gain_db(2.0 * NEAREST);
+        assert!((doubled + 6.02).abs() < 0.01, "6 dB down a doubling: {doubled}");
+        let farthest = attenuation.gain_db(FARTHEST);
+        assert!((farthest - 20.0 * (NEAREST / FARTHEST).log10()).abs() < 0.01, "{farthest}");
+        assert!(farthest > -20.0, "the farthest strike still heard: {farthest}");
+        assert_eq!(cue.bus, sapphire_assets::cue::Bus::Ambience, "the weather's sounds' bus");
     }
 
     #[test]
@@ -2213,6 +2307,7 @@ mod tests {
             hour: 0.0,
             wetness: 0.0,
             seconds: 0.0,
+            thunders: Default::default(),
         };
         // Each frame: what the mouth read after the update, and the mix's power over the frame after it, for a
         // line asked for from `ASKED` on and held over `held`.
@@ -2424,6 +2519,7 @@ mod tests {
             hour: 0.0,
             wetness: 0.0,
             seconds: 0.0,
+            thunders: Default::default(),
         };
         let power_at = |intensity: f32| {
             let loaded = Loaded {

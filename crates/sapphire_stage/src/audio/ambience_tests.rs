@@ -155,7 +155,7 @@ impl Mixer {
     /// Follows the zone on stage as `DeviceAudio::follow_zone` does, its load held until [`Self::land`].
     fn follow(&mut self, sounds: Option<&Arc<CookedZoneSounds>>) {
         let (asked, landing) = (&mut self.asked, &mut self.landing);
-        follow_zone(&mut self.system, &mut self.streams, &mut self.zone_cues, sounds, |missing| {
+        follow_zone(&mut self.system, &mut self.streams, &mut self.zone_cues, sounds, false, |missing| {
             let (sender, receiver) = mpsc::channel();
             *asked = missing.ambience;
             *landing = Some(sender);
@@ -194,6 +194,7 @@ impl Mixer {
             occlusion: &mut self.occlusion,
             ambience: &mut self.ambience,
             ambience_streams: &self.streams,
+            thunders: &mut 0,
         };
         let (parameters, starts) = heard.gather(&self.system, DT, scene, fight, &[]);
         let frame = AudioFrame {
@@ -439,6 +440,7 @@ fn a_gust_in_calm_air_is_none_and_indoors_moves_over_the_fade() {
         hour: 12.0,
         wetness: 0.0,
         seconds: 0.0,
+        thunders: Default::default(),
     };
     let calm = WeatherAudio { gust: 0.6, wind_speed: 0.0, ..WeatherAudio::default() };
     assert_eq!(number(&mixer.update(&scene(calm, Vec3::splat(9.0), &rooms)), GUST), 0.0);
@@ -553,6 +555,7 @@ fn render(frames: usize, at: impl Fn(usize) -> Vec3) -> Vec<f32> {
             rooms_origin: Vec3::ZERO,
             weather: WeatherAudio::default(),
             ambience: Some(Arc::clone(&sounds)),
+            thunders: Default::default(),
             hour: 12.0,
             wetness: 0.0,
             seconds: frame as f64 * f64::from(DT),
@@ -689,6 +692,7 @@ fn a_bed_whose_hours_open_and_shut_fades_in_and_out() {
             rooms_origin: Vec3::ZERO,
             weather: WeatherAudio::default(),
             ambience: Some(Arc::clone(&sounds)),
+            thunders: Default::default(),
             hour,
             wetness: 0.0,
             seconds: frame as f64 * f64::from(DT),
@@ -811,7 +815,7 @@ fn a_zone_load_that_fails_is_asked_again_after_a_wait() {
     let sounds = sounds();
     let mut asked = Vec::new();
     let follow = |mixer: &mut Mixer, sounds: &Arc<CookedZoneSounds>, frame: u32, asked: &mut Vec<u32>| {
-        follow_zone(&mut mixer.system, &mut mixer.streams, &mut mixer.zone_cues, Some(sounds), |_| {
+        follow_zone(&mut mixer.system, &mut mixer.streams, &mut mixer.zone_cues, Some(sounds), false, |_| {
             asked.push(frame);
             Err(AppInitError::msg("unreadable"))
         })
@@ -861,4 +865,65 @@ fn a_sound_a_bed_and_a_scatterer_share_is_held_by_one_rule() {
         let uses = sound_uses(&alone, &[], [(bed, &looped)].into_iter(), None);
         assert_eq!(uses.of_sound(shared), SoundUse::Loop { lead_in: 0 }, "the bed alone");
     }
+}
+
+/// M6 W8b's review: a stage whose weather may strike, with no zone on it, loads the weather's thunder through
+/// `follow_zone`, and a strike's thunder is asked of the mixer, and plays, on the frame it comes due: its distance
+/// over sound's speed after the strike.
+#[test]
+fn a_storm_with_no_zone_loads_the_thunder_and_plays_it_when_due() {
+    use sapphire_world::tod::weather::WeatherBlend;
+    use sapphire_world::weather::lightning::{SPEED_OF_SOUND, Strike};
+    let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+    scene.set_day(21.0, None);
+    let storm = sapphire_world::weather::default_weather().state("storm").expect("a shipped state");
+    scene.set_weather_state(Some(WeatherBlend::settled(storm))).expect("a state");
+    assert!(scene.sound().ambience.is_none(), "no zone's sounds");
+    assert_eq!(scene.ambience_cues(), [THUNDER_CUE], "the thunder, with no zone");
+    let thunder = Cue::from_document(include_str!("../../../../content/audio/ambience/thunder.cue.ron"))
+        .expect("the shipped thunder");
+    let sound = thunder.sounds()[0];
+    let mut audio =
+        OfflineAudio::with_loaded(Loaded { cues: Vec::new(), ..loaded() }, None).expect("a mixer");
+    let mut asked: Vec<Vec<AssetId>> = Vec::new();
+    let frame = |scene: &mut Scene, audio: &mut OfflineAudio, asked: &mut Vec<Vec<AssetId>>| {
+        scene.step();
+        let seconds = scene.frame_packet(1.0, None, &mut ()).time_seconds;
+        scene.end_frame();
+        audio
+            .follow_with(scene, |missing| {
+                asked.push(missing.ambience.clone());
+                let (sender, receiver) = mpsc::channel();
+                let tone = DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.25; 4_800] };
+                let cues = vec![(THUNDER_CUE, thunder.clone(), vec![(sound, Held::Whole(tone))])];
+                sender.send(Ok(Loaded { cues, ..loaded() })).expect("sent");
+                Ok(receiver)
+            })
+            .expect("follows");
+        audio.update(DT, scene.sound(), CueSounds::NONE);
+        audio.mix(DT);
+        seconds
+    };
+    // Asked for on the first frame, landed on the second.
+    frame(&mut scene, &mut audio, &mut asked);
+    let now = frame(&mut scene, &mut audio, &mut asked);
+    assert_eq!(asked, [vec![THUNDER_CUE]], "asked for once");
+    // A strike 343 m off, a hundredth of a second ahead: its thunder comes a second after it.
+    let strike = Strike { at: now + 0.01, bearing: 0.0, distance: SPEED_OF_SOUND };
+    scene.strike(strike);
+    let due = strike.at + f64::from(strike.thunder_delay());
+    let mut heard = None;
+    for _ in 0..120 {
+        let (before, played) = (audio.thunders_asked(), audio.stats().cues_played);
+        let seconds = frame(&mut scene, &mut audio, &mut asked);
+        if scene.lightning().thunders().any(|thunder| thunder.distance == strike.distance) {
+            assert!(audio.thunders_asked() > before, "asked of the mixer on its frame");
+            assert!(audio.stats().cues_played > played, "and played");
+            heard = Some(seconds);
+        }
+    }
+    let heard = heard.expect("the thunder came");
+    assert!(heard >= due && heard - due < f64::from(DT) + 1e-6, "due at {due}, heard at {heard}");
+    assert_eq!(audio.thunders_asked(), scene.lightning_stats().thunders, "every thunder due asked for");
+    assert_eq!(asked.len(), 1, "nothing asked again");
 }

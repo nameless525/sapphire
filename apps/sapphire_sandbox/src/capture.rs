@@ -320,6 +320,18 @@ pub(crate) fn run(
             "the world's own effects at the capture"
         );
     }
+    // The weather's lightning (M6 W8b), where it struck: what a golden of a strike shows.
+    let lightning = stage.scene.lightning_stats();
+    if lightning.strikes > 0 {
+        tracing::debug!(
+            target: LOG_TARGET,
+            per_minute = lightning.per_minute,
+            strikes = lightning.strikes,
+            flash = lightning.flash,
+            thunders = lightning.thunders,
+            "the weather's lightning at the capture"
+        );
+    }
     Ok(())
 }
 

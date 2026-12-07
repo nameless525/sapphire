@@ -330,6 +330,7 @@ mod tests {
             hour: 0.0,
             wetness: 0.0,
             seconds: 0.0,
+            thunders: Default::default(),
         }
     }
 

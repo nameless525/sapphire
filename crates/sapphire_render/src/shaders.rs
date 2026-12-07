@@ -136,10 +136,12 @@ pub enum ShaderFile {
     TerrainFetch,
     /// Terrain's pipelines (M6 W13a): the main pass's plain shading, the scene prepass and the casters.
     TerrainDraw,
+    /// The frame's stateless particles' draw (M6 N8b), after the effects' file and the stateless include.
+    VfxStateless,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -183,6 +185,7 @@ impl ShaderFile {
         Self::Terrain,
         Self::TerrainFetch,
         Self::TerrainDraw,
+        Self::VfxStateless,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -231,6 +234,7 @@ impl ShaderFile {
             Self::Terrain => "terrain.wgsl",
             Self::TerrainFetch => "terrain_fetch.wgsl",
             Self::TerrainDraw => "terrain_draw.wgsl",
+            Self::VfxStateless => "vfx_stateless.wgsl",
         }
     }
 
@@ -285,6 +289,7 @@ impl ShaderFile {
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
             Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
             Self::TerrainDraw => include_str!("../shaders/terrain_draw.wgsl"),
+            Self::VfxStateless => include_str!("../shaders/vfx_stateless.wgsl"),
         }
     }
 
@@ -339,10 +344,12 @@ pub(crate) enum Program {
     Water,
     /// Terrain's patches (M6 W13a), built only where a zone has terrain.
     Terrain,
+    /// The frame's stateless particles (M6 N8b), shaded by the effects' fragment stages.
+    VfxStateless,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -367,6 +374,7 @@ impl Program {
         Self::Precipitation,
         Self::Water,
         Self::Terrain,
+        Self::VfxStateless,
     ];
 
     /// Its files, in order.
@@ -439,6 +447,7 @@ impl Program {
             Self::Terrain => {
                 &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Terrain, F::TerrainFetch, F::TerrainDraw]
             }
+            Self::VfxStateless => &[F::Frame, F::Materials, F::Vfx, F::ProceduralParticles, F::VfxStateless],
         }
     }
 
@@ -518,6 +527,7 @@ impl Program {
             Self::Precipitation => "precipitation",
             Self::Water => "water",
             Self::Terrain => "terrain",
+            Self::VfxStateless => "vfx stateless",
         }
     }
 
@@ -1030,7 +1040,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 24] = [
+    const PASSES: [(Program, &[&str]); 25] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1157,6 +1167,7 @@ mod tests {
             Program::Terrain,
             &["vs_terrain", "fs_terrain", "vs_terrain_prepass", "fs_terrain_prepass", "vs_terrain_caster"],
         ),
+        (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1566,9 +1577,9 @@ mod tests {
         assert!(parsed.is_ok(), "a program didn't validate");
     }
 
-    /// The stateless include (M6 N8a) validates alone, as N8b's draw will include it beside W6's weather: with a
-    /// compute entry point evaluating a particle, it validates with no optional capability, its structs are
-    /// the size of `sapphire_look`'s, and its constants are the CPU's.
+    /// The stateless include (M6 N8a) validates alone, as N8b's draw and W6's weather include it: with a compute
+    /// entry point evaluating a particle, it validates with no optional capability, its structs are the size of
+    /// `sapphire_look`'s, and its constants are the CPU's.
     #[test]
     fn the_stateless_include_validates_alone() {
         use sapphire_look::vfx::stateless::{
@@ -1844,6 +1855,23 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             (Program::Precipitation, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::Precipitation, "WindUniforms", size_of::<WindBuffer>()),
             (Program::Precipitation, "PrecipitationLayer", size_of::<crate::precipitation::GpuLayer>()),
+            (Program::VfxStateless, "VfxUniforms", size_of::<GpuVfxUniforms>()),
+            (
+                Program::VfxStateless,
+                "StatelessEmitter",
+                size_of::<sapphire_look::vfx::stateless::StatelessEmitter>(),
+            ),
+            (
+                Program::VfxStateless,
+                "StatelessInstance",
+                size_of::<sapphire_look::vfx::stateless::StatelessInstance>(),
+            ),
+            (Program::VfxStateless, "StatelessLook", size_of::<crate::vfx::stateless::GpuStatelessLook>()),
+            (
+                Program::VfxStateless,
+                "StatelessUniforms",
+                size_of::<crate::vfx::stateless::GpuStatelessUniforms>(),
+            ),
         ];
         let mut layouts = std::collections::HashMap::new();
         for (program, name, rust_size) in expected {

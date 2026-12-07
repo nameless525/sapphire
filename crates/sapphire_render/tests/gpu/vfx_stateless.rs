@@ -1,0 +1,182 @@
+//! Stateless particles drawn (M6 N8b): through the renderer's own draw, each particle's pixels are where
+//! `sapphire_look`'s `StatelessEmitter::particle` puts it at the instance's age, on both paths, a dead one draws
+//! nothing, and the cap leaves out the farthest instances' slots, counted. Run with
+//! `cargo test -p sapphire_render --test gpu vfx_stateless:: -- --ignored --test-threads=1`.
+
+use glam::{Quat, Vec3};
+use sapphire_look::vfx::stateless::{
+    StatelessEmitter, StatelessFacing, StatelessInstance, StatelessNoise, StatelessParams, StatelessSource,
+    StatelessSpawn,
+};
+use sapphire_render::{
+    CameraData, PipelineInventory, RenderSettings, VfxFrame, VfxLight, VfxShape, VfxStatelessEmitter,
+};
+
+use crate::vfx::{GREY, Harness, SIDE, TOLERANCE, camera_for, paths};
+
+const SIZE: [(f32, f32); 1] = [(0.0, 0.5)];
+const ALPHA: [(f32, f32); 1] = [(0.0, 1.0)];
+const COLOR: [(f32, [f32; 3]); 1] = [(0.0, [0.5, 0.3, 0.1])];
+
+/// A burst of twelve that rises, falls and drifts through a noise, each a glowing dot, additive, as a mote is.
+fn emitter() -> StatelessEmitter {
+    StatelessEmitter::new(&StatelessParams {
+        spawn: StatelessSpawn::Burst { count: 12 },
+        delay: 0.0,
+        lifetime: (0.9, 2.6),
+        source: StatelessSource::Sphere { radius: 1.6 },
+        speed: (0.3, 1.5),
+        direction: Vec3::Y,
+        spread: 60.0,
+        gravity: 1.5,
+        drag: 0.4,
+        wind: 0.0,
+        noise: Some(StatelessNoise { strength: 0.8, frequency: 0.5, octaves: 1, drift: 0.3 }),
+        facing: StatelessFacing::Camera { spin: (-1.0, 1.0) },
+        size_scale: (1.0, 1.0),
+        size: &SIZE,
+        alpha: &ALPHA,
+        color: &COLOR,
+        wrap: None,
+        shape: VfxShape::SoftDot,
+        light: VfxLight::Emissive,
+        additive: 1.0,
+        soft: 1e-3,
+    })
+}
+
+/// Where the burst plays: straight ahead, 7 m off.
+const PLACE: Vec3 = Vec3::new(0.0, 0.0, -7.0);
+
+fn frame_of(emitter: StatelessEmitter, instances: &[StatelessInstance]) -> VfxFrame {
+    let mut frame = VfxFrame::default();
+    frame.stateless_emitters.push(VfxStatelessEmitter { emitter, sheet: None });
+    frame.stateless.extend_from_slice(instances);
+    frame
+}
+
+/// The pixel `point` projects into through the harness's camera, if it's on the frame.
+fn pixel_of(camera: &CameraData, point: Vec3) -> Option<(u32, u32)> {
+    let ndc = (camera.proj * camera.view).project_point3(point);
+    let (x, y) = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
+    ((0.0..SIDE as f32).contains(&x) && (0.0..SIDE as f32).contains(&y)).then_some((x as u32, y as u32))
+}
+
+/// The readback test against the CPU: at three ages of one instance, every particle alive by the CPU's closed form
+/// lights the pixel its centre projects into by most of its own color over the sky (others may add where they
+/// cross, and the dot's edge is a few pixels off), and a pixel no live particle reaches shows the sky alone, so a
+/// dead particle drew nothing there. Through the renderer's draw, on
+/// both paths: the main pass at its MSAA and over temporal AA's resolve.
+#[test]
+#[ignore = "needs a GPU"]
+fn stateless_particles_land_where_the_cpu_puts_them() {
+    let emitter = emitter();
+    let color = Vec3::from(COLOR[0].1);
+    let camera = camera_for((SIDE, SIDE));
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        for age in [0.3, 1.1, 1.9] {
+            let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, age, 0x5EED_0001, 0);
+            let frame = harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
+            let particles: Vec<_> =
+                (0..emitter.slots()).map(|index| emitter.particle(&instance, index)).collect();
+            let alive: Vec<_> = particles.iter().filter(|particle| particle.alive).collect();
+            assert!(
+                !alive.is_empty() && alive.len() < particles.len() || age < 0.9,
+                "{path} at {age}: some live"
+            );
+            let mut lit = 0;
+            for particle in &alive {
+                let Some(pixel) = pixel_of(&camera, particle.position) else { continue };
+                let shown = frame.linear(pixel) - Vec3::splat(GREY);
+                assert!(
+                    shown.cmpge(color * 0.75).all(),
+                    "{path} at {age}s: the particle at {} shows {shown} at {pixel:?}, not its {color}",
+                    particle.position
+                );
+                lit += 1;
+            }
+            assert!(lit > 0, "{path} at {age}: a live particle on the frame");
+            // Pixels further from every live particle than its quad reaches show the sky alone: through a 90° view
+            // `SIDE` pixels wide, a metre at depth d is SIDE / 2d pixels.
+            for y in (2..SIDE).step_by(9) {
+                for x in (2..SIDE).step_by(9) {
+                    let near = alive.iter().any(|particle| {
+                        let reach = particle.half_width * SIDE as f32 / (2.0 * -particle.position.z) + 2.0;
+                        let ndc = (camera.proj * camera.view).project_point3(particle.position);
+                        let at = ((ndc.x + 1.0) * 0.5 * SIDE as f32, (1.0 - ndc.y) * 0.5 * SIDE as f32);
+                        (at.0 - x as f32).abs().max((at.1 - y as f32).abs()) < reach
+                    });
+                    if !near {
+                        let sky = frame.linear((x, y));
+                        assert!(
+                            (sky - Vec3::splat(GREY)).abs().max_element() < TOLERANCE,
+                            "{path} at {age}s: {sky} at ({x}, {y}), where no live particle reaches"
+                        );
+                    }
+                }
+            }
+            let stats = harness.renderer.stats().vfx;
+            assert_eq!(
+                (stats.stateless_written, stats.stateless_instances, stats.stateless_left_out),
+                (1, 1, 0),
+                "{path}"
+            );
+            assert_eq!(
+                (stats.stateless_particles, stats.stateless_particles_left_out, stats.stateless_draws),
+                (emitter.slots(), 0, 1),
+                "{path}: every slot in one draw"
+            );
+            assert_eq!(stats.after_resolve, settings.temporal, "{path}");
+            assert_eq!((stats.sprites, stats.rejected), (0, 0), "{path}");
+        }
+    }
+}
+
+/// Past the tier's particles slots are left out and counted through the renderer's draw: three instances of twelve
+/// slots under a cap of thirty draw 30 and leave 6 out, and under twelve one instance and two left out whole. Which
+/// instances take their slots (the nearest) is the slot plan's unit test (`vfx::stateless`).
+#[test]
+#[ignore = "needs a GPU"]
+fn the_cap_leaves_out_the_farthest_slots() {
+    let emitter = emitter();
+    let settings = RenderSettings { stateless_particles: 30, ..crate::vfx::flat_settings() };
+    let mut harness = Harness::new(settings);
+    let at = |z: f32, seed| StatelessInstance::new(Vec3::new(0.0, 0.0, z), Quat::IDENTITY, 0.5, seed, 0);
+    let instances = [at(-30.0, 3), at(-6.0, 1), at(-12.0, 2)];
+    harness.render(|packet| packet.vfx = frame_of(emitter, &instances));
+    let stats = harness.renderer.stats().vfx;
+    assert_eq!((stats.stateless_written, stats.stateless_instances, stats.stateless_left_out), (3, 3, 0));
+    assert_eq!((stats.stateless_particles, stats.stateless_particles_left_out), (30, 6));
+    // A cap under the nearest's slots leaves the others out whole.
+    let settings = RenderSettings { stateless_particles: 12, ..crate::vfx::flat_settings() };
+    let mut harness = Harness::new(settings);
+    harness.render(|packet| packet.vfx = frame_of(emitter, &instances));
+    let stats = harness.renderer.stats().vfx;
+    assert_eq!((stats.stateless_instances, stats.stateless_left_out), (1, 2));
+    assert_eq!((stats.stateless_particles, stats.stateless_particles_left_out), (12, 24));
+}
+
+/// A load that declares stateless effects builds their pipeline before the first frame, and the frame builds
+/// nothing more; one that doesn't builds none of it until a frame has an instance.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_load_builds_the_stateless_pipeline_ahead() {
+    let emitter = emitter();
+    let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, 0.5, 7, 0);
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        harness.renderer.prewarm(&PipelineInventory { effects: true, ..PipelineInventory::default() });
+        let plain = harness.renderer.stats().vfx.pipelines;
+        harness.renderer.prewarm(&PipelineInventory {
+            effects: true,
+            stateless_effects: true,
+            ..PipelineInventory::default()
+        });
+        let declared = harness.renderer.stats().vfx.pipelines;
+        assert_eq!(declared, plain + 1, "{path}: the stateless pipeline, no sheet variant without sheets");
+        harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
+        assert_eq!(harness.renderer.stats().vfx.pipelines, declared, "{path}: the frame builds nothing");
+        assert_eq!(harness.renderer.stats().vfx.stateless_draws, 1, "{path}");
+    }
+}

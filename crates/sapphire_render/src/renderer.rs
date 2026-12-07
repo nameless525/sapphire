@@ -450,6 +450,10 @@ pub struct RenderSettings {
     /// the same to the byte either way: a patched list is the list a rebuild makes, record for record.
     #[doc(hidden)]
     pub patch_draw_list: bool,
+    /// Stateless particles drawn at most (M6 N8b, `QualityTier::stateless_particles`): the frame's stateless
+    /// instances take their slots nearest first, and past it the farthest are left out, counted
+    /// ([`VfxRenderStats::stateless_particles_left_out`]). Fixed for a renderer's life.
+    pub stateless_particles: u32,
 }
 
 impl RenderSettings {
@@ -545,6 +549,7 @@ impl Default for RenderSettings {
             spread_probe_shows: true,
             measure_probe_paths: false,
             patch_draw_list: true,
+            stateless_particles: 24_000,
         }
     }
 }
@@ -1437,7 +1442,7 @@ impl Renderer {
         let post = post?;
         let (materials, sky, mut ambient) = sky_and_ambient?;
         let fog_cards = FogCards::new(&device, settings.temporal);
-        let vfx = Vfx::new(
+        let mut vfx = Vfx::new(
             gpu,
             layouts.frame(FrameGroup::World),
             &layouts.view,
@@ -1458,6 +1463,7 @@ impl Renderer {
             prepass: settings.temporal,
             shadows: settings.shadows.as_ref().map(ShadowSettings::constants),
         });
+        vfx.set_stateless_particles(settings.stateless_particles);
         // Every view at a stride of `min_uniform_buffer_offset_alignment`, each bound by offset:
         // the main camera, then the sky cube's faces, then the shadow cascades and character
         // maps (M1 R4), then the insets (M3 U6).
@@ -2781,6 +2787,7 @@ impl Renderer {
                 has(Program::VfxMesh),
                 has(Program::VfxDecal),
                 has(Program::VfxDistortion),
+                has(Program::VfxStateless),
             ),
             ui: has(Program::Ui).then(|| self.ui.rebuild()).flatten(),
             measure: has(Program::Measure)
@@ -3169,6 +3176,8 @@ impl Renderer {
                     mask: true,
                     sheets: inventory.effect_sheets,
                     banded: inventory.effect_bands,
+                    stateless: inventory.stateless_effects,
+                    stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
                 },
                 on,
             ),
@@ -3325,6 +3334,8 @@ impl Renderer {
                 mask: true,
                 sheets: inventory.effect_sheets,
                 banded: inventory.effect_bands,
+                stateless: inventory.stateless_effects,
+                stateless_sheets: inventory.stateless_effects && inventory.effect_sheets,
             };
             if parts.any() {
                 renderer.vfx.build(&renderer.shaders, parts, on);
@@ -4462,7 +4473,8 @@ impl Renderer {
         // Whether anything draws after temporal AA's resolve this frame (M6 F6): the one predicate both the
         // resolve's display frame and post's `effects` hook below go by, so a frame that draws after the resolve
         // always has a frame other than the history to draw on. The effects and the precipitation (M6 W6) are all
-        // of it today; whatever else draws there (N4b's and N8b's particles) joins this predicate, never a test of
+        // of it today, N8b's stateless particles among the effects (they draw in the effects' pass, so `vfx_after`
+        // holds a frame with any); whatever else draws there (N4b's particles) joins this predicate, never a test of
         // its own (`vfx::AfterResolveTargets`).
         let draws_after_resolve = vfx_after.is_some() || falls_after.is_some();
         // A debug view draws through the main view without temporal AA's jitter or the fade's

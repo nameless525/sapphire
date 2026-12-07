@@ -1336,10 +1336,11 @@ fn an_edit_rebuilds_what_it_has_built() {
             sources.set(ShaderFile::Vfx, edited);
             sources
         };
-        // Nothing built: the program builds, and no pipeline.
+        // Nothing built: the programs build, the effects' and the stateless particles' (M6 N8b), which
+        // includes this file, and no pipeline.
         let sources = edit(harness.renderer.shader_sources(), "first");
         let update = harness.renderer.set_shader_sources(&sources).expect("a valid edit");
-        assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 0 }, "{path}");
+        assert_eq!(update, ShaderUpdate { programs: 2, pipelines: 0 }, "{path}");
 
         let before = harness.render(|packet| packet.vfx.sprites.push(sprite));
         assert_eq!(harness.renderer.stats().vfx.pipelines, 1, "{path}: the first effect built from it");
@@ -1347,7 +1348,7 @@ fn an_edit_rebuilds_what_it_has_built() {
         // Now it has one to rebuild, whose pixels a comment doesn't change.
         let sources = edit(harness.renderer.shader_sources(), "second");
         let update = harness.renderer.set_shader_sources(&sources).expect("a valid edit");
-        assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 1 }, "{path}");
+        assert_eq!(update, ShaderUpdate { programs: 2, pipelines: 1 }, "{path}");
         let after = harness.render(|packet| packet.vfx.sprites.push(sprite));
         assert_near(after.middle(), before.middle(), path);
 

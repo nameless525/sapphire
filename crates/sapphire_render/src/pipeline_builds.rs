@@ -62,6 +62,9 @@ pub enum PipelineFamily {
     /// Banded light (M6 N5): the sprites' banded colour pipelines, beside the plain one and the textured one, built
     /// only for a load whose effects take banded light.
     EffectBands,
+    /// Stateless particles (M6 N8b): their pipeline and its sheet variant, built only for a load whose effects have
+    /// stateless emitters.
+    StatelessEffects,
     Sky,
     /// The water surface (M6 W3b): its surface and underside, built only for a load with water.
     Water,
@@ -94,6 +97,7 @@ impl PipelineFamily {
             Self::Distortion => "distortion",
             Self::EffectSheets => "effect-sheets",
             Self::EffectBands => "effect-bands",
+            Self::StatelessEffects => "stateless-effects",
             Self::Sky => "sky",
             Self::Water => "water",
             Self::Ui => "ui",
@@ -219,6 +223,10 @@ pub struct PipelineInventory {
     /// Its effects take banded light (M6 N5, `EffectLibrary::has_banded`): the sprites' banded colour pipeline, and
     /// the textured variant's with [`Self::effect_sheets`], so a load whose effects take none builds none of them.
     pub effect_bands: bool,
+    /// Its effects have stateless emitters (M6 N8b, `EffectLibrary::has_stateless`): the stateless particles'
+    /// pipeline, and with [`Self::effect_sheets`] its sheet variant, so a load whose effects have none builds
+    /// neither.
+    pub stateless_effects: bool,
     /// It deforms meshes, with skinning or morphs.
     pub skinning: bool,
     /// It draws an interface: atlas quads and glyph pages go through the one pipeline this builds.
@@ -268,8 +276,8 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `effect-sheets`, `effect-bands`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient`, `precipitation`
-    /// and `terrain` as a miss names them, and `fades`, `wet` and `debug`.
+    /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
+    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -280,6 +288,7 @@ impl PipelineInventory {
             (PipelineFamily::Distortion.name(), self.distortion),
             (PipelineFamily::EffectSheets.name(), self.effect_sheets),
             (PipelineFamily::EffectBands.name(), self.effect_bands),
+            (PipelineFamily::StatelessEffects.name(), self.stateless_effects),
             (PipelineFamily::Skinning.name(), self.skinning),
             (PipelineFamily::Ui.name(), self.ui),
             (PipelineFamily::Inset.name(), self.insets),
@@ -309,6 +318,7 @@ impl PipelineInventory {
             "distortion" => self.distortion = false,
             "effect-sheets" => self.effect_sheets = false,
             "effect-bands" => self.effect_bands = false,
+            "stateless-effects" => self.stateless_effects = false,
             "skinning" => self.skinning = false,
             "ui" => self.ui = false,
             "inset" => self.insets = false,
@@ -344,6 +354,7 @@ impl PipelineInventory {
             distortion,
             effect_sheets,
             effect_bands,
+            stateless_effects,
             skinning,
             ui,
             insets,
@@ -367,6 +378,7 @@ impl PipelineInventory {
         self.distortion |= distortion;
         self.effect_sheets |= effect_sheets;
         self.effect_bands |= effect_bands;
+        self.stateless_effects |= stateless_effects;
         self.skinning |= skinning;
         self.ui |= ui;
         self.insets |= insets;

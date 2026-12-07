@@ -271,6 +271,10 @@ pub struct QualityTier {
     pub max_encoders: u32,
     /// Live GPU particles at most (§3.4), for `sapphire_vfx` (M2).
     pub max_particles: u32,
+    /// Stateless particles drawn at most (M6 N8b, spec §3.3's proposed row; the renderer's `vfx::stateless`):
+    /// the slots the frame's stateless instances draw, the nearest instances' first, the farthest left out and
+    /// counted past it ([`RenderSettings::stateless_particles`]).
+    pub stateless_particles: u32,
     /// The levels of detail's allowance exponent (M5 D4, the `levels` module): a level is good
     /// enough when its error covers at most 2^`lod_bias` output pixels, so positive picks coarser
     /// levels sooner ([`RenderSettings::levels`]). The ladder's
@@ -627,6 +631,7 @@ impl QualityTier {
             spread_probe_shows: true,
             measure_probe_paths: false,
             patch_draw_list: true,
+            stateless_particles: self.stateless_particles,
         }
     }
 
@@ -697,6 +702,9 @@ impl QualityTier {
         // 16: the job system's most desktop workers.
         if !(1..=16).contains(&self.max_encoders) {
             return invalid("max_encoders", "must be within 1..=16");
+        }
+        if !(1..=1_000_000).contains(&self.stateless_particles) {
+            return invalid("stateless_particles", "must be within 1..=1000000");
         }
         if !(-4.0..=4.0).contains(&self.lod_bias) {
             return invalid("lod_bias", "must be within -4..=4");
@@ -1914,6 +1922,8 @@ mod tests {
                 culling: tier.culling,
                 levels: LevelSettings { mode: LevelsMode::On, bias: tier.lod_bias },
                 precipitation: tier.precipitation,
+                // Spec §3.3's proposed row (M6 N8b): 24,000 and 16,000 stateless particles.
+                stateless_particles: if id == TierId::DesktopHigh { 24_000 } else { 16_000 },
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");
@@ -1947,6 +1957,8 @@ mod tests {
             assert!(settings.upscaler.edge(), "{id}");
             // Light shafts (M5 L13) where GTAO writes the prepass's depth: Mobile-High, not Mobile-Low.
             assert_eq!(settings.shafts, insets && settings.reads_scene_prepass(), "{id}");
+            // Stateless particles drawn at most (M6 N8b, spec §3.3's proposed row).
+            assert_eq!(settings.stateless_particles, if insets { 6_000 } else { 3_000 }, "{id}");
         }
         // And on both desktops, whose temporal AA keeps it.
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {

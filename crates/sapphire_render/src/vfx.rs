@@ -121,6 +121,7 @@ pub(crate) mod distortion;
 mod gpu_tests;
 pub(crate) mod mesh;
 mod pixels;
+pub(crate) mod stateless;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -146,6 +147,10 @@ use distortion::{
     WarmedDistortion,
 };
 use mesh::{ColorStep, MeshBind, MeshDraws, MeshPipelines, MeshUpload, VfxMeshes, WarmedMeshes};
+use stateless::{
+    StatelessAfter, StatelessDraws, StatelessMain, StatelessPipelines, StatelessUpload, VfxStateless,
+    WarmedStateless,
+};
 
 /// The frame graph's pass under temporal AA, whose time is effects' GPU cost, against spec §3.3's
 /// "Particles, distortion" (1.2 ms on Desktop-Low). Elsewhere they draw inside the main pass, and
@@ -229,6 +234,24 @@ pub struct VfxRenderStats {
     /// effects' fill, with no depth test and no mask draw; 0 on a frame with none, one prepared and not recorded,
     /// or one whose sprite pipeline isn't built yet, which draws none of them.
     pub pixels: u64,
+    /// Stateless instances the frame's effects worlds wrote (M6 N8b, the `stateless` module): each a playing copy
+    /// of a stateless emitter, before the view test.
+    pub stateless_written: u32,
+    /// Of them, those the view test culled with their effect (M6 E1).
+    pub stateless_culled: u32,
+    /// Of the rest, those drawn, and those left out whole by the cap: the farthest, past the tier's particles
+    /// (`RenderSettings::stateless_particles`) or `stateless::MAX_DRAWN_INSTANCES` instances.
+    pub stateless_instances: u32,
+    pub stateless_left_out: u32,
+    /// The slots the stateless draw covers, every particle that can live in the drawn instances whether alive
+    /// this frame or not, and those the cap left out: the farthest instances' (an instance's last slots first).
+    pub stateless_particles: u32,
+    pub stateless_particles_left_out: u32,
+    /// The stateless particles' draws: one a frame with any, in the pass the effects draw in; 0 until their
+    /// pipeline is built.
+    pub stateless_draws: u32,
+    /// Bytes of stateless emitters, looks and instances the last prepared frame uploads, part of [`Self::bytes`].
+    pub stateless_bytes: u64,
     /// What the simulation reported with the frame.
     pub simulation: VfxStats,
 }
@@ -698,6 +721,7 @@ pub(crate) struct VfxPipelines {
     meshes: Option<MeshPipelines>,
     decals: Option<DecalPipelines>,
     distortion: Option<DistortionPipeline>,
+    stateless: Option<StatelessPipelines>,
 }
 
 impl VfxPipelines {
@@ -707,6 +731,7 @@ impl VfxPipelines {
             + self.meshes.as_ref().map_or(0, MeshPipelines::count)
             + self.decals.as_ref().map_or(0, |_| DecalPipelines::COUNT)
             + u32::from(self.distortion.is_some())
+            + self.stateless.as_ref().map_or(0, StatelessPipelines::count)
     }
 }
 
@@ -893,12 +918,14 @@ pub(crate) struct WarmedVfx {
     meshes: Option<WarmedMeshes>,
     decals: Option<Box<DecalGpu>>,
     distortion: Option<WarmedDistortion>,
+    stateless: Option<WarmedStateless>,
 }
 
 /// Which of the effects' parts to build: the sprites' (with ribbons), the meshes' (M5 L5), the ground decals'
 /// (M5 L7), the bends' (M5 L6, only on a tier with them), and with sprites or meshes the mask's pipeline, where
 /// post reads scene color's alpha. With sprites, `sheets` builds their textured variant too (M6 N4b), and its mask
-/// with `mask`; `banded` their banded colour pipelines (M6 N5), the textured one's too with `sheets`.
+/// with `mask`; `banded` their banded colour pipelines (M6 N5), the textured one's too with `sheets`. `stateless`
+/// builds the stateless particles' pipeline (M6 N8b), and `stateless_sheets` its sheet variant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VfxParts {
     pub sprites: bool,
@@ -908,12 +935,14 @@ pub(crate) struct VfxParts {
     pub mask: bool,
     pub sheets: bool,
     pub banded: bool,
+    pub stateless: bool,
+    pub stateless_sheets: bool,
 }
 
 impl VfxParts {
     /// Whether it builds anything.
     pub(crate) fn any(self) -> bool {
-        self.sprites || self.meshes || self.decals || self.distortion
+        self.sprites || self.meshes || self.decals || self.distortion || self.stateless
     }
 
     /// The sprites' share.
@@ -1002,36 +1031,44 @@ impl Layouts {
                 },
             ],
         });
-        let array = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: S::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2Array,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let depth = wgpu::BindGroupLayoutEntry {
-            binding: 1,
-            visibility: S::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("vfx textures"),
-            entries: &[array(0), depth],
-        });
-        let sheet_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("vfx sheet textures"),
-            entries: &[array(0), depth, array(2)],
-        });
+        let (textures, sheet_textures) = texture_layouts(device);
         Self { buffers, textures, sheet_textures }
     }
+}
+
+/// Group 3's layouts, the map and the depth it reads, and the textured variant's with the atlas (M6 N4b): the
+/// sprites' and the stateless particles' (M6 N8b, the `stateless` module) alike.
+fn texture_layouts(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::BindGroupLayout) {
+    use wgpu::ShaderStages as S;
+    let array = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: S::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let depth = wgpu::BindGroupLayoutEntry {
+        binding: 1,
+        visibility: S::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("vfx textures"),
+        entries: &[array(0), depth],
+    });
+    let sheet_textures = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("vfx sheet textures"),
+        entries: &[array(0), depth, array(2)],
+    });
+    (textures, sheet_textures)
 }
 
 /// The shapes' map, on the GPU, every level uploaded.
@@ -1191,6 +1228,10 @@ pub(crate) struct Vfx {
     decals: VfxDecals,
     /// The bends' part (M5 L6), made only for a bend on a tier with them.
     distortions: VfxDistortions,
+    /// The stateless particles' part (M6 N8b), made only for a stateless instance, and the most particles it
+    /// draws (`RenderSettings::stateless_particles`).
+    stateless: VfxStateless,
+    stateless_cap: u32,
     /// The libraries' effects atlases (M6 N4b), and the one this frame's painted sprites draw through.
     atlases: Atlases,
     frame_atlas: Option<VfxAtlasId>,
@@ -1250,6 +1291,8 @@ impl Vfx {
             meshes: VfxMeshes::default(),
             decals: VfxDecals::default(),
             distortions: VfxDistortions::new(distortion),
+            stateless: VfxStateless::default(),
+            stateless_cap: stateless::DEFAULT_PARTICLES,
             atlases: Atlases::default(),
             frame_atlas: None,
             told_sheets_as_shapes: false,
@@ -1294,6 +1337,9 @@ impl Vfx {
         if parts.distortion {
             self.distortions.build(&self.maker(), &self.queue, sources);
         }
+        if parts.stateless {
+            self.stateless.build(&self.maker(), &self.queue, sources, parts.stateless_sheets, on);
+        }
         self.count_pipelines();
     }
 
@@ -1301,7 +1347,13 @@ impl Vfx {
         self.stats.pipelines = self.gpu.as_ref().map_or(0, |gpu| gpu.pipelines.count())
             + self.meshes.pipelines()
             + self.decals.pipelines()
-            + self.distortions.pipelines();
+            + self.distortions.pipelines()
+            + self.stateless.pipelines();
+    }
+
+    /// The most stateless particles a frame draws (M6 N8b, `RenderSettings::stateless_particles`).
+    pub(crate) fn set_stateless_particles(&mut self, cap: u32) {
+        self.stateless_cap = cap;
     }
 
     /// Whether `frame`'s bends draw (M5 L6): the tier has them (off draws no bend, whatever a frame asks) and one
@@ -1357,6 +1409,9 @@ impl Vfx {
         keep(&frame.meshes, &owners.meshes, seen, &mut kept.meshes);
         keep(&frame.decals, &owners.decals, seen, &mut kept.decals);
         keep(&frame.distortions, &owners.distortions, seen, &mut kept.distortions);
+        keep(&frame.stateless, &owners.stateless, seen, &mut kept.stateless);
+        // The emitters' table whole: an instance names its emitter by its place in it.
+        kept.stateless_emitters.extend_from_slice(&frame.stateless_emitters);
         kept.stats = frame.stats;
     }
 
@@ -1378,14 +1433,19 @@ impl Vfx {
         let meshes = self.meshes.held();
         let decals = self.decals.held();
         let distortion = self.distortions.held();
-        (sprites.is_some() || meshes.is_some() || decals || distortion).then(|| VfxParts {
-            sprites: sprites.is_some(),
-            meshes: meshes.is_some(),
-            decals,
-            distortion,
-            mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
-            sheets,
-            banded,
+        let stateless = self.stateless.held();
+        (sprites.is_some() || meshes.is_some() || decals || distortion || stateless.is_some()).then(|| {
+            VfxParts {
+                sprites: sprites.is_some(),
+                meshes: meshes.is_some(),
+                decals,
+                distortion,
+                mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
+                sheets,
+                banded,
+                stateless: stateless.is_some(),
+                stateless_sheets: stateless.unwrap_or(false),
+            }
         })
     }
 
@@ -1398,7 +1458,16 @@ impl Vfx {
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
         let distortion =
             parts.distortion.then(|| self.distortions.warm(self.maker(), &self.queue, on)).flatten();
-        if sprites.is_none() && meshes.is_none() && decals.is_none() && distortion.is_none() {
+        let stateless = parts
+            .stateless
+            .then(|| self.stateless.warm(self.maker(), &self.queue, parts.stateless_sheets, on))
+            .flatten();
+        if sprites.is_none()
+            && meshes.is_none()
+            && decals.is_none()
+            && distortion.is_none()
+            && stateless.is_none()
+        {
             return None;
         }
         Some(Box::new(move |sources, cancel| WarmedVfx {
@@ -1406,6 +1475,7 @@ impl Vfx {
             meshes: meshes.map(|step| step(sources, cancel)),
             decals: decals.map(|step| step(sources, cancel)),
             distortion: distortion.map(|step| step(sources, cancel)),
+            stateless: stateless.map(|step| step(sources, cancel)),
         }))
     }
 
@@ -1446,6 +1516,9 @@ impl Vfx {
         }
         if let Some(distortion) = warmed.distortion {
             self.distortions.adopt(distortion);
+        }
+        if let Some(stateless) = warmed.stateless {
+            self.stateless.adopt(stateless);
         }
         self.count_pipelines();
     }
@@ -1517,6 +1590,15 @@ impl Vfx {
         self.stats.sheets_as_shapes = 0;
         self.stats.banded_sprites = 0;
         self.stats.pixels = 0;
+        self.stats.stateless_written = frame.stateless.len() as u32;
+        self.stats.stateless_culled = frame.stateless.len().saturating_sub(drawn.stateless.len()) as u32;
+        self.stats.stateless_instances = 0;
+        self.stats.stateless_left_out = 0;
+        self.stats.stateless_particles = 0;
+        self.stats.stateless_particles_left_out = 0;
+        self.stats.stateless_draws = 0;
+        self.stats.stateless_bytes = 0;
+        self.stateless.clear();
         self.frame_atlas = None;
         self.screen_share = 0.0;
         self.stats.simulation = frame.stats;
@@ -1527,6 +1609,7 @@ impl Vfx {
             }
             self.meshes.forget_depth();
             self.distortions.forget_depth();
+            self.stateless.forget_depth();
             return;
         };
         let bends = self.distortions.resolution().any();
@@ -1539,6 +1622,9 @@ impl Vfx {
             mask,
             sheets: frame_atlas(&frame.sprites, atlases).is_some(),
             banded: frame.sprites.iter().any(|sprite| sprite.light == VfxLight::Banded),
+            stateless: !frame.stateless.is_empty(),
+            stateless_sheets: !frame.stateless.is_empty()
+                && VfxStateless::frame_atlas(&frame.stateless_emitters, atlases).is_some(),
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
         self.frame_atlas = frame_atlas(&drawn.sprites, &self.atlases);
@@ -1578,6 +1664,29 @@ impl Vfx {
             self.stats.bytes += self.distortions.bytes();
         } else {
             self.distortions.forget_depth();
+        }
+        if parts.stateless {
+            let (emitters, instances) = (&drawn.stateless_emitters, &drawn.stateless);
+            let cap = self.stateless_cap;
+            self.stateless.prepare(
+                emitters,
+                instances,
+                camera,
+                cap,
+                &self.atlases,
+                &self.device,
+                &self.queue,
+            );
+            let counts = self.stateless.counts();
+            self.stats.stateless_instances = counts.instances;
+            self.stats.stateless_left_out = counts.left_out;
+            self.stats.stateless_particles = counts.particles;
+            self.stats.stateless_particles_left_out = counts.particles_left_out;
+            self.stats.stateless_bytes = counts.bytes;
+            self.stats.rejected += counts.rejected;
+            self.stats.bytes += counts.bytes;
+        } else {
+            self.stateless.forget_depth();
         }
         self.sprite_depths.extend(self.order.iter().take(self.sprites.len()).map(|&(depth, _)| depth));
         mesh::plan_steps(&self.plan.draws, &self.sprite_depths, self.meshes.depths(), &mut self.steps);
@@ -1750,7 +1859,15 @@ impl Vfx {
         let meshes = self.meshes.split_for_record(output, self.emissive, self.after_resolve, self.mask_read);
         let decals = self.decals.split_for_record(self.emissive);
         let distortion = self.distortions.split_for_record(post_input);
-        if sprites.is_none() && meshes.is_none() && decals.is_none() && distortion.is_none() {
+        let stateless =
+            self.stateless.split_for_record(output, self.emissive, self.after_resolve, &self.atlases);
+        self.stats.stateless_draws = u32::from(stateless.is_some());
+        if sprites.is_none()
+            && meshes.is_none()
+            && decals.is_none()
+            && distortion.is_none()
+            && stateless.is_none()
+        {
             return None;
         }
         let (sprite_upload, sprite_main, sprite_after) = match sprites {
@@ -1764,22 +1881,33 @@ impl Vfx {
         };
         let (decal_upload, decals) = decals.unzip();
         let (distortion_upload, distortion) = distortion.unzip();
+        let (stateless_upload, stateless_draws) = stateless.unzip();
+        let (stateless_main, stateless_after) = match stateless_draws {
+            Some(StatelessDraws { main, after }) => (main, after),
+            None => (None, None),
+        };
         let upload = VfxUpload {
             sprites: sprite_upload,
             meshes: mesh_upload,
             decals: decal_upload,
             distortion: distortion_upload,
+            stateless: stateless_upload,
         };
-        let main = VfxMainDraw { sprites: sprite_main, meshes: mesh_main, steps: &self.steps };
-        // Decals alone add no pass after the resolve: they're the main pass's.
-        let after = (self.after_resolve && (sprite_after.is_some() || mesh_after.is_some())).then_some(
-            VfxAfterResolve {
-                device: &self.device,
-                sprites: sprite_after,
-                meshes: mesh_after,
-                steps: &self.steps,
-            },
-        );
+        let main = VfxMainDraw {
+            sprites: sprite_main,
+            meshes: mesh_main,
+            steps: &self.steps,
+            stateless: stateless_main,
+        };
+        // Decals alone add no pass after the resolve: they're the main pass's. Stateless particles do (M6 N8b).
+        let draws_after = sprite_after.is_some() || mesh_after.is_some() || stateless_after.is_some();
+        let after = (self.after_resolve && draws_after).then_some(VfxAfterResolve {
+            device: &self.device,
+            sprites: sprite_after,
+            meshes: mesh_after,
+            steps: &self.steps,
+            stateless: stateless_after,
+        });
         Some((upload, VfxDraw { main, after, decals, distortion }))
     }
 
@@ -1792,6 +1920,7 @@ impl Vfx {
         meshes: bool,
         decals: bool,
         distortion: bool,
+        stateless: bool,
     ) -> Option<Step<VfxPipelines>> {
         let sprites = self.gpu.as_ref().filter(|_| sprites).map(|gpu| {
             let builder = gpu.builder.clone();
@@ -1816,7 +1945,13 @@ impl Vfx {
         let meshes = meshes.then(|| self.meshes.rebuild()).flatten();
         let decals = decals.then(|| self.decals.rebuild()).flatten();
         let distortion = distortion.then(|| self.distortions.rebuild()).flatten();
-        if sprites.is_none() && meshes.is_none() && decals.is_none() && distortion.is_none() {
+        let stateless = stateless.then(|| self.stateless.rebuild()).flatten();
+        if sprites.is_none()
+            && meshes.is_none()
+            && decals.is_none()
+            && distortion.is_none()
+            && stateless.is_none()
+        {
             return None;
         }
         Some(Box::new(move |sources, cancel| VfxPipelines {
@@ -1824,6 +1959,7 @@ impl Vfx {
             meshes: meshes.map(|step| step(sources, cancel)),
             decals: decals.map(|step| step(sources, cancel)),
             distortion: distortion.map(|step| step(sources, cancel)),
+            stateless: stateless.map(|step| step(sources, cancel)),
         }))
     }
 
@@ -1845,6 +1981,9 @@ impl Vfx {
         }
         if let Some(distortion) = pipelines.distortion {
             self.distortions.set_pipelines(distortion);
+        }
+        if let Some(stateless) = pipelines.stateless {
+            self.stateless.set_pipelines(stateless);
         }
         self.count_pipelines();
     }
@@ -1872,6 +2011,9 @@ impl Vfx {
         if released && let Some(gpu) = &mut self.gpu {
             gpu.sheet_main_groups = CachedBindGroup::default();
             gpu.sheet_depth_groups = CachedBindGroup::default();
+        }
+        if released {
+            self.stateless.forget_atlas();
         }
         if self.frame_atlas == Some(id) {
             self.frame_atlas = None;
@@ -1918,6 +2060,7 @@ pub(crate) struct VfxUpload<'a> {
     meshes: Option<MeshUpload<'a>>,
     decals: Option<DecalUpload<'a>>,
     distortion: Option<DistortionUpload<'a>>,
+    stateless: Option<StatelessUpload<'a>>,
 }
 
 /// The sprites' and ribbons' uploads.
@@ -1946,6 +2089,9 @@ impl VfxUpload<'_> {
         }
         if let Some(distortion) = &self.distortion {
             distortion.write(belt, encoder);
+        }
+        if let Some(stateless) = &self.stateless {
+            stateless.write(belt, encoder);
         }
     }
 }
@@ -2032,6 +2178,8 @@ pub(crate) struct VfxMainDraw<'a> {
     meshes: Option<mesh::MeshMain<'a>>,
     /// The color draw's steps.
     steps: &'a [ColorStep],
+    /// The stateless particles (M6 N8b), after the rest.
+    stateless: Option<StatelessMain<'a>>,
 }
 
 impl VfxMainDraw<'_> {
@@ -2039,7 +2187,7 @@ impl VfxMainDraw<'_> {
     /// What it drew, a quad of two triangles an instance.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) -> PassCounts {
         let mut counts = PassCounts::default();
-        if self.sprites.is_none() && self.meshes.is_none() {
+        if self.sprites.is_none() && self.meshes.is_none() && self.stateless.is_none() {
             // A frame of decals alone: they drew earlier in the pass, and counted there.
             return counts;
         }
@@ -2062,6 +2210,9 @@ impl VfxMainDraw<'_> {
         let meshes = self.meshes.and_then(|meshes| meshes.color.map(|color| (color, meshes.bind)));
         if sprites.is_some() || meshes.is_some() {
             counts = counts.plus(&draw_steps(pass, self.steps, sprites, meshes));
+        }
+        if let Some(stateless) = &self.stateless {
+            counts = counts.plus(&stateless.draw(pass));
         }
         counts
     }
@@ -2086,6 +2237,8 @@ pub(crate) struct VfxAfterResolve<'a> {
     meshes: Option<mesh::MeshAfter<'a>>,
     /// The color draw's steps.
     steps: &'a [ColorStep],
+    /// The stateless particles (M6 N8b), after the rest.
+    stateless: Option<StatelessAfter<'a>>,
 }
 
 /// The pass's textures.
@@ -2131,6 +2284,7 @@ impl VfxAfterResolve<'_> {
         });
         let meshes =
             self.meshes.as_mut().map(|meshes| (meshes.color, meshes.bind(self.device, label, depth)));
+        let stateless = self.stateless.as_mut().map(|stateless| stateless.bind(self.device, label, depth));
         let timestamp_writes = ctx.timestamp_writes();
         let attachment = ctx.view(targets.frame);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2146,7 +2300,11 @@ impl VfxAfterResolve<'_> {
         });
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, view, &[0]);
-        draw_steps(&mut pass, self.steps, sprites, meshes)
+        let counts = draw_steps(&mut pass, self.steps, sprites, meshes);
+        match stateless {
+            Some(stateless) => counts.plus(&stateless.draw(&mut pass)),
+            None => counts,
+        }
     }
 }
 

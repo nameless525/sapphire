@@ -2421,7 +2421,8 @@ impl MeshModules {
             | Program::Measure
             | Program::Precipitation
             | Program::Water
-            | Program::Terrain => unreachable!("not a mesh program"),
+            | Program::Terrain
+            | Program::VfxStateless => unreachable!("not a mesh program"),
         }
     }
 
@@ -4503,6 +4504,7 @@ mod tests {
                     Program::Vfx,
                     Program::VfxMesh,
                     Program::VfxDecal,
+                    Program::VfxStateless,
                     Program::DebugView,
                 ],
             ),

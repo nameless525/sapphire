@@ -1,17 +1,19 @@
 //! Terrain in the frame (M6 W13a): a renderer never given terrain builds nothing of it; given some, it draws
 //! the ground in the main pass in each cell's layer colour and in the scene prepass, counts its patches, pages
 //! and walk, and given none again draws none. Its look (M6 W13b): holes, the Mobile-Low remap, the blend held to
-//! a CPU model of it, and the slope rule's switch. Run with
+//! a CPU model of it, the slope rule's switch, and terrain in the debug views. Run with
 //! `cargo test -p sapphire_render --test gpu terrain:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
 //! a gently rolling terrain of four by four cells, looking down at it.
 
 use glam::Vec3;
+use sapphire_render::debug_view::{heat, overdraw_position, region_color};
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
-    CameraData, DirectionalLight, FramePacket, MainDepth, Msaa, PipelineInventory, RenderSettings, ViewData,
+    CameraData, DebugView, DirectionalLight, FramePacket, MainDepth, Msaa, PipelineInventory, RenderSettings,
+    ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -618,4 +620,69 @@ fn the_slope_rule_switches_to_its_layer_past_its_middle_angle() {
             }
         }
     }
+}
+
+/// Terrain in the debug views (M6 W13b): the material IDs view shows each pixel's painted layer in its region's
+/// colour, darker the steeper the ground, and striped over the slope rule's share (all of it past the rule's
+/// end); overdraw counts each terrain pixel once.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_debug_views_show_terrains_layers_and_slope() {
+    let display = |color: [f32; 3]| color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let near = |actual: [u8; 3], expected: [u8; 3]| (0..3).all(|c| actual[c].abs_diff(expected[c]) <= 2);
+    let byte = |frame: &super::vfx::Frame, pixel: (u32, u32)| {
+        frame.linear(pixel).to_array().map(|channel| {
+            let encoded = if channel <= 0.003_130_8 {
+                channel * 12.92
+            } else {
+                1.055 * channel.powf(1.0 / 2.4) - 0.055
+            };
+            (encoded * 255.0).round() as u8
+        })
+    };
+
+    // The painted layers, on level ground.
+    let camera = looking_down([0.0, 0.0], 6.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| 0.0, blend_control))).expect("draws");
+    harness.renderer.set_debug_view(DebugView::MaterialIds);
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let level = metres(raw_height(0.0));
+    // South-west the first layer, south-east the second, north-west the first under a thin overlay.
+    for (pixel, layer) in [((0.25, 0.25), 0), ((0.75, 0.25), 1), ((0.25, 0.7), 0)] {
+        let at = (pixel.0 * SIDE as f32, pixel.1 * SIDE as f32);
+        let actual = byte(&frame, (at.0 as u32, at.1 as u32));
+        let expected = display(region_color(layer));
+        assert!(
+            near(actual, expected),
+            "layer {layer} at {:?}: {actual:?}, not {expected:?}",
+            ground_under(&camera, at, level)
+        );
+    }
+    harness.renderer.set_debug_view(DebugView::Overdraw);
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let once = display(heat(overdraw_position(1)));
+    for pixel in [(SIDE / 4, SIDE / 4), (SIDE / 2, SIDE / 2), (3 * SIDE / 4, SIDE / 4)] {
+        assert!(near(byte(&frame, pixel), once), "{pixel:?}: {:?}, not one fragment", byte(&frame, pixel));
+    }
+    assert!(harness.renderer.stats().debug_view.pipelines > 0);
+
+    // The slope: the strips under the rule.
+    let camera = looking_down([0.0, 0.0], 16.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(strips(true))).expect("draws");
+    harness.renderer.set_debug_view(DebugView::MaterialIds);
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let point =
+        |degrees: f32, k: usize| Vec3::new(0.5, degrees.to_radians().tan() * 0.5, -7.5 + 5.0 * k as f32);
+    // 30°: below the rule, the layer's colour a sixth darker.
+    let thirty = region_color(0).map(|channel| channel * (1.0 - 0.5 * 30.0 / 90.0));
+    let actual = byte(&frame, pixel_from(&camera, point(30.0, 0)));
+    assert!(near(actual, display(thirty)), "30°: {actual:?}, not {:?}", display(thirty));
+    // 45°: past the rule's end, the stripes' tone throughout.
+    let actual = byte(&frame, pixel_from(&camera, point(45.0, 3)));
+    assert!(near(actual, display([0.12; 3])), "45°: {actual:?}");
 }

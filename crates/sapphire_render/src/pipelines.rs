@@ -2219,6 +2219,17 @@ impl Replay {
     /// Its depth and stencil state in `format`, for a pipeline the main pass draws as `pass`
     /// says.
     fn depth_stencil(self, format: wgpu::TextureFormat, pass: &PassDesc<'_>) -> wgpu::DepthStencilState {
+        self.depth_stencil_of(format, (pass.depth_compare, pass.depth_write), pass.shader_depth)
+    }
+
+    /// Its depth and stencil state in `format`, for a pipeline the main pass draws testing depth by `compare`
+    /// and writing it if `write`, whose fragment stage writes `frag_depth` if `shader_depth`.
+    fn depth_stencil_of(
+        self,
+        format: wgpu::TextureFormat,
+        (compare, write): (wgpu::CompareFunction, bool),
+        shader_depth: bool,
+    ) -> wgpu::DepthStencilState {
         let stencil = |pass_op| {
             let face = wgpu::StencilFaceState {
                 compare: wgpu::CompareFunction::Always,
@@ -2229,13 +2240,12 @@ impl Replay {
             wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask: 0xff }
         };
         let none = wgpu::StencilState::default;
-        let (compare, write) = (pass.depth_compare, pass.depth_write);
         let (depth_write, depth_compare, stencil, bias) = match self {
             Self::Depth => (true, compare, none(), None),
             Self::Hide => (true, compare, none(), Some(HIDE_BIAS)),
             Self::Count => (write, compare, stencil(wgpu::StencilOperation::IncrementClamp), None),
             Self::Invocations => {
-                let compare = if pass.shader_depth { wgpu::CompareFunction::Always } else { compare };
+                let compare = if shader_depth { wgpu::CompareFunction::Always } else { compare };
                 (false, compare, stencil(wgpu::StencilOperation::IncrementClamp), None)
             }
             Self::Tag => (true, compare, stencil(wgpu::StencilOperation::Replace), None),
@@ -2624,11 +2634,7 @@ impl Pipelines {
         let prepass_layout = layout("terrain prepass", Some(layouts.frame(FrameGroup::World)));
         // As every caster's: the shadow passes leave group 0 out of all of theirs.
         let caster_layout = layout("terrain caster", None);
-        let probes = ambient::override_constant::REFLECTION_PROBES;
-        let mut constants: Vec<(&str, f64)> = target.shadows.iter().flatten().copied().collect();
-        constants.extend(ambient.iter().copied().filter(|&(name, _)| name != probes));
-        constants.extend(fog_volumes.iter().copied());
-        constants.extend(look.constants());
+        let constants = self.terrain_constants(ambient, fog_volumes, look);
         let prepass_constants = [target.velocity_constant()];
         let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
         let color = [Some(wgpu::ColorTargetState {
@@ -2766,6 +2772,96 @@ impl Pipelines {
                 prepass("terrain prepass holes", "terrain_prepass_holes"),
             ],
         }
+    }
+
+    /// The main pass's terrain constants: the receivers' shadows, `ambient` but the reflection probes' (which
+    /// terrain doesn't read) and the tier's `look`.
+    fn terrain_constants(
+        &self,
+        ambient: Overrides<'_>,
+        fog_volumes: Overrides<'_>,
+        look: &crate::terrain::TerrainSettings,
+    ) -> Vec<(&'static str, f64)> {
+        let probes = ambient::override_constant::REFLECTION_PROBES;
+        let mut constants: Vec<(&str, f64)> = self.target.shadows.iter().flatten().copied().collect();
+        constants.extend(ambient.iter().copied().filter(|&(name, _)| name != probes));
+        constants.extend(fog_volumes.iter().copied());
+        constants.extend(look.constants());
+        constants
+    }
+
+    /// Terrain's copies for a debug view's `replay` (M6 W13b), its plain and alpha-tested variant: the main
+    /// pass's vertex stage, layout and constants, single-sampled, with the replay's depth, stencil and color
+    /// state (`Replay`), through `fs_terrain_debug`, which keeps the fragments the main pass keeps (cutting the
+    /// holes) and writes the material views' values, kept only by [`Replay::Values`]'s copies. Built for the
+    /// depth-writing replays alone ([`Replay::Depth`], [`Replay::Hide`], [`Replay::Count`], [`Replay::Tag`],
+    /// [`Replay::Values`]): terrain draws no edges and counts in the overdraw view as an opaque surface.
+    pub(crate) fn terrain_replay(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        (group, module): (&wgpu::BindGroupLayout, &wgpu::ShaderModule),
+        (ambient, fog_volumes): (Overrides<'_>, Overrides<'_>),
+        look: &crate::terrain::TerrainSettings,
+        replay: &ReplayTarget,
+    ) -> [wgpu::RenderPipeline; 2] {
+        debug_assert!(!matches!(replay.replay, Replay::Edges | Replay::Invocations), "{:?}", replay.replay);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain replay"),
+            bind_group_layouts: &[Some(layouts.frame(FrameGroup::World)), Some(&layouts.view), Some(group)],
+            immediate_size: 0,
+        });
+        let constants = self.terrain_constants(ambient, fog_volumes, look);
+        let mut holes_constants = constants.clone();
+        holes_constants.push((crate::terrain::override_constant::HOLES, 1.0));
+        let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
+        let writes =
+            if replay.replay == Replay::Values { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
+        let color = [Some(wgpu::ColorTargetState {
+            format: replay.replay.color_format(),
+            blend: None,
+            write_mask: writes,
+        })];
+        let depth_stencil = replay.replay.depth_stencil_of(
+            replay.depth_format,
+            (wgpu::CompareFunction::Greater, true),
+            false,
+        );
+        let build = |label, constants: &[(&str, f64)]| {
+            let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+            tracing::debug!(target: LOG_TARGET, pipeline = label, replay = ?replay.replay, "building a terrain replay");
+            self.target.builds.render(
+                device,
+                PipelineFamily::Debug,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs_terrain"),
+                        compilation_options: compilation_options.clone(),
+                        buffers: &instances,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(depth_stencil.clone()),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some("fs_terrain_debug"),
+                        compilation_options,
+                        targets: &color,
+                    }),
+                    multiview_mask: None,
+                    cache: self.target.builds.cache(),
+                },
+            )
+        };
+        [build("terrain replay", &constants), build("terrain replay holes", &holes_constants)]
     }
 
     /// The environment and foliage shaders' ambient constants, which terrain's take too.

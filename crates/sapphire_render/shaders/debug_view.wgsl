@@ -34,7 +34,10 @@
 //   this program doesn't include, so their codes are mirrored here): each surface pixel's region
 //   or the ramp rows it reads, flat but for silhouettes, creases and the borders between
 //   materials, and each outline pixel's the same, darker, or its width. Where no character is, the
-//   frame shows, dimmed.
+//   frame shows, dimmed. Terrain writes its values too (`fs_terrain_debug` in terrain_draw.wgsl, M6
+//   W13b), which the material IDs view shows: each pixel in its painted layer's color by index, the
+//   regions' colors, darker the steeper the ground, with dark diagonal stripes over the slope rule's
+//   share of it, and borders between layers darkened; the other two views show no terrain.
 // - The scale views (`fs_debug_levels`, `fs_debug_textures`, `fs_debug_culling`, `fs_debug_runs`,
 //   M5 X1): the main view's draws replayed with what it culled, each instance's pixels tagged by
 //   the level it drew at, its material's worst streamed texture, the views that drew it, or the
@@ -67,6 +70,14 @@ const DEBUG_DRAWN_SURFACE: f32 = 1.0;
 const DEBUG_DRAWN_LINE: f32 = 2.0;
 const DEBUG_TWO_BANDS: f32 = -1.0;
 const DEBUG_THREE_BANDS: f32 = -2.0;
+// Terrain's (`TERRAIN_DEBUG_DRAWN` in terrain_draw.wgsl, M6 W13b): its layer (y), its slope in degrees (z) and
+// the slope rule's share (w).
+const DEBUG_DRAWN_TERRAIN: f32 = 3.0;
+// How dark vertical ground reads in the material IDs view: level ground keeps its layer's color, a wall this
+// share of it.
+const DEBUG_SLOPE_SHADE: f32 = 0.5;
+// The slope rule's stripes' tone.
+const DEBUG_SLOPE_TONE: f32 = 0.12;
 // Ramp rows (`character_maps::ramp::ROWS`): the day rows of the material IDs, then their night
 // rows.
 const DEBUG_RAMP_ROWS: u32 = 16u;
@@ -297,8 +308,17 @@ fn debug_width_color(width: f32) -> vec3<f32> {
 }
 
 // Whether `next`, a neighbour's values, is another material's surface than `values`'.
+// On terrain, whether it's another layer.
 fn debug_other_material(values: vec4<f32>, next: vec4<f32>) -> bool {
-    return values.x == DEBUG_DRAWN_SURFACE && next.x == DEBUG_DRAWN_SURFACE && next.w != values.w;
+    let surfaces = values.x == DEBUG_DRAWN_SURFACE && next.x == DEBUG_DRAWN_SURFACE && next.w != values.w;
+    let terrain = values.x == DEBUG_DRAWN_TERRAIN && next.x == DEBUG_DRAWN_TERRAIN && next.y != values.y;
+    return surfaces || terrain;
+}
+
+// Whether `values` are an anime character's, a surface's or a line's: what the ramp-row and outline-width views
+// show.
+fn debug_character_drawn(values: vec4<f32>) -> bool {
+    return values.x > 0.0 && values.x < DEBUG_DRAWN_TERRAIN;
 }
 
 // How much of a character surface's flat color shows at `texel`, whose values are `values`: as
@@ -335,7 +355,12 @@ fn fs_debug_material_ids(in: DebugVaryings) -> @location(0) vec4<f32> {
     let values = textureLoad(view_values, texel, 0);
     let line = values.x == DEBUG_DRAWN_LINE;
     let shade = select(debug_surface_shade(texel, values), DEBUG_LINE_SHADE, line);
-    let tone = debug_region_color(u32(max(values.y, 0.0))) * shade;
+    var tone = debug_region_color(u32(max(values.y, 0.0))) * shade;
+    // Terrain (M6 W13b): its layer's color, darker the steeper, striped dark over the slope rule's share.
+    let slope = mix(1.0, DEBUG_SLOPE_SHADE, clamp(values.z / 90.0, 0.0, 1.0));
+    let stripe = fract((in.position.x + in.position.y) / DEBUG_STRIPES) < values.w;
+    let terrain = select(tone * slope, vec3<f32>(DEBUG_SLOPE_TONE) * shade, stripe);
+    tone = select(tone, terrain, values.x == DEBUG_DRAWN_TERRAIN);
     let cell = debug_region_color(u32(max(legend, 0)));
     return debug_values_color(legend, cell, values.x > 0.0, tone);
 }
@@ -356,7 +381,7 @@ fn fs_debug_ramp_rows(in: DebugVaryings) -> @location(0) vec4<f32> {
     let index = u32(max(legend, 0));
     let band = select(DEBUG_TWO_BANDS, DEBUG_THREE_BANDS, index > DEBUG_RAMP_ROWS);
     let cell = select(debug_band_tone(band), debug_row_color(index), index < DEBUG_RAMP_ROWS);
-    return debug_values_color(legend, cell, values.x > 0.0, tone);
+    return debug_values_color(legend, cell, debug_character_drawn(values), tone);
 }
 
 @fragment
@@ -369,7 +394,7 @@ fn fs_debug_outline_widths(in: DebugVaryings) -> @location(0) vec4<f32> {
     let surface = vec3<f32>(DEBUG_CHARACTER_TONE) * debug_surface_shade(texel, values);
     let tone = select(surface, debug_width_color(values.w), line);
     let cell = debug_width_color(f32(max(legend, 0)) + 0.5);
-    return debug_values_color(legend, cell, values.x > 0.0, tone);
+    return debug_values_color(legend, cell, debug_character_drawn(values), tone);
 }
 
 // The scale views (M5 X1): the main view's draws replayed unculled (`Walk::Unculled`), each

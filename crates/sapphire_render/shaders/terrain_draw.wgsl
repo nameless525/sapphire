@@ -323,6 +323,48 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     return vec4<f32>(fogged(color, in.world_position, 1.0), 1.0);
 }
 
+// What the material debug views read of terrain (`debug_view`'s `Replay::Values`, M6 W13b), `debug_view.wgsl`'s
+// `DEBUG_DRAWN_TERRAIN` in x: the layer weighing most in the control map's painting (y), before the slope rule and
+// by the layer table's index (not its texture's slot), as a footstep reads its layer
+// (`sapphire_zone::terrain::GroundLayers`: each corner's base and overlay by its bilinear weight and blend, no
+// noise, ties to the least index); the ground's slope in
+// degrees from level (z); and the slope rule's share of the ground there, 0 without a rule (w). Every debug
+// view's replay draws terrain through it, keeping the fragments the main pass keeps; only the values replay keeps
+// what it writes.
+const TERRAIN_DEBUG_DRAWN: f32 = 3.0;
+
+@fragment
+fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
+    if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
+        discard;
+    }
+    let n = safe_normalize(in.world_normal);
+    let square = terrain_square(in.world_position.xz);
+    // The painting alone, by layer.
+    let at = square.at;
+    let corner = array<f32, 4>((1.0 - at.x) * (1.0 - at.y), at.x * (1.0 - at.y), (1.0 - at.x) * at.y, at.x * at.y);
+    let last = max(terrain_draw.cells.y, 1u) - 1u;
+    var weights: array<f32, 8>;
+    for (var k = 0u; k < 4u; k++) {
+        let control = square.corners[k].y;
+        let blend = f32((control >> TERRAIN_BLEND_SHIFT) & 0xffu) / 255.0;
+        weights[min(control & TERRAIN_LAYER_MASK, last)] += corner[k] * (1.0 - blend);
+        weights[min((control >> TERRAIN_OVERLAY_SHIFT) & TERRAIN_LAYER_MASK, last)] += corner[k] * blend;
+    }
+    var layer = 0u;
+    for (var slot = 1u; slot < 8u; slot++) {
+        if weights[slot] > weights[layer] {
+            layer = slot;
+        }
+    }
+    var steep = 0.0;
+    if terrain_draw.look.modes.z != 0u {
+        let rule = terrain_draw.look.slope;
+        steep = 1.0 - smoothstep(rule.y, rule.x, n.y);
+    }
+    return vec4<f32>(TERRAIN_DEBUG_DRAWN, f32(layer), degrees(acos(clamp(n.y, -1.0, 1.0))), steep);
+}
+
 // The scene prepass (frame.wgsl's targets): depth, normals and velocity. Terrain doesn't move, so its last
 // drawn position is where it stands now, seen through the last frame's camera.
 fn terrain_prepass_varyings(vertex: TerrainVertex) -> ScenePrepassVaryings {

@@ -34,6 +34,15 @@
 //! constants); its 32-bit float depth is the main pass's precision where the device has
 //! `DEPTH32FLOAT_STENCIL8` (24-bit elsewhere).
 //!
+//! **Terrain** (M6 W13b) is no mesh draw, so each replay draws it first, before the meshes, through
+//! copies of its own pipelines (`Pipelines::terrain_replay`: its vertex stage and constants, a plain
+//! and a holes variant, through `fs_terrain_debug`), one kind a view (`Plan::terrain_replay`),
+//! built from what terrain's own pipelines are built from and made again when those are. It is an
+//! opaque surface that writes depth: the wireframe hides edges behind it and draws none of its
+//! own, overdraw counts what it keeps, the light lists and scale views take its depth (tagged with
+//! no list and no scale cell, since it is no instance), and the material views its values, which
+//! only material IDs shows (`debug_view.wgsl`).
+//!
 //! **Over the frame, after post.** Each view ends in one full-screen pass at the target's size
 //! (`shaders/debug_view.wgsl`) that reads what its replay gathered, texel by texel, and draws
 //! over the finished frame. **Decision: views bypass post rather than survive it.** Exposure,
@@ -166,7 +175,9 @@ use crate::renderer::{DrawThrough, MainDepth, MeshGroups, PrepassTargets, draw_m
 use crate::scene::DrawList;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
+use crate::terrain::{TerrainDraw, TerrainSettings};
 use crate::view_cull::{Verdict, ViewCull};
+use crate::warm_up::TerrainStamp;
 use crate::{CameraData, LOG_TARGET};
 
 /// A way to draw the frame other than as it looks (see the [module docs](self)).
@@ -842,6 +853,20 @@ impl Plan {
         }
     }
 
+    /// The kind of copy its replay draws terrain through (M6 W13b), an opaque surface that writes
+    /// depth wherever it keeps a fragment: the wireframe hides edges behind it (and draws none of
+    /// its own), overdraw counts what it keeps, the light lists and the scale views take its depth,
+    /// and the material views its values (its layer and slope, `fs_terrain_debug`).
+    fn terrain_replay(self) -> Replay {
+        match self {
+            Self::Wireframe => Replay::Hide,
+            Self::Overdraw => Replay::Count,
+            Self::ClusterLights => Replay::Depth,
+            Self::ObjectLights | Self::Levels | Self::Textures | Self::Culling | Self::Runs => Replay::Tag,
+            Self::MaterialIds | Self::RampRows | Self::OutlineWidths => Replay::Values,
+        }
+    }
+
     fn entry_point(self) -> &'static str {
         match self {
             Self::Wireframe => "fs_debug_wireframe",
@@ -938,6 +963,57 @@ impl ReplayPipelines {
     ) -> Option<&wgpu::RenderPipeline> {
         self.copies.get(&(format, MainPipeline::of(variant, set)?))
     }
+}
+
+/// Terrain's copies for the replays (M6 W13b, [`Pipelines::terrain_replay`]), per kind
+/// (`replay_index`), and what they were built from: copies built from another are made again.
+#[derive(Debug, Default)]
+struct TerrainReplays {
+    built: Option<(TerrainStamp, TerrainSettings)>,
+    copies: [Option<[wgpu::RenderPipeline; 2]>; 7],
+}
+
+impl TerrainReplays {
+    /// Copies terrain's pipelines for `target` from `source`, unless copied so already. Returns how
+    /// many it made.
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        target: &ReplayTarget,
+        pipelines: &Pipelines,
+        source: &TerrainSource<'_>,
+    ) -> u32 {
+        let from = (source.stamp.clone(), source.look);
+        if self.built.as_ref() != Some(&from) {
+            self.copies = Default::default();
+            self.built = Some(from);
+        }
+        let copy = &mut self.copies[replay_index(target.replay)];
+        if copy.is_some() {
+            return 0;
+        }
+        let module = shaders::module(device, Program::Terrain, source.sources);
+        let group = (source.group, &module);
+        let constants = (&source.stamp.1[..], &source.stamp.2[..]);
+        let built = pipelines.terrain_replay(device, source.layouts, group, constants, &source.look, target);
+        *copy = Some(built);
+        2
+    }
+
+    fn count(&self) -> u32 {
+        2 * self.copies.iter().flatten().count() as u32
+    }
+}
+
+/// What terrain's copies for the replays are built from (M6 W13b), from the renderer while it has
+/// terrain: its pipelines' group 2, the shader sources, the main pass's layouts, and what its own
+/// pipelines were built from (their stamp, `Renderer::terrain_stamp`, and its settings).
+pub(crate) struct TerrainSource<'a> {
+    pub group: &'a wgpu::BindGroupLayout,
+    pub sources: &'a ShaderSources,
+    pub layouts: &'a Layouts,
+    pub stamp: TerrainStamp,
+    pub look: TerrainSettings,
 }
 
 /// The wireframe's line indices: each triangle of the mesh pool's indices as its three edges,
@@ -1286,6 +1362,8 @@ pub(crate) struct DebugViews {
     pipelines: ViewPipelines,
     /// Copies of the main pass's pipelines, per kind (`replay_index`).
     replays: [ReplayPipelines; 7],
+    /// Terrain's copies, per kind (M6 W13b).
+    terrain: TerrainReplays,
     copies_made: u32,
     /// The wireframe's line indices, made with its first frame.
     lines: Option<LineIndices>,
@@ -1360,6 +1438,7 @@ impl DebugViews {
             layouts: ViewLayouts::new(device, layouts),
             pipelines: ViewPipelines::new(device, sources),
             replays: Default::default(),
+            terrain: TerrainReplays::default(),
             copies_made: 0,
             lines: None,
             index_end: 0,
@@ -1440,6 +1519,19 @@ impl DebugViews {
         }
     }
 
+    /// Readies the view [`Self::prepare`] readied to draw terrain (M6 W13b), while the renderer has
+    /// some: builds the copy of terrain's pipelines its replay draws it through from `source`,
+    /// unless built from it already.
+    pub(crate) fn prepare_terrain(&mut self, pipelines: &Pipelines, source: &TerrainSource<'_>) {
+        let Some(plan) = self.plan else { return };
+        let target = ReplayTarget {
+            replay: plan.terrain_replay(),
+            depth_format: self.depth_format,
+            stand_in: self.pipelines.module.clone(),
+        };
+        self.copies_made += self.terrain.prepare(&self.device, &target, pipelines, source);
+    }
+
     /// Whether the last prepared frame shows a scale view (M5 X1), which replays the main view's
     /// draws unculled: the frame compacts [`Walk::Unculled`] only then.
     pub(crate) fn walks_unculled(&self) -> bool {
@@ -1508,7 +1600,7 @@ impl DebugViews {
             view: self.shown,
             unsupported: self.unsupported,
             scale,
-            pipelines: self.pipelines.count() + copies as u32,
+            pipelines: self.pipelines.count() + copies as u32 + self.terrain.count(),
             copies_made: self.copies_made,
         }
     }
@@ -1625,7 +1717,9 @@ impl DebugViews {
         let (object_counts, capacity) = (&self.object_counts[..], self.list_capacity);
         let (slots, textures) = (&self.slots[..], &self.textures[..]);
         let view_bind_group = &self.view_bind_group;
-        let DebugFrame { draws, groups, index_buffer, cards, labels, main_depth, .. } = *frame;
+        let DebugFrame { draws, groups, index_buffer, cards, labels, main_depth, terrain, .. } = *frame;
+        let terrain_copies = self.terrain.copies[replay_index(plan.terrain_replay())].as_ref();
+        let terrain = terrain.zip(terrain_copies);
         pass.record(move |ctx| {
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: labels.then_some(REPLAY_PASS),
@@ -1665,6 +1759,15 @@ impl DebugViews {
             // changes neither their count nor their edges.
             let card_group = &groups.scene[SurfaceVariant::FOG_CARD.shading.scene_group()];
             let everything = |_| true;
+            // Terrain (M6 W13b) before the meshes, its pixels tagged `reference` where the replay
+            // tags: it binds its own index buffer, and the mesh pool's is bound again after it.
+            let draw_terrain = |pass: &mut wgpu::RenderPass<'_>, reference: u32| {
+                let Some((terrain, copies)) = terrain else { return };
+                pass.set_stencil_reference(reference);
+                pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
+                draws.counter.add(&terrain.draw(pass, copies));
+                pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            };
             match plan {
                 Plan::Overdraw => {
                     // The depth the frame's main pass took (M5 D10, `RenderStats::main_depth`).
@@ -1697,14 +1800,19 @@ impl DebugViews {
                         }
                     };
                     let cards = Some((card_group, cards));
+                    // Terrain counts as the opaque surface it is: what it keeps.
+                    draw_terrain(&mut pass, 0);
                     draw_main_pass(&mut pass, &through, &draws, groups, Some(&sky), cards, everything);
                 }
                 Plan::ClusterLights => {
+                    draw_terrain(&mut pass, 0);
                     draw_main_pass(&mut pass, &one(Replay::Depth), &draws, groups, None, None, everything);
                 }
                 Plan::Wireframe => {
                     let Some(lines) = lines else { return };
-                    // What hides edges first: the surfaces that write depth in the main pass.
+                    // What hides edges first: the surfaces that write depth in the main pass,
+                    // terrain among them, which draws no edges of its own.
+                    draw_terrain(&mut pass, 0);
                     draw_main_pass(&mut pass, &one(Replay::Hide), &draws, groups, None, None, everything);
                     // Then every surface's edges, a family at a time, each tagged with its tone.
                     let (edges, draws) = (one(Replay::Edges), MeshDraws { lines: true, ..draws });
@@ -1723,6 +1831,8 @@ impl DebugViews {
                     // One run of the draws per count, its instances' pixels tagged count + 1 (0 is
                     // no surface); each writes depth, so each pixel keeps the nearest surface's.
                     let through = one(Replay::Tag);
+                    // Terrain is no instance and walks no list of its own: tagged with none.
+                    draw_terrain(&mut pass, 1);
                     for count in 0..=capacity {
                         let tagged =
                             |pick: Pick| object_counts.get(pick.slot as usize).copied().unwrap_or(0) == count;
@@ -1736,6 +1846,9 @@ impl DebugViews {
                     // keeps the nearest surface's. The ordered draws skip no verdict either.
                     let (through, draws) =
                         (one(Replay::Tag), MeshDraws { walk: Walk::Unculled, view: None, ..draws });
+                    // Terrain is no instance the scale features act on: untagged, it only hides
+                    // what is behind it.
+                    draw_terrain(&mut pass, 0);
                     for tag in 1..=plan.tags() {
                         let tagged = |pick: Pick| scale_tag(plan, pick, slots, textures) == tag;
                         pass.set_stencil_reference(tag);
@@ -1747,6 +1860,8 @@ impl DebugViews {
                     // write depth, whatever their order in the main pass; then the characters,
                     // which write their values where the main pass draws them.
                     let values = one(Replay::Values);
+                    // Terrain with the other families, writing its layer and slope.
+                    draw_terrain(&mut pass, 0);
                     for characters in [false, true] {
                         let ours = |format, variant: SurfaceVariant, set| {
                             let character = matches!(variant.shading, Shading::Character(_));
@@ -1877,6 +1992,9 @@ pub(crate) struct DebugFrame<'f> {
     /// The depth the frame's main pass took ([`RenderStats::main_depth`](crate::RenderStats)), which
     /// the overdraw view's replay answers to.
     pub main_depth: MainDepth,
+    /// The zone's terrain, while the main view drew some (M6 W13b): its quarters as the main pass
+    /// drew them.
+    pub terrain: Option<&'f TerrainDraw>,
 }
 
 #[cfg(test)]
@@ -2324,5 +2442,22 @@ mod tests {
             assert!(writer.contains(constant) && reader.contains(constant), "{constant}");
         }
         assert!(writer.contains(&format!("const RAMP_ROWS: f32 = {:?};", ramp::ROWS as f32)));
+        // Terrain's, from `fs_terrain_debug` (M6 W13b), past the characters' codes.
+        let terrain = shaders::ShaderFile::TerrainDraw.compiled_in();
+        assert!(terrain.contains("const TERRAIN_DEBUG_DRAWN: f32 = 3.0;"));
+        assert!(reader.contains("const DEBUG_DRAWN_TERRAIN: f32 = 3.0;"));
+    }
+
+    #[test]
+    fn every_view_replays_terrain_through_one_of_its_own_kinds() {
+        // Terrain writes depth wherever it keeps a fragment, so it draws through a kind that writes depth and
+        // that the view's replay draws with: never the wireframe's edges or overdraw's invocations.
+        for plan in Plan::ALL {
+            let replay = plan.terrain_replay();
+            assert!(plan.replays().contains(&replay), "{plan:?}");
+            assert!(!matches!(replay, Replay::Edges | Replay::Invocations), "{plan:?}");
+        }
+        assert_eq!(Plan::Overdraw.terrain_replay(), Replay::Count);
+        assert_eq!(Plan::MaterialIds.terrain_replay(), Replay::Values);
     }
 }

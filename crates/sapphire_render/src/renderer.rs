@@ -34,7 +34,7 @@ use crate::counts::{Counted, FrameCounts, PassCounters, PassCounts, StateChanges
 use crate::coverage::{CoverageEstimate, CoverageInputs, CoverageViews, Footprint, TextureCoverageFrame};
 use crate::debug_draw::{self, DebugDraw, DebugDrawPassStats, DebugDrawUniforms};
 use crate::debug_view::{
-    CullPose, DebugFrame, DebugView, DebugViewStats, DebugViews, ScaleInputs, StreamedTops,
+    CullPose, DebugFrame, DebugView, DebugViewStats, DebugViews, ScaleInputs, StreamedTops, TerrainSource,
 };
 use crate::draw::{
     DrawRef, DrawRuns, DrawSet, MeshDraws, Pick, RunRecords, RunStats, Source, ViewLists, ViewTests, Walk,
@@ -4101,10 +4101,22 @@ impl Renderer {
             self.debug_views = Some(Box::new(views));
         }
         let main = (self.settings.light_path, self.meshes.index_end());
+        // Terrain's copies are built from what its own pipelines are built from this frame (M6 W13b).
+        let stamp = self.terrain_stamp();
+        let terrain = self.terrain.as_ref().map(|_| TerrainSource {
+            group: &self.terrain_layout,
+            sources: &self.shaders,
+            layouts: &self.layouts,
+            stamp,
+            look: self.settings.terrain,
+        });
         let views = self.debug_views.as_mut().expect("made above");
         let list = self.scene.draw_list();
         let scale = ScaleInputs { materials: self.materials.records(), tops: &self.texture_tops };
         views.prepare(self.debug_view, &self.pipelines, list, &self.lights, main, scale);
+        if let Some(terrain) = &terrain {
+            views.prepare_terrain(&self.pipelines, terrain);
+        }
     }
 
     /// Readies the frame's debug lines, making the pass's state with the first frame that has any.
@@ -5378,6 +5390,7 @@ impl Renderer {
                 cards: card_draws,
                 labels,
                 main_depth,
+                terrain: terrain.as_deref().filter(|_| terrain_drawn),
             };
             views.record(graph, frame);
         }

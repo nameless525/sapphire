@@ -796,6 +796,11 @@ pub(crate) struct Options {
     /// twos, and the dust's puffs in banded light. The arm of the kill line's probe that prices the terms against the
     /// sheets alone. `off`, the default, lays none.
     pub effect_terms: bool,
+    /// `--stateless on|off` (`dev` builds): `on` lays the shipped stateless motes (`drift_motes`) about the camera
+    /// in the world's own effects (M6 N8b, `Scene::set_stateless_motes`), a stated dev placement, so a walk whose
+    /// zone places none has stateless particles to draw: the `stateless` probe's on against off. `off`, the
+    /// default, lays none.
+    pub stateless_motes: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2375,6 +2380,19 @@ impl Options {
                     options.hold_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--stateless" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} lays stateless motes for the stateless path's measure, which only `dev` builds \
+                             take (`--features dev`)"
+                        ));
+                    }
+                    options.stateless_motes = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
@@ -6016,7 +6034,7 @@ mod tests {
     /// a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 27] = [
+        let flags: [&[&str]; 28] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6054,6 +6072,7 @@ mod tests {
                 "a.sreplay",
                 "--cues",
             ],
+            &["--stateless", "on"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6075,6 +6094,7 @@ mod tests {
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
+                && !plain.stateless_motes
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6106,7 +6126,8 @@ mod tests {
                 + usize::from(options.terrain != ZoneGround::Terrain)
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
-                + usize::from(options.effect_terms);
+                + usize::from(options.effect_terms)
+                + usize::from(options.stateless_motes);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

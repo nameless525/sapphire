@@ -260,12 +260,13 @@ impl EffectPlayer {
         frame.stats = *stats;
     }
 
-    /// Whether its library plays effect meshes, decals or bends: what a scene declares for it, whichever of the
-    /// library's effects it shows, so picking another builds nothing. Sheets (N4b) aren't drawn yet: once they
-    /// are, a library's sheets are declared here too, or a picked effect's sheet arrives on a frame.
-    pub(crate) fn declares(&self) -> (bool, bool, bool) {
+    /// Whether its library plays effect meshes, decals, bends or stateless particles (M6 N8b): what a scene
+    /// declares for it, whichever of the library's effects it shows, so picking another builds nothing. Sheets
+    /// (N4b) aren't drawn yet: once they are, a library's sheets are declared here too, or a picked effect's sheet
+    /// arrives on a frame.
+    pub(crate) fn declares(&self) -> (bool, bool, bool, bool) {
         let library = &self.shown.library;
-        (library.has_meshes(), library.has_decals(), library.has_distortion())
+        (library.has_meshes(), library.has_decals(), library.has_distortion(), library.has_stateless())
     }
 }
 

@@ -725,6 +725,7 @@ pub(crate) struct EffectPipelines {
     meshes: bool,
     decals: bool,
     distortion: bool,
+    stateless: bool,
 }
 
 impl EffectPipelines {
@@ -748,6 +749,7 @@ impl EffectPipelines {
             meshes: all.meshes || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color),
             decals: all.decals || !effect.decals.is_empty(),
             distortion: all.distortion || effect.meshes.iter().any(|layer| layer.distortion.is_some()),
+            stateless: all.stateless || effect.emitters.iter().any(sapphire_vfx::EmitterDesc::is_stateless),
         })
     }
 
@@ -757,6 +759,7 @@ impl EffectPipelines {
         inventory.effect_meshes |= self.meshes;
         inventory.decals |= self.decals;
         inventory.distortion |= self.distortion;
+        inventory.stateless_effects |= self.stateless;
     }
 }
 

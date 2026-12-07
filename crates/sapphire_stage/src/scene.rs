@@ -743,6 +743,15 @@ pub struct Scene {
     precipitation_on: bool,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
+    /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
+    /// camera (`--stateless on`, M6 N8b), and the handles of the copies playing: as many as fill the tier's
+    /// stateless particles ([`Self::follow_render_settings`]), started again whenever they aren't (a tier's
+    /// change ends them). A stated dev placement for the measure, never a zone's.
+    stateless_motes: bool,
+    motes: Vec<sapphire_vfx::EffectHandle>,
+    /// The tier's stateless particles drawn at most (M6 N8b), from the renderer's settings: what the motes' arm
+    /// fills. Zero until a stage follows them, when the arm lays one copy.
+    stateless_particles: u32,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -948,6 +957,9 @@ impl Scene {
             world_effects_on: true,
             precipitation_on: true,
             shelter: shelter::ShelterWindow::default(),
+            stateless_motes: false,
+            motes: Vec::new(),
+            stateless_particles: 0,
             weather_audio: WeatherAudio::default(),
             lightning: Box::default(),
             ambience_air: (0.0, 0.0, 0.0),
@@ -1601,6 +1613,7 @@ impl Scene {
     /// takes as many as it holds (8).
     pub fn follow_render_settings(&mut self, settings: &RenderSettings) {
         self.wind_volumes.cap = settings.wind.cpu_volumes as usize;
+        self.stateless_particles = settings.stateless_particles;
     }
 
     /// Places the courtyard's arcade (`--probes`), drawing `mesh`, where its probe grid was baked
@@ -3109,6 +3122,9 @@ impl Scene {
         let seconds = world.resource::<WorldClock>().0.last_delta().as_secs_f32();
         let hour = world.resource::<TimeOfDay>().clock().hours(1.0);
         self.world_effects.set_hour(hour);
+        if self.stateless_motes {
+            self.lay_motes();
+        }
         self.world_effects.step(seconds);
     }
 
@@ -3147,6 +3163,30 @@ impl Scene {
         self.lightning.strike(strike);
     }
 
+    /// Keeps the motes' arm's copies of `drift_motes` playing (M6 N8b): ceil(the tier's stateless particles / a
+    /// copy's slots), at least one and within the world's `max_stateless` (6, 12, 30 and 45 copies of 540 up the
+    /// tiers), so the tier's particles are all drawn, under a copy's slots left out (240 on Mobile-Low). Allocates
+    /// nothing once its handles have held as many.
+    fn lay_motes(&mut self) {
+        let effects = &mut self.world_effects;
+        let Some(id) = effects.find("drift_motes") else { return };
+        let slots: u32 = effects.library().effect(id).map_or(0, |effect| {
+            effect
+                .emitters
+                .iter()
+                .filter_map(sapphire_vfx::EmitterDesc::stateless)
+                .map(|motes| motes.slots())
+                .sum()
+        });
+        let copies =
+            self.stateless_particles.div_ceil(slots.max(1)).min(effects.budget().max_stateless).max(1);
+        self.motes.retain(|&motes| effects.is_playing(motes));
+        while self.motes.len() < copies as usize {
+            let Some(motes) = effects.spawn(id, sapphire_vfx::Placement::default()) else { break };
+            self.motes.push(motes);
+        }
+    }
+
     /// The world's own effects (M6 N9): what a system playing an effect in the world spawns it in
     /// ([`WorldEffects::spawn`], its effects found by [`WorldEffects::find`]), on the world's clock.
     pub fn world_effects_mut(&mut self) -> &mut WorldEffects {
@@ -3177,6 +3217,19 @@ impl Scene {
         self.precipitation_on && self.weather_system.may_precipitate()
     }
 
+    /// Lays the shipped stateless motes about the camera in the world's own effects, or stops them (M6 N8b, a dev
+    /// sandbox's `--stateless on`): the stateless path's measure on a walk whose zone places none. Declared with the
+    /// scene's pipelines while on.
+    #[doc(hidden)]
+    pub fn set_stateless_motes(&mut self, on: bool) {
+        self.stateless_motes = on;
+        if !on {
+            for motes in self.motes.drain(..) {
+                self.world_effects.stop(motes);
+            }
+        }
+    }
+
     /// What this scene and `show` may draw through that no pack's table can say (M3 K1): the post variants of the
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
@@ -3187,7 +3240,7 @@ impl Scene {
         let demo = self.debug_draw_demo.is_some();
         #[cfg(not(feature = "samples"))]
         let demo = false;
-        let effect = self.effect.as_ref().map_or((false, false, false), EffectPlayer::declares);
+        let effect = self.effect.as_ref().map_or((false, false, false, false), EffectPlayer::declares);
         let mut inventory = PipelineInventory {
             post: self.effect_variants(),
             effects: self.vfx.is_some() || self.effect.is_some(),
@@ -3197,6 +3250,9 @@ impl Scene {
             effect_sheets: self.vfx.as_deref().is_some_and(VfxPlayer::has_sheets),
             effect_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
+            stateless_effects: self.vfx.as_deref().is_some_and(VfxPlayer::has_stateless)
+                || effect.3
+                || self.stateless_motes,
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,
             focus: self.focus.is_some_and(|focus| focus.drawn()),
@@ -3286,15 +3342,19 @@ impl Scene {
                 .get_mut(self.ecs.world_mut())
                 .expect("the scene inserts what a frame starts from");
             let packet = extract.begin();
+            // A wrapping stateless emitter's box follows the eye (M6 N8b): its motes are always about the camera.
+            let eye = camera.eye();
             if let Some(effect) = effect {
                 effect.copy_into(&mut packet.vfx);
             } else if let Some(vfx) = vfx {
+                vfx.set_wrap_center(eye);
                 vfx.write(&mut packet.vfx, alpha);
             }
             show.write_effects(&mut packet.vfx, alpha);
             // The world's own after combat's, each culled by its own bounds, and then what the show's settings
             // take out of both (M6 N9).
             if let Some(world_effects) = world_effects {
+                world_effects.set_wrap_center(eye);
                 world_effects.append_frame(&mut packet.vfx, alpha);
             }
             show.filter_effects(&mut packet.vfx);

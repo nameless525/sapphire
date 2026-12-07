@@ -1749,6 +1749,7 @@ mod tests {
                                 || arg == "--water"
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
+                                || arg.starts_with("--stateless")
                         };
                         if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
                             continue;

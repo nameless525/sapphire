@@ -686,6 +686,14 @@ impl EffectLibrary {
         self.effects.iter().flat_map(|effect| &effect.emitters).any(|emitter| emitter.sheet.is_some())
     }
 
+    /// Whether any of its emitters takes the stateless path (M6 N8a): what a scene declares so the renderer builds
+    /// the stateless particles' pipeline ahead (M6 N8b), and with [`Self::has_sheets`] its sheet variant; none of it
+    /// otherwise.
+    #[must_use]
+    pub fn has_stateless(&self) -> bool {
+        self.effects.iter().flat_map(|effect| &effect.emitters).any(EmitterDesc::is_stateless)
+    }
+
     /// Names `sheet` on emitter `emitter` of effect `effect`, or none, saying whether it has one there: a sheet
     /// changes only what its quads show, so the library stays valid. What a tool laying sheets over a library
     /// calls (the sandbox's `--effect-sheets on`, M6 N4b); a world playing the library takes it again by
@@ -1189,7 +1197,8 @@ mod tests {
                 "charge_gather",
                 "spark_burst",
                 "debris_splash",
-                "lightning_bolt"
+                "lightning_bolt",
+                "drift_motes"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

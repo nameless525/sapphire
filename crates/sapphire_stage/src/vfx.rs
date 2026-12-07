@@ -111,10 +111,13 @@ pub enum VfxShow {
     /// The dust's puffs in banded light (M6 N5, [`lay_banded_dust`]): the `dust` show, each puff taking the key light
     /// in painted bands, with a rim when the light is behind it.
     BandedDust,
+    /// Motes drifting in the air about the camera on the stateless path (M6 N8b): the shipped `drift_motes`, its
+    /// box following the eye.
+    Stateless,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -135,6 +138,7 @@ impl VfxShow {
         Self::Events,
         Self::Sheets,
         Self::BandedDust,
+        Self::Stateless,
     ];
 
     pub fn name(self) -> &'static str {
@@ -159,6 +163,7 @@ impl VfxShow {
             Self::Events => "events",
             Self::Sheets => "sheets",
             Self::BandedDust => "banded-dust",
+            Self::Stateless => "stateless",
         }
     }
 
@@ -289,6 +294,8 @@ pub(crate) struct VfxPlayer {
     forces: Option<[EffectId; 3]>,
     /// The bursting sparks and the splashing debris, for the `events` show (M6 N3).
     events: Option<[EffectId; 2]>,
+    /// The drifting motes, for the `stateless` show (M6 N8b).
+    motes: Option<EffectId>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
@@ -346,6 +353,7 @@ impl VfxPlayer {
             | VfxShow::DistortFull
             | VfxShow::Forces
             | VfxShow::Events
+            | VfxShow::Stateless
             // Played as the duel, with its sheets laid, and as the dust, banded.
             | VfxShow::Sheets
             | VfxShow::BandedDust => None,
@@ -361,6 +369,7 @@ impl VfxPlayer {
         let forces = (show == VfxShow::Forces)
             .then(|| [effect("ember_drift"), effect("spark_bounce"), effect("charge_gather")]);
         let events = (show == VfxShow::Events).then(|| [effect("spark_burst"), effect("debris_splash")]);
+        let motes = (show == VfxShow::Stateless).then(|| effect("drift_motes"));
         let shown_count = match show {
             VfxShow::DecalOne | VfxShow::DistortOne => 1,
             VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
@@ -380,6 +389,7 @@ impl VfxPlayer {
             landing,
             forces,
             events,
+            motes,
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
@@ -427,6 +437,17 @@ impl VfxPlayer {
     /// Whether its quads may take banded light: what the scene declares (M6 N5).
     pub(crate) fn has_banded(&self) -> bool {
         self.world.library().has_banded()
+    }
+
+    /// Whether its show plays stateless particles: what the scene declares (M6 N8b).
+    pub(crate) fn has_stateless(&self) -> bool {
+        self.motes.is_some()
+    }
+
+    /// Where its wrapping stateless emitters' boxes are centred from the next frame written: the eye (M6 N8b,
+    /// `VfxWorld::set_wrap_center`).
+    pub(crate) fn set_wrap_center(&mut self, center: Vec3) {
+        self.world.set_wrap_center(center);
     }
 
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
@@ -523,6 +544,12 @@ impl VfxPlayer {
             }
             VfxShow::Events if world_step > 0.0 && self.world_ticks == 0 => {
                 self.start_the_events();
+                None
+            }
+            VfxShow::Stateless if world_step > 0.0 && self.world_ticks == 0 => {
+                if let Some(motes) = self.motes {
+                    self.world.spawn(motes, OwnerId::WORLD, Placement::default());
+                }
                 None
             }
             _ => None,
@@ -696,7 +723,8 @@ impl VfxPlayer {
             | VfxShow::Forces
             | VfxShow::Events
             | VfxShow::Sheets
-            | VfxShow::BandedDust => {}
+            | VfxShow::BandedDust
+            | VfxShow::Stateless => {}
         }
     }
 

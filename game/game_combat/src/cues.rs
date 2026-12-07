@@ -369,6 +369,12 @@ impl CueShow {
         self.world.library().has_banded()
     }
 
+    /// Whether its effects have stateless emitters (M6 N8b): what the fight declares, as it does meshes. The shipped
+    /// library's `drift_motes` is one, which no cue fires: the declaration is what the library could play.
+    pub(crate) fn has_stateless(&self) -> bool {
+        self.world.library().has_stateless()
+    }
+
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
     pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
         self.world.set_sheets(sheets);

@@ -235,6 +235,16 @@ pub(crate) struct Counted {
     /// A zone's terrain (M6 W13a, `RenderStats::terrain`): the main view's patches by level, the shadow cascades'
     /// patches, and its pages resident and uploaded this frame, a quarter counting as a patch. Zero without one.
     pub terrain: TerrainStats,
+    /// The stateless particles (M6 N8b, `VfxRenderStats::stateless_*`): instances the effects worlds wrote, the
+    /// view test culled, drew and the cap left out; the slots drawn and left out; their draws and bytes.
+    pub stateless_written: u32,
+    pub stateless_culled: u32,
+    pub stateless_instances: u32,
+    pub stateless_left_out: u32,
+    pub stateless_particles: u32,
+    pub stateless_particles_left_out: u32,
+    pub stateless_draws: u32,
+    pub stateless_bytes: u64,
     /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
     /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
     pub world_effects: u32,
@@ -460,6 +470,14 @@ impl Counted {
             water_pixels: render.water.bound_pixels,
             water_info_bytes: render.water.info_bytes,
             terrain: TerrainStats { quadtree_us: 0, ..render.terrain },
+            stateless_written: render.vfx.stateless_written,
+            stateless_culled: render.vfx.stateless_culled,
+            stateless_instances: render.vfx.stateless_instances,
+            stateless_left_out: render.vfx.stateless_left_out,
+            stateless_particles: render.vfx.stateless_particles,
+            stateless_particles_left_out: render.vfx.stateless_particles_left_out,
+            stateless_draws: render.vfx.stateless_draws,
+            stateless_bytes: render.vfx.stateless_bytes,
             draw_list_builds: render.draw_list_builds,
             draw_list_patches: render.draw_list_patches,
             draw_records: render.draw_records_written,
@@ -639,9 +657,10 @@ const GROUPS: [&str; 21] = [
 /// and the main view's switches, M5 D4), the state the mesh passes changed, the instanced runs,
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
-/// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
-/// world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's terrain's (M6 W13a).
-pub(crate) static COUNT_ROWS: [CountRow; 224] = [
+/// the effects' pixels (M6 B5) and stateless particles (M6 N8b), the ragdolls' (M6 A10), powered reactions'
+/// among them (M6 A12), the far world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's
+/// terrain's (M6 W13a).
+pub(crate) static COUNT_ROWS: [CountRow; 232] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -868,6 +887,17 @@ pub(crate) static COUNT_ROWS: [CountRow; 224] = [
     // `--effect-terms on` lays over the sheets' map.
     row(EFFECTS, "stepped sprites", |c| u64::from(c.stepped_sprites)),
     row(EFFECTS, "banded sprites", |c| u64::from(c.banded_sprites)),
+    // The stateless particles (M6 N8b): instances written, culled with their effect, drawn and left out by the
+    // tier's particles; the slots the one draw covers and those the cap left out (N8's kill line reads them beside
+    // the effects' pass); the draws, one a frame with any; and the bytes they upload.
+    row(EFFECTS, "stateless written", |c| u64::from(c.stateless_written)),
+    row(EFFECTS, "stateless culled", |c| u64::from(c.stateless_culled)),
+    row(EFFECTS, "stateless instances", |c| u64::from(c.stateless_instances)),
+    row(EFFECTS, "stateless left out", |c| u64::from(c.stateless_left_out)),
+    row(EFFECTS, "stateless particles", |c| u64::from(c.stateless_particles)),
+    row(EFFECTS, "stateless particles left out", |c| u64::from(c.stateless_particles_left_out)),
+    row(EFFECTS, "stateless draws", |c| u64::from(c.stateless_draws)),
+    row(EFFECTS, "stateless bytes", |c| c.stateless_bytes),
     // The world's own effects (M6 N9): those playing, the zone's placed ones whose places are in, and those started
     // and stopped by their residency or their hours a frame.
     row(EFFECTS, "world effects", |c| u64::from(c.world_effects)),

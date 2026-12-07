@@ -2190,24 +2190,28 @@
                 ticks: 120,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+                ci_seconds: (lavapipe: 17.3, warp: 47.4),
             ),
             (
                 name: "vfx-sheets-desktop-low",
                 ticks: 120,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+                ci_seconds: (lavapipe: 10.1, warp: 39.6),
             ),
             (
                 name: "vfx-sheets-mobile-high",
                 ticks: 120,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "mobile-high", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+                ci_seconds: (lavapipe: 14.8, warp: 37.9),
             ),
             (
                 name: "vfx-sheets-mobile-low",
                 ticks: 120,
                 args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+                ci_seconds: (lavapipe: 14.8, warp: 35.8),
             ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
             // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a

@@ -1418,3 +1418,67 @@ fn image_statistics_reuse_only_exact_successful_import_local_scalars() {
     assert!(images.mean_color(usize::MAX).is_err());
     assert_eq!(stats.colors.borrow().len(), 3);
 }
+
+/// A sidecar's expressions (M6 A21) join the file's own as custom expressions, binding the mesh's slots by
+/// name; a slot, override or colour VRM 1.0 doesn't name is refused naming the expression, and the rig's own
+/// checks hold what's added.
+#[test]
+fn a_sidecars_expressions_bind_slots_by_name() {
+    let RigImport { mut rig, slots, .. } =
+        import_rig_with_slots(&samples::vrm1().to_glb(), Some(VrmVersion::V1)).expect("the sample's rig");
+    let own = rig.expressions.len();
+    let (first, last) = (slots[0].clone(), slots[slots.len() - 1].clone());
+    let swap = SidecarExpression {
+        name: "starEyes".to_owned(),
+        binary: true,
+        override_blink: "block".to_owned(),
+        texture_transforms: vec![SidecarTransformBind {
+            material: first,
+            scale: [0.5; 2],
+            offset: [0.5, 0.0],
+        }],
+        ..SidecarExpression::default()
+    };
+    let blush = SidecarExpression {
+        name: "blush".to_owned(),
+        material_colors: vec![SidecarColorBind {
+            material: last,
+            color: "color".to_owned(),
+            value: [1.0, 0.8, 0.8, 1.0],
+        }],
+        ..SidecarExpression::default()
+    };
+    add_expressions(&mut rig, &slots, &[swap.clone(), blush.clone()]).unwrap();
+    let [star, rose] = &rig.expressions[own..] else { panic!("two added") };
+    assert_eq!((star.name.as_str(), star.preset, star.binary), ("starEyes", None, true));
+    assert_eq!(star.override_blink, ExpressionOverride::Block);
+    assert_eq!(star.override_mouth, ExpressionOverride::None);
+    assert_eq!(star.texture_transforms[0].slot, 0);
+    assert_eq!(rose.material_colors[0].slot as usize, slots.len() - 1);
+    assert_eq!(rose.material_colors[0].color, MaterialColor::Base);
+    CharacterRig::read(&rig.to_cooked().unwrap()).expect("the rig's own checks hold");
+
+    let refused = |expression: SidecarExpression| {
+        let mut rig = rig.clone();
+        add_expressions(&mut rig, &slots, &[expression]).unwrap_err().to_string()
+    };
+    let nowhere = SidecarExpression {
+        texture_transforms: vec![SidecarTransformBind {
+            material: "Nowhere".to_owned(),
+            ..swap.texture_transforms[0].clone()
+        }],
+        ..swap.clone()
+    };
+    let message = refused(nowhere);
+    assert!(message.contains("\"starEyes\"") && message.contains("\"Nowhere\""), "{message}");
+    let message = refused(SidecarExpression { override_blink: "sometimes".to_owned(), ..swap });
+    assert!(message.contains("override_blink"), "{message}");
+    let pale = SidecarExpression {
+        material_colors: vec![SidecarColorBind {
+            color: "paleColor".to_owned(),
+            ..blush.material_colors[0].clone()
+        }],
+        ..blush
+    };
+    assert!(refused(pale).contains("\"paleColor\""));
+}

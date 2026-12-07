@@ -43,6 +43,12 @@
 //! checked: a file that no longer matches it (a 0.x file re-exported as 1.0) fails to import
 //! until the note is corrected, because its materials and rig then come out differently.
 //!
+//! `expressions: [(name: "starEyes", binary: true, texture_transforms: [(material: "EyeIris_00_EYE",
+//! scale: (0.5, 0.5), offset: (0.5, 0.0))])]`, written only when set, adds custom expressions to the
+//! file's own (M6 A21, [`SidecarExpression`]): what a model needs that its VRM lacks, kept beside it so
+//! the file's bytes stay as their author wrote them. They bind materials by slot name and say what a
+//! VRM 1.0 custom expression says, in its names (`"block"`, `"color"`), and the rig cook adds them.
+//!
 //! `joints: (desktop: None, mobile: Some(140))`, written only when set, caps the joints a cook keeps
 //! (M6 C8): the cook cuts the deepest spring-chain joints from the mesh, the skeleton and the rig alike
 //! ([`crate::skeleton`]), so a character over the phones' row of spec §3.4 meets it on their cook.
@@ -65,7 +71,10 @@ use gltf::texture::WrappingMode;
 use gltf::{Document, Gltf};
 use sapphire_assets::material::{EyeLayer, EyeShading, HighlightMotion, IrisShape, RegionGi, ThroughHair};
 use sapphire_assets::mesh::VERTEX_COLOR_NEUTRAL;
-use sapphire_assets::rig::{CharacterRig, RIG_EXTENSION};
+use sapphire_assets::rig::{
+    CharacterRig, Expression, ExpressionOverride, MaterialColor, MaterialColorBind, RIG_EXTENSION,
+    TextureTransformBind,
+};
 use sapphire_assets::skeleton::Joint;
 use sapphire_reflect::Versioned;
 use serde::de::DeserializeOwned;
@@ -157,6 +166,120 @@ pub struct VrmSettings {
     /// the count fits. Written out only when a cook has one, so other sidecars key as they did.
     #[serde(skip_serializing_if = "JointCap::is_none")]
     pub joints: JointCap,
+    /// Custom expressions the rig gains beside the file's own (M6 A21; see the [module docs](self)).
+    /// Written out only when there are some, so other sidecars key as they did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<SidecarExpression>,
+}
+
+/// A custom expression a VRM's sidecar adds (M6 A21): VRM 1.0's custom expression, binding
+/// materials by the mesh's slot names. Overrides and colors take VRM 1.0's names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SidecarExpression {
+    /// Unique among the rig's expressions, and no preset's name.
+    pub name: String,
+    /// The weight snaps to 0 or 1 (at 0.5).
+    pub binary: bool,
+    /// `"none"` (or empty), `"block"` or `"blend"`, as VRM 1.0's `overrideBlink`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub override_blink: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub override_look_at: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub override_mouth: String,
+    pub material_colors: Vec<SidecarColorBind>,
+    pub texture_transforms: Vec<SidecarTransformBind>,
+}
+
+/// A material color a sidecar expression sets: VRM 1.0's `materialColorBinds`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SidecarColorBind {
+    /// The mesh's material slot, by name (the sidecar's `materials` keys).
+    pub material: String,
+    /// VRM 1.0's name: `"color"`, `"emissionColor"`, `"shadeColor"`, `"matcapColor"`,
+    /// `"rimColor"` or `"outlineColor"`.
+    pub color: String,
+    /// Linear RGBA at full weight.
+    pub value: [f32; 4],
+}
+
+/// A texture transform a sidecar expression sets: VRM 1.0's `textureTransformBinds`, `uv × scale +
+/// offset` in glTF's UV space.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SidecarTransformBind {
+    pub material: String,
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+/// Adds a sidecar's expressions to `rig` ([`VrmSettings::expressions`]), binding by `slots`, the
+/// names of the mesh's material slots ([`RigImport::slots`]). A name no slot has, or an override or
+/// color VRM 1.0 doesn't name, is an error naming the expression; the rig's own checks then hold the
+/// rest (unique names, the slots bound together).
+pub fn add_expressions(
+    rig: &mut CharacterRig,
+    slots: &[String],
+    expressions: &[SidecarExpression],
+) -> Result<(), VrmImportError> {
+    for expression in expressions {
+        let what = || format!("the sidecar's expression {:?}", expression.name);
+        let slot = |material: &str| {
+            slots.iter().position(|name| name == material).map(|slot| slot as u32).ok_or_else(|| {
+                VrmImportError::reference(
+                    what(),
+                    format!("binds material {material:?}, which no slot of the mesh is"),
+                )
+            })
+        };
+        let override_of = |field: &str, text: &str| match text {
+            "" => Ok(ExpressionOverride::None),
+            text => ExpressionOverride::from_name(text).ok_or_else(|| {
+                VrmImportError::reference(
+                    what(),
+                    format!("{field} {text:?} isn't \"none\", \"block\" or \"blend\""),
+                )
+            }),
+        };
+        let material_colors = expression
+            .material_colors
+            .iter()
+            .map(|bind| {
+                let color = MaterialColor::from_name(&bind.color).ok_or_else(|| {
+                    VrmImportError::reference(
+                        what(),
+                        format!("binds color {:?}, which VRM 1.0 doesn't name", bind.color),
+                    )
+                })?;
+                Ok(MaterialColorBind { slot: slot(&bind.material)?, color, value: bind.value })
+            })
+            .collect::<Result<_, VrmImportError>>()?;
+        let texture_transforms = expression
+            .texture_transforms
+            .iter()
+            .map(|bind| {
+                Ok(TextureTransformBind {
+                    slot: slot(&bind.material)?,
+                    scale: bind.scale,
+                    offset: bind.offset,
+                })
+            })
+            .collect::<Result<_, VrmImportError>>()?;
+        rig.expressions.push(Expression {
+            name: expression.name.clone(),
+            preset: None,
+            binary: expression.binary,
+            override_blink: override_of("override_blink", &expression.override_blink)?,
+            override_look_at: override_of("override_look_at", &expression.override_look_at)?,
+            override_mouth: override_of("override_mouth", &expression.override_mouth)?,
+            morph_targets: Vec::new(),
+            material_colors,
+            texture_transforms,
+        });
+    }
+    Ok(())
 }
 
 /// Errors from importing a VRM file.

@@ -3619,6 +3619,8 @@ fn cook_source(
             let _held = assets.memory.hold(mesh_memory(path, bytes, settings));
             let vrm::RigImport { mut rig, slots, mut joints } =
                 vrm::import_rig_with_slots(bytes, vrm_settings.version).map_err(vrm_error(path))?;
+            // The sidecar's expressions (M6 A21), by the file's own slots, before a merge renumbers them.
+            vrm::add_expressions(&mut rig, &slots, &vrm_settings.expressions).map_err(vrm_error(path))?;
             // The mobile cook's skeleton cut (M6 C8), as the mesh's and the skeleton's import makes it.
             skeleton::cut(&mut joints, None, &mut rig, vrm_settings.joints, cook)
                 .map_err(skeleton_error(path))?;
@@ -5800,9 +5802,12 @@ fn cook_mesh_with_bytes(
     let importer = match ImportSettings::for_source(source) {
         Some(ImportSettings::Gltf(_)) => ImportSettings::Gltf(settings.clone()),
         Some(ImportSettings::Fbx(_)) => ImportSettings::Fbx(settings.clone()),
-        Some(ImportSettings::Vrm(_)) => {
-            ImportSettings::Vrm(VrmSettings { mesh: settings.clone(), version: None, joints: JointCap::NONE })
-        }
+        Some(ImportSettings::Vrm(_)) => ImportSettings::Vrm(VrmSettings {
+            mesh: settings.clone(),
+            version: None,
+            joints: JointCap::NONE,
+            expressions: Vec::new(),
+        }),
         Some(ImportSettings::Assembly(_)) => ImportSettings::Assembly(settings.clone()),
         _ => return Err(CookError::UnsupportedSource { path: source.to_owned() }),
     };

@@ -1,0 +1,306 @@
+//! The world's own effects (M6 N9, spec §5.16's "two worlds"): a second [`VfxWorld`], apart from combat's, playing
+//! on [`OwnerId::WORLD`]'s clock within a budget of its own ([`world_budget`]), so a character's hitstop holds
+//! combat's sparks and never a brazier's embers.
+//!
+//! # What plays here
+//!
+//! - **A zone's placed effects** (`sapphire_zone::effects`): the streamer places each with its cell
+//!   ([`CellHost::place_effect`](crate::streaming::CellHost::place_effect)), which comes here as
+//!   [`WorldEffects::place`], and takes it away as the cell goes ([`WorldEffects::release`]), which stops it: what it
+//!   has already put out plays out. It starts at the first step after its placement that its hours hold (so a
+//!   capture that draws every frame after its steps shows none). A looped one starts again each time it ends while
+//!   its place is active; one that isn't plays once each time its place comes in. One with a window of hours starts
+//!   only inside it and is stopped as it closes, by the hour the caller gives ([`WorldEffects::set_hour`]).
+//! - **What other systems start in the world** ([`WorldEffects::spawn`]): a lightning bolt, a splash where something
+//!   meets water, spray off a fall, leaves, motes, breath. Each is an effect of the world's library by its
+//!   [`EffectId`] ([`WorldEffects::find`] looks one up by name), at a [`Placement`] in the world, on the world's
+//!   clock, ended by its own course or by [`WorldEffects::stop`].
+//!
+//! # One frame from two worlds
+//!
+//! Combat's world writes the frame's effects first and this world appends its own after them
+//! ([`WorldEffects::append_frame`], [`VfxWorld::append_frame`]): its bounds after combat's and each thing it writes
+//! owned by its own bound's place, so the renderer's view test (M6 E1) culls each world's effects as it would that
+//! world's alone. A frame with no world effects is left exactly as combat wrote it.
+//!
+//! # Presentation only
+//!
+//! Nothing here runs in the simulation or reads it, and no replay's checksum or zone's digest moves with it.
+//! [`WorldEffects::step`] allocates nothing.
+
+use sapphire_look::{VfxFrame, VfxStats};
+use sapphire_math::{Mat4, Quat, Vec3};
+use sapphire_render::quality::TierId;
+use sapphire_time::Stopwatch;
+use sapphire_vfx::{
+    EffectHandle, EffectId, EffectLibrary, OwnerId, OwnerSteps, Placement, VfxBudget, VfxWorld, WindSample,
+};
+use sapphire_zone::{ArchivedCookedEffect, Hours};
+
+const LOG_TARGET: &str = "sapphire_world::effects";
+
+/// What the world's random streams start from: two stages placing the same effects in the same order draw the
+/// same particles, as a golden image needs.
+const WORLD_SEED: u64 = 0x776F_726C_6421;
+
+/// The world's row of a quality tier: N0's proposed world limits ([`VfxBudget::WORLD_DESKTOP_HIGH`] and the rest).
+#[must_use]
+pub fn world_budget(tier: TierId) -> VfxBudget {
+    match tier {
+        TierId::DesktopHigh => VfxBudget::WORLD_DESKTOP_HIGH,
+        TierId::DesktopLow => VfxBudget::WORLD_DESKTOP_LOW,
+        TierId::MobileHigh => VfxBudget::WORLD_MOBILE_HIGH,
+        TierId::MobileLow => VfxBudget::WORLD_MOBILE_LOW,
+    }
+}
+
+/// What the world's effects hold and did (rule R9).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorldEffectStats {
+    /// Placed effects whose places are active.
+    pub resident: u32,
+    /// Placed effects started, and stopped by their place going or their hours closing, since the last frame
+    /// written ([`WorldEffects::append_frame`]).
+    pub spawned: u32,
+    pub stopped: u32,
+    /// The same, since it began.
+    pub total_spawned: u64,
+    pub total_stopped: u64,
+    /// Placed effects naming an effect the world's library hasn't, which play nothing: those resident now.
+    pub missing: u32,
+    /// What its world holds and has dropped, and what it appended to the last frame (effects playing, placed or
+    /// spawned, among them), with the time of its steps since the frame before and of the write.
+    pub vfx: VfxStats,
+}
+
+/// One of a zone's placed effects, while its place is active.
+#[derive(Clone, Copy, Debug)]
+struct Resident {
+    live: bool,
+    generation: u32,
+    /// None where the library has no effect by its name.
+    effect: Option<EffectId>,
+    placement: Placement,
+    hours: Option<Hours>,
+    looped: bool,
+    /// It has started since its place came in: one that isn't looped starts once a stay.
+    started: bool,
+    /// It found its world full when it was to start, which counted it dropped: it waits for room, and isn't
+    /// counted again for each step it waits.
+    waiting: bool,
+    playing: Option<EffectHandle>,
+}
+
+/// A placed effect [`WorldEffects::place`] gave: what [`WorldEffects::release`] takes back. One released does
+/// nothing more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PlacedEffect {
+    index: u32,
+    generation: u32,
+}
+
+/// The world's own effects: see the [module docs](self).
+pub struct WorldEffects {
+    world: VfxWorld,
+    residents: Vec<Resident>,
+    /// Residents' places not in use.
+    free: Vec<u32>,
+    /// The hour of the day a window of hours is read at.
+    hour: f32,
+    stats: WorldEffectStats,
+    /// Placed effects started and stopped since the last frame written.
+    since: (u32, u32),
+    /// The time of the steps since the last frame written.
+    stepping: std::time::Duration,
+}
+
+impl WorldEffects {
+    /// The world's effects of `library`, within `budget` ([`world_budget`]), with nothing placed.
+    #[must_use]
+    pub fn new(library: EffectLibrary, budget: VfxBudget) -> Self {
+        Self {
+            world: VfxWorld::new(library, budget, WORLD_SEED),
+            residents: Vec::new(),
+            free: Vec::new(),
+            hour: 12.0,
+            stats: WorldEffectStats::default(),
+            since: (0, 0),
+            stepping: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Plays within `budget` from now on (a quality tier's change): every effect playing ends, as
+    /// [`VfxWorld::set_budget`] says, and the placed ones that loop start again at the next step. Allocates, so it's
+    /// for a pause or a wipe.
+    pub fn set_budget(&mut self, budget: VfxBudget) {
+        self.world.set_budget(budget);
+    }
+
+    pub fn budget(&self) -> VfxBudget {
+        self.world.budget()
+    }
+
+    /// The effect of the world's library called `name`.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<EffectId> {
+        self.world.library().find(name)
+    }
+
+    /// The hour of the day, 0 to 24, that placed effects' windows are read at from the next step.
+    pub fn set_hour(&mut self, hour: f32) {
+        if hour.is_finite() {
+            self.hour = hour.rem_euclid(24.0);
+        }
+    }
+
+    /// The wind its `Wind` forces carry particles by, from the next step ([`VfxWorld::set_wind`]).
+    pub fn set_wind(&mut self, wind: WindSample) {
+        self.world.set_wind(wind);
+    }
+
+    /// Starts `effect` at `placement` in the world, on the world's clock: for a system that plays one where
+    /// something happens (see the [module docs](self)). `None` if the library has no such effect or the budget's cap
+    /// on effects is full, which is counted. Allocates nothing.
+    pub fn spawn(&mut self, effect: EffectId, placement: Placement) -> Option<EffectHandle> {
+        self.world.spawn(effect, OwnerId::WORLD, placement)
+    }
+
+    /// Stops `handle`'s effect: what it has put out plays out.
+    pub fn stop(&mut self, handle: EffectHandle) {
+        self.world.stop(handle);
+    }
+
+    /// Moves where `handle`'s effect emits from, from now on.
+    pub fn set_placement(&mut self, handle: EffectHandle, placement: Placement) {
+        self.world.set_placement(handle, placement);
+    }
+
+    /// Whether `handle`'s effect still plays.
+    #[must_use]
+    pub fn is_playing(&self, handle: EffectHandle) -> bool {
+        self.world.is_playing(handle)
+    }
+
+    /// Makes `effect`, one of a zone's placed effects whose place has come in, resident, `to_world` taking the
+    /// zone's space to the world's: it starts at the next step its hours hold. Allocates only while its residents
+    /// grow past their most yet.
+    pub fn place(&mut self, effect: &ArchivedCookedEffect, to_world: Mat4) -> PlacedEffect {
+        let name = effect.effect.as_str();
+        let found = self.find(name);
+        if found.is_none() {
+            tracing::warn!(target: LOG_TARGET, effect = name, "a zone places an effect the world's library hasn't");
+        }
+        let (_, turn, _) = to_world.to_scale_rotation_translation();
+        let placement = Placement {
+            position: to_world.transform_point3(Vec3::from(effect.position())),
+            rotation: (turn * Quat::from_array(effect.rotation())).normalize(),
+        };
+        let resident = Resident {
+            live: true,
+            generation: 0,
+            effect: found,
+            placement,
+            hours: effect.hours(),
+            looped: effect.looped,
+            started: false,
+            waiting: false,
+            playing: None,
+        };
+        let index = match self.free.pop() {
+            Some(index) => {
+                let slot = &mut self.residents[index as usize];
+                *slot = Resident { generation: slot.generation, ..resident };
+                index
+            }
+            None => {
+                self.residents.push(resident);
+                (self.residents.len() - 1) as u32
+            }
+        };
+        PlacedEffect { index, generation: self.residents[index as usize].generation }
+    }
+
+    /// Takes a placed effect away as its place goes: it stops, and what it has put out plays out.
+    pub fn release(&mut self, placed: PlacedEffect) {
+        let Some(resident) = self.residents.get_mut(placed.index as usize) else { return };
+        if !resident.live || resident.generation != placed.generation {
+            return;
+        }
+        if let Some(handle) = resident.playing.take()
+            && self.world.is_playing(handle)
+        {
+            self.world.stop(handle);
+            self.since.1 += 1;
+            self.stats.total_stopped += 1;
+        }
+        resident.live = false;
+        resident.generation = resident.generation.wrapping_add(1);
+        self.free.push(placed.index);
+    }
+
+    /// One step of `seconds` on the world's clock: placed effects start and stop by their hours and their loops,
+    /// then every effect moves on. Allocates nothing.
+    pub fn step(&mut self, seconds: f32) {
+        profiling::scope!("WorldEffects::step");
+        let stopwatch = Stopwatch::start();
+        let Self { world, residents, hour, stats, since, .. } = self;
+        for resident in residents.iter_mut().filter(|resident| resident.live) {
+            let playing = resident.playing.filter(|&handle| world.is_playing(handle));
+            resident.playing = playing;
+            let open = resident.hours.is_none_or(|hours| hours.holds(*hour));
+            match playing {
+                Some(handle) if !open => {
+                    world.stop(handle);
+                    resident.playing = None;
+                    since.1 += 1;
+                    stats.total_stopped += 1;
+                }
+                None if open && (resident.looped || !resident.started) => {
+                    let Some(effect) = resident.effect else { continue };
+                    if resident.waiting && !world.has_room() {
+                        continue;
+                    }
+                    resident.playing = world.spawn(effect, OwnerId::WORLD, resident.placement);
+                    resident.waiting = resident.playing.is_none();
+                    if resident.playing.is_some() {
+                        resident.started = true;
+                        since.0 += 1;
+                        stats.total_spawned += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        world.advance(&OwnerSteps { world: seconds, owners: &[] });
+        self.stepping += stopwatch.elapsed();
+    }
+
+    /// Appends this world's effects to `frame`, which combat's world has written this frame, `alpha` of the way from
+    /// the step before the latest to the latest ([`VfxWorld::append_frame`]), and publishes its stats. A frame with
+    /// nothing of the world's is left as it was. Allocates nothing once `frame` has held as much.
+    pub fn append_frame(&mut self, frame: &mut VfxFrame, alpha: f32) {
+        let stopwatch = Stopwatch::start();
+        let mut vfx = self.world.append_frame(frame, alpha);
+        vfx.simulation = std::mem::take(&mut self.stepping) + stopwatch.elapsed();
+        let live = self.residents.iter().filter(|resident| resident.live);
+        let (resident, missing) =
+            live.fold((0, 0), |(all, missing), each| (all + 1, missing + u32::from(each.effect.is_none())));
+        let (spawned, stopped) = std::mem::take(&mut self.since);
+        self.stats = WorldEffectStats { resident, spawned, stopped, missing, vfx, ..self.stats };
+    }
+
+    /// What it held and did as of the last frame written.
+    #[must_use]
+    pub fn stats(&self) -> WorldEffectStats {
+        self.stats
+    }
+
+    /// Its library, which a zone's placed effects are found in by name.
+    #[must_use]
+    pub fn library(&self) -> &EffectLibrary {
+        self.world.library()
+    }
+}
+
+#[cfg(test)]
+mod tests;

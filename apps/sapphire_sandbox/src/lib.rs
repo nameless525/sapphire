@@ -313,6 +313,8 @@
 //!   default (M5 C10). Presentation alone: nothing the simulation reads moves. Scenes from before them in a
 //!   zone that has them pin it off; `zone-hub-people-*` show them. `--mount <pack>` (repeatable) mounts a pack
 //!   beside the scene's own: the bench district's crowd is the proving hub's cast, in `zone_proving_hub`.
+//! - `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw,
+//!   on by default (M6 N9). Off, neither: `nature-storm-effects`' arm that prices them.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as

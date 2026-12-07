@@ -25,6 +25,8 @@ sapphire_reflect.workspace = true
 sapphire_render.workspace = true
 sapphire_serialize.workspace = true
 sapphire_time.workspace = true
+# The world's own effects (M6 N9): a second effects world, beside combat's, playing a zone's placed effects.
+sapphire_vfx.workspace = true
 # Time of day's model, which `tod` re-exports and runs, and the light rigs' presets, which
 # `light_rig` resolves.
 sapphire_tod.workspace = true
@@ -37,6 +39,8 @@ tracing.workspace = true
 [dev-dependencies]
 # Waits on error scopes in the light rig's GPU tests.
 pollster.workspace = true
+# A placed effect archived by hand, for the world's effects' tests (M6 N9).
+rkyv.workspace = true
 # The counting allocator, for the allocation tests.
 sapphire_core.workspace = true
 # The light rig's GPU tests draw through the renderer on a device of their own.

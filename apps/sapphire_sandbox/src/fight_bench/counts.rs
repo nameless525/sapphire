@@ -193,6 +193,12 @@ pub(crate) struct Counted {
     pub effects_culled: u32,
     pub effect_frames: u32,
     pub effect_frames_all_culled: u32,
+    /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
+    /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
+    pub world_effects: u32,
+    pub world_effects_resident: u32,
+    pub world_effects_spawned: u32,
+    pub world_effects_stopped: u32,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's rebuilds so far (`RenderStats::draw_list_builds`), which step on
@@ -246,7 +252,12 @@ impl Counted {
     pub(crate) fn with_scene(self, scene: &sapphire_stage::Scene) -> Self {
         let anim = scene.anim_stats();
         let ambient = scene.ambient_stats();
+        let world_effects = scene.world_effect_stats();
         Self {
+            world_effects: world_effects.vfx.effects,
+            world_effects_resident: world_effects.resident,
+            world_effects_spawned: world_effects.spawned,
+            world_effects_stopped: world_effects.stopped,
             animated: anim.characters,
             posed: anim.evaluated,
             held: anim.held,
@@ -510,7 +521,7 @@ const GROUPS: [&str; 17] = [
 /// skinning, lights, the asset server's, animation's, a zone's crowd's, the texture streamer's, the
 /// characters' capsules by cluster, the character pixel's (M6 B6), the effects' pixels (M6 B5) and the
 /// ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 161] = [
+pub(crate) static COUNT_ROWS: [CountRow; 165] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -712,6 +723,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 161] = [
     row(EFFECTS, "effects culled", |c| u64::from(c.effects_culled)),
     row(EFFECTS, "frames with effects tested", |c| u64::from(c.effect_frames)),
     row(EFFECTS, "frames with every effect culled", |c| u64::from(c.effect_frames_all_culled)),
+    // The world's own effects (M6 N9): those playing, the zone's placed ones whose places are in, and those started
+    // and stopped by their residency or their hours a frame.
+    row(EFFECTS, "world effects", |c| u64::from(c.world_effects)),
+    row(EFFECTS, "world effects resident", |c| u64::from(c.world_effects_resident)),
+    row(EFFECTS, "world effects spawned", |c| u64::from(c.world_effects_spawned)),
+    row(EFFECTS, "world effects stopped", |c| u64::from(c.world_effects_stopped)),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

@@ -718,7 +718,7 @@ fn a_new_renderer_draws_what_the_zone_had_placed() {
     // Each entity draws the handle the new renderer has for its mesh, and frames go on over it.
     let zone = walk.scene.zone.as_mut().expect("a zone is open");
     let placed: Vec<(Entity, AssetId)> =
-        zone.streamer.placed_mut().filter_map(|placed| Some((placed.entity, placed.mesh?))).collect();
+        zone.streamer.placed_mut().filter_map(|placed| placed.drawn()).collect();
     {
         let (_, meshes) = walk.content.streaming_parts();
         for (entity, mesh) in placed {

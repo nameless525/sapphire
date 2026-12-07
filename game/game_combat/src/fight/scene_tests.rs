@@ -2090,3 +2090,37 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
     }
     assert!(winced > 50 && refused_frames > 40, "{winced} frames winced and {refused_frames} refused");
 }
+
+/// The player's effect settings reach the world's own effects as they do combat's (M6 N9): the fight filters the
+/// whole frame once the world's are appended (`SceneShow::filter_effects`), so with distortion and decals off a
+/// world effect's bend and mark draw nothing, and with them on they draw as the world wrote them.
+#[test]
+fn the_players_effect_settings_reach_the_worlds_effects() {
+    // The bends and decals a frame draws, and those the world's own effects wrote into it, over 20 steps.
+    let drawn = |distortion: bool, decals: bool| {
+        let mut scene = Staged::of(Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false));
+        scene.show.set_distortion(distortion);
+        scene.show.set_decals(decals);
+        let world = scene.world_effects_mut();
+        let scorch = world.find("scorch_mark").expect("the shipped library's");
+        world.spawn(scorch, sapphire_vfx::Placement::at(Vec3::new(0.0, 0.0, -3.0))).expect("room for it");
+        let (mut shown, mut written) = ((0, 0), (0, 0));
+        for _ in 0..20 {
+            scene.step();
+            let packet = scene.frame_packet(1.0, Some((16, 9)));
+            shown.0 += packet.vfx.distortions.len();
+            shown.1 += packet.vfx.decals.len();
+            scene.end_frame();
+            let wrote = scene.world_effect_stats().vfx;
+            written.0 += wrote.distortions as usize;
+            written.1 += wrote.decals as usize;
+        }
+        (shown, written)
+    };
+    let (shown, written) = drawn(true, true);
+    assert!(written.0 > 0 && written.1 > 0, "the world's scorch bends and marks: {written:?}");
+    assert_eq!(shown, written, "and draws all it wrote");
+    let (shown, written) = drawn(false, false);
+    assert!(written.0 > 0 && written.1 > 0, "it still plays: {written:?}");
+    assert_eq!(shown, (0, 0), "but neither its bends nor its marks draw");
+}

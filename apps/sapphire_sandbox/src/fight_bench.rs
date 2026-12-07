@@ -248,8 +248,10 @@ struct Traced {
     camera: Duration,
     /// The HUD's, within it too.
     hud: Duration,
-    /// The effects' simulation and frame write, in the cue steps and the packet.
+    /// The effects' simulation and frame write, in the cue steps and the packet: combat's and the world's.
     vfx: Duration,
+    /// The world's own share of it (M6 N9): its steps since the frame before, and its append.
+    world_vfx: Duration,
     /// The zone's streaming, within [`FrameLaps::content`].
     streaming: Duration,
     /// A zone streams on the stage: what makes the streaming row's frames count.
@@ -358,7 +360,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 44] = [
+const ROWS: [Row; 45] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -373,6 +375,8 @@ const ROWS: [Row; 44] = [
     // Mobile-High 0.2 with 2, Mobile-Low 0.4 (M6 A10).
     cpu_row("physical animation", |t| Some(t.ragdolls), UNBUDGETED).proposing_all([300, 200, 200, 400]),
     cpu_row("vfx simulation", |t| Some(t.vfx), low(300, 600)),
+    // The world's own effects' part of it (M6 N9), unbudgeted: §3.2's row is both worlds'.
+    cpu_row("world vfx simulation", |t| Some(t.world_vfx), UNBUDGETED),
     // A fight with no script host, or a frame with no zone streaming, doesn't exercise these, and says so.
     cpu_row("script events", |t| t.script, low(300, 500)),
     cpu_row("streaming activation", |t| t.streams.then_some(t.streaming), low(500, 1_000)),
@@ -1060,7 +1064,8 @@ impl Run<'_> {
             joints: anim.joints,
             camera: stage.show.fight.show.camera_time(),
             hud: stage.show.hud.as_ref().map_or(Duration::ZERO, |hud| hud.last_frame().1),
-            vfx: stats.vfx.simulation.simulation,
+            vfx: stats.vfx.simulation.simulation + stage.scene.world_effect_stats().vfx.simulation,
+            world_vfx: stage.scene.world_effect_stats().vfx.simulation,
             streaming: stage.scene.stream_stats().map_or(Duration::ZERO, |stream| stream.time),
             streams: stage.scene.stream_stats().is_some(),
             ambient: (ambient.people > 0).then_some(ambient.activation),
@@ -1578,6 +1583,7 @@ mod tests {
             camera: Duration::ZERO,
             hud: Duration::ZERO,
             vfx: Duration::ZERO,
+            world_vfx: Duration::ZERO,
             streaming: Duration::ZERO,
             streams: false,
             script: None,
@@ -1923,6 +1929,10 @@ mod tests {
         assert_eq!(budget("gpu frame", TierId::MobileLow), Some(26_000));
         assert_eq!(budget("gpu frame", TierId::DesktopHigh), Some(12_000));
         assert_eq!(budget("simulation", TierId::DesktopHigh), None, "§3.2 has no column for it");
+        // The effects' simulation is both worlds' (M6 N9), and the world's own part of it has no budget of its own.
+        assert_eq!(budget("vfx simulation", TierId::DesktopLow), Some(300));
+        assert_eq!(budget("vfx simulation", TierId::MobileLow), Some(600));
+        assert!(TierId::ALL.iter().all(|&tier| budget("world vfx simulation", tier).is_none()));
         // B4's proposed columns are logged beside a row and never as its budget.
         let proposed = |name: &str, tier| {
             let row = ROWS.iter().find(|row| row.name == name).expect("a row");

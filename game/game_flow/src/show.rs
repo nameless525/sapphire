@@ -1214,6 +1214,10 @@ impl SceneShow for GameShow {
         self.shown.write_effects(frame, alpha);
     }
 
+    fn filter_effects(&mut self, frame: &mut VfxFrame) {
+        self.shown.filter_effects(frame);
+    }
+
     fn adjust_post(&mut self, post: &mut sapphire_render::PostParams) {
         self.shown.adjust_post(post);
     }

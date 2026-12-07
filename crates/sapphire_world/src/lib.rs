@@ -28,6 +28,9 @@
 //!   into time of day's look and the `WeatherFrame`. Presentation only: the simulation never reads it.
 //! - **Streaming a zone's cells** ([`streaming`], M3 W2): by distance from a focus, within a budget of
 //!   entities or microseconds a frame, for presentation only: the simulation streams nothing.
+//! - **The world's own effects** ([`effects`], M6 N9): a second effects world beside combat's, on the world's
+//!   clock and a budget of its own, playing a zone's placed effects while their cells are in and what other
+//!   systems start in the world, appended to the frame's effects after combat's.
 //!
 //! The rest of spec §5.21 (zone transitions and encounter volumes) arrives with M3; time of day's
 //! volumes become zone data then.
@@ -50,6 +53,7 @@
 //!   presets and the sample effect presets are compiled in for now.
 
 pub mod cutin;
+pub mod effects;
 pub mod fade;
 pub mod light_rig;
 pub mod screen_effects;

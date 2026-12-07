@@ -121,6 +121,7 @@ use sapphire_render::{
 use sapphire_render::{LightKind, LocalLight};
 use sapphire_time::{ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
 use sapphire_vfx::VfxBudget;
+use sapphire_world::effects::{WorldEffectStats, WorldEffects, world_budget};
 use sapphire_world::fade::ProximityFade;
 use sapphire_world::light_rig::{
     CharacterLightRig, KeyDirection, LightRig, LightRigId, LightRigLibrary, LightRigRim, LightRigs,
@@ -713,6 +714,13 @@ pub struct Scene {
     /// [`Self::new`] moved characters' and foliage's pixels in 17 Metal goldens (some order follows the
     /// world's component IDs), so the weather keeps out of the world.
     weather_system: WeatherSystem,
+    /// The world's own effects (M6 N9): a zone's placed effects while their cells are in, and what other systems
+    /// start in the world, on the world's clock and the tier's world budget, appended to the frame's effects after
+    /// combat's. A field, as the weather is.
+    world_effects: WorldEffects,
+    /// Whether the world's own effects step and draw (`--world-effects`, M6 N9): off, neither, the bench's arm
+    /// that prices them.
+    world_effects_on: bool,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -903,6 +911,11 @@ impl Scene {
             weather: None,
             // No weather until a zone's plan, the tool or a cutscene names a state (M6 W8a).
             weather_system: WeatherSystem::default(),
+            world_effects: WorldEffects::new(
+                sapphire_vfx::EffectLibrary::default_effects(),
+                world_budget(TierId::DesktopHigh),
+            ),
+            world_effects_on: true,
             weather_audio: WeatherAudio::default(),
             ambience_air: (0.0, 0.0, 0.0),
             plain_post: false,
@@ -2254,6 +2267,9 @@ impl Scene {
         self.spring_quality = spring_quality(tier);
         self.anim_levels = anim_levels(tier);
         self.set_ambient_tier(tier);
+        if self.world_effects.budget() != world_budget(tier) {
+            self.world_effects.set_budget(world_budget(tier));
+        }
     }
 
     /// The stage's ragdolls against its tier's cap (M6 A10), for whoever poses characters that fall as
@@ -2957,6 +2973,9 @@ impl Scene {
         if self.vfx.is_some() {
             self.step_vfx();
         }
+        if self.world_effects_on {
+            self.step_world_effects();
+        }
         if let Some(show) = &mut self.graph_show {
             show.step();
         }
@@ -3029,6 +3048,33 @@ impl Scene {
         }
     }
 
+    /// One step of the world's own effects (M6 N9) by the world clock's last step, their windows of hours read at
+    /// the hour time of day stands at. Allocates nothing.
+    fn step_world_effects(&mut self) {
+        let world = self.ecs.world();
+        let seconds = world.resource::<WorldClock>().0.last_delta().as_secs_f32();
+        let hour = world.resource::<TimeOfDay>().clock().hours(1.0);
+        self.world_effects.set_hour(hour);
+        self.world_effects.step(seconds);
+    }
+
+    /// The world's own effects (M6 N9): what a system playing an effect in the world spawns it in
+    /// ([`WorldEffects::spawn`], its effects found by [`WorldEffects::find`]), on the world's clock.
+    pub fn world_effects_mut(&mut self) -> &mut WorldEffects {
+        &mut self.world_effects
+    }
+
+    /// What the world's own effects held and did as of the last frame's packet (rule R9).
+    pub fn world_effect_stats(&self) -> WorldEffectStats {
+        self.world_effects.stats()
+    }
+
+    /// Steps and draws the world's own effects, or neither (`--world-effects off`, M6 N9): the arm a bench prices
+    /// them against. Their places still come and go with their cells, so turning them on again plays what's in.
+    pub fn set_world_effects(&mut self, on: bool) {
+        self.world_effects_on = on;
+    }
+
     /// What this scene and `show` may draw through that no pack's table can say (M3 K1): the post variants of the
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
@@ -3053,6 +3099,7 @@ impl Scene {
             wet_surfaces: self.may_be_wet(),
             ..PipelineInventory::default()
         };
+        self.zone_air.effects.declare(&mut inventory);
         show.declare_pipelines(&mut inventory);
         inventory
     }
@@ -3111,6 +3158,7 @@ impl Scene {
         let (wind_volumes, wind_cap) = (&self.wind_volumes.list, self.wind_volumes.cap);
         let vfx = &mut self.vfx;
         let effect = &self.effect;
+        let world_effects = self.world_effects_on.then_some(&mut self.world_effects);
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3130,6 +3178,12 @@ impl Scene {
                 vfx.write(&mut packet.vfx, alpha);
             }
             show.write_effects(&mut packet.vfx, alpha);
+            // The world's own after combat's, each culled by its own bounds, and then what the show's settings
+            // take out of both (M6 N9).
+            if let Some(world_effects) = world_effects {
+                world_effects.append_frame(&mut packet.vfx, alpha);
+            }
+            show.filter_effects(&mut packet.vfx);
             if let Some(aspect) = drawable_aspect(target_size) {
                 let cut = std::mem::take(view_cut);
                 packet.views.push(ViewData { cut, ..ViewData::new(camera.camera_data(aspect)) });
@@ -3752,6 +3806,45 @@ mod tests {
         assert!(angle(&scene) > spun, "and it moves on after them");
         let after = scene.frame_packet(0.5, Some((1, 1)), &mut ()).vfx.clone();
         assert_ne!(after.ribbon_points, before.ribbon_points);
+    }
+
+    /// A hitstop holds combat's effects and not the world's (M6 N9): a show's hit stops the character's clock, which
+    /// its spark and its blade's trail step on, while the world's own effects step on the world clock
+    /// (`Scene::step_world_effects`), which no hitstop reaches. The embers stand 40 m off, so their sprites are
+    /// told from combat's by where they are.
+    #[test]
+    fn a_hitstop_holds_combats_effects_and_not_the_worlds() {
+        let mut scene = scene();
+        scene.play_vfx(VfxShow::Hit, VfxBudget::DESKTOP_LOW);
+        let world = scene.world_effects_mut();
+        let embers = world.find("ember_drift").expect("the shipped library's");
+        world.spawn(embers, sapphire_vfx::Placement::at(Vec3::new(40.0, 0.0, 0.0))).expect("room for it");
+        // Combat's trail and spark (the show's dust is on the world's clock too), and the world's embers.
+        let split = |scene: &mut Scene| {
+            let frame = scene.frame_packet(1.0, Some((1, 1)), &mut ()).vfx.clone();
+            scene.end_frame();
+            let (world, combat): (Vec<sapphire_render::VfxSprite>, Vec<_>) =
+                frame.sprites.iter().partition(|s| s.position.x > 20.0);
+            let spark: Vec<_> = combat.into_iter().filter(|s| s.position.y >= 0.5).collect();
+            (frame.ribbon_points, spark, world)
+        };
+        let hit = 6;
+        for _ in 0..=hit {
+            scene.step();
+        }
+        let (trail, spark, embers) = split(&mut scene);
+        assert!(!trail.is_empty() && !spark.is_empty(), "the trail and the spark");
+        assert!(!embers.is_empty(), "the embers");
+        // The hitstop's ticks but its last, a frame each.
+        let mut last = embers;
+        for tick in 0..5 {
+            scene.step();
+            let (held_trail, held_spark, embers) = split(&mut scene);
+            assert_eq!(held_trail, trail, "tick {tick}: the trail holds");
+            assert_eq!(held_spark, spark, "tick {tick}: the spark holds");
+            assert_ne!(embers, last, "tick {tick}: the embers move on");
+            last = embers;
+        }
     }
 
     #[test]

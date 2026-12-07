@@ -21,6 +21,7 @@ struct Ledger {
     next: u32,
     meshes: Vec<(u32, AssetId, Mat4)>,
     lights: Vec<u32>,
+    effects: Vec<u32>,
     removed: u64,
 }
 
@@ -39,10 +40,17 @@ impl CellHost for Ledger {
         self.next
     }
 
+    fn place_effect(&mut self, _: &ArchivedCookedEffect) -> u32 {
+        self.next += 1;
+        self.effects.push(self.next);
+        self.next
+    }
+
     fn remove(&mut self, placed: u32) {
         let before = self.live();
         self.meshes.retain(|&(which, ..)| which != placed);
         self.lights.retain(|&which| which != placed);
+        self.effects.retain(|&which| which != placed);
         assert_eq!(self.live() + 1, before, "{placed} was removed twice, or never placed");
         self.removed += 1;
     }
@@ -50,7 +58,7 @@ impl CellHost for Ledger {
 
 impl Ledger {
     fn live(&self) -> usize {
-        self.meshes.len() + self.lights.len()
+        self.meshes.len() + self.lights.len() + self.effects.len()
     }
 
     fn has(&self, mesh: AssetId) -> bool {

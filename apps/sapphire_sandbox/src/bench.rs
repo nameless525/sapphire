@@ -464,6 +464,8 @@ pub(crate) fn run(
     let (mut tod_total, mut tod_max) = (Duration::ZERO, Duration::ZERO);
     // The effects' simulation and frame write per measured frame (`--vfx`), and what they held.
     let (mut vfx_total, mut vfx_max) = (Duration::ZERO, Duration::ZERO);
+    // The world's own part of it (M6 N9), which the total and the most hold too.
+    let (mut world_vfx_total, mut world_vfx_max) = (Duration::ZERO, Duration::ZERO);
     let (mut vfx_particles, mut vfx_points, mut vfx_meshes, mut vfx_decals) = (0_u64, 0_u64, 0_u64, 0_u64);
     let mut vfx_distortions = 0_u64;
     // The HUD's update and draw, with `--hud`: its total and its slowest.
@@ -553,8 +555,12 @@ pub(crate) fn run(
             tod_total += tod;
             tod_max = tod_max.max(tod);
             let effects = stage.renderer.stats().vfx;
-            vfx_total += effects.simulation.simulation;
-            vfx_max = vfx_max.max(effects.simulation.simulation);
+            let world_vfx = stage.scene.world_effect_stats().vfx.simulation;
+            let both = effects.simulation.simulation + world_vfx;
+            vfx_total += both;
+            vfx_max = vfx_max.max(both);
+            world_vfx_total += world_vfx;
+            world_vfx_max = world_vfx_max.max(world_vfx);
             vfx_particles += u64::from(effects.sprites);
             vfx_points += u64::from(effects.ribbon_points);
             vfx_meshes += u64::from(effects.meshes);
@@ -705,6 +711,8 @@ pub(crate) fn run(
         vfx_show = ?options.vfx,
         vfx_sim_us_mean = format_args!("{:.2}", micros(vfx_total / frames)),
         vfx_sim_us_max = format_args!("{:.2}", micros(vfx_max)),
+        world_vfx_sim_us_mean = format_args!("{:.2}", micros(world_vfx_total / frames)),
+        world_vfx_sim_us_max = format_args!("{:.2}", micros(world_vfx_max)),
         vfx_sprites_mean = vfx_particles / u64::from(frames),
         vfx_ribbon_points_mean = vfx_points / u64::from(frames),
         vfx_meshes_mean = vfx_meshes / u64::from(frames),

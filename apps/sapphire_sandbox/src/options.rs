@@ -77,6 +77,7 @@ Common options:
   --effect <name>@<seconds> One effect still at a time in front of the look-dev character (offscreen)
   --effect-library <file>   The effects library --effect names, in place of the shipped one
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
+  --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -580,6 +581,9 @@ pub(crate) struct Options {
     /// `--ambient on|off`: whether a zone's ambient characters stand about and walk (M5 C10). On unless it
     /// says off; a golden from before them in a zone that has them pins it off.
     pub ambient: Option<bool>,
+    /// `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw
+    /// (M6 N9, `Scene::set_world_effects`). On unless it says off: the bench's arm that prices them.
+    pub world_effects: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1819,6 +1823,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--ambient expects on or off, got {other:?}")),
+                    });
+                }
+                "--world-effects" => {
+                    options.world_effects = Some(match value("--world-effects")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--world-effects expects on or off, got {other:?}")),
                     });
                 }
                 "--spring-turns" => {
@@ -4003,6 +4014,20 @@ mod tests {
             Some(false)
         );
         assert_eq!(parse(&["--zone", "proving_hub", "--capture", "x.png"]).unwrap().0.ambient, None);
+        // The world's own effects (M6 N9): on unless it says off.
+        let bench = ["--bench", "1", "--zone", "district"];
+        assert_eq!(parse(&bench).unwrap().0.world_effects, None);
+        assert_eq!(
+            parse(&[&bench[..], &["--world-effects", "off"]].concat()).unwrap().0.world_effects,
+            Some(false)
+        );
+        assert_eq!(
+            parse(&[&bench[..], &["--world-effects", "on"]].concat()).unwrap().0.world_effects,
+            Some(true)
+        );
+        assert!(
+            parse(&[&bench[..], &["--world-effects", "few"]].concat()).unwrap_err().contains("on or off")
+        );
         let mounts = parse(&[
             "--zone",
             "district",

@@ -57,6 +57,11 @@ pub trait SceneShow {
     /// Writes its effects into the frame's packet, before extraction.
     fn write_effects(&mut self, _frame: &mut VfxFrame, _alpha: f32) {}
 
+    /// Filters the frame's whole effects, its own and the world's (M6 N9), once [`Scene::frame_packet`] has
+    /// appended the world's after [`Self::write_effects`]: what a player's settings take out (decals, bends, their
+    /// strength) goes from every effect drawn, whoever played it.
+    fn filter_effects(&mut self, _frame: &mut VfxFrame) {}
+
     /// Moves the frame's post from what the look and the screen effects resolved. Nothing it writes here
     /// asks for a pipeline a renderer's compositing doesn't already have.
     fn adjust_post(&mut self, _post: &mut PostParams) {}

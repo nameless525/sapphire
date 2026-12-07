@@ -1,21 +1,26 @@
-//! Time of day and the screen effects allocate nothing per step or per frame: ticking runs inside
-//! the fixed step (rule R6), and resolving runs every frame, as does resolving characters' light
-//! rigs. Installs `CountingAllocator` as this test binary's global allocator.
+//! Time of day, the screen effects and the world's own effects allocate nothing per step or per frame: ticking
+//! runs inside the fixed step (rule R6), and resolving runs every frame, as does resolving characters' light rigs.
+//! Installs `CountingAllocator` as this test binary's global allocator.
 
 use std::alloc::System;
 use std::sync::Arc;
 
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
-use sapphire_math::{Vec2, Vec3};
+use sapphire_look::VfxFrame;
+use sapphire_math::{Mat4, Vec2, Vec3};
+use sapphire_render::quality::TierId;
 use sapphire_render::{
     CameraData, CharacterBody, CharacterFace, CharacterInstance, FramePacket, InstanceId, MaterialDrive,
 };
 use sapphire_time::ScaledClock;
+use sapphire_vfx::EffectLibrary as VfxLibrary;
+use sapphire_world::effects::{WorldEffects, world_budget};
 use sapphire_world::light_rig::LightRigId;
 use sapphire_world::screen_effects::{EffectLibrary, EffectStack};
 use sapphire_world::tod::{
     ShotTime, TimeOfDay, TodCutscene, TodKey, TodTimeline, TodVolume, VolumeShape, default_day,
 };
+use sapphire_zone::{ArchivedCookedEffect, CookedEffect};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator<System> = CountingAllocator::new(System);
@@ -104,4 +109,39 @@ fn pushing_ticking_and_resolving_screen_effects_allocate_nothing() {
         assert_eq!(counts.allocations, 0, "rule R6");
     }
     assert!(stack.stats().pushed > 0 && stack.stats().dropped > 0, "{:?}", stack.stats());
+}
+
+/// The world's own effects (M6 N9) step and append to a frame allocating nothing, with a zone's looped effect
+/// resident and playing, once the frame has held as much as they write.
+#[test]
+fn the_worlds_own_effects_step_and_append_allocating_nothing() {
+    let mut effects = WorldEffects::new(VfxLibrary::default_effects(), world_budget(TierId::DesktopHigh));
+    let cooked = CookedEffect {
+        cell: None,
+        effect: "ember_drift".to_owned(),
+        position: [0.0, 1.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        hours: None,
+        looped: true,
+    };
+    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("writes");
+    let archived = rkyv::access::<ArchivedCookedEffect, rkyv::rancor::Error>(&bytes).expect("reads");
+    effects.place(archived, Mat4::IDENTITY);
+    let mut frame = VfxFrame::default();
+    let mut run = |effects: &mut WorldEffects, steps: u32| {
+        for _ in 0..steps {
+            effects.step(1.0 / 60.0);
+            frame.clear();
+            effects.append_frame(&mut frame, 0.5);
+        }
+    };
+    // Ten seconds, for the frame's vectors to grow to the most the embers fill.
+    run(&mut effects, 600);
+    let ((), counts) = alloc::count_in_scope(|| run(&mut effects, 3600));
+    if PER_THREAD_COUNTS {
+        assert_eq!(counts.allocations, 0, "rule R6");
+    }
+    let stats = effects.stats();
+    assert_eq!((stats.resident, stats.vfx.effects), (1, 1), "{stats:?}");
+    assert!(stats.vfx.particles > 0, "the embers play: {stats:?}");
 }

@@ -2470,11 +2470,15 @@ impl SceneShow for FightShow {
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {
         if let Some(cues) = &mut self.cues {
             cues.write(frame, alpha);
-            if self.decals_off {
-                frame.decals.clear();
-            }
-            shown_bends(frame, !self.distortion_off, self.effect_scale.motion);
         }
+    }
+
+    /// The player's effect settings over the whole frame, combat's effects and the world's (M6 N9).
+    fn filter_effects(&mut self, frame: &mut VfxFrame) {
+        if self.decals_off {
+            frame.decals.clear();
+        }
+        shown_bends(frame, !self.distortion_off, self.effect_scale.motion);
     }
 
     fn adjust_post(&mut self, post: &mut PostParams) {
@@ -3247,6 +3251,10 @@ impl SceneShow for Fight {
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {
         self.show.write_effects(frame, alpha);
+    }
+
+    fn filter_effects(&mut self, frame: &mut VfxFrame) {
+        self.show.filter_effects(frame);
     }
 
     fn adjust_post(&mut self, post: &mut PostParams) {

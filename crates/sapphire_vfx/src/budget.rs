@@ -101,6 +101,20 @@ impl VfxBudget {
     };
 }
 
+/// The world's own effects' rows (M6 N9): a second [`VfxWorld`](crate::VfxWorld), on
+/// [`OwnerId::WORLD`](crate::OwnerId::WORLD)'s clock, apart from combat's, with N0's proposed limits on its effects,
+/// its CPU particles and its events a step; its other caps are the tier's combat row's. M6 N10 tunes them.
+impl VfxBudget {
+    pub const WORLD_DESKTOP_HIGH: Self =
+        Self { max_particles: 1024, max_effects: 64, max_events: 64, ..Self::DESKTOP_HIGH };
+    pub const WORLD_DESKTOP_LOW: Self =
+        Self { max_particles: 768, max_effects: 48, max_events: 48, ..Self::DESKTOP_LOW };
+    pub const WORLD_MOBILE_HIGH: Self =
+        Self { max_particles: 512, max_effects: 32, max_events: 32, ..Self::MOBILE_HIGH };
+    pub const WORLD_MOBILE_LOW: Self =
+        Self { max_particles: 256, max_effects: 24, max_events: 16, ..Self::MOBILE_LOW };
+}
+
 impl Default for VfxBudget {
     fn default() -> Self {
         Self::DESKTOP_LOW

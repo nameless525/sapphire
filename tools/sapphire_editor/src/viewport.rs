@@ -545,6 +545,10 @@ impl SceneShow for ViewShow {
         self.fight.write_effects(frame, alpha);
     }
 
+    fn filter_effects(&mut self, frame: &mut VfxFrame) {
+        self.fight.filter_effects(frame);
+    }
+
     fn begin_interface(&mut self, pages: UiPageState) {
         if let Some(screen) = &mut self.screen {
             screen.follow_pages(pages);

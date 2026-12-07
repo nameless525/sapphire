@@ -307,6 +307,19 @@ pub(crate) fn run(
         first_use = builds.first_use_builds,
         "captured frame"
     );
+    // The world's own effects (M6 N9), where a zone placed some or a system started one: what a golden of them shows.
+    let world = stage.scene.world_effect_stats();
+    if world.resident > 0 || world.vfx.effects > 0 {
+        tracing::debug!(
+            target: LOG_TARGET,
+            resident = world.resident,
+            missing = world.missing,
+            playing = world.vfx.effects,
+            particles = world.vfx.particles,
+            spawned = world.total_spawned,
+            "the world's own effects at the capture"
+        );
+    }
     Ok(())
 }
 

@@ -753,6 +753,10 @@ impl SceneShow for ShownFight {
         self.fight.write_effects(frame, alpha);
     }
 
+    fn filter_effects(&mut self, frame: &mut sapphire_render::VfxFrame) {
+        self.fight.filter_effects(frame);
+    }
+
     fn adjust_post(&mut self, post: &mut sapphire_render::PostParams) {
         self.fight.adjust_post(post);
     }

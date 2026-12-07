@@ -696,6 +696,10 @@
                 ],
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts, Pipelines],
+                // The world's own effects on and off (M6 N9's Measure first): the same storm until N10 places
+                // effects in the nature zone, so the pair prices their step and append alone till then.
+                variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
+                rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
             ),
             // The nature walk by counts, a frame in seven drawn, failing on any pipeline built after the load, as
             // `counted-day` does.

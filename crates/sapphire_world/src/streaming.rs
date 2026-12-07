@@ -3,7 +3,8 @@
 //! A [`Streamer`] holds a zone and a focus, the point presentation looks from. Each frame it asks for the
 //! meshes of the cells near the focus, turns the ones that have landed into entities of whatever hosts it
 //! ([`CellHost`]), and takes apart what the focus has left, within [`StreamBudget`]'s N entities or M µs.
-//! The [backdrop](sapphire_zone::Place::Backdrop) stays for as long as the zone does.
+//! The [backdrop](sapphire_zone::Place::Backdrop) stays for as long as the zone does. A place's placed effects (M6
+//! N9) come and go with its meshes and lights, each one of the budget's entities.
 //!
 //! # Three radii
 //!
@@ -50,7 +51,9 @@ use sapphire_assets::{
 };
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_time::Stopwatch;
-use sapphire_zone::{ArchivedCookedLight, ArchivedPlaceContents, ArchivedZonePresentation, Bounds, Zone};
+use sapphire_zone::{
+    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedZonePresentation, Bounds, Zone,
+};
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
 /// Meshes' place in the server's list of what's resident.
@@ -103,7 +106,11 @@ pub trait CellHost {
     /// Places `light`.
     fn place_light(&mut self, light: &ArchivedCookedLight) -> Self::Placed;
 
-    /// Removes what [`Self::place_mesh`] or [`Self::place_light`] gave.
+    /// Places `effect`, one of the zone's placed effects (M6 N9): the world's effects play it while it's placed
+    /// ([`WorldEffects::place`](crate::effects::WorldEffects::place)).
+    fn place_effect(&mut self, effect: &ArchivedCookedEffect) -> Self::Placed;
+
+    /// Removes what [`Self::place_mesh`], [`Self::place_light`] or [`Self::place_effect`] gave.
     fn remove(&mut self, placed: Self::Placed);
 }
 
@@ -184,8 +191,10 @@ struct StreamPlace<P> {
     most: [f32; 2],
     /// What it needs loaded before anything of it is placed. Its whole mesh, then each instance's.
     mesh_ids: Box<[AssetId]>,
-    /// What it places: its whole mesh, its instances, then its lights.
+    /// What it places: its whole mesh, its instances, its lights, then its effects.
     items: u32,
+    /// Its range in the zone's placed effects (M6 N9), which the contents don't hold.
+    effects: std::ops::Range<usize>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -221,13 +230,15 @@ impl<P> StreamPlace<P> {
             let mut seen = BTreeSet::new();
             ids.filter(|id| seen.insert(*id)).collect()
         };
-        let items = whole.is_some() as usize + instances.len() + contents.lights().len();
+        let effects = zone.effects_of((index != BACKDROP).then_some(index));
+        let items = whole.is_some() as usize + instances.len() + contents.lights().len() + effects.len();
         Self {
             index,
             least: [min[0], min[2]],
             most: [max[0], max[2]],
             mesh_ids,
             items: items as u32,
+            effects,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -709,7 +720,8 @@ impl<P> Streamer<P> {
                 if count > 0 && spent(count) {
                     break 'placing;
                 }
-                place.placed.push(place_item(place.placed.len(), contents, zone, host));
+                let item = place.placed.len();
+                place.placed.push(place_item(item, contents, place.effects.clone(), zone, host));
                 count += 1;
             }
         }
@@ -814,10 +826,11 @@ fn take_loaded<P>(place: &mut StreamPlace<P>) {
     }
 }
 
-/// Places item `item` of `contents`: its whole mesh, its instances, then its lights.
+/// Places item `item` of `contents`: its whole mesh, its instances, its lights, then its `effects`.
 fn place_item<H: CellHost>(
     mut item: usize,
     contents: &ArchivedPlaceContents,
+    effects: std::ops::Range<usize>,
     zone: &ArchivedZonePresentation,
     host: &mut H,
 ) -> H::Placed {
@@ -838,7 +851,12 @@ fn place_item<H: CellHost>(
         );
         return host.place_mesh(instance.mesh, transform);
     }
-    host.place_light(&zone.lights[contents.lights().start + item - instances.len()])
+    item -= instances.len();
+    let lights = contents.lights();
+    if item < lights.len() {
+        return host.place_light(&zone.lights[lights.start + item]);
+    }
+    host.place_effect(&zone.effects[effects.start + item - lights.len()])
 }
 
 #[cfg(test)]

@@ -2591,15 +2591,15 @@ impl Content {
         self.zone_prewarms.push(OffFrameWarm { pack: Some(pack.to_owned()), inventory, request: None });
     }
 
-    /// Warms up the environment's wet surfaces off the frame (M5 L4), for zone pack `pack`'s zone, which may go wet:
-    /// what [`Self::queue_zone_prewarm`] couldn't say before the zone was read. [`Self::prewarms_pack`] says when
-    /// it's done, and a load that declared them already finds it done at once.
-    pub(crate) fn queue_wet_prewarm(&mut self, pack: &str) {
-        let mut inventory = PipelineInventory { wet_surfaces: true, ..PipelineInventory::default() };
+    /// Warms up what zone pack `pack`'s zone's look draws through off the frame, `inventory`: the environment's wet
+    /// surfaces if it may go wet (M5 L4), and its placed effects' pipelines (M6 N9): what
+    /// [`Self::queue_zone_prewarm`] couldn't say before the zone was read. Nothing for an empty one.
+    /// [`Self::prewarms_pack`] says when it's done, and a load that declared them already finds it done at once.
+    pub(crate) fn queue_look_prewarm(&mut self, pack: &str, mut inventory: PipelineInventory) {
         if let Some(entry) = &self.left_out_of_zones {
             inventory.remove(entry);
         }
-        if inventory.wet_surfaces {
+        if inventory != PipelineInventory::default() {
             self.zone_prewarms.push(OffFrameWarm { pack: Some(pack.to_owned()), inventory, request: None });
         }
     }

@@ -51,9 +51,11 @@ use sapphire_math::{Mat4, Vec3};
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, Renderer, Weather, Wind, WindVolume,
+    Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, PipelineInventory, Renderer,
+    Weather, Wind, WindVolume,
 };
 use sapphire_rhi::GpuContext;
+use sapphire_world::effects::{PlacedEffect, WorldEffects};
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
 use sapphire_world::streaming::{CellHost, StreamSettings, StreamStats, Streamer};
 use sapphire_world::tod::weather::WeatherDocument;
@@ -62,8 +64,8 @@ use sapphire_world::tod::{TodError, TodGroups};
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::CookedZoneSounds;
 use sapphire_zone::{
-    ArchivedCookedLight, ArchivedZonePresentation, CookedAtmosphere, CookedLightShape, CookedVolume,
-    CookedWeatherPlan, WindKind, Zone, ZoneFog,
+    ArchivedCookedEffect, ArchivedCookedLight, ArchivedZonePresentation, CookedAtmosphere, CookedLightShape,
+    CookedVolume, CookedWeatherPlan, WindKind, Zone, ZoneFog,
 };
 
 use super::{Figure, LOG_TARGET, Lamp, Scene};
@@ -89,10 +91,27 @@ pub fn stream_settings(tier: TierId) -> StreamSettings {
 }
 
 /// One thing a zone placed.
-pub struct ZoneEntity {
-    pub(super) entity: Entity,
-    /// The mesh it draws, for finding on a new renderer. A light has none.
-    pub(super) mesh: Option<AssetId>,
+pub struct ZoneEntity(Placed);
+
+enum Placed {
+    /// A mesh or a light, an entity of the scene's world.
+    Entity {
+        entity: Entity,
+        /// The mesh it draws, for finding on a new renderer. A light has none.
+        mesh: Option<AssetId>,
+    },
+    /// One of its effects, which the world's effects play (M6 N9) and no entity holds.
+    Effect(PlacedEffect),
+}
+
+impl ZoneEntity {
+    /// Its entity and the mesh it draws, for finding on a new renderer: a light and an effect have none.
+    pub(super) fn drawn(&self) -> Option<(Entity, AssetId)> {
+        match self.0 {
+            Placed::Entity { entity, mesh: Some(mesh) } => Some((entity, mesh)),
+            Placed::Entity { mesh: None, .. } | Placed::Effect(_) => None,
+        }
+    }
 }
 
 /// An open zone: its streamer, and where it lies.
@@ -217,7 +236,14 @@ impl NextZone {
     /// A frame of it. With `tool_weather`, its own weather never draws ([`Scene::set_weather`]). `carried` says
     /// whether the weather a trip brings beside the zone's own may wet it (M6 Y2), given whether the zone names
     /// a plan: an override the trip keeps, and the stage's own plan, which a zone naming none gives back.
-    fn advance(&mut self, content: &mut Content, tool_weather: bool, carried: &dyn Fn(bool) -> bool) {
+    /// Its placed effects are found in the world's `library`.
+    fn advance(
+        &mut self,
+        content: &mut Content,
+        tool_weather: bool,
+        carried: &dyn Fn(bool) -> bool,
+        library: &sapphire_vfx::EffectLibrary,
+    ) {
         let pack = self.target.pack.as_str();
         match &self.coming {
             Coming::Mounting => {
@@ -294,6 +320,9 @@ impl NextZone {
                     || matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_be_wet());
                 let carried = || carried(presentation.weather_plan.is_some());
                 let wet = !tool_weather && (own_weather_wets(presentation, plan_wet) || day_wet || carried());
+                // And its placed effects' (M6 N9), as unsaid.
+                let mut look = PipelineInventory { wet_surfaces: wet, ..PipelineInventory::default() };
+                EffectPipelines::placed(presentation, library).declare(&mut look);
                 // Its day and rigs read before it's ready, so a look that doesn't read fails the trip
                 // before the arrival switches anything (Z3 review F4).
                 let read = parsed
@@ -310,9 +339,7 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                if wet {
-                    content.queue_wet_prewarm(pack);
-                }
+                content.queue_look_prewarm(pack, look);
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
@@ -424,6 +451,8 @@ pub struct ZoneLook {
     wind_volumes: Vec<WindVolume>,
     /// Its ambience (M6 U7), in the zone's space.
     sounds: Arc<CookedZoneSounds>,
+    /// The effects it places (M6 N9), each name once: what its pipelines are found by, in the world's library.
+    effects: Vec<String>,
 }
 
 impl ZoneLook {
@@ -458,7 +487,11 @@ impl ZoneLook {
         let fog = presentation.fog.as_ref().map(|fog| fog.to_native());
         let (rooms, wind_volumes) = (rooms_of(presentation), wind_volumes_of(presentation));
         let sounds = Arc::new(presentation.sounds.to_native());
-        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds }
+        let mut effects: Vec<String> =
+            presentation.effects.iter().map(|placed| placed.effect.as_str().to_owned()).collect();
+        effects.sort_unstable();
+        effects.dedup();
+        Self { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds, effects }
     }
 }
 
@@ -580,6 +613,7 @@ impl ZoneLook {
             volumes: Vec::new(),
             wind_volumes: Vec::new(),
             sounds: Arc::default(),
+            effects: Vec::new(),
         }
     }
 }
@@ -610,6 +644,48 @@ pub(crate) fn may_be_wet(presentation: &ArchivedZonePresentation) -> bool {
         looks.iter().any(|text| TodTimeline::from_ron(text.as_str()).is_ok_and(|look| look.may_be_wet()))
     };
     own_weather_wets(presentation, plan) || day() || looks()
+}
+
+/// What a zone's placed effects draw through (M6 N9), by the effects of the world's library they name: the effects'
+/// pipelines if it places any the library has, and the meshes', decals' and bends' if those have them. What the
+/// stage declares while the zone's on stage and a trip warms up as the zone comes, so its first ember builds
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EffectPipelines {
+    effects: bool,
+    meshes: bool,
+    decals: bool,
+    distortion: bool,
+}
+
+impl EffectPipelines {
+    pub(crate) fn placed(
+        presentation: &ArchivedZonePresentation,
+        library: &sapphire_vfx::EffectLibrary,
+    ) -> Self {
+        Self::of(presentation.effects.iter().map(|placed| placed.effect.as_str()), library)
+    }
+
+    /// Those of the effects called `names`.
+    pub(crate) fn of<'a>(
+        names: impl IntoIterator<Item = &'a str>,
+        library: &sapphire_vfx::EffectLibrary,
+    ) -> Self {
+        let named = names.into_iter().filter_map(|name| library.find(name).and_then(|id| library.effect(id)));
+        named.fold(Self::default(), |all, effect| Self {
+            effects: true,
+            meshes: all.meshes || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color),
+            decals: all.decals || !effect.decals.is_empty(),
+            distortion: all.distortion || effect.meshes.iter().any(|layer| layer.distortion.is_some()),
+        })
+    }
+
+    pub(crate) fn declare(self, inventory: &mut PipelineInventory) {
+        inventory.effects |= self.effects;
+        inventory.effect_meshes |= self.meshes;
+        inventory.decals |= self.decals;
+        inventory.distortion |= self.distortion;
+    }
 }
 
 /// Whether a zone's own weather may wet it: whether its weather `plan` may, if it has one, whose shares lie over
@@ -654,6 +730,8 @@ pub(super) struct ZoneAir {
     pub(super) sounds: Arc<CookedZoneSounds>,
     /// Its atmosphere volumes in time of day (M6 V1), which the next zone's look takes out.
     volumes: Vec<TodVolumeId>,
+    /// What its placed effects draw through (M6 N9), which the stage declares.
+    pub(super) effects: EffectPipelines,
 }
 
 /// What the stage looked like before a zone's: see [`ZoneAir::own`].
@@ -797,7 +875,9 @@ impl Scene {
             server.unmount(&previous.pack)?;
         }
         if let Some(previous) = self.zone.take() {
-            let mut host = Host { world: self.ecs.world_mut(), find: &|_| None, to_world: Mat4::IDENTITY };
+            let effects = &mut self.world_effects;
+            let mut host =
+                Host { world: self.ecs.world_mut(), effects, find: &|_| None, to_world: Mat4::IDENTITY };
             previous.streamer.close(&mut host);
             server.update();
         }
@@ -1071,8 +1151,21 @@ impl Scene {
     /// Volumes the stage placed itself stay.
     /// Its probe grid and sky are the content's.
     pub fn take_zone_look(&mut self, look: ZoneLook) -> Result<(), String> {
-        let ZoneLook { day, rigs, wind, weather, fog, rooms, weather_plan, volumes, wind_volumes, sounds } =
-            look;
+        let ZoneLook {
+            day,
+            rigs,
+            wind,
+            weather,
+            fog,
+            rooms,
+            weather_plan,
+            volumes,
+            wind_volumes,
+            sounds,
+            effects,
+        } = look;
+        self.zone_air.effects =
+            EffectPipelines::of(effects.iter().map(String::as_str), self.world_effects.library());
         self.zone_air.plan_given_back = weather_plan.is_none();
         let (zone_day, zone_rigs) = (day.is_some(), rigs.is_some());
         let world = self.ecs.world();
@@ -1257,7 +1350,9 @@ impl Scene {
     ) -> Option<Result<UnmountReport, MountError>> {
         let ZoneStage { streamer, pack, stand: _, held_focus: _ } = self.zone.take()?;
         let (server, _) = content.streaming_parts();
-        let mut host = Host { world: self.ecs.world_mut(), find: &|_| None, to_world: Mat4::IDENTITY };
+        let effects = &mut self.world_effects;
+        let mut host =
+            Host { world: self.ecs.world_mut(), effects, find: &|_| None, to_world: Mat4::IDENTITY };
         streamer.close(&mut host);
         server.update();
         (!kept.contains(&pack)).then(|| server.unmount(&pack))
@@ -1335,7 +1430,8 @@ impl Scene {
             }
             let to_world = Mat4::from_translation(-zone.stand);
             let (server, meshes) = content.streaming_parts();
-            let mut host = Host { world: self.ecs.world_mut(), find: &meshes, to_world };
+            let effects = &mut self.world_effects;
+            let mut host = Host { world: self.ecs.world_mut(), effects, find: &meshes, to_world };
             zone.streamer.update_ahead(focus, &ahead[..*count], server, &mut host);
         }
         self.follow_ambient(content);
@@ -1351,8 +1447,9 @@ impl Scene {
             };
             system.override_wets() || (!names_a_plan && own_plan())
         };
+        let library = self.world_effects.library();
         for next in &mut self.next_zones {
-            next.advance(content, tool_weather, &carried);
+            next.advance(content, tool_weather, &carried, library);
         }
         self.prefetch_time = stopwatch.elapsed();
     }
@@ -1371,8 +1468,10 @@ impl Scene {
         let (_, meshes) = content.streaming_parts();
         let world = self.ecs.world_mut();
         for placed in zone.streamer.placed_mut() {
-            if let Some(handle) = placed.mesh.and_then(&meshes) {
-                world.entity_mut(placed.entity).insert(RenderMesh(handle));
+            if let Some((entity, handle)) =
+                placed.drawn().and_then(|(entity, mesh)| Some((entity, meshes(mesh)?)))
+            {
+                world.entity_mut(entity).insert(RenderMesh(handle));
             }
         }
     }
@@ -1387,9 +1486,10 @@ pub struct ArrivedZone {
     pub left: Option<Result<UnmountReport, MountError>>,
 }
 
-/// Places what the streamer says in the scene's world.
+/// Places what the streamer says in the scene's world, and its effects in the world's effects.
 struct Host<'a, F> {
     world: &'a mut World,
+    effects: &'a mut WorldEffects,
     /// A mesh's handle on the renderer. A mesh the server calls ready has one.
     find: &'a F,
     to_world: Mat4,
@@ -1406,7 +1506,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
             }
             None => tracing::warn!(target: LOG_TARGET, %mesh, "a zone's mesh isn't on the renderer"),
         }
-        ZoneEntity { entity: entity.id(), mesh: Some(mesh) }
+        ZoneEntity(Placed::Entity { entity: entity.id(), mesh: Some(mesh) })
     }
 
     fn place_light(&mut self, light: &ArchivedCookedLight) -> ZoneEntity {
@@ -1428,11 +1528,20 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
         } else {
             self.world.spawn(render).id()
         };
-        ZoneEntity { entity, mesh: None }
+        ZoneEntity(Placed::Entity { entity, mesh: None })
+    }
+
+    fn place_effect(&mut self, effect: &ArchivedCookedEffect) -> ZoneEntity {
+        ZoneEntity(Placed::Effect(self.effects.place(effect, self.to_world)))
     }
 
     fn remove(&mut self, placed: ZoneEntity) {
-        self.world.despawn(placed.entity);
+        match placed.0 {
+            Placed::Entity { entity, .. } => {
+                self.world.despawn(entity);
+            }
+            Placed::Effect(effect) => self.effects.release(effect),
+        }
     }
 }
 

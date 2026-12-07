@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 use egui_tiles::LinearDir;
 use sapphire_assets::AssetId;
+use sapphire_document::Kind;
 use sapphire_render::quality::TierId;
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,14 @@ pub struct Picked {
 pub enum Command {
     /// Opens a document as its kind, or goes to it if it's open.
     Open(PathBuf),
+    /// Makes a new document of a kind at a path, blank, with its sidecar holding a fresh ID, and goes to it (M6 T21):
+    /// refused for a path anything's at, a name that isn't the kind's, and a kind with no blank its reading takes.
+    /// An undo with nothing left in its history deletes it, its file and its sidecar.
+    New { kind: Kind, path: PathBuf },
+    /// [`Command::New`] with the sidecar's ID given: what a session records for one, with the ID it drew, so a replay
+    /// makes the same sidecar, and what a script names, so its documents can name each other. Refused for an ID a
+    /// sidecar under the roots has.
+    NewAs { kind: Kind, path: PathBuf, id: AssetId },
     /// Writes the current document.
     Save,
     /// Sends the current document's text to the device on live link.
@@ -444,9 +453,14 @@ impl Command {
     /// The documents it names by their paths: what a script's folder is the start of.
     fn paths_mut(&mut self) -> Vec<&mut PathBuf> {
         match self {
-            Self::Open(path) | Self::Recover(path) | Self::DropRecovered(path) => vec![path],
+            Self::Open(path)
+            | Self::Recover(path)
+            | Self::DropRecovered(path)
+            | Self::New { path, .. }
+            | Self::NewAs { path, .. } => vec![path],
             Self::SelectObjects(picked) => picked.iter_mut().map(|picked| &mut picked.document).collect(),
             Self::SelectField(picked) => vec![&mut picked.document],
+            Self::PlayInGame(GameTarget::Scenario { keep: Some(path), .. }) => vec![path],
             Self::SelectAudio(AudioPick::Cue(path)) | Self::AuditionMusic { score: path, .. } => vec![path],
             _ => Vec::new(),
         }
@@ -457,6 +471,8 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Open(_) => "Open",
+            Self::New { .. } => "New",
+            Self::NewAs { .. } => "NewAs",
             Self::Save => "Save",
             Self::Push => "Push",
             Self::SaveAndPush => "SaveAndPush",
@@ -632,6 +648,11 @@ macro_rules! registry {
 /// Every command, in the order the palette lists them.
 const COMMANDS: &[Registered] = registry! {
     "Open", r#"Open("content/")"#, None, "Opens a document, or goes to it";
+    "New", r#"New(kind: Zone, path: "content/zones/new/new.zone.ron")"#, None,
+        "Makes a new blank document of a kind, with its sidecar, and opens it";
+    "NewAs",
+        r#"NewAs(kind: Zone, path: "content/zones/new/new.zone.ron", id: "bd4875b9-430b-47f7-83b3-72e646d71883")"#,
+        None, "Makes a new blank document of a kind, its sidecar holding the ID given, and opens it";
     "Save", "Save", None, "Writes the current document";
     "Push", "Push", None, "Sends the current document to the device";
     "SaveAndPush", "SaveAndPush", Some("Cmd+S"), "Writes the current document and sends it to the device";

@@ -633,7 +633,8 @@ fn fire_in_a_fight_sends_to_a_scenarios_fight_playing() {
         game: None,
     });
     editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
-    let scenario = GameTarget::Scenario { name: "duel".to_owned(), script: "attempts".to_owned() };
+    let scenario =
+        GameTarget::Scenario { name: "duel".to_owned(), script: "attempts".to_owned(), keep: None };
     editor.run(Command::PlayInGame(scenario.clone())).expect("it plays");
     let id = editor.game().expect("playing").id();
     first_beat(&dir.0);

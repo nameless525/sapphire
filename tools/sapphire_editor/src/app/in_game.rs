@@ -9,7 +9,7 @@
 //! last, and fails on a push the game refused (`settle_game`). What's saved or cooked while a game starts is held
 //! and sent once it says where it listens.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
@@ -87,13 +87,21 @@ impl Editor {
 
     /// Stops the game playing.
     pub(super) fn stop_game(&mut self) {
-        match self.game.take() {
-            Some(game) => {
-                game.stop();
-                self.link_back();
-                self.say(Notice { text: "stopped the game".to_owned(), trouble: false });
-            }
-            None => self.refuse("no game is playing"),
+        let Some(game) = self.game.take() else {
+            self.refuse("no game is playing");
+            return;
+        };
+        // A scenario's recording kept goes where it's asked to, once the game has quit and written it (M6 T21).
+        let keep = match game.target() {
+            GameTarget::Scenario { keep: Some(keep), .. } => Some(keep.clone()),
+            _ => None,
+        };
+        let kept =
+            keep.map(|keep| game_kept(game, &keep)).unwrap_or_else(|| Ok("stopped the game".to_owned()));
+        self.link_back();
+        match kept {
+            Ok(text) => self.say(Notice { text, trouble: false }),
+            Err(why) => self.refuse(why),
         }
     }
 
@@ -323,4 +331,11 @@ impl Editor {
     fn current_zone_stem(&self) -> Option<String> {
         Kind::Zone.stem(self.current()?.path()).map(str::to_owned)
     }
+}
+
+/// Stops `game` keeping its recording at `keep`, and says so, or why it couldn't.
+fn game_kept(game: Game, keep: &Path) -> Result<String, String> {
+    game.stop_keeping(keep)
+        .map(|()| format!("stopped the game, its recording kept at {}", keep.display()))
+        .map_err(|why| format!("stopped the game, keeping no recording: {why}"))
 }

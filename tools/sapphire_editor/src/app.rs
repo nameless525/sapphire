@@ -28,6 +28,7 @@ mod in_game;
 mod inspector;
 mod look;
 mod luau;
+mod made;
 mod materials;
 mod measure;
 mod palette;
@@ -353,6 +354,10 @@ pub struct Editor {
     drawn_id: Option<String>,
     /// The IDs a `Duplicate` running drew for its copies, which the recording keeps them by.
     drawn_ids: Vec<String>,
+    /// The ID a `New` running drew for its document's sidecar, which the recording keeps it by (M6 T21).
+    drawn_asset: Option<AssetId>,
+    /// The documents `New` made this session, which undo past their first step deletes (M6 T21).
+    made: Vec<made::Made>,
     /// Where each selected entry stood when the command running began, so a rename keeps it selected.
     standings: Vec<selection::Standing>,
     /// What was last worked out of the selection, and when (M6 T12).
@@ -510,6 +515,8 @@ impl Editor {
             entry_id: None,
             drawn_id: None,
             drawn_ids: Vec::new(),
+            drawn_asset: None,
+            made: Vec::new(),
             standings: Vec::new(),
             checked: selection::Checked::default(),
             recording: None,
@@ -1021,6 +1028,7 @@ impl Editor {
         }
         self.selection.retain(|object| object.document != id);
         self.screen.forget(id);
+        self.forget_made(id);
         if self.moves == Some(id) {
             self.moves = None;
             self.reset_timeline();
@@ -1788,6 +1796,8 @@ impl Editor {
         match self.documents.undo(id) {
             Ok(Took::Step) => self.after_history(),
             Ok(Took::Apart { label, left }) => self.after_apart(&label, &left),
+            // Past its first step, a document `New` made goes, its file and sidecar with it (M6 T21).
+            Ok(Took::Nothing) if self.was_made(id) => self.unmake(id),
             Ok(Took::Nothing) => {
                 if let Some(why) = self.documents.file(id).and_then(|document| document.why_no_undo()) {
                     // At history's floor: it's not that nothing was ever done, and the file doesn't have this text.

@@ -23,6 +23,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use sapphire_document::Kind;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,10 @@ const LOG_TAIL_BYTES: u64 = 64 << 10;
 const ADDRESS_FILE: &str = "link.address";
 /// Its log, in the same folder.
 const LOG_FILE: &str = "game.log";
+/// What a scenario's game records, in the same folder.
+const RECORDING_FILE: &str = "play.sreplay";
+/// How long a game asked to quit has to write what it records and go, before it's killed (M6 T21).
+pub const QUIT_WAIT: Duration = Duration::from_secs(30);
 
 /// What a game plays.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +50,13 @@ pub enum GameTarget {
     Zone(String),
     /// A scenario's fight, with its cues, by a script of the game's (`attempts`, say): `--record --scenario <name>
     /// --script <script> --cues`, recorded into the game's folder. An offscreen fight has no input but a script.
-    Scenario { name: String, script: String },
+    /// With `keep`, a stop asks the game to quit, so it writes its recording, and keeps that at `keep` (M6 T21).
+    Scenario {
+        name: String,
+        script: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<PathBuf>,
+    },
     /// The arena's fight, the playable character against an enemy, with its cues, by a script of the game's:
     /// `--arena --fight --script <script> --cues`. Both fighters' graphs take edits there, which a recorded
     /// scenario's fight, on its bound stock content, refuses.
@@ -56,7 +67,7 @@ impl fmt::Display for GameTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Zone(stem) => write!(f, "zone {stem}"),
-            Self::Scenario { name, script } => write!(f, "scenario {name} by {script}"),
+            Self::Scenario { name, script, .. } => write!(f, "scenario {name} by {script}"),
             Self::Arena { script } => write!(f, "the arena's fight by {script}"),
         }
     }
@@ -121,8 +132,8 @@ impl Launcher for Sandbox {
             GameTarget::Zone(stem) => {
                 command.args(["--zone", stem]);
             }
-            GameTarget::Scenario { name, script } => {
-                command.arg("--record").arg(folder.join("play.sreplay"));
+            GameTarget::Scenario { name, script, .. } => {
+                command.arg("--record").arg(folder.join(RECORDING_FILE));
                 command.args(["--scenario", name, "--script", script, "--cues"]);
             }
             GameTarget::Arena { script } => {
@@ -244,6 +255,34 @@ impl Game {
         drop(self);
     }
 
+    /// Stops it as a quit does (M6 T21): closes its standard input, which it quits at, writing what it records,
+    /// waits up to [`QUIT_WAIT`] for it to go, killing it past that, and copies its recording to `to`, making the
+    /// folder that's in. Its own folder goes then. `Err` says why there's no recording at `to`: one that didn't
+    /// quit in time, or wrote none.
+    pub fn stop_keeping(mut self, to: &Path) -> Result<(), String> {
+        self.close_input();
+        let waited = sapphire_time::Stopwatch::start();
+        let quit = loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) if waited.elapsed() < QUIT_WAIT => std::thread::sleep(Duration::from_millis(20)),
+                _ => break false,
+            }
+        };
+        if !quit {
+            return Err(format!("the game didn't quit within {} s, so it was killed", QUIT_WAIT.as_secs()));
+        }
+        let recording = self.folder.join(RECORDING_FILE);
+        if !recording.is_file() {
+            return Err("the game wrote no recording".to_owned());
+        }
+        if let Some(folder) = to.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        }
+        fs::copy(&recording, to).map_err(|error| format!("{}: {error}", to.display()))?;
+        Ok(())
+    }
+
     /// Closes its standard input, as the editor's process ending does: a game quits at that by itself.
     pub fn close_input(&mut self) {
         self.input = None;
@@ -313,7 +352,8 @@ mod tests {
             let command = sandbox.command(&target, &folder.join("link.address"), folder).expect("a command");
             command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
         };
-        let fight = args(GameTarget::Scenario { name: "duel".to_owned(), script: "attempts".to_owned() });
+        let fight =
+            args(GameTarget::Scenario { name: "duel".to_owned(), script: "attempts".to_owned(), keep: None });
         let wanted =
             ["--offscreen", "--no-hot-reload", "--quit-on-stdin-eof", "listen=127.0.0.1:0", "--cues", "duel"];
         for wanted in wanted.into_iter().chain(["attempts"]) {

@@ -142,17 +142,20 @@ impl Editor {
         }
         let refused = (self.troubles != troubles)
             .then(|| self.notice.as_ref().map_or_else(|| "refused".to_owned(), |notice| notice.text.clone()));
+        let drawn_asset = if self.depth == 0 { self.drawn_asset.take() } else { None };
         if self.depth == 0 && refused.is_none() {
-            // An entry added with an ID drawn at random is kept with that ID, so a replay makes the same one.
-            let command = match (command, self.drawn_id.take()) {
-                (Command::AddEntry(path), Some(id)) => Command::AddEntryAs { path, id },
-                (Command::PlaceAt { prefab, from, toward }, Some(id)) => {
+            // An entry added with an ID drawn at random is kept with that ID, so a replay makes the same one; and a
+            // document made with one, its sidecar (M6 T21).
+            let command = match (command, self.drawn_id.take(), drawn_asset) {
+                (Command::New { kind, path }, _, Some(id)) => Command::NewAs { kind, path, id },
+                (Command::AddEntry(path), Some(id), _) => Command::AddEntryAs { path, id },
+                (Command::PlaceAt { prefab, from, toward }, Some(id), _) => {
                     Command::PlaceAtAs { prefab, from, toward, id }
                 }
-                (Command::Duplicate, _) if !self.drawn_ids.is_empty() => {
+                (Command::Duplicate, ..) if !self.drawn_ids.is_empty() => {
                     Command::DuplicateAs(std::mem::take(&mut self.drawn_ids))
                 }
-                (command, _) => command,
+                (command, ..) => command,
             };
             self.record(command);
         }
@@ -261,6 +264,8 @@ impl Editor {
     fn perform(&mut self, command: &Command) {
         match command {
             Command::Open(path) => self.open(path),
+            Command::New { kind, path } => self.new_document(*kind, path, None),
+            Command::NewAs { kind, path, id } => self.new_document(*kind, path, Some(*id)),
             Command::Save => match self.save() {
                 Ok(()) => {
                     if let Some(name) = self.current().map(|file| file.file_name()) {
@@ -650,6 +655,8 @@ fn lists_anew(command: &Command) -> bool {
     matches!(
         command,
         Command::Open(_)
+            | Command::New { .. }
+            | Command::NewAs { .. }
             | Command::Save
             | Command::SaveAndPush
             | Command::SaveAll

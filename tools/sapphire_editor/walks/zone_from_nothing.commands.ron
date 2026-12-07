@@ -1,0 +1,82 @@
+// A zone from nothing (M6 T21, exit test 9): every document of `content/zones/editor_zone/` and the scenario
+// `editor-zone` made in the editor from no file at all, then played in the game. It makes the colliders, the
+// encounter and the zone with `NewAs` (a blank of each kind, with a fixed ID, so a second run writes the same
+// bytes), fills them in, places 20 prefabs of the proving ground's kit (each landing on the colliders' top, on the
+// grid), saves everything (a save asks for a cook), makes the scenario that binds them, plays it in the game with
+// the `into-the-yard` inputs recorded, stops the game, keeping the recording at `target/editor_zone/play.sreplay`,
+// and saves again. Paths are from this script's folder. Run with `--run`, never a window:
+// docs/m6-exit-run.md "Exit test 9" says how, and `tests/zone_from_nothing.rs` runs it with a stand-in cook and
+// game and holds its documents to the committed ones byte for byte.
+(
+    version: 1,
+    commands: [
+        // The colliders: the ground, and two walls at the yard's far edges.
+        NewAs(kind: Colliders, path: "../../../content/zones/editor_zone/editor_zone.colliders.ron", id: "092ee6d4-0fe1-49f8-b107-9f453a5cc808"),
+        SetProperty(path: "colliders", value: "[(name: \"ground\", shape: Box(half_extents: (24.0, 0.5, 24.0)), position: (0.0, -0.5, 0.0), rotation: None, groups: [World]), (name: \"north_wall\", shape: Box(half_extents: (24.0, 1.5, 0.5)), position: (0.0, 1.5, 24.5), rotation: None, groups: [World]), (name: \"east_wall\", shape: Box(half_extents: (0.5, 1.5, 24.0)), position: (24.5, 1.5, 0.0), rotation: None, groups: [World])]"),
+
+        // The encounter: the yard's trigger starts it, two warriors, one token between them.
+        NewAs(kind: Encounter, path: "../../../content/zones/editor_zone/yard.encounter.ron", id: "ab978935-bc09-4259-87df-b5473e0653bb"),
+        SetProperty(path: "starts_on", value: "\"yard_entered\""),
+        SetProperty(path: "faction", value: "2"),
+        SetProperty(path: "tokens", value: "1"),
+        SetProperty(path: "token_rest", value: "45"),
+        SetProperty(path: "waves", value: "[(when: Start, gap: 0, spawners: [\"yard_north\", \"yard_east\"])]"),
+
+        // The zone, bound to its colliders and its encounter; an exit's trigger is named as the exit is.
+        NewAs(kind: Zone, path: "../../../content/zones/editor_zone/editor_zone.zone.ron", id: "9caac2cb-ccd0-4212-8cec-2fc442b35724"),
+        SetProperty(path: "colliders", value: "Some(\"092ee6d4-0fe1-49f8-b107-9f453a5cc808\")"),
+        SetProperty(path: "encounters", value: "[\"ab978935-bc09-4259-87df-b5473e0653bb\"]"),
+        SetProperty(path: "spawners", value: "[(name: \"player_start\", position: (1.0, 0.0, 1.0), yaw_degrees: 0.0, spawns: \"player\", patrol: None), (name: \"yard_north\", position: (9.0, 0.0, 17.0), yaw_degrees: 180.0, spawns: \"warrior\", patrol: None), (name: \"yard_east\", position: (16.0, 0.0, 10.0), yaw_degrees: 270.0, spawns: \"warrior\", patrol: None)]"),
+        // The ground's whole square, for the cook's navmesh, found from the spawners.
+        SetProperty(path: "navigation", value: "Some((min: (-24.0, -24.0), max: (24.0, 24.0), seeds: []))"),
+        SetProperty(path: "triggers", value: "[(name: \"yard\", position: (9.0, 1.0, 10.0), volume: Box(half_extents: (4.0, 2.0, 4.0)), event: \"yard_entered\"), (name: \"back_to_start\", position: (-18.0, 1.0, -18.0), volume: Box(half_extents: (1.0, 2.0, 1.0)), event: \"back_to_start\")]"),
+        SetProperty(path: "checkpoints", value: "[(name: \"gate\", position: (1.0, 0.0, 4.0), yaw_degrees: 0.0, volume: Sphere(radius: 1.5))]"),
+        SetProperty(path: "exits", value: "[(name: \"back_to_start\", to: \"9caac2cb-ccd0-4212-8cec-2fc442b35724\", arrive: \"player_start\", prefetch: false)]"),
+        SetProperty(path: "lights", value: "[(id: \"light-0\", position: (4.0, 2.5, 6.0), color: (1.0, 0.72, 0.42), intensity: 6.0, range: 8.0, shape: Point, at_night: true, backdrop: false), (id: \"light-1\", position: (14.0, 3.0, 14.0), color: (1.0, 0.9, 0.8), intensity: 4.0, range: 10.0, shape: Point, at_night: false, backdrop: false)]"),
+        SetProperty(path: "reflections", value: "[(name: \"yard\", position: (8.0, 1.6, 8.0), parallax: (min: (-16.0, 0.0, -16.0), max: (24.0, 12.0, 24.0)))]"),
+        // T21b: the probe grid's step goes here, once the editor can make and bake one; until then `probes` stays
+        // `None` and the zone is lit by its reflection probe and the day's ambient.
+
+        // Twenty prefabs, each dropped straight down onto the ground on a half-metre grid, clear of the way
+        // `into-the-yard` walks (from the start along +Z, then along +X into the yard).
+        Snap(grid: 0.5, yaw: 1.0),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (-12.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-0"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (-8.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-1"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (-4.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-2"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (0.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-3"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (4.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-4"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (8.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-5"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (12.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-6"),
+        PlaceAtAs(prefab: "0abc2847-4ae9-4d68-8549-6e398c92db43", from: (16.0, 10.0, -6.0), toward: (0.0, -1.0, 0.0), id: "placement-7"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (-6.0, 10.0, -2.0), toward: (0.0, -1.0, 0.0), id: "placement-8"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (-6.0, 10.0, 6.0), toward: (0.0, -1.0, 0.0), id: "placement-9"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (-6.0, 10.0, 14.0), toward: (0.0, -1.0, 0.0), id: "placement-10"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (20.0, 10.0, -2.0), toward: (0.0, -1.0, 0.0), id: "placement-11"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (20.0, 10.0, 6.0), toward: (0.0, -1.0, 0.0), id: "placement-12"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (20.0, 10.0, 14.0), toward: (0.0, -1.0, 0.0), id: "placement-13"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (-2.5, 10.0, 20.0), toward: (0.0, -1.0, 0.0), id: "placement-14"),
+        PlaceAtAs(prefab: "2c0ce8b4-10c6-4cdd-b546-4249a9601188", from: (12.5, 10.0, 20.0), toward: (0.0, -1.0, 0.0), id: "placement-15"),
+        PlaceAtAs(prefab: "940102ca-a2d8-419f-b3ab-cd504a73068f", from: (15.0, 10.0, 3.5), toward: (0.0, -1.0, 0.0), id: "placement-16"),
+        PlaceAtAs(prefab: "940102ca-a2d8-419f-b3ab-cd504a73068f", from: (4.0, 10.0, 18.5), toward: (0.0, -1.0, 0.0), id: "placement-17"),
+        PlaceAtAs(prefab: "940102ca-a2d8-419f-b3ab-cd504a73068f", from: (18.0, 10.0, 18.0), toward: (0.0, -1.0, 0.0), id: "placement-18"),
+        PlaceAtAs(prefab: "49477adb-9e84-4e61-9873-6d012ffe4088", from: (-14.0, 10.0, 16.0), toward: (0.0, -1.0, 0.0), id: "placement-19"),
+        SaveAll,
+
+        // The scenario the game plays: the zone, its colliders and its encounter, with the cart yard's cast.
+        NewAs(kind: Scenario, path: "../../../content/scenarios/editor-zone.scenario.ron", id: "26335b61-5f33-4966-8318-80ed69b6977c"),
+        SetProperty(path: "about", value: "\"the zone `walks/zone_from_nothing.commands.ron` made in the editor: the player at its start, whose yard holds an encounter its trigger starts, one token between two warriors\""),
+        SetProperty(path: "max_actors", value: "8"),
+        SetProperty(path: "colliders", value: "\"content/zones/editor_zone/editor_zone.colliders.ron\""),
+        SetProperty(path: "zone", value: "Some(\"content/zones/editor_zone/editor_zone.zone.ron\")"),
+        SetProperty(path: "encounters", value: "[\"content/zones/editor_zone/yard.encounter.ron\"]"),
+        SetProperty(path: "moves", value: "[\"content/combat/player/player.moves.ron\", \"content/combat/enemy/warrior.moves.ron\"]"),
+        SetProperty(path: "enemies", value: "[\"content/combat/enemy/warrior.enemy.ron\"]"),
+        SetProperty(path: "cast", value: "[(moves: \"player\", at: \"player_start\", faction: 1, soft_lock: true, brain: false, standing_jump: false, playable: None)]"),
+        SaveAll,
+
+        // Played in the game, the run recorded, and the recording kept when it stops.
+        PlayInGame(Scenario(name: "editor-zone", script: "into-the-yard", keep: Some("../../../target/editor_zone/play.sreplay"))),
+        StopGame,
+        SaveAll,
+    ],
+)

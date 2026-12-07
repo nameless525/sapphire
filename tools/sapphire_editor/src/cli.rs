@@ -27,9 +27,10 @@ unsaved in a folder after each command and offers what an editor that stopped th
 window keeps one in its repository's target/editor_journal unless told where, and a script only
 when told. A save cooks the content again into the cook folder, with the pipeline --pipeline
 names or the one `cargo xtask content` builds beside it, and the viewport takes the packs it
-rewrites; a script waits for its saves' cooks before it ends. Play in game starts the dev sandbox
---game names, or the one beside the editor, with no window, on the cook folder's packs: every
-save goes to it over live link, and a script waits for its answers.";
+rewrites; a script waits for its saves' cooks before it ends, and fails if the last was refused.
+Play in game starts the dev sandbox --game names, or the one beside the editor, with no window,
+on the cook folder's packs: every save goes to it over live link, and a script waits for its
+answers.";
 
 /// What a capture draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,10 +201,27 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
         }
     }
     ran?;
+    cook_verdict(&editor).map_err(|why| format!("{}: {why}", args.script.display()))?;
     match &args.capture {
         Some(capture) => write_frame(&mut editor, capture.width, capture.height, &capture.png),
         None => Ok(()),
     }
+}
+
+/// What a run makes of the cooks its saves asked for (M6 T21): `Err` saying what was refused, where and why when
+/// the last was, so `--run` fails on it as on a refused command. A run with no cook to ask (no `--content`, as a
+/// walk of T20's has) or whose saves asked for none passes here: exit test 9 reads the cook's log line,
+/// `the editor's cook landed` with `editor.cooks_failed=0`, for the cook it needs.
+///
+/// # Errors
+///
+/// The last cook asked for was refused.
+pub fn cook_verdict(editor: &Editor) -> Result<(), String> {
+    let Some(refusal) = editor.cook_refusal() else { return Ok(()) };
+    let source =
+        refusal.source.as_deref().map_or_else(String::new, |source| format!(" {}", source.display()));
+    let field = refusal.field.as_deref().map_or_else(String::new, |field| format!(" at {field}"));
+    Err(format!("the cook refused{source}{field}: {}", refusal.message))
 }
 
 /// Draws one frame of the editor on `options` to a PNG: no window, no SDL, no GPU.

@@ -115,6 +115,7 @@ pub mod skinned;
 pub mod studio;
 #[cfg(feature = "samples")]
 pub mod swatches;
+mod terrain;
 mod texture_levels;
 pub mod turntable;
 pub mod vfx;
@@ -133,6 +134,7 @@ pub use readback::Readback;
 pub use scene::Scene;
 pub use show::{ContentChanges, SceneShow};
 pub use showcase::{InsetShot, Showcased};
+pub use terrain::ZoneGround;
 pub use texture_levels::{
     ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, StreamerWalk, TextureLevelState,
     TextureStreaming, TextureStreamingStats, TextureWaits, WAIT_BINS, WaitReason, WaitReasons,

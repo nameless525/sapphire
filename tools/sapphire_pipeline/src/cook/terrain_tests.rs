@@ -251,6 +251,26 @@ fn a_saved_tile_recooks_its_cell_and_the_zone_alone() {
     assert_eq!(cooked, expected);
 }
 
+/// A tile carries the mesh its entry names to stand in for it, so naming one recooks that tile alone (M6 W13a).
+#[test]
+fn a_tiles_new_stand_in_recooks_its_tile_and_no_other() {
+    let (tree, files) = terrain_tree("terrain-stand-in", "", |_| {});
+    cook_on(&tree, Cook::Desktop, "out", 1).unwrap();
+    let document = files.iter().find(|file| file.path.ends_with(".terrain.ron")).unwrap();
+    let path = tree.content().join("ground").join(&document.path);
+    let mut terrain = terrain::read_document(&fs::read(&path).unwrap()).unwrap();
+    let entry = terrain.tiles.iter_mut().find(|entry| entry.cell == [1, 0]).unwrap();
+    entry.stand_in = Some(AssetId::from_bytes([0x5a; 16]));
+    fs::write(&path, sapphire_serialize::to_ron(&terrain).unwrap()).unwrap();
+    let report = cook_on(&tree, Cook::Desktop, "out", 1).unwrap();
+    let tiles: Vec<AssetId> = (0..2).flat_map(|x| (0..2).map(move |z| tile_of(x, z))).collect();
+    let recooked: Vec<AssetId> = (report.assets.iter())
+        .filter(|asset| asset.status == CookStatus::Cooked && tiles.contains(&asset.id))
+        .map(|asset| asset.id)
+        .collect();
+    assert_eq!(recooked, [tile_of(1, 0)]);
+}
+
 /// The cook of the test terrain with `edit` made to its files, refused, as one line.
 fn refused(name: &str, data: &str, edit: impl FnOnce(&mut Vec<Generated>)) -> String {
     let (tree, _) = terrain_tree(name, data, edit);

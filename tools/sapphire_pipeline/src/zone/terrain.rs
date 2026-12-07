@@ -61,7 +61,7 @@ impl sapphire_nav::GroundHeights for FieldHeights {
 
 /// What reads a zone's tiles and makes its terrain. Bump the version whenever that changes output for the same
 /// tiles.
-pub const TERRAIN_COOKER: Stage = Stage { name: "sterrain", version: 1 };
+pub const TERRAIN_COOKER: Stage = Stage { name: "sterrain", version: 2 };
 
 /// A source the plan read, by its sidecar's ID: its file and what its bytes hashed to.
 #[derive(Clone, Debug)]
@@ -97,6 +97,8 @@ struct TileRecipe {
     heights: [f32; 2],
     tile: [u8; 32],
     layers: [u8; 32],
+    /// The mesh the entry names to stand in for the tile, cooked into it (M6 W13a).
+    stand_in: Option<AssetId>,
 }
 
 impl TerrainPlan {
@@ -197,6 +199,7 @@ impl TerrainPlan {
             heights: [self.terrain.heights.min, self.terrain.heights.max],
             tile: *self.tile_file(cell).hash.as_bytes(),
             layers: *self.layers.hash.as_bytes(),
+            stand_in: self.stand_in(cell),
         };
         blake3::hash(
             &sapphire_serialize::postcard::to_allocvec(&recipe).expect("a tile's recipe always encodes"),
@@ -245,13 +248,21 @@ impl TerrainPlan {
         }
     }
 
+    /// The mesh a cell's entry names to stand in for its tile, if any: cooked into the tile, so in its recipe.
+    fn stand_in(&self, cell: CellCoord) -> Option<AssetId> {
+        (self.terrain.tiles.iter())
+            .find(|entry| entry.cell == [cell.x, cell.z])
+            .and_then(|entry| entry.stand_in)
+    }
+
     /// A cell's tile at `cook`'s spacing, cooked (`.sterrain`), read back through the runtime's check.
     pub fn cook_tile(&self, cell: CellCoord, cook: Cook) -> Result<Vec<u8>, ZoneCookError> {
         let tile = self.tile(cell)?;
         let step = Self::step(cook);
         let tile = if step == 1 { tile } else { halve(&tile) };
         let heights = self.terrain.heights;
-        let cooked = TerrainTile::of(cell, tile, step, heights.min, heights.max).to_cooked()?;
+        let stand_in = self.stand_in(cell);
+        let cooked = TerrainTile::of(cell, tile, step, [heights.min, heights.max], stand_in).to_cooked()?;
         TerrainTile::read(&cooked)?;
         Ok(cooked.into_vec())
     }

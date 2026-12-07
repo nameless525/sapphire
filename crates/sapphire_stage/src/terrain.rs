@@ -1,0 +1,313 @@
+//! A zone's terrain on the renderer (M6 W13a): its layer table and its tiles, loaded with the zone, and given to
+//! [`Renderer::set_terrain`] once they're in.
+//!
+//! A zone with terrain names a layer table and a tile a cell in its presentation (`sapphire_zone::terrain`'s
+//! [`CookedZoneTerrain`](sapphire_zone::terrain::CookedZoneTerrain)), at its cook's spacing. [`ZoneTerrain`] asks
+//! for all of them with the zone, at the zone's priority: a load screen waits for them as it waits for the zone's
+//! probe grid, and a zone coming next brings them in before it's ready to arrive in, so neither stalls a frame.
+//! The renderer keeps every tile on the CPU and streams them to the GPU as pages by where the eye is (the
+//! renderer's `terrain` module); the nature zone's 640 tiles are 15.6 MiB at 1 m (a height and a control word a
+//! sample) and 4.3 MiB at 2 m. Nothing here enters the simulation, which reads the zone's own field.
+//!
+//! A tile may name a stand-in (`TerrainTileEntry::stand_in`): a mesh the zone places that draws the same ground,
+//! which the zone places undrawn while it has terrain
+//! ([`Content::zone_streaming_parts`](crate::Content::zone_streaming_parts)). A terrain the renderer refuses
+//! draws its stand-ins again, as `--terrain meshes` does: the stage places the zone's cells again with them
+//! drawn, and again with them undrawn once a later version is taken ([`StandIns`]).
+//!
+//! It follows the server's generations: a new version of the table or of any tile (hot reload) lays the field and
+//! the pages again from the next content update, as does a new renderer (a tier change, a lost device), which has
+//! no terrain until it's given it. A terrain the renderer refuses is logged once a version, and the zone draws
+//! its stand-ins in its place. It lies in the zone's space, as a stand in a zone and an arrival place the zone: the look-dev town's
+//! zone, the one zone the stage moves, has none.
+
+use sapphire_assets::{AssetId, AssetServer, Handle, LoadError, LoadPriority, LoadState};
+use sapphire_render::Renderer;
+use sapphire_render::terrain::{MAX_LAYERS, TerrainShape, TerrainTile as DrawnTile, TerrainTiles};
+use sapphire_zone::terrain::{TerrainLayers, TerrainTile};
+use sapphire_zone::{Grid, Zone};
+
+use crate::LOG_TARGET;
+
+/// How a zone with terrain draws its ground (the sandbox's `--terrain`, the measure of m6-plan's W13 row): as its
+/// terrain (the default), the meshes its tiles name as their stand-ins placed undrawn, or as those meshes with no
+/// terrain on the renderer ([`Content::set_zone_ground`]). The benchmark's nature zone's stand-ins are its cell
+/// meshes, which its probe grid bakes against.
+///
+/// [`Content::set_zone_ground`]: crate::Content::set_zone_ground
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZoneGround {
+    #[default]
+    Terrain,
+    Meshes,
+}
+
+/// A zone's terrain, asked for: see the [module docs](self).
+pub(crate) struct ZoneTerrain {
+    /// The zone it's of, for the log.
+    zone: AssetId,
+    layers: Handle<TerrainLayers>,
+    /// A tile a cell, in the zone's order.
+    tiles: Vec<Handle<TerrainTile>>,
+    shape: TerrainShape,
+    /// Where each of `tiles` goes in [`TerrainTiles::tiles`], row after row along +Z.
+    places: Vec<usize>,
+    /// The generations it was last given to a renderer at, or refused at.
+    given: Option<(u64, bool)>,
+    /// The meshes its tiles name as their stand-ins, placed undrawn ([`Self::read_stand_ins`]).
+    stand_ins: StandIns,
+}
+
+/// The meshes a zone places undrawn while its terrain draws, sorted, and whether that list moved since the stage
+/// last placed its cells: read when the zone opens, dropped when the renderer refuses the terrain (so the zone
+/// draws them, as `--terrain meshes` does) and read again when it takes a later version.
+#[derive(Debug, Default)]
+pub(crate) struct StandIns {
+    undrawn: Vec<AssetId>,
+    moved: bool,
+}
+
+impl StandIns {
+    /// Lists `meshes` as the stand-ins, sorted and once each; moved if they differ from the last.
+    fn read(&mut self, meshes: impl IntoIterator<Item = AssetId>) {
+        let mut undrawn: Vec<AssetId> = meshes.into_iter().collect();
+        undrawn.sort_unstable();
+        undrawn.dedup();
+        if undrawn != self.undrawn {
+            self.undrawn = undrawn;
+            self.moved = true;
+        }
+    }
+
+    /// The renderer refused the terrain: its stand-ins draw.
+    fn refused(&mut self) {
+        if !self.undrawn.is_empty() {
+            self.undrawn.clear();
+            self.moved = true;
+        }
+    }
+
+    /// Whether the list moved since the last call: the stage places the zone's cells again if so.
+    pub(crate) fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
+    }
+}
+
+impl ZoneTerrain {
+    /// Asks for `zone`'s layer table and tiles at `priority`, or `None` for a zone without terrain (or not resident).
+    /// Refused when its tiles don't fill the rectangle of cells they span, which the renderer draws.
+    pub(crate) fn ask(
+        server: &mut AssetServer,
+        zone: &Handle<Zone>,
+        priority: LoadPriority,
+    ) -> Result<Option<Self>, String> {
+        let Some(read) = server.get(zone) else { return Ok(None) };
+        let presentation = &read.presentation;
+        let Some(terrain) = presentation.terrain.as_ref() else { return Ok(None) };
+        let coords: Vec<[i32; 2]> =
+            terrain.cells.iter().map(|cell| cell.coord.each_ref().map(|value| value.to_native())).collect();
+        let shape = shape_of(presentation.grid(), terrain, &coords)?;
+        let ids: Vec<AssetId> = terrain.cells.iter().map(|cell| cell.tile).collect();
+        let layers = terrain.layers;
+        let places = coords
+            .iter()
+            .map(|&[x, z]| {
+                let [i, j] = [x - shape.first[0], z - shape.first[1]].map(|offset| offset as usize);
+                j * shape.cells[0] as usize + i
+            })
+            .collect();
+        let failed = |error: LoadError| format!("its terrain didn't load: {error}");
+        let layers = server.load_with(layers, priority).map_err(failed)?;
+        let tiles = ids
+            .into_iter()
+            .map(|tile| server.load_with(tile, priority).map_err(failed))
+            .collect::<Result<_, _>>()?;
+        let stand_ins = StandIns::default();
+        Ok(Some(Self { zone: zone.id(), layers, tiles, shape, places, given: None, stand_ins }))
+    }
+
+    /// Whether the table and every tile are in, or why one can't come.
+    pub(crate) fn state(&self, server: &AssetServer) -> LoadState {
+        let states = std::iter::once(server.state(&self.layers))
+            .chain(self.tiles.iter().map(|tile| server.state(tile)));
+        let mut ready = LoadState::Ready;
+        for state in states {
+            match state {
+                LoadState::Failed(error) => return LoadState::Failed(error),
+                LoadState::Loading => ready = LoadState::Loading,
+                LoadState::Ready => {}
+            }
+        }
+        ready
+    }
+
+    /// The layer table and every tile, for a load screen to wait for.
+    pub(crate) fn handles(&self) -> (&Handle<TerrainLayers>, &[Handle<TerrainTile>]) {
+        (&self.layers, &self.tiles)
+    }
+
+    /// Reads the meshes its tiles name as their stand-ins (`TerrainTileEntry::stand_in`), once they're in: a zone
+    /// places them undrawn while it has terrain, since they draw the same ground ([`StandIns`]).
+    pub(crate) fn read_stand_ins(&mut self, server: &AssetServer) {
+        let tiles = self.tiles.iter().filter_map(|tile| server.get(tile));
+        self.stand_ins.read(tiles.filter_map(|tile| tile.stand_in.as_ref().copied()));
+    }
+
+    /// The meshes it places undrawn, sorted: its stand-ins, unless the renderer refused its terrain.
+    pub(crate) fn stand_ins(&self) -> &[AssetId] {
+        &self.stand_ins.undrawn
+    }
+
+    /// Whether the meshes it places undrawn moved since the last call ([`StandIns::take_moved`]).
+    pub(crate) fn take_stand_ins_moved(&mut self) -> bool {
+        self.stand_ins.take_moved()
+    }
+
+    /// Every generation added up: one moves whenever a new version of the table or of a tile is swapped in.
+    fn generations(&self, server: &AssetServer) -> u64 {
+        let tiles = self.tiles.iter().map(|tile| u64::from(server.generation(tile)));
+        u64::from(server.generation(&self.layers)) + tiles.sum::<u64>()
+    }
+
+    /// Gives `renderer` the terrain once it's all in, and again for a new version of any of it or for a renderer
+    /// that has none (a new one); a refusal is logged once a version, the renderer draws none and the zone its
+    /// stand-ins.
+    pub(crate) fn follow(&mut self, server: &AssetServer, renderer: &mut Renderer) {
+        if self.state(server) != LoadState::Ready {
+            return;
+        }
+        let generations = self.generations(server);
+        match self.given {
+            Some((given, refused)) if given == generations && (refused || renderer.has_terrain()) => return,
+            _ => {}
+        }
+        // A new version, or one taken after a refusal, reads the stand-ins again.
+        let reread = self.given.is_some_and(|(given, refused)| given != generations || refused);
+        let tiles = self.tiles(server);
+        let refused = match tiles
+            .map(|tiles| renderer.set_terrain(Some(tiles)).map_err(|error| error.to_string()))
+        {
+            Ok(Ok(())) => {
+                tracing::info!(target: LOG_TARGET, zone = %self.zone, cells = self.tiles.len(), "a zone's terrain is on the renderer");
+                if reread {
+                    self.read_stand_ins(server);
+                }
+                false
+            }
+            Ok(Err(error)) | Err(error) => {
+                tracing::error!(target: LOG_TARGET, zone = %self.zone, error, "a zone's terrain can't be drawn");
+                if let Err(error) = renderer.set_terrain(None) {
+                    tracing::error!(target: LOG_TARGET, %error, "taking a zone's terrain off the renderer failed");
+                }
+                self.stand_ins.refused();
+                true
+            }
+        };
+        self.given = Some((generations, refused));
+    }
+
+    /// The renderer's terrain from the resident table and tiles: each tile's heights and control map, each layer's
+    /// plain colour. Refused for a tile that isn't of the zone's cook.
+    fn tiles(&self, server: &AssetServer) -> Result<TerrainTiles, String> {
+        let layers = server.get(&self.layers).ok_or("its layer table isn't resident")?;
+        let layers: Vec<[f32; 3]> = (layers.layers.iter())
+            .take(MAX_LAYERS)
+            .map(|layer| layer.color.each_ref().map(|channel| channel.to_native()))
+            .collect();
+        let count = (self.shape.cells[0] * self.shape.cells[1]) as usize;
+        let mut tiles = vec![DrawnTile::default(); count];
+        let side = self.shape.side();
+        for (handle, &place) in self.tiles.iter().zip(&self.places) {
+            let tile = server.get(handle).ok_or("a tile isn't resident")?;
+            if tile.side.to_native() != side || tile.spacing.to_native() != self.shape.spacing {
+                return Err(format!("tile {} isn't of its zone's cook", handle.id()));
+            }
+            tiles[place] = DrawnTile {
+                heights: tile.heights.iter().map(|height| height.to_native()).collect(),
+                control: tile.control.iter().map(|control| control.to_native()).collect(),
+            };
+        }
+        Ok(TerrainTiles { shape: self.shape, tiles, layers })
+    }
+}
+
+/// The rectangle `coords` span on `grid`, at `terrain`'s spacing and heights: refused unless they fill it, each
+/// cell once.
+fn shape_of(
+    grid: Grid,
+    terrain: &sapphire_zone::terrain::ArchivedCookedZoneTerrain,
+    coords: &[[i32; 2]],
+) -> Result<TerrainShape, String> {
+    let (first, cells) = span(coords)?;
+    Ok(TerrainShape {
+        first,
+        cells,
+        cell_size: grid.cell_size,
+        spacing: terrain.spacing.to_native(),
+        height_min: terrain.height_min.to_native(),
+        height_max: terrain.height_max.to_native(),
+    })
+}
+
+/// The first cell and the cells across and down that a terrain's tiles at `coords` cover: refused unless they
+/// fill that rectangle, each once.
+fn span(coords: &[[i32; 2]]) -> Result<([i32; 2], [u32; 2]), String> {
+    let least = |axis: usize| coords.iter().map(|coord| coord[axis]).min();
+    let most = |axis: usize| coords.iter().map(|coord| coord[axis]).max();
+    let (Some(x0), Some(z0), Some(x1), Some(z1)) = (least(0), least(1), most(0), most(1)) else {
+        return Err("its terrain has no cells".to_owned());
+    };
+    let cells = [x1.abs_diff(x0) + 1, z1.abs_diff(z0) + 1];
+    let mut seen = vec![false; cells[0] as usize * cells[1] as usize];
+    for &[x, z] in coords {
+        let place = z.abs_diff(z0) as usize * cells[0] as usize + x.abs_diff(x0) as usize;
+        if std::mem::replace(&mut seen[place], true) {
+            return Err(format!("its terrain has cell ({x}, {z}) twice"));
+        }
+    }
+    if seen.contains(&false) {
+        return Err(format!("its terrain's {} cells don't fill the {cells:?} they span", coords.len()));
+    }
+    Ok(([x0, z0], cells))
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_assets::AssetId;
+
+    use super::{StandIns, span};
+
+    #[test]
+    fn a_refused_terrain_draws_its_stand_ins_and_a_taken_one_hides_them_again() {
+        let [a, b] = [AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16])];
+        let mut stand_ins = StandIns::default();
+        stand_ins.read([b, a, b]);
+        assert_eq!(stand_ins.undrawn, [a, b]);
+        assert!(stand_ins.take_moved() && !stand_ins.take_moved());
+        // The same list read again moves nothing: the cells stay as they were placed.
+        stand_ins.read([a, b]);
+        assert!(!stand_ins.take_moved());
+        // A refusal draws them: the stage places the cells again.
+        stand_ins.refused();
+        assert!(stand_ins.undrawn.is_empty() && stand_ins.take_moved());
+        stand_ins.refused();
+        assert!(!stand_ins.take_moved());
+        // The next version the renderer takes hides them again.
+        stand_ins.read([a, b]);
+        assert_eq!(stand_ins.undrawn, [a, b]);
+        assert!(stand_ins.take_moved());
+    }
+
+    #[test]
+    fn a_terrain_spans_the_rectangle_its_cells_fill_each_once() {
+        let coords = [[-1, 2], [0, 2], [1, 2], [-1, 3], [0, 3], [1, 3]];
+        assert_eq!(span(&coords), Ok(([-1, 2], [3, 2])));
+        // In any order.
+        let mut shuffled = coords;
+        shuffled.reverse();
+        assert_eq!(span(&shuffled), Ok(([-1, 2], [3, 2])));
+        assert!(span(&[]).unwrap_err().contains("no cells"));
+        assert!(span(&[[0, 0], [1, 0], [0, 0]]).unwrap_err().contains("(0, 0) twice"));
+        assert!(span(&[[0, 0], [1, 1]]).unwrap_err().contains("don't fill"));
+    }
+}

@@ -3,9 +3,11 @@
 //!
 //! A terrain's layers are its layer table's (`sapphire_zone::terrain::TerrainLayersDocument`), by the index a
 //! tile's control map names: their textures are the table's, which the renderer holds in one array a slot,
-//! fixed in size per cook and never streamed, so the family binds no texture slot of its own. Its block holds
-//! what each layer looks like before W13b samples those arrays: a plain colour each, which the dominant-layer
-//! shading (W13a's second part) draws a square in, through the environment's light, fog and probes.
+//! fixed in size per cook and never streamed, so the family binds no texture slot of its own. Its block holds a
+//! plain colour a layer, but nothing reads it yet: the family is placed now for W13b's look, and until then the
+//! dominant-layer shading (W13a's second part) draws each layer's colour from the layer table
+//! (`sapphire_zone::terrain::TerrainLayer::color`), so editing this block changes nothing drawn. W13b keeps one
+//! home for the colour, this block or the table.
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};

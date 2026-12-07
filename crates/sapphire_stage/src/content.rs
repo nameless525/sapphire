@@ -161,6 +161,7 @@ use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
 #[cfg(feature = "samples")]
 use crate::swatches::{self, SWATCHES};
+use crate::terrain::{ZoneGround, ZoneTerrain};
 use crate::texture_levels::{
     StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
 };
@@ -1223,6 +1224,11 @@ pub struct Content {
     zone_sky: Option<Handle<Material>>,
     /// The zone on stage's reflection probes, if it has any (M5 L3), which the renderer holds once uploaded.
     zone_reflections: Option<Handle<ReflectionProbes>>,
+    /// The zone on stage's terrain, if it has any (M6 W13a), which each update gives the renderer once it's in
+    /// (the `terrain` module); with none, the renderer draws none.
+    zone_terrain: Option<ZoneTerrain>,
+    /// How a zone with terrain draws its ground (the sandbox's `--terrain`).
+    ground: ZoneGround,
     /// What [`Self::ask_for_zone_look`] asked for, held loading until [`Self::begin_zone`] takes it on.
     asked_look: Option<AskedLook>,
     /// The zone on stage's water: each body's drawn surface and the materials they name (M6 W3b), which the
@@ -1480,6 +1486,19 @@ impl Content {
         self.water
     }
 
+    /// Draws a zone's ground as `ground` says from the next zone opened on (M6 W13a, the sandbox's `--terrain`):
+    /// as its terrain, the meshes its tiles name as their stand-ins placed undrawn ([`ZoneGround::Terrain`]), or as
+    /// those meshes, with no terrain asked for or put on the renderer ([`ZoneGround::Meshes`]).
+    pub fn set_zone_ground(&mut self, ground: ZoneGround) {
+        self.ground = ground;
+    }
+
+    /// How a zone with terrain draws its ground ([`Self::set_zone_ground`]).
+    #[must_use]
+    pub fn zone_ground(&self) -> ZoneGround {
+        self.ground
+    }
+
     /// Whether zones' reflection probes are asked for ([`Self::without_reflection_probes`]).
     pub(crate) fn reflects_probes(&self) -> bool {
         self.reflection_probes
@@ -1704,6 +1723,8 @@ impl Content {
             texture_raise: sapphire_render::DEFAULT_MIP_BUDGET,
             zone_sky: None,
             zone_reflections: None,
+            zone_terrain: None,
+            ground: ZoneGround::Terrain,
             asked_look: None,
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
@@ -1750,6 +1771,7 @@ impl Content {
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
+        self.follow_terrain(renderer);
         self.gpu.hold_whole(&self.whole_meshes);
         self.gpu.follow_levels(&mut self.server, renderer, false);
         self.gpu.follow_give_back(renderer);
@@ -2684,6 +2706,31 @@ impl Content {
                 Ok::<_, AppInitError>(mesh)
             })
             .collect::<Result<_, _>>()?;
+        // Its terrain (M6 W13a), every tile in before the zone draws, as its grid is.
+        let terrain = (self.ground == ZoneGround::Terrain)
+            .then(|| ZoneTerrain::ask(&mut self.server, &zone, LoadPriority::Critical))
+            .transpose()
+            .map_err(|error| AppInitError::msg(format!("zone {id}: {error}")))?
+            .flatten();
+        if let Some(terrain) = &terrain {
+            let (layers, tiles) = terrain.handles();
+            let assets = &mut self.gpu;
+            self.server
+                .finish(layers, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("terrain's layers"))?;
+            for tile in tiles {
+                self.server
+                    .finish(tile, |upload| assets.upload(upload, renderer, gpu))
+                    .map_err(failed("terrain"))?;
+            }
+        }
+        self.zone_terrain = terrain;
+        if let Some(terrain) = &mut self.zone_terrain {
+            // Read before any cell is placed: no cell needs placing again for them.
+            terrain.read_stand_ins(&self.server);
+            terrain.take_stand_ins_moved();
+        }
+        self.follow_terrain(renderer);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
         self.gpu.wanted_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
@@ -2709,7 +2756,14 @@ impl Content {
         sky: Option<Handle<Material>>,
         reflections: Option<Handle<ReflectionProbes>>,
         water: ComingWater,
+        mut terrain: Option<ZoneTerrain>,
     ) {
+        if let Some(terrain) = &mut terrain {
+            // Read before the arriving zone's cells are placed: none needs placing again for them.
+            terrain.read_stand_ins(&self.server);
+            terrain.take_stand_ins_moved();
+        }
+        self.zone_terrain = terrain;
         self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.zone_probes = grid;
@@ -2722,6 +2776,26 @@ impl Content {
         self.zone_water_materials = materials;
         self.gpu.water_looks = looks;
         self.gpu.give_back = GiveBack::Arrived;
+    }
+
+    /// Lets go of the zone on stage's terrain: the next update takes it off the renderer (M6 W13a). A zone's
+    /// close.
+    pub(crate) fn leave_zone_terrain(&mut self) {
+        self.zone_terrain = None;
+    }
+
+    /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
+    /// takes the last zone's off (the `terrain` module).
+    fn follow_terrain(&mut self, renderer: &mut Renderer) {
+        match &mut self.zone_terrain {
+            Some(terrain) => terrain.follow(&self.server, renderer),
+            None if renderer.has_terrain() => {
+                if let Err(error) = renderer.set_terrain(None) {
+                    tracing::error!(target: LOG_TARGET, %error, "taking a zone's terrain off the renderer failed");
+                }
+            }
+            None => {}
+        }
     }
 
     /// The zone on stage's sky material on the renderer, once it's there: what the sky draws with in place of the
@@ -2908,6 +2982,22 @@ impl Content {
     ) -> (&mut AssetServer, impl Fn(AssetId) -> Option<MeshHandle> + use<'_>) {
         let meshes = &self.gpu.meshes;
         (&mut self.server, move |id| meshes.get(&id).map(|held| held.object.handle))
+    }
+
+    /// Whether the meshes the zone places undrawn moved since the last call: its terrain refused, or a version taken
+    /// after one was (M6 W13a). The stage places the zone's cells again if so.
+    pub(crate) fn take_zone_stand_ins_moved(&mut self) -> bool {
+        self.zone_terrain.as_mut().is_some_and(ZoneTerrain::take_stand_ins_moved)
+    }
+
+    /// [`Self::streaming_parts`] with the meshes a zone places undrawn, sorted: the stand-ins its terrain's tiles
+    /// name, while it has terrain ([`ZoneGround::Terrain`]); none under [`ZoneGround::Meshes`], which asks for none.
+    pub(crate) fn zone_streaming_parts(
+        &mut self,
+    ) -> (&mut AssetServer, impl Fn(AssetId) -> Option<MeshHandle> + use<'_>, &[AssetId]) {
+        let meshes = &self.gpu.meshes;
+        let undrawn = self.zone_terrain.as_ref().map_or(&[][..], ZoneTerrain::stand_ins);
+        (&mut self.server, move |id| meshes.get(&id).map(|held| held.object.handle), undrawn)
     }
 
     /// Loads until the look-dev town's plants and its mountains are on `renderer`, with their

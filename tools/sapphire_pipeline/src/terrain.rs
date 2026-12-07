@@ -244,6 +244,7 @@ pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generate
             albedo: generated_id(name, &albedo),
             normal: generated_id(name, &normal),
             tiling: 4.0,
+            color: colour.map(|channel| f32::from(channel) / 255.0),
             low: (index >= 4).then_some(1),
         });
         files.push(Generated {
@@ -265,7 +266,7 @@ pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generate
         let tile = generate_tile(cell, side, grid, valley, cliff);
         let path = format!("tiles/{name}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
         let id = generated_id(name, &path);
-        tiles.push(TerrainTileEntry { cell: [cell.x, cell.z], tile: id });
+        tiles.push(TerrainTileEntry { cell: [cell.x, cell.z], tile: id, stand_in: None });
         files.push(Generated {
             sidecar: (id, ImportSettings::TerrainTile(TerrainTileSettings::default())),
             path,

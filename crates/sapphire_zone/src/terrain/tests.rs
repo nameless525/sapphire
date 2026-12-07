@@ -380,10 +380,13 @@ fn a_field_of_tiles_is_each_cells_field_in_the_order_given() {
 
 #[test]
 fn a_cooked_tile_reads_back_and_refuses_a_spare_bit() {
-    let tile = TerrainTile::of(CellCoord { x: 1, z: 2 }, halve(&sloped(17)), MOBILE_STEP, -5.0, 45.0);
+    let stand_in = Some(AssetId::from_bytes([0x54; 16]));
+    let tile =
+        TerrainTile::of(CellCoord { x: 1, z: 2 }, halve(&sloped(17)), MOBILE_STEP, [-5.0, 45.0], stand_in);
     assert_eq!(tile.spacing, 2.0);
     let bytes = tile.to_cooked().unwrap();
     let read = TerrainTile::read(&bytes).unwrap();
+    assert_eq!(read.stand_in.as_ref().copied(), stand_in, "its stand-in kept");
     assert_eq!(read.side, 9);
     assert_eq!(read.metres(0, 0), -5.0);
     let mut spare = tile;

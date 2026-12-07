@@ -142,6 +142,11 @@ pub struct TerrainTileEntry {
     pub cell: [i32; 2],
     /// A `.tile` source, by its sidecar's ID.
     pub tile: AssetId,
+    /// A mesh the zone places that draws this cell's ground where its terrain doesn't (M6 W13a): placed undrawn
+    /// while the terrain draws, drawn when it doesn't. The benchmark's nature zone names its cell meshes, which its
+    /// probe grid bakes against and the terrain is measured against; a zone built on terrain names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_in: Option<AssetId>,
 }
 
 impl CellRange {
@@ -303,10 +308,28 @@ pub struct TerrainLayer {
     pub normal: AssetId,
     /// How far one repeat of its textures reaches over the ground, in metres.
     pub tiling: f32,
+    /// Its plain colour, linear RGB from 0 to 1: what its ground draws in until W13b samples its albedo, and
+    /// then what that albedo is multiplied by (M6 W13a). White if left out.
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub color: [f32; 3],
     /// What Mobile-Low draws in its place, one of the first [`MOBILE_LOW_LAYERS`] by index: needed past them,
     /// and refused on them, which Mobile-Low draws as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<u8>,
+}
+
+/// A layer's colour when its document gives none.
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn is_white(color: &[f32; 3]) -> bool {
+    *color == white()
+}
+
+/// Whether `color` is a linear colour a layer may have: every channel finite, from 0 to 1.
+fn real_color(color: [f32; 3]) -> bool {
+    color.iter().all(|channel| (0.0..=1.0).contains(channel))
 }
 
 impl TerrainLayersDocument {
@@ -331,6 +354,10 @@ impl TerrainLayersDocument {
             if !(layer.tiling.is_finite() && layer.tiling > 0.0 && layer.tiling <= MAX_TILING) {
                 let problem = format!("{} m isn't from above 0 to {MAX_TILING} m", layer.tiling);
                 return Err(ZoneError::invalid(field("tiling"), problem));
+            }
+            if !real_color(layer.color) {
+                let problem = format!("{:?} isn't a linear colour from 0 to 1", layer.color);
+                return Err(ZoneError::invalid(field("color"), problem));
             }
             match (index < MOBILE_LOW_LAYERS, layer.low) {
                 (true, None) => {}
@@ -365,6 +392,7 @@ impl TerrainLayersDocument {
                     albedo: layer.albedo,
                     normal: layer.normal,
                     tiling: layer.tiling,
+                    color: layer.color,
                 })
                 .collect(),
             low: (self.layers.iter().enumerate())
@@ -388,8 +416,8 @@ pub struct TerrainLayers {
 }
 
 impl Versioned for TerrainLayers {
-    /// 1: M6 W12a.
-    const VERSION: u32 = 1;
+    /// 1: M6 W12a. 2: each layer's plain colour (M6 W13a).
+    const VERSION: u32 = 2;
 }
 
 /// One layer, cooked.
@@ -401,6 +429,8 @@ pub struct CookedTerrainLayer {
     pub normal: AssetId,
     /// Metres a repeat.
     pub tiling: f32,
+    /// Its plain colour, linear RGB from 0 to 1 ([`TerrainLayer::color`]).
+    pub color: [f32; 3],
 }
 
 impl TerrainLayers {
@@ -431,6 +461,10 @@ impl ArchivedTerrainLayers {
             let tiling = layer.tiling.to_native();
             if !(tiling.is_finite() && tiling > 0.0 && tiling <= MAX_TILING) {
                 return Err(invalid(format!("layer {index} tiles every {tiling} m")));
+            }
+            let color = layer.color.map(|channel| channel.to_native());
+            if !real_color(color) {
+                return Err(invalid(format!("layer {index}'s colour is {color:?}")));
             }
             let low = usize::from(low);
             let good = if index < MOBILE_LOW_LAYERS { low == index } else { low < MOBILE_LOW_LAYERS };

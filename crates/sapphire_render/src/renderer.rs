@@ -3368,6 +3368,12 @@ impl Renderer {
         Ok(())
     }
 
+    /// Whether it draws a zone's terrain ([`Self::set_terrain`]).
+    #[must_use]
+    pub fn has_terrain(&self) -> bool {
+        self.terrain.is_some()
+    }
+
     /// Terrain's patches for the main view as `camera` draws it (M6 W13a): its pages and quarters copied in, its
     /// pipelines built again first if a probe grid's ambient constants moved the mesh pipelines' (a first use,
     /// as the environment's are, unless a load expected the grid). Whether it draws anything.

@@ -74,6 +74,7 @@ use crate::content::{ComingWater, Content, DrawnWater, drawn_water};
 use crate::extract::{RenderCell, RenderLight, RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev;
 use crate::orbit::OrbitCamera;
+use crate::terrain::{ZoneGround, ZoneTerrain};
 use crate::turntable::Turntable;
 
 /// The zone stage's camera, as a third-person game's sits behind its character.
@@ -196,6 +197,8 @@ struct ComingLook {
     sky: Option<Handle<Material>>,
     reflections: Option<Handle<ReflectionProbes>>,
     water: ComingWater,
+    /// Its terrain's layer table and tiles (M6 W13a), which the arrival gives the renderer.
+    terrain: Option<ZoneTerrain>,
     /// Its day, rigs and air, read as the zone came in: one that doesn't read can't come.
     read: Option<ZoneLook>,
     /// All are in, or the zone names none.
@@ -222,6 +225,7 @@ impl ComingLook {
             sky: sky.map_err(|error| error.to_string())?,
             reflections: reflections.map_err(|error| error.to_string())?,
             water: ComingWater::ask(server, water, priority)?,
+            terrain: None,
             read: None,
             ready: false,
         })
@@ -232,11 +236,15 @@ impl ComingLook {
         let grid = self.grid.as_ref().map_or(LoadState::Ready, |grid| server.state(grid));
         let sky = self.sky.as_ref().map_or(LoadState::Ready, |sky| server.state(sky));
         let reflections = self.reflections.as_ref().map_or(LoadState::Ready, |probes| server.state(probes));
+        if let Some(LoadState::Failed(error)) = self.terrain.as_ref().map(|terrain| terrain.state(server)) {
+            return Err(format!("its terrain didn't load: {error}"));
+        }
+        let terrain = self.terrain.as_ref().is_none_or(|terrain| terrain.state(server) == LoadState::Ready);
         match (grid, sky, reflections) {
             (LoadState::Failed(error), _, _) => Err(format!("its probe grid didn't load: {error}")),
             (_, LoadState::Failed(error), _) => Err(format!("its sky material didn't load: {error}")),
             (_, _, LoadState::Failed(error)) => Err(format!("its reflection probes didn't load: {error}")),
-            (LoadState::Ready, LoadState::Ready, LoadState::Ready) => {
+            (LoadState::Ready, LoadState::Ready, LoadState::Ready) if terrain => {
                 self.ready = self.water.follow(server)?;
                 Ok(())
             }
@@ -322,6 +330,7 @@ impl NextZone {
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
                 let falls = content.uses_precipitation();
                 let draws_water = content.draws_water();
+                let ground = content.zone_ground();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let presentation = &server.get(zone).expect("the zone is ready").presentation;
@@ -357,9 +366,17 @@ impl NextZone {
                     .map(|parsed| ZoneLook::with_air(presentation, parsed))
                     .map_err(|error| format!("its look: {error}"));
                 let priority = self.priority();
+                let terrain = match ground {
+                    ZoneGround::Terrain => ZoneTerrain::ask(server, zone, priority),
+                    ZoneGround::Meshes => Ok(None),
+                };
                 self.coming = match read.and_then(|read| {
-                    ComingLook::ask(server, names, &water, priority)
-                        .map(|look| ComingLook { read: Some(read), ..look })
+                    let terrain = terrain?;
+                    ComingLook::ask(server, names, &water, priority).map(|look| ComingLook {
+                        read: Some(read),
+                        terrain,
+                        ..look
+                    })
                 }) {
                     Ok(look) => {
                         self.look = look;
@@ -926,8 +943,13 @@ impl Scene {
         }
         if let Some(previous) = self.zone.take() {
             let effects = &mut self.world_effects;
-            let mut host =
-                Host { world: self.ecs.world_mut(), effects, find: &|_| None, to_world: Mat4::IDENTITY };
+            let mut host = Host {
+                world: self.ecs.world_mut(),
+                effects,
+                find: &|_| None,
+                to_world: Mat4::IDENTITY,
+                undrawn: &[],
+            };
             previous.streamer.close(&mut host);
             server.update();
         }
@@ -1171,7 +1193,7 @@ impl Scene {
             .filter(|exit| exit.prefetch)
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
-        content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water);
+        content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain);
         let left = self.close_zone_keeping(content, &ahead);
         self.leave_town();
         for mut next in std::mem::take(&mut self.next_zones) {
@@ -1389,6 +1411,8 @@ impl Scene {
         for id in self.zone_air.volumes.drain(..) {
             time_of_day.remove_volume(id);
         }
+        // Its terrain too (M6 W13a): the next content update takes it off the renderer.
+        content.leave_zone_terrain();
         self.close_zone_keeping(content, &[])
     }
 
@@ -1401,8 +1425,13 @@ impl Scene {
         let ZoneStage { streamer, pack, stand: _, held_focus: _ } = self.zone.take()?;
         let (server, _) = content.streaming_parts();
         let effects = &mut self.world_effects;
-        let mut host =
-            Host { world: self.ecs.world_mut(), effects, find: &|_| None, to_world: Mat4::IDENTITY };
+        let mut host = Host {
+            world: self.ecs.world_mut(),
+            effects,
+            find: &|_| None,
+            to_world: Mat4::IDENTITY,
+            undrawn: &[],
+        };
         streamer.close(&mut host);
         server.update();
         (!kept.contains(&pack)).then(|| server.unmount(&pack))
@@ -1480,9 +1509,15 @@ impl Scene {
                 *slot = (*point + zone.stand).to_array();
             }
             let to_world = Mat4::from_translation(-zone.stand);
-            let (server, meshes) = content.streaming_parts();
+            let restand = content.take_zone_stand_ins_moved();
+            let (server, meshes, undrawn) = content.zone_streaming_parts();
             let effects = &mut self.world_effects;
-            let mut host = Host { world: self.ecs.world_mut(), effects, find: &meshes, to_world };
+            let mut host = Host { world: self.ecs.world_mut(), effects, find: &meshes, to_world, undrawn };
+            if restand {
+                // Its terrain was refused, or taken again after: every cell is placed again, its stand-ins drawn
+                // or not as they now are (M6 W13a).
+                zone.streamer.clear(&mut host);
+            }
             zone.streamer.update_ahead(focus, &ahead[..*count], server, &mut host);
             // The shelter about the eye, from the tiles in (M6 W6).
             let presentation = server.get(zone.streamer.zone()).map(|zone| &zone.presentation);
@@ -1571,6 +1606,9 @@ struct Host<'a, F> {
     /// A mesh's handle on the renderer. A mesh the server calls ready has one.
     find: &'a F,
     to_world: Mat4,
+    /// Meshes it places undrawn, sorted: the stand-ins for a terrain the renderer draws (M6 W13a,
+    /// [`Content::zone_streaming_parts`]).
+    undrawn: &'a [AssetId],
 }
 
 impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
@@ -1578,6 +1616,9 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 
     fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
         let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
+        if self.undrawn.binary_search(&mesh).is_ok() {
+            return ZoneEntity(Placed::Entity { entity: entity.id(), mesh: None });
+        }
         if let Some(cell) = cell {
             entity.insert(RenderCell(CellPart { cell: cell.index, proxy: cell.proxy }));
         }

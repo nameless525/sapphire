@@ -65,6 +65,7 @@ use sapphire_assets::material::{
     DistanceStylization, EnvironmentMaterial, FoliageGradient, FoliageMaterial, MaterialDocument, Terminator,
     Translucency, Wind,
 };
+use sapphire_math::color::exact;
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
@@ -291,7 +292,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     for row in 0..rows {
         for column in 0..columns {
             let middle = [-half_x + (column as f32 + 0.5) * cell, -half_z + (row as f32 + 0.5) * cell];
-            let path = format!("terrain/tile_{column:02}_{row:02}.glb");
+            let path = cell_mesh_path([column, row]);
             let settings = MeshSettings {
                 lods: LodSettings::none(),
                 materials: BTreeMap::from([(GROUND_SLOT.to_owned(), ground(nature.ground_at(middle))?)]),
@@ -710,6 +711,7 @@ fn terrain_sources(
             albedo: ground.color,
             normal: ground.normal,
             tiling: TERRAIN_TILING,
+            color: ground.plain,
             low: (index >= MOBILE_LOW_LAYERS).then_some(0),
         });
     }
@@ -730,7 +732,11 @@ fn terrain_sources(
             }
         }
         let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell.x, cell.z);
-        tiles.push(TerrainTileEntry { cell: [cell.x, cell.z], tile: asset_id(PART, &path) });
+        // Its cell mesh stands in for it: placed undrawn while the terrain draws.
+        let [half_x, half_z] = simulation::HALF_EXTENT;
+        let place = [(corner[0] + half_x) / nature.cell_size, (corner[1] + half_z) / nature.cell_size];
+        let stand_in = Some(asset_id(PART, &cell_mesh_path(place.map(|at| at as i32))));
+        tiles.push(TerrainTileEntry { cell: [cell.x, cell.z], tile: asset_id(PART, &path), stand_in });
         sources.push(Source::asset(path, tile.to_bytes(), ImportSettings::TerrainTile(Default::default())));
     }
     let layers_path = format!("{TERRAIN_DIR}/{PART}{LAYERS_SUFFIX}");
@@ -753,12 +759,22 @@ fn terrain_sources(
     Ok(id)
 }
 
-/// A surface of `surfaces/`: its material, and its colour and normal maps, which its terrain layer reads.
+/// Where the cell mesh of the cell `[column, row]` cells from the zone's north-west corner is written: the ground of
+/// the same land the terrain draws, which the probe grid bakes against and which stands in for its cell's tile
+/// (M6 W13a), the measure's baseline.
+fn cell_mesh_path([column, row]: [i32; 2]) -> String {
+    format!("terrain/tile_{column:02}_{row:02}.glb")
+}
+
+/// A surface of `surfaces/`: its material, and its colour and normal maps, which its terrain layer reads, with
+/// its plain colour, the mean of its colour stops in linear RGB, which its layer draws in until W13b samples the
+/// maps.
 #[derive(Clone, Copy, Debug)]
 struct Ground {
     material: AssetId,
     color: AssetId,
     normal: AssetId,
+    plain: [f32; 3],
 }
 
 /// Every surface in `dir` (`surfaces/`) as a material reading its three maps at `size` texels, by its stem.
@@ -809,7 +825,15 @@ fn grounds(dir: &Path, size: u32, sources: &mut Vec<Source>) -> Result<BTreeMap<
             .validate()
             .map_err(|error| BenchError::Invalid { path: path.clone(), why: format!("{error:#}") })?;
         let material_path = format!("materials/{stem}.material.ron");
-        materials.insert(stem.to_owned(), Ground { material: asset_id(PART, &material_path), color, normal });
+        let mut plain = [0.0; 3];
+        for (_, stop) in &surface.colors {
+            let [r, g, b] =
+                [0, 1, 2].map(|channel| exact::srgb_to_linear(f32::from(stop.0[channel]) / 255.0));
+            plain = [plain[0] + r, plain[1] + g, plain[2] + b];
+        }
+        let plain = plain.map(|sum| sum / surface.colors.len() as f32);
+        let ground = Ground { material: asset_id(PART, &material_path), color, normal, plain };
+        materials.insert(stem.to_owned(), ground);
         sources.push(Source::asset(
             material_path,
             document_bytes(&material),

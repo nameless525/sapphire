@@ -296,3 +296,32 @@ fn the_day_and_the_weather_states_are_their_sources() {
         assert_eq!(body(&dir().join(copy)), body(&source), "{copy} isn't {}", source.display());
     }
 }
+
+/// M6 W13a: each tile names its cell's mesh as its stand-in, the mesh an instance stands in the middle of that
+/// cell, and every cell mesh stands in for one tile.
+#[test]
+fn each_tile_names_its_cells_mesh_as_its_stand_in() {
+    let (sources, zone) = generated(Preset::Ci);
+    let by_id: BTreeMap<AssetId, &Source> =
+        sources.values().map(|source| (asset_id(PART, &source.path), source)).collect();
+    let text = std::str::from_utf8(&by_id[&zone.terrain.expect("terrain")].bytes).unwrap();
+    let document = TerrainDocument::from_ron(text).unwrap();
+    let cell = zone.grid.cell_size;
+    let mut stood_in = Vec::new();
+    for entry in &document.tiles {
+        let stand_in = entry.stand_in.expect("every tile has one");
+        let middle = entry.cell.map(|at| (at as f32 + 0.5) * cell);
+        let placed = zone.instances.iter().find(|instance| instance.mesh == stand_in).expect("placed");
+        assert_eq!([placed.at[0], placed.at[2]], middle, "{:?}", entry.cell);
+        stood_in.push(stand_in);
+    }
+    let mut meshes: Vec<AssetId> = sources
+        .keys()
+        .filter(|path| path.starts_with("terrain/") && path.ends_with(".glb"))
+        .map(|path| asset_id(PART, path))
+        .collect();
+    assert_eq!(meshes.len(), 32 * 20);
+    stood_in.sort_unstable();
+    meshes.sort_unstable();
+    assert_eq!(stood_in, meshes);
+}

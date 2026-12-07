@@ -62,6 +62,7 @@
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
+use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::{SPACING, metres};
@@ -410,17 +411,27 @@ pub struct TerrainTile {
     pub tint: Vec<[u8; 4]>,
     pub heights: Vec<u16>,
     pub cover: Vec<[u8; 2]>,
+    /// The mesh that draws its cell's ground where the terrain doesn't, if the document names one
+    /// ([`TerrainTileEntry::stand_in`](super::TerrainTileEntry::stand_in)).
+    pub stand_in: Option<AssetId>,
 }
 
 impl Versioned for TerrainTile {
-    /// 1: M6 W12a.
-    const VERSION: u32 = 1;
+    /// 1: M6 W12a. 2: its stand-in (M6 W13a).
+    const VERSION: u32 = 2;
 }
 
 impl TerrainTile {
-    /// `file` for the cell at `coord`, its spacing one source sample in `step`, over `min` to `max` metres.
+    /// `file` for the cell at `coord`, its spacing one source sample in `step`, over `min` to `max` metres, with
+    /// the mesh that stands in for it, if any.
     #[must_use]
-    pub fn of(coord: CellCoord, file: TileFile, step: u32, min: f32, max: f32) -> Self {
+    pub fn of(
+        coord: CellCoord,
+        file: TileFile,
+        step: u32,
+        [min, max]: [f32; 2],
+        stand_in: Option<AssetId>,
+    ) -> Self {
         let TileFile { side, control, tint, heights, cover } = file;
         Self {
             coord: [coord.x, coord.z],
@@ -432,6 +443,7 @@ impl TerrainTile {
             tint,
             heights,
             cover,
+            stand_in,
         }
     }
 

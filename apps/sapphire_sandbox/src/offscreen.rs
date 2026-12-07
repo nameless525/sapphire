@@ -665,14 +665,32 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         if let Some(vfx) = options.vfx {
             scene.play_vfx(vfx, sapphire_stage::vfx::budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
+            // The `sheets` show's placeholders, from the shared pack (M6 N4b).
+            if let Some(library) = scene.vfx_library_with_sheets() {
+                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
+                if let Some(loaded) = content.load_effect_atlas(library, top, renderer, gpu)? {
+                    scene.set_vfx_sheets(&loaded.sheets);
+                }
+            }
         }
         if options.cues {
             fight.set_cutins(!options.cutins_off);
             fight.set_cutins_full_frame(options.cutins_full);
             fight.set_cutin_library(cutin_library(options)?);
-            fight
-                .play_cues(scene, sapphire_stage::vfx::budget(quality.active().id))
-                .map_err(AppInitError::msg)?;
+            let budget = sapphire_stage::vfx::budget(quality.active().id);
+            if options.effect_sheets {
+                // The placeholder map over the shipped library, its sheets from the shared pack (M6 N4b).
+                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
+                sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
+                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
+                let loaded = content.load_effect_atlas(&effects, top, renderer, gpu)?;
+                fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;
+                if let Some(loaded) = loaded {
+                    fight.set_effect_sheets(&loaded.sheets);
+                }
+            } else {
+                fight.play_cues(scene, budget).map_err(AppInitError::msg)?;
+            }
             fight.set_decals(options.decals != Some(false));
             fight.set_distortion(options.distortion != Some(false));
         }

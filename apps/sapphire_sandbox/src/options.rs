@@ -105,6 +105,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --character-prepass <how>      separate (two passes, before F4) or shared
   --half-precision <arm>         off, upscaler, character or both: programs in half
   --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
+  --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -741,6 +742,12 @@ pub(crate) struct Options {
     /// [`FAR_PROXY_LINE`] where the tier has none; `off` streams and draws none, the path before J7b. `None`, the
     /// default, is the tier's.
     pub far_proxies: Option<bool>,
+    /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
+    /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
+    /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
+    /// the `effect-sheets` probe's sheets against shapes. `off`, the default, fires the shipped library, which
+    /// names no sheet.
+    pub effect_sheets: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -2255,6 +2262,19 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
+                "--effect-sheets" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices painted sheets against the shipped shapes, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.effect_sheets = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--half-precision" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3020,6 +3040,11 @@ impl Options {
         }
         if options.decals.is_some() && !options.cues {
             return Err("--decals needs --cues: it says whether the cues' ground decals draw".to_owned());
+        }
+        if options.effect_sheets && !options.cues {
+            return Err(
+                "--effect-sheets needs --cues: it lays painted sheets on the cues' effects".to_owned()
+            );
         }
         if options.distortion.is_some() && !options.cues && options.vfx.is_none() {
             return Err(
@@ -5759,7 +5784,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 21] = [
+        let flags: [&[&str]; 22] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5781,6 +5806,7 @@ mod tests {
             &["--probe-cell-classes", "off"],
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
+            &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5796,6 +5822,7 @@ mod tests {
                 && !plain.probe_cell_classes_off
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
+                && !plain.effect_sheets
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -5821,7 +5848,8 @@ mod tests {
                 + usize::from(options.half_precision.is_some())
                 + usize::from(options.probe_cell_classes_off)
                 + usize::from(options.measure_probe_paths)
-                + usize::from(options.far_proxies.is_some());
+                + usize::from(options.far_proxies.is_some())
+                + usize::from(options.effect_sheets);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5831,6 +5859,9 @@ mod tests {
             // M6 E1: `on`, the shipping test, is the default; off restores every effect drawn.
             assert!(!parse(&["--effects-view-test", "on"]).expect("on").0.effects_view_test_off);
             assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));
+            // M6 N4b: the sheets are laid on the cues' effects, so the arm needs them.
+            assert!(parse(&["--effect-sheets", "on"]).unwrap_err().contains("--effect-sheets needs --cues"));
+            assert!(!parse(&["--effect-sheets", "off"]).expect("off, the default").0.effect_sheets);
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");

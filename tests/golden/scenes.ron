@@ -2180,6 +2180,35 @@
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "events"],
                 ci_seconds: (lavapipe: 23.6, warp: 63.1),
             ),
+            // The painted sheets (M6 N4b): the duel with the placeholder sheets laid on its spark, slash and smoke
+            // emitters, so its sparks, trails' sparks and dust draw as painted frames by their age, coloured in
+            // bands and eroding as they fade, beside the shapes of everything else; on each tier, since the phones
+            // draw them in the main pass and Mobile-Low takes the levels from 128. The goldens mount the desktop
+            // cook, so every tier samples BC5 here: only the renderer's GPU test proves the phones' ASTC.
+            (
+                name: "vfx-sheets-desktop-high",
+                ticks: 120,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+            ),
+            (
+                name: "vfx-sheets-desktop-low",
+                ticks: 120,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+            ),
+            (
+                name: "vfx-sheets-mobile-high",
+                ticks: 120,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+            ),
+            (
+                name: "vfx-sheets-mobile-low",
+                ticks: 120,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "12", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
+            ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
             // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a
             // little aberration carry; a guard breaking, in ink, with the ring opening round it; the last

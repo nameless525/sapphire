@@ -359,6 +359,16 @@ impl CueShow {
         self.world.library().has_meshes()
     }
 
+    /// Whether its effects show painted sheets (M6 N4b): what the fight declares, as it does meshes.
+    pub(crate) fn has_sheets(&self) -> bool {
+        self.world.library().has_sheets()
+    }
+
+    /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
+    pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
+        self.world.set_sheets(sheets);
+    }
+
     /// Whether its effects have ground decals (M5 L7): what the fight declares, as it does meshes.
     pub(crate) fn has_decals(&self) -> bool {
         self.world.library().has_decals()

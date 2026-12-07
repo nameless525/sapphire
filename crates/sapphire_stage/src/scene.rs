@@ -3024,6 +3024,19 @@ impl Scene {
         Ok(())
     }
 
+    /// The library `--vfx`'s show plays, if it plays one whose quads may show painted sheets (M6 N4b): what the stage
+    /// loads as its atlas, then hands back by [`Self::set_vfx_sheets`].
+    pub fn vfx_library_with_sheets(&self) -> Option<&sapphire_vfx::EffectLibrary> {
+        self.vfx.as_ref().filter(|player| player.has_sheets()).map(VfxPlayer::library)
+    }
+
+    /// Shows `sheets` on `--vfx`'s show (M6 N4b): its library's atlas as `Content::load_effect_atlas` loaded it.
+    pub fn set_vfx_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
+        if let Some(player) = &mut self.vfx {
+            player.set_sheets(sheets);
+        }
+    }
+
     /// Whether the show's bends draw (`--distortion`, M5 L6): on where it starts. Off, they play unseen and
     /// nothing of them is declared, which keeps a frame that predates them as it was.
     pub fn set_vfx_distortion(&mut self, on: bool) {
@@ -3091,6 +3104,7 @@ impl Scene {
             effect_meshes: self.vfx.as_ref().is_some_and(VfxPlayer::has_meshes) || effect.0,
             decals: self.vfx.as_ref().is_some_and(VfxPlayer::has_decals) || effect.1,
             distortion: self.vfx.as_ref().is_some_and(VfxPlayer::has_distortion) || effect.2,
+            effect_sheets: self.vfx.as_ref().is_some_and(VfxPlayer::has_sheets),
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,
             focus: self.focus.is_some_and(|focus| focus.drawn()),

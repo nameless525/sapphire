@@ -30,6 +30,7 @@
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
 mod preview;
+mod sheets;
 
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ use crate::ik::IkGround;
 
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
+pub use sheets::{LoadedAtlas, PLACEHOLDER_SHEETS, atlas_top, lay_placeholder_sheets};
 
 /// Whose clock the attacker's effects run on, and the victim's.
 const ATTACKER: OwnerId = OwnerId(1);
@@ -97,10 +99,14 @@ pub enum VfxShow {
     Forces,
     /// Sparks bursting into embers as they die and debris splashing dust where it lands (M6 N3).
     Events,
+    /// The duel with painted sheets (M6 N4b): the placeholder map ([`PLACEHOLDER_SHEETS`]) laid over its
+    /// library, so its sparks' flashes and streaks and its dust show N4a's placeholders, once the stage loads their
+    /// atlas ([`Scene::set_vfx_sheets`](crate::scene::Scene::set_vfx_sheets)).
+    Sheets,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -119,6 +125,7 @@ impl VfxShow {
         Self::DistortFull,
         Self::Forces,
         Self::Events,
+        Self::Sheets,
     ];
 
     pub fn name(self) -> &'static str {
@@ -141,6 +148,7 @@ impl VfxShow {
             Self::DistortFull => "distort-full",
             Self::Forces => "forces",
             Self::Events => "events",
+            Self::Sheets => "sheets",
         }
     }
 
@@ -273,6 +281,8 @@ pub(crate) struct VfxPlayer {
     events: Option<[EffectId; 2]>,
     /// Whether its bends draw (`--distortion`): when not, a frame has none.
     distortion: bool,
+    /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
+    sheets: bool,
     /// The decals `decal-one` and `decal-full` keep playing, and how many: one, or the tier's cap.
     shown: [Option<EffectHandle>; MAX_SHOWN_DECALS],
     shown_count: usize,
@@ -292,7 +302,12 @@ pub(crate) struct VfxPlayer {
 impl VfxPlayer {
     /// A player of `show` within `budget`.
     pub(crate) fn new(show: VfxShow, budget: VfxBudget) -> Self {
-        let library = EffectLibrary::default_effects();
+        let sheets = show == VfxShow::Sheets;
+        let show = if sheets { VfxShow::Duel } else { show };
+        let mut library = EffectLibrary::default_effects();
+        if sheets {
+            lay_placeholder_sheets(&mut library);
+        }
         let effect = |name: &str| library.find(name).expect("a shipped effect");
         let (spark, sword, dust) = (effect("hit_spark"), effect("sword_trail"), effect("dust_puff"));
         let mesh = match show {
@@ -312,7 +327,9 @@ impl VfxPlayer {
             | VfxShow::DistortOne
             | VfxShow::DistortFull
             | VfxShow::Forces
-            | VfxShow::Events => None,
+            | VfxShow::Events
+            // Played as the duel, with its sheets laid.
+            | VfxShow::Sheets => None,
         }
         .map(effect);
         let landing = matches!(
@@ -345,6 +362,7 @@ impl VfxPlayer {
             forces,
             events,
             distortion: true,
+            sheets,
             shown: [None; MAX_SHOWN_DECALS],
             shown_count,
             blades: [None, None],
@@ -375,6 +393,21 @@ impl VfxPlayer {
     /// shows' scorches bend.
     pub(crate) fn has_distortion(&self) -> bool {
         self.distortion && (self.landing.is_some() || self.decals.is_some())
+    }
+
+    /// Its library, whose sheets the stage loads as its atlas (M6 N4b).
+    pub(crate) fn library(&self) -> &EffectLibrary {
+        self.world.library()
+    }
+
+    /// Whether its quads may show painted sheets: what the scene declares (M6 N4b).
+    pub(crate) fn has_sheets(&self) -> bool {
+        self.sheets && self.world.library().has_sheets()
+    }
+
+    /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
+    pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
+        self.world.set_sheets(sheets);
     }
 
     /// Whether its bends draw: off, they play unseen (they take no random numbers) and a frame has none.
@@ -637,7 +670,8 @@ impl VfxPlayer {
             | VfxShow::DistortOne
             | VfxShow::DistortFull
             | VfxShow::Forces
-            | VfxShow::Events => {}
+            | VfxShow::Events
+            | VfxShow::Sheets => {}
         }
     }
 

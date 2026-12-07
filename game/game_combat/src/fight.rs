@@ -1749,6 +1749,14 @@ impl FightShow {
         self.distortion_off = !on;
     }
 
+    /// Shows `sheets` on the cues' effects (M6 N4b): their library's atlas as `Content::load_effect_atlas` loaded
+    /// it, each painted sheet's ID and where the atlas holds it. Nothing without cues.
+    pub fn set_effect_sheets(&mut self, sheets: &[(AssetId, sapphire_render::VfxSheet)]) {
+        if let Some(cues) = &mut self.cues {
+            cues.set_sheets(sheets);
+        }
+    }
+
     /// The screen effects' scale, as [`Self::set_effect_scale`] last said.
     #[must_use]
     pub const fn effect_scale(&self) -> EffectScale {
@@ -2373,6 +2381,7 @@ impl SceneShow for FightShow {
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         inventory.effects |= self.cues.is_some();
         inventory.effect_meshes |= self.cues.as_ref().is_some_and(|cues| cues.has_meshes());
+        inventory.effect_sheets |= self.cues.as_ref().is_some_and(|cues| cues.has_sheets());
         inventory.decals |= !self.decals_off && self.cues.as_ref().is_some_and(|cues| cues.has_decals());
         inventory.distortion |=
             !self.distortion_off && self.cues.as_ref().is_some_and(|cues| cues.has_distortion());

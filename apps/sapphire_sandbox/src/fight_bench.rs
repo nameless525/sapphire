@@ -1693,6 +1693,7 @@ mod tests {
                                 || arg.starts_with("--effects-view-test")
                                 || arg.starts_with("--hold-under-menus")
                                 || arg.starts_with("--half-precision")
+                                || arg.starts_with("--effect-sheets")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

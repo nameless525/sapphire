@@ -94,6 +94,7 @@ use sapphire_assets::AssetChange;
 #[cfg(any(feature = "dev", feature = "tools"))]
 use sapphire_assets::RemountReport;
 use sapphire_assets::cue::Cue;
+use sapphire_assets::effect_sheet::{AtlasTop, EffectSheet};
 use sapphire_assets::effects::Effects;
 use sapphire_assets::font::{FONTS_PACK, Font, FontChains};
 #[cfg(not(feature = "dev"))]
@@ -162,6 +163,7 @@ use crate::swatches::{self, SWATCHES};
 use crate::texture_levels::{
     StreamerWalk, TextureLevelState, TextureLevels, TextureStreaming, TextureStreamingStats,
 };
+use crate::vfx::LoadedAtlas;
 use sapphire_loc::StringTable;
 use sapphire_world::streaming::{StreamSettings, Streamer};
 use sapphire_zone::Zone;
@@ -3447,6 +3449,48 @@ impl Content {
         self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(&error))?;
         let effects = self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?;
         EffectLibrary::from_ron(effects.library()).map_err(|error| failed(&error))
+    }
+
+    /// Loads the painted sheets `library`'s emitters name (M6 N4b), from the shared pack, and uploads them as its
+    /// effects atlas from `top` down ([`crate::vfx::atlas_top`]): what its effects world shows them by
+    /// (`VfxWorld::set_sheets`), each sheet's ID and where the atlas holds it, and the atlas, which the caller lets
+    /// go with the library (`Renderer::release_effect_atlas`). `None` for a library that names none, which uploads
+    /// nothing. The asset server lets the cooked sheets go once they're up.
+    pub fn load_effect_atlas(
+        &mut self,
+        library: &EffectLibrary,
+        top: AtlasTop,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Option<LoadedAtlas>, AppInitError> {
+        let ids = library.sheets();
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let failed = |id: AssetId, error: &dyn std::fmt::Display| {
+            AppInitError::msg(format!("the effect sheet {id}: {error}"))
+        };
+        let mut handles = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let handle = self
+                .server
+                .load_with::<EffectSheet>(id, LoadPriority::Critical)
+                .map_err(|error| failed(id, &error))?;
+            let stopwatch = Stopwatch::start();
+            let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+            self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(id, &error))?;
+            handles.push(handle);
+        }
+        let sheets = ids
+            .iter()
+            .zip(&handles)
+            .map(|(&id, handle)| self.server.get(handle).ok_or_else(|| failed(id, &"not loaded")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let atlas = renderer
+            .load_effect_atlas(gpu, &sheets, top)
+            .map_err(|error| AppInitError::msg(format!("an effects atlas: {error}")))?;
+        let table = ids.into_iter().zip(atlas.sheets.iter().copied()).collect();
+        Ok(Some(LoadedAtlas { atlas, sheets: table }))
     }
 
     fn mount_audio(&mut self) -> Result<(), MountError> {

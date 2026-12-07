@@ -445,15 +445,37 @@ impl App for SandboxApp {
         if let Some(show) = options.vfx {
             scene.play_vfx(show, sapphire_stage::vfx::budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
+            // The `sheets` show's placeholders, from the shared pack (M6 N4b), as offscreen.rs loads them.
+            if let Some(library) = scene.vfx_library_with_sheets() {
+                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
+                if let Some(loaded) =
+                    content.load_effect_atlas(library, top, &mut renderer.renderer, &device.gpu)?
+                {
+                    scene.set_vfx_sheets(&loaded.sheets);
+                }
+            }
         }
         if options.cues {
             show.fight.show.set_cutins(!options.cutins_off);
             show.fight.show.set_cutins_full_frame(options.cutins_full);
             show.fight.show.set_cutin_library(crate::offscreen::cutin_library(&options)?);
-            show.fight
-                .show
-                .play_cues(&mut scene, sapphire_stage::vfx::budget(quality.active().id))
-                .map_err(AppInitError::msg)?;
+            let budget = sapphire_stage::vfx::budget(quality.active().id);
+            if options.effect_sheets {
+                // The placeholder map over the shipped library (M6 N4b), as offscreen.rs lays it.
+                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
+                sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
+                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
+                let loaded = content.load_effect_atlas(&effects, top, &mut renderer.renderer, &device.gpu)?;
+                show.fight
+                    .show
+                    .play_cues_with(&mut scene, budget, Some(effects))
+                    .map_err(AppInitError::msg)?;
+                if let Some(loaded) = loaded {
+                    show.fight.show.set_effect_sheets(&loaded.sheets);
+                }
+            } else {
+                show.fight.show.play_cues(&mut scene, budget).map_err(AppInitError::msg)?;
+            }
             show.fight.show.set_decals(options.decals != Some(false));
             show.fight.show.set_distortion(options.distortion != Some(false));
         }

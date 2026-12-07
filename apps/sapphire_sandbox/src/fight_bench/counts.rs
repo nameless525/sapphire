@@ -207,6 +207,13 @@ pub(crate) struct Counted {
     pub effects_culled: u32,
     pub effect_frames: u32,
     pub effect_frames_all_culled: u32,
+    /// The effects' sprites drawn and, of them, those drawn as painted sheets' frames (M6 N4b,
+    /// `VfxRenderStats::sprites` and `textured_sprites`), and the effects atlases resident: their bytes on the GPU
+    /// and their layers.
+    pub effect_sprites: u32,
+    pub textured_sprites: u32,
+    pub effect_atlas_bytes: u64,
+    pub effect_atlas_layers: u32,
     /// The world's own effects (M6 N9, `Scene::world_effect_stats`): those playing, a zone's placed effects whose
     /// places are in, and those placed effects started and stopped by their residency or their hours this frame.
     pub world_effects: u32,
@@ -398,6 +405,10 @@ impl Counted {
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
             effect_frames_all_culled: u32::from(render.vfx.all_culled()),
+            effect_sprites: render.vfx.sprites,
+            textured_sprites: render.vfx.textured_sprites,
+            effect_atlas_bytes: render.vfx.atlas_bytes,
+            effect_atlas_layers: render.vfx.atlas_layers,
             draw_list_builds: render.draw_list_builds,
             ..Self::default()
         }
@@ -546,7 +557,7 @@ const GROUPS: [&str; 18] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
 /// world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 183] = [
+pub(crate) static COUNT_ROWS: [CountRow; 187] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -757,6 +768,12 @@ pub(crate) static COUNT_ROWS: [CountRow; 183] = [
     row(EFFECTS, "effects culled", |c| u64::from(c.effects_culled)),
     row(EFFECTS, "frames with effects tested", |c| u64::from(c.effect_frames)),
     row(EFFECTS, "frames with every effect culled", |c| u64::from(c.effect_frames_all_culled)),
+    // The painted sheets (M6 N4b): the sprites drawn, those of them drawn as sheets' frames (the rest as their
+    // shapes), and the effects atlases resident, which `--effect-sheets on` loads for the combat library.
+    row(EFFECTS, "effect sprites", |c| u64::from(c.effect_sprites)),
+    row(EFFECTS, "textured sprites", |c| u64::from(c.textured_sprites)),
+    row(EFFECTS, "effect atlas bytes", |c| c.effect_atlas_bytes),
+    row(EFFECTS, "effect atlas layers", |c| u64::from(c.effect_atlas_layers)),
     // The world's own effects (M6 N9): those playing, the zone's placed ones whose places are in, and those started
     // and stopped by their residency or their hours a frame.
     row(EFFECTS, "world effects", |c| u64::from(c.world_effects)),

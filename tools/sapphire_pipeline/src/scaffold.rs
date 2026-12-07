@@ -55,6 +55,14 @@
 //! IDs come from one [`IdSource`]: the OS's randomness from the command, a seeded sequence in tests,
 //! so a test's scaffold is the same bytes on every run.
 //!
+//! # Binding a painted ILM
+//!
+//! `new-character --model <model> [--out <dir>] --bind <slot>` ([`bind_ilm`], M6 C17), run once the slot's
+//! material IDs are painted, binds the ILM the scaffold wrote and left unbound as the slot's `control_map`, its ID
+//! from the ILM's sidecar, every other byte of the material as it was. It refuses an ILM whose material ID is
+//! still a constant, a slot it wrote no ILM for or bound to another map, and a folder it didn't write; a slot
+//! bound to its ILM already writes nothing ([`bind`]).
+//!
 //! # A variant
 //!
 //! `new-character --variant <base sidecar> --name <name>` ([`new_variant`], M6 C9) starts a costume or skin of a
@@ -91,6 +99,10 @@ use crate::figure::face;
 use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
 use crate::preset::{self, ImportPreset, PresetError};
 use crate::texture::MaxSize;
+
+pub mod bind;
+
+pub use bind::{BindError, BindIlm, BoundIlm, bind_ilm};
 
 /// Texels a side of a face's threshold masks: the face SDF's size.
 pub const MASK_SIZE: u32 = 512;

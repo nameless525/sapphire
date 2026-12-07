@@ -244,3 +244,237 @@ fn parts_named_on_the_command_line_win_and_must_name_slots() {
     let meta = meta::read(&meta::sidecar_path(&scaffold.model)).unwrap();
     assert_eq!(meta.budget.and_then(|budget| budget.role), Some(Role::Enemy));
 }
+
+/// The bind of `slot` in the character scaffolded into `dir`.
+fn bind(dir: &Path, slot: &str) -> BindIlm {
+    BindIlm { model: test_character(), out: Some(dir.to_owned()), slot: slot.to_owned() }
+}
+
+/// The ID in the sidecar of the scaffolded document `relative` under `dir`'s character.
+fn id_in(dir: &Path, relative: &str) -> sapphire_assets::AssetId {
+    meta::read(&meta::sidecar_path(&dir.join("test_character").join(relative))).unwrap().id
+}
+
+/// Paints `slot`'s material IDs as the recipe says an artist does: an image beside its ILM, two regions as gray
+/// levels 0 and 1/7, named in place of the constant, and the constants' `size` taken out, the image's being the
+/// map's.
+fn paint_ids(dir: &Path, slot: &str) {
+    let ids = image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 0 } else { 36 }]));
+    paint(dir, slot, Some(ids), true);
+}
+
+/// Names `slot`'s ID image in its ILM in place of the constant, taking out its `size` if `size_out`, and writes
+/// `ids` as that image, if given.
+fn paint(dir: &Path, slot: &str, ids: Option<image::GrayImage>, size_out: bool) {
+    let shading = dir.join("test_character/shading");
+    let ilm = shading.join(format!("{slot}.ilm.ron"));
+    let text = fs::read_to_string(&ilm).unwrap();
+    let (constant, size) = ("material_id: Constant(0)", "    size: Some((4, 4)),\n");
+    assert!(text.contains(constant) && text.contains(size), "the scaffold's constant and size: {text}");
+    let mut painted = text.replace(constant, &format!("material_id: Image(path: \"{slot}_ids.png\")"));
+    if size_out {
+        painted = painted.replace(size, "");
+    }
+    fs::write(&ilm, painted).unwrap();
+    if let Some(ids) = ids {
+        ids.save(shading.join(format!("{slot}_ids.png"))).unwrap();
+    }
+}
+
+#[test]
+fn a_painted_ilm_binds_with_no_id_typed_cooks_on_both_cooks_and_binds_once() {
+    use crate::cook::{CookOptions, cook_dir};
+
+    let dir = TempDir::new("scaffold_bind");
+    let content = dir.path().join("content");
+    let scaffold = new_character(&request(&content), &mut IdSource::seeded(1)).unwrap();
+    assert_eq!(scaffold.unbound_ilm, ["Cloth"]);
+    paint_ids(&content, "Cloth");
+    let material = content.join("test_character/materials/Cloth.material.ron");
+    let before = fs::read_to_string(&material).unwrap();
+    let ilm = id_in(&content, "shading/Cloth.ilm.ron");
+
+    let bound = bind_ilm(&bind(&content, "Cloth")).unwrap();
+    assert_eq!((bound.id, bound.written), (ilm, true));
+    // Bound, and kept from the cook's fold, which would unbind a map whose R, G and B hold one value a region.
+    let expected = before.replace(
+        "control_map: None,\n",
+        &format!("control_map: Some(\"{ilm}\"),\n        control_fold: false,\n"),
+    );
+    assert_ne!(expected, before);
+    assert_eq!(fs::read_to_string(&material).unwrap(), expected, "the control map and fold alone changed");
+
+    let tree = files(&content);
+    let again = bind_ilm(&bind(&content, "Cloth")).unwrap();
+    assert_eq!((again.id, again.written), (ilm, false));
+    assert_eq!(files(&content), tree, "a second run writes nothing");
+    let face = bind_ilm(&bind(&content, "Face")).unwrap();
+    assert!(!face.written, "one region: the scaffold bound its ILM");
+
+    // A locked cook, as CI's: the painted image is part of its document's asset, and gets no sidecar.
+    let cloth = meta::read(&meta::sidecar_path(&material)).unwrap().id;
+    for cook in [Cook::Desktop, Cook::Mobile] {
+        let options = CookOptions { cook, cache: None, locked: true, editor: false };
+        let report = cook_dir(&content, &dir.path().join(format!("loose_{cook}")), &options).unwrap();
+        let cooked =
+            report.assets.iter().find(|asset| asset.id == cloth).expect("the cloth's material cooked");
+        let cooked =
+            sapphire_assets::material::Material::from_cooked(&crate::test_util::read_aligned(&cooked.output))
+                .unwrap();
+        assert_eq!(
+            cooked.textures[AnimeCharacterMaterial::CONTROL].texture,
+            Some(ilm),
+            "{cook}: the material cooks with its ILM in the control slot, unfolded"
+        );
+        assert!(report.assets.iter().any(|asset| asset.id == ilm), "{cook}: the ILM cooked");
+    }
+    assert_eq!(files(&content), tree, "the cooks made no sidecar");
+}
+
+#[test]
+fn a_bind_refuses_an_unpainted_ilm_or_a_slot_bound_elsewhere_naming_the_slot() {
+    let dir = TempDir::new("scaffold_bind_refused");
+    new_character(&request(dir.path()), &mut IdSource::seeded(1)).unwrap();
+    let tree = files(dir.path());
+    let error = bind_ilm(&bind(dir.path(), "Cloth")).unwrap_err().to_string();
+    assert!(
+        error.starts_with("slot \"Cloth\"'s ILM ")
+            && error.contains("Cloth.ilm.ron still gives every texel material ID 0: paint its IDs first")
+            && error.ends_with("it would override the regions its vertices pick"),
+        "{error}"
+    );
+    assert_eq!(files(dir.path()), tree, "nothing written");
+
+    // Bound to another map: the skin's ILM, by hand.
+    paint_ids(dir.path(), "Cloth");
+    let material = dir.path().join("test_character/materials/Cloth.material.ron");
+    let skin = id_in(dir.path(), "shading/Skin.ilm.ron");
+    let text = fs::read_to_string(&material).unwrap();
+    fs::write(&material, text.replace("control_map: None,", &format!("control_map: Some(\"{skin}\"),")))
+        .unwrap();
+    let tree = files(dir.path());
+    let error = bind_ilm(&bind(dir.path(), "Cloth")).unwrap_err().to_string();
+    assert!(
+        error.starts_with(&format!("slot \"Cloth\" is bound to another control map already ({skin} in "))
+            && error.ends_with(&format!("to bind its ILM, {}", id_in(dir.path(), "shading/Cloth.ilm.ron"))),
+        "{error}"
+    );
+    assert_eq!(files(dir.path()), tree, "nothing written");
+
+    // Bound to its own painted ILM by hand, the fold left on: the bind turns the fold off.
+    let cloth = id_in(dir.path(), "shading/Cloth.ilm.ron");
+    fs::write(&material, text.replace("control_map: None,", &format!("control_map: Some(\"{cloth}\"),")))
+        .unwrap();
+    assert!(bind_ilm(&bind(dir.path(), "Cloth")).unwrap().written);
+    assert!(fs::read_to_string(&material).unwrap().contains("control_fold: false,"));
+}
+
+#[test]
+fn a_bind_refuses_an_ilm_the_cook_would_refuse_picks_one_region_or_paints_past_them() {
+    let dir = TempDir::new("scaffold_bind_cook");
+    new_character(&request(dir.path()), &mut IdSource::seeded(1)).unwrap();
+    let ilm = dir.path().join("test_character/shading/Cloth.ilm.ron");
+    let scaffolded = fs::read(&ilm).unwrap();
+    let refusal = |what: &str| {
+        let tree = files(dir.path());
+        let error = bind_ilm(&bind(dir.path(), "Cloth")).unwrap_err();
+        assert_eq!(files(dir.path()), tree, "{what}: nothing written");
+        fs::write(&ilm, &scaffolded).unwrap();
+        error
+    };
+
+    // No image where the document names one: refused with the cook's own error as its source.
+    paint(dir.path(), "Cloth", None, true);
+    let error = refusal("no image");
+    let BindError::Map { source, .. } = &error else { panic!("{error}") };
+    assert!(
+        error.to_string().starts_with("slot \"Cloth\"'s ILM ")
+            && source.to_string().contains("Cloth_ids.png"),
+        "{error}: {source}"
+    );
+
+    // A painted image of its own size, the constants' `size` left in.
+    let ids = image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 0 } else { 36 }]));
+    paint(dir.path(), "Cloth", Some(ids), false);
+    let error = refusal("size").to_string();
+    assert!(
+        error
+            .contains("Cloth_ids.png is 64x64, but the document's `size` says 4x4: take the `size` line out"),
+        "{error}"
+    );
+
+    // An ID past the material's two regions (gray 73 is ID 2), which the shader would clamp to another region.
+    let ids = image::GrayImage::from_fn(64, 64, |x, _| image::Luma([if x < 32 { 0 } else { 73 }]));
+    paint(dir.path(), "Cloth", Some(ids), true);
+    let error = refusal("past the regions").to_string();
+    assert!(
+        error.starts_with("slot \"Cloth\"'s ILM ")
+            && error
+                .contains("Cloth.ilm.ron paints material ID 2, past its material's 2 regions (IDs 0 to 1)"),
+        "{error}"
+    );
+
+    // One ID everywhere, as a bake gives a material slot.
+    paint(dir.path(), "Cloth", Some(image::GrayImage::from_pixel(64, 64, image::Luma([36]))), true);
+    let error = refusal("one region").to_string();
+    assert!(
+        error.starts_with("slot \"Cloth\"'s ILM ")
+            && error.contains(
+                "Cloth.ilm.ron picks region 1 of its material's 2 everywhere: paint each region's ID"
+            ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bind_refuses_a_slot_with_no_ilm_naming_the_slot() {
+    let dir = TempDir::new("scaffold_bind_no_ilm");
+    let mut asked = request(dir.path());
+    asked.parts.insert("Hair".into(), Part::Eye);
+    new_character(&asked, &mut IdSource::seeded(1)).unwrap();
+    let tree = files(dir.path());
+    let error = bind_ilm(&bind(dir.path(), "Hair")).unwrap_err().to_string();
+    assert!(
+        error.starts_with("slot \"Hair\" has no ILM to bind: `new-character` wrote none at ")
+            && error.contains("Hair.ilm.ron (it writes none for an eye"),
+        "{error}"
+    );
+    let error = bind_ilm(&bind(dir.path(), "Belt")).unwrap_err().to_string();
+    assert!(
+        error.starts_with("--bind names slot \"Belt\", but ")
+            && error.ends_with("binds Cloth, Face, Hair, Skin"),
+        "{error}"
+    );
+    assert_eq!(files(dir.path()), tree, "nothing written");
+}
+
+#[test]
+fn a_bind_refuses_a_folder_new_character_did_not_write() {
+    // The model alone, with no sidecar.
+    let dir = TempDir::new("scaffold_bind_foreign");
+    fs::copy(test_character(), dir.path().join("test_character.glb")).unwrap();
+    let error = bind_ilm(&bind(dir.path(), "Cloth")).unwrap_err().to_string();
+    assert!(
+        error.starts_with("can't bind slot \"Cloth\": ")
+            && error.contains("isn't a character `new-character` scaffolded: ")
+            && error.ends_with("test_character.glb.meta isn't there"),
+        "{error}"
+    );
+    assert_eq!(files(dir.path()).len(), 1, "nothing written");
+
+    // A scaffold whose slot's material isn't where it wrote it.
+    let scaffolded = TempDir::new("scaffold_bind_moved");
+    new_character(&request(scaffolded.path()), &mut IdSource::seeded(1)).unwrap();
+    paint_ids(scaffolded.path(), "Cloth");
+    let materials = scaffolded.path().join("test_character/materials");
+    fs::rename(&materials, scaffolded.path().join("elsewhere")).unwrap();
+    let tree = files(scaffolded.path());
+    let error = bind_ilm(&bind(scaffolded.path(), "Cloth")).unwrap_err().to_string();
+    assert!(
+        error.starts_with("can't bind slot \"Cloth\": ")
+            && error.contains("its sidecar binds slot \"Cloth\" to ")
+            && error.contains(", which no document under "),
+        "{error}"
+    );
+    assert_eq!(files(scaffolded.path()), tree, "nothing written");
+}

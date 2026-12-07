@@ -35,7 +35,7 @@ use sapphire_pipeline::procedural::{self, ProceduralTexture, SurfaceMap};
 use sapphire_pipeline::refusal::Refusal;
 use sapphire_pipeline::release::{self, ReleaseOptions};
 use sapphire_pipeline::samples::{self, Existing, Generated, write_files};
-use sapphire_pipeline::scaffold::{self, NewCharacter, NewVariant};
+use sapphire_pipeline::scaffold::{self, BindIlm, NewCharacter, NewVariant};
 use sapphire_pipeline::sidecar_edit::{self, Edited};
 use sapphire_pipeline::timing::{self, Phase, Slowest};
 use sapphire_pipeline::vo;
@@ -122,6 +122,13 @@ Usage:
       document with its sidecar under <stem>/shading/, bound in its material. Every ID is new. Never
       overwrites a file: a second run writes only what is missing, and a file of another kind where
       one would go is an error naming it.
+  sapphire_pipeline new-character --model <MODEL> [--out <DIR>] --bind <SLOT>
+      Bind the ILM document new-character wrote but left unbound for SLOT (a slot whose vertices pick
+      its regions), once its material IDs are painted (M6 C17): set the slot's material's control_map
+      to the ILM's ID, from its sidecar, leaving every other byte of the material as it was. Refuses,
+      naming the slot, an ILM whose material_id is still a constant (bound, it would override the
+      vertices' regions), a slot it wrote no ILM for, one bound to another map, and a folder
+      new-character didn't write. A slot bound to its ILM already is left alone, and said so.
   sapphire_pipeline new-character --variant <BASE> --name <NAME>
       Start a costume or skin variant of a character (M6 C9): NAME.variant.ron beside BASE (the
       character's sidecar, or its model), with its sidecar and a new ID, giving each slot BASE binds
@@ -212,6 +219,7 @@ Options:
   --part <SLOT>=<PART>       new-character: the part a slot is, in place of the one its name says.
   --variant <BASE>           new-character: start a variant of the character whose sidecar is BASE.
   --name <NAME>              new-character --variant: the variant's name.
+  --bind <SLOT>              new-character: bind the slot's painted ILM, which new-character left unbound.
   --normals <VOLUME>         set-foliage: the volume the slots' normals come from.
   --slot <NAME>              set-foliage: a material slot the foliage bake transfers normals onto.
   --blend <X>                set-foliage: how much of the volume normal replaces the slots' own.
@@ -316,6 +324,8 @@ enum Command {
     NewCharacter(NewCharacter),
     /// `new-character --variant`: a variant document of a character, and its sidecar.
     NewVariant(NewVariant),
+    /// `new-character --bind`: a slot's painted ILM bound in its material.
+    BindIlm(BindIlm),
     Cook {
         source: PathBuf,
         out: PathBuf,
@@ -509,7 +519,10 @@ fn run(command: Command) -> anyhow::Result<()> {
             for slot in &scaffold.unbound_ilm {
                 eprintln!(
                     "note: {slot:?}'s vertices pick its regions, so its ILM document is written but not bound: \
-                     paint its material IDs, then bind it as the material's control_map"
+                     paint its material IDs, then bind it with `sapphire_pipeline new-character --model {} --bind \
+                     {}`",
+                    shell_word(&scaffold.model.display().to_string()),
+                    shell_word(slot)
                 );
             }
             eprintln!(
@@ -519,6 +532,24 @@ fn run(command: Command) -> anyhow::Result<()> {
                 scaffold.parts.len(),
                 scaffold.written.len()
             );
+        }
+        Command::BindIlm(request) => {
+            let bound = scaffold::bind_ilm(&request)?;
+            let slot = &request.slot;
+            if bound.written {
+                eprintln!(
+                    "bound {slot:?}'s ILM {} ({}) as {}'s control_map: cook it, then commit the material",
+                    bound.ilm.display(),
+                    bound.id,
+                    bound.material.display()
+                );
+            } else {
+                eprintln!(
+                    "{slot:?}'s material {} binds its ILM ({}) already: nothing written",
+                    bound.material.display(),
+                    bound.id
+                );
+            }
         }
         Command::NewVariant(request) => {
             let scaffold = scaffold::new_variant(&request, &mut IdSource::Random)?;
@@ -696,6 +727,17 @@ fn run(command: Command) -> anyhow::Result<()> {
         Command::Version => println!("sapphire_pipeline {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
+}
+
+/// `word` as a POSIX shell reads it back as one argument: as it is when it holds nothing a shell treats
+/// specially, else in single quotes, each of its own written `'\''`.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:=@%,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
 }
 
 /// What a generator does with files that differ from its output: replaces them with `--force`,
@@ -1066,6 +1108,11 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
         "new-character" if options.has("--variant") => Command::NewVariant(NewVariant {
             base: options.required("--variant")?,
             name: options.required("--name")?,
+        }),
+        "new-character" if options.has("--bind") => Command::BindIlm(BindIlm {
+            model: options.required("--model")?,
+            out: options.value("--out")?,
+            slot: options.required("--bind")?,
         }),
         "new-character" => {
             let role = match options.value::<String>("--role")? {
@@ -1490,6 +1537,20 @@ mod tests {
                 .is_err(),
             "a variant scaffolds no model"
         );
+        assert_eq!(
+            parse(&["new-character", "--model", "hero.glb", "--out", "content/hero", "--bind", "Cloth"])
+                .unwrap(),
+            Command::BindIlm(BindIlm {
+                model: "hero.glb".into(),
+                out: Some("content/hero".into()),
+                slot: "Cloth".to_owned()
+            })
+        );
+        assert!(parse(&["new-character", "--bind", "Cloth"]).is_err(), "a bind needs the model");
+        assert!(
+            parse(&["new-character", "--model", "a.glb", "--bind", "Cloth", "--role", "enemy"]).is_err(),
+            "a bind scaffolds nothing"
+        );
         assert!(parse(&["new-character"]).is_err(), "no model");
         assert!(parse(&["new-character", "--model", "a.vrm", "--role", "villain"]).is_err(), "no such role");
         assert!(parse(&["new-character", "--model", "a.vrm", "--part", "Face"]).is_err(), "no part");
@@ -1515,6 +1576,15 @@ mod tests {
         assert!(parse(&release).is_err(), "no expiry");
         assert!(parse(&[&release[..], &["--expires", "2027-02-30"]].concat()).is_err(), "no such day");
         assert!(parse(&[&release[..], &["--expires", "2027-03-01", "--next-keys", "00"]].concat()).is_err());
+    }
+
+    #[test]
+    fn a_printed_command_quotes_what_a_shell_would_split() {
+        assert_eq!(shell_word("content/characters/hero/hero.glb"), "content/characters/hero/hero.glb");
+        assert_eq!(shell_word("my hero/hero.glb"), "'my hero/hero.glb'");
+        assert_eq!(shell_word("N00_000_00_Body_00_SKIN (Instance)"), "'N00_000_00_Body_00_SKIN (Instance)'");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+        assert_eq!(shell_word(""), "''");
     }
 
     #[test]

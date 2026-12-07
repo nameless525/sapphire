@@ -280,7 +280,9 @@ pub struct StatelessInstance {
     wind: [f32; 4],
     /// xyz: the wrap box's centre, for an emitter that wraps.
     wrap_center: [f32; 4],
-    /// x: its seed; y: its emitter's place in the renderer's table.
+    /// x: its seed; y: its emitter's place in the frame's table ([`VfxFrame::stateless_emitters`](super::VfxFrame));
+    /// z and w: the renderer's, where its slots start in the frame's one draw and how many of them it draws (M6
+    /// N8b, [`Self::drawn_from`]).
     ids: [u32; 4],
 }
 
@@ -334,6 +336,54 @@ impl StatelessInstance {
     pub fn age(&self) -> f32 {
         self.position[3]
     }
+
+    /// Where it plays.
+    #[must_use]
+    pub fn position(&self) -> Vec3 {
+        vec(self.position)
+    }
+
+    /// The wind where it plays, meters a second.
+    #[must_use]
+    pub fn wind(&self) -> Vec3 {
+        vec(self.wind)
+    }
+
+    /// The centre its emitter's wrap box follows.
+    #[must_use]
+    pub fn wrap_center(&self) -> Vec3 {
+        vec(self.wrap_center)
+    }
+
+    /// Its emitter's place in the table it was written beside.
+    #[must_use]
+    pub fn emitter(&self) -> u32 {
+        self.ids[1]
+    }
+
+    /// The seed its particles' numbers are drawn from.
+    #[must_use]
+    pub fn seed(&self) -> u32 {
+        self.ids[0]
+    }
+
+    /// Of the emitter at `emitter` in the table it is written beside (M6 N8b): a frame written by hand, or a test,
+    /// names an instance's emitter with it; a `VfxWorld` writes the place it appends its emitter at directly.
+    #[must_use]
+    pub fn of_emitter(mut self, emitter: u32) -> Self {
+        self.ids[1] = emitter;
+        self
+    }
+
+    /// Drawn as the frame's slots `first` onward, `count` of them, its own first `count` (M6 N8b): the renderer's
+    /// one instanced draw finds an instance by where its slots start, and draws a slot of it past `count` as a
+    /// dead particle, which is how a tier's cap leaves the farthest instances' slots out.
+    #[must_use]
+    pub fn drawn_from(mut self, first: u32, count: u32) -> Self {
+        self.ids[2] = first;
+        self.ids[3] = count;
+        self
+    }
 }
 
 /// A stateless particle at one age: what the vertex stage draws.
@@ -354,6 +404,8 @@ pub struct StatelessParticle {
     pub alpha: f32,
     /// Its age over its lifetime, 0 to 1.
     pub life: f32,
+    /// Its age, seconds since it was born: what a painted sheet at a rate turns by (M6 N8b).
+    pub age: f32,
 }
 
 impl StatelessParticle {
@@ -366,6 +418,7 @@ impl StatelessParticle {
         color: Vec3::ZERO,
         alpha: 0.0,
         life: 0.0,
+        age: 0.0,
     };
 }
 
@@ -485,6 +538,76 @@ impl StatelessEmitter {
         Some(delay + births.max(0.0) + self.lifetime_speed[1])
     }
 
+    /// The age before which an instance shows nothing: its delay. Until then a frame needn't hold it (M6 N8b).
+    #[must_use]
+    pub fn delay(&self) -> f32 {
+        self.timing[3]
+    }
+
+    /// Its wrap box's half extents, if its particles wrap about their instance's centre.
+    #[must_use]
+    pub fn wrap(&self) -> Option<Vec3> {
+        (self.wrap[3] > 0.0).then(|| vec(self.wrap))
+    }
+
+    /// How far from its instance's place any corner of any of its particles' quads can be, in meters, in the wind
+    /// `wind` (M6 N8b), before a wrap, which keeps them in its box: how far a particle's middle can go
+    /// ([`Self::extent`]) and its quad's corner beyond it. What an effect's bound grows by (M6 E1).
+    #[must_use]
+    pub fn reach(&self, wind: Vec3) -> f32 {
+        let (middle, quad) = self.extent(wind);
+        middle + quad
+    }
+
+    /// How far from its instance's place a particle's middle can be, and how far from its middle its quad's corner
+    /// can be, in meters, in the wind `wind` (M6 N8b): its source's reach, then the most speed, gravity, the wind's
+    /// pull and the noise's push can carry it over its longest life; and the largest quad, a velocity facing's
+    /// stretched by the most speed it can reach. Conservative, as an effect's bound must be: each term at its worst
+    /// at once. Not finite where its terms aren't, so such an instance is never culled.
+    #[must_use]
+    pub fn extent(&self, wind: Vec3) -> (f32, f32) {
+        let [_, _, kinds, keys] = self.counts;
+        let [_, longest, speed_low, speed_high] = self.lifetime_speed;
+        let [a, b, c, _] = self.source;
+        let source = match kinds & 15 {
+            SOURCE_SPHERE | SOURCE_DISC => a.abs(),
+            SOURCE_RING => a.abs() + 0.5 * b.abs(),
+            SOURCE_CONE => b.abs() * (1.0 + a * a).sqrt(),
+            SOURCE_BOX => Vec3::new(a, b, c).length(),
+            SOURCE_LINE => 0.5 * a.abs(),
+            _ => 0.0,
+        };
+        let [gravity, drag, response, strength] = self.motion;
+        // Each of the flow's components is within ±1 an octave, the second at half its weight.
+        let flow = match (kinds >> 8) & 3 {
+            0 => 0.0,
+            1 => 3.0_f32.sqrt(),
+            _ => 1.5 * 3.0_f32.sqrt(),
+        };
+        let pull = gravity.abs() + wind.length() * response.abs() + strength.abs() * flow;
+        let longest = longest.max(0.0);
+        // φ₁ and φ₂ fall as the resistance's exponent does, so they're at most 1 and ½ under none; a negative
+        // resistance (which a document's check refuses) grows them, the most at the longest life.
+        let z = (-(drag + response) * longest).max(0.0);
+        let phi1 = phi(&PHI1, z, (z.exp() - 1.0) / z);
+        let phi2 = phi(&PHI2, z, (z.exp() - 1.0 - z) / (z * z));
+        let speed = speed_low.abs().max(speed_high.abs());
+        let middle = source + speed * longest * phi1 + pull * longest * longest * phi2;
+        let fastest = speed * z.exp() + pull * longest * phi1;
+        let [scale_low, scale_high, _, _] = self.scale_spin;
+        let size_keys = (keys & 15).clamp(1, STATELESS_KEYS as u32) as usize;
+        let widest = (0..size_keys)
+            .map(|index| {
+                let pair = self.size[index / 2];
+                if index.is_multiple_of(2) { pair[1] } else { pair[3] }
+            })
+            .fold(0.0_f32, |most, value| most.max(value.abs()));
+        let half_width = widest * scale_low.abs().max(scale_high.abs());
+        let half_length = half_width + self.look[2].abs() * fastest;
+        let finite = |value: f32| if value.is_nan() { f32::INFINITY } else { value };
+        (finite(middle), finite(half_width.hypot(half_length)))
+    }
+
     /// An instance's age, `age` seconds of its owner's clock, and the age it was `stopped` at if it was, as
     /// `f32`s it can carry for good ([`StatelessInstance::at_age`], [`StatelessInstance::stopped_at`]).
     ///
@@ -596,6 +719,7 @@ impl StatelessEmitter {
             color: color_curve(&self.color, (keys >> 16) & 15, life),
             alpha: scalar_curve(&self.alpha, (keys >> 8) & 15, life) * fade,
             life,
+            age,
         }
     }
 

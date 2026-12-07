@@ -30,6 +30,7 @@ use glam::{Vec2, Vec3};
 pub use decal::VfxDecal;
 pub use mesh::{VfxDistortion, VfxMesh};
 pub use sheet::{DRAWINGS_PER_SECOND, VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming, drawing_time};
+use stateless::{StatelessEmitter, StatelessInstance};
 
 /// What a sprite shows: a layer of the generated map (see the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -249,6 +250,11 @@ pub struct VfxStats {
     /// Sprites the last frame written held on a drawing clock (M6 N5, [`sheet::drawing_time`]): their emitters'
     /// look stepped on ones, twos or threes.
     pub stepped_sprites: u32,
+    /// Stateless instances written into the frame (M6 N8b): the playing copies of stateless emitters the GPU draws.
+    pub stateless: u32,
+    /// Stateless instances not written because the budget's cap was full, the effects that started last first,
+    /// since the simulation began, once a frame each.
+    pub dropped_stateless: u64,
     /// The app's measure of the last simulation step and frame write, against spec §3.2's budget
     /// (0.3 ms on Desktop-Low, 0.6 on Mobile-Low). Zero until an app measures it: the simulation
     /// can't read the clock itself (rule R2).
@@ -339,6 +345,23 @@ impl VfxBound {
         }
     }
 
+    /// Grows it to hold every particle `instance` of `emitter` can show (M6 N8b): its wrap box about its centre grown by
+    /// the largest quad, for one that wraps, else the ball of [`StatelessEmitter::reach`] about its place.
+    pub fn hold_stateless(&mut self, emitter: &StatelessEmitter, instance: &StatelessInstance) {
+        let wind = instance.wind();
+        match emitter.wrap() {
+            Some(half) => {
+                let (_, quad) = emitter.extent(wind);
+                let center = instance.wrap_center();
+                if center.is_finite() {
+                    self.min = self.min.min(center - half - quad);
+                    self.max = self.max.max(center + half + quad);
+                }
+            }
+            None => self.hold(instance.position(), emitter.reach(wind)),
+        }
+    }
+
     /// Whether it is finite: one that isn't is never culled.
     pub fn is_finite(&self) -> bool {
         self.min.is_finite() && self.max.is_finite()
@@ -355,6 +378,8 @@ pub struct VfxOwners {
     pub meshes: Vec<u16>,
     pub decals: Vec<u16>,
     pub distortions: Vec<u16>,
+    /// Stateless instances' (M6 N8b).
+    pub stateless: Vec<u16>,
 }
 
 impl VfxOwners {
@@ -365,6 +390,7 @@ impl VfxOwners {
         self.meshes.clear();
         self.decals.clear();
         self.distortions.clear();
+        self.stateless.clear();
     }
 
     /// The owners of a list `len` long, from `owners`: `None` where they aren't as long as it.
@@ -385,6 +411,13 @@ pub struct VfxFrame {
     /// Effect meshes bending the picture behind them (M5 L6), in the order their effects play. None costs the
     /// renderer nothing: no buffer, no pass.
     pub distortions: Vec<VfxDistortion>,
+    /// The stateless emitters this frame's stateless instances play (M6 N8b), each once: an instance names its own
+    /// by its place here ([`StatelessInstance::emitter`]). The renderer's table, written again each frame.
+    pub stateless_emitters: Vec<VfxStatelessEmitter>,
+    /// Stateless instances (M6 N8b), in the order their effects play: each a playing copy of one of
+    /// [`Self::stateless_emitters`], its particles drawn on the GPU from its seed and its age alone. None costs the
+    /// renderer nothing.
+    pub stateless: Vec<StatelessInstance>,
     /// Each live effect's bound this frame (M6 E1), in the order the effects started: one an effect, empty where
     /// it draws nothing this frame. A frame written by hand may leave them out, and draws whole.
     pub effects: Vec<VfxBound>,
@@ -401,6 +434,8 @@ impl VfxFrame {
         self.meshes.clear();
         self.decals.clear();
         self.distortions.clear();
+        self.stateless_emitters.clear();
+        self.stateless.clear();
         self.effects.clear();
         self.owners.clear();
         self.stats = VfxStats::default();
@@ -410,7 +445,18 @@ impl VfxFrame {
     /// world calls once it has written the frame's things and their owners. A list whose owners aren't as long as
     /// it grows nothing, and an owner past the effects is passed over.
     pub fn bound_effects(&mut self) {
-        let Self { sprites, ribbon_points, meshes, decals, distortions, effects, owners, .. } = self;
+        let Self {
+            sprites,
+            ribbon_points,
+            meshes,
+            decals,
+            distortions,
+            stateless_emitters,
+            stateless,
+            effects,
+            owners,
+            ..
+        } = self;
         fn grow<T>(effects: &mut [VfxBound], items: &[T], owners: &[u16], hold: impl Fn(&mut VfxBound, &T)) {
             let Some(owners) = VfxOwners::of(owners, items.len()) else { return };
             for (item, &owner) in items.iter().zip(owners) {
@@ -424,6 +470,11 @@ impl VfxFrame {
         grow(effects, meshes, &owners.meshes, VfxBound::hold_mesh);
         grow(effects, decals, &owners.decals, VfxBound::hold_decal);
         grow(effects, distortions, &owners.distortions, |bound, bend| bound.hold_mesh(&bend.mesh));
+        grow(effects, stateless, &owners.stateless, |bound, instance| {
+            if let Some(emitter) = stateless_emitters.get(instance.emitter() as usize) {
+                bound.hold_stateless(&emitter.emitter, instance);
+            }
+        });
     }
 
     /// Whether it draws nothing.
@@ -433,7 +484,16 @@ impl VfxFrame {
             && self.meshes.is_empty()
             && self.decals.is_empty()
             && self.distortions.is_empty()
+            && self.stateless.is_empty()
     }
+}
+
+/// A stateless emitter as a frame holds it (M6 N8b): its closed form, and the painted sheet its particles show in
+/// place of its shape, where its library's atlas holds one (M6 N4b), each particle's frame by its own age on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxStatelessEmitter {
+    pub emitter: StatelessEmitter,
+    pub sheet: Option<VfxSheet>,
 }
 
 #[cfg(test)]

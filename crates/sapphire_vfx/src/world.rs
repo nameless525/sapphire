@@ -3,7 +3,11 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite, VfxStats, drawing_time};
+use sapphire_look::vfx::stateless::particles_hash;
+use sapphire_look::{
+    StatelessEmitter, StatelessInstance, VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite,
+    VfxStatelessEmitter, VfxStats, drawing_time,
+};
 use sapphire_serialize::AssetId;
 
 use crate::budget::VfxBudget;
@@ -28,6 +32,9 @@ const MARK_SEED: u64 = 0x6D61_726B_7321;
 /// 180 m/s at 60 steps a second, past any dash or launch. A longer move is a jump, a teleport, a respawn or a
 /// hop between zones, and it lays no line of particles across the gap.
 const MAX_STEP_MOVE: f32 = 3.0;
+
+/// An emitter that isn't stateless, in [`VfxWorld`]'s map of each effect's emitters into its stateless table.
+const NOT_STATELESS: u16 = u16::MAX;
 
 /// Whose clock an effect runs on: a plain key, an actor's stable ID in a game. Gameplay never reads
 /// back through it (R3: effects read cues, never affect them).
@@ -242,6 +249,16 @@ pub struct VfxWorld {
     /// effect's place and the emitter's.
     sheets: Vec<(AssetId, VfxSheet)>,
     emitter_sheets: Vec<[Option<VfxSheet>; MAX_EMITTERS]>,
+    /// Its library's stateless emitters resolved (M6 N8b), once a library, and each effect's emitters' places
+    /// among them, by the effect's place and the emitter's.
+    stateless: Vec<StatelessEmitter>,
+    stateless_of: Vec<[u16; MAX_EMITTERS]>,
+    /// Where each of [`Self::stateless`] went in the frame being written, valid where its mark is the write's: so
+    /// a frame holds each emitter once, with nothing to clear between frames.
+    stateless_written: Vec<(u32, u32)>,
+    stateless_mark: u32,
+    /// The centre wrapping stateless emitters' boxes follow (M6 N8b, [`Self::set_wrap_center`]).
+    wrap_center: Vec3,
     rings: Vec<TrailRing>,
     samples: Vec<TrailSample>,
     effects: u32,
@@ -252,6 +269,7 @@ pub struct VfxWorld {
     dropped_meshes: u64,
     dropped_decals: u64,
     dropped_distortions: u64,
+    dropped_stateless: u64,
 }
 
 impl VfxWorld {
@@ -260,8 +278,14 @@ impl VfxWorld {
     pub fn new(library: EffectLibrary, budget: VfxBudget, seed: u64) -> Self {
         let effects = budget.max_effects.min(u32::from(u16::MAX)) as u16;
         let trails = budget.max_trails.min(u32::from(u16::MAX)) as usize;
+        let (stateless, stateless_of) = stateless_of(&library);
         Self {
             links: links_of(&library),
+            stateless_written: vec![(0, 0); stateless.len()],
+            stateless,
+            stateless_of,
+            stateless_mark: 0,
+            wrap_center: Vec3::ZERO,
             queue: Queue::new(budget.max_events),
             sheets: Vec::new(),
             emitter_sheets: Vec::new(),
@@ -287,6 +311,7 @@ impl VfxWorld {
             dropped_meshes: 0,
             dropped_decals: 0,
             dropped_distortions: 0,
+            dropped_stateless: 0,
         }
     }
 
@@ -313,10 +338,10 @@ impl VfxWorld {
         for slot in &mut fresh.slots {
             slot.generation = first_generation;
         }
-        let (spawned, marks, wind) = (self.spawned, self.marks, self.wind);
+        let (spawned, marks, wind, wrap_center) = (self.spawned, self.marks, self.wind, self.wrap_center);
         let (sheets, emitter_sheets) =
             (std::mem::take(&mut self.sheets), std::mem::take(&mut self.emitter_sheets));
-        *self = Self { spawned, marks, wind, first_generation, sheets, emitter_sheets, ..fresh };
+        *self = Self { spawned, marks, wind, wrap_center, first_generation, sheets, emitter_sheets, ..fresh };
     }
 
     /// Shows `sheets`, each a painted sheet's ID and where its library's effects atlas holds it (M6 N4b, what the
@@ -353,6 +378,8 @@ impl VfxWorld {
     pub fn set_library(&mut self, library: EffectLibrary) {
         self.clear();
         self.links = links_of(&library);
+        (self.stateless, self.stateless_of) = stateless_of(&library);
+        self.stateless_written = vec![(0, 0); self.stateless.len()];
         self.library = library;
         self.resolve_sheets();
     }
@@ -391,6 +418,7 @@ impl VfxWorld {
         self.dropped_meshes = 0;
         self.dropped_decals = 0;
         self.dropped_distortions = 0;
+        self.dropped_stateless = 0;
         self.queue.fired = 0;
         self.queue.dropped = 0;
     }
@@ -529,6 +557,15 @@ impl VfxWorld {
     /// then. A sample that isn't finite is calm.
     pub fn set_wind(&mut self, wind: WindSample) {
         self.wind = wind.finite();
+    }
+
+    /// Where the frames from now on are seen from, until it's set again: the centre stateless emitters that wrap
+    /// keep their particles about (M6 N8b), so ambient motes fill the box round the camera wherever it goes. The
+    /// caller sets it before writing each frame; the origin until then. A centre that isn't finite is ignored.
+    pub fn set_wrap_center(&mut self, center: Vec3) {
+        if center.is_finite() {
+            self.wrap_center = center;
+        }
     }
 
     /// Stops `handle`'s effect: no more emission or samples, and it ends when its particles and its
@@ -955,6 +992,7 @@ impl VfxWorld {
         self.write_meshes(frame, unplayed);
         self.write_decals(frame, unplayed);
         self.write_distortions(frame, unplayed);
+        let stateless = self.write_stateless(frame, unplayed);
         frame.bound_effects();
         let wrote = Written::of(frame).since(first);
         VfxStats {
@@ -964,8 +1002,70 @@ impl VfxWorld {
             decals: wrote.decals as u32,
             distortions: wrote.distortions as u32,
             stepped_sprites: stepped,
+            stateless,
             ..self.stats()
         }
+    }
+
+    /// The live effects' stateless instances (M6 N8b), one an emitter that can show anything at the frame's age:
+    /// from its delay until its last particle has lived out ([`StatelessEmitter::last_age`]). Each emitter goes into
+    /// the frame's table once, after what it holds, and its instances name it there. Past
+    /// [`VfxBudget::max_stateless`] the effects that started last write none, counted in `dropped_stateless`, so an
+    /// instance already drawing is never evicted by a newer one. An endless one's age is wrapped
+    /// ([`StatelessEmitter::wrapped_age`]). Returns how many it wrote; allocates nothing once the frame has held as
+    /// many.
+    fn write_stateless(&mut self, frame: &mut VfxFrame, unplayed: f32) -> u32 {
+        if self.stateless.is_empty() {
+            return 0;
+        }
+        self.stateless_mark = self.stateless_mark.wrapping_add(1);
+        let mark = self.stateless_mark;
+        let (cap, seed, wind, center) =
+            (self.budget.max_stateless, self.seed, self.wind.velocity, self.wrap_center);
+        let Self { slots, by_age, stateless, stateless_of, stateless_written, emitter_sheets, .. } = self;
+        let (mut written, mut dropped) = (0_u32, 0_u64);
+        for &index in by_age.iter() {
+            let slot = &slots[usize::from(index)];
+            let Some(places) = stateless_of.get(usize::from(slot.effect)) else { continue };
+            let age = slot.age - unplayed * slot.step;
+            let stopped = slot.stopped.then_some(slot.stopped_at);
+            for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
+                let emitter = &stateless[usize::from(entry)];
+                if age < emitter.delay() || emitter.last_age(stopped).is_some_and(|last| age >= last) {
+                    continue;
+                }
+                if written >= cap {
+                    dropped += 1;
+                    continue;
+                }
+                let at = match stateless_written[usize::from(entry)] {
+                    (written_mark, at) if written_mark == mark => at,
+                    _ => {
+                        let at = frame.stateless_emitters.len() as u32;
+                        let sheet =
+                            emitter_sheets.get(usize::from(slot.effect)).and_then(|sheets| sheets[place]);
+                        frame.stateless_emitters.push(VfxStatelessEmitter { emitter: *emitter, sheet });
+                        stateless_written[usize::from(entry)] = (mark, at);
+                        at
+                    }
+                };
+                let (age, stop) = emitter.wrapped_age(f64::from(age), stopped.map(f64::from));
+                let placement = &slot.placement;
+                let key = stateless_seed(seed, index, slot.generation, place);
+                let mut instance =
+                    StatelessInstance::new(placement.position, placement.rotation, age, key, at)
+                        .with_wind(wind)
+                        .with_wrap_center(center);
+                if let Some(stop) = stop {
+                    instance = instance.stopped_at(stop);
+                }
+                frame.stateless.push(instance);
+                frame.owners.stateless.push(slot.drawn);
+                written += 1;
+            }
+        }
+        self.dropped_stateless = self.dropped_stateless.saturating_add(dropped);
+        written
     }
 
     /// The live effects' mesh layers, by the budget: past [`VfxBudget::max_meshes`] the highest priority
@@ -1044,6 +1144,7 @@ impl VfxWorld {
             dropped_distortions: self.dropped_distortions,
             events: self.queue.fired,
             dropped_events: self.queue.dropped,
+            dropped_stateless: self.dropped_stateless,
             ..VfxStats::default()
         }
     }
@@ -1334,6 +1435,35 @@ fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
             Spawn::PerMeter { .. } => false,
         }
     })
+}
+
+/// `library`'s stateless emitters resolved (M6 N8b), in order, and each effect's emitters' places among them.
+fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u16; MAX_EMITTERS]>) {
+    let mut table = Vec::new();
+    let places = library
+        .effects()
+        .iter()
+        .map(|effect| {
+            std::array::from_fn(|place| {
+                let form = effect.emitters.get(place).and_then(EmitterDesc::stateless);
+                form.map_or(NOT_STATELESS, |form| {
+                    table.push(form);
+                    (table.len() - 1) as u16
+                })
+            })
+        })
+        .collect();
+    (table, places)
+}
+
+/// A stateless instance's seed (M6 N8b): its world's seed, its effect's slot and the slot's generation, which no
+/// other effect has shared since the world began, and its emitter's place, hashed as the GPU hashes its particles'
+/// numbers. It draws from no stream, so playing a stateless effect moves no spark of another's.
+fn stateless_seed(seed: u64, slot: u16, generation: u32, place: usize) -> u32 {
+    let world = particles_hash(seed as u32 ^ particles_hash((seed >> 32) as u32));
+    particles_hash(
+        world ^ particles_hash(u32::from(slot) | (place as u32) << 16) ^ particles_hash(generation),
+    )
 }
 
 /// Each effect's events resolved, by its place in `library` (M6 N3).

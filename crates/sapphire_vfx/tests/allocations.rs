@@ -82,14 +82,15 @@ fn stepping_spawning_and_resolving_allocate_nothing_once_warmed() {
 #[test]
 fn forces_the_ground_and_the_new_spawns_allocate_nothing_once_warmed() {
     let shipped = EffectLibrary::default_effects();
-    let effects =
-        ["ember_drift", "spark_bounce", "charge_gather"].map(|name| shipped.find(name).expect("shipped"));
+    // The motes (M6 N8b) write a stateless instance each frame they play, with no state of their own.
+    let effects = ["ember_drift", "spark_bounce", "charge_gather", "drift_motes"]
+        .map(|name| shipped.find(name).expect("shipped"));
     let mut world = VfxWorld::new(shipped, VfxBudget::DESKTOP_LOW, 7);
     let trail = EffectLibrary::from_ron(DUST_TRAIL).expect("valid");
     let mut trails = VfxWorld::new(trail, VfxBudget::DESKTOP_LOW, 7);
     let mut frame = VfxFrame::default();
     let runner = OwnerId(1);
-    let (mut tick, mut dust) = (0_u32, None);
+    let (mut tick, mut dust, mut stateless) = (0_u32, None, 0_usize);
     let mut play = |world: &mut VfxWorld, trails: &mut VfxWorld, frame: &mut VfxFrame, ticks: u32| {
         for _ in 0..ticks {
             let gust = (tick as f32 * 0.05).sin();
@@ -123,6 +124,7 @@ fn forces_the_ground_and_the_new_spawns_allocate_nothing_once_warmed() {
                 );
             }
             world.write_frame(frame, 0.5);
+            stateless = stateless.max(frame.stateless.len());
             trails.write_frame(frame, 0.5);
             tick += 1;
         }
@@ -134,6 +136,7 @@ fn forces_the_ground_and_the_new_spawns_allocate_nothing_once_warmed() {
     assert_eq!(counts.allocations, 0, "after warming, {peak:?}");
     assert!(peak.0.particles > 100 && peak.1.particles > 100, "{peak:?}");
     assert_eq!(frame.stats.dropped_particles, 0);
+    assert_eq!(stateless, 1, "the motes' instance was written");
 }
 
 /// A run's dust, fired along the way it's moved and pushed by every force there is, bouncing on the ground.

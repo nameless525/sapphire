@@ -1569,3 +1569,59 @@ fn a_stepped_sheet_holds_each_drawing_at_any_render_rate() {
     let turned: Vec<bool> = after.windows(2).map(|pair| look(&pair[0]) != look(&pair[1])).collect();
     assert_eq!(turned.iter().filter(|&&turned| turned).count(), 1, "{turned:?}");
 }
+
+/// M6 N8b: a world writes each live stateless emitter of each effect into the frame, its emitter once in the
+/// frame's table however many play it, on its owner's clock, at its effect's place and with its stop, a seed of its
+/// own; past the budget's instances the effects that started last write none, counted; and a CPU emitter beside
+/// them writes as it did.
+#[test]
+fn a_world_writes_its_stateless_instances_into_the_frame() {
+    let motes = |name: &str| EmitterDesc {
+        sim: Sim::Stateless,
+        source: Source::Box([2.0, 1.0, 2.0]),
+        ..dots(name, Spawn::Rate { per_second: 40.0, duration: 0.0 })
+    };
+    let effect = |name: &str, emitters| Effect {
+        name: name.to_owned(),
+        emitters,
+        trail: None,
+        mark: false,
+        meshes: Vec::new(),
+        decals: Vec::new(),
+    };
+    let library = vec![
+        effect("motes", vec![motes("near"), motes("far")]),
+        effect("sparks", vec![dots("sparks", Spawn::Burst { count: 3 })]),
+    ];
+    let budget = VfxBudget { max_stateless: 5, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(library, budget);
+    let at = |x: f32| Placement::at(Vec3::new(x, 0.0, 0.0));
+    let first = world.spawn(EffectId(0), OwnerId(1), at(1.0)).expect("spawned");
+    world.spawn(EffectId(1), OwnerId::WORLD, at(0.0)).expect("spawned");
+    for _ in 0..30 {
+        world.advance(&ALL_RUN);
+    }
+    world.spawn(EffectId(0), OwnerId::WORLD, at(2.0)).expect("spawned");
+    world.spawn(EffectId(0), OwnerId::WORLD, at(3.0)).expect("spawned");
+    world.advance(&ALL_RUN);
+    world.stop(first);
+    world.set_wrap_center(Vec3::new(0.0, 1.7, 5.0));
+    let frame = frame_of(&mut world);
+    // Two emitters, each once in the table; five instances of the three effects' six, the last started's left out.
+    assert_eq!(frame.stateless_emitters.len(), 2);
+    assert_eq!(frame.stateless.len(), 5);
+    assert_eq!(frame.stats.stateless, 5);
+    assert_eq!(world.stats().dropped_stateless, 1);
+    assert_eq!(frame.owners.stateless.len(), 5);
+    let emitters: Vec<u32> = frame.stateless.iter().map(|instance| instance.emitter()).collect();
+    assert_eq!(emitters, [0, 1, 0, 1, 0], "each names its emitter's place in the table");
+    // The first effect's: 31 ticks on its owner's clock, stopped, at its place.
+    let oldest = &frame.stateless[0];
+    assert!((oldest.age() - 31.0 * TICK).abs() < 1e-4, "{}", oldest.age());
+    assert_eq!(oldest.position(), Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(oldest.wrap_center(), Vec3::new(0.0, 1.7, 5.0));
+    let seeds: std::collections::BTreeSet<u32> =
+        frame.stateless.iter().map(|instance| instance.seed()).collect();
+    assert_eq!(seeds.len(), 5, "a seed each");
+    assert_eq!(frame.sprites.len(), 3, "the CPU's sparks as before");
+}

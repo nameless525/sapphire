@@ -236,13 +236,25 @@ impl EffectPlayer {
     /// Copies the frame's effects at its time into `frame`, keeping its vectors' capacity: a frame packet's, each
     /// frame drawn. Allocates nothing once `frame` has held as much.
     pub(crate) fn copy_into(&self, frame: &mut VfxFrame) {
-        let VfxFrame { sprites, ribbon_points, meshes, decals, distortions, effects, owners, stats } =
-            &self.frame;
+        let VfxFrame {
+            sprites,
+            ribbon_points,
+            meshes,
+            decals,
+            distortions,
+            stateless_emitters,
+            stateless,
+            effects,
+            owners,
+            stats,
+        } = &self.frame;
         frame.sprites.clone_from(sprites);
         frame.ribbon_points.clone_from(ribbon_points);
         frame.meshes.clone_from(meshes);
         frame.decals.clone_from(decals);
         frame.distortions.clone_from(distortions);
+        frame.stateless_emitters.clone_from(stateless_emitters);
+        frame.stateless.clone_from(stateless);
         frame.effects.clone_from(effects);
         frame.owners.clone_from(owners);
         frame.stats = *stats;

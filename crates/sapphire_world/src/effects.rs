@@ -158,6 +158,12 @@ impl WorldEffects {
         self.world.set_wind(wind);
     }
 
+    /// Where its wrapping stateless emitters' boxes are centred from the next frame written (M6 N8b,
+    /// [`VfxWorld::set_wrap_center`]): the eye, which the stage sets each frame.
+    pub fn set_wrap_center(&mut self, center: Vec3) {
+        self.world.set_wrap_center(center);
+    }
+
     /// Starts `effect` at `placement` in the world, on the world's clock: for a system that plays one where
     /// something happens (see the [module docs](self)). `None` if the library has no such effect or the budget's cap
     /// on effects is full, which is counted. Allocates nothing.

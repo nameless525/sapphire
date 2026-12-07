@@ -78,7 +78,8 @@ struct StatelessInstance {
     wind: vec4<f32>,
     // xyz: the wrap box's centre.
     wrap_center: vec4<f32>,
-    // x: its seed; y: its emitter's place in the table.
+    // x: its seed; y: its emitter's place in the table; z and w: where its slots start in the frame's one draw and
+    // how many of them it draws (N8b).
     ids: vec4<u32>,
 }
 
@@ -92,6 +93,8 @@ struct StatelessParticle {
     color: vec3<f32>,
     alpha: f32,
     life: f32,
+    // Seconds since it was born: what a painted sheet at a rate turns by (N8b).
+    age: f32,
 }
 
 // The PCG hash (Jarzynski and Olano 2020; `particles_hash`): integers alone, so the CPU's to the bit.
@@ -263,7 +266,7 @@ fn stateless_source_point(emitter: StatelessEmitter, kind: u32, key: u32) -> vec
 
 // A particle that doesn't live: it collapses to nothing.
 fn stateless_dead() -> StatelessParticle {
-    return StatelessParticle(false, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0);
+    return StatelessParticle(false, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0), 0.0, 0.0, 0.0);
 }
 
 // Particle `index` of `instance` at the instance's age (`StatelessEmitter::particle`).
@@ -377,5 +380,6 @@ fn stateless_particle(emitter: StatelessEmitter, instance: StatelessInstance, in
         stateless_color_curve(emitter.color, (keys >> 16u) & 15u, life),
         stateless_scalar_curve(emitter.alpha, (keys >> 8u) & 15u, life) * fade,
         life,
+        age,
     );
 }

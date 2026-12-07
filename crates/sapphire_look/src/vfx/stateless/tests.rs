@@ -408,3 +408,82 @@ fn a_zeroed_emitter_draws_nothing() {
     assert_eq!(emitter.slots(), 0);
     assert!(!emitter.particle(&instance(1.0), 0).alive);
 }
+
+/// M6 N8b: every living particle of every source, with gravity, drag, a wind's pull, noise in two octaves and a
+/// velocity facing's stretch, lies within its emitter's extent of its instance's place, and its quad within the
+/// extent's corner of its middle: what an effect's bound grows by, so a view that misses it misses every particle.
+#[test]
+fn every_particle_lies_within_its_emitters_reach() {
+    let wind = Vec3::new(3.0, -0.5, 1.5);
+    let noise = Some(StatelessNoise { strength: 2.0, frequency: 0.8, octaves: 2, drift: 0.3 });
+    let sources = [
+        StatelessSource::Point,
+        StatelessSource::Sphere { radius: 1.5 },
+        StatelessSource::Disc { radius: 2.0 },
+        StatelessSource::Ring { radius: 3.0, width: 1.0 },
+        StatelessSource::Cone { angle: 40.0, length: 2.0 },
+        StatelessSource::Box { half: Vec3::new(1.0, 2.0, 0.5) },
+        StatelessSource::Line { length: 4.0 },
+    ];
+    let facings = [StatelessFacing::Camera { spin: (0.0, 1.0) }, StatelessFacing::Velocity { stretch: 0.08 }];
+    for source in sources {
+        for facing in facings {
+            let emitter = StatelessEmitter::new(&StatelessParams {
+                source,
+                facing,
+                gravity: 9.8,
+                drag: 0.4,
+                wind: 1.2,
+                noise,
+                spawn: StatelessSpawn::Rate { per_second: 40.0, duration: 0.0 },
+                ..params()
+            });
+            let (middle, quad) = emitter.extent(wind);
+            assert!(emitter.reach(wind) == middle + quad);
+            let turned = Quat::from_rotation_x(0.6) * Quat::from_rotation_y(2.0);
+            for step in 0..40 {
+                let age = step as f32 * 0.1;
+                let playing =
+                    StatelessInstance::new(Vec3::new(5.0, -2.0, 1.0), turned, age, 3, 0).with_wind(wind);
+                for index in 0..emitter.slots() {
+                    let particle = emitter.particle(&playing, index);
+                    if !particle.alive {
+                        continue;
+                    }
+                    let from = particle.position.distance(playing.position());
+                    assert!(from <= middle, "{source:?} {facing:?} at {age}: {from} past {middle}");
+                    let speed = particle.velocity.length();
+                    let stretch = if matches!(facing, StatelessFacing::Velocity { .. }) { 0.08 } else { 0.0 };
+                    let corner = particle.half_width.hypot(particle.half_width + stretch * speed);
+                    assert!(corner <= quad, "{source:?} {facing:?} at {age}: quad {corner} past {quad}");
+                }
+            }
+        }
+    }
+}
+
+/// M6 N8b: a wrapping emitter's bound is its box about its centre grown by its largest quad, wherever its instance
+/// plays; another's is the ball of its reach about its place; and an instance's draw range and emitter renumber
+/// without moving a particle.
+#[test]
+fn a_wrapping_instance_is_bound_by_its_box_and_renumbering_moves_nothing() {
+    use crate::VfxBound;
+    let emitter =
+        StatelessEmitter::new(&StatelessParams { wrap: Some(Vec3::new(6.0, 2.0, 6.0)), ..params() });
+    let playing = instance(0.7).with_wrap_center(Vec3::new(-4.0, 3.0, 10.0));
+    let mut bound = VfxBound::EMPTY;
+    bound.hold_stateless(&emitter, &playing);
+    let (_, quad) = emitter.extent(Vec3::ZERO);
+    assert_eq!(bound.min, Vec3::new(-10.0, 1.0, 4.0) - quad);
+    assert_eq!(bound.max, Vec3::new(2.0, 5.0, 16.0) + quad);
+    let plain = StatelessEmitter::new(&params());
+    let mut ball = VfxBound::EMPTY;
+    ball.hold_stateless(&plain, &playing);
+    let reach = plain.reach(Vec3::ZERO);
+    assert_eq!(ball.max, playing.position() + reach);
+    let moved = playing.of_emitter(9).drawn_from(4000, 12);
+    assert_eq!(moved.emitter(), 9);
+    for index in 0..plain.slots() {
+        assert_eq!(plain.particle(&playing, index), plain.particle(&moved, index));
+    }
+}

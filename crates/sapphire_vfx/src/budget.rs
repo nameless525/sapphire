@@ -38,6 +38,10 @@ pub struct VfxBudget {
     /// with the ground that start a sub-emitter's burst. Past it they're dropped and counted, never kept for a
     /// later step, so a step's cost has a bound however many particles die in it.
     pub max_events: u32,
+    /// Stateless instances a frame writes (M6 N8b): playing copies of stateless emitters, whose particles the GPU
+    /// draws from their seeds and ages. Past it the effects that started last write none that frame, counted. The
+    /// renderer caps the particles they draw by its tier (`tiers.ron`'s `stateless_particles`).
+    pub max_stateless: u32,
 }
 
 impl VfxBudget {
@@ -56,6 +60,7 @@ impl VfxBudget {
         decal_life: 1.0,
         noise_on_alternate_steps: false,
         max_events: 64,
+        max_stateless: 64,
     };
     pub const DESKTOP_LOW: Self = Self {
         max_particles: 2048,
@@ -70,6 +75,7 @@ impl VfxBudget {
         decal_life: 1.0,
         noise_on_alternate_steps: false,
         max_events: 48,
+        max_stateless: 48,
     };
     pub const MOBILE_HIGH: Self = Self {
         max_particles: 1024,
@@ -84,6 +90,7 @@ impl VfxBudget {
         decal_life: 1.0,
         noise_on_alternate_steps: false,
         max_events: 32,
+        max_stateless: 32,
     };
     pub const MOBILE_LOW: Self = Self {
         max_particles: 512,
@@ -98,21 +105,29 @@ impl VfxBudget {
         decal_life: 0.6,
         noise_on_alternate_steps: false,
         max_events: 16,
+        max_stateless: 16,
     };
 }
 
 /// The world's own effects' rows (M6 N9): a second [`VfxWorld`](crate::VfxWorld), on
 /// [`OwnerId::WORLD`](crate::OwnerId::WORLD)'s clock, apart from combat's, with N0's proposed limits on its effects,
-/// its CPU particles and its events a step; its other caps are the tier's combat row's. M6 N10 tunes them.
+/// its CPU particles, its events a step and its stateless instances (M6 N8b: 128 / 96 / 64 / 32, twice combat's,
+/// since ambience, weather and motes are the path's main readers); its other caps are the tier's combat row's. M6
+/// N10 tunes them.
 impl VfxBudget {
-    pub const WORLD_DESKTOP_HIGH: Self =
-        Self { max_particles: 1024, max_effects: 64, max_events: 64, ..Self::DESKTOP_HIGH };
+    pub const WORLD_DESKTOP_HIGH: Self = Self {
+        max_particles: 1024,
+        max_effects: 64,
+        max_events: 64,
+        max_stateless: 128,
+        ..Self::DESKTOP_HIGH
+    };
     pub const WORLD_DESKTOP_LOW: Self =
-        Self { max_particles: 768, max_effects: 48, max_events: 48, ..Self::DESKTOP_LOW };
+        Self { max_particles: 768, max_effects: 48, max_events: 48, max_stateless: 96, ..Self::DESKTOP_LOW };
     pub const WORLD_MOBILE_HIGH: Self =
-        Self { max_particles: 512, max_effects: 32, max_events: 32, ..Self::MOBILE_HIGH };
+        Self { max_particles: 512, max_effects: 32, max_events: 32, max_stateless: 64, ..Self::MOBILE_HIGH };
     pub const WORLD_MOBILE_LOW: Self =
-        Self { max_particles: 256, max_effects: 24, max_events: 16, ..Self::MOBILE_LOW };
+        Self { max_particles: 256, max_effects: 24, max_events: 16, max_stateless: 32, ..Self::MOBILE_LOW };
 }
 
 impl Default for VfxBudget {

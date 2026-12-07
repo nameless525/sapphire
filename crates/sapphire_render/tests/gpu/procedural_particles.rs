@@ -36,8 +36,8 @@ const RATE_SPAN: f32 = 2e-3;
 /// in cells, so the few hundredths of a millimetre the particle's place may differ by, times 2pi times the
 /// frequency (0.7 cells a metre), move the push by up to about 2e-4 of its reach.
 const NOISE: f32 = 5e-4;
-/// The most a size, color, opacity, life share or turn may differ: a curve is linear in the life share,
-/// itself an age over a lifetime, both exact to an `f32`'s step, but for a wrap's fade, which divides a
+/// The most a size, color, opacity, life share, age (seconds) or turn may differ: a curve is linear in the life
+/// share, itself an age over a lifetime, both exact to an `f32`'s step, but for a wrap's fade, which divides a
 /// position's difference by a tenth of the box's half (here 0.3 m at the least).
 const SHADE: f32 = 5e-4;
 /// The wrapped motes' box's half extents.
@@ -258,7 +258,7 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {{
     results[4u * id.x] = vec4<f32>(particle.position, select(0.0, 1.0, particle.alive));
     results[4u * id.x + 1u] = vec4<f32>(particle.velocity, particle.half_width);
     results[4u * id.x + 2u] = vec4<f32>(particle.color, particle.alpha);
-    results[4u * id.x + 3u] = vec4<f32>(particle.rotation, particle.life, 0.0, 0.0);
+    results[4u * id.x + 3u] = vec4<f32>(particle.rotation, particle.life, particle.age, 0.0);
 }}
 ",
             ShaderFile::ProceduralParticles.compiled_in()
@@ -352,6 +352,7 @@ fn cs_particles(@builtin(global_invocation_id) id: vec3<u32>) {{
                 color: vector(shade),
                 alpha: shade[3],
                 life: turn[1],
+                age: turn[2],
             })
             .collect()
     }
@@ -430,6 +431,7 @@ fn the_gpu_evaluates_particles_as_the_cpu_does() {
                 (got.color - want.color).abs().max_element(),
                 (got.alpha - want.alpha).abs(),
                 (got.life - want.life).abs(),
+                (got.age - want.age).abs(),
                 turn_difference(got.rotation, want.rotation),
             ]
             .into_iter()

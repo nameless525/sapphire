@@ -2,7 +2,7 @@
 
 M6 ends when its fifteen exit tests are answered ([m6-plan.md](m6-plan.md) §1): the performance tests 1 to 8, then the production tests 9 to 15. This file is the procedure for all fifteen, for someone coming back to it cold: for each test, what is run, which line or report row is read, and the rule that passes or fails it on each tier, with the budget from [engine-spec.md](engine-spec.md) §3 beside it; where each step runs (this Mac, counted or timed; the iOS Simulator; the Android emulator; CI); and what stays owed in §1's terms.
 
-**Z1 completes it.** Z1 writes this header's table, "Before anything", exit tests 1 to 8, X3's phone session, the rehearsal of the whole and the final run; the production tracks' last packages write their own tests' sections, and Z1 gathers them. Until then a section that isn't written says whose it is. Exit test 13's, audio's, is written (M6 U16), with its own rehearsal.
+**Z1 completes it.** Z1 writes this header's table, "Before anything", exit tests 1 to 8, X3's phone session, the rehearsal of the whole and the final run; a production track's exit-proof package writes its test's section where its row says so (T21, A21, U16, N11 and Y9: exit tests 9, 12, 13, 14 and 15), and Z1 writes the rest, exit tests 10 and 11 among them. Until then a section that isn't written says whose it is. Exit test 13's, audio's, is written (M6 U16), with its own rehearsal.
 
 The run has one machine, an Apple M5, which is none of §3.1's reference devices. It has no phone, no Windows or Linux GPU of its own, no headphones, no sound designer and no voice actor, and it may not open a window, play sound aloud or download content. Every clause below that needs one of those is owed, and says so. A time read on this Mac compares commits and tiers; it is never a phone's budget met. **Nobody has listened to anything:** every audio clause proved here is a meter's, a counter's or a checksum's.
 
@@ -16,13 +16,13 @@ The run has one machine, an Apple M5, which is none of §3.1's reference devices
 | 6. The look holds | Metal here, lavapipe and WARP in CI | Z1 | Not written |
 | 7. No hitches and no pipeline growth | This Mac cold and warm, CI by counts | Z1 | Not written |
 | 8. Patches stop holding the boot screen | This Mac, from a loopback host | Z1 | Not written |
-| 9. A zone is built and previewed in the editor | This Mac, the editor's kittests | Track T's last package | Not written |
-| 10. An authored character goes from a modelling tool to the screen | This Mac, the simulators | Track C's last package (C16) | Not written |
-| 11. The world's look holds its rows and stays presentation | This Mac, CI | Tracks W, G, H, Y and V's last packages | Not written |
-| 12. Motion comes in clean, traversal holds, reactions and faces read | This Mac, CI on three OSes | Track A's last package | Not written |
+| 9. A zone is built and previewed in the editor | This Mac, the editor's kittests | T21 | Not written |
+| 10. An authored character goes from a modelling tool to the screen | This Mac, the simulators | Z1 (C16 landed without it) | Not written |
+| 11. The world's look holds its rows and stays presentation | This Mac, CI | Z1 | Not written |
+| 12. Motion comes in clean, traversal holds, reactions and faces read | This Mac, CI on three OSes | A21 | Not written |
 | 13. The fight is heard through its mix, and a line in a second language | This Mac, offline renders and counters; a loopback host | U16 | Written; rehearsed (its section's "Rehearsed"); the timed rows owed |
-| 14. Effects at scale hold their rows and stay presentation | This Mac, the simulators | Track N's last package (N11) | Not written |
-| 15. A day of weather and atmosphere is presentation | This Mac | Tracks Y and V's last packages | Not written |
+| 14. Effects at scale hold their rows and stay presentation | This Mac, the simulators | N11 | Not written |
+| 15. A day of weather and atmosphere is presentation | This Mac | Y9 | Not written |
 
 ## Before anything
 
@@ -62,19 +62,19 @@ To come: Z1.
 
 ## Exit test 9: a zone is built and previewed in the editor
 
-To come: track T's last package.
+To come: T21.
 
 ## Exit test 10: an authored character goes from a modelling tool to the screen
 
-To come: track C's last package (C16).
+To come: Z1 (owed from C16).
 
 ## Exit test 11: the world's look holds its rows and stays presentation
 
-To come: tracks W, G, H, Y and V's last packages.
+To come: Z1.
 
 ## Exit test 12: motion comes in clean, traversal holds, and reactions and faces read
 
-To come: track A's last package.
+To come: A21.
 
 ## Exit test 13: the fight is heard through its mix, and a line is heard in a second language
 
@@ -154,11 +154,11 @@ U16's rehearsal, on 2026-12-01 from 20:08 to 21:21 UTC, every lane above in turn
 
 ## Exit test 14: effects at scale hold their rows and stay presentation
 
-To come: track N's last package (N11).
+To come: N11.
 
 ## Exit test 15: a day of weather and atmosphere is presentation and holds its rows
 
-To come: tracks Y and V's last packages.
+To come: Y9.
 
 ## What stays owed
 

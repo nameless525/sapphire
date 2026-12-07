@@ -16,6 +16,7 @@
                 fade_pitch: 45.0,
                 distance: 0.15,
             )),
+            atlas: Some("04f29cc0-f0fe-472c-93a0-1d9bcd16bfe4"),
         )),
         base_color: (1.0, 0.98, 0.96, 1.0),
         base_color_map: Some("6c5881c1-c755-41a0-9f4b-2810130d6fb9"),

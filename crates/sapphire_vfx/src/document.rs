@@ -576,7 +576,8 @@ impl EffectLibrary {
     /// `warrior_trail`; and effect meshes (M5 L5): the skill's `skill_arc`, and `shock_ring`, `ember_dome` and
     /// `burst_card` for `--vfx`; and ground decals (M5 L7): a wind-up's `telegraph_ground` and a heavy landing's
     /// `scorch_mark`; and forces and the ground (M6 N2), for `--vfx forces`: `ember_drift`, `spark_bounce` and
-    /// `charge_gather`; and events and sub-emitters (M6 N3), for `--vfx events`: `spark_burst` and `debris_splash`.
+    /// `charge_gather`; and events and sub-emitters (M6 N3), for `--vfx events`: `spark_burst` and `debris_splash`;
+    /// and the weather's lightning (M6 W8b): `lightning_bolt`, which the world's effects spawn where a strike falls.
     /// Their colors and curves are starting points for art direction.
     pub fn default_effects() -> Self {
         Self::from_ron(DEFAULT_EFFECTS).expect("the shipped effects are checked by this module's tests")
@@ -1121,7 +1122,8 @@ mod tests {
                 "spark_bounce",
                 "charge_gather",
                 "spark_burst",
-                "debris_splash"
+                "debris_splash",
+                "lightning_bolt"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

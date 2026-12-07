@@ -21,6 +21,8 @@
 //   (`Wind`, `Noise`, `Vortex`, `Attract`, `LimitSpeed`), and the level ground at the owner's feet they bounce on,
 //   slide along or end at. `Repeat` and `PerMeter` spawns fire bursts on a beat and particles along the way an
 //   effect is moved. The last three effects show them, for `--vfx forces`.
+// - A mesh layer's `fog` (M6 W8b): the share of the frame's fog that lies over it, 1 unless it says, written only
+//   where it isn't. The weather's lightning bolt (`lightning_bolt`, the `Bolt` shape) takes a sixth.
 (
     type: "sapphire::vfx::EffectLibrary",
     version: 5,
@@ -721,6 +723,25 @@
                         size: [(0.0, 0.035), (1.0, 0.1)],
                         color: [(0.0, (0.95, 0.86, 0.76))],
                         alpha: [(0.0, 0.7), (1.0, 0.0)],
+                    ),
+                ],
+            ),
+            (
+                // A lightning strike's bolt (M6 W8b), which the weather spawns among the world's effects where a strike
+                // falls, turned to face the camera: a jagged channel 420 m tall from the cloud to its foot, with two
+                // forks, a cold white core that blooms, flickering as the flash does (a stroke, a return stroke, gone
+                // in about half a second). It takes a sixth of the fog, so a strike a kilometre off shows through a
+                // storm's air as one does through rain.
+                name: "lightning_bolt",
+                meshes: [
+                    (
+                        name: "channel",
+                        shape: Bolt,
+                        lifetime: 0.55,
+                        scale: [(0.0, (420.0, 420.0, 420.0))],
+                        color: [(0.0, (3.2, 3.5, 4.6)), (1.0, (1.6, 1.9, 3.0))],
+                        alpha: [(0.0, 1.0), (0.14, 0.35), (0.24, 0.9), (0.55, 0.15), (1.0, 0.0)],
+                        fog: 0.16,
                     ),
                 ],
             ),

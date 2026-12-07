@@ -37,7 +37,8 @@ struct VfxMesh {
     pattern: u32,
     mask: u32,
     flags: u32,
-    padding: u32,
+    // How much of the frame's fog lies over it, 0 to 1 (M6 W8b): 1 for the world's share.
+    fog: f32,
 }
 
 // Mirrors `vfx::mesh::GpuVfxMeshUniforms`.
@@ -116,7 +117,7 @@ fn vs_vfx_mesh(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) ->
     if fog_on() {
         let offset = world - view.position.xyz;
         let distance = length(offset);
-        let ray = fog_ray(view.position.xyz, offset / max(distance, 1e-6), distance, 1.0);
+        let ray = fog_ray(view.position.xyz, offset / max(distance, 1e-6), distance, mesh.fog);
         transmittance = ray.transmittance;
         air = (ray.light + ray.sun) * (1.0 - ray.transmittance);
     }

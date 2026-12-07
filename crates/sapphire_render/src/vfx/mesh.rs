@@ -71,7 +71,8 @@ pub(crate) struct GpuVfxMesh {
     pub(super) pattern: u32,
     pub(super) mask: u32,
     pub(super) flags: u32,
-    padding: u32,
+    /// How much of the frame's fog lies over it, 0 to 1 (M6 W8b).
+    pub(super) fog: f32,
 }
 
 /// `VfxMeshUniforms` in `vfx_mesh.wgsl`.
@@ -145,7 +146,7 @@ impl GpuVfxMesh {
             pattern: mesh.pattern.layer(),
             mask,
             flags,
-            padding: 0,
+            fog: sane(mesh.fog, 1.0),
         })
     }
 }
@@ -982,6 +983,7 @@ mod tests {
             alpha: 1.0,
             additive: 1.0,
             soft: 0.1,
+            fog: 1.0,
             pattern: VfxPattern::Streaks,
             tiling: Vec2::ONE,
             scroll: Vec2::ZERO,

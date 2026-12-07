@@ -319,6 +319,7 @@ fn effects_draw_over_the_blurred_frame_and_stay_sharp_across_the_subjects_edge()
         alpha,
         additive: 0.0,
         soft: 1e-3,
+        fog: 1.0,
         pattern: VfxPattern::Solid,
         tiling: Vec2::ONE,
         scroll: Vec2::ZERO,

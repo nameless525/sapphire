@@ -34,6 +34,8 @@ pub enum MeshShape {
     Dome,
     /// A square a metre a side facing +Z: a flipbook's card.
     Card,
+    /// A lightning bolt a metre tall facing +Z, its foot at the origin, with two forks (M6 W8b).
+    Bolt,
 }
 
 impl From<MeshShape> for VfxMeshShape {
@@ -44,6 +46,7 @@ impl From<MeshShape> for VfxMeshShape {
             MeshShape::Column => Self::Column,
             MeshShape::Dome => Self::Dome,
             MeshShape::Card => Self::Card,
+            MeshShape::Bolt => Self::Bolt,
         }
     }
 }
@@ -211,6 +214,10 @@ pub struct MeshLayerDesc {
     /// As an emitter's: over how many metres it fades into the surface behind it, where the frame has depth.
     #[serde(default = "default_soft")]
     pub soft: f32,
+    /// How much of the frame's fog lies over it, 0 to 1 (M6 W8b): 1, as the world takes it, unless it says; less
+    /// for light that reaches through the air, a lightning bolt's through a storm's. Written only where it isn't 1.
+    #[serde(default = "one_share", skip_serializing_if = "all_fogged")]
+    pub fog: f32,
     #[serde(default)]
     pub pattern: Pattern,
     /// The pattern's repeats across the shape's UVs.
@@ -232,6 +239,11 @@ pub struct MeshLayerDesc {
     /// document that has none, so a library without them writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distortion: Option<Distortion>,
+}
+
+/// Whether a layer takes the whole of the fog, as every layer did before `fog`.
+fn all_fogged(fog: &f32) -> bool {
+    *fog == 1.0
 }
 
 fn finite2(value: [f32; 2]) -> bool {
@@ -267,6 +279,7 @@ impl MeshLayerDesc {
         curve_ok(&self.alpha, "alpha")?;
         require(self.alpha.never_negative() && self.alpha.at_most_one(), "alpha", "must be 0 to 1")?;
         require(share_ok(self.additive), "additive", "must be 0 to 1")?;
+        require(share_ok(self.fog), "fog", "must be 0 to 1")?;
         require(self.soft.is_finite() && self.soft > 0.0, "soft", "must be above 0")?;
         require(finite2(self.tiling) && self.tiling.iter().all(|c| *c > 0.0), "tiling", "must be above 0")?;
         require(finite2(self.scroll), "scroll", "must be finite")?;
@@ -392,6 +405,7 @@ impl MeshLayerDesc {
             alpha: self.alpha.sample(t),
             additive: self.additive,
             soft: self.soft,
+            fog: self.fog,
             pattern: self.pattern.into(),
             tiling: Vec2::from(self.tiling),
             scroll: Vec2::new(

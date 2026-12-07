@@ -725,6 +725,7 @@ mod tests {
                 alpha: 0.5,
                 additive: 1.0,
                 soft: 0.2,
+                fog: 1.0,
                 pattern: VfxPattern::Noise,
                 tiling: Vec2::ONE,
                 scroll: Vec2::ZERO,

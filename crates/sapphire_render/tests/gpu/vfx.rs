@@ -1169,6 +1169,7 @@ fn an_off_screen_mesh_decal_and_bend_leave_the_frame_as_without_the_test() {
             alpha: 1.0,
             additive: 1.0,
             soft: 1e-3,
+            fog: 1.0,
             pattern: VfxPattern::Solid,
             tiling: Vec2::ONE,
             scroll: Vec2::ZERO,

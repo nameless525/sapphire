@@ -68,6 +68,7 @@ fn bend(middle: Vec2, strength: f32) -> VfxDistortion {
             alpha: 1.0,
             additive: 1.0,
             soft: 1e-3,
+            fog: 1.0,
             pattern: VfxPattern::Solid,
             tiling: Vec2::ONE,
             scroll: Vec2::ZERO,

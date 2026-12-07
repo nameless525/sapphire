@@ -1278,15 +1278,17 @@ fn the_new_sources_birth_within_their_shapes() {
 }
 
 /// M6 E1: each live effect's bound holds everything the frame draws of it, at any `alpha`, and nothing of
-/// another's: every shipped effect plays at once, each a hundred metres from the next, its trail swinging.
+/// another's: every shipped effect plays at once, each three kilometres from the next (the lightning's bolt, M6 W8b,
+/// stands 420 m tall), its trail swinging.
 #[test]
 fn each_effects_bound_holds_what_it_draws_and_none_of_anothers() {
+    const SPACING: f32 = 3_000.0;
     let library = EffectLibrary::default_effects();
     let count = library.effects().len() as u16;
     let mut world = VfxWorld::new(library, VfxBudget::DESKTOP_HIGH, 7);
     let playing: Vec<_> = (0..count)
         .filter_map(|index| {
-            let at = Vec3::new(f32::from(index) * 100.0, 0.0, 0.0);
+            let at = Vec3::new(f32::from(index) * SPACING, 0.0, 0.0);
             let owner = OwnerId(u64::from(index) + 1);
             Some((world.spawn(EffectId(index), owner, Placement::at(at))?, at))
         })
@@ -1310,14 +1312,14 @@ fn each_effects_bound_holds_what_it_draws_and_none_of_anothers() {
                 [owners.decals.len(), owners.distortions.len()],
                 [frame.decals.len(), frame.distortions.len()]
             );
-            // The effects started in the order they were spawned, a hundred metres apart: each thing's owner is the
+            // The effects started in the order they were spawned, `SPACING` apart: each thing's owner is the
             // place, among those still playing, of the effect spawned nearest it, worked out from its x alone, and
             // its place lies in that effect's bound.
             let live: Vec<f32> =
                 playing.iter().filter(|(handle, _)| world.is_playing(*handle)).map(|(_, at)| at.x).collect();
             assert_eq!(live.len(), frame.effects.len(), "tick {tick}: one bound a playing effect");
             let owns = |owner: u16, at: Vec3| {
-                let expected = live.iter().position(|&x| (x - at.x).abs() < 50.0);
+                let expected = live.iter().position(|&x| (x - at.x).abs() < SPACING / 2.0);
                 assert_eq!(Some(usize::from(owner)), expected, "tick {tick} at {alpha}: {at}'s owner");
                 let bound = frame.effects[usize::from(owner)];
                 assert!(
@@ -1341,9 +1343,9 @@ fn each_effects_bound_holds_what_it_draws_and_none_of_anothers() {
             for (bend, &owner) in frame.distortions.iter().zip(&owners.distortions) {
                 owns(owner, bend.mesh.position);
             }
-            // A hundred metres apart, no bound reaches another effect's.
+            // `SPACING` apart, no bound reaches another effect's.
             for effect in frame.effects.iter().filter(|effect| !effect.is_empty()) {
-                assert!((effect.max - effect.min).max_element() < 50.0, "{effect:?}");
+                assert!((effect.max - effect.min).max_element() < SPACING / 2.0, "{effect:?}");
             }
             let lists =
                 [&owners.sprites, &owners.ribbon_points, &owners.meshes, &owners.decals, &owners.distortions];

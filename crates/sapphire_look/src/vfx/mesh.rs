@@ -37,6 +37,11 @@ pub enum VfxMeshShape {
     Dome,
     /// A flat square a metre a side, facing +Z: a flipbook's card. `u` runs left to right, `v` top to bottom.
     Card,
+    /// A lightning bolt in the XY plane, facing +Z (M6 W8b): a jagged channel from a metre up down to its foot at
+    /// the origin, wandering a little either side of +Y, and two forks off it, each a thin ribbon soft along both
+    /// edges, fading in from the cloud at its top, the forks narrowing to points. `u` runs down each, top to foot,
+    /// `v` across.
+    Bolt,
 }
 
 /// A vertex of a shape (`VfxMeshVertex` in `vfx_mesh.wgsl`), as it uploads.
@@ -72,9 +77,19 @@ const COLUMN_TOP: f32 = 0.7;
 const ARC_SEGMENTS: u16 = 48;
 const ROUND_SEGMENTS: u16 = 64;
 const DOME_RINGS: u16 = 12;
+/// The bolt's channel: its segments, its width as a share of its height, and how far it wanders either side.
+const BOLT_SEGMENTS: u16 = 24;
+const BOLT_WIDTH: f32 = 0.012;
+const BOLT_WANDER: f32 = 0.09;
+/// Its forks: where down the channel each leaves it (a share of its segments), which way it leans, its length and
+/// its segments.
+const BOLT_FORKS: [(u16, f32, f32); 2] = [(7, 1.0, 0.3), (13, -1.0, 0.22)];
+const FORK_SEGMENTS: u16 = 8;
+/// A ribbon's rows across it, `(v, fade)`: soft at both edges, its core in the middle.
+const RIBBON: [(f32, f32); 3] = [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)];
 
 impl VfxMeshShape {
-    pub const ALL: [Self; 5] = [Self::SlashArc, Self::Ring, Self::Column, Self::Dome, Self::Card];
+    pub const ALL: [Self; 6] = [Self::SlashArc, Self::Ring, Self::Column, Self::Dome, Self::Card, Self::Bolt];
 
     /// Its place among [`Self::ALL`].
     pub const fn index(self) -> usize {
@@ -120,6 +135,72 @@ impl VfxMeshShape {
                     indices: vec![0, 2, 1, 1, 2, 3],
                 }
             }
+            Self::Bolt => bolt(),
+        }
+    }
+}
+
+/// The bolt (see [`VfxMeshShape::Bolt`]): its channel's joints walk down from the top, each a step of the hash
+/// sideways, drawn back toward the middle so it never strays past [`BOLT_WANDER`]; its forks leave at their joints
+/// and wander off to their side as they fall. Integer hashing and IEEE arithmetic alone.
+fn bolt() -> VfxGeometry {
+    let mut geometry = VfxGeometry::default();
+    let step = 1.0 / f32::from(BOLT_SEGMENTS);
+    let mut channel = Vec::with_capacity(usize::from(BOLT_SEGMENTS) + 1);
+    let mut x = 0.0f32;
+    for joint in 0..=BOLT_SEGMENTS {
+        channel.push(Vec2::new(x, 1.0 - f32::from(joint) * step));
+        let kick = (unit(0xB017 + u32::from(joint)) - 0.5) * 0.07;
+        x = (x * 0.6 + kick).clamp(-BOLT_WANDER, BOLT_WANDER);
+    }
+    // The channel fades in from the cloud over its top fifth and thins a little toward its foot.
+    ribbon(&mut geometry, &channel, |u| (u * 5.0).min(1.0), |u| BOLT_WIDTH * (1.0 - 0.35 * u));
+    for (fork, &(at, side, length)) in BOLT_FORKS.iter().enumerate() {
+        let start = channel[usize::from(at)];
+        let mut points = Vec::with_capacity(usize::from(FORK_SEGMENTS) + 1);
+        let fall = length / f32::from(FORK_SEGMENTS);
+        for joint in 0..=FORK_SEGMENTS {
+            let along = f32::from(joint) * fall;
+            let jitter = (unit(0xF0E0 + 0x40 * fork as u32 + u32::from(joint)) - 0.5) * 0.03;
+            let lean = side * along * 0.55 + if joint == 0 { 0.0 } else { jitter };
+            points.push(Vec2::new((start.x + lean).clamp(-1.0, 1.0), (start.y - along).max(0.0)));
+        }
+        ribbon(&mut geometry, &points, |_| 1.0, |u| BOLT_WIDTH * 0.6 * (1.0 - u));
+    }
+    geometry
+}
+
+/// A ribbon along `points` in the XY plane, facing +Z, appended to `geometry`: its rows across at [`RIBBON`]'s, as
+/// wide as `width(u)` and as strong as `strength(u)` at each joint, `u` from 0 at its first point to 1 at its last.
+fn ribbon(
+    geometry: &mut VfxGeometry,
+    points: &[Vec2],
+    strength: impl Fn(f32) -> f32,
+    width: impl Fn(f32) -> f32,
+) {
+    let first = geometry.vertices.len() as u16;
+    let segments = points.len() - 1;
+    for &(v, fade) in &RIBBON {
+        for (joint, &point) in points.iter().enumerate() {
+            let u = joint as f32 / segments as f32;
+            let (before, after) = (points[joint.saturating_sub(1)], points[(joint + 1).min(segments)]);
+            let along = (after - before).normalize_or_zero();
+            let across = Vec2::new(-along.y, along.x) * (v - 0.5) * width(u);
+            let at = point + across;
+            geometry.vertices.push(VfxMeshVertex {
+                position: [at.x.clamp(-1.0, 1.0), at.y.clamp(0.0, 1.0), 0.0],
+                uv: [u, v],
+                fade: fade * strength(u).clamp(0.0, 1.0),
+            });
+        }
+    }
+    let columns = points.len() as u16;
+    for row in 0..RIBBON.len() as u16 - 1 {
+        for column in 0..columns - 1 {
+            let at = |r: u16, c: u16| first + r * columns + c;
+            let (a, b, c, d) =
+                (at(row, column), at(row, column + 1), at(row + 1, column), at(row + 1, column + 1));
+            geometry.indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
     }
 }
@@ -360,6 +441,9 @@ pub struct VfxMesh {
     pub additive: f32,
     /// Over how many metres it fades into the surface behind it, where the frame has depth to read.
     pub soft: f32,
+    /// How much of the frame's fog lies over it, 0 to 1: 1 as the world's surfaces take it, less for light that
+    /// reaches through it, as a lightning bolt's does through a storm's air (M6 W8b).
+    pub fog: f32,
     pub pattern: VfxPattern,
     /// The pattern's repeats across the shape's UVs.
     pub tiling: Vec2,
@@ -446,6 +530,31 @@ mod tests {
         let dome = VfxMeshShape::Dome.geometry();
         assert!(dome.vertices[..row].iter().all(|vertex| vertex.fade == 0.0), "the dome's rim");
         assert!(dome.vertices.last().is_some_and(|top| (top.position[1] - 1.0).abs() < 1e-6), "its pole");
+    }
+
+    /// M6 W8b: the bolt stands on its foot at the origin, a metre tall in the XY plane, faded in from its top and
+    /// never wandering far from +Y; its forks come off the channel and narrow to points.
+    #[test]
+    fn the_bolt_stands_on_its_foot_and_its_forks_end_in_points() {
+        let bolt = VfxMeshShape::Bolt.geometry();
+        let row = usize::from(BOLT_SEGMENTS) + 1;
+        let middle = &bolt.vertices[row..2 * row];
+        assert_eq!(middle[0].position[1], 1.0, "its top");
+        assert_eq!(middle[0].fade, 0.0, "faded in from the cloud");
+        assert_eq!(middle[row - 1].position[1], 0.0, "its foot on the ground");
+        assert!(middle[row - 1].position[0].abs() <= BOLT_WANDER);
+        assert!(bolt.vertices.iter().all(|vertex| vertex.position[2] == 0.0), "flat, facing +Z");
+        assert!(bolt.vertices.iter().all(|vertex| vertex.position[0].abs() < 0.3), "near +Y");
+        let fork = usize::from(FORK_SEGMENTS) + 1;
+        let forks = &bolt.vertices[3 * row..];
+        assert_eq!(forks.len(), 3 * fork * BOLT_FORKS.len());
+        for (index, &(at, ..)) in BOLT_FORKS.iter().enumerate() {
+            let ribbon = &forks[3 * fork * index..3 * fork * (index + 1)];
+            let tip = |r: usize| Vec3::from(ribbon[r * fork + fork - 1].position);
+            assert!((tip(0) - tip(2)).length() < 1e-6, "fork {index} ends in a point");
+            let root = Vec3::from(ribbon[fork].position);
+            assert!((root - Vec3::from(middle[usize::from(at)].position)).length() < 1e-6, "off the channel");
+        }
     }
 
     #[test]

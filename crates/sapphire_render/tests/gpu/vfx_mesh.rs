@@ -27,6 +27,7 @@ fn card(color: Vec3, pattern: VfxPattern) -> VfxMesh {
         alpha: 1.0,
         additive: 1.0,
         soft: 1e-3,
+        fog: 1.0,
         pattern,
         tiling: Vec2::ONE,
         scroll: Vec2::ZERO,
@@ -207,6 +208,7 @@ fn a_mesh_fades_into_surfaces_over_temporal_aa_and_cuts_on_phones() {
         position: Vec3::new(0.0, 0.0, -5.0 + gap),
         scale: Vec3::splat(4.0),
         soft: 1.0,
+        fog: 1.0,
         ..card(bright, VfxPattern::Solid)
     };
     let mut soft = Harness::new(temporal_settings());

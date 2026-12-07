@@ -194,9 +194,9 @@ pub struct BenchDistrict {
     /// Each cell's levels of detail (M5 D6), which the zone's sidecar asks the cook for: errors as a share
     /// of a cell's mesh's extent, as every mesh's are (`zone`'s "Levels of detail").
     pub cell_levels: LodSettings,
-    /// Each cell's proxy (M6 J7b), which the zone's sidecar asks the cook for when given: the chain its cell's
-    /// pieces and buildings merged are simplified down, its levels kept and not the full detail (`zone`'s "Far
-    /// cells' proxies").
+    /// Each cell's proxy (M6 J7b), which the zone's sidecar asks the cook for at a preset with `proxies`: the
+    /// chain its cell's pieces and buildings merged are simplified down, its levels kept and not the full detail
+    /// (`zone`'s "Far cells' proxies").
     #[serde(default)]
     pub proxy_levels: Option<LodSettings>,
     /// The people a preset with `crowd` stands and walks in the streets (M5 C10).
@@ -353,6 +353,10 @@ pub struct DistrictScale {
     /// Whether the zone has the document's `crowd` (M5 C10).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crowd: bool,
+    /// Whether the zone asks for the document's `proxy_levels` (M6 J7b): the presets the far proxies are
+    /// counted and timed on, and not `ci`'s, whose goldens, scale lanes and bundles draw none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxies: bool,
     /// The desktop's cells' palette at this preset, where it isn't the document's `palette` (M5 B7): the
     /// budget's holds its worst frame at spec §3.4's draws, since a cell's merged mesh draws a call a
     /// material. At least `phone_palette`.
@@ -563,7 +567,7 @@ pub fn generate(dir: &Path, preset: Preset, cook: Cook) -> Result<Vec<Source>, B
     ));
     let settings = ZoneSettings {
         lods: district.cell_levels.clone(),
-        proxies: district.proxy_levels.clone(),
+        proxies: district.proxy_levels.clone().filter(|_| scale.proxies),
         ..ZoneSettings::default()
     };
     sources.push(Source::asset(ZONE, document_bytes(&zone), ImportSettings::Zone(settings)));

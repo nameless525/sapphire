@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use glam::Vec3;
 use sapphire_assets::AssetKind;
-use sapphire_assets::material::AnimeCharacterMaterial;
+use sapphire_assets::material::{AnimeCharacterMaterial, EnvironmentMaterial};
 use sapphire_assets::pack::PackReader;
+use sapphire_assets::texture::Texture;
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_core::Name;
 use sapphire_tod::TodTimeline;
@@ -1559,7 +1560,8 @@ fn asking_for_levels_recooks_the_cells_and_moves_nothing_the_simulation_reads() 
 
 /// A cell's proxy (M6 J7b), asked for in the zone's sidecar: one more mesh a cell, of its pieces and its
 /// instances' assemblies, with no full detail, named by the cooked zone by the cell's index; nothing the
-/// simulation reads moves, the cells are the bytes they were, and an instance that isn't an assembly is refused.
+/// simulation reads moves, the cells are the bytes they were, the cook is the same bytes on one thread and on
+/// eight, and an instance that isn't an assembly is refused.
 #[test]
 fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     // A ground under cell (0, 0) in 2 m quads, which simplifies, and a lamp standing in cell (-1, -1).
@@ -1575,6 +1577,13 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     let (tree, _) = nav_tree("zone-proxies", &data);
     prefab(&tree, "ground", GROUND, &["stone"], ground, &[("stone", STONE)]);
     add_lamp(&tree);
+    // A proxy draws environment materials, which may differ in their colour and maps alone.
+    let environment = |name: &str, material: EnvironmentMaterial| {
+        let text = sapphire_serialize::to_ron(&material).unwrap();
+        tree.write(&format!("materials/{name}.material.ron"), text.as_bytes());
+    };
+    environment("wood", EnvironmentMaterial { base_color: [0.5, 0.25, 0.125, 1.0], ..Default::default() });
+    environment("stone", EnvironmentMaterial { base_color: [0.25, 0.25, 0.25, 1.0], ..Default::default() });
     let before = tree.cook();
     let read = |report: &CookReport, id: AssetId| fs::read(&by_id(report, id).output).unwrap();
     let has = |report: &CookReport, id: AssetId| report.assets.iter().any(|asset| asset.id == id);
@@ -1584,7 +1593,12 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     };
     let proxy_id = |x, z| ZONE.sub_asset(&zone::proxy_name(CellCoord { x, z }));
 
-    proxies(Some(optimize::LodSettings::default()));
+    // A far chain coarse enough that clustering, on a grid wider than the ground's 2 m quads, joins them.
+    let far = || {
+        let level = |triangle_ratio, max_error| optimize::LodLevel { triangle_ratio, max_error };
+        optimize::LodSettings::new(vec![level(0.5, 0.2), level(0.25, 0.4)], 0).unwrap()
+    };
+    proxies(Some(far()));
     let after = tree.cook();
     // A mesh's finest level: its triangles and its error.
     let finest = |report: &CookReport, id| {
@@ -1599,6 +1613,20 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     // Cell (-1, -1) has a crate and the lamp: its proxy holds both, a box's twelve triangles more than the crate.
     let instanced = finest(&after, proxy_id(-1, -1)).0;
     assert!(instanced > finest(&after, cell_id(cell(-1, -1))).0, "the lamp's too");
+    // One draw: every level of every proxy is one submesh, in the zone's proxy material, whose palettes hold a
+    // tile for each of the two materials the proxies draw.
+    let material = ZONE.sub_asset(zone::proxy::MATERIAL_NAME);
+    for (x, z) in [(-1, -1), (0, 0), (1, 0)] {
+        let bytes = read_aligned(&by_id(&after, proxy_id(x, z)).output);
+        let mesh = Mesh::read(&bytes).unwrap();
+        assert!(mesh.lods.iter().all(|lod| lod.submeshes.len() == 1), "({x}, {z}): a submesh a level");
+        let slots: Vec<String> = mesh.materials.iter().map(|slot| format!("{:?}", slot.material)).collect();
+        assert_eq!(slots, [format!("Asset({material:?})")], "({x}, {z}): the proxy material's slot");
+    }
+    let palette = read(&after, ZONE.sub_asset("proxy/color"));
+    let palette = Texture::from_ktx2(&palette).unwrap();
+    assert_eq!((palette.desc.width, palette.desc.height, palette.desc.mip_level_count), (8, 8, 1));
+    assert!(has(&after, material) && has(&after, ZONE.sub_asset("proxy/mask")));
     for place in [cell(-1, -1), cell(0, 0), cell(1, 0), Place::Backdrop] {
         assert_eq!(read(&after, cell_id(place)), read(&before, cell_id(place)), "{place:?}: as it was");
     }
@@ -1613,6 +1641,18 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     assert_eq!(presentation.proxies[index].as_ref().copied(), Some(proxy_id(0, 0)));
     assert_eq!(presentation.proxies.len(), presentation.cells.len());
     assert_eq!(tree.cook().count(CookStatus::Cooked), 0, "the same settings again cook nothing");
+    // The same bytes on one thread and on eight, each cooking everything with no cache.
+    let cook_on = |workers: usize| {
+        let out = tree.dir.path().join(format!("out-{workers}"));
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
+        let report = cook_dir_on(&tree.content(), &out, &options, workers).unwrap();
+        report.assets.iter().map(|asset| (asset.id, fs::read(&asset.output).unwrap())).collect::<Vec<_>>()
+    };
+    let serial = cook_on(1);
+    assert!(
+        serial.iter().any(|(id, _)| *id == proxy_id(0, 0)) && serial.iter().any(|(id, _)| *id == material)
+    );
+    assert_eq!(serial, cook_on(8), "one thread or eight");
 
     // None asked: no proxy, and the zone lists none.
     proxies(None);
@@ -1620,12 +1660,19 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
     assert!(!has(&none, proxy_id(0, 0)));
     assert!(Zone::read(&read_zone(&none)).unwrap().presentation.proxies.is_empty());
 
+    // Materials that differ past their colour and maps can't share the proxies' one.
+    environment("wood", EnvironmentMaterial { porosity: Some(0.25), ..Default::default() });
+    proxies(Some(far()));
+    let error = chain(&tree.try_cook(false).expect_err("two documents"));
+    assert!(error.contains("proxies") && error.contains("`porosity`"), "{error}");
+    environment("wood", EnvironmentMaterial::default());
+
     // An instance whose mesh isn't an assembly has nothing to merge.
     const POLE: AssetId = AssetId::from_bytes([0x30; 16]);
     let pole = tree.write("kit/pole.glb", &piece_glb(3.0));
     tree.sidecar(&pole, POLE, ImportSettings::Gltf(MeshSettings::default()));
     write_zone(&tree, &data.replace(&format!(r#"(mesh: "{LAMP}""#), &format!(r#"(mesh: "{POLE}""#)));
-    proxies(Some(optimize::LodSettings::default()));
+    proxies(Some(far()));
     let error = chain(&tree.try_cook(false).expect_err("a glTF's instance"));
     assert!(error.contains("instances[0].mesh") && error.contains("assembl"), "{error}");
 }

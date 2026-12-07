@@ -110,17 +110,20 @@
             ],
             mobile_skip: 0,
         ),
-        // Each cell's proxy (M6 J7b): its ground, props and buildings merged into one mesh in the zone's space,
-        // which a renderer draws in the cell's place past its far line. Its levels are the chain's, with no full
-        // detail: errors as a share of the proxy's extent (about 50 m with its buildings, so about 10 cm, 30 cm and
-        // 1 m): its finest about a pixel and a half at 64 m, 1080 rows high.
+        // Each cell's proxy (M6 J7b): its ground, props and buildings merged into one mesh in the zone's space, in
+        // one material, which a renderer draws in the cell's place past its far line. Its levels are the chain's,
+        // with no full detail, each material's clustered by position: errors as a share of the proxy's extent (a
+        // cell's buildings span about 20 m, so its finest is off by about 30 cm), coarse enough that the zone's
+        // proxies fit an eighth of the cook's meshes pool, at about 10,000 triangles a cell; the phones' cook,
+        // whose pool is half the desktops', starts at the second. Only the presets with `proxies` ask: `ci`'s
+        // district cooks none.
         proxy_levels: Some((
             levels: [
-                (triangle_ratio: 0.25, max_error: 0.002),
-                (triangle_ratio: 0.125, max_error: 0.006),
-                (triangle_ratio: 0.0625, max_error: 0.02),
+                (triangle_ratio: 0.04, max_error: 0.02),
+                (triangle_ratio: 0.02, max_error: 0.05),
+                (triangle_ratio: 0.01, max_error: 0.12),
             ],
-            mobile_skip: 0,
+            mobile_skip: 1,
         )),
         // Its people (M5 C10), for a preset with `crowd`: in front of every block side, one standing and two
         // walking its length there and back, 720 on the budget's 240 sides and 144 on `ci`'s 48 (M5 C11, for the
@@ -145,8 +148,8 @@
         // start, where the view up the avenue takes in most of the district, sits at spec §3.4's 2,500 main draws.
         presets: (
             ci: (cells: 4, texture_sets: 4, texture_size: 256, crowd: true),
-            budget: (cells: 8, texture_sets: 160, texture_size: 2048, crowd: true, palette: Some(13)),
-            double: Some((cells: 8, texture_sets: 320, texture_size: 2048, palette: Some(13))),
+            budget: (cells: 8, texture_sets: 160, texture_size: 2048, crowd: true, proxies: true, palette: Some(13)),
+            double: Some((cells: 8, texture_sets: 320, texture_size: 2048, proxies: true, palette: Some(13))),
         ),
     ),
 )

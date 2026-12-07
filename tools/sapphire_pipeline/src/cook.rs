@@ -167,7 +167,7 @@ use sapphire_assets::effects::{EFFECTS_EXTENSION, Effects};
 use sapphire_assets::font::{FONT_CHAINS_EXTENSION, FONT_EXTENSION, Font, FontChains};
 use sapphire_assets::graph::GRAPH_EXTENSION;
 use sapphire_assets::graph::v2::GraphProgram;
-use sapphire_assets::material::{AnyMaterialDocument, MATERIAL_EXTENSION, Material};
+use sapphire_assets::material::{AnyMaterialDocument, EnvironmentMaterial, MATERIAL_EXTENSION, Material};
 use sapphire_assets::mesh::{MESH_EXTENSION, Mesh, MeshError};
 use sapphire_assets::mix::{MIX_EXTENSION, Mix};
 use sapphire_assets::motion::{MOTION_EXTENSION, Motion};
@@ -603,6 +603,36 @@ impl Recipe {
     fn merged_material() -> Self {
         Self {
             importer: merge::MATERIAL_IMPORTER,
+            cooker: material::COOKER,
+            format: Material::VERSION,
+            extension: MATERIAL_EXTENSION,
+        }
+    }
+
+    /// The recipe of a zone's proxy for a cell (M6 J7b).
+    fn zone_proxy() -> Self {
+        Self {
+            importer: zone::proxy::PROXY_IMPORTER,
+            cooker: MESH_COOKER,
+            format: Mesh::VERSION,
+            extension: MESH_EXTENSION,
+        }
+    }
+
+    /// The recipe of a palette of a zone's proxies' material (M6 J7b).
+    fn proxy_palette() -> Self {
+        Self {
+            importer: zone::proxy::PALETTE_IMPORTER,
+            cooker: texture::COOKER,
+            format: TEXTURE_VERSION,
+            extension: TEXTURE_EXTENSION,
+        }
+    }
+
+    /// The recipe of a zone's proxies' material (M6 J7b).
+    fn proxy_material() -> Self {
+        Self {
+            importer: zone::proxy::MATERIAL_IMPORTER,
             cooker: material::COOKER,
             format: Material::VERSION,
             extension: MATERIAL_EXTENSION,
@@ -1225,6 +1255,7 @@ impl TextureOf {
                 TextureKind::of(settings).map(|class| Self { texture: *texture, class })
             }
             Part::MergedMap { kind, .. } => Some(Self { texture: id, class: *kind }),
+            Part::ProxyMap(map) => Some(Self { texture: id, class: map.kind() }),
             Part::Rig
             | Part::Skeleton
             | Part::Ragdoll
@@ -1241,6 +1272,7 @@ impl TextureOf {
             | Part::Trunks
             | Part::Water(_)
             | Part::Terrain(_)
+            | Part::ProxyMaterial
             | Part::MergedMaterial { .. } => None,
         }
     }
@@ -1504,6 +1536,16 @@ fn cook_dir_through(
                 Part::Cell(place) => zone::part_path(&source_relative, *place, recipe.extension),
                 Part::Shape(shape) => zone::shape_path(&source_relative, shape, recipe.extension),
                 Part::Proxy(cell) => zone::proxy_path(&source_relative, *cell, recipe.extension),
+                // Beside the zone: `town.proxy.color.ktx2`, `town.proxy.smat` (M6 J7b).
+                Part::ProxyMap(map) => {
+                    let file =
+                        format!("{}.proxy.{}.{}", zone::stem(&source_relative), map.name(), recipe.extension);
+                    source_relative.with_file_name(file)
+                }
+                Part::ProxyMaterial => {
+                    let file = format!("{}.proxy.{}", zone::stem(&source_relative), recipe.extension);
+                    source_relative.with_file_name(file)
+                }
                 Part::Scatter(cell) => zone::scatter_path(&source_relative, *cell, recipe.extension),
                 Part::Trunks => zone::trunks_path(&source_relative, recipe.extension),
                 Part::Water(body) => zone::water_path(&source_relative, *body, recipe.extension),
@@ -1986,6 +2028,10 @@ enum Part {
     Shape(String),
     /// A zone's proxy for one cell (M6 J7b): its merged mesh and instances in one coarse mesh.
     Proxy(CellCoord),
+    /// A palette of a zone's proxies' material (M6 J7b, `zone::proxy`).
+    ProxyMap(zone::proxy::PaletteMap),
+    /// A zone's proxies' material (M6 J7b, `zone::proxy`).
+    ProxyMaterial,
     /// A font's cut for a further pack: its entry in the sidecar's `subsets`, and that pack.
     FontSubset { index: usize, pack: String },
     /// A zone's navmesh.
@@ -2238,8 +2284,8 @@ fn sub_assets(
             // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
             let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
             let plan = ZonePlan::new(meta.id, whole, prefabs, sources)
-                .map_err(zone_error(path))?
-                .with_proxies(settings);
+                .and_then(|plan| plan.with_proxies(settings, prefabs))
+                .map_err(zone_error(path))?;
             let cells = plan.places().map(|place| PlannedPart {
                 id: plan.part_id(place),
                 part: Part::Cell(place),
@@ -2261,10 +2307,26 @@ fn sub_assets(
                 .map(|cell| PlannedPart {
                     id: plan.proxy_id(cell),
                     part: Part::Proxy(cell),
-                    recipe: Recipe::zone_cell(),
+                    recipe: Recipe::zone_proxy(),
                 })
                 .collect();
-            let parts = cells.chain(shapes).chain(proxies);
+            // Their material and its palettes (M6 J7b), when there is a proxy.
+            let palette: Vec<PlannedPart> = if proxies.is_empty() {
+                Vec::new()
+            } else {
+                let maps = zone::proxy::PaletteMap::ALL.map(|map| PlannedPart {
+                    id: plan.proxy_map_id(map),
+                    part: Part::ProxyMap(map),
+                    recipe: Recipe::proxy_palette(),
+                });
+                let material = PlannedPart {
+                    id: plan.proxy_material_id(),
+                    part: Part::ProxyMaterial,
+                    recipe: Recipe::proxy_material(),
+                };
+                maps.into_iter().chain([material]).collect()
+            };
+            let parts = cells.chain(shapes).chain(proxies).chain(palette);
             let navigation = plan.navigation_id().map(|id| PlannedPart {
                 id,
                 part: Part::Navigation,
@@ -2508,7 +2570,7 @@ impl Planned {
     /// Whether it cooks to a material: a material document's, or a merge group's (M5 L15).
     fn is_material(&self) -> bool {
         matches!(self.asset.meta.importer, ImportSettings::Material(_))
-            || matches!(self.part, Part::MergedMaterial { .. })
+            || matches!(self.part, Part::MergedMaterial { .. } | Part::ProxyMaterial)
     }
 
     fn is_effect_sheet(&self) -> bool {
@@ -2761,6 +2823,7 @@ impl<'a> Assets<'a> {
         let planned = &self.plan[index];
         let (class, map) = match &planned.part {
             Part::MergedMap { kind, .. } => (Some(*kind), None),
+            Part::ProxyMap(map) => (Some(map.kind()), None),
             _ => (TextureKind::of(&planned.asset.meta.importer), Some(&planned.asset)),
         };
         Some(Referenced {
@@ -3132,6 +3195,7 @@ fn asset_key(
         Part::Cell(place) => assets.zones[path].recipe(*place),
         Part::Shape(shape) => assets.zones[path].shape_recipe(shape),
         Part::Proxy(cell) => assets.zones[path].proxy_recipe(*cell),
+        Part::ProxyMap(_) | Part::ProxyMaterial => assets.zones[path].proxy_palette_recipe(),
         Part::Navigation => assets.zones[path].navigation_recipe(),
         Part::Reflections => assets.zones[path].reflections_recipe(),
         Part::Ambient => assets.zones[path].ambient_recipe(),
@@ -3338,6 +3402,10 @@ fn part_dependencies(
     if let Part::MergedMaterial { group } = part {
         dependencies.push(marker(format!("#merged {group}")));
     }
+    // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
+    if let Part::ProxyMap(map) = part {
+        dependencies.push(marker(format!("#proxy palette {}", map.name())));
+    }
     // A key-pose clip takes its name from its file, which a key doesn't otherwise hold.
     if matches!(settings, ImportSettings::KeyPose(_)) {
         dependencies.push(marker(format!("#name {}", keypose::stem(path))));
@@ -3429,6 +3497,8 @@ fn cook_source(
             };
             return cook_proxy(path, *cell, settings, cook, assets);
         }
+        Part::ProxyMap(map) => return cook_proxy_palette(path, *map, cook, assets),
+        Part::ProxyMaterial => return cook_proxy_material(path, assets),
         Part::Navigation => return cook_navigation(path, assets),
         Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
         Part::Trunks => return cook_trunks(path, assets),
@@ -3655,15 +3725,80 @@ fn cook_proxy(
     let plan = &assets.zones[path];
     let chain = settings.proxies.as_ref().expect("only a zone whose sidecar asks plans proxies");
     let _held = assets.memory.hold(plan.proxy_source_bytes(cell) * MESH_MEMORY_PER_SOURCE_BYTE);
-    let (mut mesh, bindings) =
-        plan.merge_proxy(cell, assembly_detail(cook)).map_err(plan_error(path, plan))?;
+    let mut mesh = plan.merge_proxy(cell, assembly_detail(cook)).map_err(plan_error(path, plan))?;
     validate_mesh_inputs(path, &mesh)?;
     bake::outline_normals(&mut mesh, &settings.outline);
-    zone::optimize_proxy(&mut mesh, chain, settings, plan.document().grid);
+    zone::optimize_proxy(&mut mesh, chain, settings, plan.document().grid, cook);
+    let bindings = BTreeMap::from([(zone::proxy::SLOT.to_owned(), plan.proxy_material_id())]);
     let packed = mesh
         .pack(settings.position_format, &bindings)
         .map_err(|source| CookError::MaterialSlot { path: path.to_owned(), source })?;
     Ok(cooked_bytes(path, &packed)?.into_vec())
+}
+
+/// The documents of a zone's proxies' palette's materials (M6 J7b, `zone::proxy`), in its order, with the
+/// palette's IDs; refused, naming the material, where a proxy can't draw one.
+fn proxy_documents(
+    path: &Path,
+    assets: &Assets<'_>,
+) -> Result<(Vec<AssetId>, Vec<EnvironmentMaterial>), CookError> {
+    let plan = &assets.zones[path];
+    let palette = plan.proxy_palette().to_vec();
+    let lookup = |id| assets.sources.get(&id).copied();
+    let documents = (palette.iter())
+        .map(|&id| zone::proxy::document(id, &lookup))
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(|problem| proxy_error(path, plan, problem))?;
+    Ok((palette, documents))
+}
+
+/// A refusal of a zone's proxies (M6 J7b), by its sidecar's `proxies`.
+fn proxy_error(path: &Path, plan: &ZonePlan, problem: String) -> CookError {
+    plan_error(path, plan)(ZoneCookError::invalid("proxies", problem))
+}
+
+/// A palette of a zone's proxies' material (M6 J7b, `zone::proxy`), as cooked bytes: a tile a material.
+fn cook_proxy_palette(
+    path: &Path,
+    map: zone::proxy::PaletteMap,
+    cook: Cook,
+    assets: &Assets<'_>,
+) -> Result<Vec<u8>, CookError> {
+    let plan = &assets.zones[path];
+    let (_, documents) = proxy_documents(path, assets)?;
+    let lookup = |id| assets.sources.get(&id).copied();
+    let entries = (documents.iter())
+        .map(|document| zone::proxy::entry(document, &lookup))
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(|problem| proxy_error(path, plan, problem))?;
+    let image = zone::proxy::image(&entries, map);
+    let cooked = texture::cook(&image, &map.settings(), cook)
+        .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })?;
+    Ok(cooked.to_ktx2())
+}
+
+/// A zone's proxies' material (M6 J7b, `zone::proxy`), as cooked bytes: its palette's materials' shared document
+/// over the palettes.
+fn cook_proxy_material(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+    let document = proxy_material_document(path, assets)?;
+    material::cook(&document, |id| assets.referenced(id))
+        .map_err(|source| CookError::Material { path: path.to_owned(), source: Box::new(source) })
+}
+
+/// The document of a zone's proxies' material (M6 J7b).
+fn proxy_material_document(path: &Path, assets: &Assets<'_>) -> Result<AnyMaterialDocument, CookError> {
+    let plan = &assets.zones[path];
+    let (palette, documents) = proxy_documents(path, assets)?;
+    let [color, mask] = zone::proxy::PaletteMap::ALL.map(|map| plan.proxy_map_id(map));
+    let shared = zone::proxy::shared(&documents, color, mask).map_err(|(index, field)| {
+        let problem = format!(
+            "{} and {} differ in `{field}`, and a zone's proxies draw one material: their colour and maps alone may \
+             differ",
+            palette[0], palette[index]
+        );
+        proxy_error(path, plan, problem)
+    })?;
+    Ok(AnyMaterialDocument::Environment(shared))
 }
 
 /// A zone's mesh of `shape`, as cooked bytes: cooked as a cell's is, so it looks as the cells do.
@@ -3799,6 +3934,7 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         zone::claims::anchors(plan, colliders).map_err(plan_error(path, plan))?;
     }
     let rivers = plan.cook_rivers(colliders.as_deref()).map_err(plan_error(path, plan))?;
+    proxies_fit(path, assets)?;
     let bounds_of = |id: AssetId| -> Result<sapphire_zone::Bounds, CookError> {
         let cooked = assets.cooked(id).ok_or_else(|| CookError::ZoneReference {
             path: path.to_owned(),
@@ -3836,6 +3972,24 @@ fn cook_zone(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         })
         .collect::<Result<Vec<_>, CookError>>()?;
     zone::cook(plan, path, places, instances, exit_packs, rivers, assets.cook).map_err(plan_error(path, plan))
+}
+
+/// Refuses a zone whose proxies together hold more than [`zone::PROXY_SHARE`] of the cook's meshes pool (M6
+/// J7b): a far cell's proxy is resident with the cell, beside the near cells' meshes, the instances' and the
+/// characters'.
+fn proxies_fit(path: &Path, assets: &Assets<'_>) -> Result<(), CookError> {
+    let plan = &assets.zones[path];
+    let mut bytes = 0u64;
+    for cell in plan.proxy_cells() {
+        let cooked = assets.cooked(plan.proxy_id(cell)).expect("a zone's proxies cook before it");
+        bytes += fs::metadata(&cooked.output)
+            .map_err(|source| CookError::Read { path: cooked.output.clone(), source })?
+            .len();
+    }
+    match zone::proxies_over_budget(plan.proxy_cells().len(), bytes, assets.cook) {
+        Some(problem) => Err(proxy_error(path, plan, problem)),
+        None => Ok(()),
+    }
 }
 
 /// Maps a zone's cook error to one that names the source.
@@ -5014,6 +5168,41 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         Part::Proxy(cell) => Some((plan.proxy_materials(*cell), plan.proxy_prefab_files(*cell))),
         _ => None,
     };
+    // A palette reads its materials' documents and their maps' sources; the material, those documents and the
+    // palettes as cooked (M6 J7b).
+    if let Part::ProxyMap(_) | Part::ProxyMaterial = part {
+        let (palette, documents) = proxy_documents(path, assets)?;
+        let mut dependencies = Vec::new();
+        for (id, document) in palette.iter().zip(&documents) {
+            let maps = [document.base_color_map, document.mask_map];
+            for id in std::iter::once(*id).chain(maps.into_iter().flatten()) {
+                let source = assets.sources.get(&id).ok_or_else(|| {
+                    proxy_error(path, plan, format!("{id} isn't a source of this content tree"))
+                })?;
+                let bytes = fs::read(&source.path)
+                    .map_err(|error| CookError::Read { path: source.path.clone(), source: error })?;
+                dependencies
+                    .push(Dependency::File { path: format!("#palette {id}"), hash: blake3::hash(&bytes) });
+                // How it is read: its sidecar (a map's transfer, say) as well as its bytes.
+                let meta = sapphire_serialize::to_ron(&source.meta).expect("a sidecar always writes");
+                let hash = blake3::hash(meta.as_bytes());
+                dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
+            }
+        }
+        // And what reads it: the procedural generator and the texture decoder a mean is taken through.
+        let stages = format!("{:?} {:?}", procedural::IMPORTER, texture::COOKER);
+        dependencies.push(Dependency::File {
+            path: "#palette stages".to_owned(),
+            hash: blake3::hash(stages.as_bytes()),
+        });
+        if *part == Part::ProxyMaterial {
+            let document = proxy_material_document(path, assets)?;
+            let cooked = material::dependencies(&document, |id| assets.referenced(id))
+                .map_err(|source| CookError::Material { path: path.to_owned(), source: Box::new(source) })?;
+            dependencies.extend(cooked);
+        }
+        return Ok(dependencies);
+    }
     if let Some((materials, prefabs)) = meshes {
         let materials: Vec<(String, AssetId)> = materials;
         for (field, id) in materials {
@@ -5238,6 +5427,10 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
     }
     for place in plan.places() {
         dependencies.push(cooked_key(plan.part_id(place), zone::part_name(place), "a mesh")?);
+    }
+    // Its proxies, whose bytes it holds to the cook's meshes pool (M6 J7b).
+    for cell in plan.proxy_cells() {
+        dependencies.push(cooked_key(plan.proxy_id(cell), zone::proxy_name(cell), "a mesh")?);
     }
     let weather = document.weather_plan.as_ref().map(|plan| plan.states.clone());
     for (field, file) in [("day", &document.day), ("rigs", &document.rigs), ("weather_plan.states", &weather)]

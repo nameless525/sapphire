@@ -743,3 +743,92 @@ fn the_audit_counts_what_morph_targets_and_a_locked_border_hold() {
     let levels: Vec<u32> = (1..cooked.lods.len()).map(|lod| triangles(&cooked, lod) as u32).collect();
     assert_eq!(locked.cooked.iter().map(|level| level.triangles).collect::<Vec<_>>(), levels);
 }
+
+/// A sphere of `rings` × `segments` quads at `center`, appended to `mesh` as a submesh of `material`.
+fn add_sphere(
+    mesh: &mut ImportedMesh,
+    center: Vec3,
+    radius: f32,
+    (rings, segments): (u32, u32),
+    material: u32,
+) {
+    let base = mesh.vertices.len() as u32;
+    for ring in 0..=rings {
+        let theta = PI * ring as f32 / rings as f32;
+        for segment in 0..=segments {
+            let phi = TAU * segment as f32 / segments as f32;
+            let n = Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin());
+            mesh.vertices.push(Vertex {
+                position: (center + n * radius).to_array(),
+                normal: n.to_array(),
+                outline_normal: n.to_array(),
+                uv: [segment as f32 / segments as f32, ring as f32 / rings as f32],
+                color: VERTEX_COLOR_NEUTRAL,
+                flags: VertexFlags::NONE,
+            });
+        }
+    }
+    let first_index = mesh.indices.len() as u32;
+    let stride = segments + 1;
+    for ring in 0..rings {
+        for segment in 0..segments {
+            let a = base + ring * stride + segment;
+            let (b, c, d) = (a + stride, a + 1, a + stride + 1);
+            mesh.indices.extend([a, c, b, c, d, b]);
+        }
+    }
+    let index_count = mesh.indices.len() as u32 - first_index;
+    mesh.lods[0].submeshes.push(Submesh { first_index, index_count, material });
+    mesh.authored_outline = vec![false; mesh.vertices.len()];
+    mesh.lods[0].vertex_count = mesh.vertices.len() as u32;
+}
+
+/// A far chain (M6 J7b) keeps each material's own triangles after a level drops a material whole: here the
+/// middle of three, a 2 cm ball between two 1 m spheres, so the third still simplifies, from its own, and no
+/// material draws twice.
+#[test]
+fn a_far_chain_keeps_each_material_its_own_after_one_drops_away() {
+    let mut mesh = ImportedMesh {
+        materials: vec![material("left"), material("speck"), material("right")],
+        lods: vec![Lod::default()],
+        ..ImportedMesh::default()
+    };
+    add_sphere(&mut mesh, Vec3::ZERO, 1.0, (24, 32), 0);
+    add_sphere(&mut mesh, Vec3::new(2.0, 0.0, 0.0), 0.01, (8, 12), 1);
+    add_sphere(&mut mesh, Vec3::new(4.0, 0.0, 0.0), 1.0, (24, 32), 2);
+    let level = |triangle_ratio, max_error| LodLevel { triangle_ratio, max_error };
+    // LOD0 dropped. Each level aims at a handful of triangles, so the error decides the spheres' and the speck,
+    // far under the first level's 2 cm, clusters away whole there; the levels after it simplify the rest.
+    let settings =
+        LodSettings::new(vec![level(0.004, 0.004), level(0.002, 0.02), level(0.001, 0.06)], 0).unwrap();
+    optimize_far(&mut mesh, &settings, TOLERANCE, &[], Cook::Desktop);
+    assert!(mesh.lods.len() >= 2, "{} levels", mesh.lods.len());
+    // Per level, each material's triangles, and whether every one lies where that material's sphere does.
+    let by_material = |lod: usize| -> BTreeMap<u32, usize> {
+        let mut counts = BTreeMap::new();
+        for (submesh, indices) in lod_indices(&mesh, lod) {
+            let center = [0.0, 2.0, 4.0][submesh.material as usize];
+            for &index in indices {
+                let x = mesh.vertices[index as usize].position[0];
+                assert!((x - center).abs() <= 1.01, "LOD{lod}: material {} reads x {x}", submesh.material);
+            }
+            *counts.entry(submesh.material).or_default() += indices.len() / 3;
+        }
+        counts
+    };
+    let levels: Vec<BTreeMap<u32, usize>> = (0..mesh.lods.len()).map(by_material).collect();
+    let last = levels.last().unwrap();
+    assert_eq!(
+        last.keys().copied().collect::<Vec<_>>(),
+        [0, 2],
+        "{levels:?}: the speck drops, the rest stay"
+    );
+    for (lod, level) in levels.iter().enumerate() {
+        let materials: Vec<u32> = lod_indices(&mesh, lod).map(|(submesh, _)| submesh.material).collect();
+        let unique: BTreeSet<u32> = materials.iter().copied().collect();
+        assert_eq!(materials.len(), unique.len(), "LOD{lod}: a material once ({level:?})");
+    }
+    let dropped = levels.iter().position(|level| !level.contains_key(&1)).unwrap();
+    assert!(dropped + 1 < levels.len(), "{levels:?}: a level after the speck drops");
+    assert!(last[&2] < levels[dropped][&2], "{levels:?}: the third simplifies on after the speck drops");
+}

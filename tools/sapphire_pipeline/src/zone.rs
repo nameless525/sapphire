@@ -66,14 +66,21 @@
 //! A zone's sidecar may ask for its cells' proxies (`proxies`, M6 J7b, a chain of the mesh cook's levels):
 //! for each cell with a merged mesh or an instance, one more mesh, `town.proxy.2.-1.smesh`, of the cell's
 //! pieces merged as its mesh's are and each of its instances' assemblies placed where the zone stands it,
-//! bound by the assembly's sidecar, all in the zone's space; simplified down the chain as a cell's levels are
-//! (its open border and the grid's lines locked, so it meets a neighbour drawn at any level as the cell
-//! does), keeping the chain's levels and not the full detail, so a renderer chooses among them by distance as
+//! bound by the assembly's sidecar, all in the zone's space. **One draw:** every proxy draws one submesh in
+//! the zone's one proxy material, each vertex reading its own material's colour and mask from the material's
+//! palettes ([`proxy`]). **A coarse chain:** each material's triangles simplify down the chain on their own
+//! (so no triangle mixes two materials' tiles) by meshoptimizer's sloppy simplifier, which clusters vertices
+//! on a grid by position, with only the grid's lines locked, so the ground meets a neighbouring cell's
+//! (`optimize::optimize_far`; its private `far_chain` says why not the mesh cook's edge collapses); the
+//! proxy keeps the chain's levels and not the full detail, so a renderer chooses among them by distance as
 //! it does any mesh's, and the finest it can draw is the chain's first. The cooked zone names each cell's
 //! ([`sapphire_zone::ZonePresentation::proxies`]), which a renderer draws in the cell's place past its far
-//! line. An instance whose mesh isn't an assembly of the tree is refused, since there is nothing to merge.
-//! A proxy's key holds its cell's recipe, where its instances stand and what they draw, and its prefabs'
-//! documents; a zone whose sidecar doesn't ask cooks what it did but for the cooked version (22).
+//! line. An instance whose mesh isn't an assembly of the tree is
+//! refused, since there is nothing to merge. **Within the budget:** the zone's proxies together hold at most
+//! [`PROXY_SHARE`] of the cook's meshes pool (`AssetBudgets`), since a far cell's proxy is resident with it,
+//! or the zone's cook is refused with the numbers. A proxy's key holds its cell's recipe, where its
+//! instances stand and what they draw, the palette's materials, and its prefabs' documents; a zone whose
+//! sidecar doesn't ask cooks what it did but for the cooked version (22).
 //!
 //! # Keys
 //!
@@ -225,8 +232,8 @@ use std::str::Utf8Error;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
-use sapphire_assets::AssetId;
-use sapphire_assets::mesh::{Lod, PositionFormat, Submesh, Vertex};
+use sapphire_assets::mesh::{Lod, PositionFormat, Submesh, Vertex, VertexFlags};
+use sapphire_assets::{AssetBudgets, AssetId, AssetKind};
 use sapphire_math::det;
 use sapphire_nav::{NavGraph, PathSearch, Reach, RouteEnd};
 use sapphire_navmesh::NavMesh;
@@ -256,6 +263,7 @@ use crate::optimize::{self, LodSettings};
 pub mod claims;
 #[cfg(test)]
 mod levels_tests;
+pub mod proxy;
 pub mod river;
 pub mod scatter;
 pub mod terrain;
@@ -318,12 +326,54 @@ impl Default for ZoneSettings {
     }
 }
 
-/// Builds a cell's proxy from its merged `mesh` (M6 J7b): simplified down `chain` with its open border and the
-/// grid's lines locked, as a cell's levels are, keeping the chain's levels and not the full detail.
-pub fn optimize_proxy(mesh: &mut ImportedMesh, chain: &LodSettings, settings: &ZoneSettings, grid: Grid) {
-    let chain = chain.clone().lock_border(true);
+/// The share of a cook's meshes pool a zone's proxies may hold together (M6 J7b, the
+/// [module docs](self#far-cells-proxies)): 48 MiB of the desktops' 384, 24 of the phones' 192.
+pub const PROXY_SHARE: u64 = 8;
+
+/// Why a zone's `count` proxies of `bytes` together don't fit the `cook`'s share of its meshes pool
+/// ([`PROXY_SHARE`] of `AssetBudgets`'), with the numbers; `None` if they fit.
+pub fn proxies_over_budget(count: usize, bytes: u64, cook: Cook) -> Option<String> {
+    let budgets = match cook {
+        Cook::Desktop => AssetBudgets::DESKTOP,
+        Cook::Mobile => AssetBudgets::MOBILE,
+    };
+    let limit = budgets.resident[AssetKind::Mesh.index()] / PROXY_SHARE;
+    const MIB: f64 = 1024.0 * 1024.0;
+    (bytes > limit).then(|| {
+        format!(
+            "its {count} proxies hold {:.1} MiB, past the {:.1} MiB a zone's proxies may (1/{PROXY_SHARE} of the \
+             {cook:?} cook's meshes pool): ask for a coarser chain",
+            bytes as f64 / MIB,
+            limit as f64 / MIB,
+        )
+    })
+}
+
+/// Builds a cell's proxy from its merged `mesh` (M6 J7b, [`ZonePlan::merge_proxy`]'s, a submesh a material):
+/// each material's triangles simplified down `chain` alone with the grid's lines locked
+/// ([`optimize::optimize_far`]), keeping the chain's levels and not the full detail; then every level's submeshes
+/// folded into one, in the proxy material's slot ([`proxy::SLOT`]).
+pub fn optimize_proxy(
+    mesh: &mut ImportedMesh,
+    chain: &LodSettings,
+    settings: &ZoneSettings,
+    grid: Grid,
+    cook: Cook,
+) {
     let pinned = grid_line_pins(mesh, grid);
-    optimize::optimize_simplified(mesh, &chain, settings.outline.weld_tolerance(), &pinned);
+    optimize::optimize_far(mesh, chain, settings.outline.weld_tolerance(), &pinned, cook);
+    for lod in &mut mesh.lods {
+        let first_index = lod.submeshes.first().map_or(0, |submesh| submesh.first_index);
+        let index_count = lod.submeshes.iter().map(|submesh| submesh.index_count).sum();
+        debug_assert!(
+            lod.submeshes
+                .windows(2)
+                .all(|pair| pair[0].first_index + pair[0].index_count == pair[1].first_index),
+            "a level's submeshes lie end to end"
+        );
+        lod.submeshes = vec![Submesh { first_index, index_count, material: 0 }];
+    }
+    mesh.materials = vec![ImportedMaterial { name: proxy::SLOT.to_owned(), generated: Default::default() }];
 }
 
 /// Builds the levels of a place's merged and baked `mesh` by `settings`, and orders it for the GPU, as
@@ -700,6 +750,8 @@ pub struct ZonePlan {
     origins: Origins,
     /// Whether its sidecar asks for its cells' proxies (M6 J7b, [`ZoneSettings::proxies`]).
     proxied: bool,
+    /// The materials its proxies draw, ascending by ID ([`ZonePlan::proxy_palette`]), set by `with_proxies`.
+    palette: Vec<AssetId>,
 }
 
 /// What a zone's foliage document plans: a scatter set for each cell its layers reach ([`scatter`]).
@@ -852,10 +904,9 @@ impl ZonePlan {
             }
             materials.push(resolved);
         }
-        // An instance is held to its colliders by what its assembly draws, as a placement is; and one whose mesh
-        // is an assembly is read for its cell's proxy (M6 J7b).
+        // An instance is held to its colliders by what its assembly draws, as a placement is.
         for (index, instance) in document.instances.iter().enumerate() {
-            if instance.colliders.is_empty() && !prefabs.contains_key(&instance.mesh) {
+            if instance.colliders.is_empty() {
                 continue;
             }
             if let Entry::Vacant(entry) = read.entry(instance.mesh) {
@@ -950,6 +1001,7 @@ impl ZonePlan {
             terrain: None,
             origins,
             proxied: false,
+            palette: Vec::new(),
         };
         plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
         plan.terrain = plan
@@ -1439,10 +1491,34 @@ impl ZonePlan {
         Ok(mesh_of(by_material))
     }
 
-    /// The plan with its cells' proxies, if `settings` ask for them (M6 J7b).
-    #[must_use]
-    pub fn with_proxies(self, settings: &ZoneSettings) -> Self {
-        Self { proxied: settings.proxies.is_some(), ..self }
+    /// The plan with its cells' proxies, if `settings` ask for them (M6 J7b): only then does it read the assemblies
+    /// its instances draw, for their triangles, so a zone that doesn't ask reads and checks what it did. `prefabs`
+    /// is [`prefab_sources`], as [`Self::new`] took.
+    pub fn with_proxies(
+        mut self,
+        settings: &ZoneSettings,
+        prefabs: &HashMap<AssetId, SourceAsset>,
+    ) -> Result<Self, ZoneCookError> {
+        if settings.proxies.is_none() {
+            return Ok(self);
+        }
+        for (index, instance) in self.document.instances.iter().enumerate() {
+            let (Entry::Vacant(entry), Some(source)) =
+                (self.prefabs.entry(instance.mesh), prefabs.get(&instance.mesh))
+            else {
+                continue;
+            };
+            let read = Prefab::read(source, &format!("instances[{index}]"))
+                .map_err(|error| self.origins.origin(error));
+            entry.insert(read?);
+        }
+        let plan = Self { proxied: true, ..self };
+        // Once, for every proxy's key and merge: each scan walks every cell's instances.
+        let materials: BTreeSet<AssetId> = (plan.proxy_cells().into_iter())
+            .flat_map(|cell| plan.proxy_materials(cell))
+            .map(|(_, id)| id)
+            .collect();
+        Ok(Self { palette: materials.into_iter().collect(), ..plan })
     }
 
     /// The cells a proxy stands in for, when the sidecar asks (M6 J7b): each with a merged mesh or an instance.
@@ -1465,6 +1541,27 @@ impl ZonePlan {
     /// The ID of a cell's proxy.
     pub fn proxy_id(&self, cell: CellCoord) -> AssetId {
         self.id.sub_asset(&proxy_name(cell))
+    }
+
+    /// The ID of the proxies' material ([`proxy`]).
+    pub fn proxy_material_id(&self) -> AssetId {
+        self.id.sub_asset(proxy::MATERIAL_NAME)
+    }
+
+    /// The ID of the proxy material's palette `map` ([`proxy`]).
+    pub fn proxy_map_id(&self, map: proxy::PaletteMap) -> AssetId {
+        self.id.sub_asset(&map.sub_asset())
+    }
+
+    /// What the proxies' palettes' and material's keys hold in place of the document's hash: the palette's
+    /// materials, in order (their documents and maps are their dependencies).
+    pub fn proxy_palette_recipe(&self) -> blake3::Hash {
+        blake3::hash(&postcard::to_allocvec(&self.proxy_palette()).expect("IDs always encode"))
+    }
+
+    /// The materials any of the zone's proxies draw, ascending by ID: the palette's tiles, in order ([`proxy`]).
+    pub fn proxy_palette(&self) -> &[AssetId] {
+        &self.palette
     }
 
     /// The document's instances a cooked zone places in `cell`, by index.
@@ -1501,7 +1598,10 @@ impl ZonePlan {
                 }
             })
             .collect();
-        let encoded = postcard::to_allocvec(&(place, instances)).expect("a proxy's recipe always encodes");
+        // Where each of its materials' tiles lies is the palette's whole order.
+        let palette = self.proxy_palette();
+        let encoded =
+            postcard::to_allocvec(&(place, instances, palette)).expect("a proxy's recipe always encodes");
         blake3::hash(&encoded)
     }
 
@@ -1538,13 +1638,11 @@ impl ZonePlan {
     }
 
     /// A cell's proxy's geometry, before it's simplified (M6 J7b): its pieces merged as [`Self::merge`] merges
-    /// them, and each of its instances' assemblies placed as the zone places the instance, bound by its sidecar.
-    /// Fails on an instance whose mesh isn't an assembly, whose triangles the plan can't read.
-    pub fn merge_proxy(
-        &self,
-        cell: CellCoord,
-        detail: Detail,
-    ) -> Result<(ImportedMesh, BTreeMap<String, AssetId>), ZoneCookError> {
+    /// them, and each of its instances' assemblies placed as the zone places the instance, bound by its sidecar;
+    /// a submesh a material, each vertex reading its material's palette tile ([`proxy::palette_uv`]) and
+    /// welded with those it then matches. Fails on an instance whose mesh isn't an assembly, whose triangles
+    /// the plan can't read.
+    pub fn merge_proxy(&self, cell: CellCoord, detail: Detail) -> Result<ImportedMesh, ZoneCookError> {
         let mut by_material: BTreeMap<AssetId, Merged> = BTreeMap::new();
         if let Some(plan) = self.places.get(&Place::Cell(cell)) {
             for &piece in &plan.pieces {
@@ -1571,7 +1669,13 @@ impl ZonePlan {
         if by_material.values().all(|merged| merged.indices.is_empty()) {
             return Err(ZoneCookError::invalid(proxy_name(cell), "it has no triangles to draw"));
         }
-        Ok(mesh_of(by_material))
+        let palette = self.proxy_palette();
+        for (material, merged) in &mut by_material {
+            let tile = palette.binary_search(material).expect("the palette holds every proxy's materials");
+            let uv = proxy::palette_uv(tile, palette.len());
+            merged.weld_at(uv);
+        }
+        Ok(mesh_of(by_material).0)
     }
 
     /// The prefabs a place's pieces place, each once.
@@ -1716,6 +1820,34 @@ impl ZonePlan {
 struct Merged {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+}
+
+impl Merged {
+    /// Gives every vertex the texture coordinates `uv` and welds those that are then the same (M6 J7b: a
+    /// proxy's, whose material's tile is all its texture), so a seam that was only the texture's goes.
+    fn weld_at(&mut self, uv: [f32; 2]) {
+        type Key = ([u32; 3], [u32; 3], [u8; 3], VertexFlags);
+        let mut welded: HashMap<Key, u32> = HashMap::new();
+        let mut vertices = Vec::new();
+        let remap: Vec<u32> = (self.vertices.iter())
+            .map(|vertex| {
+                let key = (
+                    vertex.position.map(f32::to_bits),
+                    vertex.normal.map(f32::to_bits),
+                    vertex.color,
+                    vertex.flags,
+                );
+                *welded.entry(key).or_insert_with(|| {
+                    vertices.push(Vertex { uv, ..*vertex });
+                    (vertices.len() - 1) as u32
+                })
+            })
+            .collect();
+        for index in &mut self.indices {
+            *index = remap[*index as usize];
+        }
+        self.vertices = vertices;
+    }
 }
 
 /// The mesh of a place's materials: a submesh for each, by ascending ID.

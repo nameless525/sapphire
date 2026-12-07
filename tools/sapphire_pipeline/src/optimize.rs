@@ -46,6 +46,8 @@
 //!
 //! Every step is deterministic, so a cook of the same input writes the same bytes.
 
+use std::collections::HashMap;
+
 use glam::{Mat3, Mat4, Vec3};
 use meshopt::{SimplifyOptions, VertexDataAdapter};
 use sapphire_assets::mesh::{Lod, Submesh};
@@ -201,6 +203,8 @@ impl LodSettings {
 #[derive(Clone, Debug)]
 struct Part {
     material: u32,
+    /// Its submesh's place in LOD0, which [`far_chain`] keeps its state by, since a level may drop a part.
+    source: usize,
     /// LOD0's index count, which triangle ratios are relative to.
     lod0_indices: usize,
     indices: Vec<u32>,
@@ -253,18 +257,31 @@ pub fn optimize_pinned(
         Cook::Desktop => 0,
         Cook::Mobile => settings.mobile_skip as usize,
     };
-    optimize_skipping(mesh, settings, seam_tolerance, pinned, skip);
+    optimize_skipping(mesh, settings, seam_tolerance, pinned, skip, Far::Near);
 }
 
-/// [`optimize_pinned`], keeping only the chain's simplified levels, LOD0 dropped (M6 J7b): a far cell's proxy,
-/// whose finest level is the chain's first, on either cook.
-pub fn optimize_simplified(
+/// A far cell's proxy's chain (M6 J7b, `zone`'s far cells' proxies), with LOD0 dropped, so the finest level is
+/// the chain's first on the desktop cook, and the mobile cook drops `mobile_skip` more (the private `far_chain`
+/// says how it simplifies).
+pub fn optimize_far(
     mesh: &mut ImportedMesh,
     settings: &LodSettings,
     seam_tolerance: f32,
     pinned: &[bool],
+    cook: Cook,
 ) {
-    optimize_skipping(mesh, settings, seam_tolerance, pinned, 1);
+    let skip = match cook {
+        Cook::Desktop => 1,
+        Cook::Mobile => 1 + settings.mobile_skip as usize,
+    };
+    optimize_skipping(mesh, settings, seam_tolerance, pinned, skip, Far::Far);
+}
+
+/// Whether a chain is a far proxy's ([`optimize_far`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Far {
+    Near,
+    Far,
 }
 
 /// [`optimize_pinned`], with the chain's first `skip` levels dropped, LOD0 first (never its last).
@@ -274,6 +291,7 @@ fn optimize_skipping(
     seam_tolerance: f32,
     pinned: &[bool],
     skip: usize,
+    far: Far,
 ) {
     debug_assert_eq!(mesh.lods.len(), 1, "optimize builds the LOD chain from LOD0 alone");
     debug_assert!(pinned.is_empty() || pinned.len() == mesh.vertices.len(), "a flag a vertex, or none");
@@ -281,10 +299,19 @@ fn optimize_skipping(
     let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&positions), size_of::<[f32; 3]>(), 0)
         .expect("tightly packed positions");
-    let locks =
-        if settings.levels.is_empty() { Vec::new() } else { lock_causes(mesh, seam_tolerance, pinned).any() };
-    let border = if settings.lock_border { SimplifyOptions::LockBorder } else { SimplifyOptions::None };
-    let mut chain = lod_chain(mesh, settings, &locks, border, &adapter);
+    let mut chain = match far {
+        Far::Near => {
+            let locks = if settings.levels.is_empty() {
+                Vec::new()
+            } else {
+                lock_causes(mesh, seam_tolerance, pinned).any()
+            };
+            let border =
+                if settings.lock_border { SimplifyOptions::LockBorder } else { SimplifyOptions::None };
+            lod_chain(mesh, settings, &locks, border, &adapter)
+        }
+        Far::Far => far_chain(mesh, settings, pinned, &adapter),
+    };
     chain.drain(..skip.min(chain.len() - 1));
     for part in chain.iter_mut().flat_map(|level| &mut level.parts) {
         meshopt::optimize_vertex_cache_in_place(&mut part.indices, positions.len());
@@ -330,12 +357,14 @@ fn lod_chain(
         parts: mesh.lods[0]
             .submeshes
             .iter()
-            .map(|submesh| {
+            .enumerate()
+            .map(|(source, submesh)| {
                 let range =
                     submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize;
                 let indices = mesh.indices[range].to_vec();
                 Part {
                     material: submesh.material,
+                    source,
                     lod0_indices: indices.len(),
                     weights: if settings.levels.is_empty() {
                         Vec::new()
@@ -384,6 +413,7 @@ fn lod_chain(
                     indices,
                     error: part.error + step_error,
                     material: part.material,
+                    source: part.source,
                     lod0_indices: part.lod0_indices,
                     weights: part.weights.clone(),
                 }
@@ -403,6 +433,169 @@ fn lod_chain(
         }
     }
     chain
+}
+
+/// [`lod_chain`] for a far proxy ([`optimize_far`]): each submesh simplifies alone by its shape alone, with
+/// meshoptimizer's sloppy simplifier, which clusters the submesh's vertices on a grid by position, welded
+/// first (a box's faces, split by their hard normals, joined), with only `pinned` locked; then each corner of a
+/// kept triangle takes, of the submesh's vertices at its position, the one whose normal is nearest the
+/// triangle's own, so flat faces keep their hard edges. A crack between two submeshes, or along a hard edge, is
+/// within the level's error, which the far view, choosing levels by error, allows. Not [`lod_chain`]'s edge
+/// collapses: on a merged cell of boxes, ledges and frames, which touch without sharing edges, they held every
+/// level near the full detail, whether weighing normals (a box split by its normals simplifies only its faces)
+/// or welded (a vertex where parts touch can't move).
+fn far_chain(
+    mesh: &ImportedMesh,
+    settings: &LodSettings,
+    pinned: &[bool],
+    adapter: &VertexDataAdapter<'_>,
+) -> Vec<Level> {
+    let scale = meshopt::simplify_scale(adapter);
+    // Each position's first vertex stands for every vertex there.
+    let mut first: HashMap<[u32; 3], u32> = HashMap::new();
+    let welded: Vec<u32> = (0..)
+        .zip(&mesh.vertices)
+        .map(|(index, vertex)| *first.entry(vertex.position.map(f32::to_bits)).or_insert(index))
+        .collect();
+    let mut locks = vec![false; mesh.vertices.len()];
+    for (index, _) in pinned.iter().enumerate().filter(|(_, pinned)| **pinned) {
+        locks[welded[index] as usize] = true;
+    }
+    let lod0 = Level {
+        parts: (mesh.lods[0].submeshes.iter().enumerate())
+            .map(|(source, submesh)| {
+                let range =
+                    submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize;
+                let indices = mesh.indices[range].to_vec();
+                Part {
+                    material: submesh.material,
+                    source,
+                    lod0_indices: indices.len(),
+                    weights: Vec::new(),
+                    indices,
+                    error: 0.0,
+                }
+            })
+            .collect(),
+        error: 0.0,
+        setting: 0,
+    };
+    // Per LOD0 submesh (`Part::source`): the vertices at each welded position, and its last kept level's
+    // triangles, welded.
+    let copies: Vec<HashMap<u32, Vec<u32>>> = (lod0.parts.iter())
+        .map(|part| {
+            let mut copies: HashMap<u32, Vec<u32>> = HashMap::new();
+            for &index in &part.indices {
+                let at = copies.entry(welded[index as usize]).or_default();
+                if !at.contains(&index) {
+                    at.push(index);
+                }
+            }
+            copies
+        })
+        .collect();
+    let mut kept: Vec<Vec<u32>> = lod0
+        .parts
+        .iter()
+        .map(|part| part.indices.iter().map(|&index| welded[index as usize]).collect())
+        .collect();
+    let mut chain = vec![lod0];
+    for (setting, level) in (1..).zip(&settings.levels) {
+        let last = chain.last().expect("LOD0 is always there");
+        let mut next = kept.clone();
+        let parts: Vec<Part> = (last.parts.iter())
+            .map(|part| {
+                let source = part.source;
+                let target = (part.lod0_indices as f32 * level.triangle_ratio) as usize / 3 * 3;
+                let budget = level.max_error - part.error;
+                if kept[source].len() <= target || budget <= 0.0 {
+                    return part.clone();
+                }
+                let (simplified, step_error) =
+                    sloppy_alone(mesh, &kept[source], &locks, target, budget, scale);
+                let indices = split_by_normals(mesh, &simplified, &copies[source]);
+                next[source] = simplified;
+                Part { indices, error: part.error + step_error, ..part.clone() }
+            })
+            .collect();
+        let error = parts.iter().map(|part| part.error).fold(last.error, f32::max);
+        let candidate = Level {
+            parts: parts.into_iter().filter(|part| !part.indices.is_empty()).collect(),
+            error,
+            setting,
+        };
+        let (count, last_count) = (candidate.index_count(), last.index_count());
+        if count > 0 && count as f32 <= (1.0 - MIN_LOD_REDUCTION) * last_count as f32 {
+            chain.push(candidate);
+            kept = next;
+        }
+    }
+    chain
+}
+
+/// meshoptimizer's sloppy simplifier on one submesh's welded triangles `indices` ([`far_chain`]), by `error` of
+/// the whole mesh's `scale`, which it returns in too: on the submesh's vertices alone, since a cluster's vertex
+/// may be any in the buffer's, and another submesh's has no copy in this one.
+fn sloppy_alone(
+    mesh: &ImportedMesh,
+    indices: &[u32],
+    locks: &[bool],
+    target: usize,
+    error: f32,
+    scale: f32,
+) -> (Vec<u32>, f32) {
+    let mut local: HashMap<u32, u32> = HashMap::new();
+    let mut vertices: Vec<u32> = Vec::new();
+    let local_indices: Vec<u32> = (indices.iter())
+        .map(|&index| {
+            *local.entry(index).or_insert_with(|| {
+                vertices.push(index);
+                vertices.len() as u32 - 1
+            })
+        })
+        .collect();
+    let positions: Vec<[f32; 3]> =
+        vertices.iter().map(|&index| mesh.vertices[index as usize].position).collect();
+    let local_locks: Vec<bool> = vertices.iter().map(|&index| locks[index as usize]).collect();
+    let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&positions), size_of::<[f32; 3]>(), 0)
+        .expect("tightly packed positions");
+    let own = meshopt::simplify_scale(&adapter);
+    if own <= 0.0 {
+        return (indices.to_vec(), 0.0);
+    }
+    let mut step_error = 0.0;
+    let simplified = meshopt::simplify_sloppy_with_locks(
+        &local_indices,
+        &adapter,
+        &local_locks,
+        target,
+        (error * scale / own).min(1.0),
+        Some(&mut step_error),
+    );
+    (simplified.iter().map(|&index| vertices[index as usize]).collect(), step_error * own / scale)
+}
+
+/// The welded triangles `simplified` in the submesh's own vertices ([`far_chain`]): each corner the vertex of
+/// `copies` at its position whose normal is nearest the triangle's, the first of equals.
+fn split_by_normals(mesh: &ImportedMesh, simplified: &[u32], copies: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
+    let position = |index: u32| Vec3::from(mesh.vertices[index as usize].position);
+    let mut indices = Vec::with_capacity(simplified.len());
+    for triangle in simplified.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(position);
+        let face = (b - a).cross(c - a).normalize_or_zero();
+        for &corner in triangle {
+            let at = &copies[&corner];
+            let facing = |index: &&u32| face.dot(Vec3::from(mesh.vertices[**index as usize].normal));
+            let best = at.iter().fold(
+                at[0],
+                |best, index| {
+                    if facing(&index) > facing(&&best) { *index } else { best }
+                },
+            );
+            indices.push(best);
+        }
+    }
+    indices
 }
 
 /// Per vertex, what the simplifier weighs beside its position: its normal and, for a skinned

@@ -38,6 +38,7 @@ mod scene_prepass;
 mod shadows;
 mod shafts;
 mod temporal;
+mod terrain;
 mod texture;
 mod texture_coverage;
 mod ui;

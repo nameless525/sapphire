@@ -40,7 +40,10 @@
 //! - **No pop:** a node splits when its rectangle comes within the next finer level's range, at which moment
 //!   every one of its points is beyond that range, so its children have morphed whole into their parent's
 //!   mesh, and within the range plus its own diagonal, short of where it would start to morph itself. A split
-//!   or a merge draws exactly the surface the frame before drew, so the choice needs no hysteresis.
+//!   or a merge draws exactly the surface the frame before drew, so the choice needs no hysteresis. Normals
+//!   morph with the positions, from the level's own (a step either side) to the parent's at the sample a vertex
+//!   slides to (two steps, read as the parent reads them), so neither a split nor a level's border changes a
+//!   shade.
 //!
 //! # Pages ([`Pages`])
 //!
@@ -56,6 +59,7 @@
 //! What W13a leaves to W13b: the blend across a control map's neighbours, the slope rule, the macro tint and
 //! holes (the alpha-tested variant). Nothing here enters the simulation.
 
+mod draw;
 mod pages;
 mod quadtree;
 
@@ -63,6 +67,10 @@ use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+pub(crate) use self::draw::GpuTerrainDraw;
+pub(crate) use self::draw::{INSTANCE_LAYOUT, TerrainDraw, TerrainGpu};
+pub use self::draw::{MAX_LAYERS, SQUARE_TRIANGLES, TerrainFrame, TerrainTile, TerrainTiles};
 pub use self::pages::{NO_PAGE, PAGE_RETURN, Pages};
 pub use self::quadtree::{Patch, Quadtree, Selection};
 
@@ -234,6 +242,17 @@ pub enum TerrainError {
     /// A tile's heights aren't its side's.
     #[error("cell ({x}, {z})'s tile holds {found} heights, not its side's {expected}")]
     Tile { x: i32, z: i32, found: usize, expected: usize },
+    /// Not a tile a cell.
+    #[error("the terrain has {found} tiles for its {expected} cells")]
+    Tiles { found: usize, expected: usize },
+    /// No layer colours, or more than the control map can name.
+    #[error("the terrain has {0} layers, not 1 to 8")]
+    Layers(usize),
+    /// More than the device's textures hold.
+    #[error(
+        "the device's textures can't hold the terrain's {slots} pages, its {coarse:?} coarse map or its {cells:?} cells"
+    )]
+    Device { slots: u32, coarse: [u32; 2], cells: [u32; 2] },
     /// The tier's pages can't hold what an eye can reach on this zone's cells.
     #[error(
         "the tier's {budget} terrain pages can't hold the {needed} tiles of {cell_size} m within an eye's reach"
@@ -279,6 +298,8 @@ impl TerrainStats {
     }
 }
 
+#[cfg(test)]
+mod draw_tests;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]

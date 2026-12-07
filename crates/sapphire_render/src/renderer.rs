@@ -93,7 +93,9 @@ use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowSta
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
 use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
-use crate::terrain::TerrainSettings;
+use crate::terrain::{
+    TerrainDraw, TerrainError, TerrainFrame, TerrainGpu, TerrainSettings, TerrainStats, TerrainTiles,
+};
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiHeld, UiPicture, UiStats};
 use crate::unseen::{UnseenCounter, UnseenDraws};
@@ -876,6 +878,11 @@ pub struct RenderStats {
     pub sky: SkyStats,
     /// The water surface's bodies, draws, pixels and bytes (M6 W3b).
     pub water: WaterStats,
+    /// What terrain drew in the last recorded frame (M6 W13a): its patches by level, its pages resident and
+    /// uploaded, and its quadtree's walk on the CPU. Zero without terrain.
+    pub terrain: TerrainStats,
+    /// Terrain's pipelines: 2 with terrain, else none.
+    pub terrain_pipelines: u32,
     /// Times new shader sources rebuilt pipelines since the renderer was created
     /// ([`Renderer::request_shader_sources`], [`Renderer::set_shader_sources`]).
     pub shader_rebuilds: u32,
@@ -1113,6 +1120,8 @@ pub struct Renderer {
     vfx: Vfx,
     /// The water surface (M6 W3b): its bodies, and its pipelines once a body or a load asked for them.
     water: Box<Water>,
+    /// A zone's terrain (M6 W13a, [`Self::set_terrain`]): nothing, and no pipeline, without one.
+    terrain: Option<Box<TerrainDraw>>,
     /// Group 2 per [`MESH_FAMILIES`] entry: the instances and that family's materials.
     scene_bind_groups: [wgpu::BindGroup; MESH_FAMILIES.len()],
     /// Skinned and morphed instances' outputs and the pass that writes them.
@@ -1574,6 +1583,7 @@ impl Renderer {
             fog_cards,
             vfx,
             water: Box::new(water),
+            terrain: None,
             scene_bind_groups,
             skinning,
             post,
@@ -3336,6 +3346,53 @@ impl Renderer {
         self.pipeline_builds.warming()
     }
 
+    /// Draws a zone's terrain from the next frame on (M6 W13a, the [`terrain`](crate::terrain) module), replacing
+    /// the terrain the renderer had, or draws none (`None`). Builds its two pipelines and its textures on this
+    /// thread, a load's cost: a load holds [`Self::warm_load`] over it, so they count as prewarmed, and a renderer
+    /// never given terrain builds neither. Refused, keeping what it had, when a tile isn't its side's, the layers
+    /// don't fit, or the tier's pages or the device's textures can't hold it.
+    pub fn set_terrain(&mut self, tiles: Option<TerrainTiles>) -> Result<(), TerrainError> {
+        let Some(tiles) = tiles else {
+            self.terrain = None;
+            self.stats.terrain = TerrainStats::default();
+            self.stats.terrain_pipelines = 0;
+            return Ok(());
+        };
+        let frame = TerrainFrame::new(tiles, self.settings.terrain)?;
+        let gpu = TerrainGpu::new(&self.device, &self.queue, &frame)?;
+        let pipelines = self.checked_build(|renderer| renderer.terrain_pipelines(&gpu));
+        let ambient = self.pipelines.ambient_constants().to_vec();
+        self.terrain = Some(Box::new(TerrainDraw { frame, gpu, pipelines, ambient }));
+        self.stats.terrain_pipelines = crate::pipelines::TerrainPipelines::COUNT;
+        tracing::debug!(target: LOG_TARGET, "terrain set");
+        Ok(())
+    }
+
+    /// Terrain's patches for the main view as `camera` draws it (M6 W13a): its pages and quarters copied in, its
+    /// pipelines built again first if a probe grid's ambient constants moved the mesh pipelines' (a first use,
+    /// as the environment's are, unless a load expected the grid). Whether it draws anything.
+    fn prepare_terrain(&mut self, camera: &CameraData) -> bool {
+        let Some(mut terrain) = self.terrain.take() else {
+            self.stats.terrain = TerrainStats::default();
+            return false;
+        };
+        if terrain.ambient.as_slice() != self.pipelines.ambient_constants() {
+            terrain.pipelines = self.checked_build(|renderer| renderer.terrain_pipelines(&terrain.gpu));
+            terrain.ambient = self.pipelines.ambient_constants().to_vec();
+        }
+        let frustum = sapphire_math::Frustum::from_view_proj(&(camera.proj * camera.view));
+        self.stats.terrain = terrain.prepare(&self.device, &self.queue, camera.position.to_array(), &frustum);
+        let drawn = self.stats.terrain.patches_drawn() > 0;
+        self.terrain = Some(terrain);
+        drawn
+    }
+
+    /// Terrain's pipelines for `gpu`'s group 2, from the current sources and the mesh pipelines' constants.
+    fn terrain_pipelines(&self, gpu: &TerrainGpu) -> crate::pipelines::TerrainPipelines {
+        let module = crate::shaders::module(&self.device, Program::Terrain, &self.shaders);
+        self.pipelines.terrain(&self.device, &self.layouts, gpu.bind_group_layout(), &module)
+    }
+
     /// Every pipeline built on first use so far, by name (M3 K1): what [`PipelineStats::first_use_builds`]
     /// counts.
     pub fn first_use_report(&self) -> FirstUseReport {
@@ -3996,6 +4053,8 @@ impl Renderer {
         // A scale view's cull pose (M5 X1) culls in the camera's place; the passes draw from the camera.
         let cull_camera = self.cull_camera(&camera).unwrap_or(camera);
         self.cull_views(&cull_camera, size, output, jitter, (&wind, cut));
+        // Terrain's patches as the camera draws them (M6 W13a): chosen from where it stands, culled by its frustum.
+        let terrain_drawn = self.prepare_terrain(&camera);
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
         let masks = self.bin_capsules(&camera, size, jitter);
         constants = constants.with_capsules(masks, self.lights.capsule_bins().capacity());
@@ -4069,6 +4128,7 @@ impl Renderer {
             ref mut fog_cards,
             ref mut vfx,
             ref mut water,
+            ref terrain,
             ref scene_bind_groups,
             ref layouts,
             ref device,
@@ -4217,6 +4277,8 @@ impl Renderer {
         });
         // The foliage field (M6 G2a) has no `Equal` twins: a frame that draws it keeps its own depth.
         let uncut = uncut || field.draws_main();
+        // Terrain draws its own depth in the main pass (W13a has no `Equal` twin of its pipeline).
+        let uncut = uncut || terrain_drawn;
         let main_depth =
             if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !uncut {
                 MainDepth::FromPrepass
@@ -4479,6 +4541,7 @@ impl Renderer {
         if let Some(values) = shared_values {
             scene_prepass = scene_prepass.write(values);
         }
+        let prepass_terrain = terrain.as_deref().filter(|_| terrain_drawn);
         scene_prepass.record(move |ctx| {
             let colors = [Some(targets.normals), targets.velocity, Some(targets.outlines), shared_values];
             let colors = if shared_values.is_some() { &colors[..] } else { &colors[..3] };
@@ -4585,6 +4648,12 @@ impl Renderer {
                         }
                     }
                 }
+            }
+            // Terrain last (M6 W13a), depth-tested as everything here: its own group 2 and index buffer, and no
+            // group 0.
+            if let Some(terrain) = prepass_terrain {
+                terrain.draw(&mut pass, &terrain.pipelines.prepass);
+                scene_draws.counter.add(&terrain.counts());
             }
         });
         // The character prepass where the scene prepass drew the characters (M6 F4): their depth and
@@ -4735,20 +4804,28 @@ impl Renderer {
                 sky_draw.draw(pass);
                 view_draws.counter.add(&PassCounts::fullscreen());
             };
-            // The foliage field's plants (M6 G2a) after the opaque and alpha-tested surfaces, the
-            // world's frame group bound, then the ground decals over the opaque world, under outlines and
-            // everything after (M5 L7). Each binds its own groups 0 and 2; what follows binds its own again.
+            // Terrain after the opaque world's meshes (M6 W13a), then the foliage field's plants (M6 G2a) after the
+            // opaque and alpha-tested surfaces, the world's frame group bound, then the ground decals over all of them,
+            // under outlines and everything after (M5 L7). Terrain binds its own index buffer, and the mesh pool's is
+            // bound again after it; the field and the decals bind their own groups 0 and 2, and what follows binds its
+            // own again.
             let counter = &view_draws.counter;
+            let terrain = terrain.as_deref().filter(|_| terrain_drawn);
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
-            let after_surfaces = (vfx_decals.is_some() || !field_draws.is_empty()).then_some(
-                move |pass: &mut wgpu::RenderPass<'_>| {
+            let after_surfaces = (terrain.is_some() || vfx_decals.is_some() || !field_draws.is_empty())
+                .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
+                    if let Some(terrain) = terrain {
+                        pass.set_bind_group(0, world, &[]);
+                        terrain.draw(pass, &terrain.pipelines.main);
+                        counter.add(&terrain.counts());
+                        pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                    }
                     field_draws.record(pass, Some(world), &view_draws);
                     if let Some(decals) = vfx_decals {
                         counter.add(&decals.draw(pass, world));
                     }
-                },
-            );
+                });
             let decals = after_surfaces.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
             // The water binds its own groups 0, 2 and 3 and index buffer, then the view's again.
             let water = water_draw.as_ref().map(|draw| {

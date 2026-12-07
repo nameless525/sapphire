@@ -132,10 +132,14 @@ pub enum ShaderFile {
     /// Terrain's vertex stage (M6 W13a): where a patch's vertex stands and its height, which terrain's
     /// pipelines include.
     Terrain,
+    /// What terrain's pipelines bind and a drawn patch's vertex from it (M6 W13a), which reads no frame.
+    TerrainFetch,
+    /// Terrain's pipelines (M6 W13a): the main pass's plain shading, the scene prepass and the casters.
+    TerrainDraw,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -177,6 +181,8 @@ impl ShaderFile {
         Self::Rings,
         Self::Water,
         Self::Terrain,
+        Self::TerrainFetch,
+        Self::TerrainDraw,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -223,6 +229,8 @@ impl ShaderFile {
             Self::Rings => "rings.wgsl",
             Self::Water => "water.wgsl",
             Self::Terrain => "terrain.wgsl",
+            Self::TerrainFetch => "terrain_fetch.wgsl",
+            Self::TerrainDraw => "terrain_draw.wgsl",
         }
     }
 
@@ -275,6 +283,8 @@ impl ShaderFile {
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
             Self::Terrain => include_str!("../shaders/terrain.wgsl"),
+            Self::TerrainFetch => include_str!("../shaders/terrain_fetch.wgsl"),
+            Self::TerrainDraw => include_str!("../shaders/terrain_draw.wgsl"),
         }
     }
 
@@ -327,10 +337,12 @@ pub(crate) enum Program {
     Precipitation,
     /// The water surface and its underside (M6 W3b).
     Water,
+    /// Terrain's patches (M6 W13a), built only where a zone has terrain.
+    Terrain,
 }
 
 impl Program {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::Sky,
         Self::AnimeCharacter,
         Self::Environment,
@@ -354,6 +366,7 @@ impl Program {
         Self::Measure,
         Self::Precipitation,
         Self::Water,
+        Self::Terrain,
     ];
 
     /// Its files, in order.
@@ -423,6 +436,9 @@ impl Program {
                 F::Rings,
                 F::Water,
             ],
+            Self::Terrain => {
+                &[F::Frame, F::Materials, F::Lights, F::Ambient, F::Terrain, F::TerrainFetch, F::TerrainDraw]
+            }
         }
     }
 
@@ -501,6 +517,7 @@ impl Program {
             Self::Measure => "measure",
             Self::Precipitation => "precipitation",
             Self::Water => "water",
+            Self::Terrain => "terrain",
         }
     }
 
@@ -1013,7 +1030,7 @@ mod tests {
     use crate::vfx::{GpuVfxRibbonPoint, GpuVfxSprite, GpuVfxUniforms};
     use crate::wind::{WindBuffer, WindSettings};
 
-    const PASSES: [(Program, &[&str]); 23] = [
+    const PASSES: [(Program, &[&str]); 24] = [
         (Program::Sky, &["vs_sky", "fs_sky"]),
         (
             Program::AnimeCharacter,
@@ -1136,6 +1153,10 @@ mod tests {
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
         (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
         (Program::Water, &["vs_water", "fs_water", "fs_water_underside"]),
+        (
+            Program::Terrain,
+            &["vs_terrain", "fs_terrain", "vs_terrain_prepass", "fs_terrain_prepass", "vs_terrain_caster"],
+        ),
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
@@ -1274,8 +1295,7 @@ mod tests {
             include_str!("../shaders/post_shafts.wgsl")
         );
         assert_eq!(sources.program(Program::Post), post);
-        // Every file is in a program, and found by its name: but for terrain's vertex stage, whose pipelines
-        // haven't landed (`terrain::gpu_tests` validates and runs it).
+        // Every file is in a program, and found by its name.
         for file in ShaderFile::ALL {
             let reads = [ProbeRead::Faces, ProbeRead::CubeArray];
             let at = [Precision::Full, Precision::Half];
@@ -1284,7 +1304,7 @@ mod tests {
                     program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
                 })
             };
-            assert_eq!(Program::ALL.iter().any(used), file != ShaderFile::Terrain, "{file}");
+            assert!(Program::ALL.iter().any(used), "{file}");
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
         }
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);
@@ -1717,6 +1737,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
     fn rust_structs_match_wgsl_layouts() {
         let expected = [
             (Program::AnimeCharacter, "FrameUniforms", size_of::<FrameUniforms>()),
+            (Program::Terrain, "TerrainDraw", size_of::<crate::terrain::GpuTerrainDraw>()),
+            (Program::Terrain, "TerrainUniforms", size_of::<crate::terrain::GpuTerrain>()),
             (Program::AnimeCharacter, "FogUniforms", size_of::<GpuFog>()),
             (Program::AnimeCharacter, "ViewUniforms", size_of::<ViewUniforms>()),
             (Program::AnimeCharacter, "InstanceData", size_of::<InstanceData>()),
@@ -2447,6 +2469,33 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::ambient::override_constant::GTAO,
             ]
         );
+    }
+
+    /// Terrain's pipelines (M6 W13a) set the receivers' shadow constants, the environment's ambient ones but the
+    /// reflection probes' and the scene prepass's velocity: its program declares each of them, the cell classes'
+    /// lookup and its counter (M6 E3) among them, and no reflection probes.
+    #[test]
+    fn terrain_declares_the_constants_its_pipelines_set() {
+        use crate::ambient::override_constant as ambient;
+        use crate::shadows::override_constant as shadows;
+        let module = validate(Program::Terrain);
+        let overrides: Vec<&str> = module.overrides.iter().filter_map(|(_, o)| o.name.as_deref()).collect();
+        let set = [
+            crate::pipelines::override_constant::VELOCITY,
+            shadows::SHADOWS,
+            shadows::TENT,
+            shadows::SPOTS,
+            ambient::CELL_CLASSES,
+            ambient::MEASURE_PATHS,
+            ambient::PROBES,
+            ambient::PROBES_PER_VERTEX,
+            ambient::CAPSULE_AO,
+            ambient::GTAO,
+        ];
+        for name in set {
+            assert!(overrides.contains(&name), "{name} in {overrides:?}");
+        }
+        assert!(!overrides.contains(&ambient::REFLECTION_PROBES), "{overrides:?}");
     }
 
     /// The sky's uniform block is written by the CPU every frame, so every field must sit where

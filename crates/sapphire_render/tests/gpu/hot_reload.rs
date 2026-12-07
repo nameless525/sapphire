@@ -327,15 +327,16 @@ fn a_shader_edit_rebuilds_the_pipelines_built_from_it() {
     // a reflective character, M1 C7, the debug views', M1 F5, which build nothing while none
     // shows, the effects', M2 E2, which build nothing before the first effect, the effect meshes',
     // M5 L5, which build nothing before the first effect mesh, the ground decals', M5 L7, which build
-    // nothing before the first decal, the rain's, M6 W6, which builds nothing before the first drop, and the
-    // water's, M6 W3b, which builds nothing before the first body), and every
+    // nothing before the first decal, the rain's, M6 W6, which builds nothing before the first drop, the
+    // water's, M6 W3b, which builds nothing before the first body, and terrain's, M6 W13a, which builds nothing
+    // without terrain), and every
     // pipeline built from them (the sky's six, surface, outline, scene prepass,
     // outline prepass, the character prepass's two (hair's writes one ID, M1 C6), and the light
     // clusters' two: view-space lights and binning).
     let mut commented = swapped.clone();
     commented.set(ShaderFile::Frame, format!("{}\n// edited\n", swapped.get(ShaderFile::Frame)));
     let update = frames.renderer.set_shader_sources(&commented).expect("a valid edit");
-    assert_eq!(update, ShaderUpdate { programs: 16, pipelines: 14 });
+    assert_eq!(update, ShaderUpdate { programs: 17, pipelines: 14 });
     assert_eq!(frames.render(&gpu), pixels, "a comment changes nothing drawn");
     assert_eq!(frames.renderer.set_shader_sources(&commented).unwrap(), ShaderUpdate::default());
 
@@ -587,10 +588,11 @@ fn every_variant_built_is_rebuilt_on_the_layouts_it_had() {
     // ambient pass's, unbuilt without a grid or GTAO, M1 W5, the debug views', unbuilt while
     // none shows, M1 F5, the effects', unbuilt before the first effect, M2 E2, the effect meshes',
     // unbuilt before the first effect mesh, M5 L5, the ground decals', unbuilt before the first decal,
-    // M5 L7, the rain's, unbuilt before the first drop, M6 W6, and the water's, unbuilt before the first body, M6 W3b).
+    // M5 L7, the rain's, unbuilt before the first drop, M6 W6, the water's, unbuilt before the first body, M6 W3b,
+    // and terrain's, unbuilt without terrain, M6 W13a).
     let frame = comment(&outline, ShaderFile::Frame);
     let update = frames.renderer.set_shader_sources(&frame).unwrap();
-    assert_eq!(update, ShaderUpdate { programs: 16, pipelines: 22 });
+    assert_eq!(update, ShaderUpdate { programs: 17, pipelines: 22 });
     assert_eq!(frames.render(&gpu), before);
     assert_eq!(frames.renderer.stats().character_pipelines, 10, "the same set, rebuilt");
 }

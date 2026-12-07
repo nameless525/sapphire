@@ -179,10 +179,6 @@ impl Quadtree {
 
     /// A view's terrain for the vertex stage, its eye at `eye` (`[x, z]`).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the frame's terrain owner uploads it in W13a's second part")
-    )]
     pub(crate) fn gpu(&self, eye: [f32; 2]) -> GpuTerrain {
         let mut ranges = [[0.0; 4]; MAX_LEVELS];
         for (level, range) in ranges.iter_mut().enumerate().take(self.settings.levels as usize) {

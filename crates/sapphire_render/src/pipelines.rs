@@ -2420,7 +2420,8 @@ impl MeshModules {
             | Program::Ui
             | Program::Measure
             | Program::Precipitation
-            | Program::Water => unreachable!("not a mesh program"),
+            | Program::Water
+            | Program::Terrain => unreachable!("not a mesh program"),
         }
     }
 
@@ -2531,7 +2532,115 @@ impl PipelineTarget {
     }
 }
 
+/// Terrain's pipelines (M6 W13a, the [`terrain`](crate::terrain) module): the main pass's plain shading and the
+/// scene prepass's depth, normals and velocity, from `Program::Terrain`, on this renderer's targets and
+/// constants, group 2 terrain's own. Built only for a zone with terrain.
+#[derive(Clone, Debug)]
+pub(crate) struct TerrainPipelines {
+    pub main: wgpu::RenderPipeline,
+    pub prepass: wgpu::RenderPipeline,
+}
+
+impl TerrainPipelines {
+    pub(crate) const COUNT: u32 = 2;
+}
+
 impl Pipelines {
+    /// Terrain's pipelines ([`TerrainPipelines`]) from `module`, with `group` its group 2: the main pass's on the
+    /// world's frame group with the receivers' shadow constants and the ambient ones (but the reflection probes',
+    /// which it doesn't read), writing its own depth (`MainDepth::Own`); the scene prepass's reading no group 0.
+    /// Both cull back faces: the ground is seen from above.
+    pub(crate) fn terrain(
+        &self,
+        device: &wgpu::Device,
+        layouts: &Layouts,
+        group: &wgpu::BindGroupLayout,
+        module: &wgpu::ShaderModule,
+    ) -> TerrainPipelines {
+        let target = &self.target;
+        let layout = |label, frame: Option<&wgpu::BindGroupLayout>| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[frame, Some(&layouts.view), Some(group)],
+                immediate_size: 0,
+            })
+        };
+        let main_layout = layout("terrain", Some(layouts.frame(FrameGroup::World)));
+        let prepass_layout = layout("terrain prepass", None);
+        let probes = ambient::override_constant::REFLECTION_PROBES;
+        let mut constants: Vec<(&str, f64)> = target.shadows.iter().flatten().copied().collect();
+        constants.extend(target.ambient.iter().copied().filter(|&(name, _)| name != probes));
+        let prepass_constants = [target.velocity_constant()];
+        let instances = [Some(crate::terrain::INSTANCE_LAYOUT)];
+        let color = [Some(wgpu::ColorTargetState {
+            format: target.color_format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let prepass_targets = target.scene_prepass_targets(None);
+        let build = |label,
+                     layout: &wgpu::PipelineLayout,
+                     entry: &str,
+                     constants: &[(&str, f64)],
+                     samples,
+                     targets| {
+            let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+            tracing::debug!(target: LOG_TARGET, pipeline = label, samples, "building a terrain pipeline");
+            target.builds.render(
+                device,
+                PipelineFamily::Terrain,
+                &wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some(&format!("vs_{entry}")),
+                        compilation_options: compilation_options.clone(),
+                        buffers: &instances,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: target.depth_format(),
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                    fragment: Some(wgpu::FragmentState {
+                        module,
+                        entry_point: Some(&format!("fs_{entry}")),
+                        compilation_options,
+                        targets,
+                    }),
+                    multiview_mask: None,
+                    cache: target.builds.cache(),
+                },
+            )
+        };
+        TerrainPipelines {
+            main: build("terrain", &main_layout, "terrain", &constants, target.sample_count, &color),
+            prepass: build(
+                "terrain prepass",
+                &prepass_layout,
+                "terrain_prepass",
+                &prepass_constants,
+                1,
+                &prepass_targets,
+            ),
+        }
+    }
+
+    /// The environment and foliage shaders' ambient constants, which terrain's take too.
+    pub(crate) fn ambient_constants(&self) -> &[(&'static str, f64)] {
+        &self.target.ambient
+    }
+
     /// Whether the scene prepass has a velocity target.
     pub(crate) fn writes_velocity(&self) -> bool {
         self.target.velocity

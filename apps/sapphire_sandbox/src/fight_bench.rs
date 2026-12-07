@@ -364,7 +364,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 46] = [
+const ROWS: [Row; 48] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -402,10 +402,13 @@ const ROWS: [Row; 46] = [
     // Of `render`, the effects' view test and the copy of what it kept (M6 E1).
     cpu_row("effects view test", |t| Some(t.timed.effects_view_test), UNBUDGETED),
     // Of `render`, the renderer's bookkeeping (M6 J6): the frame graph's compile, in `record`, every frame whose
-    // graph ran; and the draw list's rebuild, in `prepare`, read only on the frames that rebuilt it, as `zone
-    // prefetch` is, so its samples are the rebuilds and its p95 a rebuild's. Their sizes are in `--bench-trace`.
+    // graph ran; and the draw list's build, in `prepare`, read only on the frames that built it, patched or whole,
+    // as `zone prefetch` is, so its samples are the builds and its p95 a build's. Then the same split by how the
+    // frame built it (M6 J6b): patched in place, or rebuilt whole. Their sizes are in `--bench-trace`.
     cpu_row("graph compile", |t| t.timed.graph_compile, UNBUDGETED),
     cpu_row("draw list", |t| (!t.timed.draw_list.is_zero()).then_some(t.timed.draw_list), UNBUDGETED),
+    cpu_row("draw list patched", |t| t.timed.draw_list_by(true), UNBUDGETED),
+    cpu_row("draw list rebuilt", |t| t.timed.draw_list_by(false), UNBUDGETED),
     // Only the frames a zone was on its way in, as a hub's exits come behind a trip.
     cpu_row("zone prefetch", |t| (!t.prefetch.is_zero()).then_some(t.prefetch), UNBUDGETED),
     cpu_row("gpu wait", |t| Some(t.wait), UNBUDGETED),
@@ -1413,10 +1416,15 @@ const EFFECT_COLUMNS: &str = ",effect_pixels,effects_view_test,effects_tested,ef
 
 /// The renderer's bookkeeping (M6 J6), last, so every reader by position keeps its own: the frame graph's compile
 /// in µs and its passes run and culled and its transients, all 0 on a frame whose graph never ran
-/// (`--draw-every`'s lost frames), then the draw list's rebuild in µs (0.0 on a frame that kept the list) and its
-/// rebuilds so far, which step on a frame that rebuilt it. The worst `render` frame's split reads here.
-const BOOKKEEPING_COLUMNS: &str =
-    ",graph_compile,graph_passes,graph_culled,graph_transients,draw_list,draw_list_builds";
+/// (`--draw-every`'s lost frames), then the draw list's build in µs (0.0 on a frame that kept the list) and its
+/// builds so far, patched or whole, which step on a frame that built it; then (M6 J6b) its patches so far, which
+/// step on a frame that patched it, the records that frame's build wrote for upload, and why it rebuilt the list
+/// whole (`first`, `share`, `limit`, `pool`, `material`, `held` or `arm`; empty where it didn't). The worst
+/// `render` frame's split reads here.
+const BOOKKEEPING_COLUMNS: &str = concat!(
+    ",graph_compile,graph_passes,graph_culled,graph_transients,draw_list,draw_list_builds,",
+    "draw_list_patches,draw_records,draw_rebuild"
+);
 
 /// `--bench-trace`'s whole header.
 fn trace_header() -> String {
@@ -1538,8 +1546,14 @@ fn trace_line_into(frame: &Traced, line: &mut String) {
     let draw_list = timed.draw_list.as_secs_f64() * 1e6;
     let _ = write!(
         line,
-        ",{compile:.1},{},{},{},{draw_list:.1},{}",
-        c.graph_passes, c.graph_culled, c.graph_transients, c.draw_list_builds
+        ",{compile:.1},{},{},{},{draw_list:.1},{},{},{},{}",
+        c.graph_passes,
+        c.graph_culled,
+        c.graph_transients,
+        c.draw_list_builds,
+        c.draw_list_patches,
+        c.draw_records,
+        timed.draw_rebuild()
     );
 }
 
@@ -1563,6 +1577,8 @@ fn write_trace(path: &Path, trace: &[Traced]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use sapphire_render::{DrawListChange, DrawListRebuild};
+
     use super::*;
 
     pub(super) fn traced(tick: u64, cpu_us: u64) -> Traced {
@@ -1702,6 +1718,7 @@ mod tests {
                                 || arg.starts_with("--hold-under-menus")
                                 || arg.starts_with("--half-precision")
                                 || arg.starts_with("--effect-sheets")
+                                || arg.starts_with("--draw-list")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"
@@ -2098,6 +2115,11 @@ mod tests {
             header.starts_with(TRACE_HEADER)
                 && header.ends_with(&format!("{ON_CORE_COLUMNS}{EFFECT_COLUMNS}{BOOKKEEPING_COLUMNS}"))
         );
+        assert!(
+            header.ends_with(",draw_list_builds,draw_list_patches,draw_records,draw_rebuild")
+                && !header.contains(' '),
+            "{header}"
+        );
         let mut frame = traced(12, 345);
         frame.cpu_on_core = Some(Duration::from_micros(300));
         frame.laps.record_on_core = Some(Duration::from_nanos(41_300));
@@ -2108,26 +2130,37 @@ mod tests {
         (frame.counted.graph_passes, frame.counted.graph_culled, frame.counted.graph_transients) =
             (31, 4, 12);
         frame.timed.draw_list = Duration::from_micros(40);
-        frame.counted.draw_list_builds = 7;
+        frame.timed.draw_list_change = DrawListChange::Rebuilt(DrawListRebuild::PoolMoved);
+        (frame.counted.draw_list_builds, frame.counted.draw_list_patches, frame.counted.draw_records) =
+            (7, 5, 96);
         let line = trace_line(&frame);
-        assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1,18.3,31,4,12,40.0,7"), "{line}");
-        assert!(trace_line(&traced(12, 345)).ends_with(",,,0,0.0,0,0,0.0,0,0,0,0.0,0"));
+        assert!(line.ends_with(",300.0,41.3,,51840,2.5,3,1,18.3,31,4,12,40.0,7,5,96,pool"), "{line}");
+        assert!(trace_line(&traced(12, 345)).ends_with(",,,0,0.0,0,0,0.0,0,0,0,0.0,0,0,0,"));
     }
 
-    /// The draw list's row reads only the frames that rebuilt it (M6 J6), so its samples are the rebuilds and its
-    /// percentiles a rebuild's; the graph's compile reads every frame whose graph ran, and none that `--draw-every`
-    /// lost, whose trace column reads 0.0.
+    /// The draw list's row reads only the frames that built it (M6 J6), so its samples are the builds and its
+    /// percentiles a build's, and its two parts (M6 J6b) only those that patched it or rebuilt it whole; the graph's
+    /// compile reads every frame whose graph ran, and none that `--draw-every` lost, whose trace column reads 0.0.
     #[test]
-    fn the_draw_list_row_reads_only_rebuild_frames_and_the_compile_only_run_graphs() {
+    fn the_draw_list_rows_read_only_build_frames_and_the_compile_only_run_graphs() {
         let row = |name: &str| ROWS.iter().find(|row| row.name == name).expect("a row");
         let (draw_list, compile) = (row("draw list"), row("graph compile"));
+        let (patched_row, rebuilt_row) = (row("draw list patched"), row("draw list rebuilt"));
         let mut kept = traced(12, 345);
         kept.timed.graph_compile = Some(Duration::from_micros(3));
         assert_eq!((draw_list.read)(&kept), None, "a frame that kept the list is no sample");
+        assert_eq!(((patched_row.read)(&kept), (rebuilt_row.read)(&kept)), (None, None));
         assert_eq!((compile.read)(&kept), Some(Duration::from_micros(3)));
-        let rebuilt =
-            Traced { timed: counts::Timed { draw_list: Duration::from_micros(150), ..kept.timed }, ..kept };
-        assert_eq!((draw_list.read)(&rebuilt), Some(Duration::from_micros(150)));
+        let built = |draw_list_change| Traced {
+            timed: counts::Timed { draw_list: Duration::from_micros(150), draw_list_change, ..kept.timed },
+            ..kept
+        };
+        let rebuilt = DrawListChange::Rebuilt(DrawListRebuild::Share);
+        let (patched, rebuilt) = (built(DrawListChange::Patched), built(rebuilt));
+        let read = |frame: &Traced| [draw_list, patched_row, rebuilt_row].map(|row| (row.read)(frame));
+        let read_150 = Some(Duration::from_micros(150));
+        assert_eq!(read(&patched), [read_150, read_150, None]);
+        assert_eq!(read(&rebuilt), [read_150, None, read_150]);
         let lost = Traced { timed: counts::Timed { graph_compile: None, ..kept.timed }, ..kept };
         assert_eq!((compile.read)(&lost), None, "a lost frame's graph never compiled");
         let header = trace_header();

@@ -113,6 +113,9 @@ The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
   --raise-staging frame|worker   Write a raise's staging on the frame's thread, or a worker (worker)
 
+The renderer's draw list (dev builds; M6 J6b):
+  --draw-list patch|rebuild      Patch the draw list for each change, or rebuild it whole (patch)
+
 The sapphire_sandbox crate's Arguments documentation lists all scene, capture,
 benchmark, animation, HUD and development options (cargo doc -p sapphire_sandbox).";
 
@@ -731,6 +734,11 @@ pub(crate) struct Options {
     /// before M6 F7 (`RenderSettings::hold_scene`), so a timed run prices the hold; `on`, the default, holds the
     /// last frame drawn under the screen, the shipping frame.
     pub hold_off: bool,
+    /// `--draw-list patch|rebuild` (`dev` builds): `rebuild` rebuilds the scene's draw list whole for every change
+    /// and uploads all its records, a mesh upload included, as before M6 J6b (`RenderSettings::patch_draw_list`),
+    /// so a timed run prices the patch; `patch`, the default, patches it in place. The frame is the same to the byte
+    /// either way.
+    pub draw_list_rebuild: bool,
     /// `--half-precision off|upscaler|character|both` (`dev` builds): which programs build in half precision (M6 P7,
     /// `RenderSettings::half_precision`) in place of the tier's, every tier's being `off`: the edge upscale, the
     /// anime character's colour assembly, or both, on a device with `shader_f16`. `off` is the shipping frame, byte
@@ -1310,6 +1318,7 @@ impl Options {
             measure_separate_prepasses: self.separate_prepasses,
             effects_view_test: !self.effects_view_test_off,
             hold_scene: !self.hold_off,
+            patch_draw_list: !self.draw_list_rebuild,
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
             probe_cell_classes: !self.probe_cell_classes_off,
             measure_probe_paths: self.measure_probe_paths,
@@ -2301,6 +2310,19 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--draw-list" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the draw list patched against rebuilt, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.draw_list_rebuild = match value(name)?.as_str() {
+                        "patch" => false,
+                        "rebuild" => true,
+                        other => return Err(format!("{name} expects patch or rebuild, got {other:?}")),
                     };
                 }
                 "--half-precision" => {
@@ -5826,12 +5848,12 @@ mod tests {
     }
 
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
-    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision` and
-    /// E3's `--probe-cell-classes` and `--measure-probe-paths`) sets its one switch in a dev build, the default is the shipping pixel, and a
-    /// build without `dev` refuses them all.
+    /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`,
+    /// E3's `--probe-cell-classes` and `--measure-probe-paths` and J6b's `--draw-list`) sets its one switch in a dev
+    /// build, the default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 22] = [
+        let flags: [&[&str]; 23] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5854,6 +5876,7 @@ mod tests {
             &["--measure-probe-paths"],
             &["--far-proxies", "on"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
+            &["--draw-list", "rebuild"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5870,6 +5893,7 @@ mod tests {
                 && !plain.measure_probe_paths
                 && plain.far_proxies.is_none()
                 && !plain.effect_sheets
+                && !plain.draw_list_rebuild
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -5896,7 +5920,8 @@ mod tests {
                 + usize::from(options.probe_cell_classes_off)
                 + usize::from(options.measure_probe_paths)
                 + usize::from(options.far_proxies.is_some())
-                + usize::from(options.effect_sheets);
+                + usize::from(options.effect_sheets)
+                + usize::from(options.draw_list_rebuild);
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
@@ -5918,6 +5943,12 @@ mod tests {
             let (options, _) = parse(&["--hold-under-menus=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).hold_scene);
             assert!(RenderSettings::default().hold_scene, "on by default");
+            // M6 J6b: `patch`, the kept list, is the default; `rebuild` rebuilds it for every change.
+            assert!(!parse(&["--draw-list", "patch"]).expect("patch").0.draw_list_rebuild);
+            assert!(parse(&["--draw-list", "some"]).unwrap_err().contains("patch or rebuild"));
+            let (options, _) = parse(&["--draw-list=rebuild"]).expect("rebuild");
+            assert!(!options.render_settings_quietly(RenderSettings::default()).patch_draw_list);
+            assert!(RenderSettings::default().patch_draw_list, "patched by default");
         }
         if cfg!(feature = "dev") {
             let switches = |args: &[&str]| parse(args).expect("good arguments").0.character_switches;

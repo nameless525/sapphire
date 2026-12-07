@@ -661,6 +661,10 @@
 //!   is put back under the screens, and nothing of the world's is recorded after; or the world is drawn under it
 //!   every frame (`off`, the path before F7). The hold's first frame is the same to the byte, so a timed pair
 //!   prices what the held frames skip.
+//! - `--draw-list patch|rebuild`: whether the scene's draw list is patched in place for an instance added, removed
+//!   or given another mesh, uploading only the records that changed (`patch`, the default and the shipping path, M6
+//!   J6b), or rebuilt whole and uploaded whole for every change, a mesh upload included (`rebuild`, the path before
+//!   J6b). The frame is the same to the byte, so a timed pair prices the patch on the bench's `draw list` rows.
 //! - `--half-precision off|upscaler|character|both`: which programs build in half precision (M6 P7's arms), in
 //!   place of the tier's (every tier's is `off`): the phones' edge upscale (`upscaler`, the spike), the anime
 //!   character's colour assembly (`character`, the prototype) or both, on a device with `shader_f16`; elsewhere

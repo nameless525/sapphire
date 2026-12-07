@@ -30,7 +30,9 @@ use std::time::Duration;
 use sapphire_assets::{AssetBudgets, AssetKind, AssetStats};
 use sapphire_platform::CoreKind;
 use sapphire_render::graph::GraphStats;
-use sapphire_render::{FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws};
+use sapphire_render::{
+    DrawListChange, FrameCounts, PIPELINE_PASSES, RenderStats, RunStats, StateChanges, UnseenDraws,
+};
 use sapphire_stage::TextureStreamingStats;
 
 use super::{Phase, Traced, spread};
@@ -228,12 +230,15 @@ pub(crate) struct Counted {
     pub precipitation_shelter_bytes: u64,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
-    /// (`Stage::lose_frames`), and the draw list's rebuilds so far (`RenderStats::draw_list_builds`), which step on
-    /// a frame that rebuilt it.
+    /// (`Stage::lose_frames`), and the draw list's builds so far, patched or whole (`RenderStats::draw_list_builds`),
+    /// which step on a frame that built it; then (M6 J6b) its patches so far (`RenderStats::draw_list_patches`) and
+    /// the records the frame's build wrote for upload (`RenderStats::draw_records_written`).
     pub graph_passes: u32,
     pub graph_culled: u32,
     pub graph_transients: u32,
     pub draw_list_builds: u32,
+    pub draw_list_patches: u32,
+    pub draw_records: u32,
     /// Ragdolls (M6 A10, `AnimStats`): those held against the tier's cap, asleep or awake, the requests the
     /// cap refused, the drops ended after too long in the air, and the stepping's work: sub-steps run,
     /// contacts held and joint solves, all told; and what the solver had no room for (pairs, contacts and
@@ -419,6 +424,8 @@ impl Counted {
             effect_atlas_bytes: render.vfx.atlas_bytes,
             effect_atlas_layers: render.vfx.atlas_layers,
             draw_list_builds: render.draw_list_builds,
+            draw_list_patches: render.draw_list_patches,
+            draw_records: render.draw_records_written,
             ..Self::default()
         }
     }
@@ -436,10 +443,12 @@ pub(crate) struct Timed {
     /// The effects' view test (M6 E1, `RenderTimings::effects_view_test`): the CPU table's `effects view test`.
     pub effects_view_test: Duration,
     /// The renderer's bookkeeping (M6 J6, `RenderTimings`): the frame graph's compile, `None` on a frame whose
-    /// graph never ran (`Stage::lose_frames`), and the draw list's rebuild, zero on a frame that kept the list. The
-    /// CPU table's `graph compile` and `draw list`, each leaving out the frames it has nothing for.
+    /// graph never ran (`Stage::lose_frames`), and the draw list's build, zero on a frame that kept the list, with
+    /// how the frame built it (M6 J6b): patched or rebuilt whole. The CPU table's `graph compile`, `draw list`,
+    /// `draw list patched` and `draw list rebuilt`, each leaving out the frames it has nothing for.
     pub graph_compile: Option<Duration>,
     pub draw_list: Duration,
+    pub draw_list_change: DrawListChange,
 }
 
 impl Timed {
@@ -453,6 +462,25 @@ impl Timed {
             effects_view_test: timings.effects_view_test,
             graph_compile: (!stage.lose_frames).then_some(timings.graph_compile),
             draw_list: timings.draw_list,
+            draw_list_change: timings.draw_list_change,
+        }
+    }
+
+    /// The draw list's build on a frame that `patched` it, or else rebuilt it whole, for any cause (M6 J6b).
+    pub(crate) fn draw_list_by(&self, patched: bool) -> Option<Duration> {
+        let built = match self.draw_list_change {
+            DrawListChange::Patched => patched,
+            DrawListChange::Rebuilt(_) => !patched,
+            DrawListChange::Kept => false,
+        };
+        built.then_some(self.draw_list)
+    }
+
+    /// Why the frame rebuilt the draw list whole (M6 J6b), as the trace names it: empty where it didn't.
+    pub(crate) fn draw_rebuild(&self) -> &'static str {
+        match self.draw_list_change {
+            DrawListChange::Rebuilt(why) => why.name(),
+            DrawListChange::Kept | DrawListChange::Patched => "",
         }
     }
 

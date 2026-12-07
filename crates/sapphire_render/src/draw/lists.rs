@@ -136,43 +136,67 @@ impl Orders {
     /// kind that keys them.
     pub(crate) fn build(&mut self, commands: &[[Vec<DrawCommand>; VARIANTS]; FORMATS]) {
         profiling::scope!("Orders::build");
-        let Self { sorted, ranks, keys, firsts } = self;
-        for (commands, ranks) in commands.iter().zip(ranks.iter_mut()) {
-            for ((commands, ranks), variant) in commands.iter().zip(ranks).zip(SurfaceVariant::DEPTH_WRITING)
-            {
-                ranks.clear();
-                if sorts_in_colour(variant) {
-                    rank(commands, ranks, firsts);
-                }
+        for (format, commands) in commands.iter().enumerate() {
+            // The depth-writing variants alone, which come first: zip stops at the sorted ones.
+            for (commands, variant) in commands.iter().zip(SurfaceVariant::DEPTH_WRITING) {
+                self.build_group(format, variant, commands);
             }
+        }
+    }
+
+    /// Sorts one group, `variant`'s static `commands` in format `format` (its index), for each view kind that keys
+    /// them, as [`Self::build`] does every group: what a patched draw list (M6 J6b, the `scene` module) re-sorts
+    /// where its changed records fall. Other variants have no order.
+    pub(crate) fn build_group(&mut self, format: usize, variant: SurfaceVariant, commands: &[DrawCommand]) {
+        let Self { sorted, ranks, keys, firsts } = self;
+        let Some(ranks) = ranks[format].get_mut(variant.index()) else { return };
+        ranks.clear();
+        if sorts_in_colour(variant) {
+            rank(commands, ranks, firsts);
         }
         for (kind, sorted) in ViewKind::ALL.into_iter().zip(sorted) {
-            for ((commands, sorted), ranks) in commands.iter().zip(sorted).zip(&*ranks) {
-                // The depth-writing variants alone: zip stops at the sorted ones.
-                for (((commands, sorted), variant), ranks) in
-                    commands.iter().zip(sorted).zip(SurfaceVariant::DEPTH_WRITING).zip(ranks)
-                {
-                    keys.clear();
-                    sorted.clear();
-                    let mut keyed = true;
-                    for (command, index) in commands.iter().zip(0..) {
-                        let rank = ranks.get(index as usize).copied().unwrap_or_default();
-                        let Some(key) = kind.key(variant, command, rank) else {
-                            // A kind that keeps the list's order keys nothing, and lists no order.
-                            keyed = false;
-                            break;
-                        };
-                        keys.push((key, index));
-                    }
-                    if !keyed {
-                        continue;
-                    }
-                    // Keys are unique (their records are), so unstable is stable.
-                    keys.sort_unstable();
-                    sorted.extend(keys.iter().map(|&(_, index)| index));
-                }
+            let sorted = &mut sorted[format][variant.index()];
+            keys.clear();
+            sorted.clear();
+            let mut keyed = true;
+            for (command, index) in commands.iter().zip(0..) {
+                let rank = ranks.get(index as usize).copied().unwrap_or_default();
+                let Some(key) = kind.key(variant, command, rank) else {
+                    // A kind that keeps the list's order keys nothing, and lists no order.
+                    keyed = false;
+                    break;
+                };
+                keys.push((key, index));
             }
+            if !keyed {
+                continue;
+            }
+            // Keys are unique (their records are), so unstable is stable.
+            keys.sort_unstable();
+            sorted.extend(keys.iter().map(|&(_, index)| index));
         }
+    }
+
+    /// Renumbers the records `variant`'s ranks in format `format` (its index) name by `record`, for a group a patch
+    /// (M6 J6b) took nothing out of and put nothing in while it moved records: a rank is the first record of its mesh
+    /// or material in the group, and the move keeps every record's order, so the sorted order stands.
+    pub(crate) fn renumber_ranks(
+        &mut self,
+        format: usize,
+        variant: SurfaceVariant,
+        record: impl Fn(u32) -> u32,
+    ) {
+        let Some(ranks) = self.ranks[format].get_mut(variant.index()) else { return };
+        for rank in ranks {
+            (rank.mesh, rank.material) = (record(rank.mesh), record(rank.material));
+        }
+    }
+
+    /// Whether `self` and `other` hold the same orders and ranks, their scratch aside: a patched list's against a
+    /// rebuilt one's (M6 J6b).
+    #[cfg(test)]
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        self.sorted == other.sorted && self.ranks == other.ranks
     }
 
     /// `variant`'s static commands in `format` in `kind`'s key order, if `kind` sorts them.

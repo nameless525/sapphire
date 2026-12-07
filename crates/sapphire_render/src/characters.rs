@@ -616,7 +616,7 @@ impl Characters {
         profiling::scope!("Characters::prepare");
         if packet.main_view().is_none() {
             // Nothing is listed, so no fade changes: the last frame's change was acted on.
-            self.list.fading_changed = false;
+            self.list.cut_changed.clear();
             return false;
         }
         self.unsent |= self.list.update(packet, (slots, meshes, family), self.capsule_ao, probes);
@@ -650,11 +650,12 @@ impl Characters {
         self.list.faded
     }
 
-    /// Whether this frame started or stopped fading or dissolving any instance: the draw list,
-    /// which draws such instances through other variants, must be rebuilt. Never on a frame
-    /// without a view.
-    pub(crate) fn fading_changed(&self) -> bool {
-        self.list.fading_changed
+    /// The slots whose instances this frame started or stopped fading or dissolving: the draw
+    /// list, which draws such instances through other variants, must follow them (M6 J6b: it
+    /// patches each, or rebuilds whole on the arm that never patches). None on a frame without a
+    /// view.
+    pub(crate) fn cut_changed(&self) -> &[u32] {
+        &self.list.cut_changed
     }
 
     /// Entries the last frame with a view ignored: for instances it doesn't draw, with lighting
@@ -814,10 +815,10 @@ pub(crate) struct CharacterList {
     /// Instances the last frame lit with their own rigs, and the entries it ignored.
     lit: u32,
     ignored: u32,
-    /// Instances the last frame drew faded or dissolving, and whether it started or stopped
-    /// either for any.
+    /// Instances the last frame drew faded or dissolving, and the slots it started or stopped
+    /// either for (M6 J6b: the draw list patches each).
     faded: u32,
-    fading_changed: bool,
+    cut_changed: Vec<u32>,
 }
 
 impl CharacterList {
@@ -870,7 +871,8 @@ impl CharacterList {
             self.dissolves[slot as usize] = 0.0;
         }
         self.listing.clear();
-        (self.lit, self.ignored, self.faded, self.fading_changed) = (0, 0, 0, false);
+        (self.lit, self.ignored, self.faded) = (0, 0, 0);
+        self.cut_changed.clear();
         for (index, character) in packet.characters.iter().enumerate() {
             let Some(slot) = slots.slot(character.id).filter(|_| character.is_valid()) else {
                 self.ignored += 1;
@@ -930,7 +932,9 @@ impl CharacterList {
         for &slot in self.listed.iter().chain(&self.listing) {
             slots.set_character(slot, self.next[slot as usize]);
             let (fade, dissolve) = (self.fades[slot as usize], self.dissolves[slot as usize]);
-            self.fading_changed |= slots.set_cut(slot, fade, dissolve);
+            if slots.set_cut(slot, fade, dissolve) {
+                self.cut_changed.push(slot);
+            }
         }
         let cut = |slot: usize| self.fades[slot] > 0.0 || self.dissolves[slot] > 0.0;
         self.faded = self.listing.iter().filter(|&&slot| cut(slot as usize)).count() as u32;
@@ -1624,18 +1628,18 @@ mod tests {
             CharacterBody::capsule(Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0), 0.3);
         frame.characters[0].drive = MaterialDrive { dissolve: 0.5, ..MaterialDrive::NONE };
         list.update(&frame, (&mut slots, &[], &anime_family), true, None);
-        assert!(list.fading_changed, "it started being cut");
+        assert_eq!(list.cut_changed, [0], "it started being cut");
         assert!(slots.cut(slots.slot(InstanceId(0)).expect("live")));
         assert_eq!((list.table().body(0), list.occluders.len(), list.faded), (Some(0), 2, 1));
         assert!(list.entries[entry_of(&slots, 1) as usize].ambient.axis[3] < 1.0, "occluded by it");
         frame.characters[0].drive.dissolve = 1.0;
         list.update(&frame, (&mut slots, &[], &anime_family), true, None);
-        assert!(!list.fading_changed, "still cut");
+        assert!(list.cut_changed.is_empty(), "still cut");
         assert_eq!((list.table().body(0), list.occluders.len()), (None, 1), "gone: no shadow");
         assert_eq!(list.entries[entry_of(&slots, 1) as usize].ambient.axis[3], 1.0, "nor capsule AO");
         frame.characters[0].drive = MaterialDrive::NONE;
         list.update(&frame, (&mut slots, &[], &anime_family), true, None);
-        assert!(list.fading_changed && !slots.cut(0), "whole again");
+        assert!(list.cut_changed == [0] && !slots.cut(0), "whole again");
         // M5 L12: faded all the way, it casts nothing either.
         frame.characters[0].opacity = 0.0;
         list.update(&frame, (&mut slots, &[], &anime_family), true, None);

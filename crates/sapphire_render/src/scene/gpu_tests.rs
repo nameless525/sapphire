@@ -1,6 +1,7 @@
 //! Full buffers (review RA-004): instances, draw records and per-object light lists past their
 //! buffers' limits are left out, counted, and the frame draws everything else as it would.
-//! The limits are made small for the tests (`Renderer::limit_buffers`). They need a GPU: run
+//! The limits are made small for the tests (`Renderer::limit_buffers`). And a patched draw list (M6 J6b) draws
+//! what a rebuilt one does, frame by frame. They need a GPU: run
 //! them with `cargo test -p sapphire_render --lib -- --ignored`, in debug and release builds.
 
 use glam::{Mat4, Vec3};
@@ -125,12 +126,28 @@ fn render(gpu: &GpuContext, count: u32, split: bool, limits: Option<Limits>) -> 
     if let Some(limits) = limits {
         renderer.limit_buffers(limits.instances, limits.draws, Some(limits.light_lists), None);
     }
+    let mesh = upload(&mut renderer, split);
+    let target = target(gpu);
+    let view = target.create_view(&Default::default());
+    let mut executor = GraphExecutor::new();
+    let mut packets = FramePacketRing::new();
+    // Two frames: the second draws what the first uploaded and chose, as every later one would.
+    draw(gpu, (&mut renderer, &mut executor, &mut packets), &view, instances(mesh, count), &[]);
+    draw(gpu, (&mut renderer, &mut executor, &mut packets), &view, Vec::new(), &[]);
+    (read(gpu, &target), renderer.stats())
+}
+
+/// The quad (`split` or not), uploaded to `renderer`.
+fn upload(renderer: &mut Renderer, split: bool) -> MeshHandle {
     let mesh = quad(split).to_cooked().expect("cook");
     let mesh = Mesh::read(&mesh).expect("a valid mesh");
     let materials = renderer.upload_embedded_materials(mesh).expect("materials");
-    let mesh = renderer.upload_mesh(mesh, &materials).expect("upload");
+    renderer.upload_mesh(mesh, &materials).expect("upload")
+}
 
-    let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
+/// A target to draw into and read back.
+fn target(gpu: &GpuContext) -> wgpu::Texture {
+    gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 },
         mip_level_count: 1,
@@ -139,46 +156,50 @@ fn render(gpu: &GpuContext, count: u32, split: bool, limits: Option<Limits>) -> 
         format: FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+    })
+}
+
+/// One frame into `view`, lit by a point light on the per-object path, adding or changing `changed` and removing
+/// `removed`. Fails on any validation error.
+fn draw(
+    gpu: &GpuContext,
+    (renderer, executor, packets): (&mut Renderer, &mut GraphExecutor, &mut FramePacketRing),
+    view: &wgpu::TextureView,
+    mut changed: Vec<MeshInstance>,
+    removed: &[u64],
+) {
+    let packet = packets.begin();
+    packet.views.push(ViewData::new(CameraData::look_at(
+        Vec3::new(0.0, 0.0, 1.5),
+        Vec3::ZERO,
+        Vec3::Y,
+        0.8,
+        1.0,
+        0.05,
+    )));
+    packet.sun = DirectionalLight { direction: Vec3::NEG_Z, color: Vec3::ONE, intensity: 0.5 };
+    packet.lights.push(LocalLight {
+        position: Vec3::new(0.2, 0.1, 0.3),
+        color: Vec3::ONE,
+        intensity: 0.5,
+        range: 1.0,
+        kind: LightKind::Point,
     });
-    let view = target.create_view(&Default::default());
-    let mut executor = GraphExecutor::new();
-    let mut packets = FramePacketRing::new();
-    let mut added = instances(mesh, count);
-    // Two frames: the second draws what the first uploaded and chose, as every later one would.
-    for _ in 0..2 {
-        let packet = packets.begin();
-        packet.views.push(ViewData::new(CameraData::look_at(
-            Vec3::new(0.0, 0.0, 1.5),
-            Vec3::ZERO,
-            Vec3::Y,
-            0.8,
-            1.0,
-            0.05,
-        )));
-        packet.sun = DirectionalLight { direction: Vec3::NEG_Z, color: Vec3::ONE, intensity: 0.5 };
-        packet.lights.push(LocalLight {
-            position: Vec3::new(0.2, 0.1, 0.3),
-            color: Vec3::ONE,
-            intensity: 0.5,
-            range: 1.0,
-            kind: LightKind::Point,
-        });
-        let sky = Vec3::new(0.05, 0.05, 0.1);
-        packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
-        packet.ambient = AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 };
-        packet.shadow_tint = Vec3::ONE;
-        packet.post = passthrough();
-        packet.instances.changed.append(&mut added);
-        let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
-        renderer.prepare(gpu, packets.current());
-        let mut graph = FrameGraph::new();
-        let output = graph.import_texture("target", &view);
-        renderer.record(&mut graph, output).expect("a view and a target");
-        executor.execute(gpu, graph).expect("a valid graph");
-        let error = pollster::block_on(scope.pop());
-        assert!(error.is_none(), "{error:?}");
-    }
-    (read(gpu, &target), renderer.stats())
+    let sky = Vec3::new(0.05, 0.05, 0.1);
+    packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+    packet.ambient = AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 };
+    packet.shadow_tint = Vec3::ONE;
+    packet.post = passthrough();
+    packet.instances.changed.append(&mut changed);
+    packet.instances.removed.extend(removed.iter().copied().map(InstanceId));
+    let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
+    renderer.prepare(gpu, packets.current());
+    let mut graph = FrameGraph::new();
+    let output = graph.import_texture("target", view);
+    renderer.record(&mut graph, output).expect("a view and a target");
+    executor.execute(gpu, graph).expect("a valid graph");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
 }
 
 /// `texture`'s texels, row by row.
@@ -252,6 +273,72 @@ fn instances_whose_draws_pass_the_records_limit_dont_draw() {
         assert!(pixels == alone, "{count} instances, room for {records} draws: the first {drawn} differ");
         if drawn < count {
             assert!(render(&gpu, count, true, None).0 != alone, "the instances left out are in view");
+        }
+    }
+}
+
+/// The kept draw list (M6 J6b) draws what a rebuilt one does: two renderers, one patching its list and one
+/// rebuilding it for every change, take the same packets (instances leaving, coming into freed slots with another
+/// mesh, changing mesh, so the records after them move up or down or stay), and every frame's pixels match, though
+/// the patching one wrote only the records that changed.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_patched_draw_list_draws_what_a_rebuilt_one_does() {
+    let gpu = gpu();
+    let renderer = |patch_draw_list| {
+        let settings = RenderSettings {
+            light_path: LightPath::PerObject,
+            max_lights: 8,
+            patch_draw_list,
+            ..RenderSettings::default()
+        };
+        let mut renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+        // Two triangles in two colours a quad, then one: a record moved shows as the wrong quad.
+        let meshes = [upload(&mut renderer, true), upload(&mut renderer, false)];
+        (renderer, GraphExecutor::new(), FramePacketRing::new(), target(&gpu), meshes)
+    };
+    let (mut patching, mut rebuilding) = (renderer(true), renderer(false));
+    // The same changes, by each renderer's own handles for the same two meshes.
+    let frames = |[split, whole]: [MeshHandle; 2]| -> [(Vec<MeshInstance>, &[u64]); 7] {
+        let at = |id: u64, mesh, place: u32| {
+            let instance = instances(mesh, place + 1)[place as usize];
+            MeshInstance { id: InstanceId(id), ..instance }
+        };
+        [
+            (instances(split, 16), &[]),
+            (Vec::new(), &[5]),
+            (vec![at(100, whole, 5)], &[]),
+            (vec![at(2, whole, 2)], &[]),
+            (vec![at(101, split, 14)], &[14]),
+            (vec![at(9, whole, 9)], &[3]),
+            (Vec::new(), &[]),
+        ]
+    };
+    let plans = [frames(patching.4), frames(rebuilding.4)];
+    for frame in 0..plans[0].len() {
+        let mut pixels = Vec::new();
+        for ((renderer, executor, packets, target, _), plan) in
+            [&mut patching, &mut rebuilding].into_iter().zip(&plans)
+        {
+            let view = target.create_view(&Default::default());
+            let (changed, removed) = &plan[frame];
+            draw(&gpu, (renderer, executor, packets), &view, changed.clone(), removed);
+            pixels.push(read(&gpu, target));
+        }
+        assert!(pixels[0] == pixels[1], "frame {frame}: the patched list draws otherwise");
+        let (patched, rebuilt) = (patching.0.stats(), rebuilding.0.stats());
+        assert_eq!(
+            patched.draw_list_builds, rebuilt.draw_list_builds,
+            "frame {frame}: built on the same frames"
+        );
+        // The first frame lists every record, and the last changes nothing; the rest patch.
+        let patches = (frame as u32).clamp(0, 5);
+        assert_eq!((patched.draw_list_patches, rebuilt.draw_list_patches), (patches, 0), "frame {frame}");
+        if (1..6).contains(&frame) {
+            assert!(
+                patched.draw_records_written < rebuilt.draw_records_written,
+                "frame {frame}: sent the changes"
+            );
         }
     }
 }

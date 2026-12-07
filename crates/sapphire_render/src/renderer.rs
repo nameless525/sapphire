@@ -421,6 +421,13 @@ pub struct RenderSettings {
     /// with it on reads its probe rows alone.
     #[doc(hidden)]
     pub measure_probe_paths: bool,
+    /// The kept draw list (M6 J6b, the `scene` module's `patch`): an instance added, removed or given another mesh
+    /// patches the scene's draw list in place, and only the records that changed are uploaded. On by default and on
+    /// every tier; off, set only by a dev sandbox's `--draw-list rebuild`, restores the path before it, every change
+    /// rebuilding the list whole and uploading all its records, a mesh upload too, to price the patch. The frame is
+    /// the same to the byte either way: a patched list is the list a rebuild makes, record for record.
+    #[doc(hidden)]
+    pub patch_draw_list: bool,
 }
 
 impl RenderSettings {
@@ -511,6 +518,7 @@ impl Default for RenderSettings {
             half_precision: HalfPrecision::Off,
             probe_cell_classes: true,
             measure_probe_paths: false,
+            patch_draw_list: true,
         }
     }
 }
@@ -689,14 +697,18 @@ pub const HELD_UPLOADS_PASS: &str = "held uploads";
 /// What the renderer's own CPU work took last frame, by span: readings for the bench's CPU table, kept apart from
 /// [`RenderStats`]' counters, which compare exactly (M6 E1, J6). Each is two clock reads around its work, and
 /// changes nothing drawn or recorded: the view test and the graph's compile every frame, the draw list only on a
-/// frame that rebuilds it.
+/// frame that builds it, patched or whole.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderTimings {
     /// The effects' view test (`Vfx::test_view`), the copy of what it kept included.
     pub effects_view_test: std::time::Duration,
-    /// The scene's draw list rebuilt in `prepare` and room made for its records (`GpuScene::build_draws`, M6 J6):
-    /// zero on a frame that kept the list, as most do ([`RenderStats::draw_list_builds`] counts the rebuilds).
+    /// The scene's draw list built in `prepare`, patched or rebuilt whole, and room made for its records
+    /// (`GpuScene::build_draws`, M6 J6): zero on a frame that kept the list, as most do
+    /// ([`RenderStats::draw_list_builds`] counts the builds).
     pub draw_list: std::time::Duration,
+    /// How that frame left the list (M6 J6b): kept, patched or rebuilt, so a reading of [`Self::draw_list`] can say
+    /// which.
+    pub draw_list_change: crate::DrawListChange,
     /// The frame graph's compile in [`GraphExecutor::execute`] (`Plan::compile`, M6 J6): its passes culled, their
     /// reads checked and its transients packed into slots, every frame. Its size is the executor's
     /// [`GraphStats`](crate::graph::GraphStats): passes run and culled, transients and slots.
@@ -753,10 +765,18 @@ pub struct RenderStats {
     pub draws_over_limit: u32,
     /// Instances the last prepared packet added or changed; each is uploaded.
     pub changed_instances: u32,
-    /// Times the draw list was rebuilt since the renderer was created: only when instances
-    /// are added or removed, change mesh, meshes are uploaded, a material edit changes its
-    /// static permutation, or a character starts or stops fading (M1 C7).
+    /// Times the draw list was built since the renderer was created, patched or rebuilt whole: only when
+    /// instances are added or removed or change mesh, a material edit changes its static permutation, meshes move
+    /// in the pool, or a character starts or stops fading (M1 C7); with `RenderSettings::patch_draw_list` off, when
+    /// meshes are uploaded too.
     pub draw_list_builds: u32,
+    /// Of [`Self::draw_list_builds`], those that patched the list in place (M6 J6b): an instance added, removed or
+    /// given another mesh, the list within its limits and the change within a quarter of its records.
+    pub draw_list_patches: u32,
+    /// Draw records the last prepared frame's build wrote for upload (M6 J6b): the whole list after a rebuild, from
+    /// the first change to the last (or to the list's end, where records moved) after a patch, none when it kept the
+    /// list.
+    pub draw_records_written: u32,
     /// Mesh pool bytes in use: vertices (with skin and morph data) and indices.
     pub mesh_pool_bytes: u64,
     /// Bytes the mesh pool's buffers hold, in use or not. They shrink only when a compaction is asked
@@ -1651,7 +1671,7 @@ impl Renderer {
         if before.is_some_and(|(before, old_layer, reflected)| {
             before == flags && (old_layer != layer || reflected != reflects)
         }) {
-            self.scene.meshes_changed();
+            self.scene.materials_changed();
         }
         // Only the families meshes draw with pick pipelines by their flags.
         if before.map(|(flags, ..)| flags) != Some(flags)
@@ -1671,7 +1691,7 @@ impl Renderer {
                     }
                 }
             });
-            self.scene.meshes_changed();
+            self.scene.materials_changed();
         }
     }
 
@@ -1781,7 +1801,7 @@ impl Renderer {
             self.materials.add_use(material.handle);
         }
         self.prepare_mesh(handle, &materials, moves);
-        self.scene.meshes_changed();
+        self.scene.mesh_uploaded();
         self.update_pool_stats();
         Ok(handle)
     }
@@ -2212,7 +2232,7 @@ impl Renderer {
             // shadows, outlines, fog cards, view culling, insets and the debug views, which read it)
             // rebuilds, skinning's jobs read their sources at record, and the draws bind the pool's
             // buffers as they record.
-            self.scene.meshes_changed();
+            self.scene.meshes_moved();
             if moves.deformable {
                 self.skinning.sources_moved();
             }
@@ -2447,7 +2467,7 @@ impl Renderer {
             self.materials.add_use(material);
         }
         self.prepare_mesh(handle, &drawn, PoolMoves::default());
-        self.scene.meshes_changed();
+        self.scene.mesh_uploaded();
         self.update_pool_stats();
         Ok(handle)
     }
@@ -3350,10 +3370,10 @@ impl Renderer {
             self.ambient.set_character_buffer(self.characters.buffer());
         }
         // The draw list follows the characters' fades (M1 C7): a fading instance's opaque anime
-        // character draws go through the alpha-tested variants.
-        if self.characters.fading_changed() {
-            self.scene.meshes_changed();
-        }
+        // character draws go through the alpha-tested variants, so its records are listed again
+        // (patched since M6 J6b; rebuilt whole on the arm that never patches).
+        let patch = self.settings.patch_draw_list;
+        self.scene.cuts_changed(self.characters.cut_changed(), patch);
         let materials = &self.materials;
         let material = |handle: MaterialHandle| {
             materials
@@ -3362,7 +3382,7 @@ impl Renderer {
                     (r.family, r.flags, r.layer)
                 })
         };
-        if self.scene.build_draws(device, queue, self.meshes.records(), material) {
+        if self.scene.build_draws(device, queue, self.meshes.records(), material, patch) {
             // Edited shaders are checked here too: a variant first drawn now builds from them.
             self.checked_build(Self::prepare_drawn_pipelines);
         }
@@ -3549,6 +3569,8 @@ impl Renderer {
         self.stats.draws_over_limit = self.scene.draw_list().over_limit;
         self.stats.changed_instances = self.scene.changed_instances();
         self.stats.draw_list_builds = self.scene.draw_list_builds();
+        self.stats.draw_list_patches = self.scene.draw_list_patches();
+        self.stats.draw_records_written = self.scene.last_build().1;
         self.stats.lut_bakes = self.post.bakes();
         self.stats.post = self.post.stats();
         self.stats.measured =
@@ -4937,6 +4959,9 @@ impl Renderer {
         self.stats.ui = self.ui.stats();
         self.hold.follow_unprepared();
         self.stats.hold = self.hold.stats();
+        // Nothing of the world's is prepared, so no build is this frame's (M6 J6b).
+        self.scene.keep_draws();
+        self.stats.draw_records_written = 0;
     }
 
     /// A held frame's passes (M6 F7, [`Self::record`]): the interface's uploads, then its pass over the held
@@ -5046,12 +5071,20 @@ impl Renderer {
         let materials = &self.materials;
         let reflects =
             |material: MaterialHandle| materials.record(material).is_some_and(|record| record.reflects);
-        let reflective = SurfaceVariant::ALL.into_iter().any(|variant| {
-            matches!(variant.shading, Shading::Character(_))
-                && (list.commands.iter().any(|commands| {
-                    commands[variant.index()].iter().any(|command| reflects(command.material))
-                }) || list.deformed[variant.index()].iter().any(|draw| reflects(draw.material)))
-        });
+        // After a patch (M6 J6b) only its fresh records can start the list reflecting, and only
+        // records it took out stop it, so the whole list is walked only then.
+        let (fresh, took) = list.patched_characters();
+        let patched = self.scene.last_build().0 == crate::DrawListChange::Patched;
+        let reflective = if patched && !(took && self.ambient.reflective()) {
+            self.ambient.reflective() || fresh.iter().any(|&material| reflects(material))
+        } else {
+            SurfaceVariant::ALL.into_iter().any(|variant| {
+                matches!(variant.shading, Shading::Character(_))
+                    && (list.commands.iter().any(|commands| {
+                        commands[variant.index()].iter().any(|command| reflects(command.material))
+                    }) || list.deformed[variant.index()].iter().any(|draw| reflects(draw.material)))
+            })
+        };
         if self.ambient.set_reflective(reflective, &self.shaders) {
             self.rebuild_frame_bind_groups();
         }
@@ -5127,6 +5160,7 @@ impl Renderer {
         RenderTimings {
             effects_view_test: self.vfx.view_test_time(),
             draw_list: self.scene.build_time(),
+            draw_list_change: self.scene.last_build().0,
             graph_compile: graph.compile_time(),
         }
     }

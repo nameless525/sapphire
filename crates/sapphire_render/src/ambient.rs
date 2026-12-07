@@ -1793,6 +1793,11 @@ impl Ambient {
         Ok(())
     }
 
+    /// Whether the draw list holds a reflective character material, as last said.
+    pub(crate) fn reflective(&self) -> bool {
+        self.reflective
+    }
+
     /// Says whether a reflective character material is in the draw list (M1 C7), whose
     /// reflection add reads the cube. The first time one is builds the projection and the
     /// prefilter from `sources` and makes the cube, if a grid hasn't; while one is, the pass

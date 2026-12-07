@@ -1089,6 +1089,7 @@ pub use sapphire_look::{
     VfxErosion, VfxFlipbook, VfxFrame, VfxLight, VfxMesh, VfxMeshShape, VfxOwners, VfxPattern,
     VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame, VfxSheetTiming, VfxSprite, VfxStats,
 };
+pub use scene::{DrawListChange, DrawListRebuild};
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};
 pub use shaders::{ShaderError, ShaderFile, ShaderSources};
 pub use shadows::{CascadeCache, HOLD_SHARE, LightLatch, ShadowFilter, ShadowSettings, ShadowStats};

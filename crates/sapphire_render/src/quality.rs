@@ -612,6 +612,7 @@ impl QualityTier {
             half_precision: self.half_precision,
             probe_cell_classes: true,
             measure_probe_paths: false,
+            patch_draw_list: true,
         }
     }
 

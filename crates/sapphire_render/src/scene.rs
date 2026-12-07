@@ -8,16 +8,17 @@
 //! - Each slot keeps the transform it was last drawn with, for velocity (M1 R2): a moved
 //!   instance is uploaded with both, and once more when it comes to rest.
 //! - [`DrawList`] turns the live slots into draw records and draw commands. Draws name their
-//!   instance by slot, so a transform change leaves them as they are: the list is rebuilt only
-//!   when instances are added or removed, change mesh, meshes are uploaded, a material
-//!   changes permutation, or an instance starts or stops fading (M1 C7: a fading instance's
-//!   opaque anime character draws go through the alpha-tested variants, which can discard; see
-//!   the `characters` module).
+//!   instance by slot, so a transform change leaves them as they are: the list changes only
+//!   when instances are added or removed, change mesh, or start or stop fading (M1 C7: a fading
+//!   instance's opaque anime character draws go through the alpha-tested variants, which can
+//!   discard; see the `characters` module), which patch it in place (M6 J6b, the `patch`
+//!   module), or when a material changes permutation or meshes move in the pool, which rebuild it
+//!   whole ([`ListChanges`], [`DrawListRebuild`]).
 //! - [`GpuScene`] owns both, plus the instance and draw-record buffers. `prepare` applies a
 //!   packet and sizes the instance buffer, and `build_draws`, once the frame's characters have
-//!   given each slot its fade, rebuilds the draw list if it is stale; the frame's uploads pass
-//!   then writes the dirty slots, in contiguous runs, and the draw records after a rebuild,
-//!   through the staging belt.
+//!   given each slot its fade, patches or rebuilds the draw list if something it follows changed;
+//!   the frame's uploads pass then writes the dirty slots, in contiguous runs, and the draw records
+//!   that changed ([`Unsent`]: all of them after a rebuild), through the staging belt.
 //! - Both buffers stay within their device limits (review RA-004): slots past the instance
 //!   buffer's are neither uploaded nor drawn, and the draw list takes whole instances, in slot
 //!   order, while their draws fit the records' ([`DrawLimits`]).
@@ -63,6 +64,8 @@ use crate::pipelines::{Coverage, Shading, SurfaceVariant, format_index, mesh_dra
 use crate::view_cull::CullCandidate;
 use crate::{CellPart, InstanceDeltas, InstanceId, MeshHandle};
 
+mod patch;
+
 const INSTANCE_BYTES: u64 = size_of::<InstanceData>() as u64;
 const DRAW_BYTES: u64 = size_of::<DrawData>() as u64;
 
@@ -74,17 +77,20 @@ pub(crate) struct GpuScene {
     instances: GrowableBuffer,
     /// Draw records, read as instance-step vertex data (vertex slot 1).
     draws: GrowableBuffer,
-    /// Something the draw list depends on changed since it was built.
-    draws_stale: bool,
-    /// The draw list was rebuilt since its records were last uploaded.
-    draws_unsent: bool,
+    /// What the draw list must follow since it was built (M6 J6b).
+    changes: ListChanges,
+    /// The records `draws` doesn't hold as the list does, for the next frame's uploads pass (M6 J6b).
+    unsent: Unsent,
     /// The last packet applied, to check none is skipped.
     last_frame: Option<u64>,
     /// Instances the last packet added or changed.
     changed: u32,
-    /// Draw list rebuilds since creation.
+    /// Draw list builds since creation, whole or patched, and of those the patched (M6 J6b).
     builds: u32,
-    /// What the last `build_draws` took on the CPU (M6 J6): zero when it didn't rebuild.
+    patches: u32,
+    /// How the last `build_draws` left the list, and the records it wrote (M6 J6b): kept, none.
+    last_build: (DrawListChange, u32),
+    /// What the last `build_draws` took on the CPU (M6 J6): zero when it kept the list.
     build_time: Duration,
     /// Live instances in slots past the instance buffer's limit, which don't draw.
     instances_over_limit: u32,
@@ -112,11 +118,13 @@ impl GpuScene {
                 1024 * DRAW_BYTES,
                 limits.max_buffer_size,
             ),
-            draws_stale: false,
-            draws_unsent: false,
+            changes: ListChanges::default(),
+            unsent: Unsent::default(),
             last_frame: None,
             changed: 0,
             builds: 0,
+            patches: 0,
+            last_build: (DrawListChange::Kept, 0),
             build_time: Duration::ZERO,
             instances_over_limit: 0,
             warned: [false; 2],
@@ -148,7 +156,7 @@ impl GpuScene {
         self.last_frame = Some(frame);
         self.changed = to_u32(deltas.changed.len());
         if self.slots.apply(deltas) {
-            self.draws_stale = true;
+            self.changes.slots_changed(&self.slots);
         }
         // Slots past the buffer's limit (a storage binding: 699 050 instances on the device floor)
         // are neither uploaded nor drawn (review RA-004), so the buffer never needs more.
@@ -169,20 +177,21 @@ impl GpuScene {
         self.instances.reserve(device, queue, held * INSTANCE_BYTES, uploaded)
     }
 
-    /// Rebuilds the draw list if the drawn set changed since it was built, and makes room for
-    /// its records. `material` gives a material's family, flags and eye layer
-    /// (`DrawList::build`'s `material_kind` and `layer`). Returns whether it was rebuilt. A rebuild is timed
-    /// whole, the list and its records' room ([`Self::build_time`], M6 J6); a frame that keeps the list reads no
-    /// clock.
+    /// Brings the draw list up to date if the drawn set changed since it was built, and makes room for its
+    /// records: patched in place where `patch` (`RenderSettings::patch_draw_list`, M6 J6b) and the change allow,
+    /// else rebuilt whole (the `patch` module). `material` gives a material's family, flags and eye layer
+    /// (`DrawList::build`'s `material_kind` and `layer`). Returns whether it changed. A build is timed whole, the list
+    /// and its records' room ([`Self::build_time`], M6 J6); a frame that keeps the list reads no clock.
     pub(crate) fn build_draws(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         meshes: &[MeshRecord],
         material: impl Fn(MaterialHandle) -> (MaterialFamily, MaterialFlags, u32),
+        patch: bool,
     ) -> bool {
-        if !self.draws_stale {
-            self.build_time = Duration::ZERO;
+        (self.last_build, self.build_time) = ((DrawListChange::Kept, 0), Duration::ZERO);
+        if !self.changes.stale {
             return false;
         }
         profiling::scope!("GpuScene::build_draws");
@@ -193,7 +202,13 @@ impl GpuScene {
         };
         let max_draws = usize::try_from(self.draws.max_items(DRAW_BYTES)).unwrap_or(usize::MAX);
         let limits = DrawLimits { slots: self.slot_limit(), draws: max_draws };
-        self.draw_list.build(meshes, material_kind, |handle| material(handle).2, &self.slots, limits);
+        let layer = |handle| material(handle).2;
+        let list = &mut self.draw_list;
+        let Some((change, written)) =
+            self.changes.follow(list, meshes, material_kind, layer, &self.slots, limits, patch)
+        else {
+            return false;
+        };
         if self.draw_list.over_limit > 0 && !std::mem::replace(&mut self.warned[1], true) {
             tracing::warn!(
                 target: crate::LOG_TARGET,
@@ -202,34 +217,75 @@ impl GpuScene {
                 "the draw records are full: instances whose draws pass their limit don't draw"
             );
         }
-        // The records are uploaded whole after every rebuild, so nothing needs keeping. They fit:
-        // the list holds no more than the limit.
-        self.draws.reserve(device, queue, size_of_val(self.draw_list.draws.as_slice()) as u64, 0);
-        self.draws_stale = false;
-        self.draws_unsent = true;
+        // The records the build wrote join those still to send; a grown buffer keeps those before them, which the
+        // GPU holds already (after a rebuild, none). They fit: the list holds no more than the limit.
+        let len = to_u32(self.draw_list.draws.len());
+        let records = &mut self.draws;
+        self.unsent.built(written.clone(), len, |kept| {
+            records.reserve(device, queue, u64::from(len) * DRAW_BYTES, u64::from(kept) * DRAW_BYTES)
+        });
         self.builds += 1;
+        self.patches += u32::from(change == DrawListChange::Patched);
+        self.last_build = (change, written.end - written.start);
         self.build_time = stopwatch.elapsed();
         true
     }
 
-    /// What the last [`Self::build_draws`] took on the CPU: the rebuilt list and room for its records, whose
-    /// bytes the frame's uploads pass writes as it records; zero on a frame that kept the list.
+    /// A frame that prepares nothing of the world's (a held frame, M6 F7) keeps the list: its build time and how it
+    /// left the list are none, not the last build's.
+    pub(crate) fn keep_draws(&mut self) {
+        (self.last_build, self.build_time) = ((DrawListChange::Kept, 0), Duration::ZERO);
+    }
+
+    /// What the last [`Self::build_draws`] took on the CPU: the list built, whole or patched, and room for its
+    /// records, whose bytes the frame's uploads pass writes as it records; zero on a frame that kept the list.
     pub(crate) fn build_time(&self) -> Duration {
         self.build_time
     }
 
-    /// Meshes were uploaded or moved, a material changed its surface variant, or an instance
-    /// started or stopped fading: rebuild the draw list on the next `build_draws`.
-    pub(crate) fn meshes_changed(&mut self) {
-        self.draws_stale = true;
+    /// How the last [`Self::build_draws`] left the draw list (M6 J6b), and the records it wrote for upload: the
+    /// whole list after a rebuild, from the first change on after a patch, none when it kept the list.
+    pub(crate) fn last_build(&self) -> (DrawListChange, u32) {
+        self.last_build
+    }
+
+    /// Meshes were moved in the pool: rebuild the draw list whole on the next `build_draws`.
+    pub(crate) fn meshes_moved(&mut self) {
+        self.changes.rebuild_whole(DrawListRebuild::PoolMoved);
+    }
+
+    /// A material changed its surface variant, eye layer or reflection: rebuild the draw list whole on the next
+    /// `build_draws`.
+    pub(crate) fn materials_changed(&mut self) {
+        self.changes.rebuild_whole(DrawListRebuild::Material);
+    }
+
+    /// The instances in `slots` started or stopped fading or dissolving, so their records move between variants
+    /// (M1 C7): the draw list patches them where `patch` (M6 J6b), and rebuilds whole on the arm that never
+    /// patches, as before J6b.
+    pub(crate) fn cuts_changed(&mut self, slots: &[u32], patch: bool) {
+        if slots.is_empty() {
+            return;
+        }
+        if patch {
+            self.changes.slots_cut(slots, self.slots.len());
+        } else {
+            self.changes.rebuild_whole(DrawListRebuild::Arm);
+        }
+    }
+
+    /// A mesh was uploaded: the list holds none of its draws until a packet gives an instance its handle, which the
+    /// slots list, so a patch has nothing to follow; the path before M6 J6b rebuilt the list for it.
+    pub(crate) fn mesh_uploaded(&mut self) {
+        self.changes.mesh_seen();
     }
 
     /// Mesh `mesh` was replaced in place (hot reload, live link): the next `prepare` lists its
     /// instances as given a mesh again, so what follows meshes (skinning outputs) starts over, and
-    /// rebuilds the draw list.
+    /// the draw list follows them.
     pub(crate) fn mesh_replaced(&mut self, mesh: MeshHandle) {
         self.slots.remesh(mesh);
-        self.draws_stale = true;
+        self.changes.mesh_seen();
     }
 
     pub(crate) fn instance_buffer(&self) -> &wgpu::Buffer {
@@ -250,13 +306,13 @@ impl GpuScene {
     /// the draw passes read the draw list and its record buffer.
     pub(crate) fn split_for_record(&mut self) -> (SceneUpload<'_>, &DrawList, &GrowableBuffer) {
         let limit = self.slot_limit();
-        let Self { slots, draw_list, instances, draws, draws_unsent, .. } = self;
+        let Self { slots, draw_list, instances, draws, unsent, .. } = self;
         let upload = SceneUpload {
             slots,
             limit,
             instances: instances.buffer(),
             draw_records: (&draw_list.draws, draws.buffer()),
-            draws_unsent,
+            unsent,
         };
         (upload, draw_list, draws)
     }
@@ -287,8 +343,14 @@ impl GpuScene {
         self.changed
     }
 
+    /// Draw list builds since creation, whole or patched (M6 J6b).
     pub(crate) fn draw_list_builds(&self) -> u32 {
         self.builds
+    }
+
+    /// Of [`Self::draw_list_builds`], those that patched the list (M6 J6b).
+    pub(crate) fn draw_list_patches(&self) -> u32 {
+        self.patches
     }
 
     /// Times either buffer grew.
@@ -313,14 +375,14 @@ pub(crate) struct SceneUpload<'a> {
     limit: u32,
     instances: &'a wgpu::Buffer,
     draw_records: (&'a [DrawData], &'a wgpu::Buffer),
-    draws_unsent: &'a mut bool,
+    unsent: &'a mut Unsent,
 }
 
 impl SceneUpload<'_> {
-    /// Writes the dirty slots the instance buffer holds and, after a rebuild, the draw records
-    /// through `belt`.
+    /// Writes the dirty slots the instance buffer holds and the draw records it doesn't hold yet (after a
+    /// rebuild, all of them) through `belt`.
     pub(crate) fn write(self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder) {
-        let Self { slots, limit, instances, draw_records: (records, record_buffer), draws_unsent } = self;
+        let Self { slots, limit, instances, draw_records: (records, record_buffer), unsent } = self;
         slots.flush(limit, |first, data| {
             buffer::stage(
                 belt,
@@ -330,9 +392,190 @@ impl SceneUpload<'_> {
                 bytemuck::cast_slice(data),
             );
         });
-        if std::mem::take(draws_unsent) {
-            buffer::stage(belt, encoder, record_buffer, 0, bytemuck::cast_slice(records));
+        if let Some(written) = unsent.take(to_u32(records.len())) {
+            let (offset, records) = (
+                u64::from(written.start) * DRAW_BYTES,
+                &records[written.start as usize..written.end as usize],
+            );
+            buffer::stage(belt, encoder, record_buffer, offset, bytemuck::cast_slice(records));
         }
+    }
+}
+
+/// How a frame's `prepare` left the scene's draw list (M6 J6b): what the bench's `draw list` rows tell apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawListChange {
+    /// Nothing it follows changed: the frame draws the list as it was.
+    #[default]
+    Kept,
+    /// Instances were added, removed or given another mesh, and the list was patched in place for them.
+    Patched,
+    /// The list was rebuilt whole: a change a patch doesn't follow, or the arm that never patches.
+    Rebuilt(DrawListRebuild),
+}
+
+/// Why a frame rebuilt the draw list whole rather than patching it (M6 J6b): what the bench's trace tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawListRebuild {
+    /// The list was empty: a load's first list.
+    First,
+    /// The changes take out and put in more than a patch takes (a quarter of the records, `patch::PATCH_SHARE`).
+    Share,
+    /// The list is at its limits: draws left out, a changed instance past the instance buffer, or more records
+    /// than it holds.
+    Limit,
+    /// Meshes were moved in the pool (a compaction).
+    PoolMoved,
+    /// A material changed its surface variant, eye layer or reflection.
+    Material,
+    /// Frames held (M6 F7) gathered more changes than there are slots.
+    Held,
+    /// The arm that never patches (`RenderSettings::patch_draw_list` off).
+    Arm,
+}
+
+impl DrawListRebuild {
+    /// Its name in the bench's trace.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Share => "share",
+            Self::Limit => "limit",
+            Self::PoolMoved => "pool",
+            Self::Material => "material",
+            Self::Held => "held",
+            Self::Arm => "arm",
+        }
+    }
+}
+
+/// What the draw list must follow since it was built (M6 J6b, the `patch` module).
+#[derive(Debug, Default)]
+pub(crate) struct ListChanges {
+    /// Something it follows changed: the path before J6b rebuilds on this alone.
+    stale: bool,
+    /// What changed needs the list rebuilt whole, and why (the first such change).
+    whole: Option<DrawListRebuild>,
+    /// The slots each `InstanceSlots::apply` since it was built freed or gave a mesh, in no order, maybe more
+    /// than once: a held frame (M6 F7) applies its packet and builds nothing.
+    slots: Vec<u32>,
+}
+
+impl ListChanges {
+    /// The last [`InstanceSlots::apply`] changed the drawn set: its freed and meshed slots join the changes, unless
+    /// they outnumber the slots, when the list is rebuilt whole instead (frames held for long).
+    pub(crate) fn slots_changed(&mut self, slots: &InstanceSlots) {
+        self.stale = true;
+        if self.whole.is_some() {
+            return;
+        }
+        self.slots.extend_from_slice(slots.freed());
+        self.slots.extend_from_slice(slots.meshed());
+        if self.slots.len() > slots.len() {
+            self.rebuild_whole(DrawListRebuild::Held);
+        }
+    }
+
+    /// The instances in `cut` started or stopped fading or dissolving: they join the changes, as
+    /// [`Self::slots_changed`]'s do, of a list of `slots` slots.
+    pub(crate) fn slots_cut(&mut self, cut: &[u32], slots: usize) {
+        self.stale = true;
+        if self.whole.is_some() {
+            return;
+        }
+        self.slots.extend_from_slice(cut);
+        if self.slots.len() > slots {
+            self.rebuild_whole(DrawListRebuild::Held);
+        }
+    }
+
+    /// Something every record may follow changed: the next build is whole, for `why` unless something before it
+    /// already made it so.
+    pub(crate) fn rebuild_whole(&mut self, why: DrawListRebuild) {
+        self.stale = true;
+        self.whole.get_or_insert(why);
+        self.slots.clear();
+    }
+
+    /// A mesh was uploaded or replaced in place: what the list follows of it, the slots list (an instance given
+    /// it, or each of its instances at the next `apply`), but the path before J6b rebuilt for it alone.
+    pub(crate) fn mesh_seen(&mut self) {
+        self.stale = true;
+    }
+
+    /// Brings `list` up to date with what changed, from the live `slots`, as [`DrawList::build`] takes its
+    /// arguments: patched where `patch` allows and the change can be ([`DrawList::patch`]), else rebuilt whole.
+    /// Returns how, and the records it wrote; `None` when the list stands as it is, nothing listed having changed
+    /// (always so where nothing changed, and where only meshes were seen on the patching arm).
+    #[expect(clippy::too_many_arguments, reason = "the build's own arguments, and the arm")]
+    pub(crate) fn follow(
+        &mut self,
+        list: &mut DrawList,
+        meshes: &[MeshRecord],
+        material_kind: impl Fn(MaterialHandle) -> (MaterialFamily, MaterialFlags),
+        layer: impl Fn(MaterialHandle) -> u32,
+        slots: &InstanceSlots,
+        limits: DrawLimits,
+        patch: bool,
+    ) -> Option<(DrawListChange, Range<u32>)> {
+        if !std::mem::take(&mut self.stale) {
+            return None;
+        }
+        let whole = self.whole.take().or((!patch).then_some(DrawListRebuild::Arm));
+        let patched = match whole {
+            Some(why) => Err(why),
+            None => {
+                self.slots.sort_unstable();
+                self.slots.dedup();
+                if self.slots.is_empty() {
+                    return None;
+                }
+                list.patch(meshes, &material_kind, &layer, slots, limits, &self.slots)
+            }
+        };
+        self.slots.clear();
+        Some(match patched {
+            Ok(written) => (DrawListChange::Patched, written),
+            Err(why) => {
+                list.build(meshes, material_kind, layer, slots, limits);
+                (DrawListChange::Rebuilt(why), 0..to_u32(list.draws.len()))
+            }
+        })
+    }
+}
+
+/// The draw records the GPU's buffer doesn't hold as the list does (M6 J6b): one range, from the first record a
+/// build wrote since the last upload to the last, which the next frame's uploads pass writes. A lost frame's stay
+/// until a frame that runs.
+#[derive(Debug, Default)]
+pub(crate) struct Unsent(Option<Range<u32>>);
+
+impl Unsent {
+    /// `records` changed and join what's unsent.
+    pub(crate) fn add(&mut self, records: Range<u32>) {
+        if records.is_empty() {
+            return;
+        }
+        self.0 = Some(match self.0.take() {
+            Some(unsent) => unsent.start.min(records.start)..unsent.end.max(records.end),
+            None => records,
+        });
+    }
+
+    /// A build wrote `written` of a list of `len` records: they join what's unsent. `reserve` makes room for the
+    /// list, keeping the records it's given (those before the first unsent, which the buffer holds as the list
+    /// does; after a rebuild, none), and says whether it made a new buffer, which holds only those.
+    pub(crate) fn built(&mut self, written: Range<u32>, len: u32, reserve: impl FnOnce(u32) -> bool) {
+        self.add(written);
+        let kept = self.0.as_ref().map_or(len, |unsent| unsent.start.min(len));
+        if reserve(kept) {
+            self.add(kept..len);
+        }
+    }
+
+    /// The records to write, of a list of `len`, which then count as sent.
+    pub(crate) fn take(&mut self, len: u32) -> Option<Range<u32>> {
+        self.0.take().map(|unsent| unsent.start.min(len)..unsent.end.min(len))
     }
 }
 
@@ -759,6 +1002,11 @@ pub(crate) struct DrawList {
     /// The sorted groups' orders (M5 D1), which each view's list is compacted in: built with the
     /// list, so a frame that only moves instances sorts nothing.
     pub orders: Orders,
+    /// Per [`Self::cullable`] entry, its draws counted in [`Self::faded`], for a patch to take out with it (M6
+    /// J6b, the `patch` module).
+    cut_draws: Vec<u32>,
+    /// What a patch works in, kept so a patch allocates nothing new once warm.
+    scratch: patch::Scratch,
 }
 
 impl Default for DrawList {
@@ -772,8 +1020,110 @@ impl Default for DrawList {
             over_limit: 0,
             cullable: Vec::new(),
             orders: Orders::default(),
+            cut_draws: Vec::new(),
+            scratch: patch::Scratch::default(),
         }
     }
+}
+
+/// Where [`list_instance`] puts an instance's draws: a list's own groups, or a patch's fresh ones.
+struct Sink<'a> {
+    draws: &'a mut Vec<DrawData>,
+    commands: &'a mut [[Vec<DrawCommand>; SurfaceVariant::ALL.len()]; 2],
+    deformed: &'a mut [Vec<DeformedDraw>; SurfaceVariant::ALL.len()],
+    cullable: &'a mut Vec<CullCandidate>,
+    cut_draws: &'a mut Vec<u32>,
+}
+
+/// What [`list_instance`] listed of an instance beyond its draws: whether any is foliage's, and how many are anime
+/// character draws of a cut instance ([`DrawList::faded`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Listed {
+    foliage: bool,
+    faded: u32,
+}
+
+/// Lists the instance in `slot`, of `mesh` (`record`), into `sink`: a record per level-0 submesh, numbered from
+/// `first_draw`, each with its command in its group, and its cull candidate if it has any. `cut` routes its
+/// opaque anime character surfaces through their alpha-tested variants. What [`DrawList::build`] does for each
+/// instance, and a patch for each it changes, so the two list an instance alike.
+fn list_instance(
+    sink: &mut Sink<'_>,
+    (slot, mesh, record): (u32, MeshHandle, &MeshRecord),
+    cut: bool,
+    first_draw: u32,
+    material_kind: &impl Fn(MaterialHandle) -> (MaterialFamily, MaterialFlags),
+) -> Listed {
+    let (skinned, morphed) =
+        record.deform().map_or((false, false), |source| (source.skin.is_some(), source.morphs.is_some()));
+    let mut foliage = false;
+    let mut fog_card = false;
+    let mut faded = 0;
+    // Skinned and morphed instances and characters' parts draw level 0 (M5 D4).
+    let mut whole = matches!(record.streams, MeshStreams::Deformable(_));
+    let first = sink.draws.len();
+    for (index, submesh) in record.lods[0].iter().enumerate() {
+        let handle = submesh.material.handle;
+        let (family, flags) = material_kind(handle);
+        let drawn = mesh_draw(family, flags, skinned, morphed);
+        debug_assert!(drawn.is_some(), "uploads refuse {family} materials on meshes");
+        let Some((mut variant, outline)) = drawn else { continue };
+        foliage |= variant.shading == Shading::Foliage;
+        fog_card |= variant.shading == Shading::FogCard;
+        whole |= matches!(variant.shading, Shading::Character(_));
+        if cut && matches!(variant.shading, Shading::Character(_)) {
+            if variant.coverage == Coverage::Opaque {
+                variant = variant.with_coverage(Coverage::AlphaTest);
+            }
+            faded += 1;
+        }
+        let (variant, material) = (variant.index(), handle);
+        let draw_id = first_draw + to_u32(sink.draws.len() - first);
+        sink.draws.push(DrawData {
+            instance: slot,
+            material: submesh.material.slot,
+            dequantize: record.dequantize,
+        });
+        let indices = submesh.first_index..submesh.first_index + submesh.index_count;
+        let submesh_index = u16::try_from(index).expect("a submesh per material slot");
+        match &record.streams {
+            MeshStreams::Slab { format, first_vertex } => {
+                sink.commands[format_index(*format)][variant].push(DrawCommand {
+                    indices,
+                    first_vertex: *first_vertex,
+                    slot,
+                    draw_id,
+                    material,
+                    mesh,
+                    submesh: submesh_index,
+                    levels: submesh_levels(record, index),
+                    outline,
+                    foliage: record.foliage.unwrap_or(0),
+                });
+            }
+            MeshStreams::Deformable(source) => {
+                sink.deformed[variant].push(DeformedDraw {
+                    indices,
+                    slot,
+                    surface: source.surface,
+                    draw_id,
+                    material,
+                    mesh,
+                    submesh: submesh_index,
+                    levels: submesh_levels(record, index),
+                    outline,
+                });
+            }
+        }
+    }
+    let draws = to_u32(sink.draws.len() - first);
+    // Every instance with draws is its view's to cull (review RA-O01, M5 D3, the `view_cull` module).
+    if draws > 0 {
+        let whole = whole || foliage || fog_card;
+        sink.cullable.push(CullCandidate { slot, mesh, draws, foliage, fog_card, whole });
+        sink.cut_draws.push(faded);
+    }
+    Listed { foliage, faded }
 }
 
 /// What a draw list may hold, so its buffers stay within their limits (review RA-004): the
@@ -817,6 +1167,7 @@ impl DrawList {
         self.faded = 0;
         self.over_limit = 0;
         self.cullable.clear();
+        self.cut_draws.clear();
         let mut full = false;
         // In slot order, so every slot after one past the limit is past it too.
         for (slot, mesh) in slots.live().take_while(|&(slot, _)| slot < limits.slots) {
@@ -829,78 +1180,16 @@ impl DrawList {
                 self.over_limit += to_u32(record.lods[0].len());
                 continue;
             }
-            let (skinned, morphed) = record
-                .deform()
-                .map_or((false, false), |source| (source.skin.is_some(), source.morphs.is_some()));
-            let mut foliage = false;
-            let mut fog_card = false;
-            // Skinned and morphed instances and characters' parts draw level 0 (M5 D4).
-            let mut whole = matches!(record.streams, MeshStreams::Deformable(_));
-            let faded = slots.cut(slot);
-            let first_draw = self.draws.len();
-            for (index, submesh) in record.lods[0].iter().enumerate() {
-                let handle = submesh.material.handle;
-                let (family, flags) = material_kind(handle);
-                let drawn = mesh_draw(family, flags, skinned, morphed);
-                debug_assert!(drawn.is_some(), "uploads refuse {family} materials on meshes");
-                let Some((mut variant, outline)) = drawn else { continue };
-                foliage |= variant.shading == Shading::Foliage;
-                fog_card |= variant.shading == Shading::FogCard;
-                whole |= matches!(variant.shading, Shading::Character(_));
-                if faded && matches!(variant.shading, Shading::Character(_)) {
-                    if variant.coverage == Coverage::Opaque {
-                        variant = variant.with_coverage(Coverage::AlphaTest);
-                    }
-                    self.faded += 1;
-                }
-                let (variant, material) = (variant.index(), handle);
-                let draw_id = to_u32(self.draws.len());
-                self.draws.push(DrawData {
-                    instance: slot,
-                    material: submesh.material.slot,
-                    dequantize: record.dequantize,
-                });
-                let indices = submesh.first_index..submesh.first_index + submesh.index_count;
-                match &record.streams {
-                    MeshStreams::Slab { format, first_vertex } => {
-                        let first_vertex = *first_vertex;
-                        self.commands[format_index(*format)][variant].push(DrawCommand {
-                            indices,
-                            first_vertex,
-                            slot,
-                            draw_id,
-                            material,
-                            mesh,
-                            submesh: u16::try_from(index).expect("a submesh per material slot"),
-                            levels: submesh_levels(record, index),
-                            outline,
-                            foliage: record.foliage.unwrap_or(0),
-                        });
-                    }
-                    MeshStreams::Deformable(source) => {
-                        let surface = source.surface;
-                        self.deformed[variant].push(DeformedDraw {
-                            indices,
-                            slot,
-                            surface,
-                            draw_id,
-                            material,
-                            mesh,
-                            submesh: u16::try_from(index).expect("a submesh per material slot"),
-                            levels: submesh_levels(record, index),
-                            outline,
-                        });
-                    }
-                }
-            }
-            self.foliage_instances += u32::from(foliage);
-            let draws = to_u32(self.draws.len() - first_draw);
-            // Every instance with draws is its view's to cull (review RA-O01, M5 D3, the
-            // `view_cull` module).
-            if draws > 0 {
-                let whole = whole || foliage || fog_card;
-                self.cullable.push(CullCandidate { slot, mesh, draws, foliage, fog_card, whole });
-            }
+            let first_draw = to_u32(self.draws.len());
+            let listed = list_instance(
+                &mut self.sink(),
+                (slot, mesh, record),
+                slots.cut(slot),
+                first_draw,
+                &material_kind,
+            );
+            self.foliage_instances += u32::from(listed.foliage);
+            self.faded += listed.faded;
         }
         // An eye's shadow, iris and highlight layers each blend over the ones before them,
         // whatever order a mesh lists them in. Draw IDs keep slot order within a layer; the
@@ -912,6 +1201,17 @@ impl DrawList {
         self.deformed[layers].sort_unstable_by_key(|draw| (layer(draw.material), draw.draw_id));
         // Then each view's order within its groups (M5 D1, D2): mesh, level, submesh, record.
         self.orders.build(&self.commands);
+    }
+
+    /// The list's own groups, for [`list_instance`].
+    fn sink(&mut self) -> Sink<'_> {
+        Sink {
+            draws: &mut self.draws,
+            commands: &mut self.commands,
+            deformed: &mut self.deformed,
+            cullable: &mut self.cullable,
+            cut_draws: &mut self.cut_draws,
+        }
     }
 
     /// Surface draws of `variant`.
@@ -973,7 +1273,7 @@ mod tests {
         }
     }
 
-    fn deltas(changed: &[MeshInstance], removed: &[u64]) -> InstanceDeltas {
+    pub(super) fn deltas(changed: &[MeshInstance], removed: &[u64]) -> InstanceDeltas {
         InstanceDeltas {
             changed: changed.to_vec(),
             removed: removed.iter().copied().map(InstanceId).collect(),

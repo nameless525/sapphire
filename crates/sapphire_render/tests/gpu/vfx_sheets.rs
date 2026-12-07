@@ -13,7 +13,7 @@ use sapphire_assets::material::AlignedVec;
 use sapphire_render::{PipelineInventory, VfxAtlasId, VfxSheetFrame, VfxSprite, effect_atlas_layers};
 use sapphire_rhi::wgpu;
 
-use crate::vfx::{GREY, Harness, assert_near, dot, flat_settings, paths};
+use crate::vfx::{Frame, GREY, Harness, assert_near, dot, flat_settings, paths};
 
 /// A layer's value and coverage, each 0 to 255.
 type Layer = (u8, u8);
@@ -93,33 +93,41 @@ fn an_atlas_holds_its_sheets_layers_one_after_another() {
     assert_eq!(LAYER_LEVELS, 9);
 }
 
+/// A frame of `sprite` from `harness`, and one from `twin`.
+fn both(harness: &mut Harness, twin: &mut Harness, sprite: VfxSprite) -> (Frame, Frame) {
+    (
+        harness.render(|packet| packet.vfx.sprites.push(sprite)),
+        twin.render(|packet| packet.vfx.sprites.push(sprite)),
+    )
+}
+
 /// With an atlas loaded, a frame whose sprites name no sheet (or one no atlas holds) draws to the byte as it did
 /// with none, through the plain pipeline, on both paths.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_sprite_with_no_sheet_draws_to_the_byte_as_before() {
     for (path, settings) in paths() {
-        let mut harness = Harness::new(settings);
+        // Each frame is held to a twin's with no atlas at the same frame, never to an earlier one of its own: on the
+        // temporal path a frame is what the history made of those before it, which a software rasterizer's rounding
+        // can carry a code from frame to frame (lavapipe's fourth frame did, 2026-12-07).
+        let (mut harness, mut twin) = (Harness::new(settings), Harness::new(settings));
         let color = Vec3::new(0.6, 0.3, 0.1);
         let shape = dot(Vec3::new(0.0, 0.0, -4.0), 2.0, color);
-        let before = harness.render(|packet| packet.vfx.sprites.push(shape));
+        let (before, none) = both(&mut harness, &mut twin, shape);
+        assert!(before.pixels == none.pixels, "{path}: before the atlas");
         let atlas = load(&mut harness, &[sheet(&[(255, 255)], false)]);
-        let after = harness.render(|packet| packet.vfx.sprites.push(shape));
-        assert!(before.pixels == after.pixels, "{path}: no sheet named");
+        let (after, none) = both(&mut harness, &mut twin, shape);
+        assert!(after.pixels == none.pixels, "{path}: no sheet named");
         let elsewhere = painted(VfxAtlasId(atlas.id.0 + 7), 0, 1.0, color);
-        let unheld = harness.render(|packet| packet.vfx.sprites.push(elsewhere));
-        assert!(before.pixels == unheld.pixels, "{path}: an atlas nobody holds");
+        let (unheld, none) = both(&mut harness, &mut twin, elsewhere);
+        assert!(unheld.pixels == none.pixels, "{path}: an atlas nobody holds");
         let past = painted(atlas.id, 1, 1.0, color);
-        let outside = harness.render(|packet| packet.vfx.sprites.push(past));
-        assert!(before.pixels == outside.pixels, "{path}: a layer past the atlas's");
+        let (outside, none) = both(&mut harness, &mut twin, past);
+        assert!(outside.pixels == none.pixels, "{path}: a layer past the atlas's");
         let stats = harness.renderer.stats().vfx;
         assert_eq!(stats.textured_sprites, 0, "{path}");
-        // A twin with no atlas, through the same four frames, builds the same pipelines: the plain ones alone (the
-        // mask's comes on a frame of its own on the main pass's path).
-        let mut twin = Harness::new(settings);
-        for sprite in [shape, shape, elsewhere, past] {
-            twin.render(|packet| packet.vfx.sprites.push(sprite));
-        }
+        // The twin, through the same four frames, built the same pipelines: the plain ones alone (the mask's comes on
+        // a frame of its own on the main pass's path).
         assert_eq!(stats.pipelines, twin.renderer.stats().vfx.pipelines, "{path}: no sheet having drawn");
     }
 }
@@ -172,17 +180,18 @@ fn a_painted_sprite_shows_its_layer_in_bands_and_erodes_by_its_alpha() {
 #[ignore = "needs a GPU"]
 fn an_atlas_let_go_leaves_its_sprites_their_shapes() {
     for (path, settings) in paths() {
-        let mut harness = Harness::new(settings);
+        // Held to a twin that never loads one, frame for frame, as the test above is.
+        let (mut harness, mut twin) = (Harness::new(settings), Harness::new(settings));
         let color = Vec3::new(0.2, 0.5, 0.3);
         let shape = dot(Vec3::new(0.0, 0.0, -4.0), 2.0, color);
-        let shaped = harness.render(|packet| packet.vfx.sprites.push(shape));
+        both(&mut harness, &mut twin, shape);
         let atlas = load(&mut harness, &[sheet(&[(255, 255)], false)]);
         let sprite = painted(atlas.id, 0, 1.0, color);
-        let shown = harness.render(|packet| packet.vfx.sprites.push(sprite));
+        let (shown, shaped) = both(&mut harness, &mut twin, sprite);
         assert!(shown.pixels != shaped.pixels, "{path}: the sheet shows");
         assert!(harness.renderer.release_effect_atlas(atlas.id), "{path}");
         assert!(!harness.renderer.release_effect_atlas(atlas.id), "{path}: let go once");
-        let after = harness.render(|packet| packet.vfx.sprites.push(sprite));
+        let (after, shaped) = both(&mut harness, &mut twin, sprite);
         assert!(after.pixels == shaped.pixels, "{path}: its shape again");
         let stats = harness.renderer.stats().vfx;
         assert_eq!((stats.atlas_bytes, stats.atlas_layers, stats.textured_sprites), (0, 0, 0), "{path}");

@@ -10,8 +10,8 @@
 //! and the cells a zone has active, each a list of chunks ([`FieldChunk`]: one kind's plants whose
 //! roots lie in one 16 m square, with the box around their roots), placed and taken out a cell at
 //! a time ([`Renderer::place_field_cell`](crate::Renderer::place_field_cell),
-//! [`Renderer::remove_field_cell`](crate::Renderer::remove_field_cell): what G2b's
-//! `CellHost::place_scatter` will call at a cell's activation; until then the sandbox's
+//! [`Renderer::remove_field_cell`](crate::Renderer::remove_field_cell): what the stage calls with
+//! the cells a zone's `CellHost::place_scatter` holds at their activation (M6 G2b), and the sandbox's
 //! `--foliage field` stand and the tests). Every
 //! placed plant lies in one storage buffer, written again whole when a cell comes or goes.
 //!
@@ -58,10 +58,13 @@
 //! # What it can't yet do
 //!
 //! A level switch pops rather than crossfading by dither: G3's trees have four levels, but a
-//! dithered fade would cost the opaque variants their hidden-surface removal, and isn't built. The debug views' replays and the pipeline inventory and warm-up don't know the field:
-//! its pipelines are built on the frame thread in the first frame after its kinds are set (or a
-//! tier change, which keeps its plants and drops its pipelines). Rocks stay zone props: the field
-//! draws foliage-family meshes alone.
+//! dithered fade would cost the opaque variants their hidden-surface removal, and isn't built. The
+//! debug views' replays don't know the field. Its pipelines are the pipeline inventory's
+//! `foliage_field` entry (M6 G2b): a warm-up builds them off the frame for the foliage-family
+//! position formats the inventory names, which a zone with foliage declares; a tier change builds
+//! the formats it held in its own build and swaps them in, keeping the plants; and a kind set whose
+//! format nothing built builds it on the frame thread, as a first use. Rocks stay zone props: the
+//! field draws foliage-family meshes alone.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -85,6 +88,7 @@ use crate::pipelines::{
     Coverage, FOLIAGE_WIND_BINDING, FieldLayouts, FieldPiece, FrameGroup, Layouts, MeshPass, Pipelines,
     mesh_draw, slot,
 };
+use crate::shader_builds::Step;
 use crate::shadows::MAX_CASCADES;
 use crate::shadows::fit::CascadeFit;
 use crate::shadows::plan::FieldCasters;
@@ -456,6 +460,24 @@ struct FieldGpu {
     generation: u32,
 }
 
+/// The field's pipelines a warm-up built (M6 G2b), and the generation of the mesh pipelines they were
+/// built for.
+pub(crate) struct WarmedField {
+    generation: u32,
+    built: Vec<((PositionFormat, FieldPiece), wgpu::RenderPipeline)>,
+}
+
+/// The pieces a format's field pipelines are, for `pipelines`' tier: the main pass's, the scene
+/// prepass's where it is read and the casters' where shadows are on, each opaque and alpha-tested.
+fn pieces(pipelines: &Pipelines) -> impl Iterator<Item = FieldPiece> + use<> {
+    let (prepass, casters) = (pipelines.reads_scene_prepass(), pipelines.casts_shadows());
+    Coverage::DEPTH_WRITING.into_iter().flat_map(move |coverage| {
+        let prepass = prepass.then_some(FieldPiece::Prepass(coverage));
+        let caster = casters.then_some(FieldPiece::Caster(coverage));
+        [Some(FieldPiece::Surface(coverage)), prepass, caster].into_iter().flatten()
+    })
+}
+
 /// A cascade's test of a world-space sphere: whether its fit holds it.
 type HoldsSphere<'a> = &'a dyn Fn(&Sphere) -> bool;
 
@@ -473,7 +495,7 @@ struct CullFrame<'a> {
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
 /// the wind (2), as foliage's scene group binds them, then the draw block (3), the runs (4) and the
 /// plants (5).
-fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     use wgpu::ShaderStages as S;
     let buffer = |binding, visibility, ty, dynamic, size: usize| wgpu::BindGroupLayoutEntry {
         binding,
@@ -740,7 +762,7 @@ impl FieldLists {
 
 impl FoliageField {
     pub(crate) fn new(device: &wgpu::Device, layouts: &Layouts) -> Self {
-        let group_layout = group_layout(device);
+        let group_layout = layouts.field.clone();
         let materials = &layouts.materials[MaterialFamily::Foliage.index()];
         let pipeline_layout = |label, frame: Option<&wgpu::BindGroupLayout>| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -839,9 +861,22 @@ impl FoliageField {
         casters
     }
 
-    /// Builds the pipelines the kinds' meshes draw through that aren't built: for each of their
-    /// position formats, the main pass's, the scene prepass's where it is read and the casters' where
-    /// shadows are on, each opaque and alpha-tested. New shader sources drop the old ones first.
+    /// The position formats the kinds' meshes draw in, each once.
+    pub(crate) fn kind_formats(&self, meshes: &MeshPool) -> Vec<PositionFormat> {
+        let mut formats = Vec::new();
+        for kind in &self.lists.kinds {
+            let format = meshes.records().get(kind.mesh.index()).and_then(|record| match record.streams {
+                MeshStreams::Slab { format, .. } => Some(format),
+                MeshStreams::Deformable(_) => None,
+            });
+            if let Some(format) = format.filter(|format| !formats.contains(format)) {
+                formats.push(format);
+            }
+        }
+        formats
+    }
+
+    /// Builds the pipelines the kinds' meshes draw through that aren't built ([`Self::build_formats`]).
     /// Returns how many it built.
     pub(crate) fn build_pipelines(
         &mut self,
@@ -849,47 +884,110 @@ impl FoliageField {
         pipelines: &Pipelines,
         meshes: &MeshPool,
     ) -> u32 {
+        let formats = self.kind_formats(meshes);
+        self.build_formats(device, pipelines, &formats)
+    }
+
+    /// Builds the field's pipelines for meshes in `formats` that aren't built: for each, the main pass's,
+    /// the scene prepass's where it is read and the casters' where shadows are on, each opaque and
+    /// alpha-tested. New shader sources drop the old ones first. Returns how many it built.
+    pub(crate) fn build_formats(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &Pipelines,
+        formats: &[PositionFormat],
+    ) -> u32 {
         if pipelines.field_generation() != self.gpu.generation {
             self.gpu.pipelines.clear();
             self.gpu.generation = pipelines.field_generation();
         }
-        let mut formats = [None; PositionFormat::ALL.len()];
-        for kind in &self.lists.kinds {
-            let format = meshes.records().get(kind.mesh.index()).and_then(|record| match record.streams {
-                MeshStreams::Slab { format, .. } => Some(format),
-                MeshStreams::Deformable(_) => None,
-            });
-            if let Some(format) = format.filter(|&format| !formats.contains(&Some(format))) {
-                formats[formats.iter().position(Option::is_none).expect("one a format")] = Some(format);
-            }
-        }
         let mut built = 0;
-        for format in formats.into_iter().flatten() {
-            for coverage in Coverage::DEPTH_WRITING {
-                let prepass = pipelines.reads_scene_prepass().then_some(FieldPiece::Prepass(coverage));
-                let caster = pipelines.casts_shadows().then_some(FieldPiece::Caster(coverage));
-                for piece in [Some(FieldPiece::Surface(coverage)), prepass, caster].into_iter().flatten() {
-                    if self.pipeline(format, piece).is_none() {
-                        let pipeline = pipelines.build_field(device, &self.gpu.layouts, format, piece);
-                        self.gpu.pipelines.push(((format, piece), pipeline));
-                        built += 1;
-                    }
+        for &format in formats {
+            for piece in pieces(pipelines) {
+                if self.pipeline(format, piece).is_none() {
+                    let pipeline = pipelines.build_field(device, &self.gpu.layouts, format, piece);
+                    self.gpu.pipelines.push(((format, piece), pipeline));
+                    built += 1;
                 }
             }
         }
         built
     }
 
-    fn pipeline(&self, format: PositionFormat, piece: FieldPiece) -> Option<&wgpu::RenderPipeline> {
-        self.gpu.pipelines.iter().find(|(key, _)| *key == (format, piece)).map(|(_, pipeline)| pipeline)
+    /// The position formats it has every pipeline for, as `pipelines` would build them: what a tier's
+    /// build builds for the new tier (M6 G2b).
+    pub(crate) fn built_formats(&self, pipelines: &Pipelines) -> Vec<PositionFormat> {
+        if pipelines.field_generation() != self.gpu.generation {
+            return Vec::new();
+        }
+        PositionFormat::ALL
+            .into_iter()
+            .filter(|&format| pieces(pipelines).all(|piece| self.pipeline(format, piece).is_some()))
+            .collect()
     }
 
-    /// Drops the pipelines, built for settings a tier change just replaced: the next frame builds
-    /// them again for the new.
-    pub(crate) fn forget_pipelines(&mut self) {
-        self.gpu.pipelines.clear();
+    /// A warm-up's step for the field's pipelines in `formats` it lacks (M6 G2b), off the frame's thread:
+    /// built from `pipelines` with `ambient`, the constants the mesh pipelines will have once the warm-up's
+    /// own step is taken in, if they change. `None` if it has them all.
+    pub(crate) fn warm(
+        &self,
+        device: &wgpu::Device,
+        pipelines: &Pipelines,
+        ambient: Option<&[(&'static str, f64)]>,
+        formats: &[PositionFormat],
+    ) -> Option<Step<WarmedField>> {
+        let builder = pipelines.for_field(ambient);
+        let held =
+            if builder.field_generation() == self.gpu.generation { &self.gpu.pipelines[..] } else { &[] };
+        let missing: Vec<(PositionFormat, FieldPiece)> = formats
+            .iter()
+            .flat_map(|&format| pieces(&builder).map(move |piece| (format, piece)))
+            .filter(|key| !held.iter().any(|(built, _)| built == key))
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let (device, layouts) = (device.clone(), self.gpu.layouts.clone());
+        Some(Box::new(move |_, cancel| {
+            let mut built = Vec::with_capacity(missing.len());
+            for (format, piece) in missing {
+                if cancel.is_set() {
+                    break;
+                }
+                built.push(((format, piece), builder.build_field(&device, &layouts, format, piece)));
+            }
+            WarmedField { generation: builder.field_generation(), built }
+        }))
+    }
+
+    /// Takes in what [`Self::warm`] built, if it was built for the pipelines' generation now; else it was
+    /// built for constants or sources since replaced, and what it lacks is built on first use.
+    pub(crate) fn adopt(&mut self, warmed: WarmedField, pipelines: &Pipelines) {
+        if warmed.generation != pipelines.field_generation() {
+            return;
+        }
+        if self.gpu.generation != warmed.generation {
+            self.gpu.pipelines.clear();
+            self.gpu.generation = warmed.generation;
+        }
+        for (key, pipeline) in warmed.built {
+            if self.pipeline(key.0, key.1).is_none() {
+                self.gpu.pipelines.push((key, pipeline));
+            }
+        }
+    }
+
+    /// Takes `next`'s pipelines, built for the tier a tier change swaps in (M6 G2b), with the generation
+    /// of the pipelines they were built from: the plants and buffers stay its own.
+    pub(crate) fn take_pipelines(&mut self, next: &mut Self) {
+        std::mem::swap(&mut self.gpu.pipelines, &mut next.gpu.pipelines);
+        std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
         self.gpu.group = None;
         self.gpu.bound = None;
+    }
+
+    fn pipeline(&self, format: PositionFormat, piece: FieldPiece) -> Option<&wgpu::RenderPipeline> {
+        self.gpu.pipelines.iter().find(|(key, _)| *key == (format, piece)).map(|(_, pipeline)| pipeline)
     }
 
     /// The pipelines built.

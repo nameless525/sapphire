@@ -1174,6 +1174,10 @@ pub(crate) struct Layouts {
     /// section wrote, read by the pass that unpacks them into the character prepass's targets (M6
     /// F4): group 0, binding [`CHARACTER_VALUES_BINDING`].
     pub character_depth: wgpu::BindGroupLayout,
+    /// The foliage field's group 2 (M6 G2a): foliage's material blocks and wind, the draw block, the runs and the
+    /// plants. Here, not the field's own, so a tier's renderer builds field pipelines the live field binds with
+    /// (M6 G2b).
+    pub field: wgpu::BindGroupLayout,
 }
 
 /// `prepass.wgsl`'s `character_values_written` (M6 F4): past frame.wgsl's group 0 bindings, on a layout
@@ -1204,6 +1208,7 @@ impl Layouts {
                     count: None,
                 }],
             ),
+            field: crate::foliage_field::group_layout(device),
         }
     }
 
@@ -3751,6 +3756,19 @@ impl Pipelines {
         self.field_generation
     }
 
+    /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `ambient`,
+    /// if given, as its ambient constants, and the field's generation [`Self::set_ambient_constants`] would
+    /// give, building nothing else again.
+    pub(crate) fn for_field(&self, ambient: Option<&[(&'static str, f64)]>) -> Self {
+        let mut copy = self.clone();
+        if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
+            copy.target.ambient = constants.to_vec();
+            copy.generation += 1;
+            copy.field_generation += 1;
+        }
+        copy
+    }
+
     /// A debug view's copy of the main pass's `pipeline` for meshes in `format`, which must have
     /// been prepared: the same shaders, constants, layout and vertex streams with `replay`'s
     /// state ([`Replay`], the `debug_view` module). Built on this thread, as a new variant's are.
@@ -3901,6 +3919,7 @@ pub(crate) enum FieldPiece {
 
 /// The field's pipeline layouts: its surfaces' and prepasses' (the world's frame group, the view,
 /// the field's group 2 and foliage's group 3) and its casters' (no group 0, as foliage's casters).
+#[derive(Clone)]
 pub(crate) struct FieldLayouts {
     pub surfaces: wgpu::PipelineLayout,
     pub casters: wgpu::PipelineLayout,

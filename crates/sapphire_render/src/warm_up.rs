@@ -59,6 +59,7 @@ use sapphire_rhi::wgpu;
 use crate::LOG_TARGET;
 use crate::ambient::AmbientPipelines;
 use crate::debug_draw::DebugDraw;
+use crate::foliage_field::WarmedField;
 use crate::pipeline_builds::PipelineInventory;
 use crate::pipelines::Pipelines;
 use crate::post::WarmedPost;
@@ -143,6 +144,7 @@ pub(crate) struct Warmed {
     pub debug_draw: Option<DebugDraw>,
     pub precipitation: Option<PrecipitationDraw>,
     pub terrain: Option<WarmedTerrain>,
+    pub field: Option<WarmedField>,
 }
 
 /// Terrain's pipelines as a warm-up built them (M6 W13a), and what they were built from: the shader sources'
@@ -167,6 +169,7 @@ enum Part {
     DebugDraw(Box<DebugDraw>),
     Precipitation(Box<PrecipitationDraw>),
     Terrain(Box<WarmedTerrain>),
+    Field(Box<WarmedField>),
 }
 
 /// A warm-up: each owner's step, for the sources the renderer builds from.
@@ -187,6 +190,7 @@ pub(crate) struct Job {
     pub debug_draw: Option<Step<DebugDraw>>,
     pub precipitation: Option<Step<PrecipitationDraw>>,
     pub terrain: Option<Step<WarmedTerrain>>,
+    pub field: Option<Step<WarmedField>>,
 }
 
 type PartStep = Box<dyn FnOnce(&ShaderSources, &Cancel) -> Part + Send>;
@@ -213,6 +217,7 @@ impl Job {
             debug_draw,
             precipitation,
             terrain,
+            field,
         } = self;
         let parts = [
             part(mesh, |built| Part::Mesh(Box::new(built))),
@@ -227,6 +232,7 @@ impl Job {
             part(debug_draw, |draw| Part::DebugDraw(Box::new(draw))),
             part(precipitation, |draw| Part::Precipitation(Box::new(draw))),
             part(terrain, |built| Part::Terrain(Box::new(built))),
+            part(field, |built| Part::Field(Box::new(built))),
         ];
         (sources, device, edited, parts.into_iter().flatten().collect())
     }
@@ -246,6 +252,7 @@ impl Job {
             self.debug_draw.is_some(),
             self.precipitation.is_some(),
             self.terrain.is_some(),
+            self.field.is_some(),
         ];
         has.into_iter().filter(|&has| has).count() as u32
     }
@@ -295,6 +302,7 @@ impl Job {
                 Part::DebugDraw(draw) => warmed.debug_draw = Some(*draw),
                 Part::Precipitation(draw) => warmed.precipitation = Some(*draw),
                 Part::Terrain(built) => warmed.terrain = Some(*built),
+                Part::Field(built) => warmed.field = Some(*built),
             }
         }
         Some(Ok(warmed))

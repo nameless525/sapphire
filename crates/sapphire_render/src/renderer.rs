@@ -3181,8 +3181,20 @@ impl Renderer {
             .collect();
         let reflection = keys.iter().any(|key| key.reflection);
         let (grid, probes) = (inventory.probe_grid, inventory.reflection_probes);
+        let ambient = (grid || probes).then(|| self.ambient.constants_expecting(grid, probes));
+        // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets.
+        let field = (inventory.foliage_field && self.settings.foliage_field.enabled)
+            .then(|| {
+                let foliage = |format| {
+                    keys.iter().any(|key| key.format == format && key.family == MaterialFamily::Foliage)
+                };
+                let formats: Vec<PositionFormat> =
+                    formats.iter().copied().filter(|&format| foliage(format)).collect();
+                self.field.warm(device, &self.pipelines, ambient.as_deref(), &formats)
+            })
+            .flatten();
         let mesh = MeshWarm {
-            ambient: (grid || probes).then(|| self.ambient.constants_expecting(grid, probes)),
+            ambient,
             fades: inventory.fades,
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
@@ -3253,6 +3265,7 @@ impl Renderer {
                     self.warm_terrain(ambient, fog_volumes)
                 })
                 .flatten(),
+            field,
         }
     }
 
@@ -3299,6 +3312,7 @@ impl Renderer {
             debug_draw,
             precipitation,
             terrain,
+            field,
         } = warmed;
         if let Some(pipelines) = water {
             self.water.adopt(pipelines, self.expected_fog_volumes(&inventory));
@@ -3339,6 +3353,10 @@ impl Renderer {
                 return self.restart_warm_up(request, inventory);
             }
             self.pipelines = pipelines;
+        }
+        // After the mesh set, whose generation it was built for (M6 G2b).
+        if let Some(field) = field {
+            self.field.adopt(field, &self.pipelines);
         }
         self.warm_in(&inventory);
         self.warm_ups.answer(request);
@@ -3447,6 +3465,17 @@ impl Renderer {
             }
             if inventory.terrain {
                 renderer.terrain_pipelines();
+            }
+            // What a warm-up's field step built is in by now; a failed one's is built here (M6 G2b).
+            if inventory.foliage_field && renderer.settings.foliage_field.enabled {
+                let formats: Vec<PositionFormat> = PositionFormat::ALL
+                    .into_iter()
+                    .filter(|&format| {
+                        let foliage = |key: &PipelineKey| key.family == MaterialFamily::Foliage;
+                        inventory.meshes.iter().any(|key| key.format == format && foliage(key))
+                    })
+                    .collect();
+                renderer.field.build_formats(&renderer.device, &renderer.pipelines, &formats);
             }
         });
         self.prewarmed_keys.extend(inventory.meshes.iter().copied());

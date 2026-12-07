@@ -233,7 +233,8 @@ impl Frame {
 
 /// A renderer and everything a test frame needs.
 struct Harness {
-    gpu: GpuContext,
+    /// Shared, as a tier change builds on it.
+    gpu: std::sync::Arc<GpuContext>,
     renderer: Renderer,
     graph: GraphExecutor,
     packets: FramePacketRing,
@@ -265,7 +266,7 @@ impl Harness {
             view_formats: &[],
         });
         Self {
-            gpu,
+            gpu: std::sync::Arc::new(gpu),
             renderer,
             graph: GraphExecutor::new(),
             packets: FramePacketRing::new(),
@@ -1258,4 +1259,84 @@ fn a_caster_past_the_first_cascade_sways_and_bends_but_does_not_flutter() {
     assert_eq!(shadow_pixels_differ(&a, &b), 0, "past the first cascade a field caster drops flutter");
     let (a, b) = swaying_card_shadow(40.0, sway, swaying, true);
     assert!(shadow_pixels_differ(&a, &b) > 20, "and keeps its sway");
+}
+
+/// A load that declares the field (M6 G2b, `PipelineInventory::foliage_field`) has built its pipelines for the
+/// foliage formats its keys name on the warm-up's threads, its `Field` step's, before a zone sets its kinds, so
+/// setting them builds nothing on the frame's thread; one that doesn't builds them there, each a first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_the_inventory_declares_is_built_before_its_kinds_are_set() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_render::PipelineInventory;
+    let key = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    let (mut warmed, mut on_frame) = ([0; 2], [0; 2]);
+    let mut field = 0;
+    for declared in [true, false] {
+        let mut harness = Harness::new(RenderSettings::default());
+        let inventory = PipelineInventory {
+            meshes: [key].into_iter().collect(),
+            foliage_field: declared,
+            ..PipelineInventory::default()
+        };
+        harness.renderer.prewarm(&inventory);
+        let pipelines = harness.renderer.stats().pipelines;
+        warmed[usize::from(declared)] = pipelines.warmed_off_frame;
+        // What the prewarm built on the frame's thread: `warm_in`'s fallback, had the warm-up's step been dropped.
+        on_frame[usize::from(declared)] = pipelines.prewarmed - pipelines.warmed_off_frame;
+        let plant = plant(&mut harness);
+        let before = harness.renderer.stats().pipelines.first_use_builds;
+        harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+        let built = harness.renderer.stats().pipelines.first_use_builds - before;
+        if declared {
+            assert_eq!(built, 0, "the inventory built the field's pipelines");
+            field = harness.renderer.stats().foliage_field.pipelines;
+        } else {
+            assert!(built > 0, "undeclared, the field builds on the frame's thread");
+        }
+    }
+    // Off the frame: the warm-up's step built and adopted every one, and its frame-thread fallback built none.
+    assert!(field > 0);
+    assert_eq!(warmed[1] - warmed[0], field, "the field's pipelines, each built on the warm-up's threads");
+    assert_eq!(
+        on_frame[1], on_frame[0],
+        "the field's step adopted, not dropped and built again on the thread"
+    );
+}
+
+/// A tier change builds the field's pipelines inside its own build, for the formats the live field held (M6 G2b),
+/// and keeps its plants: the new tier's first frame draws them and builds nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_builds_the_field_in_its_own_build_and_keeps_its_plants() {
+    let mut harness = Harness::new(RenderSettings::default());
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let plant = plant(&mut harness);
+    harness.renderer.set_field_kinds(&[FieldKind { mesh: plant, casts_shadows: true }]).expect("kinds");
+    let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
+    let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    assert!(harness.renderer.stats().foliage_field.draws > 0);
+    let settings = RenderSettings { msaa: Msaa::Off, ..*harness.renderer.settings() };
+    let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+    for _ in 0..600 {
+        if build.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    harness.renderer.take_tier(build, None).expect("taken");
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render();
+    let stats = harness.renderer.stats();
+    assert!(stats.foliage_field.draws > 0, "the plants stay: {:?}", stats.foliage_field);
+    assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
 }

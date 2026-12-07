@@ -271,6 +271,11 @@ pub struct PipelineInventory {
     /// the tier's fog-volume constants on, kept from then on, so that the first frame with volumes builds
     /// nothing. Undeclared, that frame builds them as first uses.
     pub fog_volumes: bool,
+    /// It places plants in the foliage field (M6 G2b, a zone with scatter): the field's pipelines, for each position
+    /// format a foliage key of [`Self::meshes`] draws in (the main pass's, the scene prepass's where it is read and
+    /// the casters' where shadows are on, each opaque and alpha-tested), so that setting the zone's kinds builds
+    /// nothing.
+    pub foliage_field: bool,
     /// Its characters may fade (M1 C7, `--fade` or the proximity fade): the alpha-tested variants of the anime
     /// character surfaces built by then and of [`Self::meshes`]' own, with their outlines, eyes through hair and
     /// the prepasses' masked pipelines, which a fading character's opaque draws move to.
@@ -286,8 +291,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes`, `storm`
-    /// and `debug`.
+    /// `ambient`, `precipitation` and `terrain` as a miss names them, and `fades`, `wet`, `fog-volumes`, `storm`,
+    /// `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -311,6 +316,7 @@ impl PipelineInventory {
             ("wet", self.wet_surfaces),
             ("fog-volumes", self.fog_volumes),
             ("storm", self.storm_sky),
+            ("foliage-field", self.foliage_field),
             (PipelineFamily::Debug.name(), self.debug_draw || !self.color_vision.is_empty()),
             (PipelineFamily::Precipitation.name(), self.precipitation),
         ];
@@ -347,6 +353,7 @@ impl PipelineInventory {
             "storm" => self.storm_sky = false,
             "precipitation" => self.precipitation = false,
             "fog-volumes" => self.fog_volumes = false,
+            "foliage-field" => self.foliage_field = false,
             "debug" => {
                 self.debug_draw = false;
                 self.color_vision.clear();
@@ -382,6 +389,7 @@ impl PipelineInventory {
             precipitation,
             terrain,
             fog_volumes,
+            foliage_field,
             fades,
             debug_draw,
             color_vision,
@@ -412,6 +420,7 @@ impl PipelineInventory {
         self.precipitation |= precipitation;
         self.terrain |= terrain;
         self.fog_volumes |= fog_volumes;
+        self.foliage_field |= foliage_field;
         self.fades |= fades;
         self.debug_draw |= debug_draw;
         for dichromacy in color_vision {

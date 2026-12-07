@@ -52,6 +52,8 @@ struct Held {
     fog_volumes: bool,
     /// The shader sources' generation ([`RenderStats::shader_rebuilds`](super::RenderStats)).
     shader_rebuilds: u32,
+    /// The position formats the foliage field has its pipelines for (M6 G2b).
+    field: Vec<sapphire_assets::mesh::PositionFormat>,
 }
 
 /// A renderer for another tier, building on the warm-up's threads ([`Renderer::build_tier`]).
@@ -191,6 +193,7 @@ impl Renderer {
             terrain: self.terrain.is_some(),
             fog_volumes: self.pipelines.fog_volumes(),
             shader_rebuilds: self.stats.shader_rebuilds,
+            field: self.field.built_formats(&self.pipelines),
         }
     }
 
@@ -229,9 +232,8 @@ impl Renderer {
         self.sky.share_default_material(&next.sky);
         // Made by the first frame that shows one again: they're a development build's.
         self.debug_views = None;
-        // The foliage field keeps its plants; its pipelines are built again for the new tier on the
-        // next frame (M6 G2a).
-        self.field.forget_pipelines();
+        // The foliage field keeps its plants and takes the pipelines built for the new tier (M6 G2b).
+        self.field.take_pipelines(&mut next.field);
         self.characters.set_capsule_ao(self.settings.ambient_occlusion.capsules);
         self.shadows.set_character_buffer(&self.device, self.characters.buffer());
         self.ambient.set_character_buffer(self.characters.buffer());
@@ -293,6 +295,10 @@ fn build(
     if held.terrain {
         // Kept for the take's terrain, which finds them built so.
         next.terrain_pipelines();
+    }
+    // The foliage field's, for the formats the live field has, against the layouts both share (M6 G2b).
+    if next.settings.foliage_field.enabled {
+        next.field.build_formats(&next.device, &next.pipelines, &held.field);
     }
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);

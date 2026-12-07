@@ -25,6 +25,7 @@ members = [
     "crates/sapphire_colliders",
     "crates/sapphire_synthetic_zone",
     "crates/sapphire_zone",
+    "crates/sapphire_scenario",
     "crates/sapphire_strings",
     "crates/sapphire_loc",
     "crates/sapphire_nav",
@@ -126,6 +127,7 @@ sapphire_tod = { path = "crates/sapphire_tod" }
 sapphire_colliders = { path = "crates/sapphire_colliders" }
 sapphire_synthetic_zone = { path = "crates/sapphire_synthetic_zone" }
 sapphire_zone = { path = "crates/sapphire_zone" }
+sapphire_scenario = { path = "crates/sapphire_scenario" }
 sapphire_strings = { path = "crates/sapphire_strings" }
 sapphire_loc = { path = "crates/sapphire_loc" }
 sapphire_nav = { path = "crates/sapphire_nav" }

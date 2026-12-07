@@ -5,7 +5,7 @@
 //! rather than in gameplay because a scenario whose kinds name a script plays with it bound ([`ALL`]).
 
 use sapphire_core::Name;
-use sapphire_gameplay::replay::{Player, Replay, find_scenario};
+use sapphire_gameplay::replay::{Player, Replay, ScenarioReads, find_scenario};
 use sapphire_gameplay::{ActorId, MoveSetId};
 use sapphire_script::scenarios::ALL;
 

@@ -52,7 +52,7 @@ flowchart TB
         rhi[sapphire_rhi]
         ecs[sapphire_ecs]
         look[sapphire_look]
-        data2["plain data: moves, colliders, zone, navmesh, timeline, dialogue, bytecode, strings"]
+        data2["plain data: moves, colliders, zone, scenario, navmesh, timeline, dialogue, bytecode, strings"]
     end
     subgraph L1["L1 platform and system"]
         platform["sapphire_platform (SDL3)"]

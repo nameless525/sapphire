@@ -30,7 +30,7 @@ use sapphire_timeline::{TimelineDocument, TimelineError};
 use sapphire_zone::{BuildZone, Zone, ZoneError};
 
 use super::cinematics::{Cinematic, cinematics_of};
-use super::document::{KindOfEnemy, KindOfPlayable, ScenarioDocument};
+use super::document::{KindOfEnemy, KindOfPlayable, ScenarioDocument, ScenarioReads, ScenarioSetUp};
 use super::play::RunStart;
 use crate::actions::{Buttons, Controls};
 use crate::actors::{ActorId, ActorRequests, ActorSpawn, ActorTable, SpawnError};
@@ -205,6 +205,13 @@ pub enum ScenarioError {
     ZoneLoad(#[from] ZoneLoadError),
 }
 
+/// A document's own check names the field as [`ScenarioError::Document`] does (M6 T21: the document's crate).
+impl From<sapphire_scenario::DocumentError> for ScenarioError {
+    fn from(error: sapphire_scenario::DocumentError) -> Self {
+        Self::Document { field: error.field, problem: error.problem }
+    }
+}
+
 /// A named starting world.
 #[derive(Clone, Copy, Debug)]
 pub struct Scenario {
@@ -330,7 +337,7 @@ impl Scenario {
     }
 
     /// The actors a run that meets every fighter its zone's encounters bring needs room for, its cast among
-    /// them: a document's [`ScenarioDocument::room_for_everyone`] (M3 G1c). `None` for a scenario of code.
+    /// them: a document's [`ScenarioReads::room_for_everyone`] (M3 G1c). `None` for a scenario of code.
     pub fn room_for_everyone(&self) -> Result<Option<usize>, ScenarioError> {
         self.document().map(|document| document.room_for_everyone(self.zones)).transpose()
     }

@@ -4,7 +4,7 @@ The entry point for anyone, agent or person, who lands in this repository. It's 
 
 ## What Sapphire is
 
-A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's over 600k lines of Rust (a third of them tests) in 62 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
+A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Waves and Zenless Zone Zero: zone-based levels, a three-character party, character action combat. It targets macOS, Windows, Linux, iOS and Android, all five first-class. It's over 600k lines of Rust (a third of them tests) in 63 crates, on Rust 1.99 (edition 2024, [rust-toolchain.toml](rust-toolchain.toml)), with SDL3 for the platform, wgpu for the GPU and `bevy_ecs` as the world database.
 
 - **Where it stands:** version **0.2.0** ([CHANGELOG.md](CHANGELOG.md)): milestones M0 to M5 are built: bring-up, the data path and the look, a combat slice, world and tools, ship readiness (0.1.0), and fidelity at scale (0.2.0, 2026-11-17). The game is one slice, the Lantern Ward, from the title to its boss, packaged for three stores. [docs/engine-spec.md §10](docs/engine-spec.md#10-milestones) has the milestones. M5 finished with its exit test 1 not met on Desktop-High, by 0.03 ms of GPU frame on one valid round, and the maintainer carried the rest to the next milestone ([docs/m5-plan.md](docs/m5-plan.md)'s status). What that milestone inherits is [docs/m6-handoff.md](docs/m6-handoff.md), and [docs/m6-plan.md](docs/m6-plan.md) is its plan, under way: performance and production (the editor, the content pipeline, the world's look, animation, audio, foliage, water, weather, environment effects and particles).
 - **Words:** say "anime-aesthetic" and "anime character shading", never "toon", in code, docs, comments and commit text. Proper names such as MToon are fine.
@@ -69,6 +69,7 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | L2 | `sapphire_serialize` | Data formats: RON documents, the rkyv cooked envelope, `AssetId` |
 | L2 | `sapphire_colliders` | Static collision as plain data |
 | L2 | `sapphire_zone` | Zones as plain data: cells, spawners, triggers, checkpoints, exits |
+| L2 | `sapphire_scenario` | Scenario documents as plain data, and their own checks |
 | L2 | `sapphire_navmesh` | A zone's walkable polygons as plain data |
 | L2 | `sapphire_timeline` | Timelines (cutscenes, cinematics) as plain data |
 | L2 | `sapphire_dialogue` | Dialogue graphs as plain data |

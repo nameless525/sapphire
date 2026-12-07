@@ -4586,6 +4586,7 @@ dependencies = [
  "sapphire_physics",
  "sapphire_reflect",
  "sapphire_save",
+ "sapphire_scenario",
  "sapphire_serialize",
  "sapphire_synthetic_zone",
  "sapphire_time",
@@ -4987,6 +4988,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "xxhash-rust",
+]
+
+[[package]]
+name = "sapphire_scenario"
+version = "0.2.0"
+dependencies = [
+ "bevy_reflect",
+ "sapphire_reflect",
+ "sapphire_serialize",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

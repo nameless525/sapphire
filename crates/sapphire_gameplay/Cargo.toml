@@ -29,6 +29,8 @@ sapphire_colliders.workspace = true
 # The collision world characters move in, and that hit queries sweep through.
 sapphire_physics.workspace = true
 sapphire_reflect.workspace = true
+# Scenario documents, plain data the pipeline reads too (M6 T21).
+sapphire_scenario.workspace = true
 sapphire_serialize.workspace = true
 sapphire_time.workspace = true
 # What a timeline does to the simulation: its time scale and gameplay events.

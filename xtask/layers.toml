@@ -46,6 +46,10 @@ sapphire_colliders = { kind = "runtime", layer = 2 }
 # Zones as plain data: the document and the cooked format, which the cooker writes and the simulation
 # and the world read (M3 W1): no renderer, world or physics, so all three can link it.
 sapphire_zone = { kind = "runtime", layer = 2 }
+# Scenarios as plain data: the `.scenario.ron` document and the checks that need nothing outside it,
+# which the simulation sets up from and the editor and the pipeline read (M6 T21): no physics, so
+# the content tool can link it.
+sapphire_scenario = { kind = "runtime", layer = 2 }
 # Localized strings as plain data, the cooked table, beneath the asset server and the cooker, which
 # read it with no ICU (M3 V2).
 sapphire_strings = { kind = "runtime", layer = 2 }
@@ -219,6 +223,8 @@ edges = [
     # Cooked zones are named and versioned the same way, and packs store them.
     ["sapphire_zone", "sapphire_serialize"],
     ["sapphire_zone", "sapphire_reflect"],
+    # Scenario documents are named and versioned the same way.
+    ["sapphire_scenario", "sapphire_reflect"],
     ["sapphire_assets", "sapphire_zone"],
     ["sapphire_assets", "sapphire_navmesh"],
     # Cooked timelines are named and versioned the same way, and packs store them.
@@ -270,7 +276,7 @@ edges = [
 # `runners` are the tools that run those crates in a job of their own: the same tree rule, with no
 # clippy.toml, since they read files and print, and no result goes through them.
 [simulation]
-crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_script", "sapphire_timeline", "sapphire_zone"]
+crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_scenario", "sapphire_script", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
     # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).

@@ -1,7 +1,8 @@
 //! What the stage needs of a scenario that stands in a zone of its own (M3 Q3, C2): which zone, where its two
 //! fighters stand, and the colliders its simulation stands on. Its document says all of it
-//! (`ScenarioDocument::stands_in_zone`).
+//! (`ScenarioSetUp::stands_in_zone`).
 
+use super::document::ScenarioSetUp;
 use super::scenario::ScenarioError;
 use super::{SCENARIOS, Scenario, find_scenario};
 use crate::arena::ArenaSpawns;

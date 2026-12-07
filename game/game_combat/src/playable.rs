@@ -18,6 +18,7 @@
 
 use sapphire_assets::AssetId;
 use sapphire_gameplay::PARTY_SLOTS;
+use sapphire_gameplay::replay::ScenarioReads;
 use sapphire_stage::{Content, PlayableLook};
 
 /// The heroine as a playable kind, by her document's sidecar ID: the kind a fight's player is when its

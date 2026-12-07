@@ -1143,6 +1143,7 @@ pub struct FramePacket {
 | `sapphire_debug` | L3 | Debug draw, stats, dev console, inspector (dev only) | `egui`, `egui-wgpu` | M1 |
 | `sapphire_hot_reload` | dev only | Desktop hot reload: watches packs, WGSL sources and documents (dev only) | `notify` | M1 |
 | `sapphire_zone` | L2 | Zones as plain cooked data: cells, spawners, triggers, splines; a prefab is gone by the cook. The cooker, the simulation and the world all link it. | `rkyv` | M3 |
+| `sapphire_scenario` | L2 | Scenario documents (`.scenario.ron`) as plain data and the checks that need nothing outside one. Gameplay re-exports them and sets simulations up from them; the editor's document set and so the pipeline read them with no physics (M6 T21, §5.28). | `serde`, `bevy_reflect` | M6 |
 | `sapphire_timeline` | L2 | Timelines as plain cooked data, split into what the simulation runs and what only shows. The cooker, the simulation and the sequencer all link it. | `rkyv` | M3 |
 | `sapphire_dialogue` | L2 | Dialogue graphs as plain cooked data: lines by key, choices, branches on conditions over story flags, and the effects that set them; the flag registry; the walk a panel drives. The cooker, the simulation and the script host all link it. | `rkyv` | M3 |
 | `sapphire_world` | L4 | Time of day; streaming and activating a zone's cells, transitions | — | M1 (time of day), M3 |

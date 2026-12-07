@@ -17,6 +17,11 @@
 //! )
 //! ```
 //!
+//! **The document's own crate** (M6 T21): [`ScenarioDocument`], its cast and party and the checks that need nothing
+//! outside it are `sapphire_scenario`'s, re-exported here, so the editor's document set and the content tool read
+//! scenarios with no physics. What needs this build or a simulation stays here: [`ScenarioReads`] (whose
+//! [`ScenarioReads::check_held`] adds the shelf's cooks to the document's own check) and how a simulation is set up.
+//!
 //! **To add one,** write the document. `build.rs` compiles in each of them and all they name, so a replay
 //! needs no assets and a headless runner on any OS has them, and no Rust changes. A replay records a scenario's
 //! name, and its `tables_hash` holds what that name meant: a moved spawner or a saved encounter says so rather
@@ -39,7 +44,7 @@
 //! **Who a player draws as** (M5 C8): a cast member's `playable` names a playable kind by its file's name,
 //! before `.playable.ron`, as `moves` names a kind; `build.rs` compiles in every one under `content/`. The kind
 //! has to play the member's set, and a kind of enemy draws as itself, so it names none. The simulation never
-//! reads it ([`ScenarioDocument::playable_kinds`]); a game draws a member that names none as its default kind.
+//! reads it ([`ScenarioReads::playable_kinds`]); a game draws a member that names none as its default kind.
 //!
 //! **Where someone stands:** `at` is one of the zone's spawners or checkpoints, in a scenario that has a
 //! zone, and otherwise one of the arena's spawn points (`player`, `enemy`, `crowd_0`...).
@@ -60,7 +65,7 @@
 //! a game's flow or a replay's commands can start, each loaded in its list's order, so the first is timeline 0
 //! and dialogue 0: the timelines before the cinematics the sets' moves name (`super::cinematics`), so those
 //! come after them.
-//! [`ScenarioDocument::timelines_by_id`] and [`ScenarioDocument::dialogues_by_id`] say which is which by the
+//! [`ScenarioReads::timelines_by_id`] and [`ScenarioReads::dialogues_by_id`] say which is which by the
 //! documents' IDs, which is how a flow names them. A dialogue's conditions are checked as its cook checks them,
 //! by the pipeline: the simulation loads only its effects, cooked against the registry `flags` names.
 //!
@@ -79,18 +84,15 @@
 //! the builder says whether it needs any, since a zone with no fight, such as the traversal course (M6 A14),
 //! takes none.
 
-use bevy_reflect::Reflect;
 use sapphire_colliders::{ColliderDocument, ColliderSet};
 use sapphire_dialogue::{DialogueDocument, FlagRegistry};
 use sapphire_math::Vec3;
 use sapphire_moves::{EnemyDocument, MoveSet, MoveSetDocument, MoveSetError, PlayableDocument};
 use sapphire_physics::PhysicsWorld;
-use sapphire_reflect::Versioned;
 use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_timeline::TimelineDocument;
 use sapphire_zone::{BuiltZone, CookedWaterSurface, EncounterDocument, Zone, ZoneDocument, ZonePresentation};
-use serde::{Deserialize, Serialize};
 
 use super::play::RunStart;
 use super::scenario::{ScenarioError, ZoneBuilders};
@@ -109,114 +111,7 @@ use crate::timeline::TimelineId;
 
 include!(concat!(env!("OUT_DIR"), "/scenario_documents.rs"));
 
-/// A scenario document (see the [module docs](self)).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
-#[type_path = "sapphire::gameplay"]
-#[serde(deny_unknown_fields)]
-pub struct ScenarioDocument {
-    /// A line on what it holds, for listings.
-    pub about: String,
-    /// What a new recording seeds with. A replay keeps its own.
-    #[serde(default = "default_seed")]
-    pub seed: u64,
-    /// The pool a new recording makes.
-    pub max_actors: u32,
-    /// Its collision world: a `.colliders.ron`, from the repository's root. If its zone names colliders, these
-    /// must be those. A scenario on a zone code builds names none: the zone brings its own.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub colliders: String,
-    /// A `.zone.ron`, from the repository's root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone: Option<String>,
-    /// A zone code builds rather than a document (M5 B5), by the name its builder goes by: see the [module
-    /// docs](self). It brings its own colliders, encounters and navmesh, so the scenario names no `colliders`,
-    /// `zone`, `encounters` or `cleared`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub built: Option<String>,
-    /// The `.encounter.ron`s the zone lists, from the repository's root.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub encounters: Vec<String>,
-    /// Those of `encounters` fought before it starts, as a save says (see the [module docs](self)).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cleared: Vec<String>,
-    /// The documents its move sets come from, from the repository's root, in the order they're added.
-    pub moves: Vec<String>,
-    /// Its kinds of enemy: `.enemy.ron`s, from the repository's root, each on one of `moves`. Those its
-    /// zone's encounters spawn needn't be here (see the [module docs](self)).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub enemies: Vec<String>,
-    /// Who stands there at the start, in spawn order.
-    pub cast: Vec<CastMember>,
-    /// Makes some of the cast a party.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub party: Option<CastParty>,
-    /// Each of the cast aims its warps at the next, round the ring.
-    #[serde(default)]
-    pub warps_round: bool,
-    /// The zones a trip can go to (M3 W4, G1), `.zone.ron`s from the repository's root, each put on the shelf in
-    /// this order: see the [module docs](self).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shelf: Vec<String>,
-    /// The timelines a run can play, `.timeline.ron`s from the repository's root, loaded first and in this
-    /// order (M3 G1): see the [module docs](self).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub timelines: Vec<String>,
-    /// The dialogues a run can open, `.dialogue.ron`s from the repository's root, loaded in this order (M3 G1).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dialogues: Vec<String>,
-    /// The flag registry `dialogues` cook against, a `.ron` from the repository's root: the game's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flags: Option<String>,
-}
-
-fn default_seed() -> u64 {
-    7
-}
-
-impl Versioned for ScenarioDocument {
-    /// 1: M3 B2.
-    const VERSION: u32 = 1;
-}
-
-/// Someone a scenario starts with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
-#[type_path = "sapphire::gameplay"]
-#[serde(deny_unknown_fields)]
-pub struct CastMember {
-    /// A kind's name, a set of moves' or a kind of enemy's: see the [module docs](self).
-    pub moves: String,
-    /// Where they stand: see the [module docs](self).
-    pub at: String,
-    /// Their side. 0, the default, is against everyone.
-    #[serde(default)]
-    pub faction: u8,
-    /// They choose a target as a player does, and a zone's triggers watch them.
-    #[serde(default)]
-    pub soft_lock: bool,
-    /// They think for themselves, as a kind of enemy.
-    #[serde(default)]
-    pub brain: bool,
-    /// A jump from standing waits out its preparation (`Simulation::prepare_standing_jump`), as the arena's
-    /// player's does.
-    #[serde(default)]
-    pub standing_jump: bool,
-    /// The playable kind they draw as (M5 C8): its `.playable.ron`'s name, before that suffix, which has to
-    /// play `moves`. Left out, a game draws them as its own default kind. Presentation: no step reads it or
-    /// anything its document holds, and no checksum holds it (a body a fight binds takes its numbers from the
-    /// fight's own code, M5 Z3).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playable: Option<String>,
-}
-
-/// The cast's party, by places in the cast, the first on the field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
-#[type_path = "sapphire::gameplay"]
-#[serde(deny_unknown_fields)]
-pub struct CastParty {
-    pub members: Vec<usize>,
-    pub swap_cooldown: u32,
-    pub rest: u32,
-}
+pub use sapphire_scenario::{CastMember, CastParty, DocumentError, ScenarioDocument};
 
 /// `document`, as this build holds it.
 fn named(document: &str) -> Result<&'static str, ScenarioError> {
@@ -347,13 +242,13 @@ pub struct DocumentScript {
 
 /// What a scenario plays: its `moves` and `enemies`, then what its zone's encounters spawn that those don't
 /// say (see the [module docs](self)). Paths from the repository's root.
-struct Roster<'a> {
+pub(crate) struct Roster<'a> {
     moves: Vec<&'a str>,
     enemies: Vec<&'a str>,
 }
 
 impl Roster<'_> {
-    /// Where each of its kinds of enemy goes, in a simulation [`ScenarioDocument::set_up_from`] makes: on the set
+    /// Where each of its kinds of enemy goes, in a simulation `ScenarioSetUp::set_up_from` makes: on the set
     /// its moves have, the first kind on them, or on a copy added after everything before it.
     fn planned(&self) -> Result<Vec<PlannedEnemy>, ScenarioError> {
         let mut taken = vec![false; self.moves.len()];
@@ -396,7 +291,7 @@ fn moves_with_id(id: AssetId) -> Result<Option<&'static str>, ScenarioError> {
     Ok(None)
 }
 
-/// One of a scenario's `enemies`, read, and where [`ScenarioDocument::set_up_from`] puts it.
+/// One of a scenario's `enemies`, read, and where `ScenarioSetUp::set_up_from` puts it.
 struct PlannedEnemy {
     document: EnemyDocument,
     /// Its moves' place in `moves`.
@@ -413,10 +308,7 @@ const fn side_of(number: u8) -> Option<Faction> {
 }
 
 /// A kind's name, from its document's path: see the [module docs](self).
-pub(super) fn kind_of(document: &str) -> &str {
-    let file = super::scenario::document_file_name(document);
-    file.strip_suffix(".moves.ron").or_else(|| file.strip_suffix(".enemy.ron")).unwrap_or(file)
-}
+pub(super) use sapphire_scenario::kind_of;
 
 /// The set of moves named `kind`, if this build holds it cooked: a cook bakes tables from clips, which takes
 /// the pipeline, and nothing that runs a replay links that, so the simulation keeps `baked/<kind>.smoves`.
@@ -445,89 +337,64 @@ pub(super) fn read_all() -> Vec<(&'static str, ScenarioDocument)> {
         .map(|(name, text)| {
             let document: ScenarioDocument = sapphire_serialize::from_ron(text)
                 .unwrap_or_else(|error| panic!("content/scenarios/{name}.scenario.ron: {error}"));
-            document.check().unwrap_or_else(|error| panic!("content/scenarios/{name}.scenario.ron: {error}"));
+            document
+                .check_held()
+                .unwrap_or_else(|error| panic!("content/scenarios/{name}.scenario.ron: {error}"));
             (*name, document)
         })
         .collect()
 }
 
-impl ScenarioDocument {
-    /// Checks everything that needs nothing outside the document, naming the field.
-    pub fn check(&self) -> Result<(), ScenarioError> {
-        if self.about.is_empty() {
-            return Err(invalid("about", "say what it holds"));
-        }
-        if self.max_actors == 0 {
-            return Err(invalid("max_actors", "there's nobody for it to hold"));
-        }
-        if self.moves.is_empty() {
-            return Err(invalid("moves", "a fight has moves"));
-        }
-        if self.cast.is_empty() {
-            return Err(invalid("cast", "input has to have someone to drive"));
-        }
-        match (&self.built, self.colliders.is_empty()) {
-            (Some(_), false) => return Err(invalid("colliders", "a zone code builds brings its own")),
-            (None, true) => {
-                return Err(invalid(
-                    "colliders",
-                    "a fight stands on a `.colliders.ron`, or on a zone code builds",
-                ));
-            }
-            _ => {}
-        }
-        if self.built.is_some()
-            && (self.zone.is_some() || !self.encounters.is_empty() || !self.cleared.is_empty())
-        {
-            let problem = "a zone code builds is the scenario's zone, with its own encounters: name no `zone`, \
-                           `encounters` or `cleared`";
-            return Err(invalid("built", problem));
-        }
-        if self.zone.is_none() && !self.encounters.is_empty() {
-            return Err(invalid("encounters", "an encounter stands in a zone, and this has none"));
-        }
-        for (index, path) in self.cleared.iter().enumerate() {
-            if !self.encounters.contains(path) {
-                return Err(invalid(format!("cleared[{index}]"), "that isn't one of `encounters`"));
-            }
-        }
-        for (index, member) in self.cast.iter().enumerate() {
-            let is_enemy = self.enemies.iter().any(|path| kind_of(path) == member.moves);
-            if !is_enemy && !self.moves.iter().any(|path| kind_of(path) == member.moves) {
-                let problem = format!("`{}` isn't one of `moves` or `enemies`", member.moves);
-                return Err(invalid(format!("cast[{index}].moves"), problem));
-            }
-            if member.brain && !is_enemy {
-                let problem = format!("`{}` isn't one of `enemies`, so it has no brain", member.moves);
-                return Err(invalid(format!("cast[{index}].brain"), problem));
-            }
-            if side_of(member.faction).is_none() {
-                return Err(invalid(format!("cast[{index}].faction"), "that's no side"));
-            }
-        }
-        if !self.shelf.is_empty() && self.zone.is_none() && self.built.is_none() {
-            return Err(invalid("shelf", "a trip goes from a zone, and this has none"));
-        }
-        for (index, path) in self.shelf.iter().enumerate() {
-            baked_zone(path).map_err(|problem| invalid(format!("shelf[{index}]"), problem))?;
-        }
-        if !self.dialogues.is_empty() && self.flags.is_none() {
-            return Err(invalid("flags", "its dialogues cook against a flag registry, and it names none"));
-        }
-        if let Some(party) = &self.party {
-            for (index, &member) in party.members.iter().enumerate() {
-                if member >= self.cast.len() {
-                    return Err(invalid(format!("party.members[{index}]"), "there's nobody at that place"));
-                }
-            }
-        }
-        Ok(())
-    }
+/// What gameplay reads of a scenario's document beyond its own fields (see the [module docs](self)): the
+/// document is `sapphire_scenario`'s, so the pipeline can read it without linking physics (M6 T21), and
+/// what needs this build's documents or a simulation is here.
+pub trait ScenarioReads {
+    /// [`ScenarioDocument::check`], then what needs this build: each zone `shelf` names has a copy of its cook
+    /// here.
+    fn check_held(&self) -> Result<(), ScenarioError>;
 
     /// Each of its kinds of enemy, by its sidecar's ID, the set its fighters play in a simulation this
     /// sets up, and its name's key: what draws them is that kind's look, which a stage reads from its cooked
     /// document (M3 B3b), and what a HUD calls them is its name (M4 X2). The simulation never reads either.
-    pub fn kinds_of_enemy(&self) -> Result<Vec<KindOfEnemy>, ScenarioError> {
+    fn kinds_of_enemy(&self) -> Result<Vec<KindOfEnemy>, ScenarioError>;
+
+    /// The playable kind each of its cast draws as, in cast order (M5 C8): `None` for one that names none,
+    /// whom a game draws as its default kind. Each named kind is one this build holds, playing the set its member
+    /// does. Presentation, as [`Self::kinds_of_enemy`] is: the simulation never reads it.
+    fn playable_kinds(&self) -> Result<Vec<Option<KindOfPlayable>>, ScenarioError>;
+
+    /// Each of its timelines, by its sidecar's ID, and the timeline it is in a simulation this sets up: what a
+    /// game's flow plays by ID (M3 G1).
+    fn timelines_by_id(&self) -> Result<Vec<(AssetId, TimelineId)>, ScenarioError>;
+
+    /// Each of its dialogues, by its sidecar's ID, and the dialogue it is in a simulation this sets up: what a
+    /// game's flow opens by ID (M3 G1).
+    fn dialogues_by_id(&self) -> Result<Vec<(AssetId, DialogueId)>, ScenarioError>;
+
+    /// The script each of its kinds of enemy names, kind by kind in the order of `enemies` and then those
+    /// its zone brings, with the set that kind plays: what a fight on it binds, each for its own kind's
+    /// fighters. Two kinds that name one file have it twice, a set each.
+    fn scripts(&self) -> Result<Vec<DocumentScript>, ScenarioError>;
+
+    /// The actors a run needs room for to meet every fighter its zone's encounters bring, those it starts
+    /// with `cleared` aside, and its cast (M3 G1c). A fallen fighter keeps its place in the pool, so a pool
+    /// smaller than this refuses the last arrivals of a run that walks the whole zone, and an encounter whose
+    /// last wave came to nobody is cleared without a fight: the ward's run held 12 for 15, and its flow won
+    /// with no boss. A scenario of one room can hold less, since the rest never start.
+    /// A built zone's encounters are what its builder in `zones` makes.
+    fn room_for_everyone(&self, zones: ZoneBuilders) -> Result<usize, ScenarioError>;
+}
+
+impl ScenarioReads for ScenarioDocument {
+    fn check_held(&self) -> Result<(), ScenarioError> {
+        self.check()?;
+        for (index, path) in self.shelf.iter().enumerate() {
+            baked_zone(path).map_err(|problem| invalid(format!("shelf[{index}]"), problem))?;
+        }
+        Ok(())
+    }
+
+    fn kinds_of_enemy(&self) -> Result<Vec<KindOfEnemy>, ScenarioError> {
         let roster = self.roster()?;
         let planned = roster.planned()?;
         let kinds = roster.enemies.iter().zip(planned).map(|(path, plan)| {
@@ -537,10 +404,7 @@ impl ScenarioDocument {
         kinds.collect()
     }
 
-    /// The playable kind each of its cast draws as, in cast order (M5 C8): `None` for one that names none,
-    /// whom a game draws as its default kind. Each named kind is one this build holds, playing the set its member
-    /// does. Presentation, as [`Self::kinds_of_enemy`] is: the simulation never reads it.
-    pub fn playable_kinds(&self) -> Result<Vec<Option<KindOfPlayable>>, ScenarioError> {
+    fn playable_kinds(&self) -> Result<Vec<Option<KindOfPlayable>>, ScenarioError> {
         let kinds = self.cast.iter().enumerate().map(|(index, member)| {
             let Some(name) = &member.playable else { return Ok(None) };
             let field = format!("cast[{index}].playable");
@@ -562,9 +426,7 @@ impl ScenarioDocument {
         kinds.collect()
     }
 
-    /// Each of its timelines, by its sidecar's ID, and the timeline it is in a simulation this sets up: what a
-    /// game's flow plays by ID (M3 G1).
-    pub fn timelines_by_id(&self) -> Result<Vec<(AssetId, TimelineId)>, ScenarioError> {
+    fn timelines_by_id(&self) -> Result<Vec<(AssetId, TimelineId)>, ScenarioError> {
         let ids = self.timelines.iter().enumerate().map(|(place, path)| {
             let place = u32::try_from(place).map_err(|_| invalid("timelines", "too many"))?;
             Ok((id_of(path)?, TimelineId::from_raw(place)))
@@ -572,9 +434,7 @@ impl ScenarioDocument {
         ids.collect()
     }
 
-    /// Each of its dialogues, by its sidecar's ID, and the dialogue it is in a simulation this sets up: what a
-    /// game's flow opens by ID (M3 G1).
-    pub fn dialogues_by_id(&self) -> Result<Vec<(AssetId, DialogueId)>, ScenarioError> {
+    fn dialogues_by_id(&self) -> Result<Vec<(AssetId, DialogueId)>, ScenarioError> {
         let ids = self.dialogues.iter().enumerate().map(|(place, path)| {
             let place = u16::try_from(place).map_err(|_| invalid("dialogues", "too many"))?;
             Ok((id_of(path)?, DialogueId::from_raw(place)))
@@ -582,8 +442,109 @@ impl ScenarioDocument {
         ids.collect()
     }
 
+    fn scripts(&self) -> Result<Vec<DocumentScript>, ScenarioError> {
+        let roster = self.roster()?;
+        let mut scripts: Vec<DocumentScript> = Vec::new();
+        for (path, plan) in roster.enemies.iter().zip(roster.planned()?) {
+            let Some(id) = plan.document.script else { continue };
+            let found = NAMED_DOCUMENTS
+                .iter()
+                .find(|(named, _)| named.ends_with(".luau") && id_of(named).ok() == Some(id));
+            let (named, source) = found.ok_or_else(|| {
+                invalid(format!("enemies: {path}"), format!("this build holds no script {id}"))
+            })?;
+            let file = super::scenario::document_file_name(named);
+            let set = crate::moves::MoveSetId(plan.set);
+            scripts.push(DocumentScript { set, path: named, file, source });
+        }
+        Ok(scripts)
+    }
+
+    fn room_for_everyone(&self, zones: ZoneBuilders) -> Result<usize, ScenarioError> {
+        let mut room = self.cast.len();
+        let spawns = |encounter: &EncounterDocument| {
+            encounter.waves.iter().map(|wave| wave.spawners.len()).sum::<usize>()
+        };
+        if let Some(built) = self.built_zone(zones)? {
+            room += built.encounters.iter().map(|(_, encounter)| spawns(encounter)).sum::<usize>();
+        }
+        for path in self.encounters.iter().filter(|path| !self.cleared.contains(path)) {
+            room += spawns(&EncounterDocument::from_ron(named(path)?)?);
+        }
+        Ok(room)
+    }
+}
+
+/// How gameplay sets a simulation up from a scenario's document, and what it reads to: [`ScenarioReads`]'
+/// half no other crate calls.
+pub(crate) trait ScenarioSetUp {
     /// Loads its timelines, then its dialogues' effects, each in its list's order: so each has the ID its place
-    /// says ([`Self::timelines_by_id`], [`Self::dialogues_by_id`]), which this holds it to.
+    /// says ([`ScenarioReads::timelines_by_id`], [`ScenarioReads::dialogues_by_id`]), which this holds it to.
+    fn load_timelines_and_dialogues(&self, sim: &mut Simulation) -> Result<(), ScenarioError>;
+
+    /// The document each of its move sets is loaded from, in set order: `moves` and those its zone's kinds
+    /// bring, then the one each copy for a second kind on the same moves is, so a live edit of a document
+    /// reaches every set it plays.
+    fn set_documents(&self) -> Result<Vec<&str>, ScenarioError>;
+
+    /// What it plays: `moves` and `enemies`, then each kind its zone's encounters spawn that those don't
+    /// say, and that kind's moves if they're not there yet (see the [module docs](self)). A spawner of a
+    /// name this build holds no kind of is left for giving the zone to refuse, by the spawner's name.
+    fn roster(&self) -> Result<Roster<'_>, ScenarioError>;
+
+    /// Where the stage stands it, if it stands in a zone of its own (M3 C2): one it names, on colliders that
+    /// aren't the arena's, since a fight on the arena's colliders stands on the town's square whatever zone
+    /// it names.
+    fn stands_in_zone(&self) -> Option<&str>;
+
+    /// The name the app's content finds the zone it stands in by, if it stands in one: a document zone's stem,
+    /// or a built zone's name, which is its pack's stem too.
+    fn zone_name(&self) -> Option<&str>;
+
+    /// What the builder of the zone it names in `built` makes, from `zones`, its encounters spawning the kinds of
+    /// enemy it lists; `None` for a scenario on no built zone.
+    fn built_zone(&self, zones: ZoneBuilders) -> Result<Option<BuiltZone>, ScenarioError>;
+
+    /// Its zone as the simulation reads it, with the collider set it stands on and the encounters the zone lists,
+    /// cooked: its document's, or what its builder in `zones` makes. `None` for no zone, with the colliders alone.
+    fn zone_with_ground(&self, zones: ZoneBuilders) -> Result<ZoneWithGround, ScenarioError>;
+
+    /// What the stage needs of it to stand it in its zone (see [`Self::stands_in_zone`]): the player at the
+    /// first of the cast who chooses a target as a player does, and as its other fighter whoever of the rest of
+    /// the cast or its encounters' spawners stands nearest, then the next six for its crowd, which are only
+    /// where the stage checks for ground. The simulation says where everyone is from its first step.
+    fn zone_fight(&'static self, zones: ZoneBuilders) -> Result<super::ZoneFight, ScenarioError>;
+
+    /// What a new recording of it starts from.
+    fn config(&self) -> SimConfig;
+
+    /// Makes a world of it, the same way every run, and returns who input drives: the cast, without a
+    /// party's members past the first. A scenario sets one up through [`Self::set_up_from`].
+    #[cfg(test)]
+    fn set_up(&self, sim: &mut Simulation, zones: ZoneBuilders) -> Result<Vec<ActorId>, ScenarioError>;
+
+    /// Makes a world of it, the same way every run, and returns who input drives, as a scenario sets one
+    /// up; from a save's place in its zone (M3 G1) rather than its own `cast[0].at` and `cleared`, if
+    /// `start` has one: the first of the cast stands at its checkpoint, or the zone's spawner
+    /// for none, and its encounters stay cleared. One with no zone refuses a place in one. A zone it names
+    /// in `built` is what its builder in `zones` makes.
+    fn set_up_from(
+        &self,
+        sim: &mut Simulation,
+        run: &RunStart,
+        zones: ZoneBuilders,
+    ) -> Result<Vec<ActorId>, ScenarioError>;
+
+    /// Starts the zone as a save would, if the first of the cast stands at a checkpoint or anything's been
+    /// cleared, and says where the first of the cast stands then.
+    fn start_zone(
+        &self,
+        sim: &mut Simulation,
+        document: &ZoneDocument,
+    ) -> Result<Option<Place>, ScenarioError>;
+}
+
+impl ScenarioSetUp for ScenarioDocument {
     fn load_timelines_and_dialogues(&self, sim: &mut Simulation) -> Result<(), ScenarioError> {
         for ((_, id), path) in self.timelines_by_id()?.into_iter().zip(&self.timelines) {
             let timeline = TimelineDocument::from_ron(named(path)?)?.cook()?;
@@ -607,40 +568,13 @@ impl ScenarioDocument {
         Ok(())
     }
 
-    /// The document each of its move sets is loaded from, in set order: `moves` and those its zone's kinds
-    /// bring, then the one each copy for a second kind on the same moves is, so a live edit of a document
-    /// reaches every set it plays.
-    pub(super) fn set_documents(&self) -> Result<Vec<&str>, ScenarioError> {
+    fn set_documents(&self) -> Result<Vec<&str>, ScenarioError> {
         let roster = self.roster()?;
         let copies = roster.planned()?.into_iter().filter(|plan| plan.again);
         let copies: Vec<&str> = copies.map(|plan| roster.moves[plan.moves]).collect();
         Ok(roster.moves.iter().copied().chain(copies).collect())
     }
 
-    /// The script each of its kinds of enemy names, kind by kind in the order of `enemies` and then those
-    /// its zone brings, with the set that kind plays: what a fight on it binds, each for its own kind's
-    /// fighters. Two kinds that name one file have it twice, a set each.
-    pub fn scripts(&self) -> Result<Vec<DocumentScript>, ScenarioError> {
-        let roster = self.roster()?;
-        let mut scripts: Vec<DocumentScript> = Vec::new();
-        for (path, plan) in roster.enemies.iter().zip(roster.planned()?) {
-            let Some(id) = plan.document.script else { continue };
-            let found = NAMED_DOCUMENTS
-                .iter()
-                .find(|(named, _)| named.ends_with(".luau") && id_of(named).ok() == Some(id));
-            let (named, source) = found.ok_or_else(|| {
-                invalid(format!("enemies: {path}"), format!("this build holds no script {id}"))
-            })?;
-            let file = super::scenario::document_file_name(named);
-            let set = crate::moves::MoveSetId(plan.set);
-            scripts.push(DocumentScript { set, path: named, file, source });
-        }
-        Ok(scripts)
-    }
-
-    /// What it plays: `moves` and `enemies`, then each kind its zone's encounters spawn that those don't
-    /// say, and that kind's moves if they're not there yet (see the [module docs](self)). A spawner of a
-    /// name this build holds no kind of is left for giving the zone to refuse, by the spawner's name.
     fn roster(&self) -> Result<Roster<'_>, ScenarioError> {
         let mut moves: Vec<&str> = self.moves.iter().map(String::as_str).collect();
         let mut enemies: Vec<&str> = self.enemies.iter().map(String::as_str).collect();
@@ -674,25 +608,18 @@ impl ScenarioDocument {
         Ok(Roster { moves, enemies })
     }
 
-    /// Where the stage stands it, if it stands in a zone of its own (M3 C2): one it names, on colliders that
-    /// aren't the arena's, since a fight on the arena's colliders stands on the town's square whatever zone
-    /// it names.
-    pub(super) fn stands_in_zone(&self) -> Option<&str> {
+    fn stands_in_zone(&self) -> Option<&str> {
         let zone = self.zone.as_deref()?;
         (self.colliders != crate::arena::COLLIDERS_PATH).then_some(zone)
     }
 
-    /// The name the app's content finds the zone it stands in by, if it stands in one: a document zone's stem,
-    /// or a built zone's name, which is its pack's stem too.
-    pub(super) fn zone_name(&self) -> Option<&str> {
+    fn zone_name(&self) -> Option<&str> {
         match self.built.as_deref() {
             Some(name) => Some(name),
-            None => Self::zone_stem(self.stands_in_zone()?).ok(),
+            None => zone_stem(self.stands_in_zone()?).ok(),
         }
     }
 
-    /// What the builder of the zone it names in `built` makes, from `zones`, its encounters spawning the kinds of
-    /// enemy it lists; `None` for a scenario on no built zone.
     fn built_zone(&self, zones: ZoneBuilders) -> Result<Option<BuiltZone>, ScenarioError> {
         let Some(name) = self.built.as_deref() else { return Ok(None) };
         let (_, build) = zones.iter().find(|(held, _)| *held == name).ok_or_else(|| {
@@ -708,8 +635,6 @@ impl ScenarioDocument {
         build(&kinds).map(Some).map_err(|problem| invalid("built", format!("zone `{name}`: {problem}")))
     }
 
-    /// Its zone as the simulation reads it, with the collider set it stands on and the encounters the zone lists,
-    /// cooked: its document's, or what its builder in `zones` makes. `None` for no zone, with the colliders alone.
     fn zone_with_ground(&self, zones: ZoneBuilders) -> Result<ZoneWithGround, ScenarioError> {
         let spawned = |encounter: &EncounterDocument| -> Vec<String> {
             encounter.waves.iter().flat_map(|wave| wave.spawners.iter().cloned()).collect()
@@ -752,17 +677,7 @@ impl ScenarioDocument {
         Ok(ZoneWithGround { zone, colliders, encounters, fought, navmesh: None })
     }
 
-    /// The zone's stem, the name the app's content finds it by: its file's, before `.zone.ron`.
-    pub(super) fn zone_stem(zone: &str) -> Result<&str, ScenarioError> {
-        let file = super::scenario::document_file_name(zone);
-        file.strip_suffix(".zone.ron").ok_or_else(|| invalid("zone", "a zone's document ends `.zone.ron`"))
-    }
-
-    /// What the stage needs of it to stand it in its zone (see [`Self::stands_in_zone`]): the player at the
-    /// first of the cast who chooses a target as a player does, and as its other fighter whoever of the rest of
-    /// the cast or its encounters' spawners stands nearest, then the next six for its crowd, which are only
-    /// where the stage checks for ground. The simulation says where everyone is from its first step.
-    pub(super) fn zone_fight(&'static self, zones: ZoneBuilders) -> Result<super::ZoneFight, ScenarioError> {
+    fn zone_fight(&'static self, zones: ZoneBuilders) -> Result<super::ZoneFight, ScenarioError> {
         let stem =
             self.zone_name().ok_or_else(|| invalid("zone", "it doesn't stand in a zone of its own"))?;
         let ZoneWithGround { zone, colliders, fought, .. } = self.zone_with_ground(zones)?;
@@ -805,8 +720,7 @@ impl ScenarioDocument {
         })
     }
 
-    /// What a new recording of it starts from.
-    pub(super) fn config(&self) -> SimConfig {
+    fn config(&self) -> SimConfig {
         SimConfig {
             seed: self.seed,
             max_actors: self.max_actors,
@@ -815,23 +729,12 @@ impl ScenarioDocument {
         }
     }
 
-    /// Makes a world of it, the same way every run, and returns who input drives: the cast, without a
-    /// party's members past the first. A scenario sets one up through [`Self::set_up_from`].
     #[cfg(test)]
-    pub(super) fn set_up(
-        &self,
-        sim: &mut Simulation,
-        zones: ZoneBuilders,
-    ) -> Result<Vec<ActorId>, ScenarioError> {
+    fn set_up(&self, sim: &mut Simulation, zones: ZoneBuilders) -> Result<Vec<ActorId>, ScenarioError> {
         self.set_up_from(sim, &RunStart::default(), zones)
     }
 
-    /// Makes a world of it, the same way every run, and returns who input drives, as a scenario sets one
-    /// up; from a save's place in its zone (M3 G1) rather than its own `cast[0].at` and `cleared`, if
-    /// `start` has one: the first of the cast stands at its checkpoint, or the zone's spawner
-    /// for none, and its encounters stay cleared. One with no zone refuses a place in one. A zone it names
-    /// in `built` is what its builder in `zones` makes.
-    pub(super) fn set_up_from(
+    fn set_up_from(
         &self,
         sim: &mut Simulation,
         run: &RunStart,
@@ -962,28 +865,6 @@ impl ScenarioDocument {
         Ok(driven.map(|(_, &actor)| actor).collect())
     }
 
-    /// The actors a run needs room for to meet every fighter its zone's encounters bring, those it starts
-    /// with `cleared` aside, and its cast (M3 G1c). A fallen fighter keeps its place in the pool, so a pool
-    /// smaller than this refuses the last arrivals of a run that walks the whole zone, and an encounter whose
-    /// last wave came to nobody is cleared without a fight: the ward's run held 12 for 15, and its flow won
-    /// with no boss. A scenario of one room can hold less, since the rest never start.
-    /// A built zone's encounters are what its builder in `zones` makes.
-    pub fn room_for_everyone(&self, zones: ZoneBuilders) -> Result<usize, ScenarioError> {
-        let mut room = self.cast.len();
-        let spawns = |encounter: &EncounterDocument| {
-            encounter.waves.iter().map(|wave| wave.spawners.len()).sum::<usize>()
-        };
-        if let Some(built) = self.built_zone(zones)? {
-            room += built.encounters.iter().map(|(_, encounter)| spawns(encounter)).sum::<usize>();
-        }
-        for path in self.encounters.iter().filter(|path| !self.cleared.contains(path)) {
-            room += spawns(&EncounterDocument::from_ron(named(path)?)?);
-        }
-        Ok(room)
-    }
-
-    /// Starts the zone as a save would, if the first of the cast stands at a checkpoint or anything's been
-    /// cleared, and says where the first of the cast stands then.
     fn start_zone(
         &self,
         sim: &mut Simulation,
@@ -1002,8 +883,14 @@ impl ScenarioDocument {
     }
 }
 
-/// A scenario's zone as its simulation reads it ([`ScenarioDocument::zone_with_ground`]).
-struct ZoneWithGround {
+/// The zone's stem, the name the app's content finds it by: its file's, before `.zone.ron`.
+pub(super) fn zone_stem(zone: &str) -> Result<&str, ScenarioError> {
+    let file = super::scenario::document_file_name(zone);
+    file.strip_suffix(".zone.ron").ok_or_else(|| invalid("zone", "a zone's document ends `.zone.ron`"))
+}
+
+/// A scenario's zone as its simulation reads it (`ScenarioSetUp::zone_with_ground`).
+pub(crate) struct ZoneWithGround {
     /// The zone's document and what the simulation reads of it, archived, if it has one.
     zone: Option<(ZoneDocument, AlignedVec)>,
     /// The collider set it stands on, cooked.
@@ -1165,9 +1052,6 @@ mod tests {
     /// The zones code builds, as the replay runner hands them over: the benchmark district and nature zone.
     const ZONES: ZoneBuilders = sapphire_synthetic_zone::ZONES;
 
-    /// A field's name, and what spoils it.
-    type Spoiled = (&'static str, fn(&mut ScenarioDocument));
-
     fn arena_fight() -> ScenarioDocument {
         sapphire_serialize::from_ron(
             SCENARIO_DOCUMENTS.iter().find(|(name, _)| *name == "arena-fight").expect("held").1,
@@ -1180,29 +1064,12 @@ mod tests {
         document.set_up(&mut sim, ZONES).expect_err("it can't").to_string()
     }
 
-    /// Each thing that can be wrong says where, and these are what a document's author has to go on.
+    /// The scenario crate's count of sides is the simulation's (M6 T21: the document moved there).
     #[test]
-    fn a_bad_document_is_refused_naming_the_field() {
-        let cases: [Spoiled; 8] = [
-            ("about", |d| d.about.clear()),
-            ("max_actors", |d| d.max_actors = 0),
-            ("moves", |d| d.moves.clear()),
-            ("cast", |d| d.cast.clear()),
-            ("encounters", |d| d.encounters = vec!["x.encounter.ron".to_owned()]),
-            ("cast[1].moves", |d| d.cast[1].moves = "dancer".to_owned()),
-            ("cast[1].faction", |d| d.cast[1].faction = 17),
-            ("cast[0].brain", |d| d.cast[0].brain = true),
-        ];
-        for (field, spoil) in cases {
-            let mut document = arena_fight();
-            spoil(&mut document);
-            let error = document.check().err().unwrap_or_else(|| panic!("{field} passed"));
-            assert!(error.to_string().contains(&format!("`{field}`")), "{field}: {error}");
-        }
-        let mut document = arena_fight();
-        document.party = Some(CastParty { members: vec![9], swap_cooldown: 1, rest: 1 });
-        let error = document.check().expect_err("nobody's there");
-        assert!(error.to_string().contains("`party.members[0]`"), "{error}");
+    fn a_documents_sides_are_the_simulations() {
+        assert_eq!(sapphire_scenario::FACTIONS, Faction::COUNT);
+        assert!(Faction::new(sapphire_scenario::FACTIONS).is_some());
+        assert!(Faction::new(sapphire_scenario::FACTIONS + 1).is_none());
     }
 
     #[test]
@@ -1309,21 +1176,12 @@ mod tests {
 
         let mut document = trip.clone();
         document.shelf.push("content/zones/town/town.zone.ron".to_owned());
-        let error = document.check().expect_err("no copy of the town");
+        let error = document.check_held().expect_err("no copy of the town");
         assert!(error.to_string().contains("`shelf[2]`"), "{error}");
         let mut document = arena_fight();
         document.shelf = trip.shelf;
         let error = document.check().expect_err("no zone to go from");
         assert!(error.to_string().contains("`shelf`"), "{error}");
-    }
-
-    #[test]
-    fn a_field_nobody_knows_is_refused() {
-        let text = r#"(type: "sapphire::gameplay::ScenarioDocument", version: 1, data: (
-            about: "a", max_actors: 2, colliders: "c", moves: [], cast: [], tokens: 3,
-        ))"#;
-        let error = sapphire_serialize::from_ron::<ScenarioDocument>(text).expect_err("no such field");
-        assert!(error.to_string().contains("tokens"), "{error}");
     }
 
     /// Everything a scenario names comes out of the one list, so `build.rs` found it, and every set of moves
@@ -1332,7 +1190,7 @@ mod tests {
     fn the_build_holds_what_every_scenario_names() {
         for (name, text) in SCENARIO_DOCUMENTS {
             let document: ScenarioDocument = sapphire_serialize::from_ron(text).expect("reads");
-            document.check().unwrap_or_else(|error| panic!("{name}: {error}"));
+            document.check_held().unwrap_or_else(|error| panic!("{name}: {error}"));
             // A zone code builds names no colliders (M5 B5).
             let colliders = (!document.colliders.is_empty()).then_some(&document.colliders);
             for path in document.moves.iter().chain(&document.enemies).chain(colliders) {

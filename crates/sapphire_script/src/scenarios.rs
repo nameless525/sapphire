@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 
 use sapphire_dialogue::{Dialogue, DialogueDocument, FlagRegistry};
-use sapphire_gameplay::replay::document::{DocumentScript, ScenarioDocument};
+use sapphire_gameplay::replay::document::{DocumentScript, ScenarioDocument, ScenarioReads};
 use sapphire_gameplay::replay::{SCENARIOS, Scenario, ScenarioError, ScenarioSetup, find_scenario};
 use sapphire_gameplay::script::ScriptEdits;
 use sapphire_gameplay::{ActorId, ScriptScope, Simulation};
@@ -230,7 +230,7 @@ fn dialogue_flag(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
 mod tests {
     use std::path::Path;
 
-    use sapphire_gameplay::replay::ScenarioSetup;
+    use sapphire_gameplay::replay::{ScenarioReads, ScenarioSetup};
 
     use super::{ALL, SCRIPTED, SCRIPTS, SOURCES, document_of};
 

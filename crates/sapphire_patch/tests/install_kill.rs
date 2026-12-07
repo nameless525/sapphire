@@ -87,8 +87,15 @@ fn group_kill_loop(dir: &TestDir) {
     afresh();
 
     let mut random = 0x0047_726f_7570_7321;
-    let (mut held, mut not, mut half) = (0, 0, 0);
-    for round in 0..ROUNDS / 2 {
+    let (mut held, mut not, mut half, mut rounds) = (0, 0, 0, 0);
+    // A group's install is short, and on a fast machine most kills can land before it starts or after it's
+    // held: past its 60 rounds it goes on, to four times as many at most, until enough have landed each way to
+    // prove anything (a macOS runner had 2 of 60 land mid-install, 2026-12-07).
+    for round in 0..ROUNDS * 2 {
+        if round >= ROUNDS / 2 && half >= 3 && held >= 3 {
+            break;
+        }
+        rounds += 1;
         let mut helper = spawn();
         let wait = whole.mul_f64(1.2).as_micros() as u64;
         thread::sleep(Duration::from_micros(next_random(&mut random) % wait.max(1)));
@@ -112,9 +119,8 @@ fn group_kill_loop(dir: &TestDir) {
         }
     }
     println!(
-        "{} rounds over a {whole:?} group install: {not} killed before it was held ({half} with a part in \
-         place or half made), {held} held",
-        ROUNDS / 2
+        "{rounds} rounds over a {whole:?} group install: {not} killed before it was held ({half} with a part in \
+         place or half made), {held} held"
     );
     assert!(half >= 3, "too few kills landed mid-install to prove anything");
     assert!(held >= 3, "too few group installs finished");

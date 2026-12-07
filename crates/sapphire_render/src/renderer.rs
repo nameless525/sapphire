@@ -93,6 +93,7 @@ use crate::shadows::{CasterBindings, MAX_SPOT_SHADOWS, ShadowSettings, ShadowSta
 use crate::skinning::{Skinning, SkinningStats};
 use crate::sky::{self, Sky, SkySettings, SkyStats, cube_face_camera};
 use crate::temporal::{self, ResolveFrame, ResolveOutputs, Temporal, TemporalInputs, TemporalStats};
+use crate::terrain::TerrainSettings;
 use crate::texture::{GpuTexture, TextureError};
 use crate::ui::{Ui, UiHeld, UiPicture, UiStats};
 use crate::unseen::{UnseenCounter, UnseenDraws};
@@ -293,6 +294,9 @@ pub struct RenderSettings {
     /// The water's surface (M6 W3b, the [`water`](crate::water) module): whether it reads the scene's depth,
     /// what it reflects, its ripple layers, sparkles and bed band. Nothing of it is built without a body.
     pub water: WaterSettings,
+    /// How terrain draws (M6 W13a, the [`terrain`](crate::terrain) module): its patches, levels, morph and
+    /// pages.
+    pub terrain: TerrainSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -506,6 +510,7 @@ impl Default for RenderSettings {
             wind: WindSettings::default(),
             precipitation: PrecipitationSettings::default(),
             water: WaterSettings::default(),
+            terrain: TerrainSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),

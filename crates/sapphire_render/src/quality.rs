@@ -131,7 +131,7 @@ use crate::{
     HalfPrecision, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS,
     MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
     ReflectionSettings, RenderSettings, ResolveOutputs, ShadowSettings, SkySettings, Upscaler, WaterSettings,
-    WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -308,6 +308,9 @@ pub struct QualityTier {
     /// [`RenderSettings::foliage_field`]). A table without it gets the desktops'.
     #[serde(default)]
     pub foliage_field: FieldSettings,
+    /// How terrain draws (M6 W13a, [`RenderSettings::terrain`]). A table without it gets the desktop tiers'.
+    #[serde(default)]
+    pub terrain: TerrainSettings,
     /// The reflection cube a probe grid's environment specular reads (M1 W5,
     /// [`RenderSettings::reflections`]). A table without it gets the desktop tiers'.
     #[serde(default)]
@@ -596,6 +599,7 @@ impl QualityTier {
             precipitation: self.precipitation,
             water: self.water,
             foliage_field: self.foliage_field,
+            terrain: self.terrain,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             inset: self.inset,
@@ -715,6 +719,9 @@ impl QualityTier {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.foliage_field.validate() {
+            return invalid(field, problem);
+        }
+        if let Err((field, problem)) = self.terrain.validate() {
             return invalid(field, problem);
         }
         if let Err((field, problem)) = self.ambient_occlusion.validate() {

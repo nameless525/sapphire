@@ -129,10 +129,13 @@ pub enum ShaderFile {
     Rings,
     /// The water surface (M6 W3b).
     Water,
+    /// Terrain's vertex stage (M6 W13a): where a patch's vertex stands and its height, which terrain's
+    /// pipelines include.
+    Terrain,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -173,6 +176,7 @@ impl ShaderFile {
         Self::Precipitation,
         Self::Rings,
         Self::Water,
+        Self::Terrain,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -218,6 +222,7 @@ impl ShaderFile {
             Self::Precipitation => "precipitation.wgsl",
             Self::Rings => "rings.wgsl",
             Self::Water => "water.wgsl",
+            Self::Terrain => "terrain.wgsl",
         }
     }
 
@@ -269,6 +274,7 @@ impl ShaderFile {
             Self::Precipitation => include_str!("../shaders/precipitation.wgsl"),
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Water => include_str!("../shaders/water.wgsl"),
+            Self::Terrain => include_str!("../shaders/terrain.wgsl"),
         }
     }
 
@@ -1268,7 +1274,8 @@ mod tests {
             include_str!("../shaders/post_shafts.wgsl")
         );
         assert_eq!(sources.program(Program::Post), post);
-        // Every file is in a program, and found by its name.
+        // Every file is in a program, and found by its name: but for terrain's vertex stage, whose pipelines
+        // haven't landed (`terrain::gpu_tests` validates and runs it).
         for file in ShaderFile::ALL {
             let reads = [ProbeRead::Faces, ProbeRead::CubeArray];
             let at = [Precision::Full, Precision::Half];
@@ -1277,7 +1284,7 @@ mod tests {
                     program.files_reading(read).iter().any(|&f| at.map(|at| at.file(f)).contains(&file))
                 })
             };
-            assert!(Program::ALL.iter().any(used), "{file}");
+            assert_eq!(Program::ALL.iter().any(used), file != ShaderFile::Terrain, "{file}");
             assert_eq!(ShaderFile::from_file_name(file.file_name()), Some(file));
         }
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);

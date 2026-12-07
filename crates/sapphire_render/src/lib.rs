@@ -1019,6 +1019,7 @@ pub mod shadows;
 mod skinning;
 mod sky;
 pub mod temporal;
+pub mod terrain;
 pub mod texture;
 mod ui;
 mod unseen;

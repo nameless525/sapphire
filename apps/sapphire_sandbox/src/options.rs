@@ -14,8 +14,8 @@ use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
     CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings, FoliageSettings,
     HalfPrecision, HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir,
-    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings,
-    ResolveOutputs, ShadowSettings, Upscaler, Weather, Wind,
+    MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RainSurfaceSettings,
+    RenderSettings, ResolveOutputs, ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -116,6 +116,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
+  --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -817,6 +818,9 @@ pub(crate) struct Options {
     /// count (M6 V2's measure, on the nature zone's `valley` walk): `most` is the tier's own, as `None`, the
     /// default, is; 0 draws none, though the fogged programs keep the constants a zone with volumes declared.
     pub fog_volumes: Option<usize>,
+    /// `--ripples on|off` (`dev` builds): `off` rings no puddle in the rain (M6 W7, `RainSurfaceSettings::ripples`
+    /// at 0), the arm the `ripples` probe prices the tier's rings against; `on` is the tier's, the default.
+    pub ripples_off: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1404,6 +1408,10 @@ impl Options {
             foliage_field: FieldSettings {
                 enabled: self.foliage_field.unwrap_or(tier.foliage_field.enabled),
                 ..tier.foliage_field
+            },
+            rain_surfaces: RainSurfaceSettings {
+                ripples: if self.ripples_off { 0 } else { tier.rain_surfaces.ripples },
+                ..tier.rain_surfaces
             },
             shadows: tier.shadows.map(|shadows| ShadowSettings {
                 others: if self.own_shadows_only { 0 } else { shadows.others },
@@ -2494,6 +2502,19 @@ impl Options {
                         Some(HalfPrecision::ALL.into_iter().find(|arm_| arm_.name() == arm).ok_or_else(
                             || format!("{name} expects off, upscaler, character or both, got {arm:?}"),
                         )?);
+                }
+                "--ripples" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the rain's rings in puddles against none, which only `dev` builds measure \
+                             (`--features dev`)"
+                        ));
+                    }
+                    options.ripples_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
                 }
                 "--far-proxies" => {
                     if cfg!(not(feature = "dev")) {
@@ -6107,11 +6128,12 @@ mod tests {
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, E3's
     /// `--probe-cell-classes` and `--measure-probe-paths`, J6b's `--draw-list`, G2a's `--foliage-field`, W13a's
-    /// `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets` and V2's `--fog-volumes`) sets
-    /// its one switch in a dev build, the default is the shipping pixel, and a build without `dev` refuses them all.
+    /// `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`,
+    /// N8b's `--stateless`, V2's `--fog-volumes` and W7's `--ripples`) sets its one switch in a dev build, the
+    /// default is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 29] = [
+        let flags: [&[&str]; 30] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6151,6 +6173,7 @@ mod tests {
             ],
             &["--stateless", "on"],
             &["--fog-volumes", "4"],
+            &["--ripples", "off"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6174,6 +6197,7 @@ mod tests {
                 && !plain.effect_terms
                 && !plain.stateless_motes
                 && plain.fog_volumes.is_none()
+                && !plain.ripples_off
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6207,7 +6231,8 @@ mod tests {
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)
                 + usize::from(options.stateless_motes)
-                + usize::from(options.fog_volumes.is_some());
+                + usize::from(options.fog_volumes.is_some())
+                + usize::from(options.ripples_off);
             // The terms are laid on the sheets' map, which their flag needs.
             assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }

@@ -1622,6 +1622,27 @@
                 rows: ["cpu frame", "gpu frame", "gpu main", "storm deck", "storm cells", "sky pipelines"],
                 settles: ["Y4"],
             ),
+            // W7: the rain's rings in puddles (`--ripples on|off`, dev builds; off rings none), on the batch's wet
+            // `night-weather` lap with the tool's rain falling in it (`--weather-state rain`: its `--weather` sets
+            // the wet shares alone). The kill line: ripples over 0.1 ms on Desktop-Low, read in `gpu main`, where
+            // the environment draws. Mobile-Low draws no rings (`rain_surfaces.ripples` 0), so it isn't walked.
+            // `Q_COUNTS=1` walks read the ring layers a puddle walked, the streaks and the shelter read (`wet ring
+            // layers`, `wet streaks`, `wet shelter`).
+            (
+                name: "ripples",
+                about: "the district's wet night lap in the tool's rain, its puddles ringing or not",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub",
+                    "--no-hot-reload", "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                    "--weather", "0.8,0.4", "--weather-state", "rain",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--ripples", "off"])],
+                rows: ["cpu frame", "gpu frame", "gpu main"],
+                settles: ["W7"],
+            ),
         ],
     ),
 )

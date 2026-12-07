@@ -1739,6 +1739,7 @@ mod tests {
                                 || arg.starts_with("--draw-list")
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
+                                || arg == "--ripples"
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

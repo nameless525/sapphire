@@ -226,7 +226,8 @@ impl TerrainPlan {
     }
 
     /// The simulation's field, as the `.szone` holds it: every cell's heights whole and its holes, every tile
-    /// checked and every shared edge held equal. What the water's beds lie on (M6 W13a).
+    /// checked and every shared edge held equal. What the water's beds lie on (M6 W13a) and a zone's plants stand
+    /// on (M6 G2b).
     pub fn field(&self) -> Result<CookedTerrainField, ZoneCookError> {
         Ok(self.field_of(&self.seamed_tiles()?))
     }

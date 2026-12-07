@@ -162,7 +162,8 @@
 //!
 //! A document with `foliage` (M6 G1a) names a foliage document's sidecar ID, which the plan reads and checks
 //! before anything cooks, and makes a `.sscatter` for each cell the foliage's layers reach, a sub-asset of the
-//! zone (`grove.scatter.2.-1.sscatter`), its plants on the zone's colliders ([`scatter`]), kept off what of the
+//! zone (`grove.scatter.2.-1.sscatter`), its plants on the zone's colliders and its terrain, if it has one (M6
+//! G2b) ([`scatter`]), kept off what of the
 //! zone its rules say (its splines, its placements' footprints, its water: [`ZonePlan::cook_scatter`]). The
 //! `.szone` names the document and the sets outside its digest, and holds in its key the document's ID and the
 //! cells it plans. A zone without it cooks as it did but for the cooked version and an empty `foliage`, and keeps
@@ -258,6 +259,7 @@ use sapphire_tod::TodTimeline;
 use sapphire_tod::weather::{WeatherDocument, WeatherSchedule};
 use sapphire_zone::foliage::{Avoid, Footprint, StrokeTile, Surroundings, scatter_part};
 use sapphire_zone::grid::{CellCoord, Grid};
+use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::weather::ZoneWeatherPlan;
 use sapphire_zone::{
     Bounds, CookedScatterCell, CookedZoneFoliage, FoliageDocument, Place, Zone, ZoneDocument, ZoneError,
@@ -767,8 +769,9 @@ pub struct ZonePlan {
     foliage: Option<FoliagePlan>,
     /// The ground its water's beds lie on, made by the first body that cooks (M6 W3a).
     water_ground: scatter::SharedGround,
-    /// Its terrain's field, which its water's beds lie on too, made by the first body that cooks (M6 W13a).
-    water_terrain: Mutex<Option<Arc<sapphire_zone::terrain::CookedTerrainField>>>,
+    /// Its terrain's field, which its water's beds lie on too (M6 W13a) and its plants stand on (M6 G2b), made by
+    /// the first that asks.
+    terrain_field: Mutex<Option<Arc<CookedTerrainField>>>,
     /// The terrain document the zone names, if it names one (M6 W12a).
     terrain: Option<terrain::TerrainPlan>,
     /// The cells that have a shelter tile (M6 W6), by ascending `[x, z]`: none unless its weather may let rain or
@@ -827,6 +830,9 @@ struct ScatterRecipe {
     assembly: Option<u32>,
     /// What of the zone its rules keep off: a hash of [`AroundRecipe`].
     around: [u8; 32],
+    /// What its navmesh reads of its terrain, its heights and holes among it, if it has terrain (M6 G2b,
+    /// [`terrain::TerrainPlan::navigation_recipe`]): the sets stand on it.
+    terrain: Option<[u8; 32]>,
 }
 
 /// What of a zone a foliage document's rules keep off, for the scatter sets' keys: each only if a rule names it.
@@ -1028,7 +1034,7 @@ impl ZonePlan {
             shapes,
             foliage: None,
             water_ground: scatter::SharedGround::default(),
-            water_terrain: Mutex::new(None),
+            terrain_field: Mutex::new(None),
             terrain: None,
             shelter: Vec::new(),
             shelter_occluders: shelter::SharedOccluders::default(),
@@ -1237,6 +1243,7 @@ impl ZonePlan {
             triangulation: nav::TRIANGULATION,
             assembly: self.scatter_reads_prefabs().then_some(assembly::IMPORTER.version),
             around: *foliage.around.as_bytes(),
+            terrain: self.terrain.as_ref().map(|terrain| *terrain.navigation_recipe().as_bytes()),
         };
         blake3::hash(&postcard::to_allocvec(&recipe).expect("a scatter recipe always encodes"))
     }
@@ -1329,8 +1336,15 @@ impl ZonePlan {
         let around = self.surroundings(foliage)?;
         let strokes = foliage.strokes.get(&cell).map(|file| StrokeTile::read(&file.bytes)).transpose();
         let strokes = strokes.expect("the plan read and checked every tile");
-        scatter::cook(&foliage.document, &*ground, &around, self.document.grid, cell, strokes.as_ref())
-            .map_err(|error| foliage.error(error))
+        let grid = self.document.grid;
+        let cooked = match self.terrain_field()? {
+            Some(field) => {
+                let ground = scatter::TerrainGround { colliders: &ground, field: &field };
+                scatter::cook(&foliage.document, &ground, &around, grid, cell, strokes.as_ref())
+            }
+            None => scatter::cook(&foliage.document, &*ground, &around, grid, cell, strokes.as_ref()),
+        };
+        cooked.map_err(|error| foliage.error(error))
     }
 
     /// What of the zone its scatter sets keep off, made once.
@@ -1417,7 +1431,7 @@ impl ZonePlan {
         colliders: Option<&[u8]>,
     ) -> Result<BTreeMap<String, sapphire_zone::CookedRiver>, ZoneCookError> {
         let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
-        let terrain = self.water_terrain()?;
+        let terrain = self.terrain_field()?;
         let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
         let mut rivers = BTreeMap::new();
         for (index, body) in self.document.water.iter().enumerate() {
@@ -1456,13 +1470,11 @@ impl ZonePlan {
         water::recipe(water, water::sizes(&self.document.water, cook)[index], terrain)
     }
 
-    /// The terrain's field the water's beds lie on, if the zone has terrain: made by the first body that asks
-    /// and kept for the rest (M6 W13a).
-    fn water_terrain(
-        &self,
-    ) -> Result<Option<Arc<sapphire_zone::terrain::CookedTerrainField>>, ZoneCookError> {
+    /// The terrain's field the water's beds lie on (M6 W13a) and the scatter sets' plants stand on (M6 G2b), if
+    /// the zone has terrain: made by the first that asks and kept for the rest.
+    fn terrain_field(&self) -> Result<Option<Arc<CookedTerrainField>>, ZoneCookError> {
         let Some(terrain) = &self.terrain else { return Ok(None) };
-        let mut field = self.water_terrain.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut field = self.terrain_field.lock().unwrap_or_else(PoisonError::into_inner);
         if field.is_none() {
             *field = Some(Arc::new(terrain.field()?));
         }
@@ -1480,7 +1492,7 @@ impl ZonePlan {
         let (index, water) = self.water_body(body);
         let sizes = water::sizes(&self.document.water, cook)[index].expect("the sea isn't drawn");
         let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
-        let terrain = self.water_terrain()?;
+        let terrain = self.terrain_field()?;
         let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
         let mesh = water::cook(water, ground, sizes)
             .map_err(|(field, problem)| ZoneCookError::invalid(format!("water[{index}].{field}"), problem))?;

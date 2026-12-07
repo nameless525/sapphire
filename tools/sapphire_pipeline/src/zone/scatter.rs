@@ -12,14 +12,21 @@
 //! names, which it must. Triangles are [`crate::nav::colliders_to_triangles`]'s, placed with scalar maths and
 //! `det`'s sines, and a point's height and the test that it's over a triangle are `f64` products and sums of
 //! them, with no root, so the ground reads the same on every architecture. A zone's drawn ground with no
-//! collider under it grows nothing; a terrain's height field (W12a) will be a ground of its own.
+//! collider under it grows nothing.
+//!
+//! A zone with terrain (M6 W12a) stands its plants on the higher of its colliders and its terrain's height field
+//! ([`TerrainGround`], M6 G2b): the field the `.szone`'s simulation holds, read by
+//! [`CookedTerrainField::height_at`], whose answer is the same on every machine, so a plant on the terrain
+//! stands where a character's feet do. Its normal is the field's heights a sample either side, by plain `f32`
+//! sums. A hole grows nothing where no collider is.
 //!
 //! # Keys
 //!
 //! A set's key holds its cell and the zone's grid ([`super::ZonePlan::scatter_recipe`]), the version of the
-//! colliders' triangles ([`crate::nav::TRIANGULATION`]), the foliage document's bytes and the colliders' key, and
-//! of the rest of the zone only what its rules keep off (M6 G1b): its splines if a rule keeps off splines, its
-//! water's shapes if one keeps off water, and each piece's prefab and transform, with the prefabs' documents, if
+//! colliders' triangles ([`crate::nav::TRIANGULATION`]), the foliage document's bytes and the colliders' key, what
+//! the navmesh reads of the terrain if it has one (its heights and holes, W12c's recipe; G2b), and of the rest of
+//! the zone only what its rules keep off (M6 G1b): its splines if a rule keeps off splines, its water's shapes if
+//! one keeps off water, and each piece's prefab and transform, with the prefabs' documents, if
 //! one keeps off placements. So a save to a light or a spawner leaves every set alone, a save to the foliage
 //! document or a moved collider recooks every set, and a moved placement recooks them only if they keep off it.
 //! The zone's `.szone` holds the document's ID and its planned cells, since which cells have a set is the
@@ -32,6 +39,7 @@ use sapphire_colliders::{ColliderSet, Group};
 use sapphire_zone::FoliageDocument;
 use sapphire_zone::foliage::{Ground, GroundPoint, StrokeTile, Surroundings, scatter_set};
 use sapphire_zone::grid::{CellCoord, Grid};
+use sapphire_zone::terrain::CookedTerrainField;
 
 use super::ZoneCookError;
 use crate::cache::Stage;
@@ -39,7 +47,8 @@ use crate::nav::{self, Triangle};
 
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
 /// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 3 };
+/// 4: standing on terrain (M6 G2b).
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 4 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;
@@ -325,6 +334,35 @@ impl Ground for ColliderGround {
     }
 }
 
+/// A zone's ground with terrain (M6 G2b): the higher of its colliders' face up under a point and its terrain's
+/// height field there, so a plant stands on a bridge over the terrain and on the terrain round a rock buried in it.
+pub struct TerrainGround<'a> {
+    pub colliders: &'a ColliderGround,
+    pub field: &'a CookedTerrainField,
+}
+
+impl Ground for TerrainGround<'_> {
+    fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
+        let terrain = field_point(self.field, x, z);
+        match (self.colliders.at(x, z), terrain) {
+            (Some(collider), Some(terrain)) if terrain.height > collider.height => Some(terrain),
+            (Some(collider), _) => Some(collider),
+            (None, terrain) => terrain,
+        }
+    }
+}
+
+/// The terrain's ground at `(x, z)`: its height there, and a normal from its heights a sample to each side, the
+/// point's own standing in for one in a hole or past the field's edge. `None` in a hole or off the field.
+pub fn field_point(field: &CookedTerrainField, x: f32, z: f32) -> Option<GroundPoint> {
+    let height = field.height_at(x, z)?;
+    let step = field.spacing;
+    let at = |x: f32, z: f32| field.height_at(x, z).unwrap_or(height);
+    let (east, west) = (at(x + step, z), at(x - step, z));
+    let (south, north) = (at(x, z + step), at(x, z - step));
+    Some(GroundPoint { height, normal: [west - east, 2.0 * step, north - south] })
+}
+
 /// The ground a zone's sets share, kept from one set's cook to the next while the colliders are the same.
 #[derive(Default)]
 pub struct SharedGround(Mutex<Option<(blake3::Hash, Arc<ColliderGround>)>>);
@@ -393,6 +431,39 @@ mod tests {
         assert_eq!(ground.at(4.0, 6.0).expect("on the roof's edge").height, 3.0);
         assert_eq!(ground.at(-1.0, 5.0), None, "off every face");
         assert_eq!(ground.at(5.0, 300.0), None, "in no bucket");
+    }
+
+    /// One 20 m cell of terrain rising along +Z, about 4 m over the cell, with a hole in its −X, −Z square.
+    fn terrain() -> CookedTerrainField {
+        let side: u32 = 21;
+        let heights = (0..side * side).map(|index| (index / side) as u16 * 3_000).collect();
+        let mut holes = vec![0; ((side - 1) * (side - 1)).div_ceil(32) as usize];
+        holes[0] = 1;
+        let cell = sapphire_zone::terrain::CookedFieldCell { coord: [0, 0], heights, holes };
+        CookedTerrainField { spacing: 1.0, side, height_min: 0.0, height_max: 4.0, cells: vec![cell] }
+    }
+
+    /// On terrain a plant stands on the higher of the colliders and the field, the field's height read by
+    /// `height_at` exactly; a hole with no collider over it grows nothing.
+    #[test]
+    fn a_plant_stands_on_the_higher_of_the_colliders_and_the_terrain() {
+        let (colliders, field) = (ground(), terrain());
+        let ground = TerrainGround { colliders: &colliders, field: &field };
+        let low = ground.at(15.0, 2.0).expect("over the ramp");
+        assert!((low.height - 1.5).abs() < 1e-6, "the ramp is over the terrain here: {low:?}");
+        let high = ground.at(15.0, 15.0).expect("on the terrain");
+        assert_eq!(Some(high.height), field.height_at(15.0, 15.0), "the terrain is over the ramp here");
+        assert!(high.height > 2.5, "{high:?}");
+        let [nx, ny, nz] = high.normal;
+        assert!(ny > 0.0 && nx.abs() < 1e-6 && nz < 0.0, "it leans back down the slope: {high:?}");
+        assert_eq!(ground.at(6.0, 6.0).expect("on the roof").height, 3.0);
+        let bare = ColliderGround::new(&[]).expect("empty");
+        let bare = TerrainGround { colliders: &bare, field: &field };
+        for (x, z) in [(3.25, 7.5), (19.5, 0.5), (0.0, 20.0)] {
+            assert_eq!(bare.at(x, z).map(|point| point.height), field.height_at(x, z), "at ({x}, {z})");
+        }
+        assert_eq!(bare.at(0.5, 0.5), None, "in the hole");
+        assert_eq!(bare.at(25.0, 5.0), None, "off the field");
     }
 
     #[test]

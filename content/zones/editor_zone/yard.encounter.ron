@@ -1,0 +1,11 @@
+(
+    type: "sapphire::zone::EncounterDocument",
+    version: 1,
+    data: (
+        starts_on: "yard_entered",
+        faction: 2,
+        tokens: 1,
+        token_rest: 45,
+        waves: [(when: Start, gap: 0, spawners: ["yard_north", "yard_east"])],
+    ),
+)

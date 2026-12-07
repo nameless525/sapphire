@@ -1,0 +1,16 @@
+(
+    type: "sapphire::gameplay::ScenarioDocument",
+    version: 1,
+    data: (
+        about: "the zone `walks/zone_from_nothing.commands.ron` made in the editor: the player at its start, whose yard holds an encounter its trigger starts, one token between two warriors",
+        seed: 0,
+        max_actors: 8,
+        colliders: "content/zones/editor_zone/editor_zone.colliders.ron",
+        zone: "content/zones/editor_zone/editor_zone.zone.ron",
+        encounters: ["content/zones/editor_zone/yard.encounter.ron"],
+        moves: ["content/combat/player/player.moves.ron", "content/combat/enemy/warrior.moves.ron"],
+        enemies: ["content/combat/enemy/warrior.enemy.ron"],
+        cast: [(moves: "player", at: "player_start", faction: 1, soft_lock: true, brain: false, standing_jump: false, playable: None)],
+        warps_round: false,
+    ),
+)

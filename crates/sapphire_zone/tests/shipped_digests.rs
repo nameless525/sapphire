@@ -13,7 +13,8 @@ use sapphire_serialize::AssetId;
 use sapphire_zone::{CookedAtmosphere, Zone, ZoneDocument, ZonePresentation};
 
 /// Each shipped zone's stem and its digest.
-const SHIPPED: [(&str, u64); 6] = [
+const SHIPPED: [(&str, u64); 7] = [
+    ("editor_zone", 0x5292_74c3_7411_9c4b),
     ("lantern_ward", 0xefea_6520_9028_3267),
     ("proving_ground", 0xe0b8_b6b1_e8a0_5dcc),
     ("proving_hub", 0xdeb2_2d8a_6645_871a),

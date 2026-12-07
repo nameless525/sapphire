@@ -237,6 +237,40 @@ fn a_new_document_comes_whole_with_its_id() {
     assert!(!waiting.exists());
 }
 
+/// M6 T21: a kind's blank is made with the ID given, which another sidecar can't have; it opens clean; and deleting
+/// it takes its file and its sidecar, after which its ID and its place are free again.
+#[test]
+fn a_blank_made_with_an_id_is_deleted_with_its_sidecar() {
+    let dir = TestDir::new("blank");
+    let mut set = dir.set();
+    let id = AssetId::from_bytes([9; 16]);
+    let zone = dir.0.join("made.zone.ron");
+    let made = Kind::Zone.create(&mut set, &zone, Some(id)).expect("made");
+    assert_eq!(made, id);
+    assert_eq!(fs::read_to_string(&zone).expect("reads"), Kind::Zone.blank().expect("a blank"));
+    assert_eq!(identity::read_id(&sidecar_path(&zone)).expect("reads"), id);
+    assert!(!set.is_dirty(id));
+    assert_eq!(set.any(id).expect("open").issues(), Vec::<String>::new(), "it checks clean");
+
+    // The ID is the zone's: a second document can't take it, open or on disk.
+    let colliders = dir.0.join("made.colliders.ron");
+    let refused = Kind::Colliders.create(&mut set, &colliders, Some(id)).expect_err("taken");
+    assert!(matches!(refused, SetError::Identity(IdentityError::Duplicate { .. })), "{refused}");
+    assert!(!colliders.exists() && !sidecar_path(&colliders).exists());
+    // Nor is a name another kind's.
+    let refused =
+        Kind::Colliders.create(&mut set, &dir.0.join("made.encounter.ron"), None).expect_err("named");
+    assert!(matches!(refused, SetError::DoesNotRead { .. }), "{refused}");
+    // A fresh one is fresh.
+    let fresh = Kind::Colliders.create(&mut set, &colliders, None).expect("made");
+    assert_ne!(fresh, id);
+
+    set.delete(id).expect("deleted");
+    assert!(!zone.exists() && !sidecar_path(&zone).exists());
+    assert!(set.any(id).is_none());
+    assert_eq!(Kind::Zone.create(&mut set, &zone, Some(id)).expect("made again"), id);
+}
+
 #[test]
 fn a_move_onto_something_moves_nothing() {
     let dir = TestDir::new("move_refused");

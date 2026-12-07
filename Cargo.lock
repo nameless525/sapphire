@@ -4480,6 +4480,7 @@ dependencies = [
  "sapphire_math",
  "sapphire_moves",
  "sapphire_reflect",
+ "sapphire_scenario",
  "sapphire_serialize",
  "sapphire_time",
  "sapphire_timeline",

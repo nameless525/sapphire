@@ -710,8 +710,9 @@ impl DocumentSet {
     }
 
     /// Makes a new document at `path` holding `text`, which has to read as its kind, and its sidecar beside
-    /// it. It refuses a path anything's at, and a place where a sidecar is waiting for a file that moved. The
-    /// document's written first, since a crash between the two leaves a file that gets an ID when it opens.
+    /// it, with a fresh ID. It refuses a path anything's at, and a place where a sidecar is waiting for a file
+    /// that moved. The document's written first, since a crash between the two leaves a file that gets an ID when
+    /// it opens.
     pub fn create<T>(
         &mut self,
         path: &Path,
@@ -722,8 +723,25 @@ impl DocumentSet {
     where
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
+        self.create_as(path, text, schema, registry, None)
+    }
+
+    /// [`Self::create`] with the sidecar's ID given (M6 T21), as a script that makes a document names it so that a
+    /// run repeats byte for byte; `None` draws a fresh one. An ID a sidecar under the roots or an open document
+    /// holds already is refused, as two sidecars holding one would be.
+    pub fn create_as<T>(
+        &mut self,
+        path: &Path,
+        text: &str,
+        schema: Schema<T>,
+        registry: Arc<TypeRegistry>,
+        id: Option<AssetId>,
+    ) -> Result<AssetId, SetError>
+    where
+        T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+    {
         (schema.parse)(text).map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
-        let id = self.create_file(path, text.as_bytes(), schema.importer)?;
+        let id = self.create_file(path, text.as_bytes(), schema.importer, id)?;
         self.insert(id, path, schema, registry, text.to_owned());
         Ok(id)
     }
@@ -738,18 +756,19 @@ impl DocumentSet {
     ) -> Result<AssetId, SetError> {
         let document = BinaryDocument::open(kind, bytes)
             .map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
-        let id = self.create_file(path, document.bytes(), kind.importer)?;
+        let id = self.create_file(path, document.bytes(), kind.importer, None)?;
         self.insert_file(id, path, kind.importer, Box::new(document));
         Ok(id)
     }
 
-    /// Writes a new file and its sidecar, for [`Self::create`] and [`Self::create_binary`]: the file first, whole,
-    /// over nothing.
+    /// Writes a new file and its sidecar, for [`Self::create_as`] and [`Self::create_binary`]: the file first,
+    /// whole, over nothing, with the ID `id` or a fresh one.
     fn create_file(
         &mut self,
         path: &Path,
         bytes: &[u8],
         importer: Option<&str>,
+        id: Option<AssetId>,
     ) -> Result<AssetId, SetError> {
         if fs::symlink_metadata(path).is_ok() {
             return Err(SetError::AlreadyThere { path: path.to_owned() });
@@ -758,7 +777,19 @@ impl DocumentSet {
         if fs::symlink_metadata(&sidecar).is_ok() {
             return Err(IdentityError::SidecarWaiting { path: sidecar }.into());
         }
-        let id = identity::new_id()?;
+        let id = match id {
+            Some(id) => {
+                self.look()?;
+                let held = self.sidecars.source_of(id).map(|source| identity::sidecar_path(&source));
+                let held =
+                    held.or_else(|| self.files.get(&id).map(|open| identity::sidecar_path(&open.path)));
+                if let Some(first) = held {
+                    return Err(IdentityError::Duplicate { id, first, second: sidecar }.into());
+                }
+                id
+            }
+            None => identity::new_id()?,
+        };
         let written = disk::create_whole(path, bytes)
             .map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         if !written {
@@ -1226,6 +1257,19 @@ impl DocumentSet {
         let from = file.path.clone();
         move_pair(&from, to, disk::move_whole)?;
         file.path = to.to_owned();
+        Ok(())
+    }
+
+    /// Closes it and deletes its file and its sidecar (M6 T21): what taking back the making of a document does.
+    /// What wasn't saved is dropped, so a caller asks first. The file goes first, so a failure between the two
+    /// leaves a sidecar waiting, over which a new document there is refused rather than given that ID.
+    pub fn delete(&mut self, id: AssetId) -> Result<(), SetError> {
+        let path = self.files.get(&id).ok_or(SetError::NotOpen(id))?.path.clone();
+        let sidecar = identity::sidecar_path(&path);
+        fs::remove_file(&path).map_err(|source| SetError::Io { path: path.clone(), source })?;
+        fs::remove_file(&sidecar).map_err(|source| SetError::Io { path: sidecar, source })?;
+        self.close(id);
+        self.look()?;
         Ok(())
     }
 

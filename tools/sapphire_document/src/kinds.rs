@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bevy_reflect::{GetTypeRegistration, TypeRegistry};
+use bevy_reflect::{FromReflect, GetTypeRegistration, Reflect, TypePath, TypeRegistry, Typed};
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::Cue;
 use sapphire_assets::cue_table::CueTable;
@@ -27,7 +27,8 @@ use sapphire_assets::ui::UiDocument;
 use sapphire_colliders::ColliderDocument;
 use sapphire_dialogue::DialogueDocument;
 use sapphire_moves::MoveSetDocument;
-use sapphire_reflect::stable_name;
+use sapphire_reflect::{Versioned, stable_name};
+use sapphire_scenario::{DocumentError, ScenarioDocument};
 use sapphire_timeline::TimelineDocument;
 use sapphire_tod::TodTimeline;
 use sapphire_tod::light_rig::LightRigLibrary;
@@ -354,8 +355,24 @@ pub fn colliders() -> Schema<ColliderDocument> {
     }
 }
 
-/// The kinds of document there are, which a browser lists and a file's name says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A scenario, `content/scenarios/<name>.scenario.ron` (M6 T21): the starting world a replay runs from, its zone, its
+/// colliders, its encounters, its moves and its cast, each a document by its path from the repository's root. Its
+/// rules are those it reads with no other document; the game's build reads it whole, compiled in, and no cook
+/// reads it, so its sidecar names no importer.
+#[must_use]
+pub fn scenario() -> Schema<ScenarioDocument> {
+    Schema {
+        parse: read_document,
+        check: |document| {
+            document.check().err().map(|error: DocumentError| error.to_string()).into_iter().collect()
+        },
+        importer: None,
+    }
+}
+
+/// The kinds of document there are, which a browser lists and a file's name says. A script names one by its
+/// variant (`New(kind: Zone, path: …)`, M6 T21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Moves,
     Graph,
@@ -378,6 +395,7 @@ pub enum Kind {
     CueTable,
     Terrain,
     Weather,
+    Scenario,
 }
 
 /// A tile of foliage strokes (`.foliagetile`, M6 G7): a byte a kind for each 2 m square of a zone's cell, which
@@ -420,7 +438,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -442,6 +460,7 @@ impl Kind {
         Self::CueTable,
         Self::Terrain,
         Self::Weather,
+        Self::Scenario,
     ];
 
     /// What a file is, if it's a document this crate knows: by its name, and for a material by the family its
@@ -553,6 +572,7 @@ impl Kind {
             Self::CueTable => "_cues.ron",
             Self::Terrain => ".terrain.ron",
             Self::Weather => ".weather.ron",
+            Self::Scenario => ".scenario.ron",
         })
     }
 
@@ -581,6 +601,7 @@ impl Kind {
             Self::CueTable => "Cue tables",
             Self::Terrain => "Terrain",
             Self::Weather => "Weather",
+            Self::Scenario => "Scenarios",
         }
     }
 
@@ -610,6 +631,7 @@ impl Kind {
             Self::CueTable => set.open(path, cue_table(), Arc::new(registry_of::<CueTable>())),
             Self::Terrain => set.open(path, terrain(), Arc::new(registry_of::<TerrainDocument>())),
             Self::Weather => set.open(path, weather(), Arc::new(registry_of::<WeatherDocument>())),
+            Self::Scenario => set.open(path, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
         }
     }
 
@@ -641,6 +663,7 @@ impl Kind {
             Self::CueTable => read(cue_table(), text),
             Self::Terrain => read(terrain(), text),
             Self::Weather => read(weather(), text),
+            Self::Scenario => read(scenario(), text),
         }
     }
 
@@ -675,6 +698,7 @@ impl Kind {
             Self::CueTable => value(cue_table(), text),
             Self::Terrain => value(terrain(), text),
             Self::Weather => value(weather(), text),
+            Self::Scenario => value(scenario(), text),
         }
     }
 
@@ -704,6 +728,7 @@ impl Kind {
             Self::CueTable => by_path(self, cue_table(), base, ours, theirs),
             Self::Terrain => by_path(self, terrain(), base, ours, theirs),
             Self::Weather => by_path(self, weather(), base, ours, theirs),
+            Self::Scenario => by_path(self, scenario(), base, ours, theirs),
         }
     }
 
@@ -735,13 +760,150 @@ impl Kind {
             Self::CueTable => set.recover(entry, cue_table(), Arc::new(registry_of::<CueTable>())),
             Self::Terrain => set.recover(entry, terrain(), Arc::new(registry_of::<TerrainDocument>())),
             Self::Weather => set.recover(entry, weather(), Arc::new(registry_of::<WeatherDocument>())),
+            Self::Scenario => set.recover(entry, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
+        }
+    }
+
+    /// A new document of this kind, blank, as its file holds it (M6 T21): its type's envelope at the kind's newest
+    /// version, every field at its empty value ([`crate::blank`]: zeros, empties, first variants, nothing in an
+    /// `Option`), but where an empty value can't be (a zone's grid's cell, [`ZONE_CELL`]), and what a person
+    /// leaves out left out. `Err` says why there's none: a kind whose blank its own reading refuses.
+    pub fn blank(self) -> Result<String, String> {
+        fn none<T>(_: &mut T) {}
+        match self {
+            Self::Moves => blank_of::<MoveSetDocument>(moves(), none),
+            Self::Graph => blank_of::<AnimGraph>(graph(), none),
+            Self::Cue => blank_of::<Cue>(cue(), none),
+            Self::Effects => blank_of::<EffectLibrary>(effects(), none),
+            Self::Timeline => blank_of::<TimelineDocument>(timeline(), none),
+            Self::Ui => blank_of::<UiDocument>(ui(), none),
+            Self::Zone => blank_of::<ZoneDocument>(zone(), |zone| zone.grid.cell_size = ZONE_CELL),
+            Self::ZoneLayer => blank_of::<ZoneLayer>(zone_layer(), none),
+            Self::Material => blank_of::<AnimeCharacterMaterial>(material(), none),
+            Self::EnvironmentMaterial => blank_of::<EnvironmentMaterial>(environment_material(), none),
+            Self::Ramp => blank_of::<RampMap>(ramp(), none),
+            Self::Assembly => blank_of::<Assembly>(assembly(), none),
+            Self::Encounter => blank_of::<EncounterDocument>(encounter(), none),
+            Self::Dialogue => blank_of::<DialogueDocument>(dialogue(), none),
+            Self::Day => blank_of::<TodTimeline>(day(), none),
+            Self::LightRigs => blank_of::<LightRigLibrary>(light_rigs(), none),
+            Self::Colliders => blank_of::<ColliderDocument>(colliders(), none),
+            Self::Foliage => blank_of::<FoliageDocument>(foliage(), none),
+            Self::CueTable => blank_of::<CueTable>(cue_table(), none),
+            Self::Terrain => blank_of::<TerrainDocument>(terrain(), none),
+            Self::Weather => blank_of::<WeatherDocument>(weather(), none),
+            Self::Scenario => blank_of::<ScenarioDocument>(scenario(), none),
+        }
+    }
+
+    /// Makes a new document of this kind at `path`, blank ([`Self::blank`]), and its sidecar with the ID `id` or a
+    /// fresh one, and opens it (M6 T21): [`DocumentSet::create_as`], refusing a path anything's at, an ID a sidecar
+    /// has and a name that isn't this kind's.
+    pub fn create(
+        self,
+        set: &mut DocumentSet,
+        path: &Path,
+        id: Option<AssetId>,
+    ) -> Result<AssetId, SetError> {
+        let text = self.blank().map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
+        if Self::of_text(path, || Some(text.clone())) != Some(self) {
+            let why =
+                format!("a new {} is named as one ({}), and this name isn't", self.title(), self.named_as());
+            return Err(SetError::DoesNotRead { path: path.to_owned(), why });
+        }
+        match self {
+            Self::Moves => {
+                set.create_as(path, &text, moves(), Arc::new(registry_of::<MoveSetDocument>()), id)
+            }
+            Self::Graph => set.create_as(path, &text, graph(), Arc::new(registry_of::<AnimGraph>()), id),
+            Self::Cue => set.create_as(path, &text, cue(), Arc::new(registry_of::<Cue>()), id),
+            Self::Effects => {
+                set.create_as(path, &text, effects(), Arc::new(registry_of::<EffectLibrary>()), id)
+            }
+            Self::Timeline => {
+                set.create_as(path, &text, timeline(), Arc::new(registry_of::<TimelineDocument>()), id)
+            }
+            Self::Ui => set.create_as(path, &text, ui(), Arc::new(registry_of::<UiDocument>()), id),
+            Self::Zone => set.create_as(path, &text, zone(), Arc::new(registry_of::<ZoneDocument>()), id),
+            Self::ZoneLayer => {
+                set.create_as(path, &text, zone_layer(), Arc::new(registry_of::<ZoneLayer>()), id)
+            }
+            Self::Material => {
+                set.create_as(path, &text, material(), Arc::new(registry_of::<AnimeCharacterMaterial>()), id)
+            }
+            Self::EnvironmentMaterial => set.create_as(
+                path,
+                &text,
+                environment_material(),
+                Arc::new(registry_of::<EnvironmentMaterial>()),
+                id,
+            ),
+            Self::Ramp => set.create_as(path, &text, ramp(), Arc::new(registry_of::<RampMap>()), id),
+            Self::Assembly => set.create_as(path, &text, assembly(), Arc::new(registry_of::<Assembly>()), id),
+            Self::Encounter => {
+                set.create_as(path, &text, encounter(), Arc::new(registry_of::<EncounterDocument>()), id)
+            }
+            Self::Dialogue => {
+                set.create_as(path, &text, dialogue(), Arc::new(registry_of::<DialogueDocument>()), id)
+            }
+            Self::Day => set.create_as(path, &text, day(), Arc::new(registry_of::<TodTimeline>()), id),
+            Self::LightRigs => {
+                set.create_as(path, &text, light_rigs(), Arc::new(registry_of::<LightRigLibrary>()), id)
+            }
+            Self::Colliders => {
+                set.create_as(path, &text, colliders(), Arc::new(registry_of::<ColliderDocument>()), id)
+            }
+            Self::Foliage => {
+                set.create_as(path, &text, foliage(), Arc::new(registry_of::<FoliageDocument>()), id)
+            }
+            Self::CueTable => {
+                set.create_as(path, &text, cue_table(), Arc::new(registry_of::<CueTable>()), id)
+            }
+            Self::Terrain => {
+                set.create_as(path, &text, terrain(), Arc::new(registry_of::<TerrainDocument>()), id)
+            }
+            Self::Weather => {
+                set.create_as(path, &text, weather(), Arc::new(registry_of::<WeatherDocument>()), id)
+            }
+            Self::Scenario => {
+                set.create_as(path, &text, scenario(), Arc::new(registry_of::<ScenarioDocument>()), id)
+            }
+        }
+    }
+
+    /// How a file of this kind is named, for a refusal to say: its suffix, or what says what it is.
+    fn named_as(self) -> String {
+        match (self.suffix(), self) {
+            (Some(suffix), _) => format!("`<name>{suffix}`"),
+            (None, Self::Effects) => "`<name>.effects.ron`".to_owned(),
+            (None, _) => format!("`<name>{MATERIAL_SUFFIX}`, its envelope naming its family"),
         }
     }
 }
 
+/// A new zone's cell, in metres: what [`Kind::blank`] gives its grid, which can't be 0. The size a small zone's
+/// cells are, as the zone module's own example has it.
+pub const ZONE_CELL: f32 = 32.0;
+
+/// A blank `T` ([`crate::blank`]), as `start` leaves it, written as a document and read back by `schema`, which
+/// has to take it.
+fn blank_of<T>(schema: Schema<T>, start: impl FnOnce(&mut T)) -> Result<String, String>
+where
+    T: Versioned + serde::Serialize + TypePath + Typed + Reflect + FromReflect + GetTypeRegistration,
+{
+    let registry = registry_of::<T>();
+    let value = crate::blank::blank(T::type_info(), &registry).map_err(|error| error.to_string())?;
+    let mut value =
+        T::from_reflect(&*value).ok_or_else(|| format!("a blank `{}` isn't one", T::type_path()))?;
+    start(&mut value);
+    let text = sapphire_serialize::to_ron(&value).map_err(|error| error.to_string())?;
+    (schema.parse)(&text).map_err(|why| format!("a blank `{}` doesn't read: {why}", stable_name::<T>()))?;
+    Ok(text)
+}
+
 fn read_document<T>(text: &str) -> Result<T, String>
 where
-    T: sapphire_reflect::Versioned + serde::de::DeserializeOwned + bevy_reflect::TypePath,
+    T: Versioned + serde::de::DeserializeOwned + TypePath,
 {
     sapphire_serialize::from_ron(text).map_err(|error| error.to_string())
 }
@@ -788,5 +950,38 @@ mod tests {
         assert_eq!(Kind::Zone.stem(Path::new("zones/town.cue.ron")), None);
         assert_eq!(Kind::Ui.stem(Path::new("Menu.UI.RON")), None);
         assert_eq!(Kind::Cue.stem(Path::new("h\u{e9}llo.Cue.Ron")), Some("h\u{e9}llo"));
+    }
+
+    /// Each kind's blank reads back as the kind, at its newest version, or is refused saying why (M6 T21). The
+    /// kinds a zone made from nothing takes all make one, and a zone's checks clean; what another's rules say of
+    /// its blank (a set of colliders holds none, an encounter starts on nothing) is a problem to fix, as any is. The
+    /// kinds refused: those whose reading wants an entry (an effect, a key, a preset, a state), and those holding
+    /// a value [`crate::blank`] can't make (an ID, a map).
+    #[test]
+    fn a_blank_of_each_kind_reads_back_or_says_why_not() {
+        let mut made = std::collections::BTreeMap::new();
+        for kind in Kind::ALL {
+            let issues = kind.blank().map(|text| {
+                assert!(text.contains("    version: "), "{kind:?}: {text}");
+                kind.read(&text).unwrap_or_else(|why| panic!("{kind:?}: {why}\n{text}"))
+            });
+            made.insert(kind, issues);
+        }
+        let table = format!("{made:#?}");
+        assert_eq!(made[&Kind::Zone], Ok(Vec::new()), "{table}");
+        let refused: Vec<Kind> =
+            made.iter().filter(|(_, made)| made.is_err()).map(|(kind, _)| *kind).collect();
+        let refusing = [
+            Kind::Cue,
+            Kind::Effects,
+            Kind::Assembly,
+            Kind::Day,
+            Kind::LightRigs,
+            Kind::Terrain,
+            Kind::Weather,
+        ];
+        assert_eq!(refused, refusing, "{table}");
+        let zone = Kind::Zone.blank().expect("a blank zone");
+        assert!(zone.contains(&format!("version: {}", <ZoneDocument as Versioned>::VERSION)), "{zone}");
     }
 }

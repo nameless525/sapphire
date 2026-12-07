@@ -536,6 +536,12 @@ fn every_property_of_every_weather_library_undoes_or_is_refused() {
     every_shipped(Kind::Weather, &[], kinds::weather(), true);
 }
 
+/// A scenario, which T21 made a kind so a script can make the one a made zone's replay runs from.
+#[test]
+fn every_property_of_every_scenario_undoes_to_the_same_bytes() {
+    every_shipped(Kind::Scenario, &[], kinds::scenario(), false);
+}
+
 /// A zone's colliders, which T2 made a kind so a placement moves with what it names.
 #[test]
 fn every_property_of_every_colliders_document_undoes_to_the_same_bytes() {
@@ -610,6 +616,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::CueTable => open(&relative, kinds::cue_table()).failure().cloned(),
             Kind::Terrain => open(&relative, kinds::terrain()).failure().cloned(),
             Kind::Weather => open(&relative, kinds::weather()).failure().cloned(),
+            Kind::Scenario => open(&relative, kinds::scenario()).failure().cloned(),
         };
         assert_eq!(failure, None, "{relative}");
         seen.insert(kind);
@@ -628,9 +635,9 @@ fn every_committed_document_opens_for_editing() {
     assert!(benchmark >= 12, "{benchmark}");
 }
 
-/// A day, a library of light rigs and a weather library have no cook's sidecar, so the editor's first open of one
-/// would write a sidecar saying only which document it is: each committed one has it committed, as the effects
-/// library's is.
+/// A day, a library of light rigs, a weather library and a scenario (M6 T21) have no cook's sidecar, so the editor's
+/// first open of one would write a sidecar saying only which document it is: each committed one has it committed,
+/// as the effects library's is.
 /// The benchmark's documents are left out: its generator names its sources by IDs of its own (`bench::asset_id`).
 #[test]
 fn every_committed_day_and_light_rig_library_has_its_sidecar() {
@@ -638,7 +645,8 @@ fn every_committed_day_and_light_rig_library_has_its_sidecar() {
     let documents: Vec<String> = documents_under_committed()
         .into_iter()
         .filter(|(relative, kind)| {
-            matches!(kind, Kind::Day | Kind::LightRigs | Kind::Weather) && relative.starts_with("content")
+            matches!(kind, Kind::Day | Kind::LightRigs | Kind::Weather | Kind::Scenario)
+                && relative.starts_with("content")
         })
         .map(|(relative, _)| relative)
         .chain(extras.map(str::to_owned))

@@ -304,7 +304,8 @@ impl App for SandboxApp {
                 face.hear(&mut content, &mut renderer.renderer, &device.gpu)?;
                 scene.set_held_face(Some(face), &content);
             }
-            if let Some(settings) = options.stream.settings(quality.active().id) {
+            if let Some(settings) = options.stream.settings(quality.active().id, renderer.renderer.settings())
+            {
                 scene.open_town_zone(&mut content, settings, &mut renderer.renderer, &device.gpu)?;
             }
             if let Some(clip) = &options.clip {
@@ -378,7 +379,8 @@ impl App for SandboxApp {
             let look = LookDev { town, fog_cards: renderer.fog_cards, pose, figure };
             let held = show.fight.show.held_enemy(&content)?;
             show.fight.show.spawn_arena(&mut scene, Arena { shot, look, ground, enemy, held });
-            if let Some(settings) = options.stream.settings(quality.active().id) {
+            if let Some(settings) = options.stream.settings(quality.active().id, renderer.renderer.settings())
+            {
                 scene.open_town_zone(&mut content, settings, &mut renderer.renderer, &device.gpu)?;
             }
             if let Some(timeline) = options.timeline {

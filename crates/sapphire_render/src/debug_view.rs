@@ -1464,7 +1464,8 @@ impl DebugViews {
             culled: match culled.map_or(Verdict::Drawn, |culled| culled.verdict(slot)) {
                 Verdict::Drawn => None,
                 Verdict::Frustum => Some(CullReason::Frustum),
-                Verdict::Distance => Some(CullReason::Distance),
+                // A far cell's swap is a distance's (M6 J7b).
+                Verdict::Distance | Verdict::Swapped => Some(CullReason::Distance),
                 Verdict::Size => Some(CullReason::Size),
             },
             whole: levels.whole(slot),

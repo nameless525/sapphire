@@ -162,7 +162,8 @@ impl PassCounts {
     /// for a shadow view's volume ([`Verdict::Frustum`] there): none for one drawn.
     pub(crate) fn count_culled(&mut self, verdict: Verdict) {
         match verdict {
-            Verdict::Drawn => {}
+            // A swap's slot isn't looked at: its cell's other self is (M6 J7b).
+            Verdict::Drawn | Verdict::Swapped => {}
             Verdict::Frustum => self.culled_by_frustum += 1,
             Verdict::Distance => self.culled_by_distance += 1,
             Verdict::Size => self.culled_by_size += 1,

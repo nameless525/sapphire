@@ -90,6 +90,7 @@ impl Small {
                 surfaces: None,
                 sounds: Default::default(),
                 effects: Vec::new(),
+                proxies: Vec::new(),
             },
         };
         let encounter = format!(

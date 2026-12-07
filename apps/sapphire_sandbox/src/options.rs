@@ -11,10 +11,10 @@ use sapphire_render::quality::{
 };
 use sapphire_render::{
     CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CullPose, CullingMode,
-    CullingThresholds, DebugView, DrawRuns, EffectScale, FoliageSettings, HalfPrecision, HullShadow,
-    InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
-    MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs, ShadowSettings,
-    Upscaler, Weather, Wind,
+    CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FoliageSettings, HalfPrecision,
+    HullShadow, InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE,
+    MainDepth, MaterialDrive, MaterialRead, Msaa, PostVariants, RenderSettings, ResolveOutputs,
+    ShadowSettings, Upscaler, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::streaming::{StreamBudget, StreamSettings};
@@ -104,6 +104,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --resolve-outputs <how>        inline, or separate: TAA's mask pass and the copy
   --character-prepass <how>      separate (two passes, before F4) or shared
   --half-precision <arm>         off, upscaler, character or both: programs in half
+  --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -266,9 +267,10 @@ impl StreamChoice {
         limits.ok_or_else(|| format!("--stream expects off or <entities>:<metres>, got {text:?}"))
     }
 
-    /// The settings on `tier`, if the zone opens.
-    pub fn settings(self, tier: TierId) -> Option<StreamSettings> {
-        let settings = scene::stream_settings(tier);
+    /// The settings on `tier`, if the zone opens, its cells' proxies streamed where `render`, the renderer's
+    /// settings, draws far cells as them (M6 J7b, [`scene::stream_settings`]).
+    pub fn settings(self, tier: TierId, render: &RenderSettings) -> Option<StreamSettings> {
+        let settings = scene::stream_settings(tier, render);
         match self {
             Self::Tier => Some(settings),
             Self::Off => None,
@@ -277,6 +279,7 @@ impl StreamChoice {
                 load: activate + 16.0,
                 release: activate + 32.0,
                 budget: StreamBudget { entities, ..settings.budget },
+                proxies: settings.proxies,
             }),
         }
     }
@@ -733,6 +736,11 @@ pub(crate) struct Options {
     /// `RenderSettings::measure_probe_paths`), for a counted run, never a timed one; apart from
     /// `--measure-pixels`, since the path rides in scene colour's alpha, which those counters read.
     pub measure_probe_paths: bool,
+    /// `--far-proxies on|off` (`dev` builds): `on` draws a zone cell wholly past the far line as its proxy and
+    /// streams the proxies in (M6 J7b, `CullingThresholds::far_proxies`), at the tier's line or the row's
+    /// [`FAR_PROXY_LINE`] where the tier has none; `off` streams and draws none, the path before J7b. `None`, the
+    /// default, is the tier's.
+    pub far_proxies: Option<bool>,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -1226,6 +1234,19 @@ impl Options {
         }
     }
 
+    /// The view culling's thresholds on `tier`: `--cull-thresholds`' or the tier's, with `--far-proxies`' line
+    /// (M6 J7b): the tier's own where it has one, [`FAR_PROXY_LINE`] where it has none.
+    fn culling(&self, tier: &RenderSettings) -> CullingThresholds {
+        let culling = self.culling.unwrap_or(tier.culling);
+        let far_proxies = match self.far_proxies {
+            None => tier.culling.far_proxies,
+            Some(false) => 0.0,
+            Some(true) if tier.culling.far_proxies > 0.0 => tier.culling.far_proxies,
+            Some(true) => FAR_PROXY_LINE,
+        };
+        CullingThresholds { far_proxies, ..culling }
+    }
+
     /// The renderer settings: the quality tier's, with the options' overrides. `--msaa` wins
     /// over `--aa`'s sample count. Under `--plain-post` no frame draws a compositing layer, so
     /// post builds none of their variants. `--upscaler bilinear` takes the edge upscaler away (M5 L14).
@@ -1258,7 +1279,7 @@ impl Options {
             light_path: self.light_path.unwrap_or(tier.light_path),
             post_variants: if self.plain_post { PostVariants::NONE } else { tier.post_variants },
             view_culling: self.view_culling.unwrap_or(tier.view_culling),
-            culling: self.culling.unwrap_or(tier.culling),
+            culling: self.culling(&tier),
             levels: LevelSettings { mode: self.lods.unwrap_or(tier.levels.mode), ..tier.levels },
             draw_runs: self.draw_runs.unwrap_or(tier.draw_runs),
             main_depth: self.main_depth.unwrap_or(tier.main_depth),
@@ -2247,6 +2268,19 @@ impl Options {
                             || format!("{name} expects off, upscaler, character or both, got {arm:?}"),
                         )?);
                 }
+                "--far-proxies" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the far cells' proxies against their instances, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.far_proxies = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
                         "on" => true,
@@ -2263,7 +2297,8 @@ impl Options {
                             "--cull-thresholds expects <distance>,<pixels>,<texels>, got {raw:?}"
                         ));
                     };
-                    let thresholds = CullingThresholds { distance, least_pixels, least_texels };
+                    let thresholds =
+                        CullingThresholds { distance, least_pixels, least_texels, far_proxies: 0.0 };
                     thresholds
                         .validate()
                         .map_err(|(field, problem)| format!("--cull-thresholds: {field} {problem}"))?;
@@ -4492,7 +4527,8 @@ mod tests {
         // The thresholds a walk tries instead of the tier's.
         let thresholds = |args: &[&str]| parse(args).unwrap().0.render_settings(tier).culling;
         assert_eq!(thresholds(&[]), tier.culling);
-        let tried = CullingThresholds { distance: 500.0, least_pixels: 1.5, least_texels: 2.0 };
+        let tried =
+            CullingThresholds { distance: 500.0, least_pixels: 1.5, least_texels: 2.0, far_proxies: 0.0 };
         assert_eq!(thresholds(&["--cull-thresholds", "500,1.5,2"]), tried);
         assert!(parse(&["--cull-thresholds", "500,1.5"]).is_err());
         assert!(parse(&["--cull-thresholds", "-1,0,0"]).is_err());
@@ -5723,7 +5759,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 20] = [
+        let flags: [&[&str]; 21] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -5744,6 +5780,7 @@ mod tests {
             &["--half-precision", "both"],
             &["--probe-cell-classes", "off"],
             &["--measure-probe-paths"],
+            &["--far-proxies", "on"],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -5758,6 +5795,7 @@ mod tests {
                 && plain.half_precision.is_none()
                 && !plain.probe_cell_classes_off
                 && !plain.measure_probe_paths
+                && plain.far_proxies.is_none()
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -5782,7 +5820,8 @@ mod tests {
                 + usize::from(options.hold_off)
                 + usize::from(options.half_precision.is_some())
                 + usize::from(options.probe_cell_classes_off)
-                + usize::from(options.measure_probe_paths);
+                + usize::from(options.measure_probe_paths)
+                + usize::from(options.far_proxies.is_some());
             assert_eq!(on, 1, "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {

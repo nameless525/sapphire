@@ -61,6 +61,20 @@
 //! stand on its surfaces, never on its vertices. The zone's simulation half reads none of it: the
 //! `.szone`, its colliders and its navmesh are the same bytes with levels or without.
 //!
+//! # Far cells' proxies
+//!
+//! A zone's sidecar may ask for its cells' proxies (`proxies`, M6 J7b, a chain of the mesh cook's levels):
+//! for each cell with a merged mesh or an instance, one more mesh, `town.proxy.2.-1.smesh`, of the cell's
+//! pieces merged as its mesh's are and each of its instances' assemblies placed where the zone stands it,
+//! bound by the assembly's sidecar, all in the zone's space; simplified down the chain as a cell's levels are
+//! (its open border and the grid's lines locked, so it meets a neighbour drawn at any level as the cell
+//! does), keeping the chain's levels and not the full detail, so a renderer chooses among them by distance as
+//! it does any mesh's, and the finest it can draw is the chain's first. The cooked zone names each cell's
+//! ([`sapphire_zone::ZonePresentation::proxies`]), which a renderer draws in the cell's place past its far
+//! line. An instance whose mesh isn't an assembly of the tree is refused, since there is nothing to merge.
+//! A proxy's key holds its cell's recipe, where its instances stand and what they draw, and its prefabs'
+//! documents; a zone whose sidecar doesn't ask cooks what it did but for the cooked version (22).
+//!
 //! # Keys
 //!
 //! A cell's key holds what's in that cell, not the document: [`ZonePlan::recipe`] hashes its
@@ -286,6 +300,11 @@ pub struct ZoneSettings {
     /// whatever `lock_border` says (see the [module docs](self#levels-of-detail)).
     pub lods: LodSettings,
     pub position_format: PositionFormat,
+    /// Each cell's proxy (M6 J7b, see the [module docs](self#far-cells-proxies)): none by default. Given, each
+    /// cell cooks one more mesh, its merged mesh and its instances' assemblies in the zone's space, simplified
+    /// down this chain, whose levels it keeps and not the full detail: its finest is the chain's first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxies: Option<LodSettings>,
 }
 
 impl Default for ZoneSettings {
@@ -294,8 +313,17 @@ impl Default for ZoneSettings {
             outline: OutlineSettings::default(),
             lods: LodSettings::new(Vec::new(), 0).expect("an empty chain is valid"),
             position_format: PositionFormat::Float32,
+            proxies: None,
         }
     }
+}
+
+/// Builds a cell's proxy from its merged `mesh` (M6 J7b): simplified down `chain` with its open border and the
+/// grid's lines locked, as a cell's levels are, keeping the chain's levels and not the full detail.
+pub fn optimize_proxy(mesh: &mut ImportedMesh, chain: &LodSettings, settings: &ZoneSettings, grid: Grid) {
+    let chain = chain.clone().lock_border(true);
+    let pinned = grid_line_pins(mesh, grid);
+    optimize::optimize_simplified(mesh, &chain, settings.outline.weld_tolerance(), &pinned);
 }
 
 /// Builds the levels of a place's merged and baked `mesh` by `settings`, and orders it for the GPU, as
@@ -491,6 +519,16 @@ pub fn part_path(relative: &Path, place: Place, extension: &str) -> PathBuf {
     })
 }
 
+/// The name of a cell's proxy (M6 J7b), which its ID is derived from.
+pub fn proxy_name(cell: CellCoord) -> String {
+    format!("proxy/{}/{}", cell.x, cell.z)
+}
+
+/// The file a cell's proxy cooks to (M6 J7b): `town.zone.ron` → `town.proxy.2.-1.smesh`.
+pub fn proxy_path(relative: &Path, cell: CellCoord, extension: &str) -> PathBuf {
+    relative.with_file_name(format!("{}.proxy.{}.{}.{extension}", stem(relative), cell.x, cell.z))
+}
+
 /// The file a shape's mesh cooks to: `proving_ground.zone.ron` → `proving_ground.prefab.0f3a….smesh`.
 pub fn shape_path(relative: &Path, shape: &str, extension: &str) -> PathBuf {
     let stem = stem(relative);
@@ -660,6 +698,8 @@ pub struct ZonePlan {
     terrain: Option<terrain::TerrainPlan>,
     /// Where the whole zone's entries came from, and each layer's bytes' hash when it was read (M6 T8b).
     origins: Origins,
+    /// Whether its sidecar asks for its cells' proxies (M6 J7b, [`ZoneSettings::proxies`]).
+    proxied: bool,
 }
 
 /// What a zone's foliage document plans: a scatter set for each cell its layers reach ([`scatter`]).
@@ -812,9 +852,10 @@ impl ZonePlan {
             }
             materials.push(resolved);
         }
-        // An instance is held to its colliders by what its assembly draws, as a placement is.
+        // An instance is held to its colliders by what its assembly draws, as a placement is; and one whose mesh
+        // is an assembly is read for its cell's proxy (M6 J7b).
         for (index, instance) in document.instances.iter().enumerate() {
-            if instance.colliders.is_empty() {
+            if instance.colliders.is_empty() && !prefabs.contains_key(&instance.mesh) {
                 continue;
             }
             if let Entry::Vacant(entry) = read.entry(instance.mesh) {
@@ -908,6 +949,7 @@ impl ZonePlan {
             water_ground: scatter::SharedGround::default(),
             terrain: None,
             origins,
+            proxied: false,
         };
         plan.foliage = plan.document.foliage.map(|id| FoliagePlan::read(id, &plan, sources)).transpose()?;
         plan.terrain = plan
@@ -1397,6 +1439,141 @@ impl ZonePlan {
         Ok(mesh_of(by_material))
     }
 
+    /// The plan with its cells' proxies, if `settings` ask for them (M6 J7b).
+    #[must_use]
+    pub fn with_proxies(self, settings: &ZoneSettings) -> Self {
+        Self { proxied: settings.proxies.is_some(), ..self }
+    }
+
+    /// The cells a proxy stands in for, when the sidecar asks (M6 J7b): each with a merged mesh or an instance.
+    pub fn proxy_cells(&self) -> Vec<CellCoord> {
+        if !self.proxied {
+            return Vec::new();
+        }
+        let instanced = (self.document.instances.iter())
+            .map(|instance| self.document.place_of(instance.at, instance.backdrop));
+        let cells: BTreeSet<CellCoord> = (self.places.keys().copied())
+            .chain(instanced)
+            .filter_map(|place| match place {
+                Place::Cell(cell) => Some(cell),
+                Place::Backdrop => None,
+            })
+            .collect();
+        cells.into_iter().collect()
+    }
+
+    /// The ID of a cell's proxy.
+    pub fn proxy_id(&self, cell: CellCoord) -> AssetId {
+        self.id.sub_asset(&proxy_name(cell))
+    }
+
+    /// The document's instances a cooked zone places in `cell`, by index.
+    fn instances_in(&self, cell: CellCoord) -> impl Iterator<Item = usize> + '_ {
+        let document = &self.document;
+        (document.instances.iter().enumerate())
+            .filter(move |(_, instance)| {
+                document.place_of(instance.at, instance.backdrop) == Place::Cell(cell)
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// The assemblies a cell's instances draw, each once: one that isn't an assembly the proxy's cook refuses.
+    fn instance_prefabs_in(&self, cell: CellCoord) -> BTreeSet<AssetId> {
+        (self.instances_in(cell))
+            .map(|index| self.document.instances[index].mesh)
+            .filter(|mesh| self.prefabs.contains_key(mesh))
+            .collect()
+    }
+
+    /// What a proxy's key holds in place of the document's hash: its cell's recipe and where its instances
+    /// stand, and what they draw.
+    pub fn proxy_recipe(&self, cell: CellCoord) -> blake3::Hash {
+        let place = self.places.get(&Place::Cell(cell)).map(|plan| *plan.recipe.as_bytes());
+        let instances: Vec<InstanceRecipe> = (self.instances_in(cell))
+            .map(|index| {
+                let instance = &self.document.instances[index];
+                InstanceRecipe {
+                    mesh: instance.mesh,
+                    at: instance.at,
+                    turn: instance.turn,
+                    rotation: instance.rotation,
+                    scale: instance.scale,
+                }
+            })
+            .collect();
+        let encoded = postcard::to_allocvec(&(place, instances)).expect("a proxy's recipe always encodes");
+        blake3::hash(&encoded)
+    }
+
+    /// The materials a cell's proxy names, with the field each comes from: its pieces', and its instances'
+    /// assemblies' sidecars'.
+    pub fn proxy_materials(&self, cell: CellCoord) -> Vec<(String, AssetId)> {
+        let place = Place::Cell(cell);
+        let mut materials: Vec<(String, AssetId)> =
+            if self.places.contains_key(&place) { self.materials_in(place).collect() } else { Vec::new() };
+        for index in self.instances_in(cell) {
+            if let Some(prefab) = self.prefabs.get(&self.document.instances[index].mesh) {
+                let named =
+                    prefab.bindings.iter().map(|(slot, &id)| (format!("instances[{index}].{slot}"), id));
+                materials.extend(named);
+            }
+        }
+        materials
+    }
+
+    /// A proxy's prefabs' IDs, documents' paths and hashes when the plan read them, for a key: its cell's, and its
+    /// instances' assemblies.
+    pub fn proxy_prefab_files(&self, cell: CellCoord) -> Vec<(AssetId, &Path, blake3::Hash)> {
+        let place = Place::Cell(cell);
+        let mut ids = self.instance_prefabs_in(cell);
+        if self.places.contains_key(&place) {
+            ids.extend(self.prefabs_in(place).map(|(id, _)| id));
+        }
+        ids.into_iter().map(|id| (id, self.prefabs[&id].path.as_path(), self.prefabs[&id].hash)).collect()
+    }
+
+    /// About how many source bytes a proxy's cook starts from.
+    pub fn proxy_source_bytes(&self, cell: CellCoord) -> u64 {
+        self.proxy_prefab_files(cell).iter().map(|&(id, ..)| self.prefabs[&id].document_bytes).sum()
+    }
+
+    /// A cell's proxy's geometry, before it's simplified (M6 J7b): its pieces merged as [`Self::merge`] merges
+    /// them, and each of its instances' assemblies placed as the zone places the instance, bound by its sidecar.
+    /// Fails on an instance whose mesh isn't an assembly, whose triangles the plan can't read.
+    pub fn merge_proxy(
+        &self,
+        cell: CellCoord,
+        detail: Detail,
+    ) -> Result<(ImportedMesh, BTreeMap<String, AssetId>), ZoneCookError> {
+        let mut by_material: BTreeMap<AssetId, Merged> = BTreeMap::new();
+        if let Some(plan) = self.places.get(&Place::Cell(cell)) {
+            for &piece in &plan.pieces {
+                let placement = &self.document.placements[piece.placement];
+                let field = format!("placements[{}]", piece.placement);
+                let transform = placement_transform(placement.at, placement.orientation(), placement.scale);
+                self.place_piece(piece, transform, &field, detail, &mut by_material)?;
+            }
+        }
+        for index in self.instances_in(cell) {
+            let instance = &self.document.instances[index];
+            let field = format!("instances[{index}].mesh");
+            let Some(prefab) = self.prefabs.get(&instance.mesh) else {
+                let problem = format!(
+                    "{} isn't an assembly of this content tree, and a cell's proxy merges only assemblies",
+                    instance.mesh
+                );
+                return Err(ZoneCookError::invalid(field, problem));
+            };
+            let transform = placement_transform(instance.at, instance.orientation(), instance.scale);
+            let what = (instance.mesh, None);
+            self.place_prefab(what, &prefab.bindings, transform, &field, detail, &mut by_material)?;
+        }
+        if by_material.values().all(|merged| merged.indices.is_empty()) {
+            return Err(ZoneCookError::invalid(proxy_name(cell), "it has no triangles to draw"));
+        }
+        Ok(mesh_of(by_material))
+    }
+
     /// The prefabs a place's pieces place, each once.
     fn prefabs_in(&self, place: Place) -> impl Iterator<Item = (AssetId, &Prefab)> + '_ {
         let ids: BTreeSet<AssetId> = self.places[&place]
@@ -1474,14 +1651,29 @@ impl ZonePlan {
         by_material: &mut BTreeMap<AssetId, Merged>,
     ) -> Result<Option<Bounds>, ZoneCookError> {
         let placement = &self.document.placements[piece.placement];
-        let prefab = &self.prefabs[&placement.prefab];
+        let materials = &self.materials[piece.placement];
+        self.place_prefab((placement.prefab, piece.part), materials, transform, field, detail, by_material)
+    }
+
+    /// Adds the triangles of the prefab `id` (of its top-level placement `part`, or all of it), its slots bound by
+    /// `materials` and placed by `transform`, to `by_material`, and says what bounds they have there.
+    fn place_prefab(
+        &self,
+        (id, part): (AssetId, Option<usize>),
+        materials: &BTreeMap<String, AssetId>,
+        transform: Mat4,
+        field: &str,
+        detail: Detail,
+        by_material: &mut BTreeMap<AssetId, Merged>,
+    ) -> Result<Option<Bounds>, ZoneCookError> {
+        let prefab = &self.prefabs[&id];
         let geometry = prefab.geometry(detail).map_err(|source| ZoneCookError::Prefab {
             field: field.to_owned(),
             path: prefab.path.clone(),
             source: Box::new(source),
         })?;
         let placing = Placing::new(transform);
-        let parts = match piece.part {
+        let parts = match part {
             Some(part) => std::slice::from_ref(&geometry.parts[part]),
             None => geometry.parts.as_slice(),
         };
@@ -1489,7 +1681,7 @@ impl ZonePlan {
         let mut placed = HashMap::new();
         for triangles in parts.iter().flatten() {
             let slot = &geometry.slots[triangles.slot];
-            let material = self.materials[piece.placement].get(slot).copied().ok_or_else(|| {
+            let material = materials.get(slot).copied().ok_or_else(|| {
                 let problem = format!(
                     "draws in slot `{slot}`, which {}'s sidecar doesn't bind, and a cell's mesh names only \
                      material assets",
@@ -2276,6 +2468,8 @@ pub fn cook(
     for warning in document.warnings() {
         eprintln!("warning: {}: {warning}", zone.display());
     }
+    let proxies =
+        plan.proxy_cells().into_iter().map(|cell| (Place::Cell(cell), plan.proxy_id(cell))).collect();
     let instances = document
         .instances
         .iter()
@@ -2321,6 +2515,7 @@ pub fn cook(
         water: plan.cooked_water(),
         rivers,
         terrain: plan.terrain.as_ref().map(|terrain| terrain.cook_halves(plan.id, cook)).transpose()?,
+        proxies,
     };
     let cooked = document.cook(geometry)?;
     if let Some(terrain) = &plan.terrain {

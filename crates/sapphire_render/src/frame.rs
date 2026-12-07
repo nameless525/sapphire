@@ -524,12 +524,16 @@ impl InstanceDeltas {
 }
 
 /// What a mesh instance is of a zone's cell (M6 J7b): what the far line takes as one. A cell is far
-/// when every one of its instances lies wholly past the line from the main view's camera, so its
-/// bounds are its instances' together, whatever the zone says they are.
+/// when every one of its instances but its proxy lies wholly past the line from the main view's camera,
+/// so its bounds are its instances' together, whatever the zone says they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellPart {
     /// The cell, unique among the frame's cells (the stage's zone's cell index).
     pub cell: u32,
+    /// It is the cell's proxy: one coarse mesh of the whole cell, drawn in place of its other instances while
+    /// the cell lies wholly past the tier's far line
+    /// ([`CullingThresholds::far_proxies`](crate::CullingThresholds::far_proxies)), and never otherwise.
+    pub proxy: bool,
 }
 
 /// A skinned or morphed instance's pose this frame (spec §4.6, §5.12 "Skinning and morph

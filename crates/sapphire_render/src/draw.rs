@@ -642,8 +642,11 @@ impl MeshDraws<'_> {
             let Some(slot) = slot.filter(|&slot| self.stands_here(slot)) else { continue };
             let verdict = self.verdict(slot);
             if verdict != Verdict::Drawn {
-                counts.considered += 1;
-                counts.count_culled(verdict);
+                // A swap's slot isn't looked at: its cell's other self is (M6 J7b).
+                if verdict != Verdict::Swapped {
+                    counts.considered += 1;
+                    counts.count_culled(verdict);
+                }
                 continue;
             }
             if bound_format != Some(format) {

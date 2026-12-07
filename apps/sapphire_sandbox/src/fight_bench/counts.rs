@@ -192,6 +192,11 @@ pub(crate) struct Counted {
     pub probe_lookups_walled: u32,
     pub probe_lookups_edge: u32,
     pub probe_lookups_outside: u32,
+    /// The far line's swaps (M6 J7b, `ViewCullingStats::proxied_cells` and the two beside it): zone cells drawn as
+    /// their proxies, and the instances and surface draws those stood in for.
+    pub proxied_cells: u32,
+    pub replaced: u32,
+    pub replaced_draws: u32,
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
@@ -385,6 +390,9 @@ impl Counted {
             probe_lookups_walled: render.measured.probe_lookups_walled,
             probe_lookups_edge: render.measured.probe_lookups_edge,
             probe_lookups_outside: render.measured.probe_lookups_outside,
+            proxied_cells: render.view_culling.proxied_cells,
+            replaced: render.view_culling.replaced,
+            replaced_draws: render.view_culling.replaced_draws,
             effect_pixels: render.vfx.pixels,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
@@ -538,7 +546,7 @@ const GROUPS: [&str; 18] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
 /// world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 180] = [
+pub(crate) static COUNT_ROWS: [CountRow; 183] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -837,6 +845,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 180] = [
     }),
     row(FAR_WORLD, "shadow draws in cells past 64 m", |c| u64::from(c.passes.shadows().cell_draws[1])),
     row(FAR_WORLD, "shadow triangles in cells past 64 m", |c| c.passes.shadows().cell_triangles[1]),
+    row(FAR_WORLD, "cells drawn as proxies", |c| u64::from(c.proxied_cells)),
+    row(FAR_WORLD, "instances proxies stood in for", |c| u64::from(c.replaced)),
+    row(FAR_WORLD, "draws proxies stood in for", |c| u64::from(c.replaced_draws)),
 ];
 
 /// A frame's counts, the tick it was drawn at and the metres walked by then.

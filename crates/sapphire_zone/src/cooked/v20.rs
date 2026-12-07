@@ -115,6 +115,7 @@ impl From<PresentationV20> for ZonePresentation {
             surfaces,
             sounds,
             effects: Vec::new(),
+            proxies: Vec::new(),
         }
     }
 }
@@ -148,6 +149,7 @@ impl From<ZonePresentation> for PresentationV20 {
             surfaces,
             sounds,
             effects: _,
+            proxies: _,
         } = presentation;
         Self {
             cell_size,

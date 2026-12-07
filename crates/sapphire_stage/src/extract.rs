@@ -261,17 +261,20 @@ mod tests {
     fn a_cells_instances_send_their_cell_with_them() {
         let mut ecs = ecs();
         let world = ecs.world_mut();
-        let part = |cell| RenderCell(CellPart { cell });
+        let part = |cell| RenderCell(CellPart { cell, proxy: false });
         let a = world.spawn((mesh(0), at(1.0), part(7))).id();
         let b = world.spawn((mesh(0), at(2.0))).id();
         let [a_id, b_id] = [a, b].map(instance_id);
         let added = frame(&mut ecs);
         assert_eq!(ids(&added), sorted([a_id, b_id]));
-        assert_eq!(added.cells, [(a_id, CellPart { cell: 7 })]);
+        assert_eq!(added.cells, [(a_id, CellPart { cell: 7, proxy: false })]);
         assert!(frame(&mut ecs).is_empty());
         ecs.world_mut().entity_mut(b).insert(part(3));
         let joined = frame(&mut ecs);
-        assert_eq!((ids(&joined), joined.cells), (vec![b_id], vec![(b_id, CellPart { cell: 3 })]));
+        assert_eq!(
+            (ids(&joined), joined.cells),
+            (vec![b_id], vec![(b_id, CellPart { cell: 3, proxy: false })])
+        );
         ecs.world_mut().resource_mut::<RenderExtract>().resend_all();
         assert_eq!(frame(&mut ecs).cells.len(), 2, "a resend sends every cell");
     }

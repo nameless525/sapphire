@@ -395,7 +395,7 @@ fn a_cells_instances_take_the_least_band_among_them() {
         place(6, 0, ahead(300.0)),
     ];
     let (mut slots, list) = scene(&meshes, &instances);
-    let part = |id: u64, cell: u32| (InstanceId(id), CellPart { cell });
+    let part = |id: u64, cell: u32| (InstanceId(id), CellPart { cell, proxy: false });
     let cells = vec![part(0, 4), part(1, 4), part(2, 0), part(3, 0), part(4, 9), part(5, 9), part(99, 4)];
     slots.apply(&InstanceDeltas { cells, ..InstanceDeltas::default() });
     let mut culling = ViewCull::default();
@@ -563,7 +563,7 @@ fn a_warm_frame_culls_without_allocating() {
         .map(|id| place(id, (id % 5) as u32, Mat4::from_translation(Vec3::new(id as f32, 0.0, -20.0))))
         .collect();
     let (slots, list) = scene(&meshes, &instances);
-    let thresholds = CullingThresholds { distance: 150.0, least_pixels: 2.0, least_texels: 0.0 };
+    let thresholds = CullingThresholds { distance: 150.0, least_pixels: 2.0, ..CullingThresholds::NONE };
     let reach = vec![CharacterReach::default(); 200];
     let mut culling = ViewCull::default();
     let characters = CharacterList::default();
@@ -896,4 +896,62 @@ fn a_character_holds_its_level_as_one_and_chooses_afresh_after_a_cut() {
         character_levels(&[0], CharacterDetail::ByError, LevelSettings::ON, 4, |f| sway(f + 1), |_| true);
     let chosen: Vec<u8> = cut.iter().map(|(parts, _)| parts[0]).collect();
     assert_eq!(chosen, [1, 2, 1, 2], "afresh each cut");
+}
+
+/// A far cell draws as its proxy (M6 J7b): once all of its members are past the line its instances are left out
+/// as swapped and its proxy drawn; it comes back only nearer than `PROXY_RETURN` of the line, so a camera
+/// standing at the line doesn't flicker between the two. A cell with no proxy, or a line of 0, draws its
+/// instances, and no proxy draws. What a swap leaves out is counted as culled by no test.
+#[test]
+fn a_far_cell_swaps_to_its_proxy_and_back_past_a_margin() {
+    let meshes = meshes();
+    let ahead = |meters: f32| Mat4::from_translation(Vec3::NEG_Z * meters);
+    let instances = [
+        // Cell 4: two members and its proxy, 100 m ahead.
+        place(0, 0, ahead(100.0)),
+        place(1, 0, ahead(102.0)),
+        place(2, 0, ahead(100.0)),
+        // Cell 6: as far, with no proxy.
+        place(3, 0, ahead(100.0)),
+    ];
+    let (mut slots, list) = scene(&meshes, &instances);
+    let member = |id: u64, cell: u32| (InstanceId(id), CellPart { cell, proxy: false });
+    let cells =
+        vec![member(0, 4), member(1, 4), (InstanceId(2), CellPart { cell: 4, proxy: true }), member(3, 6)];
+    slots.apply(&InstanceDeltas { cells, ..InstanceDeltas::default() });
+    let mut culling = ViewCull::default();
+    let line = CullingThresholds { far_proxies: FAR_PROXY_LINE, ..CullingThresholds::NONE };
+    let frame = |culling: &mut ViewCull, thresholds: CullingThresholds, eye: f32| {
+        cull(
+            culling,
+            (CullingMode::On, thresholds),
+            &camera_at(Vec3::NEG_Z * eye),
+            &meshes,
+            (&slots, &list),
+            &[],
+            0.0,
+            &[],
+        );
+        verdicts(culling, 4)
+    };
+    use Verdict::{Drawn, Swapped};
+    let (swapped, instanced) = ([Swapped, Swapped, Drawn, Drawn], [Drawn, Drawn, Swapped, Drawn]);
+    // 99 m to its nearest member: past the line.
+    assert_eq!(frame(&mut culling, line, 0.0), swapped);
+    let stats = culling.stats();
+    assert_eq!((stats.proxied_cells, stats.replaced), (1, 2));
+    assert!(stats.replaced_draws >= 2, "{stats:?}");
+    assert_eq!((stats.culled, stats.culled_by_distance, stats.culled_by_size), (0, 0, 0), "{stats:?}");
+    // 59 m: inside the line, but not the margin, so it holds.
+    assert_eq!(frame(&mut culling, line, 40.0), swapped, "held past the margin");
+    // 54 m: within 0.9 of the line, back to its instances; and at 59 m it stays so.
+    const { assert!(54.0 < FAR_PROXY_LINE * PROXY_RETURN) };
+    assert_eq!(frame(&mut culling, line, 45.0), instanced, "back within the margin");
+    assert_eq!(frame(&mut culling, line, 40.0), instanced, "held within the line");
+    let stats = culling.stats();
+    assert_eq!((stats.proxied_cells, stats.culled_by_distance), (0, 0), "the near proxy uncounted");
+    assert_eq!(frame(&mut culling, line, 0.0), swapped, "past it again");
+    // Off: the proxy never draws, wherever the camera is.
+    assert_eq!(frame(&mut culling, CullingThresholds::NONE, 0.0), instanced, "off");
+    assert_eq!(culling.stats().proxied_cells, 0);
 }

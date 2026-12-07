@@ -98,6 +98,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             surfaces: None,
             sounds: crate::sounds::CookedZoneSounds::default(),
             effects: Vec::new(),
+            proxies: Vec::new(),
         },
     })
 }

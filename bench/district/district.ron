@@ -110,6 +110,18 @@
             ],
             mobile_skip: 0,
         ),
+        // Each cell's proxy (M6 J7b): its ground, props and buildings merged into one mesh in the zone's space,
+        // which a renderer draws in the cell's place past its far line. Its levels are the chain's, with no full
+        // detail: errors as a share of the proxy's extent (about 50 m with its buildings, so about 10 cm, 30 cm and
+        // 1 m): its finest about a pixel and a half at 64 m, 1080 rows high.
+        proxy_levels: Some((
+            levels: [
+                (triangle_ratio: 0.25, max_error: 0.002),
+                (triangle_ratio: 0.125, max_error: 0.006),
+                (triangle_ratio: 0.0625, max_error: 0.02),
+            ],
+            mobile_skip: 0,
+        )),
         // Its people (M5 C10), for a preset with `crowd`: in front of every block side, one standing and two
         // walking its length there and back, 720 on the budget's 240 sides and 144 on `ci`'s 48 (M5 C11, for the
         // goldens `zone-district-street-crowd*`), which the tiers' caps draw from.

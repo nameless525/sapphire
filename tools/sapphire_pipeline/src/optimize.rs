@@ -249,6 +249,32 @@ pub fn optimize_pinned(
     pinned: &[bool],
     cook: Cook,
 ) {
+    let skip = match cook {
+        Cook::Desktop => 0,
+        Cook::Mobile => settings.mobile_skip as usize,
+    };
+    optimize_skipping(mesh, settings, seam_tolerance, pinned, skip);
+}
+
+/// [`optimize_pinned`], keeping only the chain's simplified levels, LOD0 dropped (M6 J7b): a far cell's proxy,
+/// whose finest level is the chain's first, on either cook.
+pub fn optimize_simplified(
+    mesh: &mut ImportedMesh,
+    settings: &LodSettings,
+    seam_tolerance: f32,
+    pinned: &[bool],
+) {
+    optimize_skipping(mesh, settings, seam_tolerance, pinned, 1);
+}
+
+/// [`optimize_pinned`], with the chain's first `skip` levels dropped, LOD0 first (never its last).
+fn optimize_skipping(
+    mesh: &mut ImportedMesh,
+    settings: &LodSettings,
+    seam_tolerance: f32,
+    pinned: &[bool],
+    skip: usize,
+) {
     debug_assert_eq!(mesh.lods.len(), 1, "optimize builds the LOD chain from LOD0 alone");
     debug_assert!(pinned.is_empty() || pinned.len() == mesh.vertices.len(), "a flag a vertex, or none");
     merge_by_material(mesh);
@@ -259,10 +285,6 @@ pub fn optimize_pinned(
         if settings.levels.is_empty() { Vec::new() } else { lock_causes(mesh, seam_tolerance, pinned).any() };
     let border = if settings.lock_border { SimplifyOptions::LockBorder } else { SimplifyOptions::None };
     let mut chain = lod_chain(mesh, settings, &locks, border, &adapter);
-    let skip = match cook {
-        Cook::Desktop => 0,
-        Cook::Mobile => settings.mobile_skip as usize,
-    };
     chain.drain(..skip.min(chain.len() - 1));
     for part in chain.iter_mut().flat_map(|level| &mut level.parts) {
         meshopt::optimize_vertex_cache_in_place(&mut part.indices, positions.len());

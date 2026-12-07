@@ -1232,6 +1232,7 @@ impl TextureOf {
             | Part::KeyPose { .. }
             | Part::Cell(_)
             | Part::Shape(_)
+            | Part::Proxy(_)
             | Part::FontSubset { .. }
             | Part::Navigation
             | Part::Reflections
@@ -1502,6 +1503,7 @@ fn cook_dir_through(
                 }
                 Part::Cell(place) => zone::part_path(&source_relative, *place, recipe.extension),
                 Part::Shape(shape) => zone::shape_path(&source_relative, shape, recipe.extension),
+                Part::Proxy(cell) => zone::proxy_path(&source_relative, *cell, recipe.extension),
                 Part::Scatter(cell) => zone::scatter_path(&source_relative, *cell, recipe.extension),
                 Part::Trunks => zone::trunks_path(&source_relative, recipe.extension),
                 Part::Water(body) => zone::water_path(&source_relative, *body, recipe.extension),
@@ -1860,10 +1862,11 @@ fn cook_independent(
     workers: usize,
     cooked: &mut [Option<CookedAsset>],
 ) -> Result<(), CookError> {
-    // A zone's cells and shapes cook apart: each is a whole mesh's work, reading only what its own key holds.
+    // A zone's cells, shapes and proxies cook apart: each is a whole mesh's work, reading only what its own key
+    // holds.
     let same_source = |&a: &usize, &b: &usize| {
         tree.plan[a].asset.path == tree.plan[b].asset.path
-            && !matches!(tree.plan[b].part, Part::Cell(_) | Part::Shape(_))
+            && !matches!(tree.plan[b].part, Part::Cell(_) | Part::Shape(_) | Part::Proxy(_))
     };
     let mut failure = None;
     let mut keyed: Vec<Option<Keyed>> = tree.plan.iter().map(|_| None).collect();
@@ -1981,6 +1984,8 @@ enum Part {
     Cell(Place),
     /// A zone's mesh of one shape of its placements, by its name, which only an editor draws.
     Shape(String),
+    /// A zone's proxy for one cell (M6 J7b): its merged mesh and instances in one coarse mesh.
+    Proxy(CellCoord),
     /// A font's cut for a further pack: its entry in the sidecar's `subsets`, and that pack.
     FontSubset { index: usize, pack: String },
     /// A zone's navmesh.
@@ -2229,10 +2234,12 @@ fn sub_assets(
         | ImportSettings::Dialogue(_)
         | ImportSettings::Ui(_)
         | ImportSettings::Script(_) => Ok(Vec::new()),
-        ImportSettings::Zone(_) => {
+        ImportSettings::Zone(settings) => {
             // The zone whole, its layers' lists appended (M6 T8b): what everything after plans from.
             let whole = zone::read_whole(path, &read()?, root, cache).map_err(zone_error(path))?;
-            let plan = ZonePlan::new(meta.id, whole, prefabs, sources).map_err(zone_error(path))?;
+            let plan = ZonePlan::new(meta.id, whole, prefabs, sources)
+                .map_err(zone_error(path))?
+                .with_proxies(settings);
             let cells = plan.places().map(|place| PlannedPart {
                 id: plan.part_id(place),
                 part: Part::Cell(place),
@@ -2249,7 +2256,15 @@ fn sub_assets(
             } else {
                 Vec::new()
             };
-            let parts = cells.chain(shapes);
+            // Each cell's proxy, if the sidecar asks (M6 J7b).
+            let proxies: Vec<PlannedPart> = (plan.proxy_cells().into_iter())
+                .map(|cell| PlannedPart {
+                    id: plan.proxy_id(cell),
+                    part: Part::Proxy(cell),
+                    recipe: Recipe::zone_cell(),
+                })
+                .collect();
+            let parts = cells.chain(shapes).chain(proxies);
             let navigation = plan.navigation_id().map(|id| PlannedPart {
                 id,
                 part: Part::Navigation,
@@ -2513,7 +2528,7 @@ impl Planned {
     fn is_static_mesh(&self) -> bool {
         self.recipe.extension == MESH_EXTENSION
             && self.skeleton.is_none()
-            && !matches!(self.part, Part::Cell(_) | Part::Shape(_))
+            && !matches!(self.part, Part::Cell(_) | Part::Shape(_) | Part::Proxy(_))
     }
 
     /// Whether it cooks to a mesh: a mesh source's own asset.
@@ -3116,6 +3131,7 @@ fn asset_key(
     let keyed_source = match part {
         Part::Cell(place) => assets.zones[path].recipe(*place),
         Part::Shape(shape) => assets.zones[path].shape_recipe(shape),
+        Part::Proxy(cell) => assets.zones[path].proxy_recipe(*cell),
         Part::Navigation => assets.zones[path].navigation_recipe(),
         Part::Reflections => assets.zones[path].reflections_recipe(),
         Part::Ambient => assets.zones[path].ambient_recipe(),
@@ -3407,6 +3423,12 @@ fn cook_source(
             };
             return cook_shape(path, shape, settings, cook, assets);
         }
+        Part::Proxy(cell) => {
+            let ImportSettings::Zone(settings) = settings else {
+                unreachable!("only zones plan proxies");
+            };
+            return cook_proxy(path, *cell, settings, cook, assets);
+        }
         Part::Navigation => return cook_navigation(path, assets),
         Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
         Part::Trunks => return cook_trunks(path, assets),
@@ -3618,6 +3640,30 @@ fn cook_cell(
     let (mesh, bindings) = plan.merge(place, assembly_detail(cook)).map_err(plan_error(path, plan))?;
     let grid = matches!(place, Place::Cell(_)).then_some(plan.document().grid);
     zone_mesh(path, mesh, &bindings, settings, grid, cook)
+}
+
+/// A zone's proxy for `cell`, as cooked bytes (M6 J7b, [`zone`]'s far cells' proxies): its pieces and its
+/// instances' assemblies merged, baked, simplified down the sidecar's chain (its levels kept, not the full
+/// detail), and packed.
+fn cook_proxy(
+    path: &Path,
+    cell: CellCoord,
+    settings: &zone::ZoneSettings,
+    cook: Cook,
+    assets: &Assets<'_>,
+) -> Result<Vec<u8>, CookError> {
+    let plan = &assets.zones[path];
+    let chain = settings.proxies.as_ref().expect("only a zone whose sidecar asks plans proxies");
+    let _held = assets.memory.hold(plan.proxy_source_bytes(cell) * MESH_MEMORY_PER_SOURCE_BYTE);
+    let (mut mesh, bindings) =
+        plan.merge_proxy(cell, assembly_detail(cook)).map_err(plan_error(path, plan))?;
+    validate_mesh_inputs(path, &mesh)?;
+    bake::outline_normals(&mut mesh, &settings.outline);
+    zone::optimize_proxy(&mut mesh, chain, settings, plan.document().grid);
+    let packed = mesh
+        .pack(settings.position_format, &bindings)
+        .map_err(|source| CookError::MaterialSlot { path: path.to_owned(), source })?;
+    Ok(cooked_bytes(path, &packed)?.into_vec())
 }
 
 /// A zone's mesh of `shape`, as cooked bytes: cooked as a cell's is, so it looks as the cells do.
@@ -4965,6 +5011,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         Part::Shape(shape) => {
             Some((plan.shape_materials(shape).collect(), vec![plan.shape_prefab_file(shape)]))
         }
+        Part::Proxy(cell) => Some((plan.proxy_materials(*cell), plan.proxy_prefab_files(*cell))),
         _ => None,
     };
     if let Some((materials, prefabs)) = meshes {

@@ -55,6 +55,7 @@ mod v17;
 mod v18;
 mod v19;
 mod v20;
+mod v21;
 mod v8;
 mod v9;
 
@@ -80,9 +81,9 @@ impl Versioned for Zone {
     /// river's stretches, falls and effect sites, in the presentation's (M6 H3a). 16: terrain, its field in the
     /// simulation's and its tiles in the presentation's (M6 W12a). 17: wind volumes, in the presentation's
     /// (M6 Y1b). 18: surfaces, in the presentation's (M6 A6). 19: grapple anchors, in the simulation's (M6 A18).
-    /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). Versions 8 to
-    /// 20 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 21;
+    /// 20: sounds, in the presentation's (M6 U7). 21: placed effects, in the presentation's (M6 N9). 22: each cell's
+    /// proxy, in the presentation's (M6 J7b). Versions 8 to 21 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 22;
 }
 
 impl Versioned for ZoneSimulation {
@@ -287,6 +288,10 @@ pub struct ZonePresentation {
     /// Its placed effects (M6 N9), in order of their places, the backdrop's first, then each in the document's
     /// order: the [`effects`](crate::effects) module.
     pub effects: Vec<CookedEffect>,
+    /// Each cell's proxy (M6 J7b), by the cell's index in [`Self::cells`]: one coarse mesh of the whole cell, its
+    /// merged mesh and its instances, in the zone's space, which a renderer draws in their place past its far
+    /// line. Empty for a zone whose sidecar asks for none; a cell with nothing to merge has `None`.
+    pub proxies: Vec<Option<AssetId>>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -432,6 +437,7 @@ impl Zone {
             v18::VERSION => v18::read(bytes)?,
             v19::VERSION => v19::read(bytes)?,
             v20::VERSION => v20::read(bytes)?,
+            v21::VERSION => v21::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -884,6 +890,10 @@ impl ArchivedZone {
         check_count("cells", presentation.cells.len())?;
         check_count("instances", presentation.instances.len())?;
         check_count("lights", presentation.lights.len())?;
+        if !presentation.proxies.is_empty() && presentation.proxies.len() != presentation.cells.len() {
+            let problem = format!("{} for {} cells", presentation.proxies.len(), presentation.cells.len());
+            return Err(ZoneError::invalid("proxies", problem));
+        }
 
         for (index, instance) in presentation.instances.iter().enumerate() {
             let invalid = |problem| ZoneError::invalid(format!("instance {index}"), problem);
@@ -1381,6 +1391,7 @@ mod tests {
             water: std::collections::BTreeMap::new(),
             rivers: std::collections::BTreeMap::new(),
             terrain: None,
+            proxies: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3105,6 +3116,60 @@ mod tests {
             digest(&zone().to_cooked().expect("write")),
             "the digest it had, with none"
         );
+    }
+
+    /// A cook's proxies (M6 J7b) land by the cell's index, a cell without one has none, and a zone with none lists
+    /// none; a proxy for a place with nothing in it is refused, and so is a list that isn't a cell's each.
+    #[test]
+    fn a_cells_proxy_is_named_by_its_index() {
+        let document = document();
+        let cell = Place::Cell(CellCoord { x: 1, z: -1 });
+        let proxy = AssetId::from_bytes([9; 16]);
+        let named = ZoneGeometry { proxies: [(cell, proxy)].into(), ..geometry() };
+        let zone = document.cook(named).expect("cooks");
+        let presentation = &zone.presentation;
+        assert_eq!(presentation.proxies.len(), presentation.cells.len());
+        let index = presentation.cells.iter().position(|cooked| cooked.coord == [1, -1]).expect("the cell");
+        assert_eq!(presentation.proxies[index], Some(proxy));
+        assert_eq!(presentation.proxies.iter().flatten().count(), 1, "the others have none");
+        let bytes = zone.to_cooked().expect("writes");
+        let read = Zone::read(&bytes).expect("reads");
+        let read: Vec<Option<AssetId>> =
+            read.presentation.proxies.iter().map(|proxy| proxy.as_ref().copied()).collect();
+        assert_eq!(read, presentation.proxies);
+        assert!(cook(&document).presentation.proxies.is_empty(), "none asked, none listed");
+        let nowhere = Place::Cell(CellCoord { x: 40, z: 40 });
+        let misplaced = ZoneGeometry { proxies: [(nowhere, proxy)].into(), ..geometry() };
+        assert!(document.cook(misplaced).expect_err("nothing there").to_string().contains("proxies"));
+        let mut short = cook(&document);
+        short.presentation.proxies = vec![None];
+        let error = Zone::read(&short.to_cooked().expect("writes")).expect_err("one short").to_string();
+        assert!(error.contains("proxies"), "{error}");
+    }
+
+    /// Version 21 bytes, as M6 N9 cooked them, read for one release (cooker rule 2): `upgrade` makes them this
+    /// version's, a zone with no proxies whose bytes are those it had at this version, its placed effects kept, and
+    /// whose digest is the one it had.
+    #[test]
+    fn a_version_21_zone_upgrades_to_one_without_proxies() {
+        let current = effect_zone();
+        let old = v21::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 21") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 21 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let mut proxied = effect_zone();
+        proxied.presentation.proxies =
+            vec![Some(AssetId::from_bytes([7; 16])); proxied.presentation.cells.len()];
+        let dropped = Zone::upgrade(&v21::write(&proxied)).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.presentation.proxies.is_empty(), "no proxies");
+        assert_eq!(read.presentation.effects.len(), current.presentation.effects.len(), "its effects kept");
+        let colliders = colliders();
+        let digest = |bytes: &[u8]| {
+            Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
+        };
+        assert_eq!(digest(&dropped), digest(&proxied.to_cooked().expect("write")), "the digest it had");
     }
 
     /// Version 19 bytes, as M6 A18 cooked them, read for one release (cooker rule 2): `upgrade` makes them this

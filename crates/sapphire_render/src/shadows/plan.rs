@@ -59,6 +59,9 @@ pub(crate) struct SlotCaster {
     pub held: u8,
     /// Past the tier's distance (`view_cull`): no cascade draws it.
     pub far: bool,
+    /// Swapped for its zone cell's proxy, or a proxy out for its cell's instances (M6 J7b,
+    /// `Culled::swapped`): no cascade or spot tile draws it, and none counts it as looked at.
+    pub swapped: bool,
     /// Per cascade: the level of detail it draws the instance at (M5 D4, `levels::cascade_level`),
     /// by the cascade's texel alone; 0 where it doesn't draw it, for a character and for whatever
     /// draws level 0 alone.
@@ -90,6 +93,8 @@ impl SlotCaster {
         let bit = 1 << cascade;
         if self.cascades & bit != 0 {
             None
+        } else if self.swapped {
+            Some(Verdict::Swapped)
         } else if self.held & bit == 0 {
             Some(Verdict::Frustum)
         } else if self.far {
@@ -785,7 +790,7 @@ impl ShadowPlan {
                         }
                         None => None,
                     };
-                    caster.far = cull.culled.far(slot);
+                    (caster.far, caster.swapped) = (cull.culled.far(slot), cull.culled.swapped(slot));
                     let sized = least > 0.0 && !cull.culled.kept(slot);
                     // Its levels' errors, if it may draw coarser than level 0 (M5 D4).
                     let errors = meshes
@@ -815,7 +820,7 @@ impl ShadowPlan {
                                 texels < limit
                             });
                         *small = if below { *small | bit } else { *small & !bit };
-                        if !caster.far && !below {
+                        if !caster.far && !caster.swapped && !below {
                             caster.cascades |= bit;
                             if let Some(errors) = errors {
                                 caster.levels[index] =
@@ -825,7 +830,8 @@ impl ShadowPlan {
                             }
                         }
                     }
-                    if !self.spots.is_empty() {
+                    // A spot tile follows the swap (M6 J7b), not the tier's distance.
+                    if !self.spots.is_empty() && !caster.swapped {
                         spot_caster = sphere.map(|sphere| (sphere, windy, errors, stretch));
                     }
                 }
@@ -1258,7 +1264,7 @@ mod tests {
     use crate::mesh_pool::{DeformSource, Placement};
     use crate::{
         CharacterFace, CharacterInstance, CharacterLighting, DirectionalLight, InstanceDeltas, InstanceId,
-        MaterialDrive, MeshHandle, MeshInstance, ViewData,
+        LightKind, LocalLight, MaterialDrive, MeshHandle, MeshInstance, ViewData,
     };
 
     const SETTINGS: ShadowSettings = ShadowSettings {
@@ -2859,6 +2865,88 @@ mod tests {
             assert_eq!(plan.is_character(slot), slots.character(slot) != 0, "slot {slot}");
         }
         assert_eq!(plan.maps.len(), 3, "a map each");
+    }
+
+    /// A far cell's swap holds in the spot tiles as in the cascades (M6 J7b): a tile takes a cell's proxy only
+    /// when the cell is swapped, and its members only when it isn't; and what the swap leaves out no cascade
+    /// counts as looked at.
+    #[test]
+    fn a_spot_tile_takes_a_cells_proxy_or_its_members_as_the_swap_says() {
+        // A lamp over two members of a cell and its proxy, before the camera.
+        let instances: Vec<MeshInstance> =
+            (0..3).map(|id| instance(id, 0, Vec3::new(id as f32 - 1.0, 0.5, 0.0))).collect();
+        let slots = slots(&instances);
+        let mut packet = packet(Vec::new());
+        packet.lights.push(LocalLight {
+            position: Vec3::new(0.0, 4.0, 0.0),
+            color: Vec3::ONE,
+            intensity: 2.0,
+            range: 8.0,
+            kind: LightKind::Spot {
+                direction: Vec3::NEG_Y,
+                inner_angle: 20f32.to_radians(),
+                outer_angle: 40f32.to_radians(),
+                shadow: true,
+            },
+        });
+        let meshes = meshes();
+        let mut list = DrawList::default();
+        for (slot, _) in slots.live() {
+            list.commands[0][SurfaceVariant::OPAQUE.index()].push(crate::scene::DrawCommand {
+                indices: 0..3,
+                first_vertex: 0,
+                slot,
+                draw_id: slot,
+                material: crate::materials::MaterialHandle::from_raw(0),
+                mesh: MeshHandle::from_raw(0),
+                submesh: 0,
+                levels: 1,
+                outline: false,
+                foliage: 0,
+            });
+        }
+        let mut slots = slots;
+        let mut characters = CharacterList::default();
+        characters.update(&packet, &mut slots, false, None);
+        let plan_with = |swaps: &[bool]| {
+            let culled = crate::view_cull::SlotCull::swapped(swaps);
+            let mut plan = ShadowPlan::default();
+            plan.choose_spots(&SETTINGS, &packet);
+            let cull = CasterCull {
+                culled: Culled::new(&culled),
+                least_texels: 0.0,
+                levels: LevelSettings::ON,
+                pose: None,
+            };
+            plan.update(
+                &SETTINGS,
+                &packet,
+                &slots,
+                &meshes,
+                &|_| 0.0,
+                &list,
+                characters.table(),
+                (4096, 2048),
+                cull,
+                MAX_CAPSULES,
+            );
+            plan
+        };
+        // Near: the members cast and the proxy doesn't; far: the proxy alone.
+        for (swaps, casting) in
+            [([false, false, true], [true, true, false]), ([true, true, false], [false, false, true])]
+        {
+            let plan = plan_with(&swaps);
+            assert_eq!(plan.spots.len(), 1, "the lamp takes a tile");
+            for (slot, (&swapped, &casts)) in swaps.iter().zip(&casting).enumerate() {
+                let caster = plan.casters[slot];
+                assert_eq!(caster.spots != 0, casts, "slot {slot}, {swaps:?}: the tile");
+                assert_eq!(caster.cascades != 0, casts, "slot {slot}, {swaps:?}: the cascades");
+                if swapped {
+                    assert_eq!(caster.left_out(0), Some(Verdict::Swapped), "slot {slot}");
+                }
+            }
+        }
     }
 
     /// Each cascade draws a caster at the level its own texel says (M5 D4): a quarter of a texel ×

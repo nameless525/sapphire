@@ -1038,8 +1038,9 @@ pub struct Renderer {
     scene: Box<GpuScene>,
     /// Which draws' outline hulls the frame draws, by their LOD cutoff.
     outlines: OutlineCull,
-    /// Which instances the main view culls, from each recorded frame's frustum (review RA-O01).
-    view_cull: ViewCull,
+    /// Which instances the main view culls, from each recorded frame's frustum (review RA-O01). Boxed since its far
+    /// cells (M6 J7b), as the counters are: the two took the renderer past what the main thread moves.
+    view_cull: Box<ViewCull>,
     /// Fog cards' depth and their order each frame.
     fog_cards: FogCards,
     /// The frame's effects: nothing until a frame has some.
@@ -1078,8 +1079,8 @@ pub struct Renderer {
     /// The scene held under modal screens (M6 F7). Boxed: most frames hold nothing.
     hold: Box<Hold>,
     /// What each pass of the frame recorded last submits, added as its passes record
-    /// ([`RenderStats::passes`]): zeroed at each [`Self::record`].
-    counts: PassCounters,
+    /// ([`RenderStats::passes`]): zeroed at each [`Self::record`]. Boxed since its far cells' counts (M6 J7b).
+    counts: Box<PassCounters>,
     /// Each view's draw list (M5 D1, the `draw::lists` module), compacted at each
     /// [`Self::record`]. Boxed: a few dozen lists.
     view_lists: Box<ViewLists>,
@@ -1483,7 +1484,7 @@ impl Renderer {
             materials,
             scene,
             outlines: OutlineCull::default(),
-            view_cull: ViewCull::default(),
+            view_cull: Box::default(),
             fog_cards,
             vfx,
             scene_bind_groups,
@@ -1501,7 +1502,7 @@ impl Renderer {
             measure,
             unseen,
             hold: Box::default(),
-            counts: PassCounters::default(),
+            counts: Box::default(),
             view_lists: Box::default(),
             run_records,
             texture_coverage: CoverageEstimate::default(),

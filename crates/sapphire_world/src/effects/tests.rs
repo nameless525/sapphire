@@ -9,7 +9,7 @@ use sapphire_synthetic_zone::SyntheticZone;
 use sapphire_zone::{ArchivedCookedLight, CookedEffect, Zone, ZonePresentation};
 
 use super::*;
-use crate::streaming::{CellHost, StreamBudget, StreamSettings, Streamer};
+use crate::streaming::{CellHost, InCell, StreamBudget, StreamSettings, Streamer};
 
 const TICK: f32 = 1.0 / 60.0;
 const SMALL: SyntheticZone = SyntheticZone::SMALL;
@@ -35,7 +35,7 @@ enum Placed {
 impl CellHost for Residency<'_> {
     type Placed = Placed;
 
-    fn place_mesh(&mut self, _: AssetId, _: Mat4) -> Placed {
+    fn place_mesh(&mut self, _: AssetId, _: Mat4, _: Option<InCell>) -> Placed {
         Placed::Drawn { light: false }
     }
 
@@ -95,6 +95,7 @@ fn streamer(server: &mut AssetServer) -> Streamer<Placed> {
         load: 96.0,
         release: 128.0,
         budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        proxies: false,
     };
     Streamer::new(zone, settings)
 }

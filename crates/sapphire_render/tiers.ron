@@ -70,6 +70,10 @@
 //   Since D2's second change every tier forms runs in every view (`DrawRuns::EveryView`), but the
 //   main view draws opaque surfaces a call a draw (a Metal finding): the scene prepass's calls on
 //   the walk fall by a third and the main pass's don't move, the buildings and the props.
+//   `far_proxies` (M6 J7b), meters past which a zone cell lying wholly beyond draws its proxy (one coarse
+//   mesh of its ground, props and buildings, cooked where the zone's sidecar asks) in place of its
+//   instances, coming back at 0.9 of it; 0, every tier's until the timed sitting reads `far-proxies`, draws
+//   no proxy and streams none. The sandbox's `--far-proxies on` takes 64 m for a tier that has none.
 // - `opaque_runs` (M5 D2): the main view runs the opaque surfaces too (`DrawRuns::EveryViewOpaque`).
 //   The phones' alone: with B6's four materials a cell it takes the phones' main pass on the walk
 //   from 821 / 1,497 / 1,761 (Mobile-High) and 782 / 1,546 / 1,766 (Mobile-Low) to 392 / 529 /

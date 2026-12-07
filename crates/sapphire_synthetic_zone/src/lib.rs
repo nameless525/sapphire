@@ -130,6 +130,17 @@ impl SyntheticZone {
         self.pack_under(ROOT, Vec::new(), extra, |_| {})
     }
 
+    /// [`Self::pack`] with no extras, each cell's proxy (M6 J7b) the instances' mesh: for a streamer's test.
+    ///
+    /// # Panics
+    ///
+    /// If the zone it builds isn't one a cook could make.
+    pub fn proxied_pack(self) -> Result<Vec<u8>, PackError> {
+        self.pack_under(ROOT, Vec::new(), Vec::new(), |zone| {
+            zone.proxies = vec![Some(Self::instance_mesh()); zone.cells.len()];
+        })
+    }
+
     /// The zone numbered `room`, for a test of going between zones: one of a family, asset IDs of its own.
     #[must_use]
     pub fn room_id(room: u32) -> AssetId {
@@ -302,6 +313,7 @@ impl SyntheticZone {
                 surfaces: None,
                 sounds: Default::default(),
                 effects: Vec::new(),
+                proxies: Vec::new(),
             },
         };
         dress(&mut zone.presentation);

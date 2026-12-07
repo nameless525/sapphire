@@ -677,6 +677,8 @@ impl ViewList {
                         listed.push(Entry { at: index, level });
                     }
                 }
+                // Its cell's other self is looked at in its place (M6 J7b).
+                Verdict::Swapped => {}
                 verdict => {
                     left_out.considered += 1;
                     left_out.count_culled(verdict);
@@ -1134,6 +1136,8 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
                         list.left_out.considered += 1;
                         list.left_out.culled_by_pass += 1;
                     }
+                    // Its cell's other self is looked at in its place (M6 J7b).
+                    Some(Verdict::Swapped) => {}
                     Some(verdict) => {
                         list.left_out.considered += 1;
                         list.left_out.count_culled(verdict);
@@ -1142,7 +1146,7 @@ fn compact_casters<P: Fn(u32) -> SlotCaster>(
             }
             // Each spot tile drawn takes what casts into it, at its level there (M5 L16).
             for (tile, list) in spots.iter_mut().enumerate() {
-                if !tests.spots[tile] {
+                if !tests.spots[tile] || caster.swapped {
                     continue;
                 }
                 if caster.spots & (1 << tile) == 0 {

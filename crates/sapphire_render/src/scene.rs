@@ -61,7 +61,7 @@ use crate::materials::MaterialHandle;
 use crate::mesh_pool::{MeshRecord, MeshStreams};
 use crate::pipelines::{Coverage, Shading, SurfaceVariant, format_index, mesh_draw};
 use crate::view_cull::CullCandidate;
-use crate::{InstanceDeltas, InstanceId, MeshHandle};
+use crate::{CellPart, InstanceDeltas, InstanceId, MeshHandle};
 
 const INSTANCE_BYTES: u64 = size_of::<InstanceData>() as u64;
 const DRAW_BYTES: u64 = size_of::<DrawData>() as u64;
@@ -371,7 +371,7 @@ struct Slot {
     /// module).
     posed: Option<Sphere>,
     /// The zone cell it draws as part of (M6 J7b, [`InstanceDeltas::cells`]).
-    cell: Option<u32>,
+    cell: Option<CellPart>,
 }
 
 impl InstanceSlots {
@@ -432,14 +432,14 @@ impl InstanceSlots {
         }
         for (id, part) in &deltas.cells {
             if let Some(&slot) = self.ids.get(id) {
-                self.slots[slot as usize].cell = Some(part.cell);
+                self.slots[slot as usize].cell = Some(*part);
             }
         }
         drawn_changed
     }
 
     /// The zone cell the live instance in `slot` draws as part of (M6 J7b), if any.
-    pub(crate) fn cell(&self, slot: u32) -> Option<u32> {
+    pub(crate) fn cell(&self, slot: u32) -> Option<CellPart> {
         self.slots.get(slot as usize).filter(|entry| entry.id.is_some()).and_then(|entry| entry.cell)
     }
 

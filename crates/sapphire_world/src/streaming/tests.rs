@@ -21,7 +21,7 @@ struct Ledger {
     next: u32,
     meshes: Vec<(u32, AssetId, Mat4)>,
     /// Each mesh placed, with the cell it was placed as part of.
-    cells: Vec<(AssetId, Option<u32>)>,
+    cells: Vec<(AssetId, Option<InCell>)>,
     lights: Vec<u32>,
     effects: Vec<u32>,
     removed: u64,
@@ -30,7 +30,7 @@ struct Ledger {
 impl CellHost for Ledger {
     type Placed = u32;
 
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> u32 {
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> u32 {
         self.next += 1;
         self.meshes.push((self.next, mesh, transform));
         self.cells.push((mesh, cell));
@@ -92,6 +92,7 @@ fn settings() -> StreamSettings {
         load: 96.0,
         release: 128.0,
         budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        proxies: false,
     }
 }
 
@@ -176,12 +177,50 @@ fn what_exists_is_what_the_focus_is_near() {
     // Each is placed as part of its cell (M6 J7b), the backdrop as no cell's.
     let cell_of = |mesh| host.cells.iter().find(|&&(placed, _)| placed == mesh).map(|&(_, cell)| cell);
     assert_eq!(cell_of(SyntheticZone::backdrop_mesh()), Some(None));
-    assert_eq!(cell_of(SyntheticZone::cell_mesh(0, 0)), Some(Some(0)));
-    let cells: BTreeSet<_> = host.cells.iter().filter_map(|&(_, cell)| cell).collect();
+    assert_eq!(cell_of(SyntheticZone::cell_mesh(0, 0)), Some(Some(InCell { index: 0, proxy: false })));
+    let cells: BTreeSet<_> = host.cells.iter().filter_map(|&(_, cell)| Some(cell?.index)).collect();
     assert_eq!(cells.len() as u32, within);
     assert!(
         host.cells.iter().all(|&(mesh, cell)| cell.is_some() != (mesh == SyntheticZone::backdrop_mesh()))
     );
+}
+
+/// A cell's proxy (M6 J7b) is placed with the cell, the last of its meshes, marked as its proxy, and only where
+/// the settings place proxies: otherwise what streams is what did before there were any.
+#[test]
+fn a_cells_proxy_is_placed_with_it_where_the_settings_ask() {
+    let focus = [16.0, 0.0, 16.0];
+    let within = cells_within(SMALL, (16.0, 16.0), 64.0);
+    for proxies in [false, true] {
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, SMALL.proxied_pack().unwrap());
+        let mut server = AssetServer::new(source, unlimited());
+        server.mount_now(PACK).unwrap();
+        let mut host = Ledger::default();
+        let mut streamer = streamer(&mut server, StreamSettings { proxies, ..settings() });
+        settle(&mut streamer, focus, &mut server, &mut host);
+        assert_eq!(host.live() as u32, streamer.stats().entities);
+        let placed: Vec<u32> = host
+            .cells
+            .iter()
+            .filter_map(|&(_, cell)| cell.filter(|cell| cell.proxy).map(|cell| cell.index))
+            .collect();
+        let per_cell = 1 + SMALL.instances + SMALL.lights + u32::from(proxies);
+        assert_eq!(streamer.stats().entities, within * per_cell + 1, "proxies {proxies}");
+        if !proxies {
+            assert!(placed.is_empty(), "none placed");
+            continue;
+        }
+        assert_eq!(placed.len() as u32, within, "one a cell");
+        for index in placed {
+            let cell = |&(_, cell): &(AssetId, Option<InCell>)| cell.is_some_and(|cell| cell.index == index);
+            let last = host.cells.iter().rposition(cell).expect("placed");
+            assert_eq!(
+                host.cells[last],
+                (SyntheticZone::instance_mesh(), Some(InCell { index, proxy: true }))
+            );
+        }
+    }
 }
 
 #[test]

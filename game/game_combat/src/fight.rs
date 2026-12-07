@@ -2953,7 +2953,12 @@ impl Fight {
                 Ok(None)
             }
             StandPart::TownZone => {
-                let standing = scene.begin_town_zone(content, stream_settings(tier), renderer, gpu)?;
+                let standing = scene.begin_town_zone(
+                    content,
+                    stream_settings(tier, renderer.settings()),
+                    renderer,
+                    gpu,
+                )?;
                 stand.part = StandPart::TownCells(standing);
                 Ok(None)
             }
@@ -2965,7 +2970,7 @@ impl Fight {
             }
             StandPart::InZone(pose, figure, arena) => {
                 let (stem, at) = stand.plan.place.zone.expect("a zone's part stands in a zone");
-                let settings = stream_settings(tier);
+                let settings = stream_settings(tier, renderer.settings());
                 let zone = ZoneShow { stem, at, walk: None, settings, pose, figure };
                 // In one go, by the one route a fight in a zone stands by at once (M6 T16b); a boot's over frames.
                 if !stand.off_frame {
@@ -3006,7 +3011,7 @@ impl Fight {
                 self.dialogue = DialogueRunner::hold(combat.simulation(), stem, content, renderer, gpu)?;
                 self.dialogue.bind(combat);
                 let show = &mut self.show;
-                show.set_zone_streaming(stream_settings(tier));
+                show.set_zone_streaming(stream_settings(tier, renderer.settings()));
                 content.load_graph(stand.plan.playable, renderer, gpu)?;
                 show.load_party(stand.plan.party.as_ref(), content, renderer, gpu)?;
                 show.load_enemy_graph(content, renderer, gpu)?;

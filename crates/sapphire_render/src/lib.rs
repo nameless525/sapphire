@@ -1096,7 +1096,7 @@ pub use temporal::{HistoryReset, ResolveOutputs, TemporalStats};
 pub use ui::{UI_PASS, UiStats};
 pub use vfx::VfxRenderStats;
 pub use vfx::distortion::{DistortionResolution, PASS as DISTORTION_PASS};
-pub use view_cull::{CullingMode, CullingThresholds, DrawnBy, ViewCullingStats};
+pub use view_cull::{CullingMode, CullingThresholds, DrawnBy, FAR_PROXY_LINE, ViewCullingStats};
 pub use warm_up::{WarmUpProgress, WarmUpRequest, WarmUpStats};
 
 /// Log target for this crate.

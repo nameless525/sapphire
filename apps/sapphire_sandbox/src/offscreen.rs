@@ -360,9 +360,10 @@ impl Flags<'_> {
             let held = fight.held_enemy(content)?;
             let in_zone = place.zone.filter(|_| !options.zone_blocks);
             if let Some((stem, at)) = in_zone {
-                let settings = options.stream.settings(quality.active().id).ok_or_else(|| {
-                    AppInitError::msg("a fight in a zone needs it open: not with --stream off")
-                })?;
+                let settings =
+                    options.stream.settings(quality.active().id, renderer.settings()).ok_or_else(|| {
+                        AppInitError::msg("a fight in a zone needs it open: not with --stream off")
+                    })?;
                 let zone = ZoneShow { stem, at, walk: None, settings, pose, figure };
                 let arena = game_combat::fight::ZoneArena { shot, ground, enemy, held };
                 fight.stand_in_zone(scene, zone, arena, content, renderer, gpu)?;
@@ -371,7 +372,7 @@ impl Flags<'_> {
                 let fog_cards = (!options.fog_off).then(|| content.fog_cards(renderer, gpu)).transpose()?;
                 let look = LookDev { town, fog_cards, pose, figure };
                 fight.spawn_arena(scene, Arena { shot, look, ground, enemy, held });
-                if let Some(settings) = options.stream.settings(quality.active().id) {
+                if let Some(settings) = options.stream.settings(quality.active().id, renderer.settings()) {
                     scene.open_town_zone(content, settings, renderer, gpu)?;
                 }
             }
@@ -433,7 +434,7 @@ impl Flags<'_> {
             let walk = options.zone_walk.as_ref().map(|(spline, speed)| (spline.as_str(), *speed));
             let settings = options
                 .stream
-                .settings(quality.active().id)
+                .settings(quality.active().id, renderer.settings())
                 .ok_or_else(|| AppInitError::msg("--zone needs a zone to open: not with --stream off"))?;
             scene.stand_in_zone(
                 ZoneShow { stem, at, walk, settings, pose, figure },
@@ -567,8 +568,8 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
     }
 
     /// The town's zone as `--stream` says: as the tier streams it, at its limits, or not at all.
-    fn stream(&mut self, tier: TierId) -> Option<StreamSettings> {
-        self.options.stream.settings(tier)
+    fn stream(&mut self, tier: TierId, render: &RenderSettings) -> Option<StreamSettings> {
+        self.options.stream.settings(tier, render)
     }
 
     /// What plays on the look-dev character, and what else stands in its town.

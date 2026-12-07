@@ -52,13 +52,13 @@ use sapphire_math::{Mat4, Vec3};
 use sapphire_platform::AppInitError;
 use sapphire_render::quality::TierId;
 use sapphire_render::{
-    CellPart, Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, PipelineInventory, Renderer,
-    Weather, Wind, WindVolume,
+    CellPart, Fog, FramePacket, LightKind, LocalLight, MaterialHandle, MeshHandle, PipelineInventory,
+    RenderSettings, Renderer, Weather, Wind, WindVolume,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
-use sapphire_world::streaming::{CellHost, StreamSettings, StreamStats, Streamer};
+use sapphire_world::streaming::{CellHost, InCell, StreamSettings, StreamStats, Streamer};
 use sapphire_world::tod::weather::WeatherDocument;
 use sapphire_world::tod::{KeyedWeather, TimeOfDay, TodTimeline, TodVolume, TodVolumeId};
 use sapphire_world::tod::{TodError, TodGroups};
@@ -82,12 +82,19 @@ const ZONE_CAMERA_PITCH: f32 = 10.0;
 const ZONE_CAMERA_DISTANCE: f32 = 5.5;
 const ZONE_CAMERA_FOV: f32 = 55.0;
 
-/// How a zone streams on a tier: by the class of device it's for.
+/// How a zone streams on a tier: by the class of device it's for, with its cells' proxies where the renderer
+/// draws far cells as them (M6 J7b): by `render`, the settings it was given, whose far line
+/// (`CullingThresholds::far_proxies`, read only where `view_culling` culls by distance, as the view cull
+/// reads it) is the one source of both. Taken when the zone opens: a later tier's line doesn't restream it.
 #[must_use]
-pub fn stream_settings(tier: TierId) -> StreamSettings {
-    match tier {
+pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings {
+    let settings = match tier {
         TierId::DesktopHigh | TierId::DesktopLow => StreamSettings::DESKTOP,
         TierId::MobileHigh | TierId::MobileLow => StreamSettings::MOBILE,
+    };
+    StreamSettings {
+        proxies: render.view_culling.thresholds() && render.culling.far_proxies > 0.0,
+        ..settings
     }
 }
 
@@ -1499,10 +1506,10 @@ struct Host<'a, F> {
 impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     type Placed = ZoneEntity;
 
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> ZoneEntity {
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
         let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
         if let Some(cell) = cell {
-            entity.insert(RenderCell(CellPart { cell }));
+            entity.insert(RenderCell(CellPart { cell: cell.index, proxy: cell.proxy }));
         }
         match (self.find)(mesh) {
             Some(handle) => {

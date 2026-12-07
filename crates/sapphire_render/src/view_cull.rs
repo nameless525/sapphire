@@ -93,6 +93,20 @@
 //! ([`Culled::cell_band`]): the least of its instances' bands, so a cell is past a distance only when all of
 //! it is, which is what a far cell's proxy could stand in for. A member the main view doesn't test holds its
 //! cell near. Everything else is no cell's, band 0.
+//!
+//! # Far cells drawn as their proxies (M6 J7b)
+//!
+//! A cell whose instances all lie wholly past the tier's far line from the main view's camera
+//! ([`CullingThresholds::far_proxies`]), and that has its proxy among the instances, draws the proxy in place
+//! of the rest: every other instance of it is left out ([`Verdict::Swapped`], [`Culled::swapped`]), in the
+//! main view, both prepasses, the cascades and the spot tiles alike, and the proxy is left out the same way
+//! whenever its cell isn't swapped. What a swap leaves out isn't counted as culled, by distance or by any
+//! other test: no pass counts it as looked at, and [`ViewCullingStats::replaced`] counts the instances. It is chosen once a frame in [`ViewCull::prepare`], from each instance's bounds'
+//! nearest point (the cell's members', not the proxy's), and it holds with hysteresis: a swapped cell comes
+//! back at [`PROXY_RETURN`] of the line, so a camera on the line doesn't flicker. It is a level switch of a
+//! whole cell, so it changes pixels, and like distance it is off with the thresholds
+//! ([`CullingMode::thresholds`]). A cached cascade shows a swap at its next redraw, as it does a distance
+//! cull's. [`ViewCullingStats::proxied_cells`] and the two beside it count what it did.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -127,6 +141,14 @@ pub(crate) const DISTANCE_RETURN: f32 = 0.9;
 /// An instance culled by size comes back at this many times the least size.
 pub(crate) const SIZE_RETURN: f32 = 1.25;
 
+/// The far line m6-plan J7b starts from, in meters: what a tool turning far cells' proxies on draws at where the
+/// tier has none ([`CullingThresholds::far_proxies`]).
+pub const FAR_PROXY_LINE: f32 = 64.0;
+
+/// A cell drawn as its proxy draws its instances again within this share of the far line (M6 J7b): 6.4 m
+/// inside 64 m, a fifth of a 32 m cell.
+pub(crate) const PROXY_RETURN: f32 = 0.9;
+
 /// Instance slots per chunk of the parallel verdicts: a district's few thousand instances make a
 /// few chunks, a test scene's one.
 const CHUNK: usize = 2048;
@@ -144,7 +166,10 @@ pub enum CullingMode {
     On,
     /// The frustum tests alone, which change no pixel.
     FrustumOnly,
-    /// Nothing culled: every instance drawn by every view it stands in.
+    /// Nothing culled: every instance drawn by every view it stands in. A zone streams no proxy under
+    /// it (the stage's `stream_settings`, M6 J7b); a proxy handed to the renderer by hand draws beside
+    /// its cell in the views, while the shadows leave it out (`Verdict::Swapped`), and no count
+    /// counts that as culled.
     Off,
 }
 
@@ -177,12 +202,15 @@ pub struct CullingThresholds {
     /// The least size a caster's sphere covers in a cascade's own texels, below which that cascade
     /// doesn't draw it: 0 for none.
     pub least_texels: f32,
+    /// Meters from the main view's camera past which a zone cell lying wholly beyond draws its proxy in place of
+    /// its instances, in every view (M6 J7b, the module docs): 0 for none.
+    pub far_proxies: f32,
 }
 
 impl CullingThresholds {
     /// No distance or size culling: [`RenderSettings`](crate::RenderSettings)'s default, which the
     /// goldens and most GPU tests draw with.
-    pub const NONE: Self = Self { distance: 0.0, least_pixels: 0.0, least_texels: 0.0 };
+    pub const NONE: Self = Self { distance: 0.0, least_pixels: 0.0, least_texels: 0.0, far_proxies: 0.0 };
 
     /// Checks each threshold is finite and not negative, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
@@ -190,6 +218,7 @@ impl CullingThresholds {
             ("culling.distance", self.distance),
             ("culling.least_pixels", self.least_pixels),
             ("culling.least_texels", self.least_texels),
+            ("culling.far_proxies", self.far_proxies),
         ] {
             if !(value.is_finite() && value >= 0.0) {
                 return Err((field, "must be finite and at least 0"));
@@ -218,6 +247,9 @@ pub(crate) enum Verdict {
     Frustum,
     Distance,
     Size,
+    /// Its zone cell's far line draws the other of its cell's proxy and its instances (M6 J7b): no view
+    /// draws it, and no pass counts it as looked at, since what stands in for it is drawn or counted.
+    Swapped,
 }
 
 /// View culling counters from the last recorded frame (rule R9).
@@ -235,6 +267,13 @@ pub struct ViewCullingStats {
     /// Surface draws the views drew: [`RenderStats::draws`](crate::RenderStats::draws) less the
     /// culled instances'.
     pub drawn: u32,
+    /// Zone cells drawn as their proxies, past the tier's far line (M6 J7b, [`CullingThresholds::far_proxies`]).
+    /// What the swaps leave out (`Verdict::Swapped`) counts in none of the culled counts above, and the
+    /// proxies left out for their cells' instances nowhere.
+    pub proxied_cells: u32,
+    /// The instances those proxies stood in for, left out of every view, and their surface draws.
+    pub replaced: u32,
+    pub replaced_draws: u32,
 }
 
 /// Which views drew an instance in the last recorded frame (M5 D3), and at what level of detail
@@ -452,6 +491,11 @@ pub(crate) struct SlotCull {
     /// its instances' (M6 J7b), 0 for none.
     cell: u32,
     cell_band: u8,
+    /// It is its cell's proxy (M6 J7b).
+    proxy: bool,
+    /// Its cell's proxy draws in its place this frame, or it is a proxy whose cell draws its instances (M6
+    /// J7b): no view draws it.
+    swapped: bool,
     /// The character it is a part of, if that character chooses its level by error (M5 D5,
     /// [`CharacterDetail::ByError`]): its body's group, whose level every part takes ([`NO_GROUP`]
     /// if not).
@@ -471,6 +515,20 @@ impl SlotCull {
             ..SlotCull::default()
         };
         verdicts.iter().map(cull).collect()
+    }
+
+    /// Slots each left out by its zone cell's swap or drawn (M6 J7b): a far cell's members or a near cell's
+    /// proxy where `true`.
+    pub(crate) fn swapped(swaps: &[bool]) -> Vec<SlotCull> {
+        let cull = |&swapped: &bool| SlotCull {
+            verdict: if swapped { Verdict::Swapped } else { Verdict::Drawn },
+            swapped,
+            group: NO_GROUP,
+            character: NO_GROUP,
+            cell: NO_CELL,
+            ..SlotCull::default()
+        };
+        swaps.iter().map(cull).collect()
     }
 
     /// A drawn slot that draws level 0 alone (M5 D4).
@@ -517,6 +575,18 @@ struct Group {
     level: u8,
 }
 
+/// A zone cell's far line this frame (M6 J7b), by its index.
+#[derive(Clone, Copy, Debug, Default)]
+struct CellSwap {
+    /// The least distance from the main view's camera to any of its instances' bounds but its proxy's.
+    gap: f32,
+    /// Its proxy is listed, and some other instance of it.
+    proxy: bool,
+    members: bool,
+    /// Its proxy draws in place of its instances: kept across frames, for the hysteresis.
+    swapped: bool,
+}
+
 /// Per instance slot, the frame's culling, for the passes that read it: copied into each, as the
 /// mesh draws are.
 #[derive(Clone, Copy, Debug)]
@@ -543,6 +613,12 @@ impl Culled<'_> {
     /// Whether `slot` is past the tier's distance, so no view draws it.
     pub(crate) fn far(&self, slot: u32) -> bool {
         self.slots.get(slot as usize).is_some_and(|cull| cull.far)
+    }
+
+    /// Whether `slot` is swapped for its cell's proxy, or is a proxy out for its cell's instances (M6
+    /// J7b), so no view, cascade or spot tile draws it.
+    pub(crate) fn swapped(&self, slot: u32) -> bool {
+        self.slots.get(slot as usize).is_some_and(|cull| cull.swapped)
     }
 
     /// Whether `slot` is never culled by distance or size.
@@ -622,6 +698,10 @@ pub(crate) struct ViewCull {
     small_groups: Vec<bool>,
     /// Per zone cell by its index, the least band of its instances this frame (M6 J7b).
     cell_bands: Vec<u8>,
+    /// Per zone cell by its index, its far line (M6 J7b).
+    cells: Vec<CellSwap>,
+    /// What the far line swapped this frame: cells, instances and their draws (M6 J7b).
+    proxied: [u32; 3],
     mode: CullingMode,
     thresholds: CullingThresholds,
     stats: ViewCullingStats,
@@ -669,8 +749,12 @@ impl ViewCull {
         // this frame's insets.
         for (slot, cull) in (0..).zip(&mut self.slots) {
             (cull.kept, cull.group, cull.whole, cull.character) = (false, NO_GROUP, false, NO_GROUP);
-            cull.cell = slots.cell(slot).unwrap_or(NO_CELL);
+            let part = slots.cell(slot);
+            cull.cell = part.map_or(NO_CELL, |part| part.cell);
+            (cull.proxy, cull.swapped) = (part.is_some_and(|part| part.proxy), false);
         }
+        let line = if mode.thresholds() { thresholds.far_proxies } else { 0.0 };
+        self.swap_cells(line, camera, list, slots, meshes);
         for candidate in &list.cullable {
             let cull = &mut self.slots[candidate.slot as usize];
             cull.kept |= candidate.fog_card;
@@ -758,6 +842,68 @@ impl ViewCull {
         }
     }
 
+    /// Chooses which zone cells draw their proxies this frame (M6 J7b, the module docs): those with a proxy
+    /// whose other instances all lie past `line` from `camera` (0 for none), within [`PROXY_RETURN`] of it for
+    /// one swapped last frame; then marks what each leaves out.
+    fn swap_cells(
+        &mut self,
+        line: f32,
+        camera: Option<&CameraData>,
+        list: &DrawList,
+        slots: &InstanceSlots,
+        meshes: &[MeshRecord],
+    ) {
+        let Self { slots: culls, cells, proxied, .. } = self;
+        *proxied = [0; 3];
+        for cell in cells.iter_mut() {
+            (cell.gap, cell.proxy, cell.members) = (f32::INFINITY, false, false);
+        }
+        let Some(camera) = camera.filter(|_| line > 0.0) else {
+            // Off: every cell draws its instances, and no proxy draws.
+            for cell in cells.iter_mut() {
+                cell.swapped = false;
+            }
+            for cull in culls.iter_mut() {
+                cull.swapped = cull.proxy;
+            }
+            return;
+        };
+        for candidate in &list.cullable {
+            let cull = &culls[candidate.slot as usize];
+            let Some(index) = (cull.cell != NO_CELL).then_some(cull.cell as usize) else { continue };
+            if cells.len() <= index {
+                cells.resize(index + 1, CellSwap { gap: f32::INFINITY, ..CellSwap::default() });
+            }
+            let cell = &mut cells[index];
+            if cull.proxy {
+                cell.proxy = true;
+                continue;
+            }
+            cell.members = true;
+            // Bounds that aren't there, or aren't finite, hold the cell near.
+            let gap = slots
+                .world_bounds(candidate.slot, meshes)
+                .map(|sphere| sphere.center.distance(camera.position) - sphere.radius)
+                .filter(|gap| !gap.is_nan())
+                .unwrap_or(f32::NEG_INFINITY);
+            cell.gap = cell.gap.min(gap);
+        }
+        for cell in cells.iter_mut() {
+            let reach = if cell.swapped { line * PROXY_RETURN } else { line };
+            cell.swapped = cell.proxy && cell.members && cell.gap > reach;
+            proxied[0] += u32::from(cell.swapped);
+        }
+        for candidate in &list.cullable {
+            let cull = &mut culls[candidate.slot as usize];
+            let Some(cell) = cells.get(cull.cell as usize) else { continue };
+            cull.swapped = cell.swapped != cull.proxy;
+            if cull.swapped && !cull.proxy {
+                proxied[1] += 1;
+                proxied[2] += candidate.draws;
+            }
+        }
+    }
+
     /// Works out each instance's verdict for the view it stands in (see the module docs), from
     /// `inputs`, in parallel over chunks of slots.
     pub(crate) fn record<M: Fn(&MeshRecord) -> f32 + Sync>(&mut self, inputs: &CullInputs<'_, M>) {
@@ -806,7 +952,10 @@ impl ViewCull {
                 };
                 seen += 1;
                 cull.verdict = verdict;
-                if let Some(index) = (verdict as usize).checked_sub(1) {
+                // A swap's are left out, uncounted (M6 J7b): `replaced` counts what the proxies stood in for.
+                if verdict == Verdict::Swapped {
+                    counted_draws += candidate.draws;
+                } else if let Some(index) = (verdict as usize).checked_sub(1) {
                     counts[index] += 1;
                     counted_draws += candidate.draws;
                 }
@@ -831,6 +980,9 @@ impl ViewCull {
             culled_by_distance: distance,
             culled_by_size: size,
             drawn: (inputs.list.draws.len() as u32).saturating_sub(culled_draws.into_inner()),
+            proxied_cells: self.proxied[0],
+            replaced: self.proxied[1],
+            replaced_draws: self.proxied[2],
         };
         let [coarser, finer] = switched.map(AtomicU32::into_inner);
         self.level_stats = LevelStats { coarser, finer };
@@ -1080,6 +1232,8 @@ fn verdict<M: Fn(&MeshRecord) -> f32>(
         && if reach.hulled { view.hulled.excludes_beside(&sphere) } else { view.frustum.excludes(&sphere) };
     let verdict = if outside {
         Verdict::Frustum
+    } else if cull.swapped && stand == 0 {
+        Verdict::Swapped
     } else if cull.far && stand == 0 {
         Verdict::Distance
     } else if cull.small {

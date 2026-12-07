@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use sapphire_assets::AssetId;
 use sapphire_platform::{AppInitError, Host};
-use sapphire_render::PipelineInventory;
 use sapphire_render::quality::{QualitySettings, TierId};
+use sapphire_render::{PipelineInventory, RenderSettings};
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_world::streaming::StreamSettings;
 
@@ -91,10 +91,11 @@ pub trait LookDevSteps<S: SceneShow> {
         Ok(())
     }
 
-    /// How the town's zone streams on `tier`, the stage's: as the tier's class of device does
-    /// ([`stream_settings`]), as a plain capture's does, or `None` for no zone, so the town has no cells.
-    fn stream(&mut self, tier: TierId) -> Option<StreamSettings> {
-        Some(stream_settings(tier))
+    /// How the town's zone streams on `tier`, the stage's, under `render`, its renderer's settings: as the
+    /// tier's class of device does ([`stream_settings`]), as a plain capture's does, or `None` for no zone, so
+    /// the town has no cells.
+    fn stream(&mut self, tier: TierId, render: &RenderSettings) -> Option<StreamSettings> {
+        Some(stream_settings(tier, render))
     }
 
     /// The town's zone is open around the character, held as `playable` stands it: before the hour.
@@ -155,7 +156,7 @@ pub fn stand_with<S: SceneShow>(
         scene.set_town_look(look).map_err(AppInitError::msg)?;
     }
     steps.held(&mut stage)?;
-    if let Some(settings) = steps.stream(tier) {
+    if let Some(settings) = steps.stream(tier, stage.renderer.settings()) {
         let Stage { scene, content, renderer, gpu, .. } = &mut stage;
         scene.open_town_zone(content, settings, renderer, gpu)?;
     }

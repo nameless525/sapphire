@@ -605,6 +605,7 @@ fn small_settings() -> StreamSettings {
         load: 48.0,
         release: 64.0,
         budget: StreamBudget { entities: 1_000, micros: 1_000_000 },
+        proxies: false,
     }
 }
 

@@ -1557,6 +1557,79 @@ fn asking_for_levels_recooks_the_cells_and_moves_nothing_the_simulation_reads() 
     }
 }
 
+/// A cell's proxy (M6 J7b), asked for in the zone's sidecar: one more mesh a cell, of its pieces and its
+/// instances' assemblies, with no full detail, named by the cooked zone by the cell's index; nothing the
+/// simulation reads moves, the cells are the bytes they were, and an instance that isn't an assembly is refused.
+#[test]
+fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
+    // A ground under cell (0, 0) in 2 m quads, which simplifies, and a lamp standing in cell (-1, -1).
+    let ground = r##"(piece: "#quad", scale: (16.0, 1.0, 16.0), slot: Some("stone"))"##;
+    let placements = placements().replace(
+        "placements: [",
+        &format!(
+            r##"instances: [(mesh: "{LAMP}", at: (-12.0, 0.0, -12.0))],
+            placements: [(prefab: "{GROUND}", at: (8.0, 0.0, 8.0)),"##
+        ),
+    );
+    let data = format!("{} {NAV_SPAWNERS}", nav_zone(&placements));
+    let (tree, _) = nav_tree("zone-proxies", &data);
+    prefab(&tree, "ground", GROUND, &["stone"], ground, &[("stone", STONE)]);
+    add_lamp(&tree);
+    let before = tree.cook();
+    let read = |report: &CookReport, id: AssetId| fs::read(&by_id(report, id).output).unwrap();
+    let has = |report: &CookReport, id: AssetId| report.assets.iter().any(|asset| asset.id == id);
+    let path = tree.content().join("town.zone.ron");
+    let proxies = |proxies| {
+        tree.sidecar(&path, ZONE, ImportSettings::Zone(zone::ZoneSettings { proxies, ..Default::default() }));
+    };
+    let proxy_id = |x, z| ZONE.sub_asset(&zone::proxy_name(CellCoord { x, z }));
+
+    proxies(Some(optimize::LodSettings::default()));
+    let after = tree.cook();
+    // A mesh's finest level: its triangles and its error.
+    let finest = |report: &CookReport, id| {
+        let bytes = read_aligned(&by_id(report, id).output);
+        let lod = &Mesh::read(&bytes).unwrap().lods[0];
+        let triangles = lod.submeshes.iter().map(|submesh| submesh.index_count.to_native() / 3).sum::<u32>();
+        (triangles, lod.error.to_native())
+    };
+    let (merged, proxy) = (finest(&after, cell_id(cell(0, 0))), finest(&after, proxy_id(0, 0)));
+    assert!(proxy.0 < merged.0, "{proxy:?} of {merged:?}");
+    assert!(proxy.1 > 0.0, "its finest level is simplified");
+    // Cell (-1, -1) has a crate and the lamp: its proxy holds both, a box's twelve triangles more than the crate.
+    let instanced = finest(&after, proxy_id(-1, -1)).0;
+    assert!(instanced > finest(&after, cell_id(cell(-1, -1))).0, "the lamp's too");
+    for place in [cell(-1, -1), cell(0, 0), cell(1, 0), Place::Backdrop] {
+        assert_eq!(read(&after, cell_id(place)), read(&before, cell_id(place)), "{place:?}: as it was");
+    }
+    assert!(has(&after, proxy_id(1, 0)), "every cell with something");
+    for id in [navigation_id(), COLLIDERS] {
+        assert_eq!(read(&after, id), read(&before, id), "{id}: the same bytes");
+    }
+    let bytes = read_zone(&after);
+    let presentation = &Zone::read(&bytes).unwrap().presentation;
+    let index =
+        presentation.cells.iter().position(|cooked| cooked.coord() == CellCoord { x: 0, z: 0 }).unwrap();
+    assert_eq!(presentation.proxies[index].as_ref().copied(), Some(proxy_id(0, 0)));
+    assert_eq!(presentation.proxies.len(), presentation.cells.len());
+    assert_eq!(tree.cook().count(CookStatus::Cooked), 0, "the same settings again cook nothing");
+
+    // None asked: no proxy, and the zone lists none.
+    proxies(None);
+    let none = tree.cook();
+    assert!(!has(&none, proxy_id(0, 0)));
+    assert!(Zone::read(&read_zone(&none)).unwrap().presentation.proxies.is_empty());
+
+    // An instance whose mesh isn't an assembly has nothing to merge.
+    const POLE: AssetId = AssetId::from_bytes([0x30; 16]);
+    let pole = tree.write("kit/pole.glb", &piece_glb(3.0));
+    tree.sidecar(&pole, POLE, ImportSettings::Gltf(MeshSettings::default()));
+    write_zone(&tree, &data.replace(&format!(r#"(mesh: "{LAMP}""#), &format!(r#"(mesh: "{POLE}""#)));
+    proxies(Some(optimize::LodSettings::default()));
+    let error = chain(&tree.try_cook(false).expect_err("a glTF's instance"));
+    assert!(error.contains("instances[0].mesh") && error.contains("assembl"), "{error}");
+}
+
 #[test]
 fn a_seed_keeps_ground_no_spawner_reaches() {
     let polygons = |seeds: &str| {

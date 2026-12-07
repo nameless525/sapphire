@@ -663,6 +663,10 @@
 //!   every arm is `off`, with a warning. `off` is the shipping frame, byte for byte. The fight bench's `fight phase`
 //!   line gives `half_precision`, the arm the renderer took. The arms move pixels by a code value or so: they are
 //!   for the timed sitting's kill lines (`bench/probes.ron`'s `half-precision`) and the goldens' comparison.
+//! - `--far-proxies on|off`: whether a zone cell wholly past the far line draws as its proxy, in the main view,
+//!   the prepasses and the cascades (`on`, at the tier's line or 64 m where the tier has none, M6 J7b), or as its
+//!   instances with no proxy streamed (`off`, the path before J7b). Unset, the tier's, which ships none until
+//!   the timed sitting reads the fall. A swap changes far pixels as a level switch does.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

@@ -627,6 +627,9 @@ pub struct ZoneGeometry {
     /// The document's `terrain` as the cook made it (M6 W12a): its field for the simulation and its tiles at the
     /// cook's spacing for the presentation.
     pub terrain: Option<(CookedTerrainField, CookedZoneTerrain)>,
+    /// Each cell's proxy (M6 J7b, [`ZonePresentation::proxies`]), for a zone whose sidecar asks for them: a cell
+    /// with none has none.
+    pub proxies: BTreeMap<Place, AssetId>,
 }
 
 impl ZoneDocument {
@@ -1153,9 +1156,10 @@ impl ZoneDocument {
                 .transpose()?,
             sounds: sounds::cook(self.sounds.as_ref())?,
             effects: Vec::with_capacity(self.effects.len()),
+            proxies: Vec::new(),
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
-        for place in places {
+        for &place in &places {
             let mesh = geometry.meshes.get(&place).copied();
             let mut bounds: Option<Bounds> = None;
             let mut grow = |more: Bounds, field: String| {
@@ -1221,8 +1225,21 @@ impl ZoneDocument {
             };
             match place {
                 Place::Backdrop => presentation.backdrop = Some(contents),
-                Place::Cell(cell) => presentation.cells.push(ZoneCell { coord: [cell.x, cell.z], contents }),
+                Place::Cell(cell) => {
+                    presentation.cells.push(ZoneCell { coord: [cell.x, cell.z], contents });
+                    presentation.proxies.push(geometry.proxies.get(&place).copied());
+                }
             }
+        }
+        // A proxy stands in for a cell that has something to draw, and a zone with none lists none.
+        if let Some(place) = geometry.proxies.keys().find(|place| !places.contains(place)) {
+            return Err(ZoneError::invalid(
+                "proxies",
+                format!("the cook made one for {place:?}, which has nothing"),
+            ));
+        }
+        if geometry.proxies.is_empty() {
+            presentation.proxies.clear();
         }
         Ok(Zone { simulation, presentation })
     }

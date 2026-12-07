@@ -21,6 +21,14 @@
 //! first, and the cut finds its cells placed. [`StreamStats::unready`] says when a frame's focus stood within
 //! the activation radius of a place with entities still to come, which a cut asked ahead never shows.
 //!
+//! # Far cells' proxies (M6 J7b)
+//!
+//! A zone that cooks proxies has one coarse mesh a cell standing in for the rest of it
+//! ([`ZonePresentation::proxies`](sapphire_zone::ZonePresentation::proxies)), which a renderer draws in the
+//! cell's place past its far line. With [`StreamSettings::proxies`] on, a cell loads its proxy with its
+//! other meshes and places it last, as part of the cell ([`InCell::proxy`]); off, it never asks for it, so
+//! what streams is what it was before proxies were.
+//!
 //! # Presentation only
 //!
 //! **The simulation streams nothing** (m3-plan §3). Nothing here runs in a fixed step, and no simulation
@@ -76,22 +84,26 @@ impl StreamBudget {
     pub const MOBILE: Self = Self { entities: 32, micros: 1_000 };
 }
 
-/// How a zone streams: three radii in metres, in rising order (see the [module docs](self)), and a budget.
+/// How a zone streams: three radii in metres, in rising order (see the [module docs](self)), a budget, and
+/// whether cells place their proxies.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamSettings {
     pub activate: f32,
     pub load: f32,
     pub release: f32,
     pub budget: StreamBudget,
+    /// Each cell loads and places its proxy too, where its zone cooked one (M6 J7b, the
+    /// [module docs](self#far-cells-proxies-m6-j7b)): on where the renderer draws far cells as their proxies.
+    pub proxies: bool,
 }
 
 impl StreamSettings {
     /// Desktop's: past the fog's first distance at a street's scale, and about a hundred 64 m cells.
     pub const DESKTOP: Self =
-        Self { activate: 256.0, load: 320.0, release: 384.0, budget: StreamBudget::DESKTOP };
+        Self { activate: 256.0, load: 320.0, release: 384.0, budget: StreamBudget::DESKTOP, proxies: false };
     /// A phone's: a quarter of the cells, for a quarter of §3.4's draws.
     pub const MOBILE: Self =
-        Self { activate: 128.0, load: 176.0, release: 224.0, budget: StreamBudget::MOBILE };
+        Self { activate: 128.0, load: 176.0, release: 224.0, budget: StreamBudget::MOBILE, proxies: false };
 }
 
 /// What hosts a zone's entities: the streamer says what should exist, in the zone's space, and this makes
@@ -100,10 +112,9 @@ pub trait CellHost {
     /// One thing placed, to be given back to [`Self::remove`].
     type Placed;
 
-    /// Places `mesh`, which is ready in the asset server, at `transform`, as part of the zone's cell `cell`
-    /// (its index in the zone's cells), or of the backdrop for `None`: what the renderer's far line takes as one
-    /// (M6 J7b).
-    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<u32>) -> Self::Placed;
+    /// Places `mesh`, which is ready in the asset server, at `transform`, as part of a zone's cell, or of the
+    /// backdrop for `None`: what the renderer's far line takes as one (M6 J7b).
+    fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> Self::Placed;
 
     /// Places `light`.
     fn place_light(&mut self, light: &ArchivedCookedLight) -> Self::Placed;
@@ -114,6 +125,15 @@ pub trait CellHost {
 
     /// Removes what [`Self::place_mesh`], [`Self::place_light`] or [`Self::place_effect`] gave.
     fn remove(&mut self, placed: Self::Placed);
+}
+
+/// What a mesh [`CellHost::place_mesh`] places is of its cell (M6 J7b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InCell {
+    /// The cell's index in the zone's cells.
+    pub index: u32,
+    /// It is the cell's proxy ([the module docs](self#far-cells-proxies-m6-j7b)).
+    pub proxy: bool,
 }
 
 /// What the streamer did and where it stands (R9), read against [`StreamBudget`].
@@ -191,12 +211,15 @@ struct StreamPlace<P> {
     /// Its bounds' least and greatest corners, in XZ.
     least: [f32; 2],
     most: [f32; 2],
-    /// What it needs loaded before anything of it is placed. Its whole mesh, then each instance's.
+    /// What it needs loaded before anything of it is placed. Its whole mesh, then each instance's, then its
+    /// proxy's.
     mesh_ids: Box<[AssetId]>,
-    /// What it places: its whole mesh, its instances, its lights, then its effects.
+    /// What it places: its whole mesh, its instances, its lights, its effects, then its proxy.
     items: u32,
     /// Its range in the zone's placed effects (M6 N9), which the contents don't hold.
     effects: std::ops::Range<usize>,
+    /// Its proxy, if the settings place proxies and its zone cooked it one (M6 J7b).
+    proxy: Option<AssetId>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -212,14 +235,24 @@ struct StreamPlace<P> {
 const BACKDROP: u32 = u32::MAX;
 
 impl<P> StreamPlace<P> {
-    fn new(index: u32, contents: &ArchivedPlaceContents, zone: &ArchivedZonePresentation) -> Self {
+    fn new(
+        index: u32,
+        contents: &ArchivedPlaceContents,
+        zone: &ArchivedZonePresentation,
+        proxies: bool,
+    ) -> Self {
         let Bounds { min, max } = contents.bounds();
         let instances = contents.instances();
         let whole = contents.mesh.as_ref().copied();
         let of_instances = instances.clone().map(|index| zone.instances[index].mesh);
-        let count = whole.is_some() as usize + instances.len();
+        let proxy = if proxies && index != BACKDROP {
+            zone.proxies.get(index as usize).and_then(|proxy| proxy.as_ref().copied())
+        } else {
+            None
+        };
+        let count = whole.is_some() as usize + instances.len() + proxy.is_some() as usize;
         // Keep first occurrence order, including which missing dependency is diagnosed first.
-        let ids = whole.into_iter().chain(of_instances);
+        let ids = whole.into_iter().chain(of_instances).chain(proxy);
         let mesh_ids = if count <= 8 {
             let mut unique = Vec::with_capacity(count);
             for id in ids {
@@ -233,7 +266,11 @@ impl<P> StreamPlace<P> {
             ids.filter(|id| seen.insert(*id)).collect()
         };
         let effects = zone.effects_of((index != BACKDROP).then_some(index));
-        let items = whole.is_some() as usize + instances.len() + contents.lights().len() + effects.len();
+        let items = whole.is_some() as usize
+            + instances.len()
+            + contents.lights().len()
+            + effects.len()
+            + proxy.is_some() as usize;
         Self {
             index,
             least: [min[0], min[2]],
@@ -241,6 +278,7 @@ impl<P> StreamPlace<P> {
             mesh_ids,
             items: items as u32,
             effects,
+            proxy,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -615,12 +653,14 @@ impl<P> Streamer<P> {
 
     fn build(&mut self, generation: u32, server: &AssetServer) {
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
-        let backdrop = zone.backdrop.as_ref().map(|contents| StreamPlace::new(BACKDROP, contents, zone));
+        let proxies = self.settings.proxies;
+        let backdrop =
+            zone.backdrop.as_ref().map(|contents| StreamPlace::new(BACKDROP, contents, zone, proxies));
         let cells = zone
             .cells
             .iter()
             .enumerate()
-            .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone));
+            .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone, proxies));
         self.places = backdrop.into_iter().chain(cells).collect();
         self.pending = Vec::with_capacity(self.places.len());
         self.stats_dirty = true;
@@ -723,8 +763,19 @@ impl<P> Streamer<P> {
                     break 'placing;
                 }
                 let item = place.placed.len();
-                let cell = (place.index != BACKDROP).then_some(place.index);
-                place.placed.push(place_item(item, cell, contents, place.effects.clone(), zone, host));
+                let placed = match place.proxy.filter(|_| item + 1 == place.items as usize) {
+                    Some(proxy) => host.place_mesh(
+                        proxy,
+                        Mat4::IDENTITY,
+                        Some(InCell { index: place.index, proxy: true }),
+                    ),
+                    None => {
+                        let cell =
+                            (place.index != BACKDROP).then_some(InCell { index: place.index, proxy: false });
+                        place_item(item, cell, contents, place.effects.clone(), zone, host)
+                    }
+                };
+                place.placed.push(placed);
                 count += 1;
             }
         }
@@ -830,10 +881,10 @@ fn take_loaded<P>(place: &mut StreamPlace<P>) {
 }
 
 /// Places item `item` of `contents`, cell `cell`'s or the backdrop's: its whole mesh, its instances, its lights,
-/// then its `effects`.
+/// then its `effects`. Its proxy, last, is placed by the caller.
 fn place_item<H: CellHost>(
     mut item: usize,
-    cell: Option<u32>,
+    cell: Option<InCell>,
     contents: &ArchivedPlaceContents,
     effects: std::ops::Range<usize>,
     zone: &ArchivedZonePresentation,

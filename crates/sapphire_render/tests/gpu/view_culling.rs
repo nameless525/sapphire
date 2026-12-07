@@ -14,10 +14,10 @@ use sapphire_assets::mesh::{
 use sapphire_assets::texture::Swizzle;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, CullingMode, DebugView, DirectionalLight, DrawRuns,
-    FramePacketRing, InstanceId, MainDepth, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
-    RenderSettings, RenderStats, Renderer, SkyGradient, ToneCurve, UnseenDraws, ViewCullingStats, ViewData,
-    Vignette, Wind,
+    AmbientLight, BloomParams, CameraData, CellPart, ColorGrade, CullingMode, CullingThresholds, DebugView,
+    DirectionalLight, DrawRuns, FramePacketRing, InstanceId, MainDepth, MaterialHandle, MeshHandle,
+    MeshInstance, Msaa, PostParams, RenderSettings, RenderStats, Renderer, SkyGradient, ToneCurve,
+    UnseenDraws, ViewCullingStats, ViewData, Vignette, Wind,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -140,6 +140,17 @@ fn render(
     shots: &[Shot],
     wind: bool,
 ) -> Vec<(Vec<u8>, RenderStats)> {
+    render_in_cells(settings, instances, &[], shots, wind)
+}
+
+/// [`render`], with each of `cells`' instances (by its index in `instances`) part of a zone cell (M6 J7b).
+fn render_in_cells(
+    settings: RenderSettings,
+    instances: &[(Kind, Mat4)],
+    cells: &[(u64, CellPart)],
+    shots: &[Shot],
+    wind: bool,
+) -> Vec<(Vec<u8>, RenderStats)> {
     let gpu = GpuContext::new(
         &GpuInstance::new(&GpuInstanceDesc::default()).expect("instance"),
         &GpuContextDesc::default(),
@@ -212,6 +223,9 @@ fn render(
         packet.ambient = AmbientLight { sky: Vec3::splat(0.2), ground: Vec3::splat(0.1), intensity: 1.0 };
         packet.shadow_tint = Vec3::ONE;
         packet.post = passthrough();
+        if !added.is_empty() {
+            packet.instances.cells = cells.iter().map(|&(id, cell)| (InstanceId(id), cell)).collect();
+        }
         packet.instances.changed.append(&mut added);
         let scope = gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         renderer.prepare(&gpu, packets.current());
@@ -350,6 +364,35 @@ fn offscreen_instances_are_culled_and_change_no_pixel() {
     // The quads in view show: not the sky alone.
     let sky = &pixels[..4];
     assert!(pixels.chunks(4).filter(|pixel| pixel != &sky).count() > 1000);
+}
+
+/// A far cell draws its proxy alone and a near one its instances alone (M6 J7b), in the main pass, the scene
+/// prepass and the cascades: each frame is, byte for byte, the frame of just those with no cells and no line.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_cell_draws_its_proxy_and_a_near_one_its_instances() {
+    let big = |at: Vec3| Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(4.0));
+    let members = [(Kind::Warm, big(Vec3::new(-0.5, 0.0, 0.0))), (Kind::Cool, big(Vec3::new(0.5, 0.0, 0.0)))];
+    let proxy = (Kind::Cool, big(Vec3::new(0.0, 0.4, 0.05)));
+    let instances = [members[0], members[1], proxy];
+    let part = |cell, proxy| CellPart { cell, proxy };
+    let cells = [(0, part(3, false)), (1, part(3, false)), (2, part(3, true))];
+    let (far, near) = (Vec3::new(0.0, 0.0, 8.0), Vec3::new(0.0, 0.0, 2.0));
+    let shots = [shot(far, Vec3::ZERO), shot(near, Vec3::ZERO)];
+    let line = CullingThresholds { far_proxies: 4.0, ..CullingThresholds::NONE };
+    let swapping = RenderSettings { culling: line, ..settings(CullingMode::On) };
+    let frames = render_in_cells(swapping, &instances, &cells, &shots, false);
+    let alone = |instances: &[(Kind, Mat4)], at: Vec3| {
+        render(settings(CullingMode::On), instances, &[shot(at, Vec3::ZERO)], false).remove(0).0
+    };
+    let same = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    let (far_frame, far_stats) = &frames[0];
+    assert_eq!(same(far_frame, &alone(&[proxy], far)), 0, "far: the proxy alone");
+    assert_eq!((far_stats.view_culling.proxied_cells, far_stats.view_culling.replaced), (1, 2));
+    let (near_frame, near_stats) = &frames[1];
+    assert_eq!(same(near_frame, &alone(&members, near)), 0, "near: the instances alone");
+    assert_eq!(near_stats.view_culling.proxied_cells, 0);
+    assert!(same(far_frame, &alone(&members, far)) > 0, "the proxy shows other pixels than its cell");
 }
 
 #[test]

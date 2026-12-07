@@ -1150,6 +1150,7 @@ fn archive(
             surfaces: None,
             sounds: Default::default(),
             effects: Vec::new(),
+            proxies: Vec::new(),
         },
     };
     Ok(zone.to_cooked()?)

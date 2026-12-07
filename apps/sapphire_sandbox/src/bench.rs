@@ -131,7 +131,7 @@ impl ZoneWalk {
         self.streaming.sort_unstable();
         self.uploads.sort_unstable();
         let at = |frames: &[Duration], p: usize| frames[(frames.len() - 1) * p / 100].as_secs_f64() * 1e6;
-        let settings = options.stream.settings(stage.quality.active().id);
+        let settings = options.stream.settings(stage.quality.active().id, stage.renderer.settings());
         let builds = stage.renderer.stats().pipelines;
         let (now, then) = (frame_loads::loads(), self.loads);
         tracing::info!(

@@ -62,7 +62,7 @@ pub fn cover_trips(
     gpu: &GpuContext,
     tier: TierId,
 ) -> Result<bool, AppInitError> {
-    shown.fight.show.set_zone_streaming(stream_settings(tier));
+    shown.fight.show.set_zone_streaming(stream_settings(tier, renderer.settings()));
     if !shown.fight.travels() {
         return Ok(false);
     }

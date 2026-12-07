@@ -1,0 +1,7 @@
+(
+    type: "sapphire::document::DocumentMeta",
+    version: 1,
+    data: (
+        id: "e2e26b9c-afd7-4a13-98e4-f90558e825b5",
+    ),
+)

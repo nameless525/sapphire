@@ -67,6 +67,9 @@
 //   volumes, so a zone without them builds and draws nothing for them. 8 on the desktops, 6 on
 //   Mobile-High, 4 on Mobile-Low, whose volumes are each one density throughout (`falloff: false`
 //   drops a volume's two exponentials).
+// - `rain_surfaces` (M6 W7): the ring layers a puddle walks while rain falls, 3 on the desktop tiers and 2 on
+//   Mobile-High, and whether walls streak; Mobile-Low, which has no puddles, neither: its wet surfaces darken
+//   by the shelter alone. The row's kill line (ripples over 0.1 ms on Desktop-Low) takes Desktop-Low's rings.
 // - `ambient_occlusion` (M1 W5): capsule AO from the characters' bodies on every tier, a short
 //   loop per pixel; GTAO at half resolution on desktop (two slices of four steps out to 1 m, the
 //   same on both desktop tiers, as with the sky) and Mobile-High (one slice of four steps, out to
@@ -295,6 +298,7 @@
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512),
                 fog_volumes: (volumes: 8, falloff: true),
+                rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 960, supersample: 2, cutin_side: 1920),
                 depth_of_field: (view: true, insets: true),
@@ -355,6 +359,7 @@
                 foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512),
                 fog_volumes: (volumes: 8, falloff: true),
+                rain_surfaces: (ripples: 3, streaks: true),
                 reflections: (cube_size: 128),
                 inset: (max_side: 720, supersample: 2, cutin_side: 1440),
                 depth_of_field: (view: true, insets: true),
@@ -414,6 +419,7 @@
                 foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256),
                 fog_volumes: (volumes: 6, falloff: true),
+                rain_surfaces: (ripples: 2, streaks: true),
                 reflections: (cube_size: 64),
                 inset: (max_side: 720, supersample: 1, cutin_side: 1280),
                 depth_of_field: (insets: true),
@@ -480,6 +486,7 @@
                 foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256),
                 fog_volumes: (volumes: 4, falloff: false),
+                rain_surfaces: (ripples: 0, streaks: false),
                 reflections: (cube_size: 32),
                 inset: (max_side: 512, supersample: 1, cutin_side: 960),
                 culling: (distance: 4500, least_pixels: 1.5, least_texels: 1.0),

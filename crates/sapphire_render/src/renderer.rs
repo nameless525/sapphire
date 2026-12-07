@@ -80,6 +80,7 @@ use crate::precipitation::{
     DrawInputs, FrameLayers, PrecipitationDraw, PrecipitationSettings, PrecipitationStats, ShelterTexture,
 };
 use crate::quality::{OptionalPass, OptionalPasses};
+use crate::rain_surfaces::{RainSurfaceSettings, RainSurfaceStats};
 use crate::raise_staging::{RaiseLanding, Taken};
 use crate::retire::FrameFence;
 use crate::scene::GpuScene;
@@ -302,6 +303,9 @@ pub struct RenderSettings {
     /// How many local fog volumes a frame draws, and whether they thin with height (M6 V2, the [`fog`](crate::fog)
     /// module's "Fog volumes"): pipeline constants every fogged pipeline takes once a frame draws volumes.
     pub fog_volumes: FogVolumeSettings,
+    /// What rain does to surfaces (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module): the ring
+    /// layers a puddle walks and whether walls streak, inside the wet surfaces.
+    pub rain_surfaces: RainSurfaceSettings,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
     /// without it.
@@ -527,6 +531,7 @@ impl Default for RenderSettings {
             water: WaterSettings::default(),
             terrain: TerrainSettings::default(),
             fog_volumes: FogVolumeSettings::default(),
+            rain_surfaces: RainSurfaceSettings::default(),
             ambient_occlusion: AmbientOcclusion::OFF,
             reflections: ReflectionSettings::default(),
             inset: InsetSettings::default(),
@@ -932,6 +937,9 @@ pub struct RenderStats {
     pub debug_draw: DebugDrawPassStats,
     /// The frame's rain and snow and the shelter's map (M6 W6, [`FramePacket::precipitation`]).
     pub precipitation: PrecipitationStats,
+    /// Rain on the frame's surfaces (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module): its ring layers,
+    /// streaks and whether the wet frame read a shelter map.
+    pub rain_surfaces: RainSurfaceStats,
     /// The frame's effects (M2 E2), and what the simulation that made them reported.
     pub vfx: VfxRenderStats,
     /// The on-screen interface's quads and what it built (M2 I2).
@@ -1503,6 +1511,7 @@ impl Renderer {
         });
         let meshes = MeshPool::new(&device, gpu.lost_flag());
         ambient.set_character_buffer(characters.buffer());
+        let shelter = ShelterTexture::new(&device, gpu.queue());
         let frame_bind_groups = create_frame_bind_groups(
             &device,
             &layouts,
@@ -1513,11 +1522,11 @@ impl Renderer {
                 shadows: &shadows,
                 character_prepass: &character_prepass,
                 ambient: &ambient,
+                shelter: shelter.view(),
             },
         );
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
-        let shelter = ShelterTexture::new(&device, gpu.queue());
         let field = Box::new(FoliageField::new(&device, &layouts));
         let scene_bind_groups =
             create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind);
@@ -3782,11 +3791,20 @@ impl Renderer {
         self.stats.fog.volume_constants = self.pipelines.fog_volumes();
         self.stats.fog.frame_uniform_bytes = size_of::<FrameUniforms>() as u32;
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
+        // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
+        // frame's constants place (M6 W7), and the rain on surfaces.
+        if self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref()) {
+            self.rebuild_frame_bind_groups();
+        }
+        let rain = self.settings.rain_surfaces.uniform(&packet.precipitation);
+        let place = self.shelter.place();
+        self.stats.rain_surfaces = RainSurfaceStats::of(packet.weather.is_wet(), rain, place[3] > 0.0);
         self.prepared =
             main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
                 camera: view.camera,
                 constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
-                    .with_fog_volumes(volumes),
+                    .with_fog_volumes(volumes)
+                    .with_rain(rain, place),
                 wind: push,
             });
         // A sky material with a nebula or lit clouds builds its variants the first time it draws.
@@ -3828,6 +3846,7 @@ impl Renderer {
                     shadows: &self.shadows,
                     character_prepass: &self.character_prepass,
                     ambient: &self.ambient,
+                    shelter: self.shelter.view(),
                 },
                 post: &self.post,
                 ui: &self.ui,
@@ -3950,9 +3969,7 @@ impl Renderer {
             || debug_draw::stats_without_pass(&packet.debug),
             |draw| draw.stats(packet.debug.stats),
         );
-        // Rain and snow (M6 W6): the shelter's map when the stage hands a new one, then a comparison while
-        // nothing falls.
-        self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref());
+        // Rain and snow (M6 W6), past the shelter's map taken above: a comparison while nothing falls.
         let falls = packet
             .precipitation
             .layers
@@ -4613,7 +4630,7 @@ impl Renderer {
             graph.add_pass("sky cube").side_effect().record(move |ctx| {
                 let timestamps = ctx.timestamp_writes();
                 let offset = |face: u32| view_stride * (1 + face);
-                let frame = frame_bind_groups.get(FrameGroup::World);
+                let frame = frame_bind_groups.get(FrameGroup::Sky);
                 cube.record(ctx.encoder, frame, view_bind_group, offset, labels, timestamps);
             });
         }
@@ -5808,6 +5825,7 @@ impl Renderer {
             shadows,
             character_prepass,
             ambient,
+            shelter,
             post,
             ui,
             labels,
@@ -5820,6 +5838,7 @@ impl Renderer {
             shadows,
             character_prepass,
             ambient,
+            shelter: shelter.view(),
         };
         insets.rebind(&InsetBindings { device, layouts, world, post, ui, labels: *labels });
     }
@@ -5833,6 +5852,7 @@ impl Renderer {
             shadows: &self.shadows,
             character_prepass: &self.character_prepass,
             ambient: &self.ambient,
+            shelter: self.shelter.view(),
         }
     }
 
@@ -6148,7 +6168,7 @@ impl Bound {
 /// order. Each surface variant draws through its own pipeline (a face's outline is its
 /// coverage's), binding its family's frame and scene groups of `groups` when the family changes;
 /// skinned and morphed instances draw last in each group, through the f32 pipelines. The sky
-/// draws with the world's frame group bound.
+/// draws with its own frame group bound (`FrameGroup::Sky`).
 ///
 /// Group 1 and the index buffer must be bound. A debug view replays the pass through it
 /// (`debug_view`) with copies of the pipelines, of a subset (`pipeline` gives `None` for what it
@@ -6479,6 +6499,8 @@ pub(crate) struct FrameBindings<'a> {
     pub shadows: &'a Shadows,
     pub character_prepass: &'a CharacterPrepassTargets,
     pub ambient: &'a Ambient,
+    /// The shelter map (M6 W6's `ShelterTexture`), which the world's wet surfaces read (M6 W7).
+    pub shelter: &'a wgpu::TextureView,
 }
 
 /// Group 0's bind groups, one per [`FrameGroup`] (M5 L1): each binds its part of the same
@@ -6497,8 +6519,15 @@ pub(crate) fn create_frame_bind_groups(
     layouts: &Layouts,
     bindings: FrameBindings<'_>,
 ) -> FrameBindGroups {
-    let FrameBindings { uniforms: frame_uniforms, lights, characters, shadows, character_prepass, ambient } =
-        bindings;
+    let FrameBindings {
+        uniforms: frame_uniforms,
+        lights,
+        characters,
+        shadows,
+        character_prepass,
+        ambient,
+        shelter,
+    } = bindings;
     let [shadow_uniforms, cascades, atlas, sampler] = shadows.frame_entries();
     let [character_depth, character_ids, character_sampler] = character_prepass.frame_entries();
     let [
@@ -6537,6 +6566,10 @@ pub(crate) fn create_frame_bind_groups(
         probe_cubes,
         probe_cells,
         probe_uniforms,
+        wgpu::BindGroupEntry {
+            binding: frame_binding::SHELTER,
+            resource: wgpu::BindingResource::TextureView(shelter),
+        },
     ];
     FrameBindGroups(FrameGroup::ALL.map(|group| {
         let entries: Vec<wgpu::BindGroupEntry<'_>> =

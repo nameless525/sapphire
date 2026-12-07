@@ -30,7 +30,9 @@
 //! uniform branch alone moved Metal's pixels through fast math). A load that may go wet declares it
 //! (`PipelineInventory::wet_surfaces`): both weathers' surfaces are then built and kept, so the
 //! swap builds nothing. Undeclared, nothing wet is built until a frame goes wet, which then builds
-//! the wet surfaces on its thread as first uses.
+//! the wet surfaces on its thread as first uses. Rain on them (M6 W7, the
+//! [`rain_surfaces`](crate::rain_surfaces) module) is in the same pipelines: the shelter map keeps the ground
+//! under a roof dry, and the rain rings the puddles and streaks the walls.
 //!
 //! # Tiers
 //!
@@ -49,8 +51,8 @@
 //!   visibility (M1 W5, the [`ambient`](crate::ambient) module), are the only reflection, and
 //!   without a grid the ambient hemisphere stands in for it. Local reflection probes (early M2),
 //!   then SSR on desktop and Mobile-High, come after them.
-//! - **Rain on the surface:** ripples in puddles and streaks down walls, an animated normal over
-//!   the wet response (M5 L4 left them out with rain itself), and shelter from rain under roofs.
+//! - **Rain on terrain and foliage:** M6 W7's rings in puddles, streaks down walls and shelter under
+//!   roofs ([`rain_surfaces`](crate::rain_surfaces)) are this family's wet surfaces alone.
 //! - **Distance stylization** beyond desaturation: a hue drift toward the fog's and the sky's
 //!   colors on top of the fog (M1 W3), and the painterly lower-mip read of distant surfaces.
 //! - **Screen-space edges** for the environment, from the prepass's normals and depth: the

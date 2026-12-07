@@ -66,6 +66,12 @@ pub(crate) struct FrameUniforms {
     /// The frame's local fog volumes (`FramePacket::fog_volumes`, M6 V2), WGSL's `fog_volumes` (its `count` and
     /// its `volumes`): none until [`Self::with_fog_volumes`].
     pub fog_volumes: GpuFogVolumes,
+    /// Rain on surfaces (M6 W7, `RainSurfaceSettings::uniform`): x the ring layers a puddle walks, y a ring
+    /// cell's chance of a ring each period, z the walls' streaks; all 0 without rain. Set by [`Self::with_rain`].
+    pub rain: [f32; 4],
+    /// Where the shelter map lies (M6 W6, `ShelterTexture::place`, frame.wgsl's `shelter_height`): xy its first
+    /// texel's corner, z texels a meter, w texels a side, 0 with no map. Set by [`Self::with_rain`].
+    pub shelter: [f32; 4],
 }
 
 impl FrameUniforms {
@@ -92,6 +98,8 @@ impl FrameUniforms {
             // Set as the frame records, once its capsules are binned.
             capsule_bins: 0,
             capsules: [UNBINNED_CAPSULES as u32, 0, 0, 0],
+            rain: [0.0; 4],
+            shelter: [0.0; 4],
             ambient_sky: (frame.ambient.sky * frame.ambient.intensity).extend(0.0).to_array(),
             ambient_ground: (frame.ambient.ground * frame.ambient.intensity).extend(0.0).to_array(),
             shadow_tint: frame.shadow_tint.extend(0.0).to_array(),
@@ -114,6 +122,11 @@ impl FrameUniforms {
     /// lists hold for the main view's masks.
     pub(crate) fn inset_capsules(self) -> Self {
         self.with_capsules(false, UNBINNED_CAPSULES)
+    }
+
+    /// These constants with the rain on surfaces `rain` and the shelter map's `place` (M6 W7).
+    pub(crate) fn with_rain(self, rain: [f32; 4], place: [f32; 4]) -> Self {
+        Self { rain, shelter: place, ..self }
     }
 
     /// These constants with their view reading the capsules by cluster where `masks` (M5 L18), and

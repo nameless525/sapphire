@@ -194,6 +194,9 @@ pub struct PrecipitationFrame {
     /// The shelter about the camera, shared with the stage that laid it: the renderer uploads a map only when
     /// it is a new one (by its pointer).
     pub shelter: Option<Arc<ShelterMap>>,
+    /// How much the rain rings puddles, 0 to 1: the weather's `rings` share (`WeatherEnvironment::rings`), which
+    /// the rain's density scales (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module).
+    pub rings: f32,
 }
 
 impl PrecipitationFrame {
@@ -201,6 +204,7 @@ impl PrecipitationFrame {
     pub(crate) fn clear(&mut self) {
         self.layers = [None; MAX_LAYERS];
         self.shelter = None;
+        self.rings = 0.0;
     }
 }
 
@@ -326,13 +330,14 @@ impl ShelterTexture {
         Self { texture, view, map: None, place: [0.0; 4] }
     }
 
-    /// Takes the frame's map, uploading it if it is a new one; none leaves everything open.
+    /// Takes the frame's map, uploading it if it is a new one; none leaves everything open. True when it made
+    /// a texture of a new size, whose view the groups that bind it must take again.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         map: Option<&Arc<ShelterMap>>,
-    ) {
+    ) -> bool {
         let map = map.filter(|map| map.is_valid());
         let same = match (&self.map, map) {
             (Some(held), Some(map)) => Arc::ptr_eq(held, map),
@@ -340,12 +345,14 @@ impl ShelterTexture {
             _ => false,
         };
         if same {
-            return;
+            return false;
         }
+        let mut replaced = false;
         match map {
             Some(map) => {
                 if self.texture.width() != map.size {
                     (self.texture, self.view) = shelter_texture(device, map.size);
+                    replaced = true;
                 }
                 upload(queue, &self.texture, map.size, &map.heights);
                 self.place = [map.origin[0], map.origin[1], map.texels_per_meter, map.size as f32];
@@ -353,6 +360,7 @@ impl ShelterTexture {
             None => self.place = [0.0; 4],
         }
         self.map = map.cloned();
+        replaced
     }
 
     /// What the readers bind.

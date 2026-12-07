@@ -125,7 +125,8 @@ pub enum ShaderFile {
     PrecisionHalf,
     /// Falling rain and snow (M6 W6), after the wind's and the stateless particles' includes.
     Precipitation,
-    /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the water surface loops over it.
+    /// Ring events on water and in puddles (M6 §5's ring include): W7 writes it, the environment's wet surfaces
+    /// and the water surface loop over it.
     Rings,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
@@ -404,6 +405,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeFaces,
                 F::Reflections,
+                F::Rings,
                 F::Environment,
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
@@ -479,6 +481,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeCubes,
                 F::Reflections,
+                F::Rings,
                 F::Environment,
             ],
             (Self::Water, ProbeRead::CubeArray) => &[
@@ -2040,6 +2043,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     fog,
                     capsules,
                     fog_volumes,
+                    rain,
+                    shelter,
                 }),
             ),
             ("FogUniforms", offsets!(GpuFog { near, far, height, shape, light })),
@@ -2360,6 +2365,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 ambient::MEASURE_PATHS,
                 // `reflections.wgsl`'s (M5 L3), included before the environment's own.
                 ambient::REFLECTION_PROBES,
+                // `rings.wgsl`'s (M6 W7), included before the environment's own.
+                crate::rain_surfaces::RAIN_RINGS,
                 "PERMUTATION_ALPHA_TEST",
                 "PERMUTATION_TRANSPARENT",
                 crate::environment::SPECULAR_CONSTANT,

@@ -1069,21 +1069,24 @@ pub(crate) mod frame_binding {
     /// The character prepass's depth and IDs (M1 C5), which only characters read.
     pub const CHARACTER_DEPTH: u32 = 8;
     pub const CHARACTER_IDS: u32 = 9;
+    /// The shelter map (M6 W6), which the world's wet surfaces read (M6 W7): the world's group alone.
+    pub const SHELTER: u32 = crate::rain_surfaces::SHELTER_BINDING;
 }
 
-/// Which of group 0's two layouts a pipeline binds (M5 L1): a frame group per family, so each
+/// Which of group 0's layouts a pipeline binds (M5 L1): a frame group per family, so each
 /// binds only what its shaders read, against a fragment stage's 16 sampled textures and 4
 /// storage buffers at the device's floor (wgpu counts a pipeline layout's bindings by their
-/// visibility, not by what a shader reads). Both bind the same resources in the same slots
+/// visibility, not by what a shader reads). All bind the same resources in the same slots
 /// ([`Layouts::frame`]); the frame makes one bind group for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FrameGroup {
     /// The anime character family's surfaces, outlines and eyes through hair, and the scene and
     /// outline prepasses, which share its layouts: everything but the probe atlas, the brick
-    /// table and GTAO, which only the world reads (characters take their ambient through their
-    /// entries, and capsule AO in place of GTAO).
+    /// table, GTAO, the reflection probes' cells and uniforms and the shelter map, which only the
+    /// world reads (characters take their ambient through their entries, and capsule AO in place
+    /// of GTAO).
     Characters,
-    /// The environment, foliage, fog cards, the sky, the frame's effects and the debug views'
+    /// The environment, foliage, fog cards, terrain, the frame's effects and the debug views'
     /// passes over the frame: everything but the characters' entries and the character prepass's
     /// depth and IDs. It keeps the prepass's nearest sampler, which the effects gather the
     /// scene's depth with.
@@ -1092,10 +1095,14 @@ pub(crate) enum FrameGroup {
     /// scene prepass draws the characters' depth and IDs too (M6 F4, [`Pipelines::shares_characters`]):
     /// the characters' group but for the character prepass's depth and IDs, which that pass writes.
     Prepass,
+    /// The sky and its cube's faces: the world's group but for the shelter map (M6 W7), which no sky
+    /// reads. The sky's fragment stage had one texture free before W7's shelter map and Y4's storm
+    /// noise (in the sky's own group 2) each wanted it; this keeps the noise's.
+    Sky,
 }
 
 impl FrameGroup {
-    pub(crate) const ALL: [Self; 3] = [Self::Characters, Self::World, Self::Prepass];
+    pub(crate) const ALL: [Self; 4] = [Self::Characters, Self::World, Self::Prepass, Self::Sky];
 
     pub(crate) const fn index(self) -> usize {
         self as usize
@@ -1105,6 +1112,7 @@ impl FrameGroup {
     pub(crate) const fn of(family: MaterialFamily) -> Self {
         match family {
             MaterialFamily::AnimeCharacter => Self::Characters,
+            MaterialFamily::Sky => Self::Sky,
             _ => Self::World,
         }
     }
@@ -1114,6 +1122,7 @@ impl FrameGroup {
             Self::Characters => "frame characters",
             Self::World => "frame world",
             Self::Prepass => "frame prepass",
+            Self::Sky => "frame sky",
         }
     }
 
@@ -1127,6 +1136,7 @@ impl FrameGroup {
                     | ambient::frame_binding::OCCLUSION
                     | ambient::frame_binding::PROBE_CELLS
                     | ambient::frame_binding::PROBE_UNIFORMS
+                    | frame_binding::SHELTER
             ),
             Self::World => !matches!(
                 binding,
@@ -1136,6 +1146,7 @@ impl FrameGroup {
                 Self::Characters.binds(binding)
                     && !matches!(binding, frame_binding::CHARACTER_DEPTH | frame_binding::CHARACTER_IDS)
             }
+            Self::Sky => Self::World.binds(binding) && binding != frame_binding::SHELTER,
         }
     }
 }
@@ -1275,6 +1286,17 @@ fn frame_entries(group: FrameGroup, read: ProbeRead) -> Vec<wgpu::BindGroupLayou
         // character family's environment instances and outlines read.
         wgpu::BindGroupLayoutEntry {
             binding: capsule_bins::FRAME_BINDING,
+            visibility: S::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // The shelter map (M6 W6), which the environment's wet surfaces read (M6 W7).
+        wgpu::BindGroupLayoutEntry {
+            binding: frame_binding::SHELTER,
             visibility: S::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Uint,
@@ -3671,6 +3693,8 @@ fn build_surface(
             // Left out of a dry frame's, which are the shader as it was before weather (M5 L4).
             if target.wet {
                 constants.push((environment::WET_CONSTANT, 1.0));
+                // And the rain rings its puddles (M6 W7).
+                constants.push((crate::rain_surfaces::RAIN_RINGS, 1.0));
             }
             "environment"
         }
@@ -4522,8 +4546,27 @@ mod tests {
                 MaterialFamily::Foliage
             ]
         );
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(1, 0), (2, 1), (5, 1), (5, 1)]);
+        // M6 W7's shelter map took one of the world's. The environment's last texture is wanted by both W10's
+        // screen-space reflections and V8b's trail (m6-plan §5).
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(1, 0), (1, 1), (4, 1), (4, 1)]);
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (14, 2)]);
+        // The sky binds its own frame group (the world's but for the shelter map, M6 W7), the view, its own group 2
+        // (its uniforms and the storm's noise, M6 Y4) and its material's textures: every texture of the stage.
+        let sky = [
+            frame_entries(FrameGroup::Sky, ProbeRead::Faces),
+            vec![view_entry()],
+            crate::sky::group_entries().to_vec(),
+            material_entries(MaterialFamily::Sky),
+        ];
+        let (textures, buffers) = bound(&sky, S::FRAGMENT);
+        assert_eq!(
+            (
+                limits.max_sampled_textures_per_shader_stage - textures,
+                limits.max_storage_buffers_per_shader_stage - buffers
+            ),
+            (0, 2),
+            "the sky's fragment stage"
+        );
     }
 
     /// The group 0 bindings `program`'s render entry points read, by entry point, as wgpu checks a
@@ -4565,7 +4608,6 @@ mod tests {
                     Program::Environment,
                     Program::Foliage,
                     Program::FogCard,
-                    Program::Sky,
                     Program::Vfx,
                     Program::VfxMesh,
                     Program::VfxDecal,
@@ -4591,6 +4633,12 @@ mod tests {
                 frame_entries(group, ProbeRead::Faces).iter().map(|entry| entry.binding).collect::<Vec<_>>();
             let unread: Vec<u32> = bound.into_iter().filter(|binding| !read.contains(binding)).collect();
             assert_eq!(unread, [] as [u32; 0], "{group:?} binds what none of its shaders reads");
+        }
+        // The sky's own group, the world's less the shelter map, binds whatever the sky reads.
+        for (entry, reads) in frame_reads(Program::Sky) {
+            for binding in reads {
+                assert!(FrameGroup::Sky.binds(binding), "the sky's {entry} reads binding {binding}");
+            }
         }
     }
 

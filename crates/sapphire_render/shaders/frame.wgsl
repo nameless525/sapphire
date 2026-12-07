@@ -72,6 +72,12 @@ struct FrameUniforms {
     capsules: vec4<u32>,
     // The frame's local fog volumes (M6 V2; see "Fog volumes" below).
     fog_volumes: FogVolumes,
+    // Rain on surfaces (M6 W7, rings.wgsl and environment.wgsl's wet surfaces): x the ring layers a puddle
+    // walks (`ring_events`), y a ring cell's chance of a ring each period (the rain's density times the
+    // weather's rings share), z how hard walls streak (the rain's density); all 0 without rain.
+    rain: vec4<f32>,
+    // Where the shelter map lies (M6 W6; `shelter_height` below takes it as `shelter`): w 0 with no map.
+    shelter: vec4<f32>,
 }
 
 // The frame's fog (`sapphire_render::fog::GpuFog`).

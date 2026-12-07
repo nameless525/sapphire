@@ -634,8 +634,8 @@ pub(crate) struct SkyDraw<'a> {
 }
 
 impl SkyDraw<'_> {
-    /// Draws the sky into the main pass: group 0 must be bound as the world's frame group
-    /// ([`FrameGroup::World`]), and group 1. Leaves group 2 and 3
+    /// Draws the sky into the main pass: group 0 must be bound as the sky's frame group
+    /// ([`FrameGroup::Sky`]), and group 1. Leaves group 2 and 3
     /// bound to the sky's, so mesh draws after it rebind theirs.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(self.pipeline);
@@ -714,6 +714,39 @@ impl CubePass<'_> {
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+/// The sky's own group 2: its uniforms, and the storm's noise and its sampler (M6 Y4). Counted beside group 0's sky
+/// group against the fragment stage's textures (`pipelines`' free-slot test).
+pub(crate) fn group_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: UNIFORMS_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(size_of::<SkyUniforms>() as u64),
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: STORM_NOISE_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: STORM_SAMPLER_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
 }
 
 /// The sky's pipelines built so far, by variant, and the module later ones are built from: what
@@ -822,41 +855,14 @@ impl Sky {
         });
         let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: UNIFORMS_BINDING,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(size_of::<SkyUniforms>() as u64),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: STORM_NOISE_BINDING,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: STORM_SAMPLER_BINDING,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &group_entries(),
         });
         let storm = StormBinding::new(gpu);
         let bind_group = storm.bind_group(device, &group_layout, &uniforms);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sky"),
             bind_group_layouts: &[
-                Some(layouts.frame(FrameGroup::World)),
+                Some(layouts.frame(FrameGroup::Sky)),
                 Some(&layouts.view),
                 Some(&group_layout),
                 Some(&layouts.materials[MaterialFamily::Sky.index()]),

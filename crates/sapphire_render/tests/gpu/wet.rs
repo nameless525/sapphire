@@ -4,7 +4,10 @@
 //! approximate specular as on desktop's; Mobile-Low only darkens; a dry frame draws to the byte as one
 //! that never saw weather; going wet builds nothing where it was declared, the wet surfaces as first uses
 //! where it wasn't, and nothing across a tier change; wetness just above zero draws as dry; and the puddle
-//! mask is the world's, so it holds still as the camera moves. Run with
+//! mask is the world's, so it holds still as the camera moves. Rain on them (M6 W7): a floor under the shelter
+//! map at full wetness and in rain draws to the byte as a dry one, and the open floor beside it wet; rain rings
+//! the puddles, which no ring layers (the sandbox's `--ripples off`) and no rain draw alike; Mobile-Low draws no
+//! ring; and a dry frame with a shelter map laid builds nothing and draws as one without. Run with
 //! `cargo test -p sapphire_render --test gpu wet:: -- --ignored --test-threads=1`.
 //!
 //! Post shows linear values as they are; the sky, the hemisphere and the key are each set per test so a
@@ -22,12 +25,16 @@ use sapphire_assets::mesh::{
 };
 use sapphire_assets::reflections::{ReflectionProbe, ReflectionProbes};
 use sapphire_assets::texture::Swizzle;
+use sapphire_look::{Precipitation, PrecipitationKind};
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
+use sapphire_render::precipitation::encode_height;
+use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, EnvironmentSettings,
     EnvironmentSpecular, FramePacketRing, InstanceId, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
-    PostParams, ProbeKeys, ProbeLookup, ReflectionSettings, RenderSettings, RenderStats, Renderer,
-    SkyGradient, ToneCurve, ViewData, Vignette, Weather,
+    PostParams, PrecipitationFrame, PrecipitationSettings, ProbeKeys, ProbeLookup, RainSurfaceSettings,
+    RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, SkyGradient,
+    ToneCurve, ViewData, Vignette, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -198,6 +205,9 @@ struct Harness {
     floor_material: MaterialHandle,
     weather: Weather,
     light: Light,
+    /// What falls and the shelter over it (M6 W7), and the frame's clock.
+    precipitation: PrecipitationFrame,
+    time: f64,
 }
 
 impl Harness {
@@ -232,6 +242,8 @@ impl Harness {
             floor_material,
             weather: Weather::DRY,
             light,
+            precipitation: PrecipitationFrame::default(),
+            time: 0.0,
         }
     }
 
@@ -281,6 +293,8 @@ impl Harness {
         packet.sky = sky;
         packet.ambient = ambient;
         packet.weather = self.weather;
+        packet.precipitation = self.precipitation.clone();
+        packet.time_seconds = self.time;
         packet.probe_keys = ProbeKeys::single(0);
         packet.reflection_keys = ProbeKeys::single(0);
         packet.post = passthrough();
@@ -625,4 +639,146 @@ fn the_puddle_mask_holds_still_as_the_camera_moves() {
         changed <= total / 200 && worst <= 12,
         "the mask moved: {changed} pixels, up to {worst} code values"
     );
+}
+
+/// Rain at its heaviest, ringing every puddle it falls in (M6 W7), past `shelter`.
+fn raining(shelter: Option<ShelterMap>) -> PrecipitationFrame {
+    let rain = Precipitation { kind: PrecipitationKind::Rain, density: 1.0, size: 1.0, speed: 1.0 };
+    PrecipitationFrame { layers: [Some(rain), None, None], shelter: shelter.map(Arc::new), rings: 1.0 }
+}
+
+/// A shelter map over the floor, 0.5 m texels from -4 m to 4 m on both sides, a roof 3 m up wherever
+/// `covered` says of a texel's middle (x, z).
+fn roof(covered: impl Fn(f32, f32) -> bool) -> ShelterMap {
+    let mut map = ShelterMap::open([-4.0, -4.0], 2.0, 16);
+    let middle = |index: u32| -4.0 + (index as f32 + 0.5) * 0.5;
+    for row in 0..16 {
+        for column in 0..16 {
+            if covered(middle(column), middle(row)) {
+                map.heights[(row * 16 + column) as usize] = encode_height(3.0);
+            }
+        }
+    }
+    map
+}
+
+/// `settings` drawing no drops, so a frame shows the rain on its surfaces alone.
+fn without_drops(settings: RenderSettings) -> RenderSettings {
+    RenderSettings { precipitation: PrecipitationSettings { drops: 0, splashes: false }, ..settings }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_floor_under_the_shelter_stays_dry_in_the_rain() {
+    for specular in [EnvironmentSpecular::Full, EnvironmentSpecular::Approximate, EnvironmentSpecular::Off] {
+        // Every wet term has something to change: a porous floor, lit by the key and the sky, in the red room.
+        let light = Light { lit_sky: true, key: 1.0, key_direction: Vec3::NEG_Y };
+        let floor = surface(0.5, 0.9, 0.0, None);
+        let mut harness = Harness::new(without_drops(settings(specular)), &floor, 3.0, light);
+        harness.show(&red_room());
+        let dry = harness.settle(Weather::DRY, 3);
+        assert_eq!(dry.stats.rain_surfaces, RainSurfaceStats::default(), "a dry frame reads no rain");
+
+        // Flooded, in the rain, under a roof over all of it: as dry, to the byte.
+        harness.precipitation = raining(Some(roof(|_, _| true)));
+        harness.time = 10.37;
+        let sheltered = harness.settle(FLOODED, 3);
+        assert_eq!(sheltered.differs_from(&dry), 0, "{specular:?}: under the roof, as dry");
+        assert_eq!(sheltered.stats.rain_surfaces.shelter, 1, "{specular:?}: the map was read");
+
+        // Under a roof over the half where x < 0, that half dry and the other wet.
+        harness.precipitation = raining(Some(roof(|x, _| x < 0.0)));
+        let half = harness.settle(FLOODED, 3);
+        let (covered, open) = (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(half.at(covered), dry.at(covered), "{specular:?}: the sheltered half dry");
+        let (wet, was) = (half.at(open), dry.at(open));
+        assert!(
+            (wet - was).abs().max_element() > 0.05,
+            "{specular:?}: the open half wet: {wet} against {was}"
+        );
+
+        // Without the map, everything is open.
+        harness.precipitation = raining(None);
+        let open = harness.settle(FLOODED, 3);
+        assert!(open.differs_from(&dry) > 10, "{specular:?}: no map reads the open sky");
+        assert_eq!(open.stats.rain_surfaces.shelter, 0);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dry_frame_with_a_shelter_map_builds_nothing_and_draws_as_without() {
+    let mut harness = lit_red_room(EnvironmentSpecular::Full);
+    let dry = harness.settle(Weather::DRY, 3);
+    let pipelines = harness.pipelines();
+    harness.precipitation =
+        PrecipitationFrame { shelter: Some(Arc::new(roof(|x, _| x < 0.0))), ..PrecipitationFrame::default() };
+    let laid = harness.settle(Weather::DRY, 2);
+    assert_eq!(laid.differs_from(&dry), 0, "a dry frame draws as it did");
+    assert_eq!(harness.pipelines(), pipelines, "and builds nothing");
+    assert_eq!(laid.stats.rain_surfaces, RainSurfaceStats::default());
+}
+
+/// A flooded black floor seen from 0.5 m up, close enough that a pixel is narrower than the rings' waves,
+/// under the sky and a key whose mirror highlight lies in the middle of the view: what the rings tilt is
+/// that highlight and the sky's reflection.
+fn close_puddle(settings: RenderSettings) -> Harness {
+    let floor = surface(0.0, 0.9, 0.0, None);
+    let light = Light { lit_sky: true, key: 1.0, key_direction: Vec3::new(0.0, -0.5, 0.4).normalize() };
+    let mut harness = Harness::new(without_drops(settings), &floor, 3.0, light);
+    harness.camera = CameraData::look_at(Vec3::new(0.0, 0.5, 0.4), Vec3::ZERO, Vec3::Y, FOV, 1.0, 0.05);
+    harness.time = 10.37;
+    harness
+}
+
+/// The pixels two frames differ in.
+fn changed(a: &Frame, b: &Frame) -> usize {
+    a.pixels.iter().zip(&b.pixels).filter(|(a, b)| a != b).count()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_rings_the_puddles_and_no_ring_layers_ring_none() {
+    for specular in [EnvironmentSpecular::Full, EnvironmentSpecular::Approximate] {
+        let mut harness = close_puddle(settings(specular));
+        let still = harness.settle(FLOODED, 2);
+        harness.precipitation = raining(None);
+        let ringing = harness.settle(FLOODED, 2);
+        let (pixels, worst) = (changed(&ringing, &still), ringing.differs_from(&still));
+        assert!(
+            pixels > (SIDE * SIDE / 40) as usize && worst > 8,
+            "{specular:?}: rings in the puddle: {pixels} pixels, up to {worst} code values"
+        );
+        assert_eq!(ringing.stats.rain_surfaces.rings, 3, "{specular:?}: the desktop tiers' layers");
+        // A moment later they have moved on: the rings are a function of time.
+        harness.time += 0.3;
+        let later = harness.settle(FLOODED, 2);
+        assert!(later.differs_from(&ringing) > 4, "{specular:?}: the rings spread and fade");
+
+        // No ring layers (the sandbox's `--ripples off`): the rain still falls, and the puddle is still.
+        let mut harness = close_puddle(RenderSettings {
+            rain_surfaces: RainSurfaceSettings { ripples: 0, ..RainSurfaceSettings::default() },
+            ..settings(specular)
+        });
+        harness.precipitation = raining(None);
+        let off = harness.settle(FLOODED, 2);
+        assert_eq!(off.differs_from(&still), 0, "{specular:?}: without ring layers, no ring");
+        assert_eq!(off.stats.rain_surfaces.rings, 0);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn mobile_low_draws_no_rings_or_streaks() {
+    let shipped = TierTable::shipped().get(TierId::MobileLow).render_settings().rain_surfaces;
+    assert_eq!(shipped, RainSurfaceSettings { ripples: 0, streaks: false });
+    let mut harness =
+        close_puddle(RenderSettings { rain_surfaces: shipped, ..settings(EnvironmentSpecular::Off) });
+    harness.light = KEY_ONLY;
+    harness.repaint(&surface(0.5, 0.9, 0.0, Some(1.0)));
+    let still = harness.settle(FLOODED, 2);
+    harness.precipitation = raining(None);
+    let rain = harness.settle(FLOODED, 2);
+    assert_eq!(rain.differs_from(&still), 0, "Mobile-Low's wet surfaces darken alone, rain or none");
+    assert_eq!(rain.stats.rain_surfaces, RainSurfaceStats { rings: 0, streaks: 0, shelter: 0 });
 }

@@ -117,11 +117,22 @@
 //   is. The edge is one pixel wide at any distance (by the mask's own screen derivative), and where
 //   the mask changes faster than a pixel can show it fades to the share it fills, so far puddles
 //   neither shimmer nor swim (`puddle_cover`).
+// Rain on them (M6 W7, `sapphire_render::rain_surfaces`):
+// - **The shelter.** The map of the highest occluder over the ground (M6 W6, `shelter_map` at the frame's
+//   `shelter` place) multiplies the wetness, the puddles and with them the rings, read a little off the
+//   surface along its face and filtered across its four nearest texels (`surface_exposure`): a floor under a
+//   roof stays dry under full wetness, a wall under an eave too, a roof's own top doesn't.
+// - **Rings** in puddles while rain falls: the ring include's (rings.wgsl, which water shares) slopes tilt
+//   the puddle's normal, fading where a pixel is wider than their waves (`ripple_fade`).
+// - **Streaks** down walls while rain falls: wet tracks in columns along the wall with drips running down
+//   them, by the wall's facing, world position and time (`wall_streak`), raising the film where they run.
 // All of it is in the pipelines built for a wet frame (`WET_SURFACES`), which the renderer swaps in
 // while the frame's weather is wet. A dry frame draws through pipelines built without it, the shader
 // as it was before weather, and so draws exactly as before: a uniform branch alone moved some of
-// Metal's pixels by up to 13 code values through fast math. Mobile-Low, with no specular, darkens
-// only: no gloss and no puddles (it has no probe to reflect).
+// Metal's pixels by up to 13 code values through fast math. Where the shelter leaves a surface no water,
+// a wet pipeline keeps its dry albedo and normal as they were. Mobile-Low, with no specular, darkens
+// only: no gloss, no puddles (it has no probe to reflect), no rings and no streaks; the shelter still dries
+// what's under a roof.
 
 // The specular models, by tier (`EnvironmentSpecular`).
 const ENVIRONMENT_SPECULAR_OFF: u32 = 0u;
@@ -158,6 +169,20 @@ const PUDDLE_DETAIL: f32 = 0.35;
 // The upward facing (the geometric normal's y) over which puddles come in: flat ground holds them,
 // a ramp holds fewer, a slope none.
 const PUDDLE_FACING: vec2<f32> = vec2<f32>(0.95, 0.99);
+// How far off the surface, along its face, the shelter is read, meters: past a roof's own top and a wall's
+// face, so neither shelters itself.
+const SHELTER_REACH: f32 = 0.25;
+// The pixel footprints, meters, over which the rings fade out: their waves are RING_WAVELENGTH long.
+const RIPPLE_FADE: vec2<f32> = vec2<f32>(0.008, 0.02);
+// Wall streaks: their columns' spacing along the wall, a track's half width, the drips' spacing down it and
+// their speed, meters (a second), and the upward facing (the geometric normal's |y|) over which they fade.
+const STREAK_SPACING: f32 = 0.11;
+const STREAK_HALF_WIDTH: f32 = 0.01;
+const STREAK_DRIPS: f32 = 0.9;
+const STREAK_SPEED: f32 = 0.7;
+const STREAK_FACING: vec2<f32> = vec2<f32>(0.3, 0.6);
+// How wet a track is between its drips.
+const STREAK_TRACK: f32 = 0.45;
 
 // Static permutation bits and the tier's specular model (`pipelines::SurfaceVariant`,
 // `environment::EnvironmentSpecular`), set per pipeline.
@@ -177,6 +202,9 @@ override GTAO: bool = false;
 
 // The frame's light lists: a list per cluster or per instance slot (see lights.wgsl).
 @group(0) @binding(2) var<storage, read> light_lists: array<u32>;
+// The shelter map about the camera (M6 W6, `rain_surfaces::SHELTER_BINDING`; frame.wgsl's `shelter_height`),
+// which only the wet surfaces read: the renderer's 1 x 1 open map while none is laid.
+@group(0) @binding(23) var shelter_map: texture_2d<u32>;
 // The environment family's blocks, by the draw record's material slot (the scene group of the
 // environment pipelines; frame.wgsl's `materials` is the anime character family's).
 @group(2) @binding(1) var<storage, read> environment_materials: array<EnvironmentParams>;
@@ -448,12 +476,63 @@ fn local_lighting(
 
 // What the weather does to one surface (M5 L4; see the top of this file).
 struct WetSurface {
-    // How much water lies on it: the frame's wetness, and all of it in a puddle.
+    // How much water lies on it: the frame's wetness, and all of it in a puddle or a streak.
     film: f32,
     // How far it darkens: its porosity × the film.
     soak: f32,
     // How much of a puddle stands here, 0 to 1.
     puddle: f32,
+    // How far the film glosses it: the frame's wetness and its streaks, past the shelter (M6 W7).
+    gloss: f32,
+}
+
+// How open to the sky a surface at `position` facing `facing` (its geometric normal) is (M6 W7): 1 open, 0
+// under an occluder, read SHELTER_REACH off its face and filtered across the shelter map's four nearest
+// texels, so a roof's edge is a soft line. 1 everywhere with no map.
+fn surface_exposure(position: vec3<f32>, facing: vec3<f32>) -> f32 {
+    let place = frame.shelter;
+    if place.w == 0.0 {
+        return 1.0;
+    }
+    let probe = position + facing * SHELTER_REACH;
+    let texel = (probe.xz - place.xy) * place.z - 0.5;
+    let low = floor(texel);
+    let t = texel - low;
+    var open: array<f32, 4>;
+    for (var corner = 0u; corner < 4u; corner++) {
+        let centre = place.xy + (low + vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) + 0.5) / place.z;
+        open[corner] = select(1.0, 0.0, probe.y < shelter_height(shelter_map, place, centre));
+    }
+    return mix(mix(open[0], open[1], t.x), mix(open[2], open[3], t.x), t.y);
+}
+
+// How far the rings show at a pixel covering `footprint` meters: none where it is wider than their waves.
+fn ripple_fade(footprint: f32) -> f32 {
+    return 1.0 - smoothstep(RIPPLE_FADE.x, RIPPLE_FADE.y, footprint);
+}
+
+// How much water runs down a wall at `position` facing `facing` (its geometric normal) at `time` (M6 W7): wet
+// tracks in columns along the wall, each with drips running down it, about a column in two left dry, 0 to 1.
+// A pixel `footprint` meters wide keeps a track's share of itself, so far walls neither shimmer nor stripe.
+fn wall_streak(position: vec3<f32>, facing: vec3<f32>, footprint: f32, time: f32) -> f32 {
+    let wall = 1.0 - smoothstep(STREAK_FACING.x, STREAK_FACING.y, abs(facing.y));
+    let along = safe_normalize2(vec2<f32>(-facing.z, facing.x));
+    let u = dot(position.xz, along) / STREAK_SPACING;
+    let column = floor(u);
+    let salt = vec2<i32>(i32(column), 0x5f3);
+    let kept = puddle_hash(salt);
+    let centre = 0.2 + 0.6 * puddle_hash(salt + vec2<i32>(0, 1));
+    let half_width = STREAK_HALF_WIDTH * (0.6 + 0.8 * puddle_hash(salt + vec2<i32>(0, 2)));
+    let blur = max(half_width, footprint);
+    let across = abs(u - column - centre) * STREAK_SPACING;
+    let track = saturate(1.0 - across / blur) * (half_width / blur);
+    // Drips run down the track: each one's head bright, its tail fading up the wall behind it.
+    // Each track's drips pass a point a whole number of times an hour, so the shaders' clock wraps unseen.
+    let speed = STREAK_SPEED * (0.7 + 0.6 * puddle_hash(salt + vec2<i32>(0, 3)));
+    let rate = round(3600.0 * speed / STREAK_DRIPS) / 3600.0;
+    let drip = fract(position.y / STREAK_DRIPS + time * rate + 13.0 * puddle_hash(salt + vec2<i32>(0, 4)));
+    let running = STREAK_TRACK + (1.0 - STREAK_TRACK) * (1.0 - drip) * (1.0 - drip) * (1.0 - drip);
+    return select(0.0, wall * track * running, kept < 0.5);
 }
 
 // A surface's porosity where its material leaves it out: rough dielectrics are porous (paving,
@@ -505,15 +584,18 @@ fn puddle_cover(level: f32, width: f32, fill: f32) -> f32 {
 }
 
 // The weather at a surface (`WetSurface`): its porosity (the material's, or the surface's own at
-// `roughness`), its puddle where specular can show one. Called in uniform control flow, for the
-// mask's screen derivative.
-fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32) -> WetSurface {
+// `roughness`), its puddle where specular can show one, its streaks while rain falls, all past the shelter
+// (M6 W7); `footprint` is the pixel's width in meters. Called in uniform control flow, for the mask's screen
+// derivative.
+fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32, footprint: f32) -> WetSurface {
     let weather = frame.weather;
     let modes = environment_materials[material].modes.x;
     var porosity = derived_porosity(roughness, environment_materials[material].surface.y);
     if (modes & ENVIRONMENT_FLAG_POROSITY) != 0u {
         porosity = environment_materials[material].shadow_tint.w;
     }
+    let geometric = safe_normalize(in.world_normal);
+    let exposure = surface_exposure(in.world_position, geometric);
     var wet: WetSurface;
     wet.puddle = 0.0;
     if ENVIRONMENT_SPECULAR != ENVIRONMENT_SPECULAR_OFF {
@@ -521,11 +603,17 @@ fn wet_surface(in: EnvironmentVaryings, material: u32, roughness: f32) -> WetSur
         if (modes & ENVIRONMENT_FLAG_PUDDLES) != 0u {
             share = environment_materials[material].distance.w;
         }
-        let facing = smoothstep(PUDDLE_FACING.x, PUDDLE_FACING.y, safe_normalize(in.world_normal).y);
+        let facing = smoothstep(PUDDLE_FACING.x, PUDDLE_FACING.y, geometric.y);
         let level = puddle_level(in.world_position.xz);
-        wet.puddle = puddle_cover(level, fwidth(level), weather.y * share * facing);
+        wet.puddle = puddle_cover(level, fwidth(level), weather.y * share * facing) * exposure;
     }
-    wet.film = max(weather.x, wet.puddle);
+    wet.gloss = weather.x * exposure;
+    // Streaks on walls alone, coming in with the wetness rather than at once as the rain starts.
+    if frame.rain.z > 0.0 && abs(geometric.y) < STREAK_FACING.y {
+        let streak = wall_streak(in.world_position, geometric, footprint, frame.time.x);
+        wet.gloss = max(wet.gloss, streak * frame.rain.z * saturate(4.0 * weather.x) * exposure);
+    }
+    wet.film = max(wet.gloss, wet.puddle);
     wet.soak = porosity * wet.film;
     return wet;
 }
@@ -580,11 +668,26 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     let wet_frame = WET_SURFACES;
     var wet: WetSurface;
     if wet_frame {
-        wet = wet_surface(in, material, surface.roughness);
-        base = vec4<f32>(wet_albedo(base.rgb, wet.soak), base.a);
-        // A puddle is flat whatever the normal map says; the film glosses, the puddle more.
-        surface.normal = safe_normalize(mix(surface.normal, safe_normalize(in.world_normal), wet.puddle));
-        let film_gloss = frame.weather.x * (1.0 - WET_FILM_SOAKED * wet.soak);
+        let footprint = max(length(position_dx), length(position_dy));
+        wet = wet_surface(in, material, surface.roughness, footprint);
+        // Where the shelter leaves it no water (M6 W7), the surface keeps its dry albedo and normal.
+        if wet.film > 0.0 {
+            base = vec4<f32>(wet_albedo(base.rgb, wet.soak), base.a);
+            // A puddle is flat whatever the normal map says, and the rain rings it.
+            surface.normal = safe_normalize(mix(surface.normal, safe_normalize(in.world_normal), wet.puddle));
+            // Where the pixel is wider than the rings' waves they're faded out, and not walked.
+            let ripples = ripple_fade(footprint);
+            if wet.puddle > 0.0 && ripples > 0.0 && ring_events() > 0u {
+                var slope = vec2<f32>(0.0);
+                for (var ring = 0u; ring < ring_events(); ring++) {
+                    slope += ring_slope(ring, in.world_position.xz, frame.time.x);
+                }
+                slope *= wet.puddle * ripples;
+                surface.normal = safe_normalize(surface.normal - vec3<f32>(slope.x, 0.0, slope.y));
+            }
+        }
+        // The film glosses, the puddle more.
+        let film_gloss = wet.gloss * (1.0 - WET_FILM_SOAKED * wet.soak);
         surface.roughness = mix(surface.roughness, min(surface.roughness, WET_FILM_ROUGHNESS), film_gloss);
         surface.roughness = max(mix(surface.roughness, PUDDLE_ROUGHNESS, wet.puddle), MIN_ROUGHNESS);
         surface.specular_clamp = mix(surface.specular_clamp, max(surface.specular_clamp, WET_SPECULAR_CLAMP), wet.film);

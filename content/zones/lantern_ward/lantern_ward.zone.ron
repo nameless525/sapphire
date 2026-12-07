@@ -386,5 +386,12 @@
             // A camera's way into the terrace, for an encounter's opening.
             (name: "boss_reveal", points: [(0.0, 3.0, -82.0), (0.0, 3.4, -92.0), (0.0, 4.0, -100.0)]),
         ],
+        // Its placed effects (M6 N9): embers drifting up in the Blossom Garden, on the tour and the walk exit test 1
+        // plays, from 9:00 to 11:00, which holds the game's 10:00. No ward golden sees them: those at 14:00 and 17:30
+        // are outside the hours, and those at 10:00 (the title, the market's fight, the court's checkpoint and gate)
+        // look north or east, away from the garden.
+        effects: [
+            (id: "effect-0", effect: "ember_drift", position: (-68.0, 0.0, 4.0), hours: Some((from: 9.0, to: 11.0)), looped: true),
+        ],
     ),
 )

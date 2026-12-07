@@ -867,12 +867,15 @@ fn walk_the_ward(
     walk.settle("the new game", |walk| !walk.stage.show.on_title())?;
 
     let (mut steps, mut cutscenes, mut was_cutscene, mut climb) = (0, 0, false, None);
+    // The most of the world's own effects playing at once on the walk (M6 N9).
+    let mut most_world_effects = 0;
     walk.what = "the walk".to_owned();
     while !matches!(state(walk), FlowState::Victory { .. }) {
         assert!(steps < MOST_STEPS, "never won: {:?} at tick {}", state(walk), simulation(walk).tick());
         assert!(!matches!(state(walk), FlowState::Defeat { .. }), "the player fell");
         walk.play()?;
         steps += 1;
+        most_world_effects = most_world_effects.max(walk.stage.scene.world_effect_stats().vfx.effects);
         let cutscene = matches!(state(walk), FlowState::Cutscene { .. });
         cutscenes += u32::from(cutscene && !was_cutscene);
         was_cutscene = cutscene;
@@ -896,6 +899,15 @@ fn walk_the_ward(
     assert_eq!(sim.stats().allocations, 0, "rule R6, over the whole walk");
     // The walk on the stage is the walk the file recorded, pause and all.
     walk.stage.show.shown.fight.check().map_err(AppInitError::msg)?;
+    // The world's own effects met on the way (M6 N9): the Blossom Garden's embers, placed from 9:00 to 11:00, so
+    // their pipelines are held to the lane's rule as combat's are.
+    let world = walk.stage.scene.world_effect_stats();
+    eprintln!(
+        "zero_hitches: the world's own effects: {} placed ones spawned on the walk, at most {most_world_effects} \
+         playing at once",
+        world.total_spawned
+    );
+    assert!(world.total_spawned > 0 && most_world_effects > 0, "the walk met no world effect: {world:?}");
 
     // Back to the title, as a win goes, under the wipe while the run stands again behind it.
     walk.what = "the way back to the title".to_owned();

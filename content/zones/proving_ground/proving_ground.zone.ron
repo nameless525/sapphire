@@ -103,5 +103,11 @@
                 (name: "birds", position: (9.0, 7.0, 10.0), shape: Ellipsoid(radii: (18.0, 3.0, 18.0)), every: 7.0, cue: "703ab9a5-3d89-43a6-9886-3de806e14d07", hours: Some((from: 5.5, to: 19.5))),
             ],
         )),
+        // Its placed effects (M6 N9): embers drifting up off the yard just ahead of the start, played by the world's
+        // own effects while cell (0, 0) is in, and only from 17:00 to 19:30, so no scene drawn at another hour shows
+        // them. The `world-effect-embers` golden stands at the start at dusk to see them.
+        effects: [
+            (id: "effect-0", effect: "ember_drift", position: (0.5, 0.0, 3.0), hours: Some((from: 17.0, to: 19.5)), looped: true),
+        ],
     ),
 )

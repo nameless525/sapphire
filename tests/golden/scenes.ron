@@ -5158,6 +5158,15 @@
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-low",
                        "--capture-frames", "32"],
             ),
+            // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
+            // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
+            // walls, and the floor under the roof stays dry, its shelter tile keeping the water off. Metal only.
+            (
+                name: "wet-shelter-rain",
+                ticks: 90,
+                args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--weather", "1,1"],
+            ),
         ],
     ),
 )

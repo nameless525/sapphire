@@ -677,3 +677,68 @@ fn held_it_asks_and_places_nothing_and_let_go_it_catches_up() {
     assert_eq!(placed(&host), placed(&fresh_host), "the same meshes, as if it had never been held");
     assert_eq!(host.lights.len(), fresh_host.lights.len());
 }
+
+/// A pack of [`SMALL`] as room 0 with shelter tiles for `cells` (M6 W6), 4 m texels, every texel 3 m up.
+fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
+    use sapphire_assets::pack::{Codec, PackAsset};
+    use sapphire_zone::shelter::{CookedShelterCell, CookedZoneShelter, shelter_part};
+    use sapphire_zone::{CellCoord, Grid};
+
+    let zone = SyntheticZone::room_id(0);
+    let grid = Grid { cell_size: SMALL.cell_size };
+    let mut extra = Vec::new();
+    let mut listed = Vec::new();
+    for &[x, z] in cells {
+        let id = zone.sub_asset(&shelter_part(CellCoord { x, z }));
+        let tile = ShelterTile::rasterize(grid, CellCoord { x, z }, 4.0, |_, _| Some(3.0));
+        let bytes = tile.to_cooked().expect("cooks");
+        extra.push(
+            PackAsset::encode(id, AssetKind::Shelter, Codec::Lz4, &bytes, Vec::new(), 3).expect("encodes"),
+        );
+        listed.push(CookedShelterCell { coord: [x, z], tile: id });
+    }
+    listed.sort_unstable_by_key(|cell| cell.coord);
+    SMALL
+        .dressed_room_pack(0, Vec::new(), extra, |presentation| {
+            presentation.shelter = Some(CookedZoneShelter { texel: 4.0, cells: listed });
+        })
+        .expect("packs")
+}
+
+fn sheltered_streamer(cells: &[[i32; 2]], shelters: bool) -> (AssetServer, Streamer<u32>) {
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, sheltered_pack(cells));
+    let mut server = AssetServer::new(source, unlimited());
+    server.mount_now(PACK).unwrap();
+    let zone: Handle<Zone> = server.load(SyntheticZone::room_id(0)).unwrap();
+    server.finish(&zone, accept).unwrap();
+    let mut streamer = Streamer::new(zone, settings());
+    if !shelters {
+        streamer.without_shelter();
+    }
+    (server, streamer)
+}
+
+/// A cell's shelter tile comes in with its meshes and goes with them; a cell without one has none, and a
+/// streamer told not to stream shelter asks for none.
+#[test]
+fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
+    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0], [7, 7]], true);
+    let mut host = Ledger::default();
+    settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
+    let tile = streamer.shelter_tile([0, 0], &server).expect("near the focus: in");
+    assert_eq!((tile.coord.map(|value| value.to_native()), tile.side.to_native()), ([0, 0], 8));
+    assert_eq!(tile.at(3, 3), sapphire_zone::shelter::encode_height(Some(3.0)));
+    assert!(streamer.shelter_tile([1, 0], &server).is_some());
+    assert!(streamer.shelter_tile([0, 1], &server).is_none(), "a cell with no tile");
+    assert!(streamer.shelter_tile([7, 7], &server).is_none(), "far from the focus: not asked for");
+
+    // Across the zone: the near tiles are let go of with their cells, the far one comes in.
+    settle(&mut streamer, [7.5 * 32.0, 0.0, 7.5 * 32.0], &mut server, &mut host);
+    assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
+    assert!(streamer.shelter_tile([7, 7], &server).is_some());
+
+    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0]], false);
+    settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
+    assert!(streamer.shelter_tile([0, 0], &server).is_none(), "without shelter, none asked for");
+}

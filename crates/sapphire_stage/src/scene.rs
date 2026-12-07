@@ -721,6 +721,11 @@ pub struct Scene {
     /// Whether the world's own effects step and draw (`--world-effects`, M6 N9): off, neither, the bench's arm
     /// that prices them.
     world_effects_on: bool,
+    /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off, none draw and the frame is the
+    /// path before them, which older scenes that rain pin and a probe prices them against.
+    precipitation_on: bool,
+    /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
+    shelter: shelter::ShelterWindow,
     /// What the audio hears of the weather this frame (M6 Y3, [`Self::sound`]): the states' keyed parameters
     /// and the air at the listener.
     weather_audio: WeatherAudio,
@@ -916,6 +921,8 @@ impl Scene {
                 world_budget(TierId::DesktopHigh),
             ),
             world_effects_on: true,
+            precipitation_on: true,
+            shelter: shelter::ShelterWindow::default(),
             weather_audio: WeatherAudio::default(),
             ambience_air: (0.0, 0.0, 0.0),
             plain_post: false,
@@ -3088,10 +3095,24 @@ impl Scene {
         self.world_effects_on = on;
     }
 
+    /// Lets the weather's rain and snow fall, or none (`--precipitation off`, M6 W6): off, the frame carries no
+    /// layer and declares no pipeline, the path before them exactly.
+    pub fn set_precipitation(&mut self, on: bool) {
+        self.precipitation_on = on;
+    }
+
+    /// Whether rain or snow may fall in this scene's frames (M6 W6): the weather's tool, override or plan (the
+    /// zone's, or the stage's) may show a state that lets them, and they're on. What it declares the
+    /// precipitation pipeline by; a trip into a zone where they may fall declares it as the zone comes.
+    pub fn may_precipitate(&self) -> bool {
+        self.precipitation_on && self.weather_system.may_precipitate()
+    }
+
     /// What this scene and `show` may draw through that no pack's table can say (M3 K1): the post variants of the
     /// screen effects it may push, its effects if it plays any, its sky, its characters' fades if they fade or
     /// dissolve (M5 L11: a dissolve draws through the fades' pipelines), its debug lines if it draws any, its wet
-    /// surfaces if its frames may go wet ([`Self::may_be_wet`]), and what the show declares.
+    /// surfaces if its frames may go wet ([`Self::may_be_wet`]), its rain and snow if they may fall
+    /// ([`Self::may_precipitate`]), and what the show declares.
     pub fn declared_pipelines(&self, show: &impl SceneShow) -> PipelineInventory {
         #[cfg(feature = "samples")]
         let demo = self.debug_draw_demo.is_some();
@@ -3111,6 +3132,7 @@ impl Scene {
             debug_draw: demo || debug_draw::enabled(),
             color_vision: COLOR_VISION.get().dichromacy().into_iter().collect(),
             wet_surfaces: self.may_be_wet(),
+            precipitation: self.may_precipitate(),
             ..PipelineInventory::default()
         };
         self.zone_air.effects.declare(&mut inventory);
@@ -3173,6 +3195,8 @@ impl Scene {
         let vfx = &mut self.vfx;
         let effect = &self.effect;
         let world_effects = self.world_effects_on.then_some(&mut self.world_effects);
+        let precipitation_on = self.precipitation_on;
+        let shelter = self.shelter.map().cloned();
         let view_cut = &mut self.view_cut;
         let weather_system = &mut self.weather_system;
         let weather_audio = &mut self.weather_audio;
@@ -3255,6 +3279,11 @@ impl Scene {
             // field everything else reads this frame.
             *weather_audio =
                 weather_frame.audio.with_air(&packet.wind, camera.listener().position, packet.time_seconds);
+            // What falls (M6 W6): the weather's layers as resolved, none with them off.
+            if precipitation_on {
+                packet.precipitation.layers = weather_frame.precipitation;
+                packet.precipitation.shelter = shelter;
+            }
             // The effects gameplay pushed, over whatever post's look is (M1 P3).
             packet.post.effects = effects.resolve(alpha);
             show.adjust_post(&mut packet.post);
@@ -3625,12 +3654,14 @@ pub(crate) fn mesh_bounds(mesh: &ArchivedMesh) -> [[f32; 3]; 2] {
 mod ambient;
 pub use ambient::{AmbientCap, AmbientPerson, AmbientStats, ambient_cap};
 mod layout;
+// The shelter about the camera (M6 W6).
+mod shelter;
 pub use layout::{LaidOut, Layout};
 mod zone;
-pub(crate) use zone::may_be_wet;
 pub use zone::{
     ArrivedZone, ZoneEntity, ZoneLoad, ZoneShow, ZoneStage, ZoneStanding, ZoneTarget, stream_settings,
 };
+pub(crate) use zone::{may_be_wet, may_precipitate};
 
 /// The look-dev character's place in `view`'s rotation: the lead, or the first of `characters` taking
 /// turns ([`Scene::set_spring_turns`]), the others entered as if they stood beside it.

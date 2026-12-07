@@ -242,14 +242,15 @@ impl ComingLook {
 
 impl NextZone {
     /// A frame of it. With `tool_weather`, its own weather never draws ([`Scene::set_weather`]). `carried` says
-    /// whether the weather a trip brings beside the zone's own may wet it (M6 Y2), given whether the zone names
-    /// a plan: an override the trip keeps, and the stage's own plan, which a zone naming none gives back.
+    /// whether the weather a trip brings beside the zone's own may wet it (M6 Y2) or let rain or snow fall
+    /// (M6 W6), given whether the zone names a plan: an override the trip keeps, and the stage's own plan,
+    /// which a zone naming none gives back.
     /// Its placed effects are found in the world's `library`.
     fn advance(
         &mut self,
         content: &mut Content,
         tool_weather: bool,
-        carried: &dyn Fn(bool) -> bool,
+        carried: &dyn Fn(bool) -> Carried,
         library: &sapphire_vfx::EffectLibrary,
     ) {
         let pack = self.target.pack.as_str();
@@ -314,6 +315,7 @@ impl NextZone {
                     Err(TryRecvError::Disconnected) => Err("its read stopped".to_owned()),
                 };
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
+                let falls = content.uses_precipitation();
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let presentation = &server.get(zone).expect("the zone is ready").presentation;
@@ -326,10 +328,17 @@ impl NextZone {
                     || look.volumes.iter().any(|volume| volume.timeline.may_be_wet()));
                 let plan_wet =
                     || matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_be_wet());
-                let carried = || carried(presentation.weather_plan.is_some());
-                let wet = !tool_weather && (own_weather_wets(presentation, plan_wet) || day_wet || carried());
+                let carried = carried(presentation.weather_plan.is_some());
+                let wet =
+                    !tool_weather && (own_weather_wets(presentation, plan_wet) || day_wet || carried.wet);
+                // Its rain and snow (M6 W6), if a state its plan may show, or the weather the trip keeps, lets
+                // them fall.
+                let plan_falls =
+                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_precipitate());
+                let precipitation = falls && (plan_falls || carried.falls);
                 // And its placed effects' (M6 N9), as unsaid.
-                let mut look = PipelineInventory { wet_surfaces: wet, ..PipelineInventory::default() };
+                let mut look =
+                    PipelineInventory { wet_surfaces: wet, precipitation, ..PipelineInventory::default() };
                 EffectPipelines::placed(presentation, library).declare(&mut look);
                 // Its day and rigs read before it's ready, so a look that doesn't read fails the trip
                 // before the arrival switches anything (Z3 review F4).
@@ -343,7 +352,11 @@ impl NextZone {
                 }) {
                     Ok(look) => {
                         self.look = look;
-                        Coming::Near(Box::new(Streamer::new(zone.clone(), self.settings)))
+                        let mut streamer = Streamer::new(zone.clone(), self.settings);
+                        if !falls {
+                            streamer.without_shelter();
+                        }
+                        Coming::Near(Box::new(streamer))
                     }
                     Err(error) => Coming::Failed(error),
                 };
@@ -624,6 +637,24 @@ impl ZoneLook {
             effects: Vec::new(),
         }
     }
+}
+
+/// What a trip keeps of the weather beside a coming zone's own (M6 Y2, W6): whether it may wet the zone, and
+/// whether it may let rain or snow fall there.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Carried {
+    pub wet: bool,
+    pub falls: bool,
+}
+
+/// Whether rain or snow may fall in a zone's frames (M6 W6): a state its weather plan may show lets it. What a
+/// load or a trip declares for it (`PipelineInventory::precipitation`), so its first drop builds nothing; and
+/// what its cook keeps a shelter by (the same question of the plan, `sapphire_pipeline`'s zone cook).
+pub(crate) fn may_precipitate(presentation: &ArchivedZonePresentation) -> bool {
+    presentation.weather_plan.as_ref().is_some_and(|plan| {
+        sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
+        WeatherSetup::read(&plan.to_native()).is_ok_and(|setup| setup.may_precipitate())
+    })
 }
 
 /// Whether a zone's frames may draw wet (M5 L4): its own weather is, or a state its weather plan may show wets
@@ -1428,6 +1459,7 @@ impl Scene {
 
     /// Runs this frame's streaming, after the content's update. Allocates nothing while nothing changes.
     pub(super) fn stream_zone(&mut self, content: &mut Content) {
+        let sheltered = self.precipitation_on && content.uses_precipitation();
         if let Some(zone) = &mut self.zone {
             let eye = self.ecs.world().resource::<OrbitCamera>().eye();
             let focus = zone.held_focus.unwrap_or((eye + zone.stand).to_array());
@@ -1441,6 +1473,23 @@ impl Scene {
             let effects = &mut self.world_effects;
             let mut host = Host { world: self.ecs.world_mut(), effects, find: &meshes, to_world };
             zone.streamer.update_ahead(focus, &ahead[..*count], server, &mut host);
+            // The shelter about the eye, from the tiles in (M6 W6).
+            let presentation = server.get(zone.streamer.zone()).map(|zone| &zone.presentation);
+            match presentation.filter(|_| sheltered) {
+                Some(presentation) => {
+                    let id = zone.streamer.zone().id();
+                    self.shelter.follow(
+                        (id, presentation),
+                        &zone.streamer,
+                        server,
+                        eye + zone.stand,
+                        zone.stand,
+                    );
+                }
+                None => self.shelter.clear(),
+            }
+        } else {
+            self.shelter.clear();
         }
         self.follow_ambient(content);
         let stopwatch = sapphire_time::Stopwatch::start();
@@ -1449,11 +1498,21 @@ impl Scene {
         // What a trip keeps of the weather (M6 Y2): an override, and the stage's own plan for a zone naming none.
         let (own, system) = (&self.zone_air.own, &self.weather_system);
         let carried = |names_a_plan: bool| {
-            let own_plan = || match own {
-                Some(own) => own.weather.1.as_ref().is_some_and(|plan| plan.may_be_wet(&own.weather.0)),
-                None => system.plan().is_some_and(|plan| plan.may_be_wet(system.document())),
+            let own_plan = |wet: bool| {
+                let reads = |plan: &WeatherPlan, document: &WeatherDocument| match wet {
+                    true => plan.may_be_wet(document),
+                    false => plan.may_precipitate(document),
+                };
+                !names_a_plan
+                    && match own {
+                        Some(own) => own.weather.1.as_ref().is_some_and(|plan| reads(plan, &own.weather.0)),
+                        None => system.plan().is_some_and(|plan| reads(plan, system.document())),
+                    }
             };
-            system.override_wets() || (!names_a_plan && own_plan())
+            Carried {
+                wet: system.override_wets() || own_plan(true),
+                falls: system.override_falls() || system.tool_falls() || own_plan(false),
+            }
         };
         let library = self.world_effects.library();
         for next in &mut self.next_zones {

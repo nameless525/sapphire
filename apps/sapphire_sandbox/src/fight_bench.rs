@@ -141,6 +141,9 @@ struct GpuTimes {
     /// The bloom chain and the composite: §3.3's "Bloom + tonemap + LUT".
     post: Option<Duration>,
     vfx: Option<Duration>,
+    /// Rain and snow's own pass after the resolve (M6 W6, `precipitation::PASS`): none on a frame that drew none, or
+    /// drew them in the main pass (the phones', without TAA), where `main` holds them.
+    precipitation: Option<Duration>,
     ui: Option<Duration>,
     /// The phones' edge upscale alone (M5 L14's EASU pass, `post::UPSCALE_EDGE_PASS`), not its sharpen, which
     /// carries the interface on a phone's frame (M6 F1): M6 P7's spike is priced against it.
@@ -194,6 +197,7 @@ impl GpuTimes {
             // None on a phone's frame below scale 1, whose interface draws in the upscaler's sharpen pass (M6 F1);
             // a dev build's `--measure-unfolded-overlays` keeps its pass, for this row.
             ui: sum(&[UI_PASS]),
+            precipitation: sum(&[sapphire_render::precipitation::PASS]),
             // None on a frame at scale 1 or without the edge upscaler, which runs no such pass.
             upscale: sum(&[post::UPSCALE_EDGE_PASS]),
             start: timings.every_timed_pass.then_some(timings.start).flatten(),
@@ -360,7 +364,7 @@ const fn low(desktop: u32, mobile: u32) -> [Option<u32>; 4] {
 const UNBUDGETED: [Option<u32>; 4] = [None; 4];
 
 /// What's logged, in the order of spec §3: the whole, §3.2's rows, what §3.2 has no row for, §3.3's.
-const ROWS: [Row; 45] = [
+const ROWS: [Row; 46] = [
     cpu_row("cpu frame", |t| Some(t.cpu), [Some(8_000), Some(12_000), Some(12_000), Some(22_000)]),
     cpu_row("game side", |t| Some(t.cpu.saturating_sub(t.laps.prepare + t.laps.record)), low(6_000, 13_600)),
     cpu_row("simulation", |t| Some(t.laps.simulation), low(1_000, 3_000)),
@@ -436,6 +440,10 @@ const ROWS: [Row; 45] = [
     gpu_row("gpu ui", |t| t.gpu.ui, low(300, 1_000)).proposing(200, 500),
     // The phones' edge upscale alone (M6 P7's spike): §3.3 has no row for it, so it is read and judged on nothing.
     gpu_row("gpu upscale", |t| t.gpu.upscale, UNBUDGETED),
+    // Rain and snow's pass after the resolve (M6 W6): §3.3's proposed Precipitation row, 0.25, 0.25, 0.3 and
+    // 0.25 ms, shown and judged on nothing, as a proposal is. On the phones they draw in the main pass, inside
+    // `gpu main`, so their row reads nothing there.
+    gpu_row("gpu precipitation", |t| t.gpu.precipitation, UNBUDGETED).proposing_all([250, 250, 300, 250]),
     // Skinning and morphs, the whole cast's compute (§3.3's new row, M5 B4): a proposal on every tier, as the spec
     // says, so shown and judged on nothing (the orchestrator's ruling, M5 Z2): 0.4, 0.5, 0.6 and 1.0 ms.
     gpu_row("gpu skinning", |t| t.gpu.skinning, UNBUDGETED).proposing_all([400, 500, 600, 1_000]),

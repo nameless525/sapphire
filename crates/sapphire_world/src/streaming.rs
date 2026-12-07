@@ -4,7 +4,8 @@
 //! meshes of the cells near the focus, turns the ones that have landed into entities of whatever hosts it
 //! ([`CellHost`]), and takes apart what the focus has left, within [`StreamBudget`]'s N entities or M µs.
 //! The [backdrop](sapphire_zone::Place::Backdrop) stays for as long as the zone does. A place's placed effects (M6
-//! N9) come and go with its meshes and lights, each one of the budget's entities.
+//! N9) come and go with its meshes and lights, each one of the budget's entities. A cell's shelter tile (M6 W6) is
+//! asked for with its meshes and let go of with them, and never holds a place back: [`Streamer::shelter_tile`].
 //!
 //! # Three radii
 //!
@@ -60,7 +61,8 @@ use sapphire_assets::{
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_time::Stopwatch;
 use sapphire_zone::{
-    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedZonePresentation, Bounds, Zone,
+    ArchivedCookedEffect, ArchivedCookedLight, ArchivedPlaceContents, ArchivedShelterTile,
+    ArchivedZonePresentation, Bounds, ShelterTile, Zone,
 };
 
 const LOG_TARGET: &str = "sapphire_world::streaming";
@@ -220,6 +222,10 @@ struct StreamPlace<P> {
     effects: std::ops::Range<usize>,
     /// Its proxy, if the settings place proxies and its zone cooked it one (M6 J7b).
     proxy: Option<AssetId>,
+    /// Its cell's shelter tile (M6 W6), if the zone has one for it and the streamer streams shelter.
+    shelter: Option<AssetId>,
+    /// The tile, while its meshes are asked for or held.
+    shelter_handle: Option<Handle<ShelterTile>>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -279,6 +285,8 @@ impl<P> StreamPlace<P> {
             items: items as u32,
             effects,
             proxy,
+            shelter: None,
+            shelter_handle: None,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -333,6 +341,10 @@ pub struct Streamer<P> {
     caught_up: bool,
     stats: StreamStats,
     stats_dirty: bool,
+    /// Whether it streams the zone's shelter tiles (M6 W6): off, none is asked for.
+    shelters: bool,
+    /// Each cell's place by its `[x, z]`, for the cells that have a shelter tile.
+    shelter_places: Vec<([i32; 2], u32)>,
 }
 
 impl<P> Streamer<P> {
@@ -353,7 +365,28 @@ impl<P> Streamer<P> {
             caught_up: false,
             stats: StreamStats::default(),
             stats_dirty: true,
+            shelters: true,
+            shelter_places: Vec::new(),
         }
+    }
+
+    /// Streams none of the zone's shelter tiles (`--precipitation off`, M6 W6), from the next time it builds.
+    pub fn without_shelter(&mut self) {
+        self.shelters = false;
+    }
+
+    /// The shelter tile of the cell at `coord` (in the zone's grid), if it has one and it's in (M6 W6): asked for
+    /// with the cell's meshes and let go of with them.
+    #[must_use]
+    pub fn shelter_tile<'a>(
+        &self,
+        coord: [i32; 2],
+        server: &'a AssetServer,
+    ) -> Option<&'a ArchivedShelterTile> {
+        let index = self.shelter_places.binary_search_by(|(at, _)| at.cmp(&coord)).ok()?;
+        let place = &self.places[self.shelter_places[index].1 as usize];
+        let handle = place.shelter_handle.as_ref()?;
+        (server.state(handle) == LoadState::Ready).then(|| server.get(handle)).flatten()
     }
 
     /// Holds the streamer where it is, or lets it go (see the [module docs](self#held)). Held, an update
@@ -595,6 +628,7 @@ impl<P> Streamer<P> {
             place.meshes = Meshes::None;
         }
         self.places.clear();
+        self.shelter_places.clear();
         self.pending.clear();
         self.built = None;
         self.caught_up = false;
@@ -662,6 +696,22 @@ impl<P> Streamer<P> {
             .enumerate()
             .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone, proxies));
         self.places = backdrop.into_iter().chain(cells).collect();
+        // Each cell's shelter tile (M6 W6), by its cell.
+        self.shelter_places.clear();
+        if let Some(shelter) = zone.shelter.as_ref().filter(|_| self.shelters) {
+            for (index, place) in self.places.iter_mut().enumerate() {
+                if place.index == BACKDROP {
+                    continue;
+                }
+                let cell = &zone.cells[place.index as usize];
+                let coord = [cell.coord[0].to_native(), cell.coord[1].to_native()];
+                place.shelter = shelter.tile_of(coord);
+                if place.shelter.is_some() {
+                    self.shelter_places.push((coord, index as u32));
+                }
+            }
+            self.shelter_places.sort_unstable();
+        }
         self.pending = Vec::with_capacity(self.places.len());
         self.stats_dirty = true;
         self.built = Some(generation);
@@ -701,6 +751,7 @@ impl<P> Streamer<P> {
             // Coming back is what tries a failed place again.
             if place.want == Want::Nothing && matches!(place.meshes, Meshes::Failed) {
                 place.meshes = Meshes::None;
+                place.shelter_handle = None;
             }
         }
         self.pending.clear();
@@ -796,6 +847,7 @@ impl<P> Streamer<P> {
                 removed += 1;
             }
             place.meshes = Meshes::None;
+            place.shelter_handle = None;
         }
         self.stats.removed = removed;
         self.stats.total_removed += u64::from(removed);
@@ -839,6 +891,15 @@ fn ready_generation(zone: &Handle<Zone>, server: &AssetServer) -> Option<u32> {
 
 /// Asks for a place's meshes. A pack that's gone is a failed place like any other.
 fn ask<P>(place: &mut StreamPlace<P>, server: &mut AssetServer, priority: LoadPriority) {
+    // Its shelter tile beside its meshes (M6 W6), never holding them back: a tile that isn't in any pack is open sky.
+    if let Some(id) = place.shelter.filter(|_| place.shelter_handle.is_none()) {
+        match server.load_with(id, priority) {
+            Ok(handle) => place.shelter_handle = Some(handle),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, place = place.index, %error, "a cell's shelter isn't in any pack");
+            }
+        }
+    }
     let handles: Result<Vec<Handle<Mesh>>, _> =
         place.mesh_ids.iter().map(|&id| server.load_with(id, priority)).collect();
     place.meshes = match handles {

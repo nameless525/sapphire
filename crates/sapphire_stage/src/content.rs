@@ -219,6 +219,8 @@ pub(crate) struct ZoneLookPipelines {
     pub reflection_probes: bool,
     /// It may go wet: the environment's wet surfaces (M5 L4).
     pub wet: bool,
+    /// Rain or snow may fall in it: the precipitation pipeline (M6 W6).
+    pub falls: bool,
 }
 
 /// What warms up off the frame from [`Content::update`]: what a zone coming next draws through
@@ -1144,6 +1146,9 @@ pub struct Content {
     /// Zones' probe grids are asked for; off, none is loaded and the environment keeps the hemisphere
     /// (`--no-probe-grid`, M6 B4: what the benchmark's district drew before it had one).
     probe_grids: bool,
+    /// The weather's rain and snow fall; off, no zone declares their pipeline or streams its shelter
+    /// (`--precipitation off`, M6 W6, with `Scene::set_precipitation`).
+    precipitation: bool,
     /// The meshes whose textures are held whole whatever the views read ([`Self::keep_textures_whole`]).
     whole_meshes: Vec<MeshHandle>,
     /// The streamer's pool a run set, over the tier's ([`Self::set_texture_pool`]).
@@ -1389,6 +1394,17 @@ impl Content {
         self.probe_grids
     }
 
+    /// Lets no rain or snow fall from here on (`--precipitation off`, M6 W6, beside
+    /// `Scene::set_precipitation`): no zone declares their pipeline or streams its shelter.
+    pub fn without_precipitation(&mut self) {
+        self.precipitation = false;
+    }
+
+    /// Whether rain and snow fall ([`Self::without_precipitation`]).
+    pub(crate) fn uses_precipitation(&self) -> bool {
+        self.precipitation
+    }
+
     /// What a character built from here moves by: the shipped document, unless a game said otherwise. A
     /// playable kind whose document names a motion of its own moves by that instead
     /// ([`Self::character_motion_of`]).
@@ -1588,6 +1604,7 @@ impl Content {
             asked_look: None,
             reflection_probes: true,
             probe_grids: true,
+            precipitation: true,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
             warm_up: WarmUpProgress::default(),
@@ -2392,12 +2409,14 @@ impl Content {
         let probe_grid = self.probe_grids && read.view().presentation.probes.is_some();
         let reflection_probes = self.reflection_probes && read.view().presentation.reflections.is_some();
         let wet_surfaces = scene::may_be_wet(&read.view().presentation);
+        let precipitation = self.precipitation && scene::may_precipitate(&read.view().presentation);
         let pack = sapphire_zone::pack_name(stem);
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(&pack),
             probe_grid,
             reflection_probes,
             wet_surfaces,
+            precipitation,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {
@@ -2470,17 +2489,18 @@ impl Content {
         self.server
             .finish(&zone, |upload| assets.upload(upload, renderer, gpu))
             .map_err(|error| AppInitError::msg(format!("zone {id} didn't load: {error}")))?;
-        let (probes, sky, reflections, wet) =
-            self.server.get(&zone).map_or((None, None, None, false), |zone| {
+        let (probes, sky, reflections, (wet, falls)) =
+            self.server.get(&zone).map_or((None, None, None, (false, false)), |zone| {
                 let presentation = &zone.presentation;
                 let reflections = presentation.reflections.as_ref().copied();
-                let wet = scene::may_be_wet(presentation);
-                (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, wet)
+                let air = (scene::may_be_wet(presentation), scene::may_precipitate(presentation));
+                (presentation.probes.as_ref().copied(), presentation.sky.as_ref().copied(), reflections, air)
             });
         let (probes, reflections) =
             (probes.filter(|_| self.probe_grids), reflections.filter(|_| self.reflection_probes));
-        let look =
-            ZoneLookPipelines { probe_grid: probes.is_some(), reflection_probes: reflections.is_some(), wet };
+        let (probe_grid, reflection_probes) = (probes.is_some(), reflections.is_some());
+        let falls = falls && self.precipitation;
+        let look = ZoneLookPipelines { probe_grid, reflection_probes, wet, falls };
         self.mount_zone_pack(pack, look, renderer)?;
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
         if probes.is_some() {
@@ -2570,6 +2590,9 @@ impl Content {
     ) -> Streamer<P> {
         let assets = &mut self.gpu;
         let mut streamer = Streamer::new(zone, settings);
+        if !self.precipitation {
+            streamer.without_shelter();
+        }
         streamer.preload(focus, &mut self.server, |upload| assets.upload(upload, renderer, gpu));
         streamer
     }
@@ -2685,12 +2708,13 @@ impl Content {
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
-        let ZoneLookPipelines { probe_grid, reflection_probes, wet } = look;
+        let ZoneLookPipelines { probe_grid, reflection_probes, wet, falls } = look;
         let mut inventory = PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid,
             reflection_probes,
             wet_surfaces: wet,
+            precipitation: falls,
             ..PipelineInventory::default()
         };
         if let Some(entry) = &self.left_out_of_zones {

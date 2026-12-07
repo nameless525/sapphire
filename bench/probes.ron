@@ -1337,6 +1337,41 @@
                 rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
                 settles: ["N4"],
             ),
+            // W6: the rain's price (`--precipitation on|off`; off is the frame before it exactly), on every tier.
+            // `precipitation` walks the batch's `nature-rain` half lap under the nature plan's own rain, whose
+            // zone cooks a shelter tile a cell; `precipitation-night` the batch's `night-weather` lap with the
+            // tool's rain (`--weather-state rain`: that run's `--weather` sets the wet shares alone, which no drop
+            // falls from), in the district, which cooks no shelter. Its rows: the pass (`gpu precipitation` after
+            // the resolve, or inside `gpu main` on the phones, where it draws in the main pass) and the frame;
+            // `Q_COUNTS=1` walks read the drops drawn and the shelter's bytes (`precipitation drops`,
+            // `precipitation shelter bytes`).
+            (
+                name: "precipitation",
+                about: "the nature walk's first half in the plan's rain, its drops falling or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--precipitation", "off"])],
+                rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
+                settles: ["W6"],
+            ),
+            (
+                name: "precipitation-night",
+                about: "the district's night lap in the tool's rain, its drops falling or not",
+                args: [
+                    "--zone", "district", "--zone-walk", "tour", "--time-of-day", "23", "--mount", "zone_proving_hub",
+                    "--no-hot-reload", "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
+                    "--weather-state", "rain",
+                ],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "on", args: []), (name: "off", args: ["--precipitation", "off"])],
+                rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
+                settles: ["W6"],
+            ),
         ],
     ),
 )

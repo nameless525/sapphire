@@ -315,6 +315,8 @@
 //!   beside the scene's own: the bench district's crowd is the proving hub's cast, in `zone_proving_hub`.
 //! - `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw,
 //!   on by default (M6 N9). Off, neither: `nature-storm-effects`' arm that prices them.
+//! - `--precipitation on|off`: whether the weather's rain and snow fall, on by default (M6 W6). Off, the frame
+//!   before them exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--spring-turns <n>` (with `--clip` or `--graph`): the character takes its springs' turns among `n`, as a
 //!   party member off the field does (M5 C2), so a capture shows a waiting character's chains.
 //! - `--playable <name>` (with `--look-dev`): the character draws as the playable kind this build holds as

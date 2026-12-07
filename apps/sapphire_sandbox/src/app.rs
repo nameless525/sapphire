@@ -239,6 +239,7 @@ impl App for SandboxApp {
         scene.set_anim_jobs(options.anim_jobs != Some(false));
         scene.set_ambient_on(options.ambient != Some(false));
         scene.set_world_effects(options.world_effects != Some(false));
+        scene.set_precipitation(options.precipitation != Some(false));
         scene.set_ambient_tier(quality.active().id);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {

@@ -220,6 +220,12 @@ pub(crate) struct Counted {
     pub world_effects_resident: u32,
     pub world_effects_spawned: u32,
     pub world_effects_stopped: u32,
+    /// Rain and snow (M6 W6, `RenderStats::precipitation`): the drops drawn a frame, every layer's, splashes
+    /// counted; the passes drawn after the resolve (1, or 0 where they draw in the main pass or none fall); and the
+    /// shelter map's bytes on the GPU.
+    pub precipitation_drops: u32,
+    pub precipitation_passes: u32,
+    pub precipitation_shelter_bytes: u64,
     /// What the renderer's bookkeeping worked on (M6 J6), for `--bench-trace` alone, never count rows: the frame
     /// graph's passes run and culled and its transients (`GraphStats`), 0 on a frame whose graph never ran
     /// (`Stage::lose_frames`), and the draw list's rebuilds so far (`RenderStats::draw_list_builds`), which step on
@@ -401,6 +407,9 @@ impl Counted {
             replaced: render.view_culling.replaced,
             replaced_draws: render.view_culling.replaced_draws,
             effect_pixels: render.vfx.pixels,
+            precipitation_drops: render.precipitation.drops,
+            precipitation_passes: render.precipitation.passes,
+            precipitation_shelter_bytes: render.precipitation.shelter_bytes,
             effects_tested: render.vfx.effects_tested,
             effects_culled: render.vfx.effects_culled,
             effect_frames: u32::from(render.vfx.effects_tested > 0),
@@ -557,7 +566,7 @@ const GROUPS: [&str; 18] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), and the far
 /// world's (M6 J7).
-pub(crate) static COUNT_ROWS: [CountRow; 187] = [
+pub(crate) static COUNT_ROWS: [CountRow; 190] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -780,6 +789,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 187] = [
     row(EFFECTS, "world effects resident", |c| u64::from(c.world_effects_resident)),
     row(EFFECTS, "world effects spawned", |c| u64::from(c.world_effects_spawned)),
     row(EFFECTS, "world effects stopped", |c| u64::from(c.world_effects_stopped)),
+    // Rain and snow (M6 W6): the drops drawn, their pass after the resolve, and the shelter's bytes on the GPU,
+    // which the `precipitation` probes read.
+    row(EFFECTS, "precipitation drops", |c| u64::from(c.precipitation_drops)),
+    row(EFFECTS, "precipitation passes", |c| u64::from(c.precipitation_passes)),
+    row(EFFECTS, "precipitation shelter bytes", |c| c.precipitation_shelter_bytes),
     // Ragdolls (M6 A10): held against each tier's cap (spec §5.13: 4, 2, 2 and 1), refused past it, ended
     // after too long in the air, and their stepping's work.
     CountRow {

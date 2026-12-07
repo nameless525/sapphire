@@ -78,6 +78,7 @@ Common options:
   --effect-library <file>   The effects library --effect names, in place of the shipped one
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
+  --precipitation on|off    Whether the weather's rain and snow fall (on), the frame before them with off
   --replay <file>           Play a recorded simulation
   --record <file>           Record a simulation
   --scenario <name>         Scenario for a recording or fight
@@ -590,6 +591,10 @@ pub(crate) struct Options {
     /// `--world-effects on|off`: whether the world's own effects, a zone's placed ones among them, step and draw
     /// (M6 N9, `Scene::set_world_effects`). On unless it says off: the bench's arm that prices them.
     pub world_effects: Option<bool>,
+    /// `--precipitation on|off`: whether the weather's rain and snow fall (M6 W6, `Scene::set_precipitation`).
+    /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
+    /// `precipitation` probe prices them against.
+    pub precipitation: Option<bool>,
     /// `--spring-turns <n>`: the character takes turns with `n - 1` others, as a party member off the field
     /// does, in the tier's rotation (M5 C2), to see a waiting character's chains. Needs `--clip` or `--graph`.
     pub spring_turns: Option<u32>,
@@ -1218,6 +1223,9 @@ impl Options {
         }
         if self.no_probe_grid {
             content.without_probe_grids();
+        }
+        if self.precipitation == Some(false) {
+            content.without_precipitation();
         }
         for pack in &self.mount {
             content.mount_pack(pack)?;
@@ -1870,6 +1878,13 @@ impl Options {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("--world-effects expects on or off, got {other:?}")),
+                    });
+                }
+                "--precipitation" => {
+                    options.precipitation = Some(match value("--precipitation")?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("--precipitation expects on or off, got {other:?}")),
                     });
                 }
                 "--spring-turns" => {
@@ -4121,6 +4136,13 @@ mod tests {
         );
         assert!(
             parse(&[&bench[..], &["--world-effects", "few"]].concat()).unwrap_err().contains("on or off")
+        );
+        // Rain and snow (M6 W6): on unless it says off.
+        assert_eq!(parse(&bench).unwrap().0.precipitation, None);
+        let off = parse(&[&bench[..], &["--precipitation", "off"]].concat()).unwrap().0;
+        assert_eq!(off.precipitation, Some(false));
+        assert!(
+            parse(&[&bench[..], &["--precipitation", "heavy"]].concat()).unwrap_err().contains("on or off")
         );
         let mounts = parse(&[
             "--zone",

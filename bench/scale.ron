@@ -689,7 +689,7 @@
             ),
             (
                 name: "nature-storm-effects",
-                about: "the nature walk in the storm with its world effects (falling rain, lightning, motes and placed effects wait on W6, W8b, N8b and N10: the storm's look alone today)",
+                about: "the nature walk in the storm with its world effects (the rain falls since W6; lightning, motes and placed effects wait on W8b, N8b and N10)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--weather-state", "storm",
                     "--no-hot-reload", "--live-link", "off",

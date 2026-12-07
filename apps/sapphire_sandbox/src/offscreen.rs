@@ -502,6 +502,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_ambient_on(options.ambient != Some(false));
         scene.set_ambient_tier(quality.active().id);
         scene.set_world_effects(options.world_effects != Some(false));
+        scene.set_precipitation(options.precipitation != Some(false));
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
         }

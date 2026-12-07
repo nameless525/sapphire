@@ -4889,6 +4889,19 @@
                        "--tier", "desktop-high", "--capture-frames", "32", "--no-probe-grid",
                        "--no-reflection-probes", "--weather-state", "rain"],
             ),
+            // Lightning (M6 W8b): the environment in a settled storm at 21:00, a strike forced 14 degrees right of
+            // the camera's look, 400 m out, at 1.37 s (`--strike`). It falls on the frame of tick 83 and the capture
+            // at tick 90 is 0.13 s after it, the flash's second stroke at its height: the sky and clouds lifted
+            // blue-white over the storm's and the characters' key lit, and the bolt's upper reach forking over the
+            // hills behind the yard, which hide its foot. The frames step a tick apart so the clock passes the
+            // strike. It pins the storm's rain off (`--precipitation off`, M6 W6), as W8b drew it. Metal only.
+            (
+                name: "weather-lightning",
+                ticks: 90,
+                args: ["--environment", "--time-of-day", "21", "--aa", "taa", "--capture-frames", "32",
+                       "--capture-step", "1", "--shadows", "off", "--ao", "off", "--weather-state", "storm",
+                       "--strike", "1.37,0.2,400", "--precipitation", "off"],
+            ),
         ],
     ),
 )

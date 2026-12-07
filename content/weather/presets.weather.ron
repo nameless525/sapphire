@@ -13,7 +13,8 @@
 //   which the sky paints as a low lid of cloud with storm cells on the horizon). The shares'
 //   targets, rises and temperature drive the accumulated shares (M6 Y2); a share above its target
 //   dries at its own rate, so a target of 0's rise is never read. The rest are data only until the
-//   packages reading them land (N's precipitation, U's audio, V's environment).
+//   packages reading them land (N's precipitation, U's audio, V's environment); the rain states'
+//   `rings` ring the puddles while their rain falls (M6 W7).
 // - Transitions take 30 seconds of world time, the storms' longer: weather never cuts.
 // - Every number is a starting point for art direction, not a measurement.
 (
@@ -165,6 +166,7 @@
                 temperature: Mild,
                 sea: 0.25,
                 audio: (precipitation: 0.3, wind: 0.25, thunder: 0.0),
+                environment: (rings: 0.6),
             ),
             (
                 // Steady rain under a low, dark lid: surfaces soak, puddles fill over minutes.
@@ -235,6 +237,7 @@
                 temperature: Mild,
                 sea: 0.45,
                 audio: (precipitation: 0.7, wind: 0.4, thunder: 0.0),
+                environment: (rings: 1.0),
             ),
             (
                 // A thunderstorm: near-dusk at noon, driving rain, gusts and lightning, the sea up.
@@ -307,6 +310,7 @@
                 sea: 1.0,
                 audio: (precipitation: 1.0, wind: 0.9, thunder: 1.0),
                 sky: (cover: 1.0, base: 650.0, darkness: 0.55, drift: 1.2),
+                environment: (rings: 1.0),
             ),
             (
                 // Soft snowfall: a pale, cool sky, snow settling over a quarter of an hour.

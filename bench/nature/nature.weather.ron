@@ -152,6 +152,7 @@
                 temperature: Mild,
                 sea: 0.25,
                 audio: (precipitation: 0.3, wind: 0.25, thunder: 0.0),
+                environment: (rings: 0.6),
             ),
             (
                 // Steady rain under a low, dark lid: surfaces soak, puddles fill over minutes.
@@ -222,6 +223,7 @@
                 temperature: Mild,
                 sea: 0.45,
                 audio: (precipitation: 0.7, wind: 0.4, thunder: 0.0),
+                environment: (rings: 1.0),
             ),
             (
                 // A thunderstorm: near-dusk at noon, driving rain, gusts and lightning, the sea up.
@@ -294,6 +296,7 @@
                 sea: 1.0,
                 audio: (precipitation: 1.0, wind: 0.9, thunder: 1.0),
                 sky: (cover: 1.0, base: 650.0, darkness: 0.55, drift: 1.2),
+                environment: (rings: 1.0),
             ),
             (
                 // Soft snowfall: a pale, cool sky, snow settling over a quarter of an hour.

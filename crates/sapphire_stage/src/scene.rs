@@ -3542,10 +3542,12 @@ impl Scene {
                 packet.storm = StormSky::new(weather_frame.deck, seed, hours, wind);
                 packet.storm.light(probe, lightning.flashes());
             }
-            // What falls (M6 W6): the weather's layers as resolved, none with them off.
+            // What falls (M6 W6): the weather's layers as resolved, and how much the rain rings puddles (M6 W7),
+            // none with them off.
             if precipitation_on {
                 packet.precipitation.layers = weather_frame.precipitation;
                 packet.precipitation.shelter = shelter;
+                packet.precipitation.rings = weather_frame.environment.rings;
             }
             // The effects gameplay pushed, over whatever post's look is (M1 P3).
             packet.post.effects = effects.resolve(alpha);

@@ -638,7 +638,7 @@
             ),
             (
                 name: "nature-rain",
-                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, and precipitation, lightning and cover on W6, W8b and V5; the water isn't drawn until W3)",
+                about: "the nature walk's first half with the storm's, the blizzard's and the sandstorm's look laid over the plan's rain (`--weather-state`, the tool's blend: the world's state and its shares stay the plan's rain, so no arm settles snow or sand; driving the world's state per arm waits on a bench override, and lightning and cover on W8b and V5, while W6's rain and snow fall by the blend; the water isn't drawn until W3)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",

@@ -46,12 +46,23 @@
 
 use sapphire_assets::clip::ArchivedClip;
 use sapphire_assets::mouth::MouthSample;
-use sapphire_assets::rig::{ArchivedCharacterRig, ExpressionOverride, ExpressionPreset};
+use sapphire_assets::rig::{
+    ArchivedCharacterRig, ExpressionBinds, ExpressionOverride, ExpressionPreset, MaterialColorBind,
+    TextureTransformBind,
+};
 use sapphire_core::Name;
 
 /// How many presets VRM 1.0 has: what a face's weights are held by, in [`ExpressionPreset::ALL`]'s order.
 pub const PRESETS: usize = 18;
 const _: () = assert!(ExpressionPreset::ALL.len() == PRESETS);
+
+/// How many of a rig's custom expressions a face can show, after its presets (M6 A21): every one a rig
+/// may hold, since a rig with more is refused at cook and at load
+/// ([`MAX_CUSTOM_EXPRESSIONS`](sapphire_assets::rig::MAX_CUSTOM_EXPRESSIONS)).
+pub const CUSTOMS: usize = sapphire_assets::rig::MAX_CUSTOM_EXPRESSIONS;
+
+/// Every expression a face can show: the presets, in [`ExpressionPreset::ALL`]'s order, then the customs.
+const SHOWN: usize = PRESETS + CUSTOMS;
 
 /// How many visemes a [`Mouth`] holds.
 pub const VISEMES: usize = 5;
@@ -70,6 +81,11 @@ const BLINK: usize = 0;
 const LOOK: usize = 1;
 const MOUTH: usize = 2;
 const FAMILIES: usize = 3;
+
+/// The family of the expression at `index` among the [`SHOWN`], if any: a custom expression's is none.
+fn family_at(index: usize) -> Option<usize> {
+    ExpressionPreset::ALL.get(index).copied().and_then(family_of)
+}
 
 /// The family `preset` belongs to, if any.
 fn family_of(preset: ExpressionPreset) -> Option<usize> {
@@ -133,7 +149,8 @@ impl Mouth {
 pub struct FaceOrder {
     /// Which asking this is: the same key again changes nothing, and a new one starts a blend.
     pub key: u64,
-    /// The preset, by its VRM name's hash (`happy`, `blinkLeft`). A name that's no preset shows nothing new.
+    /// The expression, by its VRM name's hash: a preset's (`happy`, `blinkLeft`) or one of the rig's custom
+    /// expressions' (M6 A21). A name that's neither shows nothing new.
     pub expression: Name,
     /// 0 to 1.
     pub weight: f32,
@@ -158,11 +175,14 @@ pub enum FaceClipError {
     Missing,
 }
 
-/// One preset as the character's rig binds it.
+/// One expression as the character's rig binds it.
 #[derive(Clone, Debug)]
 struct Bound {
     /// Morph targets and their weights at full.
     targets: Vec<(u16, f32)>,
+    /// Its material binds at full (M6 A21): colors and UV transforms, which [`FaceLayer::binds`] resolves.
+    colors: Vec<MaterialColorBind>,
+    transforms: Vec<TextureTransformBind>,
     /// The weight snaps to 0 or 1, at 0.5.
     binary: bool,
     /// What it does to the blink, look and mouth families, by [`BLINK`], [`LOOK`] and [`MOUTH`].
@@ -170,26 +190,35 @@ struct Bound {
 }
 
 impl Default for Bound {
-    /// A preset the rig lacks: no targets, overriding nothing.
+    /// A preset the rig lacks: no targets or binds, overriding nothing.
     fn default() -> Self {
-        Self { targets: Vec::new(), binary: false, overrides: [ExpressionOverride::None; FAMILIES] }
+        Self {
+            targets: Vec::new(),
+            colors: Vec::new(),
+            transforms: Vec::new(),
+            binary: false,
+            overrides: [ExpressionOverride::None; FAMILIES],
+        }
     }
 }
 
 /// See the [module docs](self).
 #[derive(Clone, Debug)]
 pub struct FaceLayer {
-    /// By [`ExpressionPreset`], all [`PRESETS`] of them: a preset the rig lacks binds nothing.
+    /// By [`ExpressionPreset`], all [`PRESETS`] of them, then the rig's custom expressions, [`SHOWN`] places in
+    /// all: a preset the rig lacks binds nothing, nor does a custom place past the rig's.
     presets: Vec<Bound>,
+    /// The custom expressions' names' hashes, in their places after the presets (M6 A21).
+    customs: Vec<Name>,
     /// The morph targets each family's presets bind, each once.
     family_targets: [Vec<u16>; FAMILIES],
     /// Every morph target any preset binds, each once: what [`Self::apply`] keeps within 0 to 1.
     targets: Vec<u16>,
     /// The weights the pose's rest weights hold: the face nobody's asked for.
-    rest: [f32; PRESETS],
+    rest: [f32; SHOWN],
     /// The blend's two ends, and when it started on this clock, over how long.
-    from: [f32; PRESETS],
-    to: [f32; PRESETS],
+    from: [f32; SHOWN],
+    to: [f32; SHOWN],
     started: f64,
     blend: f32,
     /// The layer's own clock, in seconds.
@@ -197,8 +226,9 @@ pub struct FaceLayer {
     /// The order it shows: `None` once handed back.
     order: Option<u64>,
     mouth: Mouth,
-    /// The weight each preset's face curve gives it now, by [`ExpressionPreset`]: `None` for no curve (M6 A23).
-    curves: [Option<f32>; PRESETS],
+    /// The weight each expression's face curve gives it now, by [`ExpressionPreset`] then custom: `None` for no
+    /// curve (M6 A23).
+    curves: [Option<f32>; SHOWN],
     /// The face clip's morph weights now, by target, each once: empty for none (M6 A23). Holds the mesh's
     /// targets from binding on, so setting it allocates nothing; `clip_next` is where a new frame's samples go.
     clip: Vec<(u16, f32)>,
@@ -211,26 +241,53 @@ pub struct FaceLayer {
 
 impl FaceLayer {
     /// The layer for a character whose rig is `rig` and whose mesh has `morph_targets`, resting with `rest`
-    /// as the pose's rest weights hold it, if any. `None` for a rig with no presets: a face with nothing to
-    /// show. Binds of targets past the mesh's are left out, as the graph's blink leaves them.
+    /// as the pose's rest weights hold it, if any. `None` for a rig with no expressions: a face with nothing
+    /// to show. Binds of targets past the mesh's are left out, as the graph's blink leaves them; a read rig
+    /// holds at most [`CUSTOMS`] custom expressions.
     #[must_use]
     pub fn new(
         rig: &ArchivedCharacterRig,
         morph_targets: usize,
         rest: Option<(ExpressionPreset, f32)>,
     ) -> Option<Self> {
-        let mut presets = vec![Bound::default(); PRESETS];
+        let mut presets = vec![Bound::default(); SHOWN];
+        let mut customs = Vec::new();
         let mut any = false;
         for expression in rig.expressions.iter() {
-            let Some(preset) = expression.preset.as_ref().copied() else { continue };
+            let index = match expression.preset.as_ref().copied() {
+                Some(preset) => preset as usize,
+                None if customs.len() < CUSTOMS => {
+                    customs.push(Name::new(expression.name.as_str()));
+                    PRESETS + customs.len() - 1
+                }
+                None => continue,
+            };
             any = true;
-            presets[preset as usize] = Bound {
+            presets[index] = Bound {
                 targets: expression
                     .morph_targets
                     .iter()
                     .map(|bind| (bind.target.to_native() as usize, bind.weight.to_native()))
                     .filter(|&(target, _)| target < morph_targets)
                     .map(|(target, weight)| (target as u16, weight))
+                    .collect(),
+                colors: expression
+                    .material_colors
+                    .iter()
+                    .map(|bind| MaterialColorBind {
+                        slot: bind.slot.to_native(),
+                        color: bind.color,
+                        value: bind.value.map(|value| value.to_native()),
+                    })
+                    .collect(),
+                transforms: expression
+                    .texture_transforms
+                    .iter()
+                    .map(|bind| TextureTransformBind {
+                        slot: bind.slot.to_native(),
+                        scale: bind.scale.map(|value| value.to_native()),
+                        offset: bind.offset.map(|value| value.to_native()),
+                    })
                     .collect(),
                 binary: expression.binary,
                 overrides: [
@@ -245,9 +302,9 @@ impl FaceLayer {
         }
         let mut family_targets: [Vec<u16>; FAMILIES] = Default::default();
         let mut targets = Vec::new();
-        for (&preset, bound) in ExpressionPreset::ALL.iter().zip(&presets) {
+        for (index, bound) in presets.iter().enumerate() {
             for &(target, _) in &bound.targets {
-                if let Some(family) = family_of(preset) {
+                if let Some(family) = family_at(index) {
                     family_targets[family].push(target);
                 }
                 targets.push(target);
@@ -257,12 +314,13 @@ impl FaceLayer {
             list.sort_unstable();
             list.dedup();
         }
-        let mut resting = [0.0; PRESETS];
+        let mut resting = [0.0; SHOWN];
         if let Some((preset, weight)) = rest {
             resting[preset as usize] = weight.clamp(0.0, 1.0);
         }
         Some(Self {
             presets,
+            customs,
             family_targets,
             targets,
             rest: resting,
@@ -273,7 +331,7 @@ impl FaceLayer {
             now: 0.0,
             order: None,
             mouth: Mouth::CLOSED,
-            curves: [None; PRESETS],
+            curves: [None; SHOWN],
             clip: Vec::with_capacity(morph_targets),
             clip_next: Vec::with_capacity(morph_targets),
             morph_targets,
@@ -298,9 +356,9 @@ impl FaceLayer {
             return;
         }
         self.order = Some(order.key);
-        let Some(preset) = preset_named(order.expression) else { return };
-        let mut to = [0.0; PRESETS];
-        to[preset as usize] = if order.weight > 0.0 { order.weight.min(1.0) } else { 0.0 };
+        let Some(index) = self.index_named(order.expression) else { return };
+        let mut to = [0.0; SHOWN];
+        to[index] = if order.weight > 0.0 { order.weight.min(1.0) } else { 0.0 };
         let since = if order.since > 0.0 { f64::from(order.since) } else { 0.0 };
         self.blend_to(to, order.blend, since);
     }
@@ -321,14 +379,15 @@ impl FaceLayer {
         }
     }
 
-    /// The weights a timeline's face curves give their presets now (M6 A23), by each preset's VRM name's hash:
-    /// the curves that drive nothing at the moment left out. A name that's no preset drives nothing, a weight is
-    /// held within 0 to 1, and a preset named twice takes the later. Allocates nothing.
+    /// The weights a timeline's face curves give their expressions now (M6 A23), by each expression's VRM
+    /// name's hash: the curves that drive nothing at the moment left out. A name that's no preset nor one of the
+    /// rig's custom expressions drives nothing, a weight is held within 0 to 1, and an expression named twice
+    /// takes the later. Allocates nothing.
     pub fn set_curves(&mut self, curves: impl IntoIterator<Item = (Name, f32)>) {
-        let mut driven = [None; PRESETS];
+        let mut driven = [None; SHOWN];
         for (name, weight) in curves {
-            if let Some(preset) = preset_named(name) {
-                driven[preset as usize] = Some(if weight > 0.0 { weight.min(1.0) } else { 0.0 });
+            if let Some(index) = self.index_named(name) {
+                driven[index] = Some(if weight > 0.0 { weight.min(1.0) } else { 0.0 });
             }
         }
         if driven.map(|weight| weight.map(f32::to_bits)) != self.curves.map(|weight| weight.map(f32::to_bits))
@@ -400,49 +459,52 @@ impl FaceLayer {
     /// Each preset's weight now, by [`ExpressionPreset`]: the blend's, before overrides and the mouth.
     #[must_use]
     pub fn weights(&self) -> [f32; PRESETS] {
+        let blended = self.blended();
+        std::array::from_fn(|preset| blended[preset])
+    }
+
+    /// Each expression's weight now, presets then customs: the blend's, before overrides and the mouth.
+    fn blended(&self) -> [f32; SHOWN] {
         let share = self.share();
         if share >= 1.0 {
             return self.to;
         }
-        std::array::from_fn(|preset| {
-            let from = self.from[preset];
-            from + (self.to[preset] - from) * share
+        std::array::from_fn(|index| {
+            let from = self.from[index];
+            from + (self.to[index] - from) * share
         })
     }
 
-    /// Turns `weights`, the morph weights the pose made, into what the face shows. Allocates nothing, and
-    /// leaves them to the bit while [`Self::is_idle`].
-    pub fn apply(&self, weights: &mut [f32]) {
-        if self.is_idle() {
-            return;
-        }
+    /// The place among the [`SHOWN`] of the preset or custom expression whose name hashes to `name`.
+    fn index_named(&self, name: Name) -> Option<usize> {
+        preset_named(name)
+            .map(|preset| preset as usize)
+            .or_else(|| self.customs.iter().position(|&custom| custom == name).map(|at| PRESETS + at))
+    }
+
+    /// The material binds of what the face shows now (M6 A21): each expression's color and UV binds at the
+    /// weight its morphs show at, binary ones snapped and the overrides' and the mouth's turns taken, resolved
+    /// by VRM's rule ([`ExpressionBinds::resolve`]). At rest, the resting expression's. Allocates nothing.
+    #[must_use]
+    pub fn binds(&self) -> ExpressionBinds {
+        let (shown, _) = self.drawn();
+        ExpressionBinds::resolve(
+            self.presets
+                .iter()
+                .zip(shown)
+                .map(|(bound, weight)| (&bound.colors[..], &bound.transforms[..], weight)),
+        )
+    }
+
+    /// Each expression's weight as it draws, the overrides' turns and the mouth's taken, and how much of each
+    /// family the overrides keep, by [`BLINK`], [`LOOK`] and [`MOUTH`].
+    fn drawn(&self) -> ([f32; SHOWN], [f32; FAMILIES]) {
         let mut shown = self.shown();
         let (overridden, curves_mouth) = self.overridden(&shown);
-        let (blinks, looks) = (self.lane_blinks(), self.lane_look());
-        // The resting expression out, since what's shown replaces it.
-        for (&rest, bound) in self.rest.iter().zip(&self.presets) {
-            if rest > 0.0 {
-                for &(target, share) in &bound.targets {
-                    weights[usize::from(target)] -= rest * share;
-                }
-            }
-        }
         let mut kept_by = [1.0_f32; FAMILIES];
         for (family, overridden) in overridden.into_iter().enumerate() {
             let kept = 1.0 - overridden.min(1.0);
             kept_by[family] = kept;
-            // The graph's blink goes while the face lane names it; its look gives way by as much as the lane looks,
-            // as the eye bones do ([`Self::look_kept`]), so a look curve at 0 leaves the graph's saccades whole.
-            let pose_kept = match family {
-                BLINK if blinks => 0.0,
-                LOOK => kept * (1.0 - looks),
-                _ => kept,
-            };
-            if pose_kept < 1.0 {
-                for &target in &self.family_targets[family] {
-                    weights[usize::from(target)] *= pose_kept;
-                }
-            }
             if kept >= 1.0 {
                 continue;
             }
@@ -460,6 +522,39 @@ impl FaceLayer {
                 for (preset, &said) in VISEME_PRESETS.iter().zip(&self.mouth.visemes) {
                     let own = unmixed[*preset as usize] * (1.0 - speaking) * kept;
                     shown[*preset as usize] = (own + said * kept_by_order).min(1.0);
+                }
+            }
+        }
+        (shown, kept_by)
+    }
+
+    /// Turns `weights`, the morph weights the pose made, into what the face shows. Allocates nothing, and
+    /// leaves them to the bit while [`Self::is_idle`].
+    pub fn apply(&self, weights: &mut [f32]) {
+        if self.is_idle() {
+            return;
+        }
+        let (shown, kept_by) = self.drawn();
+        let (blinks, looks) = (self.lane_blinks(), self.lane_look());
+        // The resting expression out, since what's shown replaces it.
+        for (&rest, bound) in self.rest.iter().zip(&self.presets) {
+            if rest > 0.0 {
+                for &(target, share) in &bound.targets {
+                    weights[usize::from(target)] -= rest * share;
+                }
+            }
+        }
+        for (family, &kept) in kept_by.iter().enumerate() {
+            // The graph's blink goes while the face lane names it; its look gives way by as much as the lane looks,
+            // as the eye bones do ([`Self::look_kept`]), so a look curve at 0 leaves the graph's saccades whole.
+            let pose_kept = match family {
+                BLINK if blinks => 0.0,
+                LOOK => kept * (1.0 - looks),
+                _ => kept,
+            };
+            if pose_kept < 1.0 {
+                for &target in &self.family_targets[family] {
+                    weights[usize::from(target)] *= pose_kept;
                 }
             }
         }
@@ -530,7 +625,7 @@ impl FaceLayer {
 
     /// Each preset's weight as it shows: the blend's, the face curves' in place of theirs, binary ones snapped,
     /// and the mouth over the visemes.
-    fn shown(&self) -> [f32; PRESETS] {
+    fn shown(&self) -> [f32; SHOWN] {
         let mut shown = self.shown_unmixed();
         let speaking = self.mouth.speaking();
         if speaking > 0.0 {
@@ -544,8 +639,8 @@ impl FaceLayer {
 
     /// Each preset's weight as it shows before the mouth: the blend's, the face curves' in place of theirs, and
     /// binary ones snapped.
-    fn shown_unmixed(&self) -> [f32; PRESETS] {
-        let mut shown = self.weights();
+    fn shown_unmixed(&self) -> [f32; SHOWN] {
+        let mut shown = self.blended();
         for (weight, curve) in shown.iter_mut().zip(&self.curves) {
             if let Some(curve) = curve {
                 *weight = *curve;
@@ -561,7 +656,7 @@ impl FaceLayer {
 
     /// How much each family is overridden by what `shown` shows, by [`BLINK`], [`LOOK`] and [`MOUTH`]: 1 or
     /// more is all of it. And how much of the mouth's is the face curves' (M6 A23), which spares a line's visemes.
-    fn overridden(&self, shown: &[f32; PRESETS]) -> ([f32; FAMILIES], f32) {
+    fn overridden(&self, shown: &[f32; SHOWN]) -> ([f32; FAMILIES], f32) {
         let mut curves_mouth = 0.0;
         let mut overridden = [0.0_f32; FAMILIES];
         for ((&weight, bound), curve) in shown.iter().zip(&self.presets).zip(&self.curves) {
@@ -583,8 +678,8 @@ impl FaceLayer {
         (overridden, curves_mouth)
     }
 
-    fn blend_to(&mut self, to: [f32; PRESETS], blend: f32, since: f64) {
-        self.from = self.weights();
+    fn blend_to(&mut self, to: [f32; SHOWN], blend: f32, since: f64) {
+        self.from = self.blended();
         self.to = to;
         self.blend = if blend > 0.0 && blend.is_finite() { blend } else { 0.0 };
         self.started = self.now - since;
@@ -611,7 +706,7 @@ impl FaceLayer {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::rig::{CharacterRig, Expression, MorphTargetWeight};
+    use sapphire_assets::rig::{CharacterRig, ColorTarget, Expression, MaterialColor, MorphTargetWeight};
 
     use super::*;
 
@@ -625,6 +720,10 @@ mod tests {
     const MOUTH_O: u16 = 6;
     const SURPRISED: u16 = 7;
     const TARGETS: usize = 9;
+    /// The material slots the custom expressions bind, and the blush's color.
+    const EYES: u32 = 2;
+    const SKIN: u32 = 0;
+    const BLUSH: [f32; 4] = [1.0, 0.6, 0.6, 1.0];
 
     fn expression(preset: ExpressionPreset, target: u16, overrides: [ExpressionOverride; 3]) -> Expression {
         Expression {
@@ -653,8 +752,44 @@ mod tests {
             expression(ExpressionPreset::Oh, MOUTH_O, [Free; 3]),
             expression(ExpressionPreset::Blink, EYE_CLOSE, [Free; 3]),
             expression(ExpressionPreset::Neutral, NEUTRAL, [Free; 3]),
+            // Two custom expressions with material binds alone (M6 A21): an eye swap, binary, and a blush.
+            Expression {
+                name: "starEyes".to_owned(),
+                preset: None,
+                binary: true,
+                override_blink: Block,
+                override_look_at: Free,
+                override_mouth: Free,
+                morph_targets: Vec::new(),
+                material_colors: Vec::new(),
+                texture_transforms: vec![TextureTransformBind {
+                    slot: EYES,
+                    scale: [0.5; 2],
+                    offset: [0.5, 0.0],
+                }],
+            },
+            Expression {
+                name: "blush".to_owned(),
+                preset: None,
+                binary: false,
+                override_blink: Free,
+                override_look_at: Free,
+                override_mouth: Free,
+                morph_targets: Vec::new(),
+                material_colors: vec![MaterialColorBind {
+                    slot: SKIN,
+                    color: MaterialColor::Base,
+                    value: BLUSH,
+                }],
+                texture_transforms: Vec::new(),
+            },
         ];
-        let rig = CharacterRig { morph_target_count: TARGETS as u32, expressions, ..CharacterRig::default() };
+        let rig = CharacterRig {
+            morph_target_count: TARGETS as u32,
+            material_slot_count: 3,
+            expressions,
+            ..CharacterRig::default()
+        };
         rig.to_cooked().expect("it archives")
     }
 
@@ -1070,6 +1205,51 @@ mod tests {
         layer.show(order(1, "grin", 1.0, 0.0));
         assert_eq!(bits(applied(&layer)), bits(posed()));
         assert_eq!(preset_named(Name::new("blinkLeft")), Some(ExpressionPreset::BlinkLeft));
+    }
+
+    /// A custom expression shows by its name as a preset does (M6 A21), and its material binds resolve at the
+    /// weight it shows at: none at rest, all at 1, a share between, a binary one snapped at 0.5; the overrides
+    /// it carries turn its family down as a preset's do.
+    #[test]
+    fn custom_expressions_show_their_binds_by_weight() {
+        let mut layer = layer();
+        assert!(layer.binds().is_empty(), "the rest binds nothing");
+        layer.show(order(1, "blush", 0.0, 0.0));
+        assert!(layer.binds().is_empty(), "nor an expression at 0");
+        layer.show(order(2, "blush", 1.0, 0.0));
+        let binds = layer.binds();
+        assert_eq!(binds.slots().len(), 1);
+        assert_eq!(
+            (binds.slots()[0].slot, binds.slots()[0].colors[0]),
+            (SKIN, ColorTarget { value: BLUSH, weight: 1.0 })
+        );
+        // Blended in over a second: a share of the way, on the layer's clock.
+        layer.show(order(3, "blush", 0.0, 0.0));
+        layer.show(FaceOrder { blend: 1.0, ..order(4, "blush", 1.0, 0.0) });
+        layer.advance(0.5);
+        assert_eq!(layer.binds().slots()[0].colors[0].weight, 0.5, "halfway, eased");
+
+        // The binary swap: nothing below 0.5, all of it from there.
+        layer.show(order(5, "starEyes", 0.49, 0.0));
+        assert!(layer.binds().is_empty());
+        let weights = applied(&layer);
+        assert_eq!(weights[usize::from(EYE_CLOSE)], 0.5, "snapped to 0, it blocks no blink");
+        layer.show(order(6, "starEyes", 0.5, 0.0));
+        let eyes = layer.binds().slots()[0];
+        assert_eq!(
+            (eyes.slot, eyes.uv_scale, eyes.uv_offset, eyes.uv_weight),
+            (EYES, [0.5; 2], [0.5, 0.0], 1.0)
+        );
+        assert_eq!(applied(&layer)[usize::from(EYE_CLOSE)], 0.0, "shown, its block shuts the blink");
+
+        // Two at once on a face curve each: both slots.
+        layer.set_curves([(Name::new("blush"), 0.25), (Name::new("starEyes"), 1.0)]);
+        let both = layer.binds();
+        assert_eq!(both.slots().len(), 2);
+        assert!(both.slots().iter().any(|slot| slot.slot == SKIN && slot.colors[0].weight == 0.25));
+        layer.set_curves([]);
+        layer.hand_back(0.0);
+        assert!(layer.binds().is_empty(), "handed back to the rest");
     }
 
     #[test]

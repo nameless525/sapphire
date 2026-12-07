@@ -333,3 +333,88 @@ fn archived_springs_are_the_size_they_were_cut_to() {
     assert_eq!(size_of::<ArchivedSpringTip>(), 16);
     assert_eq!(size_of::<ArchivedSpring>(), 44);
 }
+
+/// A character's expressions bind at most [`MAX_BOUND_SLOTS`] material slots together (M6 A21): the
+/// expression that binds one more is refused by name, however its binds are split.
+#[test]
+fn expressions_bind_at_most_the_bound_slots_together() {
+    let bind = |slot| MaterialColorBind { slot, color: MaterialColor::Base, value: [1.0; 4] };
+    let spread = |r: &mut CharacterRig| {
+        r.material_slot_count = 8;
+        r.expressions[1].material_colors = vec![bind(2), bind(3)];
+    };
+    // The first expression binds 1 and 0; the second 2 and 3: four together.
+    let mut rig = rig();
+    spread(&mut rig);
+    CharacterRig::read(&cook(&rig)).unwrap();
+    // A slot bound again counts once.
+    rig.expressions[1].material_colors.push(bind(0));
+    CharacterRig::read(&cook(&rig)).unwrap();
+    let error = error_after(|r| {
+        spread(r);
+        r.expressions[1].texture_transforms =
+            vec![TextureTransformBind { slot: 5, scale: [1.0; 2], offset: [0.0; 2] }];
+    });
+    assert!(
+        matches!(&error, RigError::BoundSlots { expression, slot: 5 } if expression == "wink sparkle"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("\"wink sparkle\""), "{error}");
+}
+
+/// A rig holds at most [`MAX_CUSTOM_EXPRESSIONS`] custom expressions (M6 A21): the next is refused by
+/// name, never dropped.
+#[test]
+fn a_rig_holds_at_most_the_custom_expressions_a_face_shows() {
+    let customs = |r: &mut CharacterRig, count: usize| {
+        let custom = r.expressions[1].clone();
+        // "wink sparkle" is the first custom; the rest follow it.
+        r.expressions
+            .extend((1..count).map(|i| Expression { name: format!("custom {i:02}"), ..custom.clone() }));
+    };
+    let mut rig = rig();
+    customs(&mut rig, MAX_CUSTOM_EXPRESSIONS);
+    CharacterRig::read(&cook(&rig)).unwrap();
+    let error = error_after(|r| customs(r, MAX_CUSTOM_EXPRESSIONS + 1));
+    assert!(
+        matches!(&error, RigError::CustomExpressions { expression } if expression == "custom 16"),
+        "{error}"
+    );
+}
+
+/// What the expressions shown move (M6 A21): nothing at 0, each bind's own target at 1, a share of the way
+/// between, and two expressions on one slot toward their targets' average by their weights.
+#[test]
+fn binds_resolve_by_the_expressions_weights() {
+    let blush = [MaterialColorBind { slot: 3, color: MaterialColor::Base, value: [1.0, 0.5, 0.5, 1.0] }];
+    let pale = [MaterialColorBind { slot: 3, color: MaterialColor::Base, value: [0.5, 0.5, 1.0, 1.0] }];
+    let swap = [TextureTransformBind { slot: 1, scale: [0.5, 0.5], offset: [0.5, 0.0] }];
+    let unread = [MaterialColorBind { slot: 2, color: MaterialColor::Matcap, value: [1.0; 4] }];
+    let resolve = |shown: &[(&[MaterialColorBind], &[TextureTransformBind], f32)]| {
+        ExpressionBinds::resolve(shown.iter().copied())
+    };
+    assert_eq!(resolve(&[(&blush, &swap, 0.0)]), ExpressionBinds::NONE, "nothing at 0");
+    assert!(resolve(&[(&blush, &[], f32::NAN)]).is_empty(), "nor at nonsense");
+
+    let full = resolve(&[(&blush, &swap, 1.0)]);
+    let [face, eyes] = full.slots() else { panic!("two slots: {full:?}") };
+    assert_eq!((face.slot, face.colors[0]), (3, ColorTarget { value: blush[0].value, weight: 1.0 }));
+    assert!(face.colors[1..].iter().all(|color| color.weight == 0.0), "the base color alone");
+    assert_eq!((eyes.slot, eyes.uv_scale, eyes.uv_offset, eyes.uv_weight), (1, [0.5, 0.5], [0.5, 0.0], 1.0));
+    assert_eq!(face.uv_weight, 0.0);
+
+    let partway = resolve(&[(&blush, &swap, 0.25)]);
+    assert_eq!(partway.slots()[0].colors[0], ColorTarget { value: blush[0].value, weight: 0.25 });
+    let eyes = partway.slots()[1];
+    assert_eq!((eyes.uv_scale, eyes.uv_offset, eyes.uv_weight), ([0.875, 0.875], [0.125, 0.0], 0.25));
+
+    // Two on one slot: their targets' average by weight, as far as the weights add up to, at most all.
+    let both = resolve(&[(&blush, &[], 0.25), (&pale, &[], 0.75)]);
+    assert_eq!(both.slots().len(), 1);
+    assert_eq!(both.slots()[0].colors[0], ColorTarget { value: [0.625, 0.5, 0.875, 1.0], weight: 1.0 });
+    let over = resolve(&[(&blush, &[], 1.0), (&pale, &[], 1.0)]);
+    assert_eq!(over.slots()[0].colors[0], ColorTarget { value: [0.75, 0.5, 0.75, 1.0], weight: 1.0 });
+    // A matcap bind moves nothing the shader reads, so it binds no slot.
+    assert!(resolve(&[(&unread, &[], 1.0)]).is_empty());
+    assert!(full.is_finite());
+}

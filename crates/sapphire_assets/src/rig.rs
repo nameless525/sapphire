@@ -351,6 +351,164 @@ pub struct TextureTransformBind {
     pub offset: [f32; 2],
 }
 
+/// The most material slots a character's expressions bind, every expression together (M6 A21): the
+/// renderer's bind block holds this many a character (`sapphire_render::MaterialDrive::binds`). A rig
+/// binding more is refused ([`RigError::BoundSlots`], naming the expression that binds one too many).
+pub const MAX_BOUND_SLOTS: usize = 4;
+
+/// The most custom expressions (those with no preset) a rig holds (M6 A21): the face layer shows this
+/// many beside the presets (`sapphire_anim::face::CUSTOMS`). A rig with more is refused
+/// ([`RigError::CustomExpressions`], naming the first one past it), rather than one never showing.
+pub const MAX_CUSTOM_EXPRESSIONS: usize = 16;
+
+/// The material colors an expression's binds move on the anime character shader, in the order
+/// [`SlotBinds::colors`] holds them. [`MaterialColor::Matcap`] binds are imported and moved by
+/// nothing: the matcap's tint is per region, and MToon's matcap color has no counterpart there.
+pub const BOUND_COLORS: [MaterialColor; 5] = [
+    MaterialColor::Base,
+    MaterialColor::Shade,
+    MaterialColor::Emission,
+    MaterialColor::Rim,
+    MaterialColor::Outline,
+];
+
+/// Where a material color is moved to and how far: `weight` of the way from the material's own
+/// toward `value` (linear RGBA), 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColorTarget {
+    pub value: [f32; 4],
+    pub weight: f32,
+}
+
+/// What the expressions shown move on one material slot (M6 A21): each of [`BOUND_COLORS`], and
+/// the slot's texture coordinates, `uv × uv_scale + uv_offset` (glTF's UV space), `uv_weight`
+/// saying how much of that is the expressions' (0 for none, where the transform is the identity).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotBinds {
+    /// An index into the mesh's material slots.
+    pub slot: u32,
+    pub colors: [ColorTarget; BOUND_COLORS.len()],
+    pub uv_scale: [f32; 2],
+    pub uv_offset: [f32; 2],
+    pub uv_weight: f32,
+}
+
+impl SlotBinds {
+    /// Nothing bound on `slot`.
+    const fn unbound(slot: u32) -> Self {
+        Self {
+            slot,
+            colors: [ColorTarget { value: [0.0; 4], weight: 0.0 }; BOUND_COLORS.len()],
+            uv_scale: [1.0; 2],
+            uv_offset: [0.0; 2],
+            uv_weight: 0.0,
+        }
+    }
+}
+
+/// The material binds of the expressions a face shows, resolved at their weights (M6 A21): at most
+/// [`MAX_BOUND_SLOTS`] slots, each once. A plain value, as the renderer reads it.
+///
+/// VRM 1.0's rule, as UniVRM applies it: each expression at weight `w` moves a color `w` of the way
+/// from the material's own toward its target, and the moves add, so a color bound by several
+/// expressions moves toward their targets' average by their weights, as far as their weights add up
+/// to (at most all the way); a UV transform's scale moves from 1 and its offset from 0 by the same
+/// sums, `1 + Σ w·(scale − 1)` and `Σ w·offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpressionBinds {
+    slots: [SlotBinds; MAX_BOUND_SLOTS],
+    len: u8,
+}
+
+impl Default for ExpressionBinds {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl ExpressionBinds {
+    /// Nothing bound: every material as authored.
+    pub const NONE: Self = Self { slots: [SlotBinds::unbound(0); MAX_BOUND_SLOTS], len: 0 };
+
+    /// The slots bound, each once, in the order the expressions first bind them.
+    pub fn slots(&self) -> &[SlotBinds] {
+        &self.slots[..usize::from(self.len)]
+    }
+
+    /// Whether nothing is bound.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether every value is finite.
+    pub fn is_finite(&self) -> bool {
+        self.slots().iter().all(|slot| {
+            slot.colors
+                .iter()
+                .all(|color| color.weight.is_finite() && color.value.iter().all(|v| v.is_finite()))
+                && slot.uv_scale.iter().chain(&slot.uv_offset).all(|v| v.is_finite())
+                && slot.uv_weight.is_finite()
+        })
+    }
+
+    /// The binds of the expressions shown, each expression's color and UV binds at its weight (held
+    /// within 0 to 1; a binary expression's weight is snapped by whoever shows it). Expressions at 0
+    /// bind nothing, and a slot past [`MAX_BOUND_SLOTS`], which a valid rig never binds, is left out.
+    /// Allocates nothing.
+    pub fn resolve<'a>(
+        shown: impl IntoIterator<Item = (&'a [MaterialColorBind], &'a [TextureTransformBind], f32)>,
+    ) -> Self {
+        let mut binds = Self::NONE;
+        for (colors, transforms, weight) in shown {
+            let weight = if weight > 0.0 { weight.min(1.0) } else { continue };
+            for bind in colors {
+                let Some(kind) = BOUND_COLORS.iter().position(|&color| color == bind.color) else { continue };
+                let Some(slot) = binds.slot_mut(bind.slot) else { continue };
+                let color = &mut slot.colors[kind];
+                for (sum, value) in color.value.iter_mut().zip(bind.value) {
+                    *sum += weight * value;
+                }
+                color.weight += weight;
+            }
+            for bind in transforms {
+                let Some(slot) = binds.slot_mut(bind.slot) else { continue };
+                for axis in 0..2 {
+                    slot.uv_scale[axis] += weight * (bind.scale[axis] - 1.0);
+                    slot.uv_offset[axis] += weight * bind.offset[axis];
+                }
+                slot.uv_weight += weight;
+            }
+        }
+        // The sums of weighted targets over their weights: the weighted average, moved as far as the
+        // weights add up to.
+        for slot in &mut binds.slots[..usize::from(binds.len)] {
+            for color in &mut slot.colors {
+                if color.weight > 0.0 {
+                    color.value = color.value.map(|sum| sum / color.weight);
+                    color.weight = color.weight.min(1.0);
+                }
+            }
+            slot.uv_weight = slot.uv_weight.min(1.0);
+        }
+        binds
+    }
+
+    /// The binds of `slot`, added if it isn't bound yet and there is room.
+    fn slot_mut(&mut self, slot: u32) -> Option<&mut SlotBinds> {
+        let len = usize::from(self.len);
+        let at = match self.slots[..len].iter().position(|bound| bound.slot == slot) {
+            Some(at) => at,
+            None if len < MAX_BOUND_SLOTS => {
+                self.slots[len] = SlotBinds::unbound(slot);
+                self.len += 1;
+                len
+            }
+            None => return None,
+        };
+        Some(&mut self.slots[at])
+    }
+}
+
 /// Where the eyes look from, and how gaze angles map onto them.
 #[derive(Clone, Copy, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
@@ -541,6 +699,16 @@ pub enum RigError {
     MorphTarget { expression: String, target: u32, count: u32 },
     #[error("expression {expression:?} names material slot {slot}, but the mesh has {count}")]
     MaterialSlot { expression: String, slot: u32, count: u32 },
+    #[error(
+        "expression {expression:?} binds material slot {slot}, past the {} slots a character's expressions may bind together",
+        MAX_BOUND_SLOTS
+    )]
+    BoundSlots { expression: String, slot: u32 },
+    #[error(
+        "expression {expression:?} is a custom expression past the {} a rig may hold",
+        MAX_CUSTOM_EXPRESSIONS
+    )]
+    CustomExpressions { expression: String },
     #[error("{what} names {index}, but there are {count}")]
     Index { what: String, index: u32, count: usize },
     #[error("{what} {reason}")]
@@ -741,8 +909,18 @@ impl ArchivedCharacterRig {
 
     fn validate_expressions(&self) -> Result<(), RigError> {
         let mut names = std::collections::HashSet::new();
+        // The slots every expression binds, together: the renderer's bind block holds this many a
+        // character (M6 A21).
+        let mut bound: Vec<u32> = Vec::new();
+        let mut customs = 0;
         for expression in self.expressions.iter() {
             let name = expression.name.as_str();
+            if expression.preset.is_none() {
+                customs += 1;
+                if customs > MAX_CUSTOM_EXPRESSIONS {
+                    return Err(RigError::CustomExpressions { expression: name.to_owned() });
+                }
+            }
             let what = |detail: &str| format!("expression {name:?} {detail}");
             if name.is_empty() || !names.insert(name) {
                 return Err(invalid(format!("expression {name:?}"), "has an empty or repeated name"));
@@ -787,6 +965,15 @@ impl ArchivedCharacterRig {
                 slot(bind.slot.to_native())?;
                 finite_all(|| what("UV scale"), &bind.scale.map(|v| v.to_native()))?;
                 finite_all(|| what("UV offset"), &bind.offset.map(|v| v.to_native()))?;
+            }
+            let colors = expression.material_colors.iter().map(|bind| bind.slot.to_native());
+            for slot in colors.chain(expression.texture_transforms.iter().map(|bind| bind.slot.to_native())) {
+                if !bound.contains(&slot) {
+                    if bound.len() == MAX_BOUND_SLOTS {
+                        return Err(RigError::BoundSlots { expression: name.to_owned(), slot });
+                    }
+                    bound.push(slot);
+                }
             }
         }
         Ok(())

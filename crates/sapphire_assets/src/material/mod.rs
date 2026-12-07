@@ -10,6 +10,7 @@
 //! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 160 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
 //! | Sky | [`SkyMaterial`] | [`SkyParams`], 96 B | moon, stars, Milky Way, clouds, cirrus, nebula | the sky (W2), which reads the block on the CPU |
 //! | Fog card | [`FogCardMaterial`] | [`FogCardParams`], 80 B | map | the fog card shader (M1 W3), on meshes |
+//! | Water | [`WaterMaterial`] | [`WaterParams`], 176 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
 //!
 //! Each document is a `Versioned` type with a stable name under `sapphire::render`
 //! (`(type: "sapphire::render::AnimeCharacterMaterial", version: 2, data: (...))`), registered
@@ -87,6 +88,7 @@ mod environment;
 mod fog_card;
 mod foliage;
 mod sky;
+mod water;
 
 use std::fmt;
 use std::ops::{BitOr, BitOrAssign};
@@ -114,6 +116,10 @@ pub use self::environment::{EnvironmentMaterial, EnvironmentParams, Terminator, 
 pub use self::fog_card::{CardFacing, FogCardMaterial, FogCardParams};
 pub use self::foliage::{FoliageGradient, FoliageMaterial, FoliageParams, Translucency, Wind};
 pub use self::sky::{CloudLayer, CloudShading, Disc, Moon, SkyMaterial, SkyParams, Stars};
+pub use self::water::{
+    DepthBands, FOAM_BANK, Foam, Highlight, MAX_BAND_ROW, MAX_HIGHLIGHT_STEPS, Ripples, Sparkles,
+    WaterMaterial, WaterParams, band_color, depth_alpha, foam_cover,
+};
 use crate::AssetId;
 use crate::texture::Swizzle;
 
@@ -128,6 +134,7 @@ pub fn register_types(registry: &mut TypeRegistry) {
     registry.register::<FoliageMaterial>();
     registry.register::<SkyMaterial>();
     registry.register::<FogCardMaterial>();
+    registry.register::<WaterMaterial>();
 }
 
 /// The material families. Each has a document type, a GPU block and texture slots of its own.
@@ -153,12 +160,14 @@ pub enum MaterialFamily {
     Foliage,
     Sky,
     FogCard,
+    /// A lake's or a river's surface (M6 W3b): not a mesh family; the water owner reads its block on the CPU.
+    Water,
 }
 
 impl MaterialFamily {
     /// Every family, in a stable order.
-    pub const ALL: [Self; 5] =
-        [Self::AnimeCharacter, Self::Environment, Self::Foliage, Self::Sky, Self::FogCard];
+    pub const ALL: [Self; 6] =
+        [Self::AnimeCharacter, Self::Environment, Self::Foliage, Self::Sky, Self::FogCard, Self::Water];
 
     /// The family's position in [`Self::ALL`].
     pub fn index(self) -> usize {
@@ -173,6 +182,7 @@ impl MaterialFamily {
             Self::Foliage => "foliage",
             Self::Sky => "sky",
             Self::FogCard => "fog card",
+            Self::Water => "water",
         }
     }
 
@@ -184,6 +194,7 @@ impl MaterialFamily {
             Self::Foliage => FoliageMaterial::TEXTURE_SLOTS,
             Self::Sky => SkyMaterial::TEXTURE_SLOTS,
             Self::FogCard => FogCardMaterial::TEXTURE_SLOTS,
+            Self::Water => WaterMaterial::TEXTURE_SLOTS,
         }
     }
 
@@ -195,6 +206,7 @@ impl MaterialFamily {
             Self::Foliage => size_of::<FoliageParams>(),
             Self::Sky => size_of::<SkyParams>(),
             Self::FogCard => size_of::<FogCardParams>(),
+            Self::Water => size_of::<WaterParams>(),
         }
     }
 }
@@ -352,6 +364,8 @@ pub struct Material {
 }
 
 impl Versioned for Material {
+    /// 14: the water family (M6 W3b, [`MaterialFamily::Water`]), a sixth value of the archived family; no block
+    /// an importer generates changes, so meshes keep version 17.
     /// 13: the anime character family's regions carry their control values (M6 K4): a vector a
     /// region after the dissolve's (the highlight's mask, the shadow bias, the highlight's
     /// threshold), which the shader reads without a control map and the cook fills where it folds
@@ -384,7 +398,7 @@ impl Versioned for Material {
     /// texture slots change: the cache key holds it, so every material recooks, and meshes, whose
     /// generated materials embed blocks, must bump `Mesh::VERSION` with it unless no block an
     /// importer generates can change (a compile-time check in `mesh` pairs the two).
-    const VERSION: u32 = 13;
+    const VERSION: u32 = 14;
 }
 
 /// What one texture slot binds.
@@ -487,6 +501,9 @@ impl Material {
             MaterialFamily::FogCard => {
                 check_finite_block::<FogCardParams>(&params)?;
             }
+            MaterialFamily::Water => {
+                check_finite_block::<WaterParams>(&params)?;
+            }
         }
         Ok(Self { family, flags: document.flags().bits(), params, textures: bindings })
     }
@@ -567,6 +584,7 @@ impl ArchivedMaterial {
             MaterialFamily::Foliage => self.check_block::<FoliageParams>(params),
             MaterialFamily::Sky => self.check_block::<SkyParams>(params),
             MaterialFamily::FogCard => self.check_block::<FogCardParams>(params),
+            MaterialFamily::Water => self.check_block::<WaterParams>(params),
         }
     }
 
@@ -636,6 +654,7 @@ pub enum AnyMaterialDocument {
     Foliage(FoliageMaterial),
     Sky(SkyMaterial),
     FogCard(FogCardMaterial),
+    Water(WaterMaterial),
 }
 
 /// Calls `$body` with the document inside `$any`, bound to `$document`.
@@ -647,6 +666,7 @@ macro_rules! with_document {
             AnyMaterialDocument::Foliage($document) => $body,
             AnyMaterialDocument::Sky($document) => $body,
             AnyMaterialDocument::FogCard($document) => $body,
+            AnyMaterialDocument::Water($document) => $body,
         }
     };
 }
@@ -663,6 +683,7 @@ impl AnyMaterialDocument {
             name if name == stable_name::<FoliageMaterial>() => Self::Foliage(from_ron(text)?),
             name if name == stable_name::<SkyMaterial>() => Self::Sky(from_ron(text)?),
             name if name == stable_name::<FogCardMaterial>() => Self::FogCard(from_ron(text)?),
+            name if name == stable_name::<WaterMaterial>() => Self::Water(from_ron(text)?),
             _ => {
                 return Err(DocumentError::WrongType {
                     expected: "a material family's document",

@@ -169,7 +169,7 @@ mod tests {
             row[index] = value;
             PipelineKey::from_row(&row)
         };
-        assert_eq!(with(0, 5), Err("unknown material family"));
+        assert_eq!(with(0, 6), Err("unknown material family"));
         assert_eq!(with(1, 2), Err("unknown position format"));
         assert_eq!(with(2, 2), Err("unknown reflection byte"));
         assert_eq!(with(3, 1), Err("reserved bytes aren't zero"));

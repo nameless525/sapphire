@@ -622,7 +622,7 @@ fn bake_material<'a>(
         }
         AnyMaterialDocument::Foliage(material) => foliage_material(&material, input)?,
         AnyMaterialDocument::Sky(_) => Some((BakeMaterial::default(), None)),
-        AnyMaterialDocument::FogCard(_) => None,
+        AnyMaterialDocument::FogCard(_) | AnyMaterialDocument::Water(_) => None,
     })
 }
 

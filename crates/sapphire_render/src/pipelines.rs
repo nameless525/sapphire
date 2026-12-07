@@ -1008,7 +1008,7 @@ pub(crate) fn mesh_draw(
             let coverage = Coverage::of(flags.contains(MaterialFlags::ALPHA_TEST), false);
             Some((SurfaceVariant::foliage(coverage), false))
         }
-        MaterialFamily::Foliage | MaterialFamily::Sky => None,
+        MaterialFamily::Foliage | MaterialFamily::Sky | MaterialFamily::Water => None,
     }
 }
 

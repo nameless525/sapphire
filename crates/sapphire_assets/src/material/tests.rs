@@ -91,6 +91,10 @@ fn documents() -> Vec<AnyMaterialDocument> {
         AnyMaterialDocument::Foliage(foliage),
         AnyMaterialDocument::Sky(sky),
         AnyMaterialDocument::FogCard(fog),
+        AnyMaterialDocument::Water(WaterMaterial {
+            normal_map: Some(id(TEXTURE)),
+            ..WaterMaterial::default()
+        }),
     ]
 }
 
@@ -375,7 +379,7 @@ fn swizzles_pack_two_slots_to_a_word() {
 #[test]
 fn gpu_blocks_have_their_documented_sizes() {
     let sizes = MaterialFamily::ALL.map(MaterialFamily::params_size);
-    assert_eq!(sizes, [1872, 144, 160, 96, 80]);
+    assert_eq!(sizes, [1872, 144, 160, 96, 80, 176]);
     assert!(sizes.iter().all(|size| size % 16 == 0), "WGSL storage arrays stride by 16");
     assert_eq!(size_of::<AnimeCharacterRegion>(), 96);
     for family in MaterialFamily::ALL {
@@ -860,7 +864,10 @@ fn regions_carry_their_control_values_after_the_dissolve() {
     let mut bytes = Material::from_document(&document, &swizzles).unwrap().to_cooked().unwrap();
     bytes[16] = 12;
     let error = Material::read(&bytes).unwrap_err();
-    assert!(matches!(error, MaterialError::Cooked(CookedError::Stale { found: 12, current: 13 })), "{error}");
+    assert!(
+        matches!(error, MaterialError::Cooked(CookedError::Stale { found: 12, current: Material::VERSION })),
+        "{error}"
+    );
     assert!(error.to_string().contains("recook it"), "{error}");
 }
 
@@ -1292,4 +1299,77 @@ fn double_sided_materials_set_their_flag_unless_they_blend() {
     let bits = MaterialFlags::DOUBLE_SIDED.bits();
     assert_eq!(MaterialFlags::from_bits(bits), Some(MaterialFlags::DOUBLE_SIDED));
     assert_eq!(MaterialFlags::from_bits(bits << 1), None);
+}
+
+#[test]
+fn the_water_block_packs_its_bands_ripples_and_sparkles() {
+    let document = WaterMaterial::default();
+    let material = Material::from_document(&document, &[Swizzle::IDENTITY; 2]).unwrap();
+    assert_eq!(material.family, MaterialFamily::Water);
+    assert_eq!(material.material_flags(), MaterialFlags::TRANSPARENT);
+    let params: WaterParams = bytemuck::pod_read_unaligned(&material.params);
+    assert_eq!(params.bed[3], document.bands.middle_depth);
+    assert_eq!(params.middle[3], document.bands.deep_depth);
+    assert_eq!(params.deep[3], document.bands.softness);
+    assert_eq!(params.modes[0], 0, "the renderer's own look binds no texture");
+    // Each layer's drift is whole cycles an hour, near what was asked.
+    for (layer, ripples) in document.ripples.iter().enumerate() {
+        for axis in 0..2 {
+            let rate = params.ripple_scroll[layer * 2 + axis];
+            assert!((rate * 3600.0 - (rate * 3600.0).round()).abs() < 1e-3, "{layer} {axis}: {rate}");
+            assert!((rate - ripples.scroll[axis] / ripples.size).abs() <= 0.5 / 3600.0 + 1e-7);
+        }
+    }
+    // The CPU model of the bands: the bed's colour at the shore, the deep's past it, the middle between, and the
+    // phones' look (no bed band) the middle at the shore.
+    let rgb = |v: [f32; 4]| [v[0], v[1], v[2]];
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5);
+    assert!(close(band_color(&params, 0.0, true), rgb(params.bed)));
+    assert!(close(band_color(&params, 0.0, false), rgb(params.middle)));
+    assert!(close(band_color(&params, 1.4, true), rgb(params.middle)));
+    assert!(close(band_color(&params, 10.0, true), rgb(params.deep)));
+    assert_eq!(depth_alpha(&params, 0.0), 0.0);
+    assert_eq!(depth_alpha(&params, document.clear_depth * 2.0), 1.0);
+    assert_eq!(foam_cover(&params, 0.0), 1.0);
+    assert_eq!(foam_cover(&params, document.foam.width), 0.0);
+    // Onto the bank it fades out within a tenth of a metre, where the wet film draws.
+    assert!(foam_cover(&params, -0.05) > 0.0 && foam_cover(&params, -0.05) < 1.0);
+    assert_eq!(foam_cover(&params, -1.0), 0.0);
+    let no_foam = WaterMaterial { foam: Foam { width: 0.0, ..Foam::default() }, ..WaterMaterial::default() };
+    assert_eq!(foam_cover(&no_foam.gpu_params(&[Swizzle::IDENTITY; 2]), 0.0), 0.0);
+}
+
+#[test]
+fn a_water_material_out_of_its_ranges_is_refused_by_field() {
+    let refused = |material: WaterMaterial| match material.validate() {
+        Err(MaterialError::Invalid { field, .. }) => field,
+        other => panic!("{other:?}"),
+    };
+    let mut material = WaterMaterial::default();
+    material.bands.deep_depth = 0.1;
+    assert_eq!(refused(material), "bands.deep_depth");
+    let mut material = WaterMaterial::default();
+    material.bands.row = MAX_BAND_ROW + 1;
+    assert_eq!(refused(material), "bands.row");
+    let mut material = WaterMaterial::default();
+    material.ripples[1].size = 0.0;
+    assert_eq!(refused(material), "ripples[1].size");
+    let material = WaterMaterial { clear_depth: f32::NAN, ..WaterMaterial::default() };
+    assert_eq!(refused(material), "clear_depth");
+    let mut material = WaterMaterial::default();
+    material.sparkles.threshold = 1.5;
+    assert_eq!(refused(material), "sparkles.threshold");
+    let mut material = WaterMaterial::default();
+    material.highlight.size = 0.1;
+    assert_eq!(refused(material), "highlight.size");
+    let mut material = WaterMaterial::default();
+    material.highlight.steps = MAX_HIGHLIGHT_STEPS + 1;
+    assert_eq!(refused(material), "highlight.steps");
+    // The default highlight is the plain lobe: white at full strength, the roughness's size, smooth.
+    let params = WaterMaterial::default().gpu_params(&[Swizzle::IDENTITY; 2]);
+    assert_eq!((params.depths[3], params.ripple_sizes[2], params.ripple_sizes[3]), (1.0, 1.0, 0.0));
+    assert_eq!(params.modes[1], u32::MAX);
+    // A document reads back by its type's name.
+    let text = to_ron(&WaterMaterial::default()).unwrap();
+    assert!(matches!(AnyMaterialDocument::from_ron(&text), Ok(AnyMaterialDocument::Water(_))));
 }

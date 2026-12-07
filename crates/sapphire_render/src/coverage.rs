@@ -83,7 +83,7 @@ pub fn texture_streams(family: MaterialFamily, slot: usize) -> bool {
                 | EnvironmentMaterial::EMISSION
         ),
         MaterialFamily::Foliage => matches!(slot, FoliageMaterial::BASE_COLOR | FoliageMaterial::MASK),
-        MaterialFamily::Sky | MaterialFamily::FogCard => false,
+        MaterialFamily::Sky | MaterialFamily::FogCard | MaterialFamily::Water => false,
     }
 }
 
@@ -392,7 +392,7 @@ impl CoverageEstimate {
                     MaterialFamily::AnimeCharacter => slot == AnimeCharacterMaterial::BASE_COLOR,
                     MaterialFamily::Environment => slot == EnvironmentMaterial::BASE_COLOR,
                     MaterialFamily::Foliage => slot == FoliageMaterial::BASE_COLOR,
-                    MaterialFamily::Sky | MaterialFamily::FogCard => false,
+                    MaterialFamily::Sky | MaterialFamily::FogCard | MaterialFamily::Water => false,
                 };
                 let uv_per_pixel = if base_color { mapped.min(base) } else { mapped };
                 if uv_per_pixel.is_finite() {

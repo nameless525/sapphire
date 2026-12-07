@@ -338,6 +338,31 @@ struct FogCardParams {
     swizzles: vec4<u32>,
 }
 
+// --- Water (`WaterParams`): W3b's shader, which reads it from its body's uniforms.
+
+struct WaterParams {
+    // rgb: the bed band; a: where the middle band begins, metres under the surface.
+    bed: vec4<f32>,
+    // rgb: the middle band; a: where the deep band begins.
+    middle: vec4<f32>,
+    // rgb: the deep band; a: the bands' edge width, metres.
+    deep: vec4<f32>,
+    // x: the clear depth; y: the band map's depth; z: its row; w: 0.
+    depths: vec4<f32>,
+    // rgb: the foam; a: its width, metres.
+    foam: vec4<f32>,
+    // x: the foam's softness; y: the ripples' strength; z: the roughness; w: the reflection.
+    surface: vec4<f32>,
+    // x, y: the two ripple layers' sizes, metres.
+    ripple_sizes: vec4<f32>,
+    // xy: the first layer's drift, zw: the second's, in repeats a second, whole cycles an hour.
+    ripple_scroll: vec4<f32>,
+    // x: the sparkles' size, metres; y: their threshold; z: their intensity.
+    sparkles: vec4<f32>,
+    modes: vec4<u32>,
+    swizzles: vec4<u32>,
+}
+
 // --- Every family.
 
 // Whether texture slot `slot` binds a texture, from a block's `modes`. Unbound slots hold a

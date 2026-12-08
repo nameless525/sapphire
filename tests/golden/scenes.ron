@@ -5219,6 +5219,18 @@
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
                 ci_seconds: (lavapipe: 5.4, warp: 24.8),
             ),
+            // Tree levels and canopy proxies (M6 G3): the field's stand with its trees cooked with levels
+            // and a canopy proxy over their six clumps, from 30 m off the big tree, a little above, in the
+            // held breeze. The cascades draw each crown's proxy in its cards' place, so the courtyard shows
+            // soft painted blobs where `forest-field-day`'s shadows are every card's alpha test, and past
+            // the first cascade the casters drop leaf flutter. Its pair with `--tree-proxies off` (`dev`
+            // builds) is where G3's FLIP bound at 30 m is read. Metal only.
+            (
+                name: "forest-proxy-shadows",
+                ticks: 90,
+                args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "proxies",
+                       "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
+            ),
         ],
     ),
 )

@@ -2556,7 +2556,10 @@ impl TerrainPipelines {
 impl Pipelines {
     /// Terrain's pipelines ([`TerrainPipelines`]) from `module`, with `group` its group 2: the main pass's on the
     /// world's frame group with the receivers' shadow constants and the ambient ones (but the reflection probes',
-    /// which it doesn't read), writing its own depth (`MainDepth::Own`); the scene prepass's reading no group 0.
+    /// which it doesn't read), writing its own depth (`MainDepth::Own`); the scene prepass's on the same frame group,
+    /// which it doesn't read but binds: a layout that leaves group 0 out shifts D3D12's root indices, and in a pass
+    /// whose earlier pipelines bound a group 0 it would draw on their root arguments (render-core.md, "A layout's
+    /// gap").
     /// Both cull back faces: the ground is seen from above. With `casts` (shadows on), the cascades' caster too, on
     /// the shadow views' group with the casters' bias, two-sided as every caster is, writing the maps' depth; and
     /// on a renderer whose main pass may test `Equal`, the main pass's twin. `ambient` is the mesh pipelines'
@@ -2578,7 +2581,9 @@ impl Pipelines {
             })
         };
         let main_layout = layout("terrain", Some(layouts.frame(FrameGroup::World)));
-        let prepass_layout = layout("terrain prepass", None);
+        let prepass_layout = layout("terrain prepass", Some(layouts.frame(FrameGroup::World)));
+        // As every caster's: the shadow passes leave group 0 out of all of theirs.
+        let caster_layout = layout("terrain caster", None);
         let probes = ambient::override_constant::REFLECTION_PROBES;
         let mut constants: Vec<(&str, f64)> = target.shadows.iter().flatten().copied().collect();
         constants.extend(ambient.iter().copied().filter(|&(name, _)| name != probes));
@@ -2649,7 +2654,7 @@ impl Pipelines {
                 PipelineFamily::Terrain,
                 &wgpu::RenderPipelineDescriptor {
                     label: Some("terrain caster"),
-                    layout: Some(&prepass_layout),
+                    layout: Some(&caster_layout),
                     vertex: wgpu::VertexState {
                         module,
                         entry_point: Some("vs_terrain_caster"),

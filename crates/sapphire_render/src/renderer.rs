@@ -4749,9 +4749,12 @@ impl Renderer {
                     }
                 }
             }
-            // Terrain last (M6 W13a), depth-tested as everything here: its own group 2 and index buffer, and no
-            // group 0.
+            // Terrain last (M6 W13a), depth-tested as everything here: its own group 2 and index buffer, on the
+            // world's frame group as in the main pass. Its shader reads no group 0, but its layout must have one:
+            // after the outlines' layouts a gap there would leave D3D12 drawing on their root arguments, the view's
+            // among them (render-core.md, "A layout's gap").
             if let Some(terrain) = prepass_terrain {
+                pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
                 terrain.draw(&mut pass, &terrain.pipelines.prepass);
                 scene_draws.counter.add(&terrain.counts());
             }

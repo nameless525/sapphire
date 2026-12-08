@@ -104,8 +104,9 @@ Usage:
       material slot whose normals transfer (none: every slot); --blend is how much of the volume's normal
       replaces each card's (0 to 1, default 0.8), and --canopy-from the share of the height below which
       the slots' pieces are wood (default 0). The source is cooked with the settings first, to memory, so
-      what the bake refuses is refused in its words and the sidecar is left alone. What the Blender
-      add-on's foliage panel runs on each export (M6 G9).
+      what the bake refuses is refused in its words and the sidecar is left alone. A tree's levels and
+      canopy proxy (M6 G3) stay as the sidecar has them. What the Blender add-on's foliage panel runs on
+      each export (M6 G9).
   sapphire_pipeline upgrade-graphs <DIR>
       Move every version 1 animation graph document under DIR (.animgraph.ron) to version 2 on disk,
       written as the converter reads it, so it compiles to the program it cooked before. A document
@@ -1097,6 +1098,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 slots,
                 blend: options.value("--blend")?.unwrap_or(defaults.blend),
                 canopy_from: options.value("--canopy-from")?.unwrap_or(defaults.canopy_from),
+                ..defaults
             };
             let [source] = options.positional()?;
             Command::SetFoliage { source: source.into(), foliage }
@@ -1412,6 +1414,7 @@ mod tests {
                     slots: Vec::new(),
                     blend: 0.5,
                     canopy_from: 0.25,
+                    ..FoliageSettings::default()
                 },
             }
         );

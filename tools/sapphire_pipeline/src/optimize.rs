@@ -28,7 +28,10 @@
 //!
 //!    A level stops at its triangle target or its error budget, whichever comes first, and is
 //!    dropped if it saves less than [`MIN_LOD_REDUCTION`] of the last kept level's triangles,
-//!    or has none left. Since each level simplifies the one before, every LOD's vertices are a
+//!    or has none left. **A tree's levels are its foliage bake's** (M6 G3,
+//!    [`crate::bake::foliage`]): a mesh that comes with levels after LOD0 keeps
+//!    them as they are, each merged by material, and its sidecar names none; a canopy proxy
+//!    ([`ImportedMesh::proxy`]) is kept beside them. Since each level simplifies the one before, every LOD's vertices are a
 //!    subset of the previous LOD's, and its error is the sum of the steps: an upper bound on
 //!    its distance from LOD0. meshoptimizer's error estimate includes the weighted attributes'
 //!    deviation, so the errors (and the budgets they are held to) are conservative as
@@ -40,7 +43,8 @@
 //!    overdraw, allowing the cache 5% worse use (meshoptimizer's recommendation).
 //! 5. **Vertices are reordered** in the order the coarsest LOD first uses them, then the next
 //!    finer one, and so on, so every LOD reads a prefix of the vertex streams (see the cooked
-//!    format) and fetches within it are close to sequential. The price is some locality for
+//!    format) and fetches within it are close to sequential; a canopy proxy's come first of all,
+//!    since every level's shadow draws it. The price is some locality for
 //!    LOD0, whose own vertices follow the coarser LODs'. Vertices no kept LOD uses are
 //!    dropped; skin weights, morph deltas and foliage data follow the reorder.
 //!
@@ -293,13 +297,19 @@ fn optimize_skipping(
     skip: usize,
     far: Far,
 ) {
-    debug_assert_eq!(mesh.lods.len(), 1, "optimize builds the LOD chain from LOD0 alone");
+    let baked = take_baked(mesh);
     debug_assert!(pinned.is_empty() || pinned.len() == mesh.vertices.len(), "a flag a vertex, or none");
+    debug_assert!(
+        baked.levels.is_empty() || (settings.levels.is_empty() && far == Far::Near),
+        "a mesh's chain is its foliage bake's or its settings', never both"
+    );
     merge_by_material(mesh);
     let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
     let adapter = VertexDataAdapter::new(bytemuck::cast_slice(&positions), size_of::<[f32; 3]>(), 0)
         .expect("tightly packed positions");
+    let scale = meshopt::simplify_scale(&adapter);
     let mut chain = match far {
+        Far::Near if !baked.levels.is_empty() => baked_chain(mesh, &baked, scale),
         Far::Near => {
             let locks = if settings.levels.is_empty() {
                 Vec::new()
@@ -317,8 +327,84 @@ fn optimize_skipping(
         meshopt::optimize_vertex_cache_in_place(&mut part.indices, positions.len());
         meshopt::optimize_overdraw_in_place(&mut part.indices, &adapter, OVERDRAW_THRESHOLD);
     }
-    let scale = meshopt::simplify_scale(&adapter);
-    reorder_vertices(mesh, &chain, scale);
+    let mut proxy = baked.proxy;
+    if let Some(proxy) = &mut proxy {
+        meshopt::optimize_vertex_cache_in_place(&mut proxy.indices, positions.len());
+    }
+    reorder_vertices(mesh, &chain, proxy.as_ref(), scale);
+}
+
+/// A baked level: its error in meters, and its submeshes' materials and triangles.
+type BakedLevel = (f32, Vec<(u32, Vec<u32>)>);
+
+/// The levels after LOD0 and the canopy proxy a foliage bake built into a mesh (M6 G3).
+#[derive(Default)]
+struct Baked {
+    levels: Vec<BakedLevel>,
+    proxy: Option<Part>,
+}
+
+/// Takes the levels after LOD0 and the proxy out of `mesh` (see [`Baked`]), leaving LOD0 alone, as
+/// the rest of the optimizer takes it. A mesh without them gives none.
+fn take_baked(mesh: &mut ImportedMesh) -> Baked {
+    let triangles = |indices: &[u32], submesh: &Submesh| {
+        indices[submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize].to_vec()
+    };
+    let levels = (mesh.lods.drain(1..))
+        .map(|lod| {
+            let parts = lod.submeshes.iter().map(|s| (s.material, triangles(&mesh.indices, s))).collect();
+            (lod.error, parts)
+        })
+        .collect();
+    let proxy = mesh.proxy.take().map(|proxy| {
+        let indices = triangles(&mesh.indices, &proxy);
+        Part {
+            material: proxy.material,
+            source: 0,
+            lod0_indices: indices.len(),
+            indices,
+            error: 0.0,
+            weights: Vec::new(),
+        }
+    });
+    Baked { levels, proxy }
+}
+
+/// LOD0 (merged by material) and the foliage bake's levels after it, each merged by material too,
+/// its error relative to the mesh's `scale` as a [`Level`]'s is.
+fn baked_chain(mesh: &ImportedMesh, baked: &Baked, scale: f32) -> Vec<Level> {
+    let level = |setting: usize, error: f32, submeshes: &[(u32, Vec<u32>)]| Level {
+        parts: (0..mesh.materials.len() as u32)
+            .filter_map(|material| {
+                let indices: Vec<u32> = (submeshes.iter())
+                    .filter(|(of, _)| *of == material)
+                    .flat_map(|(_, indices)| indices.iter().copied())
+                    .collect();
+                (!indices.is_empty()).then(|| Part {
+                    material,
+                    source: material as usize,
+                    lod0_indices: indices.len(),
+                    indices,
+                    error,
+                    weights: Vec::new(),
+                })
+            })
+            .collect(),
+        error,
+        setting,
+    };
+    let lod0: Vec<(u32, Vec<u32>)> = (mesh.lods[0].submeshes.iter())
+        .map(|submesh| {
+            let range = submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize;
+            (submesh.material, mesh.indices[range].to_vec())
+        })
+        .collect();
+    let relative = |error: f32| error / scale.max(f32::MIN_POSITIVE);
+    std::iter::once(level(0, 0.0, &lod0))
+        .chain(
+            (1..).zip(&baked.levels).map(|(setting, (error, parts))| level(setting, relative(*error), parts)),
+        )
+        .collect()
 }
 
 /// Rewrites LOD0 with one submesh per material, in material order, each holding that
@@ -843,7 +929,7 @@ pub fn audit_chain(
     seam_tolerance: f32,
     pinned: &[bool],
 ) -> ChainAudit {
-    debug_assert_eq!(mesh.lods.len(), 1, "the chain is built from LOD0 alone");
+    let baked = take_baked(mesh);
     merge_by_material(mesh);
     let causes = lock_causes(mesh, seam_tolerance, pinned);
     let border = if settings.lock_border {
@@ -875,7 +961,11 @@ pub fn audit_chain(
             })
             .collect()
     };
-    let (cooked, relaxed) = if settings.levels.is_empty() {
+    let (cooked, relaxed) = if !baked.levels.is_empty() {
+        // A foliage bake's levels: nothing locks them, so both are the bake's.
+        let cooked = levels(baked_chain(mesh, &baked, scale));
+        (cooked.clone(), cooked)
+    } else if settings.levels.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         let options = if settings.lock_border { SimplifyOptions::LockBorder } else { SimplifyOptions::None };
@@ -899,12 +989,19 @@ pub fn audit_chain(
 
 /// Renumbers the vertices coarsest LOD first, drops the ones no level uses, and writes the
 /// chain into `mesh`. `scale` turns relative errors into object-space meters.
-fn reorder_vertices(mesh: &mut ImportedMesh, chain: &[Level], scale: f32) {
-    // What `meshopt_optimizeVertexFetchRemap` computes, over the levels coarsest first. (The
-    // `meshopt` crate's wrapper truncates the remap table when vertices go unused, as they do
-    // when the mobile cook drops LOD0.)
+fn reorder_vertices(mesh: &mut ImportedMesh, chain: &[Level], proxy: Option<&Part>, scale: f32) {
+    // What `meshopt_optimizeVertexFetchRemap` computes, over the proxy and then the levels
+    // coarsest first. (The `meshopt` crate's wrapper truncates the remap table when vertices go
+    // unused, as they do when the mobile cook drops LOD0.)
     let mut remap = vec![u32::MAX; mesh.vertices.len()];
     let mut next = 0u32;
+    for &index in proxy.iter().flat_map(|part| &part.indices) {
+        let new = &mut remap[index as usize];
+        if *new == u32::MAX {
+            *new = next;
+            next += 1;
+        }
+    }
     let mut prefixes = vec![0u32; chain.len()];
     for (level, prefix) in chain.iter().zip(&mut prefixes).rev() {
         for &index in level.parts.iter().flat_map(|part| &part.indices) {
@@ -950,6 +1047,11 @@ fn reorder_vertices(mesh: &mut ImportedMesh, chain: &[Level], scale: f32) {
             Lod { vertex_count, error: level.error * scale, submeshes }
         })
         .collect();
+    mesh.proxy = proxy.map(|part| {
+        let first_index = mesh.indices.len() as u32;
+        mesh.indices.extend(part.indices.iter().map(|&index| remap[index as usize]));
+        Submesh { first_index, index_count: part.indices.len() as u32, material: part.material }
+    });
 }
 
 /// Moves `values[old]` to `remap[old]` for every vertex kept, into a vector of `len`.

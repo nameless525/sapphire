@@ -100,7 +100,7 @@ fn every_species_at_every_age_passes_the_check_at_the_tree_row() {
         let [desktop, mobile] = [&mesh.cooks[0], &mesh.cooks[1]];
         assert_eq!((desktop.slots, desktop.joints, desktop.map), (2, 0, 1024), "{}", mesh.source);
         assert_eq!(mobile.map, 512, "{}: the atlas capped on the phones", mesh.source);
-        assert_eq!(desktop.triangles, mobile.triangles, "{}: no levels", mesh.source);
+        assert_eq!(desktop.triangles, mobile.triangles, "{}: both cooks keep LOD0", mesh.source);
         eprintln!("{} {} triangles", mesh.source, desktop.triangles);
     }
 }

@@ -52,7 +52,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
-use crate::bake::foliage::{FoliageSettings, MAX_CLUMPS, NormalTransfer};
+use crate::bake::foliage::{FoliageLevel, FoliageSettings, MAX_CLUMPS, NormalTransfer};
 use crate::color::srgb_to_linear;
 
 /// A species spec's file name ends with this.
@@ -67,6 +67,16 @@ pub const LEAVES_SLOT: &str = "Leaves";
 pub const MAX_AGES: usize = 4;
 /// The most attraction points an age's crown holds.
 pub const MAX_POINTS: u32 = 4000;
+
+/// Every species' levels (M6 G3), the foliage bake's after LOD0: half, a quarter and an eighth of the
+/// cards, grown to keep the crown's coverage, the wood simplified toward half, 30% and 15% of its
+/// triangles. The foliage field draws them past its tier's `level_distances`; W16's impostors take the
+/// last.
+pub const TREE_LEVELS: [FoliageLevel; 3] = [
+    FoliageLevel { cards: 0.5, wood: 0.5 },
+    FoliageLevel { cards: 0.25, wood: 0.3 },
+    FoliageLevel { cards: 0.125, wood: 0.15 },
+];
 
 /// A species: see the [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
@@ -315,13 +325,16 @@ impl TreeSpecies {
         crate::samples::noise::hash(self.seed ^ crate::samples::noise::hash(age as u32 + 1))
     }
 
-    /// The foliage bake an age's model's sidecar asks for: its leaves' normals from its clumps.
+    /// The foliage bake an age's model's sidecar asks for: its leaves' normals from its clumps, the
+    /// levels of [`TREE_LEVELS`] and a canopy proxy over the clumps (M6 G3).
     pub fn foliage(&self, age: usize) -> FoliageSettings {
         FoliageSettings {
             normals: NormalTransfer::Clumps { count: self.ages[age].clumps },
             slots: vec![LEAVES_SLOT.to_owned()],
             blend: 0.8,
             canopy_from: 0.0,
+            levels: TREE_LEVELS.to_vec(),
+            proxy: true,
         }
     }
 

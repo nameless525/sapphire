@@ -79,10 +79,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("nature/terrain", "2a7fb42b504afb3a38a5d7076ad94ad95739e13834f23fcdb01e14c21f665eed"),
         ("nature/textures", "b222255b26aa4cf6ec4249430cbe90cf8d5d8cf7307ab2c9eaa40fac4676430b"),
         ("nature/water", "02313fa58e652c0334d1ab59dd8e771b3510c974d97bf25b4276de323bf71c9a"),
-        ("trees/blossom", "78a5f9d6bcf5faa07948468101050cbd5c40d12498dcf12287debdf9eef8a103"),
-        ("trees/broadleaf", "e11e019c52e3729e626569cdca84cee1f3e29b162afefedec02a6f492703c4d2"),
-        ("trees/conifer", "0cb8d797e6d4280496b8d658e8058b3ef9595e8b3f91763137bd60e6ddba9e97"),
-        ("trees/willow", "30d6e9d957dca84d050e3fa5388db892e1bbbbbeff21d9447d5e473cb365954c"),
+        ("trees/blossom", "6a5c50ec1f8c30c68b1515b55d0c2d1c179faae49013e12d79b11e505695642c"),
+        ("trees/broadleaf", "19ee94e0594a87a83b9e21bef3659bc8d3b2d8eb4aef3ba984070508b016341d"),
+        ("trees/conifer", "5fce8dbd830ce23b4f874f0d3c60fea934295b744e05519cfea9932d2cb9a5ea"),
+        ("trees/willow", "b68440518f64e0befb8522a734e284967fdd83759206751627e628101fbbf7b0"),
     ];
     let dir = TempDir::new("bench_pinned");
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();

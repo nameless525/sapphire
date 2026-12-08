@@ -71,8 +71,14 @@ use serde::{Deserialize, Serialize};
 use super::weld;
 use crate::mesh::ImportedMesh;
 
+mod levels;
+
 /// The most clumps [`NormalTransfer::Clumps`] and [`NormalTransfer::Hull`] fit.
 pub const MAX_CLUMPS: u32 = 64;
+
+/// The most levels [`FoliageSettings::levels`] builds after LOD0: the four a mesh draws at in the
+/// foliage field.
+pub const MAX_LEVELS: usize = 3;
 
 /// k-means iterations: the clusters of a canopy's cards settle long before.
 const KMEANS_ITERATIONS: usize = 24;
@@ -119,6 +125,28 @@ pub struct FoliageSettings {
     /// takes every piece of the slots. Written out only when set.
     #[serde(skip_serializing_if = "is_zero")]
     pub canopy_from: f32,
+    /// The levels the bake builds after LOD0 (M6 G3, its `levels` module), finest first: each
+    /// keeps a share of the canopy's cards, grown to keep its coverage, and of the wood's
+    /// triangles. Empty (the default): LOD0 alone, and the sidecar's `lods` build the chain, as
+    /// before. Written only when set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<FoliageLevel>,
+    /// Whether the bake builds a canopy proxy ([`Mesh::proxy`](sapphire_assets::mesh::Mesh::proxy)):
+    /// a closed low hull round each clump, which the shadow views draw in the cards' place. Needs
+    /// [`NormalTransfer::Clumps`] or [`NormalTransfer::Hull`]. Written only when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub proxy: bool,
+}
+
+/// One level the foliage bake builds ([`FoliageSettings::levels`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FoliageLevel {
+    /// The share of LOD0's cards the level keeps, in (0, 1): each kept card grows by
+    /// `1 / sqrt(cards)` about its center, so the canopy keeps its coverage and silhouette.
+    pub cards: f32,
+    /// The share of LOD0's wood triangles the simplifier aims for, in (0, 1].
+    pub wood: f32,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -133,12 +161,15 @@ struct FoliageFields {
     slots: Vec<String>,
     blend: f32,
     canopy_from: f32,
+    levels: Vec<FoliageLevel>,
+    proxy: bool,
 }
 
 impl Default for FoliageFields {
     fn default() -> Self {
-        let FoliageSettings { normals, slots, blend, canopy_from } = FoliageSettings::default();
-        Self { normals, slots, blend, canopy_from }
+        let FoliageSettings { normals, slots, blend, canopy_from, levels, proxy } =
+            FoliageSettings::default();
+        Self { normals, slots, blend, canopy_from, levels, proxy }
     }
 }
 
@@ -146,26 +177,54 @@ impl TryFrom<FoliageFields> for FoliageSettings {
     type Error = &'static str;
 
     fn try_from(fields: FoliageFields) -> Result<Self, Self::Error> {
-        let FoliageFields { normals, slots, blend, canopy_from } = fields;
-        let settings = Self { normals, slots, blend, canopy_from };
+        let FoliageFields { normals, slots, blend, canopy_from, levels, proxy } = fields;
+        let settings = Self { normals, slots, blend, canopy_from, levels, proxy };
         settings.validate().map(|()| settings)
     }
 }
 
 impl Default for FoliageSettings {
     fn default() -> Self {
-        Self { normals: NormalTransfer::Sphere, slots: Vec::new(), blend: 0.8, canopy_from: 0.0 }
+        Self {
+            normals: NormalTransfer::Sphere,
+            slots: Vec::new(),
+            blend: 0.8,
+            canopy_from: 0.0,
+            levels: Vec::new(),
+            proxy: false,
+        }
     }
 }
 
 impl FoliageSettings {
-    /// Checks the blend and `canopy_from` are in 0..=1 and clump counts in 1..=[`MAX_CLUMPS`].
+    /// Checks the blend and `canopy_from` are in 0..=1, clump counts in 1..=[`MAX_CLUMPS`], the
+    /// levels as [`FoliageLevel`] says, at most [`MAX_LEVELS`], their card shares falling and their
+    /// wood shares never rising, and a proxy only over clumps.
     pub fn validate(&self) -> Result<(), &'static str> {
         if !(0.0..=1.0).contains(&self.blend) {
             return Err("foliage blend must be within 0..=1");
         }
         if !(0.0..=1.0).contains(&self.canopy_from) {
             return Err("foliage canopy_from must be within 0..=1");
+        }
+        let mut previous = FoliageLevel { cards: 1.0, wood: 1.0 };
+        for &level in &self.levels {
+            let cards = level.cards > 0.0 && level.cards < previous.cards;
+            let wood = level.wood > 0.0 && level.wood <= previous.wood;
+            if !(cards && wood) {
+                return Err(
+                    "foliage levels' cards must fall within (0, 1) and their wood stay within (0, 1] \
+                            and never rise, level by level",
+                );
+            }
+            previous = level;
+        }
+        if self.levels.len() > MAX_LEVELS {
+            return Err("foliage levels are at most 3, after LOD0");
+        }
+        if self.proxy && !matches!(self.normals, NormalTransfer::Clumps { .. } | NormalTransfer::Hull { .. })
+        {
+            return Err("a foliage proxy needs clumps: normals Clumps or Hull");
         }
         match self.normals {
             NormalTransfer::Clumps { count } | NormalTransfer::Hull { count }
@@ -193,10 +252,27 @@ pub enum NormalTransfer {
 }
 
 /// A foliage bake that can't run.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum FoliageError {
     #[error("the foliage settings name material slot {name:?}, but the source's slots are {}", slots.join(", "))]
     UnknownSlot { name: String, slots: Vec<String> },
+    #[error(
+        "the foliage settings build levels and the sidecar's `lods` name levels too: a tree's levels are its \
+         foliage bake's, so set `lods: (levels: [])`"
+    )]
+    TwoChains,
+    #[error("the foliage settings build levels or a proxy for a skinned or morphing mesh; trees are static")]
+    NotStatic,
+    #[error("the foliage settings build levels or a proxy, but the slots hold no cards")]
+    NoCards,
+    #[error(
+        "the foliage settings build levels, but clump {clump}'s cards are too few or too large to thin: {cards} \
+         of them, the largest {piece:.2} m in radius in a clump {radius:.2} m in radius; levels need at least \
+         {} unwelded cards a clump, none over {} of its radius, so leave `levels` empty for this mesh",
+        levels::MIN_CLUMP_CARDS,
+        levels::MAX_CARD_SHARE
+    )]
+    CoarseCards { clump: usize, cards: usize, piece: f32, radius: f32 },
 }
 
 /// Transfers volume normals onto the slots `settings` names and computes every vertex's
@@ -231,6 +307,7 @@ pub fn bake(
     let phases = phases(mesh, &transferred, &volume, &welded);
     let up = settings.normals == NormalTransfer::Up;
     let reach = mesh.vertices.iter().map(|v| horizontal(Vec3::from(v.position)).length()).fold(0.0, f32::max);
+    let stance = Stance { all, reach };
     mesh.foliage = mesh
         .vertices
         .iter()
@@ -238,8 +315,7 @@ pub fn bake(
         .zip(phases)
         .map(|((vertex, &leaf), phase)| {
             let p = Vec3::from(vertex.position);
-            let height = ((p.y - all.min.y) / all.size().y.max(f32::EPSILON)).clamp(0.0, 1.0);
-            let out = (horizontal(p).length() / reach.max(f32::EPSILON)).clamp(0.0, 1.0);
+            let (height, out) = (stance.height(p), stance.out(p));
             FoliageVertex {
                 sway: height * height,
                 bend: if up { height } else { out * smoothstep(height / BEND_RISE) },
@@ -253,7 +329,34 @@ pub fn bake(
             }
         })
         .collect();
+    if !settings.levels.is_empty() || settings.proxy {
+        let clumps = match &volume {
+            Volume::Clumps(clumps) | Volume::Hull(clumps) => Some(clumps),
+            Volume::Ellipsoid | Volume::Up => None,
+        };
+        levels::build(mesh, settings, &transferred, clumps, &welded, stance)?;
+    }
     Ok(())
+}
+
+/// Where a point stands in a mesh, for its trunk sway and branch bend: its height over the mesh's
+/// extent `all`, and its distance from the vertical axis over the farthest vertex's, `reach`.
+#[derive(Clone, Copy, Debug)]
+struct Stance {
+    all: Extent,
+    reach: f32,
+}
+
+impl Stance {
+    /// Its height as a share of the mesh's, 0 at the root and 1 at the top.
+    fn height(&self, p: Vec3) -> f32 {
+        ((p.y - self.all.min.y) / self.all.size().y.max(f32::EPSILON)).clamp(0.0, 1.0)
+    }
+
+    /// Its distance from the axis as a share of the farthest vertex's.
+    fn out(&self, p: Vec3) -> f32 {
+        (horizontal(p).length() / self.reach.max(f32::EPSILON)).clamp(0.0, 1.0)
+    }
 }
 
 /// `3x² − 2x³` of `x` held to 0..=1.
@@ -847,7 +950,7 @@ mod tests {
     }
 
     fn settings(normals: NormalTransfer, blend: f32) -> FoliageSettings {
-        FoliageSettings { normals, slots: vec!["Leaves".into()], blend, canopy_from: 0.0 }
+        FoliageSettings { normals, slots: vec!["Leaves".into()], blend, ..FoliageSettings::default() }
     }
 
     /// Cards on a sphere of radius 1 around (0, 2, 0), each facing a random way.
@@ -999,8 +1102,12 @@ mod tests {
         let submesh = Submesh { first_index: 0, index_count: mesh.indices.len() as u32, material: 0 };
         mesh.lods = vec![Lod { vertex_count, error: 0.0, submeshes: vec![submesh] }];
         mesh.materials = vec![material("Grass")];
-        let settings =
-            FoliageSettings { normals: NormalTransfer::Up, slots: Vec::new(), blend: 1.0, canopy_from: 0.0 };
+        let settings = FoliageSettings {
+            normals: NormalTransfer::Up,
+            slots: Vec::new(),
+            blend: 1.0,
+            ..FoliageSettings::default()
+        };
         bake(&mut mesh, &settings).unwrap();
         for (vertex, data) in mesh.vertices.iter().zip(&mesh.foliage) {
             assert_eq!(vertex.normal, [0.0, 1.0, 0.0]);

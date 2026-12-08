@@ -5677,8 +5677,11 @@ fn import_mesh(
         .then(|| mesh.authored_geometry(settings.position_format, skeleton_id, shared, remap.as_deref()));
     bake::outline_normals(&mut mesh, &settings.outline);
     if let Some(foliage) = &settings.foliage {
-        bake::foliage::bake(&mut mesh, foliage, settings.outline.weld_tolerance())
-            .map_err(|source| CookError::Foliage { path: path.to_owned(), source })?;
+        let foliage_error = |source| CookError::Foliage { path: path.to_owned(), source };
+        if !foliage.levels.is_empty() && !settings.lods.levels().is_empty() {
+            return Err(foliage_error(FoliageError::TwoChains));
+        }
+        bake::foliage::bake(&mut mesh, foliage, settings.outline.weld_tolerance()).map_err(foliage_error)?;
     }
     optimize::optimize(&mut mesh, &settings.lods, settings.outline.weld_tolerance(), cook);
     // After the LOD chain, so geometry, levels and vertex order are what they'd be unmerged (M5 L15).

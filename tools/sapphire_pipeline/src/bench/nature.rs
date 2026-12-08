@@ -960,7 +960,7 @@ fn grass_sources(grass: &Grass) -> Result<Source, BenchError> {
             normals: NormalTransfer::Up,
             slots: vec![BLADES_SLOT.to_owned()],
             blend: 1.0,
-            canopy_from: 0.0,
+            ..FoliageSettings::default()
         }),
         ..MeshSettings::default()
     };

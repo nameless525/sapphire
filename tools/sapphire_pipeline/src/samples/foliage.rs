@@ -630,7 +630,7 @@ mod tests {
             normals: NormalTransfer::Hull { count: 6 },
             slots: vec!["Leaves".into()],
             blend: 0.8,
-            canopy_from: 0.0,
+            ..foliage::FoliageSettings::default()
         };
         foliage::bake(&mut tree, &settings, crate::bake::DEFAULT_WELD_TOLERANCE).expect("bakes");
         let canopy_center: Vec3 = tree_clumps().iter().map(|(center, ..)| *center).sum::<Vec3>() / 6.0;

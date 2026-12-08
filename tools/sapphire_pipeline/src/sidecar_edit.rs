@@ -66,6 +66,10 @@ pub enum SidecarEditError {
 
 /// Sets the foliage bake of the glTF or FBX source at `source` to `foliage` in its sidecar, leaving every
 /// other byte as it was (see the [module docs](self)); a source with no sidecar gets one, its ID from `ids`.
+/// A tree's levels and canopy proxy (M6 G3) that `foliage` leaves unset (no levels, no proxy) stay as the
+/// sidecar has them: the add-on's panel sets the volume normals, not those. So this can add levels or a
+/// proxy, or replace the levels, but never drop them or turn a proxy off: `proxy: false` and empty `levels`
+/// read as unset, and only an edit of the sidecar by hand removes them.
 pub fn set_foliage(
     source: &Path,
     foliage: &FoliageSettings,
@@ -111,8 +115,8 @@ fn set_foliage_racing(
         fs::read_to_string(&path).map_err(|error| MetaError::Read { path: path.clone(), source: error })?;
     let mut meta: AssetMeta =
         from_ron(&text).map_err(|error| MetaError::Parse { path: path.clone(), source: Box::new(error) })?;
-    let had = check(source, &mut meta, foliage)?;
-    if had.as_ref() == Some(foliage) {
+    let (had, foliage) = check(source, &mut meta, foliage)?;
+    if had.as_ref() == Some(&foliage) {
         return Ok(Edited::Unchanged);
     }
     let unplaced = |why| SidecarEditError::Unplaced { path: path.clone(), why };
@@ -128,20 +132,30 @@ fn set_foliage_racing(
 
 /// Sets `foliage` in `meta`, a glTF's or an FBX's sidecar, and cooks `source` with it to memory, as the cook
 /// would: what the bake refuses is refused here, whether or not the sidecar already held these settings (a
-/// renamed slot is caught at the export, not at the next cook). Returns the foliage `meta` held before.
+/// renamed slot is caught at the export, not at the next cook). The levels and proxy `meta` held stay when
+/// `foliage` leaves them unset (empty `levels`, `proxy: false`), so they are never dropped here. Returns the
+/// foliage `meta` held before and the foliage it holds now.
 fn check(
     source: &Path,
     meta: &mut AssetMeta,
     foliage: &FoliageSettings,
-) -> Result<Option<FoliageSettings>, SidecarEditError> {
+) -> Result<(Option<FoliageSettings>, FoliageSettings), SidecarEditError> {
     let settings = match &mut meta.importer {
         ImportSettings::Gltf(settings) | ImportSettings::Fbx(settings) => settings,
         _ => return Err(SidecarEditError::NotAMesh { path: source.to_owned() }),
     };
+    let mut foliage = foliage.clone();
+    if let Some(had) = &settings.foliage {
+        if foliage.levels.is_empty() {
+            foliage.levels.clone_from(&had.levels);
+        }
+        foliage.proxy |= had.proxy;
+        foliage.validate().map_err(SidecarEditError::Invalid)?;
+    }
     let had = settings.foliage.replace(foliage.clone());
     cook::cook_mesh(source, settings, Cook::Desktop)
         .map_err(|error| SidecarEditError::Cook { path: source.to_owned(), source: Box::new(error) })?;
-    Ok(had)
+    Ok((had, foliage))
 }
 
 /// The sidecar `text` with its mesh settings' `foliage` field replaced by, or joined by, `meta`'s, as
@@ -383,7 +397,7 @@ fn raw_string_end(text: &str, at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bake::foliage::NormalTransfer;
+    use crate::bake::foliage::{FoliageLevel, NormalTransfer};
     use crate::samples::foliage::tree_glb;
     use crate::test_util::TempDir;
 
@@ -450,6 +464,31 @@ mod tests {
             meta::read(&meta::sidecar_path(&source)).unwrap().importer.mesh().unwrap().foliage,
             Some(sphere)
         );
+    }
+
+    /// M6 G3: the add-on's panel sets the volume normals; a tree's levels and canopy proxy stay as the sidecar
+    /// has them unless the settings name levels of their own, and a proxy is never turned off.
+    #[test]
+    fn a_tree_s_levels_and_proxy_stay_unless_named() {
+        let dir = TempDir::new("sidecar-edit-levels");
+        let levelled = HAND_WRITTEN.replace(
+            "                blend: 0.8,\n            ),",
+            "                blend: 0.8,\n                levels: [(cards: 0.5, wood: 0.5)],\n                proxy: true,\n            ),",
+        );
+        let source = tree(&dir, Some(&levelled));
+        assert_eq!(set_foliage(&source, &clumps(5), &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        let read =
+            || meta::read(&meta::sidecar_path(&source)).unwrap().importer.mesh().unwrap().foliage.clone();
+        let kept = FoliageSettings {
+            levels: vec![FoliageLevel { cards: 0.5, wood: 0.5 }],
+            proxy: true,
+            ..clumps(5)
+        };
+        assert_eq!(read(), Some(kept.clone()));
+        assert_eq!(set_foliage(&source, &clumps(5), &mut IdSource::seeded(1)).unwrap(), Edited::Unchanged);
+        let named = FoliageSettings { levels: vec![FoliageLevel { cards: 0.25, wood: 0.5 }], ..kept };
+        assert_eq!(set_foliage(&source, &named, &mut IdSource::seeded(1)).unwrap(), Edited::Changed);
+        assert_eq!(read(), Some(named));
     }
 
     #[test]

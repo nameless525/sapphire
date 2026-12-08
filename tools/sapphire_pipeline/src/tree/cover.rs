@@ -528,15 +528,18 @@ impl CoverSpecies {
             normals: NormalTransfer::Up,
             slots: vec![slot.to_owned()],
             blend,
-            canopy_from: 0.0,
+            ..FoliageSettings::default()
         };
         match &self.form {
-            Form::Bush(bush) => Some(self.bush(bush).foliage(variant)),
+            // A bush keeps one level and casts its cards: levels and proxies are trees' (M6 G3).
+            Form::Bush(bush) => {
+                Some(FoliageSettings { levels: Vec::new(), proxy: false, ..self.bush(bush).foliage(variant) })
+            }
             Form::Fern(_) => Some(FoliageSettings {
                 normals: NormalTransfer::Sphere,
                 slots: vec![LEAVES_SLOT.to_owned()],
                 blend: 0.8,
-                canopy_from: 0.0,
+                ..FoliageSettings::default()
             }),
             Form::Flower(_) => Some(up(LEAVES_SLOT, 0.8)),
             Form::Grass(_) => Some(up(BLADES_SLOT, 1.0)),

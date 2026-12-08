@@ -18,13 +18,19 @@
 //! equal to the generator's, count for count. That holds every triangle's bake and facing wherever the
 //! export renumbered or split its vertices; the bark's UVs, which Blender moves by up to 3e-8 on 1,044
 //! corners, and the normals aren't part of it.
+//!
+//! The panel sets the volume normals, not a tree's levels and canopy proxy (M6 G3), which `set-foliage`
+//! leaves as the sidecar has them, so the generator's side is held without them. The export is cooked with
+//! the species' levels and proxy too, as a sidecar edited by hand gives them: its levels are the generator's
+//! triangle for triangle, and its proxy is but for the hull of the clump holding the two split corners, whose
+//! spread counts them twice.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
-use sapphire_assets::mesh::{Mesh, Positions, VertexFoliage};
-use sapphire_pipeline::bake::foliage::MAX_CLUMPS;
+use sapphire_assets::mesh::{Mesh, Positions, Submesh, VertexFoliage};
+use sapphire_pipeline::bake::foliage::{FoliageSettings, MAX_CLUMPS};
 use sapphire_pipeline::bench::asset_id;
 use sapphire_pipeline::bench::trees::{PART, model_path, species_sources};
 use sapphire_pipeline::cook::{self, Cook};
@@ -49,7 +55,13 @@ fn species() -> (TreeSpecies, usize) {
     (species, age)
 }
 
-/// The generator's own model of the tree and its sidecar, as `gen-bench` writes them.
+/// What the add-on's panel sets of a tree's `foliage`: all of it but its levels and canopy proxy (M6 G3).
+fn panel(foliage: FoliageSettings) -> FoliageSettings {
+    FoliageSettings { levels: Vec::new(), proxy: false, ..foliage }
+}
+
+/// The generator's own model of the tree and its sidecar, as `gen-bench` writes them, the sidecar's foliage
+/// what the panel sets of it.
 fn generated() -> (Vec<u8>, AssetMeta) {
     let (species, age) = species();
     let mut sources = Vec::new();
@@ -57,7 +69,9 @@ fn generated() -> (Vec<u8>, AssetMeta) {
     let path = model_path(&species, age);
     let model = sources.into_iter().find(|source| source.path == path).unwrap();
     let (importer, cook) = model.sidecar.unwrap();
-    let meta = AssetMeta { id: asset_id(PART, &path), importer, cook, budget: model.budget };
+    let mut meta = AssetMeta { id: asset_id(PART, &path), importer, cook, budget: model.budget };
+    let ImportSettings::Gltf(settings) = &mut meta.importer else { panic!("a tree's sidecar is a glTF's") };
+    settings.foliage = settings.foliage.take().map(panel);
     (model.bytes, meta)
 }
 
@@ -79,7 +93,11 @@ fn the_sidecars_foliage_is_the_generators_byte_for_byte() {
     let (_, generated) = generated();
     let sidecar = fs::read_to_string(meta::sidecar_path(&export())).unwrap();
     let exported = meta::read(&meta::sidecar_path(&export())).unwrap();
-    assert_eq!(mesh_settings(&exported).foliage, Some(species.foliage(age)), "set-foliage wrote the panel's");
+    assert_eq!(
+        mesh_settings(&exported).foliage,
+        Some(panel(species.foliage(age))),
+        "set-foliage wrote the panel's"
+    );
     let written = sapphire_serialize::to_ron(&generated).unwrap();
     assert_eq!(foliage_text(&sidecar), foliage_text(&written), "the same text as the generator's sidecar");
     // Its other settings are the generator's, but for the materials it binds in the benchmark's tree.
@@ -102,9 +120,14 @@ type Corner = ([u16; 3], [u8; 8]);
 /// LOD0's triangles as a multiset: each its corners in its winding, its least first (so a flipped triangle
 /// is another key), with how many times it is drawn.
 fn triangles(mesh: &Mesh) -> BTreeMap<[Corner; 3], usize> {
+    drawn(mesh, &mesh.lods[0].submeshes)
+}
+
+/// The triangles `submeshes` draw of `mesh`, as a multiset as [`triangles`] keeps it.
+fn drawn(mesh: &Mesh, submeshes: &[Submesh]) -> BTreeMap<[Corner; 3], usize> {
     let corners = baked(mesh);
     let mut found = BTreeMap::new();
-    for submesh in &mesh.lods[0].submeshes {
+    for submesh in submeshes {
         let range = submesh.first_index as usize..(submesh.first_index + submesh.index_count) as usize;
         for triangle in mesh.indices[range].as_chunks::<3>().0 {
             let mut triangle = triangle.map(|index| {
@@ -139,6 +162,75 @@ fn the_exports_cooked_triangles_are_the_generators() {
     let (generator, addon) = (triangles(&generator), triangles(&addon));
     assert_eq!(generator.values().sum::<usize>(), 2973, "the broadleaf's triangles, bark and leaves");
     assert!(addon == generator, "the export's cooked triangles, with their bake, are the generator's");
+
+    // With the species' levels and canopy proxy, which the panel doesn't set (a sidecar edited by hand, or
+    // G2c's panel): the export cooks the generator's levels triangle for triangle, and its proxy but one hull.
+    let (species, age) = species();
+    let full = MeshSettings { foliage: Some(species.foliage(age)), ..settings };
+    let full_foliage = full.foliage.as_ref().unwrap();
+    assert!(full_foliage.proxy && !full_foliage.levels.is_empty(), "the species asks for levels and a proxy");
+    fs::create_dir_all(&dir).unwrap();
+    let (bytes, _) = generated();
+    fs::write(&source, bytes).unwrap();
+    let generator = cook::cook_mesh(&source, &full, Cook::Desktop);
+    let _ = fs::remove_dir_all(&dir);
+    let generator = generator.unwrap();
+    let addon = cook::cook_mesh(&export(), &full, Cook::Desktop).unwrap();
+    assert_eq!(addon.lods.len(), generator.lods.len(), "the same levels");
+    assert_eq!(generator.lods.len(), full_foliage.levels.len() + 1, "LOD0 and the species' levels");
+    for (level, (addon_lod, generator_lod)) in addon.lods.iter().zip(&generator.lods).enumerate() {
+        assert_eq!(addon_lod.error, generator_lod.error, "level {level}'s error");
+        assert!(
+            drawn(&addon, &addon_lod.submeshes) == drawn(&generator, &generator_lod.submeshes),
+            "level {level}'s cooked triangles, with their bake, are the generator's"
+        );
+    }
+    // The proxy is a hull a clump at its cards' spread, which the bake takes over the clump's vertices: the
+    // clump holding the export's two split leaf corners counts them twice, so its hull moves a little. Every
+    // other clump's hull is the generator's, triangle for triangle.
+    let (addon_proxy, generator_proxy) = (addon.proxy.unwrap(), generator.proxy.unwrap());
+    assert_eq!(addon_proxy, generator_proxy, "the same proxy submesh: a hull of 80 triangles a clump");
+    let hull = |mesh: &Mesh, clump: u32| {
+        let first_index = generator_proxy.first_index + clump * HULL_INDICES;
+        drawn(mesh, &[Submesh { first_index, index_count: HULL_INDICES, ..generator_proxy }])
+    };
+    let clumps = generator_proxy.index_count / HULL_INDICES;
+    let moved: Vec<u32> =
+        (0..clumps).filter(|&clump| hull(&addon, clump) != hull(&generator, clump)).collect();
+    assert_eq!(
+        (clumps, moved.len()),
+        (6, 1),
+        "one clump's hull of six moves: the one with the split corners"
+    );
+    let range = generator_proxy.first_index as usize
+        ..(generator_proxy.first_index + generator_proxy.index_count) as usize;
+    let (positions, scale) = (quantized(&addon), quantum(&addon));
+    let (generator_positions, generator_scale) = (quantized(&generator), quantum(&generator));
+    let mut farthest = 0.0f32;
+    for (&a, &g) in addon.indices[range.clone()].iter().zip(&generator.indices[range]) {
+        let (a, g) = (positions[a as usize], generator_positions[g as usize]);
+        for axis in 0..3 {
+            let a = addon.streams.bounds.min[axis] + f32::from(a[axis]) * scale[axis];
+            let g = generator.streams.bounds.min[axis] + f32::from(g[axis]) * generator_scale[axis];
+            farthest = farthest.max((a - g).abs());
+        }
+    }
+    // 1.6 cm when written.
+    assert!(farthest < 0.02, "the moved hull's corners within 2 cm of the generator's: {farthest} m");
+}
+
+/// The proxy's indices a clump: a geodesic hull of 80 triangles.
+const HULL_INDICES: u32 = 80 * 3;
+
+/// Each cooked vertex's quantized position.
+fn quantized(mesh: &Mesh) -> Vec<[u16; 3]> {
+    baked(mesh).into_iter().map(|(position, _)| position).collect()
+}
+
+/// The metres a quantized step is along each axis.
+fn quantum(mesh: &Mesh) -> [f32; 3] {
+    let bounds = &mesh.streams.bounds;
+    std::array::from_fn(|axis| (bounds.max[axis] - bounds.min[axis]) / f32::from(u16::MAX))
 }
 
 #[test]

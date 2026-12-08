@@ -16,8 +16,8 @@
 //! per-character rows, joints, slots and maps, are every role's, and an ambient figure, drawn by the crowd,
 //! is held to less. A tree (M6 G6a) is no character: its row is proposed for the generated species, a mesh of
 //! bark and leaf cards with no skin, its two slots, and a leaf atlas of 1024 a side, 512 on the phones. Its
-//! triangles are the same on both cooks, since a tree's levels are off (simplification would merge its
-//! cards) until G3's card-thinned levels give the phones one of their own. Ground cover (M6 G6b), a bush, a
+//! triangles are the same on both cooks: its levels are the foliage bake's card-thinned ones (M6 G3;
+//! simplification would merge its cards), and both cooks keep all four, LOD0 first. Ground cover (M6 G6b), a bush, a
 //! fern, flowers, a grass clump or a rock, is held to a smaller row of the same shape: two slots, maps of 512
 //! a side and 256 on the phones.
 //!

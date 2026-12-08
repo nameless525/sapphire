@@ -29,6 +29,10 @@
 //!   the mesh has, with hysteresis: it goes coarser as soon as it is past a distance, and comes back
 //!   finer only once within [`LEVEL_RETURN`] of it; a camera cut chooses afresh. A cascade draws a
 //!   chunk at the main view's level for it (or by its distance, if the main view didn't draw it).
+//! - **Canopy proxies in the cascades (M6 G3):** where the tier's [`FieldSettings::proxies`] is on,
+//!   a kind whose mesh carries a canopy proxy (`Mesh::proxy`, a tree's foliage bake) casts it,
+//!   opaque, in place of its alpha-tested submeshes at every level; its wood casts as itself. A
+//!   crown's shadow is then a few soft hulls rather than every card's alpha test.
 //! - **One instanced draw a view, kind, level and submesh:** the chunks of a kind at a level make
 //!   runs of the plant buffer (neighbouring chunks merged), listed with how many of the draw's
 //!   plants come before each; `instance_index` counts from 0 across the draw, and the vertex stage
@@ -53,9 +57,8 @@
 //!
 //! # What it can't yet do
 //!
-//! A level switch pops rather than crossfading by dither: no cooked plant has more than one level
-//! until G3's tree levels, and a dithered fade would cost the opaque variants their hidden-surface
-//! removal. The debug views' replays and the pipeline inventory and warm-up don't know the field:
+//! A level switch pops rather than crossfading by dither: G3's trees have four levels, but a
+//! dithered fade would cost the opaque variants their hidden-surface removal, and isn't built. The debug views' replays and the pipeline inventory and warm-up don't know the field:
 //! its pipelines are built on the frame thread in the first frame after its kinds are set (or a
 //! tier change, which keeps its plants and drops its pipelines). Rocks stay zone props: the field
 //! draws foliage-family meshes alone.
@@ -195,12 +198,15 @@ pub struct FieldSettings {
     /// The most field draws a view (the main view, or a cascade) makes; past it the coarsest are
     /// left out. Exit test 11's foliage draws: 150, 150, 60 and 40.
     pub max_draws: u32,
+    /// Whether a kind with a canopy proxy casts it in the cascades in its leaves' place (M6 G3, the
+    /// sandbox's `--tree-proxies`); off, its cards cast as they draw.
+    pub proxies: bool,
 }
 
 impl Default for FieldSettings {
-    /// The desktops': on, levels from 40, 90 and 160 m, 150 draws.
+    /// The desktops': on, levels from 40, 90 and 160 m, 150 draws, proxies cast.
     fn default() -> Self {
-        Self { enabled: true, level_distances: [40, 90, 160], max_draws: 150 }
+        Self { enabled: true, level_distances: [40, 90, 160], max_draws: 150, proxies: true }
     }
 }
 
@@ -261,6 +267,10 @@ pub struct FieldStats {
     pub casters_left_out: u32,
     pub caster_draws: u32,
     pub caster_draws_over_cap: u32,
+    /// Over the cascades drawn (M6 G3): plants cast through their kind's canopy proxy, and plants
+    /// cast with their leaf cards (a kind without a proxy, or proxies off).
+    pub proxy_casters: u32,
+    pub card_casters: u32,
     /// The field's pipelines built.
     pub pipelines: u32,
     /// The CPU time culling and listing took this frame.
@@ -347,6 +357,8 @@ struct KindDraws {
     reach: f32,
     /// Per level, its foliage submeshes.
     levels: Vec<Vec<KindSubmesh>>,
+    /// Its canopy proxy (M6 G3), opaque, in its leaves' material.
+    proxy: Option<KindSubmesh>,
 }
 
 /// A chunk a view draws: its kind, level and plants, and its distance from the eye (an `f32`'s
@@ -596,7 +608,7 @@ impl FieldLists {
             chunk.cast = cast;
         }
         let start = self.draws.len();
-        let over = self.list_draws(settings.max_draws);
+        let over = self.list_draws(settings.max_draws, None);
         self.main = start..self.draws.len();
         self.stats.draws = self.main.len() as u32;
         self.stats.draws_over_cap = over;
@@ -631,7 +643,7 @@ impl FieldLists {
                 });
             }
             let start = self.draws.len();
-            self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws);
+            self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, Some(settings.proxies));
             self.cascades[index] = start..self.draws.len();
             self.stats.caster_draws += self.cascades[index].len() as u32;
         }
@@ -650,8 +662,10 @@ impl FieldLists {
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
     /// its chunks' plants merged into runs. Finest levels first, and within a level the groups
     /// nearest the eye first (by their nearest chunk), so the cap leaves out the coarsest and, of
-    /// those, the farthest. Returns how many were left out.
-    fn list_draws(&mut self, cap: u32) -> u32 {
+    /// those, the farthest. `proxies` is `None` for the main view and, for a cascade's list, whether
+    /// proxies are on: then a kind with a canopy proxy draws its opaque submeshes and its proxy
+    /// instead of its cut-out ones. Returns how many were left out.
+    fn list_draws(&mut self, cap: u32, proxies: Option<bool>) -> u32 {
         self.listed.sort_unstable();
         self.groups.clear();
         let mut at = 0;
@@ -683,7 +697,15 @@ impl FieldLists {
             let run_count = self.runs.len() as u32 - first_run;
             let resolved = &self.resolved[kind as usize];
             let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
-            for submesh in submeshes {
+            let proxy = resolved.proxy.filter(|_| proxies == Some(true));
+            match (proxies, proxy) {
+                (None, _) => {}
+                (Some(_), Some(_)) => self.stats.proxy_casters += before,
+                (Some(_), None) => self.stats.card_casters += before,
+            }
+            let kept =
+                submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
+            for submesh in kept.chain(proxy.as_ref()) {
                 if made == cap {
                     over += 1;
                     continue;
@@ -1026,6 +1048,7 @@ fn fit(
 /// Its reach is its bounds' at the largest scale.
 fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDraws) {
     into.format = None;
+    into.proxy = None;
     let (MeshStreams::Slab { format, first_vertex }, Some(foliage)) = (&record.streams, record.foliage)
     else {
         return;
@@ -1047,6 +1070,16 @@ fn resolve(record: &MeshRecord, materials: &[MaterialRecord], into: &mut KindDra
             })
         }));
     }
+    // A canopy proxy draws opaque, in the leaves' material, which gives it its wind.
+    into.proxy = record.proxy.and_then(|proxy| {
+        let material = materials.get(proxy.material.handle.index())?;
+        (material.family == MaterialFamily::Foliage && proxy.index_count > 0).then_some(KindSubmesh {
+            indices: (proxy.first_index, proxy.index_count),
+            material: proxy.material.handle,
+            slot: proxy.material.slot,
+            coverage: Coverage::Opaque,
+        })
+    });
     if into.levels.first().is_none_or(Vec::is_empty) {
         return;
     }

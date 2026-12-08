@@ -1399,6 +1399,8 @@ impl Shadows {
                 camera.proj * camera.view,
                 [0.0; 2],
             );
+            // Past the first cascade the foliage field casts without leaf flutter (M6 G3).
+            let view = if (1..MAX_CASCADES).contains(&index) { view.without_flutter() } else { view };
             let offset = u64::from(stride) * u64::from(first + self.view_index(index));
             buffer::stage(belt, encoder, views, offset, bytemuck::bytes_of(&view));
         }

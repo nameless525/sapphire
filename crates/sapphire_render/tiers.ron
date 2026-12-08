@@ -54,7 +54,10 @@
 //   of plants draws its mesh's level 1, 2 and 3 (finer again only within 90% of a switch), and the
 //   most field draws a view makes, the exit test 11 foliage row's 150 / 150 / 60 / 40, the coarsest
 //   left out past it. Phones switch nearer, as their frames are fewer rows. Proposals until the
-//   `foliage-field` probe and the forest's walks measure them.
+//   `foliage-field` probe and the forest's walks measure them. `proxies` (M6 G3): a tree kind with
+//   a canopy proxy casts it in the cascades in its leaves' place, on every tier (spec §3.3's "Trees
+//   near" row: 1.2, 1.0, 0.9 and 0.6 ms with the field's draws); its levels are its mesh's four,
+//   chosen at these distances.
 // - `terrain` (M6 W13a, `sapphire_render::terrain`): a zone's height field as a CDLOD quadtree of
 //   `patch`-square patches over `levels` levels, the finest drawn out to `near` patches and each level
 //   twice the last's, the last `morph` of each range sliding onto the next level's grid; levels below
@@ -299,7 +302,7 @@
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 8000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
-                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true),
@@ -361,7 +364,7 @@
                 wind: (volumes: 8, cpu_volumes: 8),
                 precipitation: (drops: 6000, splashes: true),
                 water: (scene_depth: true, reflection: ProbeBox, ripple_layers: 2, sparkles: true, bed_band: true, waves: 4),
-                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150),
+                foliage_field: (enabled: true, level_distances: (40, 90, 160), max_draws: 150, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 7, morph: 0.2, coarse_level: 2, pages: 512,
                           layers: 8, noise: true, normal_maps: true, slope_side: true),
                 fog_volumes: (volumes: 8, falloff: true),
@@ -422,7 +425,7 @@
                 wind: (volumes: 4, cpu_volumes: 4),
                 precipitation: (drops: 3000, splashes: true),
                 water: (scene_depth: false, reflection: Probe, ripple_layers: 2, sparkles: false, bed_band: false, waves: 4),
-                foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60),
+                foliage_field: (enabled: true, level_distances: (30, 70, 120), max_draws: 60, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 8, noise: true, normal_maps: true, slope_side: false),
                 fog_volumes: (volumes: 6, falloff: true),
@@ -490,7 +493,7 @@
                 wind: (volumes: 0, cpu_volumes: 4),
                 precipitation: (drops: 1200, splashes: false),
                 water: (scene_depth: false, reflection: Sky, ripple_layers: 1, sparkles: false, bed_band: false, waves: 4),
-                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40),
+                foliage_field: (enabled: true, level_distances: (25, 55, 100), max_draws: 40, proxies: true),
                 terrain: (patch: 16, near: 5.0, levels: 6, morph: 0.2, coarse_level: 1, pages: 256,
                           layers: 4, noise: false, normal_maps: false, slope_side: false),
                 fog_volumes: (volumes: 4, falloff: false),

@@ -599,6 +599,15 @@ struct FoliageCasterVaryings {
     @location(1) @interpolate(flat) material: u32,
 }
 
+// A field plant's caster wind weights (M6 G3): past the first cascade (the view's `dither.y` is 1
+// there) leaf flutter is dropped, a motion finer than those maps' texels, while sway and bend stay,
+// so a crown's shadow still moves with it. The first cascade, the spot tiles and the character maps
+// keep all three, exactly (`z × 1`); an entity's caster (`vs_foliage_caster`, the few plants near
+// the camera) keeps them everywhere.
+fn caster_weights(weights: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(weights.xy, weights.z * (1.0 - view.dither.y), weights.w);
+}
+
 // The shadow casters (shadows.wgsl's, for foliage): through the shadow view bound at the map's
 // offset, with the wind, so leaves' shadows sway with them.
 @vertex
@@ -790,7 +799,8 @@ fn vs_foliage_field_caster(
     let world_from_object = field_world_from_object(field_plant(plant_index));
     let response = foliage_materials[draw.material].wind;
     let object = object_position(position, draw);
-    let world = foliage_position(wind.current, 0u, world_from_object, object, foliage.wind, response);
+    let weights = caster_weights(foliage.wind);
+    let world = foliage_position(wind.current, 0u, world_from_object, object, weights, response);
     var out: FoliageCasterVaryings;
     out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
     out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;

@@ -172,7 +172,9 @@ pub(crate) struct ViewUniforms {
     /// same in NDC. Zero without temporal AA.
     pub jitter: [f32; 4],
     /// x: the proximity fade's turn this frame (M1 C7, [`crate::temporal::fade_turn`]): a
-    /// sixteenth under temporal AA, 0 without and in every other view.
+    /// sixteenth under temporal AA, 0 without and in every other view. y: 1 in a shadow cascade
+    /// past the first, where the foliage field's casters drop leaf flutter (M6 G3,
+    /// [`Self::without_flutter`]); 0 in every other view.
     pub dither: [f32; 4],
     /// What keeps outlines whole below render scale 1 (M4 T6, `whole_line` in outline.wgsl):
     /// x, the output's height over this target's (1 at scale 1, and in every view but the main
@@ -213,6 +215,13 @@ impl ViewUniforms {
     /// The view with the proximity fade's dither turned by `turn` this frame (M1 C7).
     pub(crate) fn with_fade_turn(self, turn: f32) -> Self {
         Self { dither: [turn, 0.0, 0.0, 0.0], ..self }
+    }
+
+    /// The view as a shadow cascade's past the first (M6 G3): field plants cast without leaf flutter
+    /// there, a motion finer than those maps' texels, keeping sway and bend (`foliage.wgsl`'s
+    /// `caster_weights`).
+    pub(crate) fn without_flutter(self) -> Self {
+        Self { dither: [self.dither[0], 1.0, self.dither[2], self.dither[3]], ..self }
     }
 
     /// The view as the scene's, upscaled to an `output` of that many pixels, its target drawn

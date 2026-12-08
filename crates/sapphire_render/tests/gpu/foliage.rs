@@ -1053,3 +1053,209 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
     let swaying = drawn(WindResponse { sway: 0.4, ..STILL });
     assert!(swaying.iter().all(|&drawn| drawn >= 2), "the two fresh cascades every frame: {swaying:?}");
 }
+
+/// An octahedron of radii `radii` about `center`, wound outward: a closed low hull.
+fn octahedron(center: Vec3, radii: Vec3) -> (Vec<Vertex>, Vec<u32>) {
+    let directions = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+    let vertices = directions.iter().map(|&d| vertex(center + d * radii, d, [0.5, 0.5])).collect();
+    // (+x or -x, +y or -y, +z or -z) per face, wound outward.
+    let indices = vec![0, 2, 4, 0, 5, 2, 0, 4, 3, 0, 3, 5, 1, 4, 2, 1, 2, 5, 1, 3, 4, 1, 5, 3];
+    (vertices, indices)
+}
+
+/// A crown of nine alpha-tested cards (diamonds on their map) about 0.6 m up, and, with `proxy`, an
+/// octahedron round them as its canopy proxy (M6 G3), in the leaves' slot.
+fn crown(harness: &mut Harness, proxy: bool) -> MeshHandle {
+    let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
+    let leaves = harness.material(&flat(0.5, 0.5, STILL), &[(CARD, &map)]);
+    let data = stored(FoliageVertex { sway: 0.0, bend: 0.0, flutter: 0.0, phase: 0.0, gradient: 0.6 });
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for index in 0..9 {
+        let (i, j) = ((index % 3) as f32 - 1.0, (index / 3) as f32 - 1.0);
+        let normal = Vec3::new(0.3 * i, 0.4, 1.0).normalize();
+        let (card, card_indices) = square(Vec3::new(0.2 * i, 0.6 + 0.15 * j, 0.1 * j), normal, Vec3::X, 0.16);
+        let first = vertices.len() as u32;
+        vertices.extend(card);
+        indices.extend(card_indices.into_iter().map(|at| first + at));
+    }
+    let hull = octahedron(Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.36, 0.3, 0.2));
+    let mut built = mesh(vec![(vertices, indices), hull], Some(data));
+    let hull = built.lods[0].submeshes.pop().expect("the hull's part");
+    if proxy {
+        built.proxy = Some(Submesh { material: 0, ..hull });
+    }
+    harness.mesh(&built, &[leaves, leaves])
+}
+
+/// The crown of [`crown`] (with its proxy) as two field plants on lit ground, the sun low from the
+/// left, the field casting proxies or not: the frame and its stats, at the second frame.
+fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
+    let mut settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: Some(ShadowSettings::default()),
+        ..RenderSettings::default()
+    };
+    settings.foliage_field.proxies = proxies;
+    let mut harness = Harness::new(settings);
+    harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+    harness.shadow_tint = Vec3::splat(0.2);
+    harness.camera =
+        CameraData::look_at(Vec3::new(0.0, 1.6, 3.2), Vec3::new(0.0, 0.4, 0.0), Vec3::Y, 0.9, 1.0, 0.05);
+    let crown = crown(&mut harness, true);
+    harness.renderer.set_field_kinds(&[FieldKind { mesh: crown, casts_shadows: true }]).expect("kinds");
+    let roots = [Vec3::new(-0.6, 0.0, 0.0), Vec3::new(0.5, 0.0, -0.4)];
+    let plants: Vec<FieldInstance> =
+        roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
+    let chunk = FieldChunk {
+        kind: 0,
+        roots_min: roots[0].min(roots[1]),
+        roots_max: roots[0].max(roots[1]),
+        instances: &plants,
+    };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let ground = EnvironmentMaterial {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        ..EnvironmentMaterial::default()
+    };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    harness.render();
+    let frame = harness.render();
+    (frame, harness.renderer.stats())
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_canopy_proxy_casts_the_cards_shadow_within_the_bound_on_lit_ground() {
+    let (cards, stats) = crown_shadows(false);
+    let counters = stats.foliage_field;
+    assert!(
+        counters.proxy_casters == 0 && counters.card_casters >= 2,
+        "proxies off, cards cast: {counters:?}"
+    );
+    let (proxies, stats) = crown_shadows(true);
+    let counters = stats.foliage_field;
+    assert!(counters.proxy_casters >= 2 && counters.card_casters == 0, "{counters:?}");
+    // The main view draws the cards either way; only the shadows differ.
+    let differing = cards.pixels.iter().zip(&proxies.pixels).filter(|(a, b)| a != b).count();
+    assert!(differing > 0, "the proxy casts in the cards' place");
+    // Shadowed ground: pixels under half the lit ground's brightness, where nothing else is drawn.
+    let lit = cards.linear(SIDE - 4, SIDE - 4).x;
+    let shadowed = |frame: &Frame| -> Vec<bool> {
+        (0..SIDE * SIDE).map(|i| frame.linear(i % SIDE, i / SIDE).x < 0.5 * lit).collect()
+    };
+    let (by_cards, by_proxies) = (shadowed(&cards), shadowed(&proxies));
+    let count = |set: &[bool]| set.iter().filter(|&&s| s).count();
+    let both = by_cards.iter().zip(&by_proxies).filter(|&(&a, &b)| a && b).count();
+    let either = by_cards.iter().zip(&by_proxies).filter(|&(&a, &b)| a || b).count();
+    let (card_count, proxy_count) = (count(&by_cards), count(&by_proxies));
+    eprintln!("shadowed by cards {card_count}, by proxies {proxy_count}, both {both}, either {either}");
+    assert!(card_count > 100, "the cards cast: {card_count}");
+    // A soft blob where the cards' diamonds are: four fifths of either shadow is both (0.87 measured on
+    // Metal), and the proxy's no more than 30% larger or 10% smaller (1.10).
+    assert!(both * 10 >= either * 8, "overlap {both} of {either}");
+    let ratio = proxy_count as f32 / card_count as f32;
+    assert!((0.9..=1.3).contains(&ratio), "the proxy's shadow {ratio}× the cards'");
+}
+
+/// An upright card 2 m tall in the plane x = 0 as a field plant (or, not `field`, as an entity), alpha-tested to a
+/// diamond, with `data` as its wind weights under `response` in a steady wind, its shadow cast toward -x by a sun
+/// 45° up, seen from `height` straight above the shadow (so its receivers are that far away) through a lens
+/// framing 5 m across. The frames at two times a third of a second apart.
+fn swaying_card_shadow(
+    height: f32,
+    data: FoliageVertex,
+    response: WindResponse,
+    field: bool,
+) -> (Frame, Frame) {
+    let shadows = ShadowSettings { cached_cascades: 0, ..ShadowSettings::default() };
+    let settings = RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        shadows: Some(shadows),
+        ..RenderSettings::default()
+    };
+    let mut harness = Harness::new(settings);
+    harness.wind = WindField::new(Wind { direction: Vec3::Z, strength: 1.0, gustiness: 0.0 });
+    harness.sun.direction = -Vec3::new(1.0, 1.0, 0.0).normalize();
+    harness.shadow_tint = Vec3::splat(0.2);
+    let fov = 2.0 * (2.5 / height).atan();
+    harness.camera = CameraData::look_at(
+        Vec3::new(-1.0, height, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::NEG_Z,
+        fov,
+        1.0,
+        0.05,
+    );
+    let map = card_map(&harness.gpu, |u, v| if (u - 0.5).abs() + (v - 0.5).abs() < 0.45 { 1.0 } else { 0.0 });
+    let leaves = harness.material(&flat(0.5, 0.5, response), &[(CARD, &map)]);
+    let card = mesh(vec![square(Vec3::new(0.0, 1.0, 0.0), Vec3::X, Vec3::Z, 1.0)], Some(stored(data)));
+    let card = harness.mesh(&card, &[leaves]);
+    if field {
+        // A field plant at its root, scale byte 128 (1.003): the field's casters drop flutter.
+        harness.renderer.set_field_kinds(&[FieldKind { mesh: card, casts_shadows: true }]).expect("kinds");
+        let plant = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
+        let chunk = FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plant };
+        harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    } else {
+        // An entity's caster keeps flutter in every cascade.
+        harness.add(card, Mat4::IDENTITY);
+    }
+    let ground = EnvironmentMaterial {
+        base_color: [0.6, 0.6, 0.6, 1.0],
+        specular_clamp: 0.0,
+        wrap: 0.0,
+        terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+        distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+        ..EnvironmentMaterial::default()
+    };
+    let ground = harness.material(&ground, &[]);
+    let floor = harness.mesh(&mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 6.0)], None), &[ground]);
+    harness.add(floor, Mat4::IDENTITY);
+    harness.time_seconds = 3.0;
+    harness.render();
+    let first = harness.render();
+    harness.time_seconds += 0.33;
+    let second = harness.render();
+    (first, second)
+}
+
+/// Pixels whose ground lies at x below -0.5, away from the card itself: only its shadow there.
+fn shadow_pixels_differ(first: &Frame, second: &Frame) -> usize {
+    (0..SIDE * SIDE)
+        .filter(|&i| {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let (eye, ray) = first.rays()(x, y);
+            let ground = eye + ray * (-eye.y / ray.y);
+            ground.x < -0.5 && first.pixels[i as usize] != second.pixels[i as usize]
+        })
+        .count()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_caster_past_the_first_cascade_sways_and_bends_but_does_not_flutter() {
+    let flutter = FoliageVertex { sway: 0.0, bend: 0.0, flutter: 1.0, phase: 0.3, gradient: 0.6 };
+    let sway = FoliageVertex { sway: 1.0, bend: 0.0, flutter: 0.0, phase: 0.3, gradient: 0.6 };
+    let fluttering = WindResponse { flutter: 0.15, flutter_frequency: 2.0, ..STILL };
+    let swaying = WindResponse { sway: 0.3, ..STILL };
+    // Near (the first cascade): the shadow flutters.
+    let (a, b) = swaying_card_shadow(2.5, flutter, fluttering, true);
+    assert!(shadow_pixels_differ(&a, &b) > 20, "the first cascade keeps flutter");
+    // Far (past the first cascade): the same card as an entity, whose caster keeps flutter, shows the flutter
+    // would move the far shadow; the field's drops it, but sway still moves it.
+    let (a, b) = swaying_card_shadow(40.0, flutter, fluttering, false);
+    let control = shadow_pixels_differ(&a, &b);
+    assert!(control > 20, "the far cascade can show flutter: {control}");
+    let (a, b) = swaying_card_shadow(40.0, flutter, fluttering, true);
+    assert_eq!(shadow_pixels_differ(&a, &b), 0, "past the first cascade a field caster drops flutter");
+    let (a, b) = swaying_card_shadow(40.0, sway, swaying, true);
+    assert!(shadow_pixels_differ(&a, &b) > 20, "and keeps its sway");
+}

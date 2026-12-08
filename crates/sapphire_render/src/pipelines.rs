@@ -2557,9 +2557,9 @@ impl Pipelines {
     /// Terrain's pipelines ([`TerrainPipelines`]) from `module`, with `group` its group 2: the main pass's on the
     /// world's frame group with the receivers' shadow constants and the ambient ones (but the reflection probes',
     /// which it doesn't read), writing its own depth (`MainDepth::Own`); the scene prepass's on the same frame group,
-    /// which it doesn't read but binds: a layout that leaves group 0 out shifts D3D12's root indices, and in a pass
-    /// whose earlier pipelines bound a group 0 it would draw on their root arguments (render-core.md, "A layout's
-    /// gap").
+    /// which it doesn't read but binds: the scene prepass's surfaces and outlines bind a group 0, and a layout
+    /// leaving it out after theirs would draw on their root arguments on D3D12 (docs/conventions.md, "A pipeline
+    /// layout that leaves a group out").
     /// Both cull back faces: the ground is seen from above. With `casts` (shadows on), the cascades' caster too, on
     /// the shadow views' group with the casters' bias, two-sided as every caster is, writing the maps' depth; and
     /// on a renderer whose main pass may test `Equal`, the main pass's twin. `ambient` is the mesh pipelines'

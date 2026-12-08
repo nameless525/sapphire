@@ -44,6 +44,7 @@ mod texture_coverage;
 mod ui;
 mod upscale;
 mod vfx;
+mod vfx_bands;
 mod vfx_decal;
 mod vfx_distortion;
 mod vfx_mesh;

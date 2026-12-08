@@ -3168,6 +3168,7 @@ impl Renderer {
                     distortion: inventory.distortion,
                     mask: true,
                     sheets: inventory.effect_sheets,
+                    banded: inventory.effect_bands,
                 },
                 on,
             ),
@@ -3323,6 +3324,7 @@ impl Renderer {
                 distortion: inventory.distortion,
                 mask: true,
                 sheets: inventory.effect_sheets,
+                banded: inventory.effect_bands,
             };
             if parts.any() {
                 renderer.vfx.build(&renderer.shaders, parts, on);

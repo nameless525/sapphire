@@ -95,6 +95,19 @@
 //! as their shapes; every other frame takes the plain pipelines, whose program is today's to the byte. One
 //! atlas draws a frame: painted sprites naming another draw as their shapes.
 //!
+//! # Banded light
+//!
+//! A [banded](VfxLight::Banded) sprite (M6 N5) takes the key light in three hard steps rather than a lit one's smooth
+//! share: read as a ball facing the camera, each pixel by how far its normal faces the light, so its terminator is a
+//! painted line across it, and with the light behind it the edge of its coverage lit as a rim. It draws through the
+//! **banded variant**: a colour pipeline more (and one more beside the textured variant's), built from the same module
+//! with the `VFX_BANDED` constant on, declared only where a library takes banded light, its masks the ones without
+//! bands (bands change no coverage). Its vertex stage writes such a sprite's ambient into its colour, its key light
+//! into the `core` a sprite otherwise leaves dark, and the light's direction in the quad's frame into the
+//! `cross_section` only ribbons read, so the varyings are the same. A frame with a banded sprite draws everything
+//! through it, the rest as the pipelines without bands do; every other frame takes those, whose program is what it
+//! was. Off, a banded sprite draws lit.
+//!
 //! # Debug views
 //!
 //! The views replay the main pass's meshes, and effects aren't meshes, so they don't show there.
@@ -150,6 +163,9 @@ const AFTER_RESOLVE_CONSTANT: &str = "VFX_AFTER_RESOLVE";
 /// The name of the shader's constant: the textured variant (M6 N4b), which reads the effects atlas.
 const SHEETS_CONSTANT: &str = "VFX_SHEETS";
 
+/// The name of the shader's constant: the banded variant (M6 N5), which lights banded quads in bands with a rim.
+const BANDED_CONSTANT: &str = "VFX_BANDED";
+
 /// The shapes' map, a side. The largest a shape draws is a hit's flash, about a third of a frame
 /// at a blade's reach on a close camera.
 const MAP_SIZE: u32 = 128;
@@ -204,6 +220,10 @@ pub struct VfxRenderStats {
     /// The effects atlases resident (M6 N4b): their bytes on the GPU, at the levels they took, and their layers.
     pub atlas_bytes: u64,
     pub atlas_layers: u32,
+    /// Sprites the last prepared frame lit in bands (M6 N5, `VfxLight::Banded`): through the banded variant, which
+    /// draws the rest of its sprites and ribbons too, once it's built. The stepped ones are the simulation's count
+    /// (`VfxStats::stepped_sprites`).
+    pub banded_sprites: u32,
     /// The pixels the last recorded frame's sprites and ribbons shade, every layer counted (M6 B5, the `pixels`
     /// module): their quads' area through the view, cut to the frame, at the size they draw at. An estimate of the
     /// effects' fill, with no depth test and no mask draw; 0 on a frame with none, one prepared and not recorded,
@@ -268,6 +288,10 @@ pub(crate) struct GpuVfxUniforms {
 /// `GpuVfxSprite::flags`' bit for a lit quad (`VFX_LIT`).
 const LIT: u32 = 256;
 
+/// `GpuVfxSprite::flags`' bit for a quad lit in bands (M6 N5, `VFX_BANDED_FLAG`), beside [`LIT`]: a pipeline without
+/// bands draws it lit.
+const BANDED: u32 = 2048;
+
 /// `GpuVfxSprite::flags`' bits for a painted sheet's frame (M6 N4b, `VFX_SHEET`, `VFX_COVERAGE_IN_ALPHA`): the
 /// shape's byte stays, so the plain pipeline draws it as its shape, and its layer goes above `SHEET_LAYER_SHIFT`.
 const SHEET: u32 = 512;
@@ -292,7 +316,11 @@ impl GpuVfxSprite {
         }
         let axis = if sprite.axis.is_finite() { sprite.axis } else { Vec3::ZERO };
         let rotation = if sprite.rotation.is_finite() { sprite.rotation } else { 0.0 };
-        let lit = if sprite.light == VfxLight::Lit { LIT } else { 0 };
+        let lit = match sprite.light {
+            VfxLight::Emissive => 0,
+            VfxLight::Lit => LIT,
+            VfxLight::Banded => LIT | BANDED,
+        };
         Some(Self {
             position: sprite.position.to_array(),
             half_width: sane(sprite.half_width, f32::MAX),
@@ -532,7 +560,7 @@ const MASK_BLEND: wgpu::BlendState = wgpu::BlendState {
 impl Builder {
     /// A pipeline of `module`: `fragment`, over the resolved frame if `after_resolve` (one sample,
     /// no depth), otherwise in the main pass, at its sample count against its depth; the textured variant if
-    /// `sheets` (M6 N4b), in its own family.
+    /// `sheets` (M6 N4b), in its own family, and the banded variant if `banded` (M6 N5), in its own.
     #[expect(clippy::too_many_arguments, reason = "each says how one of the variants differs")]
     fn pipeline(
         &self,
@@ -542,18 +570,23 @@ impl Builder {
         blend: wgpu::BlendState,
         write_mask: wgpu::ColorWrites,
         after_resolve: bool,
-        sheets: bool,
+        (sheets, banded): (bool, bool),
     ) -> wgpu::RenderPipeline {
         let resolve = (AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 });
-        // The plain pipelines set only the constant they always have, so their program is what it was.
-        let both = [resolve, (SHEETS_CONSTANT, 1.0)];
-        let constants = if sheets { &both[..] } else { &both[..1] };
-        let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
-        let (family, layout) = if sheets {
-            (PipelineFamily::EffectSheets, &self.sheet_layout)
-        } else {
-            (PipelineFamily::Effects, &self.layout)
+        // The plain pipelines set only the constant they always have, so their program is what it was; each variant
+        // adds its own.
+        let variants = [(SHEETS_CONSTANT, sheets), (BANDED_CONSTANT, banded)];
+        let constants: Vec<(&str, f64)> = std::iter::once(resolve)
+            .chain(variants.into_iter().filter(|&(_, on)| on).map(|(name, _)| (name, 1.0)))
+            .collect();
+        let compilation_options =
+            wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let family = match (sheets, banded) {
+            (_, true) => PipelineFamily::EffectBands,
+            (true, false) => PipelineFamily::EffectSheets,
+            (false, false) => PipelineFamily::Effects,
         };
+        let layout = if sheets { &self.sheet_layout } else { &self.layout };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
             format: self.depth_format,
             depth_write_enabled: Some(false),
@@ -598,24 +631,39 @@ impl Builder {
 
     fn color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
         let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
-        self.pipeline(module, "vfx", "fs_vfx", COLOR_BLEND, write, resolve, false)
+        self.pipeline(module, "vfx", "fs_vfx", COLOR_BLEND, write, resolve, (false, false))
     }
 
     /// Always in the main pass, where scene color's alpha is.
     fn mask(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
-        self.pipeline(module, "vfx mask", "fs_vfx_mask", MASK_BLEND, wgpu::ColorWrites::ALPHA, false, false)
+        let write = wgpu::ColorWrites::ALPHA;
+        self.pipeline(module, "vfx mask", "fs_vfx_mask", MASK_BLEND, write, false, (false, false))
     }
 
     /// [`Self::color`]'s textured variant (M6 N4b).
     fn sheet_color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
         let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
-        self.pipeline(module, "vfx sheets", "fs_vfx_sheet", COLOR_BLEND, write, resolve, true)
+        self.pipeline(module, "vfx sheets", "fs_vfx_sheet", COLOR_BLEND, write, resolve, (true, false))
     }
 
     /// [`Self::mask`]'s textured variant (M6 N4b).
     fn sheet_mask(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
         let write = wgpu::ColorWrites::ALPHA;
-        self.pipeline(module, "vfx sheets mask", "fs_vfx_sheet_mask", MASK_BLEND, write, false, true)
+        self.pipeline(module, "vfx sheets mask", "fs_vfx_sheet_mask", MASK_BLEND, write, false, (true, false))
+    }
+
+    /// [`Self::color`]'s banded variant (M6 N5). Banded light changes no coverage, so a banded frame's mask is the
+    /// plain one's, or the textured one's.
+    fn banded_color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
+        self.pipeline(module, "vfx banded", "fs_vfx_banded", COLOR_BLEND, write, resolve, (false, true))
+    }
+
+    /// [`Self::sheet_color`]'s banded variant (M6 N5): a frame with painted sheets and banded light.
+    fn sheet_banded_color(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+        let (write, resolve) = (wgpu::ColorWrites::COLOR, self.after_resolve);
+        let fragment = "fs_vfx_sheet_banded";
+        self.pipeline(module, "vfx sheets banded", fragment, COLOR_BLEND, write, resolve, (true, true))
     }
 
     /// The pipeline `which` is.
@@ -625,6 +673,8 @@ impl Builder {
             Which::Mask => self.mask(module),
             Which::SheetColor => self.sheet_color(module),
             Which::SheetMask => self.sheet_mask(module),
+            Which::BandedColor => self.banded_color(module),
+            Which::SheetBandedColor => self.sheet_banded_color(module),
         }
     }
 }
@@ -636,6 +686,8 @@ enum Which {
     Mask,
     SheetColor,
     SheetMask,
+    BandedColor,
+    SheetBandedColor,
 }
 
 /// The pipelines built so far, the sprites' and the meshes': what [`Vfx::rebuild`] builds. `None` is what
@@ -667,19 +719,59 @@ pub(crate) struct SpritePipelines {
     /// The textured variant's two (M6 N4b), for a frame with painted sheets.
     sheet_color: Option<wgpu::RenderPipeline>,
     sheet_mask: Option<wgpu::RenderPipeline>,
+    /// The banded variant's colour pipelines (M6 N5), for a frame with banded light: beside the plain one, and beside
+    /// the textured one.
+    banded_color: Option<wgpu::RenderPipeline>,
+    sheet_banded_color: Option<wgpu::RenderPipeline>,
+}
+
+/// Which of the sprites' pipelines to build, or a frame wants (see [`VfxParts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SpriteParts {
+    mask: bool,
+    sheets: bool,
+    banded: bool,
+}
+
+impl SpriteParts {
+    /// Each pipeline, and whether these want it.
+    fn wanted(self) -> [(Which, bool); 6] {
+        let Self { mask, sheets, banded } = self;
+        [
+            (Which::Color, true),
+            (Which::Mask, mask),
+            (Which::SheetColor, sheets),
+            (Which::SheetMask, sheets && mask),
+            (Which::BandedColor, banded),
+            (Which::SheetBandedColor, sheets && banded),
+        ]
+    }
 }
 
 impl SpritePipelines {
     fn new(module: wgpu::ShaderModule) -> Self {
-        Self { module, color: None, mask: None, sheet_color: None, sheet_mask: None }
+        Self {
+            module,
+            color: None,
+            mask: None,
+            sheet_color: None,
+            sheet_mask: None,
+            banded_color: None,
+            sheet_banded_color: None,
+        }
     }
 
     /// How many are built, for the shader builds' count.
     pub(crate) fn count(&self) -> u32 {
-        [&self.color, &self.mask, &self.sheet_color, &self.sheet_mask]
-            .iter()
-            .map(|slot| u32::from(slot.is_some()))
-            .sum()
+        let slots = [
+            &self.color,
+            &self.mask,
+            &self.sheet_color,
+            &self.sheet_mask,
+            &self.banded_color,
+            &self.sheet_banded_color,
+        ];
+        slots.iter().map(|slot| u32::from(slot.is_some())).sum()
     }
 
     fn slot(&mut self, which: Which) -> &mut Option<wgpu::RenderPipeline> {
@@ -688,26 +780,28 @@ impl SpritePipelines {
             Which::Mask => &mut self.mask,
             Which::SheetColor => &mut self.sheet_color,
             Which::SheetMask => &mut self.sheet_mask,
+            Which::BandedColor => &mut self.banded_color,
+            Which::SheetBandedColor => &mut self.sheet_banded_color,
         }
     }
 
-    /// Whether every pipeline `mask` and `sheets` ask for is built.
-    fn holds(&self, mask: bool, sheets: bool) -> bool {
-        self.color.is_some()
-            && (!mask || self.mask.is_some())
-            && (!sheets || self.sheet_color.is_some())
-            && (!(sheets && mask) || self.sheet_mask.is_some())
+    /// Whether every pipeline `parts` ask for is built.
+    fn holds(&self, parts: SpriteParts) -> bool {
+        let built = |which| match which {
+            Which::Color => &self.color,
+            Which::Mask => &self.mask,
+            Which::SheetColor => &self.sheet_color,
+            Which::SheetMask => &self.sheet_mask,
+            Which::BandedColor => &self.banded_color,
+            Which::SheetBandedColor => &self.sheet_banded_color,
+        };
+        parts.wanted().into_iter().all(|(which, wanted)| !wanted || built(which).is_some())
     }
 
-    /// Builds the color pipeline and, with `mask`, the mask's, and with `sheets` their textured variants (M6 N4b),
-    /// unless built, where `on` says.
-    fn build_missing(&mut self, builder: &Builder, mask: bool, sheets: bool, on: BuildOn) {
-        let wanted = [
-            (Which::Color, true),
-            (Which::Mask, mask),
-            (Which::SheetColor, sheets),
-            (Which::SheetMask, sheets && mask),
-        ];
+    /// Builds the color pipeline and, with `mask`, the mask's, with `sheets` their textured variants (M6 N4b), and
+    /// with `banded` the banded colour pipelines (M6 N5), unless built, where `on` says.
+    fn build_missing(&mut self, builder: &Builder, parts: SpriteParts, on: BuildOn) {
+        let wanted = parts.wanted();
         let missing: Vec<Which> = wanted
             .into_iter()
             .filter(|&(which, wanted)| wanted && self.slot(which).is_none())
@@ -726,12 +820,14 @@ impl SpritePipelines {
 
     /// Takes `warmed`'s pipelines where its own are missing.
     fn adopt(&mut self, warmed: Self) {
-        let Self { color, mask, sheet_color, sheet_mask, .. } = warmed;
+        let Self { color, mask, sheet_color, sheet_mask, banded_color, sheet_banded_color, .. } = warmed;
         let pairs = [
             (Which::Color, color),
             (Which::Mask, mask),
             (Which::SheetColor, sheet_color),
             (Which::SheetMask, sheet_mask),
+            (Which::BandedColor, banded_color),
+            (Which::SheetBandedColor, sheet_banded_color),
         ];
         for (which, pipeline) in pairs {
             let slot = self.slot(which);
@@ -802,7 +898,7 @@ pub(crate) struct WarmedVfx {
 /// Which of the effects' parts to build: the sprites' (with ribbons), the meshes' (M5 L5), the ground decals'
 /// (M5 L7), the bends' (M5 L6, only on a tier with them), and with sprites or meshes the mask's pipeline, where
 /// post reads scene color's alpha. With sprites, `sheets` builds their textured variant too (M6 N4b), and its mask
-/// with `mask`.
+/// with `mask`; `banded` their banded colour pipelines (M6 N5), the textured one's too with `sheets`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VfxParts {
     pub sprites: bool,
@@ -811,12 +907,18 @@ pub(crate) struct VfxParts {
     pub distortion: bool,
     pub mask: bool,
     pub sheets: bool,
+    pub banded: bool,
 }
 
 impl VfxParts {
     /// Whether it builds anything.
     pub(crate) fn any(self) -> bool {
         self.sprites || self.meshes || self.decals || self.distortion
+    }
+
+    /// The sprites' share.
+    fn sprite_parts(self) -> SpriteParts {
+        SpriteParts { mask: self.mask, sheets: self.sheets, banded: self.banded }
     }
 }
 
@@ -1181,7 +1283,7 @@ impl Vfx {
                     Some(Box::new(VfxGpu::new(&self.device, &self.queue, builder, pipelines, layouts)));
             }
             let gpu = self.gpu.as_mut().expect("made above");
-            gpu.pipelines.build_missing(&gpu.builder, parts.mask, parts.sheets, on);
+            gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts(), on);
         }
         if parts.meshes {
             self.meshes.build(&self.maker(), &self.queue, sources, parts.mask, on);
@@ -1272,6 +1374,7 @@ impl Vfx {
             .filter(|gpu| gpu.pipelines.color.is_some())
             .map(|gpu| gpu.pipelines.mask.is_some());
         let sheets = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.sheet_color.is_some());
+        let banded = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.banded_color.is_some());
         let meshes = self.meshes.held();
         let decals = self.decals.held();
         let distortion = self.distortions.held();
@@ -1282,13 +1385,14 @@ impl Vfx {
             distortion,
             mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
             sheets,
+            banded,
         })
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::build`] would make and build of `parts`, where `on` says,
     /// for [`Self::adopt`]. `None` when it's built.
     pub(crate) fn warm(&self, parts: VfxParts, on: BuildOn) -> Option<Step<WarmedVfx>> {
-        let sprites = parts.sprites.then(|| self.warm_sprites(parts.mask, parts.sheets, on)).flatten();
+        let sprites = parts.sprites.then(|| self.warm_sprites(parts.sprite_parts(), on)).flatten();
         let meshes =
             parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, parts.mask, on)).flatten();
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
@@ -1305,14 +1409,14 @@ impl Vfx {
         }))
     }
 
-    fn warm_sprites(&self, mask: bool, sheets: bool, on: BuildOn) -> Option<Step<WarmedSprites>> {
+    fn warm_sprites(&self, parts: SpriteParts, on: BuildOn) -> Option<Step<WarmedSprites>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.holds(mask, sheets) {
+            if gpu.pipelines.holds(parts) {
                 return None;
             }
             let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, mask, sheets, on);
+                pipelines.build_missing(&builder, parts, on);
                 WarmedSprites::Pipelines(pipelines)
             }));
         }
@@ -1321,7 +1425,7 @@ impl Vfx {
             let (builder, layouts) = maker.builder();
             let module = shaders::module(&maker.device, Program::Vfx, sources);
             let mut pipelines = SpritePipelines::new(module);
-            pipelines.build_missing(&builder, mask, sheets, on);
+            pipelines.build_missing(&builder, parts, on);
             WarmedSprites::Made(Box::new(VfxGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
         }))
     }
@@ -1411,6 +1515,7 @@ impl Vfx {
         self.stats.color_draws = 0;
         self.stats.textured_sprites = 0;
         self.stats.sheets_as_shapes = 0;
+        self.stats.banded_sprites = 0;
         self.stats.pixels = 0;
         self.frame_atlas = None;
         self.screen_share = 0.0;
@@ -1433,6 +1538,7 @@ impl Vfx {
             distortion: !frame.distortions.is_empty() && bends,
             mask,
             sheets: frame_atlas(&frame.sprites, atlases).is_some(),
+            banded: frame.sprites.iter().any(|sprite| sprite.light == VfxLight::Banded),
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
         self.frame_atlas = frame_atlas(&drawn.sprites, &self.atlases);
@@ -1499,11 +1605,12 @@ impl Vfx {
         self.order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let (atlases, frame_atlas) = (&self.atlases, self.frame_atlas);
         let atlas = frame_atlas.and_then(|id| atlases.get(id));
-        let (mut textured, mut as_shapes) = (0, 0);
+        let (mut textured, mut as_shapes, mut banded) = (0, 0, 0);
         self.sprites.extend(self.order.iter().filter_map(|&(_, index)| {
             let sprite = &sprites[index as usize];
             let (packed, painted) = GpuVfxSprite::new(sprite)?.painted(sprite.sheet, atlas);
             textured += u32::from(painted);
+            banded += u32::from(sprite.light == VfxLight::Banded);
             let elsewhere = sprite.sheet.is_some_and(|frame| {
                 Some(frame.atlas) != frame_atlas
                     && atlases.get(frame.atlas).is_some_and(|a| a.holds(frame.layer))
@@ -1513,6 +1620,7 @@ impl Vfx {
         }));
         self.stats.textured_sprites = textured;
         self.stats.sheets_as_shapes = as_shapes;
+        self.stats.banded_sprites = banded;
         if as_shapes > 0 && !self.told_sheets_as_shapes {
             self.told_sheets_as_shapes = true;
             tracing::debug!(
@@ -1566,11 +1674,21 @@ impl Vfx {
             .and_then(|id| self.atlases.get(id))
             .map(|atlas| &atlas.view);
         let device = &self.device;
+        let banded = self.stats.banded_sprites > 0;
         let sprites = self.gpu.as_mut().filter(|_| instances > 0).and_then(|gpu| {
-            let sheets = atlas.filter(|_| gpu.pipelines.sheet_color.is_some());
+            let built = &gpu.pipelines;
+            let sheets = atlas.filter(|_| built.sheet_color.is_some());
+            // A frame with a banded sprite draws through the banded variant, once it's built; a pipeline without
+            // bands draws it lit.
             let (color, mask) = match sheets {
-                Some(_) => (gpu.pipelines.sheet_color.as_ref()?, gpu.pipelines.sheet_mask.as_ref()),
-                None => (gpu.pipelines.color.as_ref()?, gpu.pipelines.mask.as_ref()),
+                Some(_) => (
+                    built.sheet_banded_color.as_ref().filter(|_| banded).or(built.sheet_color.as_ref())?,
+                    built.sheet_mask.as_ref(),
+                ),
+                None => (
+                    built.banded_color.as_ref().filter(|_| banded).or(built.color.as_ref())?,
+                    built.mask.as_ref(),
+                ),
             };
             let uniforms = GpuVfxUniforms {
                 target_size: [
@@ -1680,6 +1798,8 @@ impl Vfx {
             let built = &gpu.pipelines;
             let (color, mask) = (built.color.is_some(), built.mask.is_some());
             let (sheet_color, sheet_mask) = (built.sheet_color.is_some(), built.sheet_mask.is_some());
+            let (banded_color, sheet_banded_color) =
+                (built.banded_color.is_some(), built.sheet_banded_color.is_some());
             move |sources: &ShaderSources| {
                 let module = shaders::module(&builder.device, Program::Vfx, sources);
                 SpritePipelines {
@@ -1687,6 +1807,8 @@ impl Vfx {
                     mask: mask.then(|| builder.mask(&module)),
                     sheet_color: sheet_color.then(|| builder.sheet_color(&module)),
                     sheet_mask: sheet_mask.then(|| builder.sheet_mask(&module)),
+                    banded_color: banded_color.then(|| builder.banded_color(&module)),
+                    sheet_banded_color: sheet_banded_color.then(|| builder.sheet_banded_color(&module)),
                     module,
                 }
             }

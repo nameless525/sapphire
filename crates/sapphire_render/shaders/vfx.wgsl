@@ -16,6 +16,12 @@ override VFX_AFTER_RESOLVE: bool = false;
 // nothing here reads the atlas, and the program is the plain one's.
 override VFX_SHEETS: bool = false;
 
+// `vfx::BANDED_CONSTANT` (M6 N5): the banded variant, which draws a frame with banded light in it, its banded quads'
+// key light in hard steps by how far each point faces the light, with a rim where the light is behind them, and the
+// rest as the pipeline without it does. Off, the vertex stage writes what it always has, and no fragment entry point
+// the other pipelines use reads anything of it.
+override VFX_BANDED: bool = false;
+
 // `GpuVfxSprite::flags`: the shape's layer in the low byte, then whether it's lit.
 const VFX_LAYER_MASK: u32 = 255u;
 const VFX_LIT: u32 = 256u;
@@ -24,6 +30,20 @@ const VFX_LIT: u32 = 256u;
 const VFX_SHEET: u32 = 512u;
 const VFX_COVERAGE_IN_ALPHA: u32 = 1024u;
 const VFX_SHEET_LAYER_SHIFT: u32 = 16u;
+// Banded light (M6 N5): the flags' bit, which the banded variant's vertex stage also sets in the varyings' `layer` of
+// such a sprite (never a ribbon's, whose `layer` has every low bit set), so its fragment stage knows it.
+const VFX_BANDED_FLAG: u32 = 2048u;
+// The key light falls in this many bands, each edge a pixel wide: the sheets' rule, for light.
+const VFX_LIGHT_BANDS: f32 = 3.0;
+// How much of the key light a banded quad takes at its brightest band: the lit quads' share over the bands' mean,
+// two thirds across a ball half lit, so a banded puff is about as bright on the whole as a lit one.
+const VFX_BANDED_KEY: f32 = 0.675;
+// The rim: of the key light behind a banded quad, how much lights the edge of its coverage, which is where it
+// covers less than this; and from how far behind the light starts to show it to where it shows whole, as the cosine
+// between the light and the way from the camera.
+const VFX_RIM: f32 = 1.5;
+const VFX_RIM_EDGE: f32 = 0.4;
+const VFX_RIM_BEHIND: vec2<f32> = vec2<f32>(0.0, 0.5);
 // A sheet's grey shows in this many bands of its color, each edge a pixel wide: the stepped read of drawn
 // effects, not a soft ramp.
 const VFX_SHEET_BANDS: f32 = 3.0;
@@ -168,7 +188,38 @@ fn vfx_sprite_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
     if VFX_SHEETS && (sprite.flags & VFX_SHEET) != 0u {
         out.layer = sprite.flags;
     }
+    if VFX_BANDED && (sprite.flags & VFX_BANDED_FLAG) != 0u {
+        vfx_banded_vertex(&out, sprite, world);
+    }
     return out;
+}
+
+// A banded sprite's light (M6 N5), in place of a lit one's: its color the ambient's alone, its `core` (which a sprite
+// otherwise leaves dark) the key light's whole share, which the fragment stage bands, and its `cross_section` (a
+// ribbon's alone otherwise) the direction toward the light in the quad's own frame: x across it, y along it, z
+// toward the camera, the axes the vertex stage placed its corners by.
+fn vfx_banded_vertex(out: ptr<function, VfxVaryings>, sprite: VfxSprite, world: vec3<f32>) {
+    let v = view.view_from_world;
+    let right = vec3<f32>(v[0].x, v[1].x, v[2].x);
+    let up = vec3<f32>(v[0].y, v[1].y, v[2].y);
+    var across: vec3<f32>;
+    var along: vec3<f32>;
+    if all(sprite.axis == vec3<f32>(0.0)) {
+        let c = cos(sprite.rotation);
+        let s = sin(sprite.rotation);
+        across = right * c + up * s;
+        along = up * c - right * s;
+    } else {
+        along = safe_normalize(sprite.axis);
+        across = safe_normalize(cross(along, view.position.xyz - sprite.position));
+    }
+    let toward = safe_normalize(view.position.xyz - sprite.position);
+    let light = frame.sun_direction.xyz;
+    (*out).cross_section = vec3<f32>(dot(light, across), dot(light, along), dot(light, toward));
+    let ambient = sprite.color * ambient_light(vec3<f32>(0.0, 0.5, 0.0));
+    let key = sprite.color * frame.sun_radiance.rgb * VFX_BANDED_KEY;
+    vfx_fogged(out, world, ambient, key, sprite.additive);
+    (*out).layer |= VFX_BANDED_FLAG;
 }
 
 fn vfx_ribbon_vertex(index: u32, corner: vec2<f32>) -> VfxVaryings {
@@ -306,6 +357,65 @@ fn vfx_sheet_or_shape(in: VfxVaryings, fade: f32) -> vec4<f32> {
 fn fs_vfx_sheet(in: VfxVaryings) -> @location(0) vec4<f32> {
     let drawn = vfx_sheet_or_shape(in, vfx_scene_fade(in));
     let light = drawn.x * in.color.rgb + drawn.y * in.core.rgb + drawn.z * in.air.rgb;
+    return vec4<f32>(light * drawn.w, drawn.z * drawn.w * in.core.a);
+}
+
+// Whether the banded variant's quad takes banded light (M6 N5): a sprite its vertex stage marked, never a ribbon's
+// stretch.
+fn vfx_is_banded(in: VfxVaryings) -> bool {
+    return in.layer != VFX_RIBBON && (in.layer & VFX_BANDED_FLAG) != 0u;
+}
+
+// The quad as the pipelines without bands see it: the banded mark taken off its layer.
+fn vfx_unbanded(in: VfxVaryings) -> VfxVaryings {
+    var plain = in;
+    plain.layer = select(in.layer, in.layer & ~VFX_BANDED_FLAG, vfx_is_banded(in));
+    return plain;
+}
+
+// A banded quad's light at this pixel (M6 N5), as shares of its key light: x where it's lit, y its rim. It reads as
+// a ball facing the camera, its normal from the quad's coordinates, and takes the key light in `VFX_LIGHT_BANDS` hard
+// steps of how far that faces the light (half of N·L, plus a half: a puff scatters light round its shadowed side),
+// each edge a pixel wide, so its terminator is a painted line across it. With the light behind it, the edge of its
+// `coverage` is lit too: a band, a pixel wide at its inner edge, where coverage is under `VFX_RIM_EDGE`. 0 for any
+// other quad. Read for every quad of the variant, so its derivatives stay in uniform control flow.
+fn vfx_bands(in: VfxVaryings, coverage: f32) -> vec2<f32> {
+    let p = in.uv * 2.0 - 1.0;
+    let on_ball = p / max(length(p), 1.0);
+    let normal = vec3<f32>(on_ball, sqrt(saturate(1.0 - dot(on_ball, on_ball))));
+    let facing = dot(normal, in.cross_section) * 0.5 + 0.5;
+    let aa = max(fwidth(facing), 1e-4);
+    var tone = 1.0;
+    for (var band = 1.0; band < VFX_LIGHT_BANDS; band += 1.0) {
+        tone += smoothstep(band / VFX_LIGHT_BANDS - aa, band / VFX_LIGHT_BANDS + aa, facing);
+    }
+    let behind = smoothstep(VFX_RIM_BEHIND.x, VFX_RIM_BEHIND.y, -in.cross_section.z);
+    let edge_aa = max(fwidth(coverage), 1.0 / 255.0);
+    let edge = 1.0 - smoothstep(VFX_RIM_EDGE - edge_aa, VFX_RIM_EDGE + edge_aa, coverage);
+    let banded = select(0.0, 1.0, vfx_is_banded(in));
+    return vec2<f32>(tone / VFX_LIGHT_BANDS, behind * edge * VFX_RIM) * banded;
+}
+
+// `fs_vfx` for a frame with banded light (M6 N5): a banded quad's ambient, its key light in bands over its shape, and
+// its rim over its coverage; any other quad as `fs_vfx` draws it.
+@fragment
+fn fs_vfx_banded(in: VfxVaryings) -> @location(0) vec4<f32> {
+    let shape = vfx_shape(vfx_unbanded(in), dpdx(in.uv), dpdy(in.uv));
+    let bands = vfx_bands(in, shape.coverage);
+    let opacity = in.color.a * vfx_scene_fade(in);
+    let key = shape.glow * bands.x + shape.coverage * bands.y;
+    let light = shape.glow * in.color.rgb + shape.band * in.core.rgb + key * in.core.rgb + shape.coverage * in.air.rgb;
+    return vec4<f32>(light * opacity, shape.coverage * opacity * in.core.a);
+}
+
+// `fs_vfx_sheet` for a frame with painted sheets and banded light (M6 N5): a banded painted quad's sheet in its bands
+// of grey, lit in bands of the key light.
+@fragment
+fn fs_vfx_sheet_banded(in: VfxVaryings) -> @location(0) vec4<f32> {
+    let drawn = vfx_sheet_or_shape(vfx_unbanded(in), vfx_scene_fade(in));
+    let bands = vfx_bands(in, drawn.z);
+    let key = drawn.x * bands.x + drawn.z * bands.y;
+    let light = drawn.x * in.color.rgb + drawn.y * in.core.rgb + key * in.core.rgb + drawn.z * in.air.rgb;
     return vec4<f32>(light * drawn.w, drawn.z * drawn.w * in.core.a);
 }
 

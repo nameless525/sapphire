@@ -59,6 +59,9 @@ pub enum PipelineFamily {
     /// Painted sheets (M6 N4b): the sprites' textured variant and its mask, built only for a load whose effects
     /// name sheets.
     EffectSheets,
+    /// Banded light (M6 N5): the sprites' banded colour pipelines, beside the plain one and the textured one, built
+    /// only for a load whose effects take banded light.
+    EffectBands,
     Sky,
     /// The water surface (M6 W3b): its surface and underside, built only for a load with water.
     Water,
@@ -90,6 +93,7 @@ impl PipelineFamily {
             Self::Decals => "decals",
             Self::Distortion => "distortion",
             Self::EffectSheets => "effect-sheets",
+            Self::EffectBands => "effect-bands",
             Self::Sky => "sky",
             Self::Water => "water",
             Self::Ui => "ui",
@@ -212,6 +216,9 @@ pub struct PipelineInventory {
     /// Its effects show painted sheets (M6 N4b, `EffectLibrary::has_sheets`): the sprites' textured variant and its
     /// mask, so a load whose effects name none builds neither.
     pub effect_sheets: bool,
+    /// Its effects take banded light (M6 N5, `EffectLibrary::has_banded`): the sprites' banded colour pipeline, and
+    /// the textured variant's with [`Self::effect_sheets`], so a load whose effects take none builds none of them.
+    pub effect_bands: bool,
     /// It deforms meshes, with skinning or morphs.
     pub skinning: bool,
     /// It draws an interface: atlas quads and glyph pages go through the one pipeline this builds.
@@ -261,8 +268,8 @@ pub struct PipelineInventory {
 
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
-    /// `effect-sheets`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient`, `precipitation` and `terrain`
-    /// as a miss names them, and `fades`, `wet` and `debug`.
+    /// `effect-sheets`, `effect-bands`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`, `ambient`, `precipitation`
+    /// and `terrain` as a miss names them, and `fades`, `wet` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -272,6 +279,7 @@ impl PipelineInventory {
             (PipelineFamily::Decals.name(), self.decals),
             (PipelineFamily::Distortion.name(), self.distortion),
             (PipelineFamily::EffectSheets.name(), self.effect_sheets),
+            (PipelineFamily::EffectBands.name(), self.effect_bands),
             (PipelineFamily::Skinning.name(), self.skinning),
             (PipelineFamily::Ui.name(), self.ui),
             (PipelineFamily::Inset.name(), self.insets),
@@ -300,6 +308,7 @@ impl PipelineInventory {
             "decals" => self.decals = false,
             "distortion" => self.distortion = false,
             "effect-sheets" => self.effect_sheets = false,
+            "effect-bands" => self.effect_bands = false,
             "skinning" => self.skinning = false,
             "ui" => self.ui = false,
             "inset" => self.insets = false,
@@ -334,6 +343,7 @@ impl PipelineInventory {
             decals,
             distortion,
             effect_sheets,
+            effect_bands,
             skinning,
             ui,
             insets,
@@ -356,6 +366,7 @@ impl PipelineInventory {
         self.decals |= decals;
         self.distortion |= distortion;
         self.effect_sheets |= effect_sheets;
+        self.effect_bands |= effect_bands;
         self.skinning |= skinning;
         self.ui |= ui;
         self.insets |= insets;

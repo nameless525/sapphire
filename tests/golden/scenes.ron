@@ -2271,6 +2271,34 @@
                        "--capture-frames", "16", "--capture-step", "1", "--vfx", "sheets"],
                 ci_seconds: (lavapipe: 14.8, warp: 35.8),
             ),
+            // Banded light (M6 N5): the dust's puffs, grown so they read, at golden hour, the sun low in front of the
+            // camera on the left: each takes the key light in three painted bands across it by how far it faces the
+            // sun, its terminator a hard line, and with the sun behind it a rim on its edge; on each tier, since the
+            // phones draw them in the main pass with no soft fade.
+            (
+                name: "vfx-banded-dust-desktop-high",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+            ),
+            (
+                name: "vfx-banded-dust-desktop-low",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+            ),
+            (
+                name: "vfx-banded-dust-mobile-high",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+            ),
+            (
+                name: "vfx-banded-dust-mobile-low",
+                ticks: 40,
+                args: ["--shadow-cache", "turns", "--lods", "off", "--look-dev", "hero", "--time-of-day", "18", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "16", "--capture-step", "1", "--vfx", "banded-dust"],
+            ),
             // A fight's hits as the cue table fires them (M2 E3), from G3's recording, landing on the
             // look-dev character until fighters are drawn: a medium hit two ticks in, which a spark and a
             // little aberration carry; a guard breaking, in ink, with the ring opening round it; the last

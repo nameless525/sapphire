@@ -239,6 +239,7 @@ mod tests {
             lod_errors: Vec::new(),
             placement: Placement::default(),
             slots: Vec::new(),
+            proxy: None,
             bounds,
             palette_reach: Vec::new(),
             joint_sets: Default::default(),

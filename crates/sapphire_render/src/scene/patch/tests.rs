@@ -41,6 +41,7 @@ fn record(streams: MeshStreams, lods: Vec<Vec<SubmeshDraw>>, foliage: Option<u32
         joint_sets: Default::default(),
         morph_reach: Vec::new(),
         foliage,
+        proxy: None,
     }
 }
 

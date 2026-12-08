@@ -61,6 +61,10 @@ pub enum MeshError {
     MissingMaterial { lod: usize, submesh: usize, material: u32 },
     #[error("LOD {lod} index {index} at position {position} is outside its {vertex_count}-vertex prefix")]
     OutsideLodPrefix { lod: usize, position: usize, index: u32, vertex_count: u32 },
+    #[error(
+        "the canopy proxy's triangles aren't whole, run past the indices, name a missing material or leave the coarsest LOD's prefix"
+    )]
+    Proxy,
     #[error("the skin has {0} joints or binds; u16 indices address at most 65 536")]
     TooManyJoints(usize),
     #[error("skin bind {bind} follows missing joint {joint}")]
@@ -109,6 +113,7 @@ impl ArchivedMesh {
             }
         }
         self.validate_lods(vertex_count)?;
+        self.validate_proxy()?;
         if let Some(skin) = self.skin.as_ref() {
             skin.validate(vertex_count)?;
         }
@@ -157,6 +162,25 @@ impl ArchivedMesh {
             previous = Some((found, error));
         }
         Ok(())
+    }
+
+    /// The canopy proxy, if any: whole triangles within the indices, an existing material, and every
+    /// index in the coarsest LOD's prefix, which every level reads. After [`Self::validate_lods`].
+    fn validate_proxy(&self) -> Result<(), MeshError> {
+        let Some(proxy) = self.proxy.as_ref() else { return Ok(()) };
+        let (first, count) = (proxy.first_index.to_native() as usize, proxy.index_count.to_native() as usize);
+        let prefix = self.lods.last().map_or(0, |lod| lod.vertex_count.to_native());
+        let whole = first.is_multiple_of(3) && count.is_multiple_of(3) && count > 0;
+        let end = first.checked_add(count).filter(|&end| end <= self.indices.len());
+        let material = (proxy.material.to_native() as usize) < self.materials.len();
+        match end {
+            Some(end)
+                if whole && material && self.indices[first..end].iter().all(|i| i.to_native() < prefix) =>
+            {
+                Ok(())
+            }
+            _ => Err(MeshError::Proxy),
+        }
     }
 
     fn validate_morphs(&self, vertex_count: usize) -> Result<(), MeshError> {

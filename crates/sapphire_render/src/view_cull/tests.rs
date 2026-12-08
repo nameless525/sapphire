@@ -158,6 +158,7 @@ fn record(foliage: bool, deformed: bool) -> MeshRecord {
         lod_errors: vec![0.0],
         placement: Placement::default(),
         slots: Vec::new(),
+        proxy: None,
         bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
         palette_reach: Vec::new(),
         joint_sets: Default::default(),

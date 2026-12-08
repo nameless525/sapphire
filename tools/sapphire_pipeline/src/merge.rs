@@ -1299,6 +1299,17 @@ pub fn merge_mesh(
             lod.submeshes.push(sapphire_assets::mesh::Submesh { first_index, index_count, material: new });
         }
     }
+    // A canopy proxy (M6 G3) follows its slot, after every level.
+    if let Some(proxy) = &mut mesh.proxy {
+        let range = proxy.first_index as usize..(proxy.first_index + proxy.index_count) as usize;
+        let first_index = indices.len() as u32;
+        indices.extend_from_slice(&mesh.indices[range]);
+        *proxy = sapphire_assets::mesh::Submesh {
+            first_index,
+            index_count: proxy.index_count,
+            material: map.new[proxy.material as usize],
+        };
+    }
     debug_assert_eq!(indices.len(), mesh.indices.len(), "a merge moves ranges, never triangles");
     mesh.indices = indices;
     let old = std::mem::take(&mut mesh.materials);

@@ -32,6 +32,7 @@ fn mesh(streams: MeshStreams, submeshes: Vec<SubmeshDraw>) -> MeshRecord {
         lod_errors: vec![0.0],
         placement: Placement::default(),
         slots: Vec::new(),
+        proxy: None,
         bounds: Sphere { center: Vec3::ZERO, radius: 1.0 },
         palette_reach: Vec::new(),
         joint_sets: Default::default(),

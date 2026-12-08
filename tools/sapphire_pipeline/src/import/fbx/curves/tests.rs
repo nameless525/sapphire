@@ -922,4 +922,4 @@ fn an_fbx_mesh_imports_to_one_set_of_bits() {
     assert_eq!(hasher.finalize().to_hex().as_str(), FBX_MESHES);
 }
 
-const FBX_MESHES: &str = "45ea98f44b80948f44de2e1e913ead2c97c3c3582a6b12b5c9b8e09ae2f1c1ca";
+const FBX_MESHES: &str = "f16b505a1d6f700b72dc2f7930e194f005a04d53de495c5f63c025103cef97ce";

@@ -1337,6 +1337,7 @@ mod tests {
             lod_errors: Vec::new(),
             placement: Placement::default(),
             slots: Vec::new(),
+            proxy: None,
             bounds: Sphere::around([[-0.5; 3], [0.5; 3]]),
             palette_reach: Vec::new(),
             joint_sets: Default::default(),

@@ -245,7 +245,7 @@ impl MeshRecord {
         match part {
             INDICES => {
                 let from = self.placement.indices.0;
-                for submesh in self.lods.iter_mut().flatten() {
+                for submesh in self.lods.iter_mut().flatten().chain(&mut self.proxy) {
                     submesh.first_index = submesh.first_index - from + start;
                 }
                 self.placement.indices.0 = start;
@@ -316,6 +316,7 @@ mod tests {
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
             foliage: (placement.foliage.1 > 0).then_some(placement.foliage.0),
+            proxy: Some(SubmeshDraw { first_index: first + 6, index_count: 3, material }),
         }
     }
 
@@ -348,6 +349,7 @@ mod tests {
         assert_eq!(plant.foliage, Some(7));
         let firsts: Vec<u32> = plant.lods.iter().flatten().map(|submesh| submesh.first_index).collect();
         assert_eq!(firsts, [7, 10, 13], "every LOD's submeshes, as they lay");
+        assert_eq!(plant.proxy.map(|proxy| proxy.first_index), Some(13), "and a canopy proxy's (M6 G3)");
         assert_eq!(plant.range(1), None, "a unorm16 mesh has nothing in the f32 slab");
         assert_eq!(plant.range(DEFORMABLE), None);
 

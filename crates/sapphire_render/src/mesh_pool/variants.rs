@@ -148,6 +148,19 @@ fn derive(base: &MeshRecord, choices: &[SlotChoice]) -> MeshRecord {
     for slot in &mut record.slots {
         slot.submesh = slot.submesh.and_then(|at| places.get(usize::from(at)).copied().flatten());
     }
+    // A tree's canopy proxy (M6 G3) stands in for its leaves' slot, the one whose material it was cooked
+    // with: gone when that slot is hidden, drawn with its choice (its wind response) when it is swapped.
+    record.proxy = base.proxy.and_then(|mut proxy| {
+        let slot = base.slots.iter().position(|slot| slot.material == proxy.material);
+        match slot.and_then(|slot| choices.get(slot)) {
+            Some(SlotChoice::Hidden) => None,
+            Some(&SlotChoice::Material(material)) => {
+                proxy.material = material;
+                Some(proxy)
+            }
+            Some(SlotChoice::Base) | None => Some(proxy),
+        }
+    });
     record
 }
 
@@ -205,6 +218,7 @@ mod tests {
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
             foliage: None,
+            proxy: None,
         }
     }
 
@@ -236,5 +250,19 @@ mod tests {
         assert_eq!(lod0, [material(0), material(1)]);
         let places: Vec<_> = variant.slots.iter().map(|slot| slot.submesh).collect();
         assert_eq!(places, [Some(0), Some(1), None]);
+    }
+
+    /// M6 G3: a canopy proxy follows its leaves' slot, the one whose material it draws with.
+    #[test]
+    fn a_canopy_proxy_follows_its_slot_s_choice() {
+        let proxy = SubmeshDraw { first_index: 24, index_count: 3, material: material(1) };
+        let base = MeshRecord { proxy: Some(proxy), ..base() };
+        let kept = derive(&base, &[SlotChoice::Hidden, SlotChoice::Base, SlotChoice::Base]);
+        assert_eq!(kept.proxy, Some(proxy), "another slot hidden");
+        let hidden = derive(&base, &[SlotChoice::Base, SlotChoice::Hidden, SlotChoice::Base]);
+        assert_eq!(hidden.proxy, None, "its slot hidden");
+        let other = material(7);
+        let swapped = derive(&base, &[SlotChoice::Base, SlotChoice::Material(other), SlotChoice::Base]);
+        assert_eq!(swapped.proxy, Some(SubmeshDraw { material: other, ..proxy }), "its slot's material");
     }
 }

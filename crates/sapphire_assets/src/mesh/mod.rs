@@ -70,6 +70,15 @@
 //!   switching late. It never decreases along the chain. The mobile cook's LOD0 can itself be
 //!   simplified (spec §5.27), so its error can be nonzero.
 //!
+//! # Shadow proxies (M6 G3)
+//!
+//! A tree cooked with foliage levels may carry [`Mesh::proxy`]: a closed hull round each clump
+//! of its leaf cards, a few dozen opaque triangles where the cards are thousands, alpha-tested.
+//! The shadow views draw it in place of the cut-out submeshes at every level, so a canopy casts
+//! a soft painted blob rather than every card's alpha test; the wood casts as itself. The main
+//! view and the prepass never draw it. Its vertices carry the foliage stream as the cards' do,
+//! with no flutter, so it sways and bends with the crown.
+//!
 //! # Skins and morph targets
 //!
 //! A skinned mesh's positions and normals are in bind space; [`Skin`] names the skeleton asset
@@ -135,10 +144,15 @@ pub struct Mesh {
     /// Identity of the imported geometry before LOD generation and vertex reordering.
     /// Set by the cooker for source meshes. Procedural meshes have no authored identity.
     pub authored_geometry: Option<[u8; 32]>,
+    /// A tree's canopy proxy (M6 G3, see [Shadow proxies](self#shadow-proxies)): closed low hulls
+    /// round its leaf clumps, which the shadow views may draw opaque in place of every level's
+    /// alpha-tested submeshes. Its triangles lie in the coarsest LOD's prefix; its material is the
+    /// leaves', whose wind it moves by.
+    pub proxy: Option<Submesh>,
 }
 
 impl Versioned for Mesh {
-    /// 17: embedded materials of `Material::VERSION` 13 (M6 K4's per-region control values, which
+    /// 18: an optional canopy proxy ([`Mesh::proxy`], M6 G3). 17: embedded materials of `Material::VERSION` 13 (M6 K4's per-region control values, which
     /// every anime character block carries). 16: embedded materials of `Material::VERSION` 12 (M5
     /// L11's see-through regions, glass and
     /// dissolve, which every anime character block carries). 15: meshes carry an optional
@@ -163,14 +177,14 @@ impl Versioned for Mesh {
     /// from alpha to G, whose byte holds [`VertexFlags`] now. 3 added material slots (M1 A3); 2
     /// embedded M0's fixed 64-byte material parameters; 1 was M0's flat `SPMS` layout of 48-byte
     /// float vertices.
-    const VERSION: u32 = 17;
+    const VERSION: u32 = 18;
 }
 
 // Meshes embed generated materials, so a new material block layout or packing is a new mesh
 // format too, unless it can't change a block an importer generates (`Material::VERSION` 13; 14, M6 W3b's water
 // family, 15, M6 W13a's terrain family, 16, M6 H1a's water waves, and 17, M6 W13b's terrain look, change none).
 const _: () = assert!(
-    Mesh::VERSION == 17 && Material::VERSION == 17,
+    Mesh::VERSION == 18 && Material::VERSION == 17,
     "Material::VERSION changed: bump Mesh::VERSION with it, then update this pair"
 );
 
@@ -565,6 +579,7 @@ impl Mesh {
             morph_targets: Vec::new(),
             morph_deltas: Vec::new(),
             authored_geometry: None,
+            proxy: None,
         }
     }
 

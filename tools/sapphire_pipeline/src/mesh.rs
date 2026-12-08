@@ -12,8 +12,8 @@ use sapphire_assets::AssetId;
 use sapphire_assets::material::{AnimeCharacterMaterial, Material, MaterialDocument, MaterialError};
 use sapphire_assets::mesh::{
     Bounds, FloatPosition, FoliageVertex, Influences, Lod, MAX_INFLUENCES, MaterialSlot, Mesh, MorphDelta,
-    MorphTarget, PositionFormat, QuantizedPosition, Skin, SkinBind, SlotMaterial, Vertex, VertexInfluence,
-    VertexStreams, quantize_weights,
+    MorphTarget, PositionFormat, QuantizedPosition, Skin, SkinBind, SlotMaterial, Submesh, Vertex,
+    VertexInfluence, VertexStreams, quantize_weights,
 };
 use sapphire_assets::skeleton::{Joint, Skeleton};
 use sapphire_assets::texture::Swizzle;
@@ -36,6 +36,10 @@ pub struct ImportedMesh {
     /// Per vertex, the foliage stream's data, once the foliage bake ran (M1 W6,
     /// [`bake::foliage`](crate::bake::foliage)); empty for other meshes.
     pub foliage: Vec<FoliageVertex>,
+    /// A tree's canopy proxy ([`Mesh::proxy`](sapphire_assets::mesh::Mesh::proxy)), once the
+    /// foliage bake built one with its levels (M6 G3): a range of [`Self::indices`] after every
+    /// level's.
+    pub proxy: Option<Submesh>,
 }
 
 /// A material slot as imported: the source's name for it, and the anime character material
@@ -297,6 +301,7 @@ impl ImportedMesh {
         let streams = VertexStreams::pack(&self.vertices, format);
         Ok(Mesh {
             authored_geometry: None,
+            proxy: self.proxy,
             streams: if self.foliage.is_empty() { streams } else { streams.with_foliage(&self.foliage) },
             indices: self.indices.clone(),
             lods: self.lods.clone(),

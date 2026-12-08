@@ -215,6 +215,9 @@ pub(crate) struct MeshRecord {
     /// A static mesh's foliage stream (M1 W6): its first element in the pool's foliage buffer,
     /// if it has one.
     pub foliage: Option<u32>,
+    /// A tree's canopy proxy (M6 G3, `Mesh::proxy`), which the foliage field's cascades may draw
+    /// in place of its cut-out submeshes at every level.
+    pub proxy: Option<SubmeshDraw>,
 }
 
 /// A mesh's material slot.
@@ -327,6 +330,7 @@ impl MeshRecord {
             joint_sets: Default::default(),
             morph_reach: Vec::new(),
             foliage: None,
+            proxy: None,
         }
     }
 
@@ -881,6 +885,11 @@ impl MeshPool {
             joint_sets: crate::skinning::JointSets::of_mesh(mesh, &lod_vertices),
             morph_reach: crate::bounds::morph_reach(mesh),
             foliage: (foliage_len > 0).then_some(first_foliage),
+            proxy: mesh.proxy.as_ref().map(|proxy| SubmeshDraw {
+                first_index: first_index + proxy.first_index.to_native(),
+                index_count: proxy.index_count.to_native(),
+                material: materials[proxy.material.to_native() as usize],
+            }),
         };
         // What a skinned or morphed mesh's levels allow (M5 D5): where each switch falls.
         if matches!(record.streams, MeshStreams::Deformable(_)) {

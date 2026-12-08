@@ -700,9 +700,9 @@ const GROUPS: [&str; 23] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5), stateless particles (M6 N8b), rain on surfaces (M6 W7) and wet characters (M6 W9),
 /// the storm sky's (M6 Y4), the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far world's
-/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), a zone's terrain's (M6 W13a) and the fog's volumes
-/// (M6 V2).
-pub(crate) static COUNT_ROWS: [CountRow; 244] = [
+/// (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a), its trees' casters (M6 G3), a zone's terrain's
+/// (M6 W13a) and the fog's volumes (M6 V2).
+pub(crate) static COUNT_ROWS: [CountRow; 246] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1082,6 +1082,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 244] = [
         u64::from(c.foliage_field.caster_draws_over_cap)
     }),
     row(FOLIAGE_FIELD, "field cull microseconds", |c| c.foliage_field.cull_time.as_micros() as u64),
+    // M6 G3: the cascades' plants cast through their kind's canopy proxy, and those cast with their leaf cards.
+    row(FOLIAGE_FIELD, "field plants cast as proxies", |c| u64::from(c.foliage_field.proxy_casters)),
+    row(FOLIAGE_FIELD, "field plants cast as cards", |c| u64::from(c.foliage_field.card_casters)),
     // A zone's terrain (M6 W13a): the main view's patches by level (a quarter counting as a patch), the shadow
     // cascades' at their coarser levels, and its pages resident and uploaded: `bench/probes.ron`'s `terrain`. Its
     // draws are in the passes' rows (one a view, one a cascade that casts it); its quadtree's walks are the CPU

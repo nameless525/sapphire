@@ -21,6 +21,10 @@
 //!   (`--foliage-field off`): the same plants by either path, for the bench's two arms. Each
 //!   stands at its field instance's packed yaw and scale, so both arms place them alike; grass's
 //!   kind casts no shadow in the field.
+//! - **The proxies' stand** (`--foliage proxies`, M6 G3) is the field's stand with its trees cooked
+//!   with levels and a canopy proxy (`tree_levels.glb`, the same tree), seen from 30 m off the big
+//!   tree, a little from above, so the courtyard shows their shadows as the cascades draw them:
+//!   proxies where the tier casts them, cards with `--tree-proxies off`.
 //!
 //! [`Content::foliage`]: crate::content::Content::foliage
 
@@ -37,6 +41,8 @@ use crate::orbit::OrbitCamera;
 pub(crate) const TREE: AssetId = AssetId::from_text("2feef8a7-6b16-4c41-ae6d-44b73cdabb44");
 pub(crate) const BUSH: AssetId = AssetId::from_text("a24406d9-3d40-4468-b165-d8eaa06d10bf");
 pub(crate) const GRASS: AssetId = AssetId::from_text("14d8adcb-6683-4cdd-babd-a3433d3dac33");
+/// The tree cooked with levels and a canopy proxy (M6 G3).
+pub(crate) const TREE_LEVELS: AssetId = AssetId::from_text("b06d6054-811b-4bcb-b585-028c1b892d11");
 
 /// The breeze `--foliage` blows unless `--wind` says otherwise: the town's ([`crate::lookdev`]), across
 /// the courtyard, slightly toward the camera, at the strength the materials are authored at, gusting a little.
@@ -54,6 +60,15 @@ pub enum FoliageView {
     /// The grove's plants and a bed of grass, through the foliage field (M6 G2a), seen as the
     /// grove is.
     Field,
+    /// The field's stand with its trees' levels and canopy proxies (M6 G3), from 30 m off.
+    Proxies,
+}
+
+impl FoliageView {
+    /// Whether the view stands the field's stand (in the field where the tier draws one).
+    pub fn is_stand(self) -> bool {
+        matches!(self, Self::Field | Self::Proxies)
+    }
 }
 
 impl FoliageView {
@@ -64,6 +79,7 @@ impl FoliageView {
             "backlit" => Some(Self::Backlit),
             "ground" => Some(Self::Ground),
             "field" => Some(Self::Field),
+            "proxies" => Some(Self::Proxies),
             _ => None,
         }
     }
@@ -276,8 +292,14 @@ pub(crate) fn camera(view: FoliageView, toward_light: Vec3) -> OrbitCamera {
             camera.look_from(0.6, 0.18);
             camera
         }
+        // 30 m from the big tree's crown, from the grove's side and a little above, the courtyard
+        // and its shadows in view.
+        FoliageView::Proxies => OrbitCamera::shot(BIG_TREE + CROWN, 0.25, 0.32, PROXIES_DISTANCE, 0.75),
     }
 }
+
+/// How far the proxies' view stands from the big tree's crown: where the row's FLIP bound is read.
+pub const PROXIES_DISTANCE: f32 = 30.0;
 
 #[cfg(test)]
 mod tests {
@@ -290,6 +312,7 @@ mod tests {
             ("backlit", FoliageView::Backlit),
             ("ground", FoliageView::Ground),
             ("field", FoliageView::Field),
+            ("proxies", FoliageView::Proxies),
         ] {
             assert_eq!(FoliageView::from_name(name), Some(view));
         }

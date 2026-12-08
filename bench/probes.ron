@@ -1749,6 +1749,28 @@
                 rows: ["gpu frame", "gpu upscale", "gpu post"],
                 settles: ["W17"],
             ),
+            // G3: field trees casting their canopy proxies against their cards, on the sandbox's proxies stand
+            // (`--foliage proxies`: the field's stand with its two trees cooked with levels and a proxy, seen from 30 m
+            // off the big tree). `proxies` is the tiers' (every tier casts them); `cards` (`--tree-proxies off`, `dev`
+            // builds alone) casts every leaf card's alpha test, as before G3. The kill line (G3's row: proxies save
+            // under 0.2 ms of Desktop-High's shadow pass) reads `gpu shadows` on Desktop-High. A plain bench of the stand
+            // logs no count rows (they're a fight's or a walk's): `field plants cast as proxies` and `as cards` say
+            // which arm cast what in `nature-forest`'s walk, which joins with the same two arms once G2b places its
+            // forest in the field.
+            (
+                name: "tree-proxies",
+                about: "field trees casting their canopy proxies into the cascades against their leaf cards",
+                args: ["--foliage", "proxies", "--time-of-day", "13", "--no-hot-reload", "--live-link", "off"],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Gpu],
+                variants: [
+                    (name: "proxies", args: []),
+                    (name: "cards", args: ["--tree-proxies", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows"],
+                settles: ["G3"],
+            ),
         ],
     ),
 )

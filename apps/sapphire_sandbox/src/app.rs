@@ -1743,11 +1743,12 @@ pub(crate) fn create_renderer(
         let fog_cards = ((options.environment || options.in_town()) && !options.fog_off)
             .then(|| content.fog_cards(&mut renderer, gpu))
             .transpose()?;
-        let mut foliage = options.foliage.map(|_| content.foliage(&mut renderer, gpu)).transpose()?;
+        let mut foliage =
+            options.foliage.map(|view| content.foliage(&mut renderer, gpu, view)).transpose()?;
         // The field's stand goes into the foliage field where the tier draws one (M6 G2a), and is
         // spawned as entities where it doesn't (`--foliage-field off`).
         if let Some(meshes) = foliage.as_mut()
-            && options.foliage == Some(FoliageView::Field)
+            && options.foliage.is_some_and(FoliageView::is_stand)
             && renderer.settings().foliage_field.enabled
         {
             foliage::place_stand(&mut renderer, meshes)

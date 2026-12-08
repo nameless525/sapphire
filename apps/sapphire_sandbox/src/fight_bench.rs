@@ -1742,6 +1742,7 @@ mod tests {
                                 || arg.starts_with("--temporal-upscaler")
                                 || arg == "metal-fx"
                                 || arg == "--ripples"
+                                || arg.starts_with("--tree-proxies")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

@@ -32,7 +32,8 @@
 //! ([`Content::courtyard`]), and, where frames draw fog, its fog cards
 //! ([`environment::FOG_CARDS`]), whose sidecars bind their slots to fog card materials, which
 //! name the mist map ([`Content::fog_cards`]). With `--foliage` it loads the foliage samples, a
-//! tree, a bush and a patch of grass ([`foliage::TREE`], [`foliage::BUSH`], [`foliage::GRASS`]),
+//! tree, a bush and a patch of grass ([`foliage::TREE`], [`foliage::BUSH`], [`foliage::GRASS`]; the tree
+//! again with levels and a canopy proxy, [`foliage::TREE_LEVELS`]),
 //! whose slots their sidecars bind to foliage materials, which name the cards' maps
 //! ([`Content::foliage`]). With `--probes` it loads the arcade ([`environment::ARCADE`]) and the
 //! courtyard's ambient probe grid ([`environment::PROBES`], M1 W5), which the renderer holds one
@@ -148,7 +149,7 @@ use crate::environment;
 #[cfg(feature = "samples")]
 use crate::faces::FaceLayout;
 #[cfg(feature = "samples")]
-use crate::foliage::{self, FoliageMeshes};
+use crate::foliage::{self, FoliageMeshes, FoliageView};
 #[cfg(feature = "samples")]
 use crate::layers;
 use crate::lookdev::{self, Plant, TownMeshes};
@@ -2511,17 +2512,23 @@ impl Content {
             .map(|id| self.gpu.meshes.get(&id).expect("a ready mesh was uploaded here").object.handle))
     }
 
-    /// Loads until the foliage samples are on `renderer`, with their foliage materials and the
-    /// cards' maps, and returns their meshes: the load screen of `--foliage`. They stay loaded
-    /// from then on.
+    /// Loads until the foliage samples `view` draws are on `renderer`, with their foliage materials
+    /// and the cards' maps, and returns their meshes: the load screen of `--foliage`. They stay
+    /// loaded from then on. [`FoliageView::Proxies`] draws the tree cooked with levels and a canopy
+    /// proxy (M6 G3) in the tree's place, and no other view loads it.
     #[cfg(feature = "samples")]
     pub fn foliage(
         &mut self,
         renderer: &mut Renderer,
         gpu: &GpuContext,
+        view: FoliageView,
     ) -> Result<FoliageMeshes, AppInitError> {
+        let tree = match view {
+            FoliageView::Proxies => foliage::TREE_LEVELS,
+            _ => foliage::TREE,
+        };
         // Asking again tries plants that failed before, as the character does.
-        let plants = [foliage::TREE, foliage::BUSH, foliage::GRASS];
+        let plants = [tree, foliage::BUSH, foliage::GRASS];
         let handles = plants
             .into_iter()
             .map(|id| self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg))
@@ -2537,7 +2544,7 @@ impl Content {
         loaded.map_err(|error| AppInitError::msg(format!("the foliage didn't load: {error}")))?;
         let mesh = |id| self.gpu.meshes.get(&id).expect("a ready mesh was uploaded here").object.handle;
         Ok(FoliageMeshes {
-            tree: mesh(foliage::TREE),
+            tree: mesh(tree),
             bush: mesh(foliage::BUSH),
             grass: mesh(foliage::GRASS),
             in_field: false,

@@ -543,7 +543,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
         }
         if let Some(view) = options.foliage {
-            scene.spawn_foliage(view, content.foliage(renderer, gpu)?);
+            scene.spawn_foliage(view, content.foliage(renderer, gpu, view)?);
         }
         if options.probes {
             let arcade = content.probes(renderer, gpu)?;

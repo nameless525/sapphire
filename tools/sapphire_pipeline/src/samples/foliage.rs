@@ -6,6 +6,9 @@
 //! - **`tree.glb`**: a trunk and five branches (`Bark`), and six clumps of leaf cards around the
 //!   branches' tips and the crown (`Leaves`). Its sidecar bakes foliage with `Hull(count: 6)`, so
 //!   the canopy lights as one soft volume over its clumps, the wood's normals left as modeled.
+//! - **`tree_levels.glb`** (M6 G3): the same tree, whose sidecar also builds three levels (half,
+//!   a quarter and an eighth of its cards, grown to keep the crown's coverage, the wood simplified
+//!   with them) and a canopy proxy over its six clumps: the sandbox's `--foliage proxies`.
 //! - **`bush.glb`**: a dome of leaf cards (`Leaves`), baked with `Sphere`.
 //! - **`grass.glb`**: a round patch of grass cards (`Blades`) 4 m across, thinning and shortening
 //!   toward its edge so patches blend into the ground and each other, each card two rows of quads
@@ -18,7 +21,8 @@
 //!   card's foot, tapering to their tips.
 //!
 //! Every plant's origin is its root, as the foliage bake and the wind expect. Their sidecars turn
-//! LODs off: simplification would merge cards (card-thinning LODs and impostors come later). The
+//! simplified LODs off, since simplification would merge cards; `tree_levels.glb`'s levels thin
+//! cards instead (M6 G3), and impostors come later (W16). The
 //! golden scenes `foliage-*` show them in the courtyard.
 
 use std::f32::consts::{PI, TAU};
@@ -41,6 +45,7 @@ use crate::gltf_writer::{Geometry, GltfWriter};
 pub const DIR: &str = "foliage";
 /// File names, in [`DIR`].
 pub const TREE_FILE_NAME: &str = "tree.glb";
+pub const TREE_LEVELS_FILE_NAME: &str = "tree_levels.glb";
 pub const BUSH_FILE_NAME: &str = "bush.glb";
 pub const GRASS_FILE_NAME: &str = "grass.glb";
 pub const BARK_MATERIAL_FILE_NAME: &str = "bark.material.ron";
@@ -53,6 +58,7 @@ pub const GRASS_COLOR_FILE_NAME: &str = "grass.png";
 /// The assets' IDs, which their committed sidecars (`content/samples/foliage/*.meta`) give them:
 /// materials name their maps by ID, and the plants' sidecars bind their slots to the materials.
 pub const TREE_ID: AssetId = AssetId::from_text("2feef8a7-6b16-4c41-ae6d-44b73cdabb44");
+pub const TREE_LEVELS_ID: AssetId = AssetId::from_text("b06d6054-811b-4bcb-b585-028c1b892d11");
 pub const BUSH_ID: AssetId = AssetId::from_text("a24406d9-3d40-4468-b165-d8eaa06d10bf");
 pub const GRASS_ID: AssetId = AssetId::from_text("14d8adcb-6683-4cdd-babd-a3433d3dac33");
 pub const BARK_MATERIAL_ID: AssetId = AssetId::from_text("9404bc18-2769-461b-8289-5e7dad9448ae");
@@ -75,6 +81,7 @@ pub fn files() -> Vec<Output> {
     let path = |name: &str| format!("{DIR}/{name}");
     vec![
         Output::plain(path(TREE_FILE_NAME), tree_glb),
+        Output::plain(path(TREE_LEVELS_FILE_NAME), tree_glb),
         Output::plain(path(BUSH_FILE_NAME), bush_glb),
         Output::plain(path(GRASS_FILE_NAME), grass_glb),
         Output::plain(path(BARK_MATERIAL_FILE_NAME), || document(&bark_material())),
@@ -575,6 +582,7 @@ mod tests {
     fn sidecars_bake_foliage_and_bind_the_materials() {
         let ids = [
             (TREE_FILE_NAME, TREE_ID),
+            (TREE_LEVELS_FILE_NAME, TREE_LEVELS_ID),
             (BUSH_FILE_NAME, BUSH_ID),
             (GRASS_FILE_NAME, GRASS_ID),
             (BARK_MATERIAL_FILE_NAME, BARK_MATERIAL_ID),
@@ -587,8 +595,9 @@ mod tests {
         for (file, id) in ids {
             assert_eq!(sidecar(file).id, id, "{file}");
         }
-        let plants: [(&str, Slots, NormalTransfer, &[&str]); 3] = [
+        let plants: [(&str, Slots, NormalTransfer, &[&str]); 4] = [
             (TREE_FILE_NAME, &TREE_SLOTS, NormalTransfer::Hull { count: 6 }, &["Leaves"]),
+            (TREE_LEVELS_FILE_NAME, &TREE_SLOTS, NormalTransfer::Hull { count: 6 }, &["Leaves"]),
             (BUSH_FILE_NAME, &BUSH_SLOTS, NormalTransfer::Sphere, &["Leaves"]),
             (GRASS_FILE_NAME, &GRASS_SLOTS, NormalTransfer::Up, &["Blades"]),
         ];
@@ -602,14 +611,17 @@ mod tests {
             let foliage = settings.foliage.as_ref().expect("a foliage bake");
             assert_eq!(foliage.normals, normals, "{file}");
             assert_eq!(foliage.slots, leaf_slots, "{file}");
-            // No LODs: simplification would merge cards.
+            // No simplified LODs, which would merge cards: the levelled tree's are its foliage bake's.
             let cooked = crate::cook::cook_mesh(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/samples").join(DIR).join(file),
                 &settings,
                 crate::cook::Cook::Desktop,
             )
             .expect("cooks");
-            assert_eq!(cooked.lods.len(), 1, "{file}");
+            assert!(settings.lods.levels().is_empty(), "{file}");
+            let levelled = file == TREE_LEVELS_FILE_NAME;
+            assert_eq!(cooked.lods.len(), if levelled { 4 } else { 1 }, "{file}");
+            assert_eq!(cooked.proxy.is_some(), levelled, "{file}");
             assert_eq!(cooked.streams.foliage.len(), cooked.streams.len(), "{file}: a foliage stream");
         }
         for (_, bytes) in made(files()).expect("files") {

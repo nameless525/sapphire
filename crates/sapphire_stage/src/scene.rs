@@ -1608,8 +1608,8 @@ impl Scene {
     pub fn spawn_foliage(&mut self, view: FoliageView, meshes: FoliageMeshes) {
         let world = self.ecs.world_mut();
         let places: Vec<(Plant, Mat4)> = match view {
-            FoliageView::Field if meshes.in_field => Vec::new(),
-            FoliageView::Field => {
+            _ if view.is_stand() && meshes.in_field => Vec::new(),
+            _ if view.is_stand() => {
                 foliage::stand().into_iter().map(|(plant, look)| (plant, look.world_from_object())).collect()
             }
             _ => foliage::placements().collect(),

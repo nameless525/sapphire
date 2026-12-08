@@ -116,6 +116,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --far-proxies on|off           Far cells drawn as their proxies past 64 m, or never (the tier's)
   --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
+  --tree-proxies on|off          Field trees cast their canopy proxies (the tier's), or their cards
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
@@ -478,7 +479,7 @@ pub(crate) struct Options {
     /// `--environment`: place the character in the courtyard, the environment shader's test
     /// scene.
     pub environment: bool,
-    /// `--foliage grove|backlit|ground|field`: plant the foliage samples in the courtyard (which it
+    /// `--foliage grove|backlit|ground|field|proxies`: plant the foliage samples in the courtyard (which it
     /// implies) and show them so (M1 W6).
     pub foliage: Option<FoliageView>,
     /// `--wind <strength>`: the wind's strength, 0 (calm) to 4, instead of `--foliage`'s breeze
@@ -815,6 +816,10 @@ pub(crate) struct Options {
     /// land), with no terrain on the renderer (`meshes`):
     /// the measure m6-plan's W13 row asks for first (M6 W13a, `sapphire_stage::ZoneGround`).
     pub terrain: ZoneGround,
+    /// `--tree-proxies on|off` (`dev` builds): whether a field kind with a canopy proxy casts it in the cascades
+    /// in its leaves' place (M6 G3, `FieldSettings::proxies`), the `tree-proxies` probe's two arms. `None`, the
+    /// default, is the tier's (on).
+    pub tree_proxies: Option<bool>,
     /// `--effect-sheets on|off` (`dev` builds): `on` lays the placeholder map
     /// (`sapphire_stage::vfx::PLACEHOLDER_SHEETS`) over the library `--cues` fires (M6 N4b), so the fight's sparks
     /// and dust show N4a's painted sheets through their atlas in place of their shapes, with nothing else changed:
@@ -1438,6 +1443,7 @@ impl Options {
             },
             foliage_field: FieldSettings {
                 enabled: self.foliage_field.unwrap_or(tier.foliage_field.enabled),
+                proxies: self.tree_proxies.unwrap_or(tier.foliage_field.proxies),
                 ..tier.foliage_field
             },
             rain_surfaces: RainSurfaceSettings {
@@ -1721,7 +1727,7 @@ impl Options {
                 "--foliage" => {
                     let raw = value("--foliage")?;
                     options.foliage = Some(FoliageView::from_name(&raw).ok_or_else(|| {
-                        format!("--foliage expects grove, backlit, ground or field, got {raw:?}")
+                        format!("--foliage expects grove, backlit, ground, field or proxies, got {raw:?}")
                     })?);
                     // The plants stand in the courtyard.
                     options.environment = true;
@@ -2622,6 +2628,19 @@ impl Options {
                         "meshes" => ZoneGround::Meshes,
                         other => return Err(format!("{name} expects draw or meshes, got {other:?}")),
                     };
+                }
+                "--tree-proxies" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices trees' canopy proxies against their cards in the shadows, which only \
+                             `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.tree_proxies = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
                 }
                 "--capsule-bins" => {
                     options.capsule_bins = Some(match value("--capsule-bins")?.as_str() {
@@ -6217,13 +6236,13 @@ mod tests {
     /// M6 B6: each `--measure-*` flag (and P2's `--hull-shadow`, P3's `--character-cleanups`, F6's
     /// `--resolve-outputs`, F4's `--character-prepass`, E1's `--effects-view-test`, P7's `--half-precision`, W17a's
     /// `--temporal-upscaler`, W17b's `--upscaler metal-fx`, E3's `--probe-cell-classes` and `--measure-probe-paths`,
-    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, J7b's `--far-proxies`,
-    /// N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes` and W7's
-    /// `--ripples`) sets its one switch in a dev build, the default is the shipping pixel, and a build without `dev`
-    /// refuses them all.
+    /// J6b's `--draw-list`, G2a's `--foliage-field`, W13a's `--terrain`, E4's `--probe-show`, G3's `--tree-proxies`,
+    /// J7b's `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's
+    /// `--fog-volumes` and W7's `--ripples`) sets its one switch in a dev build, the default is the shipping pixel,
+    /// and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 33] = [
+        let flags: [&[&str]; 34] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6251,6 +6270,7 @@ mod tests {
             &["--far-proxies", "on"],
             &["--foliage-field", "off"],
             &["--terrain", "meshes"],
+            &["--tree-proxies", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
             &[
@@ -6287,6 +6307,7 @@ mod tests {
                 && plain.far_proxies.is_none()
                 && plain.foliage_field.is_none()
                 && plain.terrain == ZoneGround::Terrain
+                && plain.tree_proxies.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
@@ -6324,6 +6345,7 @@ mod tests {
                 + usize::from(options.far_proxies.is_some())
                 + usize::from(options.foliage_field.is_some())
                 + usize::from(options.terrain != ZoneGround::Terrain)
+                + usize::from(options.tree_proxies.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)

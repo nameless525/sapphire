@@ -1,0 +1,27 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "b06d6054-811b-4bcb-b585-028c1b892d11",
+        importer: Gltf((
+            lods: (
+                levels: [],
+            ),
+            materials: {
+                "Bark": "9404bc18-2769-461b-8289-5e7dad9448ae",
+                "Leaves": "5fe64bfd-c3bd-4e5a-917c-5c552c7fa63b",
+            },
+            foliage: (
+                normals: Hull(count: 6),
+                slots: ["Leaves"],
+                blend: 0.8,
+                levels: [
+                    (cards: 0.5, wood: 0.5),
+                    (cards: 0.25, wood: 0.3),
+                    (cards: 0.125, wood: 0.15),
+                ],
+                proxy: true,
+            ),
+        )),
+    ),
+)

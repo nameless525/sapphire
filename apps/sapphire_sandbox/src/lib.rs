@@ -183,11 +183,12 @@
 //!   (rolling ground, boulders, a colonnade, a wall and paper lanterns in environment materials;
 //!   M1 W4), seen from farther back, with fog cards (mist across the valley, haze among the
 //!   pillars; M1 W3) unless `--fog off`.
-//! - `--foliage grove|backlit|ground|field`: plant two trees, three bushes and patches of grass in the
+//! - `--foliage grove|backlit|ground|field|proxies`: plant two trees, three bushes and patches of grass in the
 //!   courtyard (implying `--environment`), drawn by the foliage shader in a breeze (M1 W6), and
 //!   show the grove whole, the big tree against the key light (light through its leaves), or the
 //!   grass and a bush up close; `field` adds a bed of grass and places them all in the foliage field
-//!   (M6 G2a), seen as the grove is.
+//!   (M6 G2a), seen as the grove is; `proxies` stands the same with its trees cooked with levels and a canopy
+//!   proxy (M6 G3), seen from 30 m off, their shadows as the cascades draw them.
 //! - `--wind <0..4>`: the wind's strength instead of `--foliage`'s breeze of 1; 0 is calm.
 //! - `--wind-volumes <0..8>`: that many of the wind field's local volumes (draughts, vortices and
 //!   bursts over the grove, M6 Y1), as many as the tier's CPU takes; the GPU loops over as many
@@ -710,6 +711,9 @@
 //!   renderer (`meshes`): the measure m6-plan's W13 row asks for first (`bench/probes.ron`'s `terrain`). The nature
 //!   zone's stand-ins are its cell meshes, 8 squares a side on `ci` and 16 on `budget`, coarser than the terrain's
 //!   finest level; see the row's As built.
+//! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
+//!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
+//!   probe's two arms.
 //!
 //! The character triangles by pass (`main character triangles` and the rest) are count rows in every build.
 //!

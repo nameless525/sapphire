@@ -543,7 +543,15 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             }
         }
         if let Some(view) = options.foliage {
-            scene.spawn_foliage(view, content.foliage(renderer, gpu, view)?);
+            let mut meshes = content.foliage(renderer, gpu, view)?;
+            // The field's stand goes into the foliage field where the tier draws one, as in a window
+            // (M6 G2a; found by G3, whose proxies only the field casts).
+            if view.is_stand() && renderer.settings().foliage_field.enabled {
+                sapphire_stage::foliage::place_stand(renderer, &mut meshes).map_err(|error| {
+                    AppInitError::msg(format!("the field's stand wasn't placed: {error}"))
+                })?;
+            }
+            scene.spawn_foliage(view, meshes);
         }
         if options.probes {
             let arcade = content.probes(renderer, gpu)?;

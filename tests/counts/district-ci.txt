@@ -1619,10 +1619,10 @@ nature-desktop-high-dusk | characters thinned | not exercised
 nature-desktop-high-dusk | clearance parts solved | not exercised
 nature-desktop-high-dusk | clearance solves | not exercised
 nature-desktop-high-dusk | clearance whole solves | not exercised
-nature-desktop-high-dusk | culled by a pass | p50 3950 p95 5240 worst 6087 total 4474533
+nature-desktop-high-dusk | culled by a pass | p50 3950 p95 5240 worst 6087 total 4474378
 nature-desktop-high-dusk | culled by distance | not exercised
 nature-desktop-high-dusk | culled by size | not exercised
-nature-desktop-high-dusk | culled by view | p50 1736 p95 1914 worst 1980 total 1752262
+nature-desktop-high-dusk | culled by view | p50 1736 p95 1914 worst 1980 total 1752200
 nature-desktop-high-dusk | culled past outline cutoff | not exercised
 nature-desktop-high-dusk | draw calls | p50 935 p95 1055 worst 1141 total 963879
 nature-desktop-high-dusk | draw instances | p50 6662 p95 7259 worst 7485 total 7568845
@@ -1677,7 +1677,7 @@ nature-desktop-high-dusk | main triangles past 128 m | p50 97193 p95 127702 wors
 nature-desktop-high-dusk | main triangles past 32 m | p50 130977 p95 161085 worst 167924 total 149515311
 nature-desktop-high-dusk | main triangles past 64 m | p50 121200 p95 151815 worst 163252 total 140040810
 nature-desktop-high-dusk | median run | p50 3 p95 4 worst 4 total 3154
-nature-desktop-high-dusk | mesh draws considered | p50 6530 p95 8270 worst 9645 total 7397960
+nature-desktop-high-dusk | mesh draws considered | p50 6530 p95 8270 worst 9645 total 7397743
 nature-desktop-high-dusk | mesh pool capacity | p50 6291504 p95 6291504 worst 6291504 total 7172314560
 nature-desktop-high-dusk | mesh pool floor | p50 6291504 p95 6291504 worst 6291504 total 7172314560
 nature-desktop-high-dusk | moving shadow casters | not exercised
@@ -1719,7 +1719,7 @@ nature-desktop-high-dusk | received map slots | not exercised
 nature-desktop-high-dusk | received slots traded | not exercised
 nature-desktop-high-dusk | run instances | p50 122 p95 659 worst 831 total 247471
 nature-desktop-high-dusk | runs | p50 19 p95 42 worst 52 total 25365
-nature-desktop-high-dusk | scene instances | p50 1032 p95 1214 worst 1258 total 1141570
+nature-desktop-high-dusk | scene instances | p50 1032 p95 1214 worst 1258 total 1141543
 nature-desktop-high-dusk | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 38356440
 nature-desktop-high-dusk | scene prepass draws | p50 419 p95 473 worst 494 total 425921
 nature-desktop-high-dusk | scene prepass draws in cells past 64 m | p50 297 p95 338 worst 362 total 293458

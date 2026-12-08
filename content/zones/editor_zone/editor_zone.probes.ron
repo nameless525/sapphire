@@ -1,0 +1,25 @@
+(
+    type: "sapphire::pipeline::ProbeGridDocument",
+    version: 1,
+    data: (
+        bounds: (min: (-24.0, -1.0, -24.0), max: (24.0, 6.0, 24.0)),
+        spacing: (
+            desktop: 3.0,
+            mobile: 6.0,
+        ),
+        visibility: (
+            desktop: L2,
+            mobile: L1,
+        ),
+        rays: (
+            desktop: 128,
+            mobile: 64,
+        ),
+        surfel_rays: 32,
+        surfel_spacing: 1.0,
+        bounces: 2,
+        bounce_strength: 1.0,
+        timeline: DefaultDay,
+        meshes: [(mesh: "be568eb8-097e-8e35-a038-2ee5793de8d4", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: "1b0e9c82-b488-833f-9c7c-8f16b6f99d47", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: "34ff7ee7-21b6-8d57-b3c7-df206c973373", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: "ee49e5fb-70b6-8d28-84da-780a266be0f4", translation: (0.0, 0.0, 0.0), yaw: 0.0)],
+    ),
+)

@@ -1,7 +1,8 @@
 //! A zone from nothing (M6 T21, exit test 9): `walks/zone_from_nothing.commands.ron` run headless in a scratch
 //! repository holding only the proving ground's prefabs makes every document of `content/zones/editor_zone/`
-//! and the scenario `editor-zone`, byte for byte as they're committed, writes nothing else but the recording it
-//! keeps, and undo takes the zone back to its blank's bytes and then to no file at all. Its cook is a stand-in
+//! (its probe grid too, M6 T21b) and the scenario `editor-zone`, byte for byte as they're committed, writes nothing
+//! else but the recording it keeps, and undo takes the zone and its grid back to their blanks' bytes and then to no
+//! file at all. Its cook is a stand-in
 //! that cooks nothing and its game a stand-in that answers the live link and writes a recording as it quits, so
 //! it needs no pipeline, sandbox or GPU; the run on the real ones is docs/m6-exit-run.md's "Exit test 9".
 //!
@@ -31,7 +32,7 @@ use sapphire_editor::{Editor, Options};
 use sapphire_gameplay::replay::{ARCHITECTURE, ChecksumFile, Player, Replay, SCENARIOS, checksums_file_name};
 use sapphire_livelink::protocol::{DeviceStatus, PackOutcome, ReplyBody};
 use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push};
-use sapphire_zone::ZoneDocument;
+use sapphire_zone::{ProbeGridDocument, ZoneDocument};
 
 /// Says the stand-in game is wanted: `<link address file> <folder>`.
 const STAND_IN: &str = "SAPPHIRE_EDITOR_ZONE_STAND_IN_GAME";
@@ -223,7 +224,7 @@ fn kind_of(path: &Path) -> Option<Kind> {
 }
 
 /// The script, run headless from nothing, makes the committed documents byte for byte and nothing else but its
-/// recording; undo takes the zone back to its blank's bytes, and once that's saved, to no file.
+/// recording; undo takes the zone and its probe grid back to their blanks' bytes, and once that's saved, to no file.
 #[test]
 fn the_script_makes_the_committed_zone_from_nothing() {
     let scratch = Scratch::with_prefabs_and_script("whole");
@@ -252,8 +253,8 @@ fn the_script_makes_the_committed_zone_from_nothing() {
     }
     assert_eq!(fs::read(scratch.0.join(KEPT)).expect("the kept recording"), RECORDING);
     let kinds: Vec<Kind> = made.iter().filter_map(|path| kind_of(path)).collect();
-    assert_eq!(made.len(), 8, "four documents and their sidecars: {made:?}");
-    for kind in [Kind::Colliders, Kind::Encounter, Kind::Zone, Kind::Scenario] {
+    assert_eq!(made.len(), 10, "five documents and their sidecars: {made:?}");
+    for kind in [Kind::Colliders, Kind::Encounter, Kind::Zone, Kind::ProbeGrid, Kind::Scenario] {
         assert!(kinds.contains(&kind), "a {kind:?}: {made:?}");
     }
 
@@ -311,8 +312,41 @@ fn the_script_makes_the_committed_zone_from_nothing() {
         assert!(count >= 1, "{what}");
     }
     assert_eq!(zone_made.encounters.len(), 1, "an encounter");
-    // T21b: the probe grid, which the script's marked step will make; until then the zone has none.
-    assert_eq!(zone_made.probes, None, "no probe grid before T21b");
+    // Its probe grid (M6 T21b): the zone names it by its sidecar's ID, and it sees the zone's cells, each a placement
+    // stands in (the prefabs cook only into them), at the origin, every placement inside its box. That it cooks to a
+    // `.sprobe` is the real cook's to show (docs/m6-exit-run.md, "Exit test 9").
+    let grid_path = folder.join("editor_zone.probes.ron");
+    let grid_id =
+        sapphire_document::identity::read_id(&sapphire_document::identity::sidecar_path(&grid_path))
+            .expect("the grid's sidecar");
+    assert_eq!(zone_made.probes, Some(grid_id), "the zone names its probe grid");
+    let grid: ProbeGridDocument =
+        sapphire_serialize::from_ron(&read("editor_zone.probes.ron")).expect("the probe grid reads");
+    let zone_id = sapphire_document::identity::read_id(&sapphire_document::identity::sidecar_path(
+        &folder.join("editor_zone.zone.ron"),
+    ))
+    .expect("the zone's sidecar");
+    let mut cells: Vec<_> = zone_made
+        .placements
+        .iter()
+        .map(|placement| zone_made.grid.cell_of(placement.at))
+        .map(|cell| zone_id.sub_asset(&format!("cell/{}/{}", cell.x, cell.z)))
+        .collect();
+    cells.sort();
+    cells.dedup();
+    let mut seen: Vec<_> = grid.meshes.iter().map(|placed| placed.mesh).collect();
+    seen.sort();
+    assert_eq!(seen, cells, "the grid sees every cell a prefab stands in, once");
+    assert!(
+        grid.meshes.iter().all(|placed| placed.translation == [0.0; 3] && placed.yaw == 0.0),
+        "at the origin"
+    );
+    for at in zone_made.placements.iter().map(|placement| placement.at) {
+        assert!(
+            (0..3).all(|axis| (grid.bounds.min[axis]..grid.bounds.max[axis]).contains(&at[axis])),
+            "{at:?}"
+        );
+    }
 
     // Undo can't take the colliders' making back while the zone names them: they stay.
     let colliders_path = folder.join("editor_zone.colliders.ron");
@@ -328,6 +362,20 @@ fn the_script_makes_the_committed_zone_from_nothing() {
     assert!(refused.contains("editor_zone.zone.ron names editor_zone.colliders.ron"), "{refused}");
     assert!(colliders_path.exists() && folder.join("editor_zone.colliders.ron.meta").exists(), "they stay");
 
+    // Undo, on the probe grid: back to its blank's bytes, its making kept while the zone names it.
+    editor.run(Command::Open(grid_path.clone())).expect("opens");
+    let grid_blank = Kind::ProbeGrid.blank().expect("a blank grid");
+    let mut steps = 0;
+    while editor.current().expect("the grid").text() != grid_blank {
+        editor.run(Command::Undo).expect("undoes");
+        steps += 1;
+        assert!(steps <= 5, "never got back to the blank");
+    }
+    assert_eq!(steps, 2, "its box and its meshes");
+    let refused = editor.run(Command::Undo).expect_err("the zone names it");
+    assert!(refused.contains("editor_zone.zone.ron names editor_zone.probes.ron"), "{refused}");
+    editor.run(Command::Save).expect("saved");
+
     // Undo, on the zone: back to its blank's bytes, then saved, then gone with its sidecar.
     let zone = scratch.0.join(ZONE_FOLDER).join("editor_zone.zone.ron");
     editor.run(Command::Open(zone.clone())).expect("opens");
@@ -338,7 +386,7 @@ fn the_script_makes_the_committed_zone_from_nothing() {
         steps += 1;
         assert!(steps <= 40, "never got back to the blank");
     }
-    assert_eq!(steps, 29, "nine fields set and twenty placed");
+    assert_eq!(steps, 30, "ten fields set and twenty placed");
     editor.run(Command::Save).expect("saved");
     editor.finish_cooks();
     assert_eq!(fs::read_to_string(&zone).expect("the zone"), blank, "the empty zone's bytes");
@@ -346,6 +394,13 @@ fn the_script_makes_the_committed_zone_from_nothing() {
     assert!(!zone.exists(), "deleted");
     assert!(!scratch.0.join(ZONE_FOLDER).join("editor_zone.zone.ron.meta").exists(), "its sidecar too");
     assert!(scratch.0.join(ZONE_FOLDER).join("editor_zone.colliders.ron").exists(), "the rest stays");
+
+    // With nothing naming it, the grid's making is taken back too.
+    editor.run(Command::Open(grid_path.clone())).expect("opens");
+    assert_eq!(fs::read_to_string(&grid_path).expect("the grid"), grid_blank, "the empty grid's bytes");
+    editor.run(Command::Undo).expect("undoes the making");
+    assert!(!grid_path.exists(), "deleted");
+    assert!(!folder.join("editor_zone.probes.ron.meta").exists(), "its sidecar too");
 }
 
 /// `New` refuses a path a file is at, a name that isn't its kind's and an ID that's taken, each writing nothing;

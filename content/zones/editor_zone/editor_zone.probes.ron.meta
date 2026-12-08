@@ -1,0 +1,8 @@
+(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "88ce2682-5b7d-4045-8bc3-fcb7b52955fb",
+        importer: ProbeGrid(()),
+    ),
+)

@@ -2,7 +2,7 @@
 // `editor-zone` made in the editor from no file at all, then played in the game. It makes the colliders, the
 // encounter and the zone with `NewAs` (a blank of each kind, with a fixed ID, so a second run writes the same
 // bytes), fills them in, places 20 prefabs of the proving ground's kit (each landing on the colliders' top, on the
-// grid), saves everything (a save asks for a cook), makes the scenario that binds them, plays it in the game with
+// grid), makes the zone's probe grid over them (M6 T21b), saves everything (a save asks for a cook), makes the scenario that binds them, plays it in the game with
 // the `into-the-yard` inputs recorded, stops the game, keeping the recording at `target/editor_zone/play.sreplay`,
 // and saves again. Paths are from this script's folder. Run with `--run`, never a window:
 // docs/m6-exit-run.md "Exit test 9" says how, and `tests/zone_from_nothing.rs` runs it with a stand-in cook and
@@ -34,8 +34,8 @@
         SetProperty(path: "exits", value: "[(name: \"back_to_start\", to: \"9caac2cb-ccd0-4212-8cec-2fc442b35724\", arrive: \"player_start\", prefetch: false)]"),
         SetProperty(path: "lights", value: "[(id: \"light-0\", position: (4.0, 2.5, 6.0), color: (1.0, 0.72, 0.42), intensity: 6.0, range: 8.0, shape: Point, at_night: true, backdrop: false), (id: \"light-1\", position: (14.0, 3.0, 14.0), color: (1.0, 0.9, 0.8), intensity: 4.0, range: 10.0, shape: Point, at_night: false, backdrop: false)]"),
         SetProperty(path: "reflections", value: "[(name: \"yard\", position: (8.0, 1.6, 8.0), parallax: (min: (-16.0, 0.0, -16.0), max: (24.0, 12.0, 24.0)))]"),
-        // T21b: the probe grid's step goes here, once the editor can make and bake one; until then `probes` stays
-        // `None` and the zone is lit by its reflection probe and the day's ambient.
+        // Its probe grid, made below once the prefabs it sees stand where they land.
+        SetProperty(path: "probes", value: "Some(\"88ce2682-5b7d-4045-8bc3-fcb7b52955fb\")"),
 
         // Twenty prefabs, each dropped straight down onto the ground on a half-metre grid, clear of the way
         // `into-the-yard` walks (from the start along +Z, then along +X into the yard).
@@ -60,6 +60,16 @@
         PlaceAtAs(prefab: "940102ca-a2d8-419f-b3ab-cd504a73068f", from: (4.0, 10.0, 18.5), toward: (0.0, -1.0, 0.0), id: "placement-17"),
         PlaceAtAs(prefab: "940102ca-a2d8-419f-b3ab-cd504a73068f", from: (18.0, 10.0, 18.0), toward: (0.0, -1.0, 0.0), id: "placement-18"),
         PlaceAtAs(prefab: "49477adb-9e84-4e61-9873-6d012ffe4088", from: (-14.0, 10.0, 16.0), toward: (0.0, -1.0, 0.0), id: "placement-19"),
+
+        // The probe grid the zone names (M6 T21b): a blank grid bakes as the shipped zones' grids do, on the zone's
+        // day (it names none, so the default day). Its box is the zone's playable space, the ground's square from
+        // below its top to over the shelters' roofs. Its meshes are what the zone draws: these prefabs cook only into
+        // the zone's cells (their sidecars say `cook: false`), so the grid sees the four cells they fill, each the
+        // zone's sub-asset `cell/<x>/<z>` (its ID the zone's ID's sub-asset ID of that name), at the origin, as the
+        // zone's reflection probe sees them. The ground is a collider, which nothing draws.
+        NewAs(kind: ProbeGrid, path: "../../../content/zones/editor_zone/editor_zone.probes.ron", id: "88ce2682-5b7d-4045-8bc3-fcb7b52955fb"),
+        SetProperty(path: "bounds", value: "(min: (-24.0, -1.0, -24.0), max: (24.0, 6.0, 24.0))"),
+        SetProperty(path: "meshes", value: "[(mesh: \"be568eb8-097e-8e35-a038-2ee5793de8d4\", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: \"1b0e9c82-b488-833f-9c7c-8f16b6f99d47\", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: \"34ff7ee7-21b6-8d57-b3c7-df206c973373\", translation: (0.0, 0.0, 0.0), yaw: 0.0), (mesh: \"ee49e5fb-70b6-8d28-84da-780a266be0f4\", translation: (0.0, 0.0, 0.0), yaw: 0.0)]"),
         SaveAll,
 
         // The scenario the game plays: the zone, its colliders and its encounter, with the cart yard's cast.

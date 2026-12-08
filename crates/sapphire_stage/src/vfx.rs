@@ -26,11 +26,15 @@
 //! behind the character through a moving noise, sparks thrown up beside it twice a second that bounce and skid
 //! on the floor, and a charge's motes spiralling into a point at the height of its hands.
 //!
+//! The `sheets` show is the duel with N4a's placeholder sheets laid on it (M6 N4b, the `sheets` module), and
+//! `banded-dust` the `dust` show with its puffs in banded light (M6 N5, the `terms` module).
+//!
 //! [`EffectAt`] is no show: one effect of any library, still at a time in front of the character (M6 T14,
 //! `preview`), what the editor's effects pane and `--effect` show on the look-dev stage.
 
 mod preview;
 mod sheets;
+mod terms;
 
 use std::time::Duration;
 
@@ -48,6 +52,7 @@ use crate::ik::IkGround;
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};
 pub use sheets::{LoadedAtlas, PLACEHOLDER_SHEETS, atlas_top, lay_placeholder_sheets};
+pub use terms::{lay_banded_dust, lay_placeholder_terms};
 
 /// Whose clock the attacker's effects run on, and the victim's.
 const ATTACKER: OwnerId = OwnerId(1);
@@ -103,10 +108,13 @@ pub enum VfxShow {
     /// library, so its sparks' flashes and streaks and its dust show N4a's placeholders, once the stage loads their
     /// atlas ([`Scene::set_vfx_sheets`](crate::scene::Scene::set_vfx_sheets)).
     Sheets,
+    /// The dust's puffs in banded light (M6 N5, [`lay_banded_dust`]): the `dust` show, each puff taking the key light
+    /// in painted bands, with a rim when the light is behind it.
+    BandedDust,
 }
 
 impl VfxShow {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Arc,
         Self::Hit,
         Self::Dust,
@@ -126,6 +134,7 @@ impl VfxShow {
         Self::Forces,
         Self::Events,
         Self::Sheets,
+        Self::BandedDust,
     ];
 
     pub fn name(self) -> &'static str {
@@ -149,6 +158,7 @@ impl VfxShow {
             Self::Forces => "forces",
             Self::Events => "events",
             Self::Sheets => "sheets",
+            Self::BandedDust => "banded-dust",
         }
     }
 
@@ -303,10 +313,18 @@ impl VfxPlayer {
     /// A player of `show` within `budget`.
     pub(crate) fn new(show: VfxShow, budget: VfxBudget) -> Self {
         let sheets = show == VfxShow::Sheets;
-        let show = if sheets { VfxShow::Duel } else { show };
+        let banded = show == VfxShow::BandedDust;
+        let show = match show {
+            VfxShow::Sheets => VfxShow::Duel,
+            VfxShow::BandedDust => VfxShow::Dust,
+            show => show,
+        };
         let mut library = EffectLibrary::default_effects();
         if sheets {
             lay_placeholder_sheets(&mut library);
+        }
+        if banded {
+            lay_banded_dust(&mut library);
         }
         let effect = |name: &str| library.find(name).expect("a shipped effect");
         let (spark, sword, dust) = (effect("hit_spark"), effect("sword_trail"), effect("dust_puff"));
@@ -328,8 +346,9 @@ impl VfxPlayer {
             | VfxShow::DistortFull
             | VfxShow::Forces
             | VfxShow::Events
-            // Played as the duel, with its sheets laid.
-            | VfxShow::Sheets => None,
+            // Played as the duel, with its sheets laid, and as the dust, banded.
+            | VfxShow::Sheets
+            | VfxShow::BandedDust => None,
         }
         .map(effect);
         let landing = matches!(
@@ -403,6 +422,11 @@ impl VfxPlayer {
     /// Whether its quads may show painted sheets: what the scene declares (M6 N4b).
     pub(crate) fn has_sheets(&self) -> bool {
         self.sheets && self.world.library().has_sheets()
+    }
+
+    /// Whether its quads may take banded light: what the scene declares (M6 N5).
+    pub(crate) fn has_banded(&self) -> bool {
+        self.world.library().has_banded()
     }
 
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
@@ -671,7 +695,8 @@ impl VfxPlayer {
             | VfxShow::DistortFull
             | VfxShow::Forces
             | VfxShow::Events
-            | VfxShow::Sheets => {}
+            | VfxShow::Sheets
+            | VfxShow::BandedDust => {}
         }
     }
 

@@ -3194,6 +3194,8 @@ impl Scene {
             decals: self.vfx.as_ref().is_some_and(VfxPlayer::has_decals) || effect.1,
             distortion: self.vfx.as_ref().is_some_and(VfxPlayer::has_distortion) || effect.2,
             effect_sheets: self.vfx.as_ref().is_some_and(VfxPlayer::has_sheets),
+            effect_bands: self.vfx.as_ref().is_some_and(VfxPlayer::has_banded)
+                || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
             sky: self.sky_material.into_iter().chain(self.zone_air.sky).collect(),
             fades: self.fade != Fade::Off || self.drive.dissolved() > 0.0,
             focus: self.focus.is_some_and(|focus| focus.drawn()),

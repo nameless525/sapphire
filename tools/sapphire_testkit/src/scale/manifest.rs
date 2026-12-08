@@ -1181,6 +1181,25 @@ mod tests {
         assert_eq!(probe.settles, ["E4"]);
     }
 
+    /// M6 N5's probe is B5's fight that ships by its exact arguments and frames on every tier (its kill line is any
+    /// tier's), the look's terms over the painted sheets (`--effect-terms on`) against the sheets alone.
+    #[test]
+    fn the_effect_terms_probe_is_the_fight_that_ships() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let (probe, ships) = (probes.run("effect-terms").unwrap(), batch.run("fight-ships").unwrap());
+        assert_eq!((&probe.args, probe.frames), (&ships.args, ships.frames));
+        assert_eq!(probe.tiers, ["desktop-high", "desktop-low", "mobile-high", "mobile-low"]);
+        let arms: Vec<(&str, Vec<&str>)> = probe
+            .variants
+            .iter()
+            .map(|variant| (variant.name.as_str(), variant.args.iter().map(String::as_str).collect()))
+            .collect();
+        let sheets = vec!["--effect-sheets", "on"];
+        let terms = vec!["--effect-sheets", "on", "--effect-terms", "on"];
+        assert_eq!(arms, [("terms", terms), ("sheets", sheets)]);
+    }
+
     /// M6 P7's probes are the batch's `party-kinds` and B5's fight that ships by their exact arguments and frames, on
     /// the two phone tiers, the shipping frame against each half-precision arm.
     #[test]

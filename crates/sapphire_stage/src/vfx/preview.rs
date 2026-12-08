@@ -223,6 +223,12 @@ impl EffectPlayer {
         }
     }
 
+    /// Whether its library has an emitter in banded light (M6 N5): what a scene declares for it beside
+    /// [`Self::declares`]' kinds, so the pane's first banded effect builds nothing on its frame.
+    pub(crate) fn has_banded(&self) -> bool {
+        self.shown.library.has_banded()
+    }
+
     fn write(&mut self) {
         self.world.write_frame(&mut self.frame, 1.0);
     }

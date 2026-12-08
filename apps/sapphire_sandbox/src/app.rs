@@ -465,6 +465,9 @@ impl App for SandboxApp {
                 // The placeholder map over the shipped library (M6 N4b), as offscreen.rs lays it.
                 let mut effects = sapphire_vfx::EffectLibrary::default_effects();
                 sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
+                if options.effect_terms {
+                    sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
+                }
                 let top = sapphire_stage::vfx::atlas_top(quality.active().id);
                 let loaded = content.load_effect_atlas(&effects, top, &mut renderer.renderer, &device.gpu)?;
                 show.fight

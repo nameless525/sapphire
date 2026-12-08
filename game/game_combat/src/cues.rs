@@ -364,6 +364,11 @@ impl CueShow {
         self.world.library().has_sheets()
     }
 
+    /// Whether its effects take banded light (M6 N5): what the fight declares, as it does sheets.
+    pub(crate) fn has_banded(&self) -> bool {
+        self.world.library().has_banded()
+    }
+
     /// Shows `sheets`, its library's atlas as loaded (M6 N4b, `VfxWorld::set_sheets`).
     pub(crate) fn set_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
         self.world.set_sheets(sheets);

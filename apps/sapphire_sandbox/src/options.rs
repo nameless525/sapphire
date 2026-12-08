@@ -113,6 +113,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --foliage-field on|off         Plants placed in the foliage field drawn by it (the tier's), or not
   --terrain draw|meshes          A zone's ground as its terrain (default) or as cell meshes
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
+  --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
 
 The texture streamer's CPU (dev builds; M6 J4):
   --streamer-walk all|skip       Walk every texture a frame, or skip the idle ones (skip)
@@ -790,6 +791,11 @@ pub(crate) struct Options {
     /// the `effect-sheets` probe's sheets against shapes. `off`, the default, fires the shipped library, which
     /// names no sheet.
     pub effect_sheets: bool,
+    /// `--effect-terms on|off` (`dev` builds): `on` lays the look's terms (M6 N5,
+    /// `sapphire_stage::vfx::lay_placeholder_terms`) over `--effect-sheets on`'s map: each emitter it paints held on
+    /// twos, and the dust's puffs in banded light. The arm of the kill line's probe that prices the terms against the
+    /// sheets alone. `off`, the default, lays none.
+    pub effect_terms: bool,
     /// `--character-shadows own`: characters receive no other character's shadow (M5 L12), each
     /// casting only onto the world, for comparisons. `--character-shadows others`, the tier's, is
     /// the default.
@@ -826,8 +832,8 @@ pub(crate) struct Options {
     /// `--effect-scale <flashes>:<motion>`: the player's flashes (`normal` or `reduced`) and camera motion (0 to
     /// 1) on the fight's screen effects (M4 A2, A3; `FightShow::set_effect_scale`). None draws them as authored.
     pub effect_scale: Option<EffectScale>,
-    /// `--vfx arc|hit|dust|duel|mesh-*|decal-*|distort-*|forces|events`: plays effects at fixed ticks (M2 E2,
-    /// M5 L5, L6, L7, M6 N2, N3).
+    /// `--vfx arc|hit|dust|duel|mesh-*|decal-*|distort-*|forces|events|sheets|banded-dust`: plays effects at fixed
+    /// ticks (M2 E2, M5 L5, L6, L7, M6 N2, N3, N4b, N5).
     pub vfx: Option<VfxShow>,
     /// `--view <yaw>,<pitch>`: the orbit camera's starting angles in degrees instead of the
     /// framing's (yaw orbits right from in front of the character; negative pitch looks up).
@@ -2398,6 +2404,19 @@ impl Options {
                         other => return Err(format!("{name} expects patch or rebuild, got {other:?}")),
                     };
                 }
+                "--effect-terms" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices stepped timing and banded light against the sheets alone, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.effect_terms = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--half-precision" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3194,6 +3213,10 @@ impl Options {
             return Err(
                 "--effect-sheets needs --cues: it lays painted sheets on the cues' effects".to_owned()
             );
+        }
+        if options.effect_terms && !options.effect_sheets {
+            return Err("--effect-terms needs --effect-sheets on: it lays the terms on the placeholder map"
+                .to_owned());
         }
         if options.distortion.is_some() && !options.cues && options.vfx.is_none() {
             return Err(
@@ -5993,7 +6016,7 @@ mod tests {
     /// a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 26] = [
+        let flags: [&[&str]; 27] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -6020,6 +6043,17 @@ mod tests {
             &["--terrain", "meshes"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
+            &[
+                "--effect-terms",
+                "on",
+                "--effect-sheets",
+                "on",
+                "--capture",
+                "x.png",
+                "--replay",
+                "a.sreplay",
+                "--cues",
+            ],
         ];
         let (plain, _) = parse(&[]).expect("no flags");
         assert!(
@@ -6040,6 +6074,7 @@ mod tests {
                 && plain.terrain == ZoneGround::Terrain
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
+                && !plain.effect_terms
         );
         assert!(
             plain.render_settings_quietly(RenderSettings::default()).probe_cell_classes,
@@ -6070,8 +6105,10 @@ mod tests {
                 + usize::from(options.foliage_field.is_some())
                 + usize::from(options.terrain != ZoneGround::Terrain)
                 + usize::from(options.effect_sheets)
-                + usize::from(options.draw_list_rebuild);
-            assert_eq!(on, 1, "{flag:?} sets one thing");
+                + usize::from(options.draw_list_rebuild)
+                + usize::from(options.effect_terms);
+            // The terms are laid on the sheets' map, which their flag needs.
+            assert_eq!(on, 1 + usize::from(options.effect_terms), "{flag:?} sets one thing");
         }
         if cfg!(feature = "dev") {
             // M6 F4: `shared`, the shipping pass, is the default; anything else but `separate` is refused.
@@ -6083,6 +6120,10 @@ mod tests {
             // M6 N4b: the sheets are laid on the cues' effects, so the arm needs them.
             assert!(parse(&["--effect-sheets", "on"]).unwrap_err().contains("--effect-sheets needs --cues"));
             assert!(!parse(&["--effect-sheets", "off"]).expect("off, the default").0.effect_sheets);
+            // M6 N5: the terms are laid on the sheets' map, so the arm needs it.
+            let terms = ["--effect-terms", "on", "--replay", "a.sreplay", "--cues"];
+            assert!(parse(&terms).unwrap_err().contains("--effect-terms needs --effect-sheets on"));
+            assert!(!parse(&["--effect-terms", "off"]).expect("off, the default").0.effect_terms);
             let (options, _) = parse(&["--effects-view-test=off"]).expect("off");
             assert!(!options.render_settings_quietly(RenderSettings::default()).effects_view_test);
             assert!(RenderSettings::default().effects_view_test, "on by default");

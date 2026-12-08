@@ -719,6 +719,8 @@ pub(crate) fn may_be_wet(presentation: &ArchivedZonePresentation) -> bool {
 /// nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EffectPipelines {
+    /// The sprites' banded variant, if a placed effect has an emitter in banded light (M6 N5).
+    bands: bool,
     effects: bool,
     meshes: bool,
     decals: bool,
@@ -740,6 +742,8 @@ impl EffectPipelines {
     ) -> Self {
         let named = names.into_iter().filter_map(|name| library.find(name).and_then(|id| library.effect(id)));
         named.fold(Self::default(), |all, effect| Self {
+            bands: all.bands
+                || effect.emitters.iter().any(|emitter| emitter.light == sapphire_vfx::Light::Banded),
             effects: true,
             meshes: all.meshes || effect.meshes.iter().any(sapphire_vfx::MeshLayerDesc::has_color),
             decals: all.decals || !effect.decals.is_empty(),
@@ -748,6 +752,7 @@ impl EffectPipelines {
     }
 
     pub(crate) fn declare(self, inventory: &mut PipelineInventory) {
+        inventory.effect_bands |= self.bands;
         inventory.effects |= self.effects;
         inventory.effect_meshes |= self.meshes;
         inventory.decals |= self.decals;
@@ -1673,6 +1678,22 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A zone placing an effect in banded light declares the sprites' banded variant (M6 N5), so its first puff
+    /// builds nothing on its frame; the shipped effects, none banded, don't.
+    #[test]
+    fn placed_banded_effects_declare_the_banded_variant() {
+        let declared = |library: &sapphire_vfx::EffectLibrary| {
+            let mut inventory = PipelineInventory::default();
+            EffectPipelines::of(["dust_puff"], library).declare(&mut inventory);
+            (inventory.effects, inventory.effect_bands)
+        };
+        let shipped = sapphire_vfx::EffectLibrary::default_effects();
+        let mut banded = shipped.clone();
+        assert!(crate::vfx::lay_banded_dust(&mut banded));
+        assert_eq!(declared(&banded), (true, true));
+        assert_eq!(declared(&shipped), (true, false));
+    }
 
     /// The zone stage's walk goes the rail's length at its speed, faces along each leg, carries over a corner
     /// what it had left of a step, and ends at the rail's end.

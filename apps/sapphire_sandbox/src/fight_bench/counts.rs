@@ -226,6 +226,10 @@ pub(crate) struct Counted {
     /// and their layers.
     pub effect_sprites: u32,
     pub textured_sprites: u32,
+    /// Of them, those whose look was held on a drawing clock and those lit in bands (M6 N5,
+    /// `VfxStats::stepped_sprites` and `VfxRenderStats::banded_sprites`).
+    pub stepped_sprites: u32,
+    pub banded_sprites: u32,
     pub effect_atlas_bytes: u64,
     pub effect_atlas_layers: u32,
     /// A zone's terrain (M6 W13a, `RenderStats::terrain`): the main view's patches by level, the shadow cascades'
@@ -447,6 +451,8 @@ impl Counted {
             effect_frames_all_culled: u32::from(render.vfx.all_culled()),
             effect_sprites: render.vfx.sprites,
             textured_sprites: render.vfx.textured_sprites,
+            stepped_sprites: render.vfx.simulation.stepped_sprites,
+            banded_sprites: render.vfx.banded_sprites,
             effect_atlas_bytes: render.vfx.atlas_bytes,
             effect_atlas_layers: render.vfx.atlas_layers,
             water_draws: render.water.draws,
@@ -635,7 +641,7 @@ const GROUPS: [&str; 21] = [
 /// characters' capsules by cluster, the character pixel's (M6 B6), the probe grid's lookups by path (M6 E3),
 /// the effects' pixels (M6 B5) and the ragdolls' (M6 A10), powered reactions' among them (M6 A12), the far
 /// world's (M6 J7), the water's (M6 W3b), the foliage field's (M6 G2a) and a zone's terrain's (M6 W13a).
-pub(crate) static COUNT_ROWS: [CountRow; 222] = [
+pub(crate) static COUNT_ROWS: [CountRow; 224] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -858,6 +864,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 222] = [
     row(EFFECTS, "textured sprites", |c| u64::from(c.textured_sprites)),
     row(EFFECTS, "effect atlas bytes", |c| c.effect_atlas_bytes),
     row(EFFECTS, "effect atlas layers", |c| u64::from(c.effect_atlas_layers)),
+    // The look's terms (M6 N5): the sprites held on a drawing clock and those lit in bands, which
+    // `--effect-terms on` lays over the sheets' map.
+    row(EFFECTS, "stepped sprites", |c| u64::from(c.stepped_sprites)),
+    row(EFFECTS, "banded sprites", |c| u64::from(c.banded_sprites)),
     // The world's own effects (M6 N9): those playing, the zone's placed ones whose places are in, and those started
     // and stopped by their residency or their hours a frame.
     row(EFFECTS, "world effects", |c| u64::from(c.world_effects)),

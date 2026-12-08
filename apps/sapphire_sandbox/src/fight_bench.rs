@@ -1737,6 +1737,7 @@ mod tests {
                                 || arg.starts_with("--half-precision")
                                 || arg.starts_with("--effect-sheets")
                                 || arg.starts_with("--draw-list")
+                                || arg.starts_with("--effect-terms")
                                 || arg == "--max-encoders"
                                 || arg == "--streamer-walk"
                                 || arg == "--raise-staging"

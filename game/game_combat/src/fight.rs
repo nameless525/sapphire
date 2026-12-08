@@ -2384,6 +2384,7 @@ impl SceneShow for FightShow {
         inventory.effects |= self.cues.is_some();
         inventory.effect_meshes |= self.cues.as_ref().is_some_and(|cues| cues.has_meshes());
         inventory.effect_sheets |= self.cues.as_ref().is_some_and(|cues| cues.has_sheets());
+        inventory.effect_bands |= self.cues.as_ref().is_some_and(|cues| cues.has_banded());
         inventory.decals |= !self.decals_off && self.cues.as_ref().is_some_and(|cues| cues.has_decals());
         inventory.distortion |=
             !self.distortion_off && self.cues.as_ref().is_some_and(|cues| cues.has_distortion());

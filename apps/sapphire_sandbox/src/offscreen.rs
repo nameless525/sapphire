@@ -683,6 +683,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
                 // The placeholder map over the shipped library, its sheets from the shared pack (M6 N4b).
                 let mut effects = sapphire_vfx::EffectLibrary::default_effects();
                 sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
+                // And the look's terms over them (M6 N5).
+                if options.effect_terms {
+                    sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
+                }
                 let top = sapphire_stage::vfx::atlas_top(quality.active().id);
                 let loaded = content.load_effect_atlas(&effects, top, renderer, gpu)?;
                 fight.play_cues_with(scene, budget, Some(effects)).map_err(AppInitError::msg)?;

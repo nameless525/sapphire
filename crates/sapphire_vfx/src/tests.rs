@@ -29,6 +29,7 @@ fn dots(name: &str, spawn: Spawn) -> EmitterDesc {
         shape: Shape::SoftDot,
         facing: Facing::default(),
         light: Light::Emissive,
+        step: None,
         additive: 1.0,
         soft: 0.02,
         size_scale: (1.0, 1.0),
@@ -1485,4 +1486,86 @@ fn sheets_show_the_frame_each_particles_age_reaches() {
     assert_eq!(layers.len(), 80);
     assert!(layers.is_sorted(), "{layers:?}");
     assert_eq!((layers[0], layers[79]), (5, 7), "{layers:?}");
+}
+
+/// M6 N5: a sheet on twos holds each drawing for a twelfth of a second of its effect's clock, whatever the render
+/// rate. A 60 Hz simulation drawn at 120 frames a second (half a step behind, then on it), at 60 (on each step) and
+/// at 30 (every other step) shows at each frame the drawing of its world time's twelfth: the layer and the size hold
+/// across a drawing's frames and turn on its boundary, while the particle moves every frame. A hitstop on its owner
+/// holds the drawing however long it lasts, and the drawing turns again on the next boundary its clock reaches.
+#[test]
+fn a_stepped_sheet_holds_each_drawing_at_any_render_rate() {
+    use sapphire_look::{VfxAtlasId, VfxSheet, VfxSheetTiming};
+    use sapphire_serialize::AssetId;
+
+    use crate::Stepping;
+
+    let painted = AssetId::from_bytes([1; 16]);
+    let effect = Effect {
+        emitters: vec![EmitterDesc {
+            sheet: Some(painted),
+            step: Some(Stepping::Twos),
+            lifetime: (2.0, 2.0),
+            size: Curve(vec![(0.0, 0.1), (1.0, 0.5)]),
+            ..dots("held", Spawn::Burst { count: 1 })
+        }],
+        ..burst(0)
+    };
+    let timing = VfxSheetTiming::PerSecond { rate: 24.0, looped: false };
+    let sheet = VfxSheet { atlas: VfxAtlasId(1), first_layer: 0, frames: 48, timing };
+    let owner = OwnerId(1);
+    let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
+    world.set_sheets(&[(painted, sheet)]);
+    world.spawn(EffectId(0), owner, Placement::default()).expect("spawned");
+    world.advance(&ALL_RUN);
+    // What a frame `alpha` of the way through the latest step shows: its layer, its size and where it is.
+    let shown = |world: &mut VfxWorld, alpha: f32| {
+        let mut frame = VfxFrame::default();
+        world.write_frame(&mut frame, alpha);
+        assert_eq!(frame.stats.stepped_sprites, 1);
+        let sprite = frame.sprites[0];
+        (sprite.sheet.expect("painted").layer, sprite.half_width, sprite.position)
+    };
+    // Frame m at 120 a second is m + 2 hundred-and-twentieths of the effect's clock in.
+    let mut at_120 = vec![shown(&mut world, 1.0)];
+    for _ in 0..60 {
+        world.advance(&ALL_RUN);
+        at_120.push(shown(&mut world, 0.5));
+        at_120.push(shown(&mut world, 1.0));
+    }
+    let look = |frame: &(u32, f32, Vec3)| (frame.0, frame.1);
+    for m in 1..at_120.len() {
+        let (was, now) = (at_120[m - 1], at_120[m]);
+        assert_ne!(was.2, now.2, "frame {m}: it moves every frame");
+        if (m + 2) % 10 == 0 {
+            assert!(now.0 > was.0 && now.1 > was.1, "frame {m}: the drawing turns on the boundary");
+        } else {
+            assert_eq!(look(&now), look(&was), "frame {m}: the drawing holds");
+        }
+    }
+    // At 60 and 30 a second, every second and fourth frame of those: each the drawing of the twelfth it falls in, so
+    // the 30's frames show what the 60's at the same moments do, and a drawing holds five and two and a half frames.
+    let at_60: Vec<_> = at_120.iter().step_by(2).map(look).collect();
+    let at_30: Vec<_> = at_120.iter().step_by(4).map(look).collect();
+    assert_eq!(at_30, at_60.iter().step_by(2).copied().collect::<Vec<_>>());
+    let drawings = |frames: &[(u32, f32)]| frames.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    assert_eq!(
+        (drawings(&at_60), drawings(&at_30)),
+        (12, 12),
+        "a second at either rate shows twelve drawings"
+    );
+    // A hitstop holds it however long it lasts; its clock running again turns it on its next boundary, five sixtieths
+    // on from the last.
+    let held = shown(&mut world, 1.0);
+    for _ in 0..12 {
+        world.advance(&OwnerSteps { world: TICK, owners: &[(owner, 0.0)] });
+        assert_eq!(shown(&mut world, 0.5), held, "a hitstop holds the drawing and the particle");
+    }
+    let mut after = vec![held];
+    for _ in 0..5 {
+        world.advance(&ALL_RUN);
+        after.push(shown(&mut world, 1.0));
+    }
+    let turned: Vec<bool> = after.windows(2).map(|pair| look(&pair[0]) != look(&pair[1])).collect();
+    assert_eq!(turned.iter().filter(|&&turned| turned).count(), 1, "{turned:?}");
 }

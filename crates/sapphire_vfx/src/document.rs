@@ -213,6 +213,8 @@ pub enum Light {
     #[default]
     Emissive,
     Lit,
+    /// Lit, its key light in painted bands with a rim where the light is behind it (M6 N5, [`VfxLight::Banded`]).
+    Banded,
 }
 
 impl From<Light> for VfxLight {
@@ -220,6 +222,29 @@ impl From<Light> for VfxLight {
         match light {
             Light::Emissive => Self::Emissive,
             Light::Lit => Self::Lit,
+            Light::Banded => Self::Banded,
+        }
+    }
+}
+
+/// How long an emitter holds each drawing of its look (M6 N5, [`EmitterDesc::step`]): one, two or three frames of a
+/// drawing clock of [`DRAWINGS_PER_SECOND`](sapphire_look::DRAWINGS_PER_SECOND), as hand-drawn effects are timed.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[reflect(Serialize, Deserialize)]
+pub enum Stepping {
+    Ones,
+    Twos,
+    Threes,
+}
+
+impl Stepping {
+    /// How many frames of the drawing clock each drawing holds.
+    #[must_use]
+    pub const fn frames(self) -> u32 {
+        match self {
+            Self::Ones => 1,
+            Self::Twos => 2,
+            Self::Threes => 3,
         }
     }
 }
@@ -262,6 +287,11 @@ pub struct EmitterDesc {
     pub facing: Facing,
     #[serde(default)]
     pub light: Light,
+    /// Whether its particles' look is held on a drawing clock (M6 N5): their sheet's frame, size, color, opacity and
+    /// turn change only as a drawing turns, on its effect's clock (so a hitstop holds them), while they move
+    /// smoothly, so a held drawing still travels. Left out where its look changes every frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Stepping>,
     /// 1 is pure light over what's behind, 0 a surface that covers it (`VfxSprite::additive`).
     #[serde(default = "one_share")]
     pub additive: f32,
@@ -669,6 +699,38 @@ impl EffectLibrary {
         emitter.sheet = sheet;
         true
     }
+
+    /// Gives emitter `emitter` of effect `effect` `light` and `step` (M6 N5), saying whether it took them: as
+    /// [`Self::set_sheet`], they change only how its quads look, so the library stays valid. A stateless emitter
+    /// takes neither banded light nor a step (its draw has neither), so it refuses them, as a document would. What a
+    /// tool laying the look's terms over a library calls (the sandbox's `--effect-terms on`, the stage's
+    /// `banded-dust`).
+    pub fn set_look(
+        &mut self,
+        effect: EffectId,
+        emitter: usize,
+        light: Light,
+        step: Option<Stepping>,
+    ) -> bool {
+        let Some(emitter) =
+            self.effects.get_mut(usize::from(effect.0)).and_then(|effect| effect.emitters.get_mut(emitter))
+        else {
+            return false;
+        };
+        if emitter.is_stateless() && (light == Light::Banded || step.is_some()) {
+            return false;
+        }
+        emitter.light = light;
+        emitter.step = step;
+        true
+    }
+
+    /// Whether any of its emitters takes banded light (M6 N5): what a scene declares so the renderer builds the
+    /// sprites' banded variant ahead, and builds none of it otherwise.
+    #[must_use]
+    pub fn has_banded(&self) -> bool {
+        self.effects.iter().flat_map(|effect| &effect.emitters).any(|emitter| emitter.light == Light::Banded)
+    }
 }
 
 /// Whether both ends are finite and in order.
@@ -794,6 +856,9 @@ impl EmitterDesc {
             "a stateless emitter takes at most a wind and a noise",
         )?;
         require(self.collide.is_none(), "collide", "a stateless emitter can't meet the ground")?;
+        // The stateless draw has no banded variant and no drawing clock (M6 N5's terms are the sprites' alone).
+        require(self.light != Light::Banded, "light", "a stateless emitter takes no banded light")?;
+        require(self.step.is_none(), "step", "a stateless emitter can't step its look")?;
         if let Some(half) = self.wrap {
             require(
                 half.into_iter().all(|value| value.is_finite() && value > 0.0),
@@ -994,6 +1059,7 @@ mod tests {
             shape: Shape::Streak,
             facing: Facing::Velocity { stretch: 0.01 },
             light: Light::Emissive,
+            step: None,
             additive: 1.0,
             soft: 0.02,
             size_scale: (1.0, 1.0),
@@ -1279,6 +1345,12 @@ mod tests {
         );
         assert_eq!(error(|e| e.forces = vec![Force::Wind { response: 1.0 }; 2]), "forces");
         assert_eq!(error(|e| e.collide = Some(Ground { bounce: 0.0, friction: 0.0, dies: true })), "collide");
+        assert_eq!(error(|e| e.light = Light::Banded), "light");
+        assert_eq!(error(|e| e.step = Some(Stepping::Twos)), "step");
+        assert!(
+            library_of(EmitterDesc { light: Light::Lit, ..stateless() }).is_ok(),
+            "lit draws on the stateless path"
+        );
         assert_eq!(error(|e| e.wrap = Some([4.0, 0.0, 4.0])), "wrap");
         assert_eq!(
             emitter_error(|e| e.wrap = Some([4.0, 2.0, 4.0])),
@@ -1352,6 +1424,31 @@ mod tests {
         assert!(text.contains(r#"sheet: Some("7c4b0a9e-3f1d-4c2a-9b8e-5d6f7a8b9c0d")"#), "{text}");
         assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), library);
         assert_eq!(library.sheets(), [spark, smoke], "sorted, each once");
+    }
+
+    /// M6 N5: an emitter's stepping and banded light are written where set and read back, and left out where not, so
+    /// a library without them is the text it was; laying them changes nothing else.
+    #[test]
+    fn stepping_and_banded_light_round_trip_and_are_left_out_where_unset() {
+        let plain = library_of(emitter()).expect("valid");
+        let text = plain.to_ron().expect("written");
+        assert!(!text.contains("step") && !text.contains("Banded"), "{text}");
+        assert!(!plain.has_banded());
+        let mut laid = plain.clone();
+        assert!(laid.set_look(EffectId(0), 0, Light::Banded, Some(Stepping::Twos)));
+        assert!(!laid.set_look(EffectId(0), 1, Light::Banded, None), "no second emitter");
+        let mut motes = library_of(EmitterDesc { sim: Sim::Stateless, ..emitter() }).expect("valid");
+        let before = motes.clone();
+        assert!(!motes.set_look(EffectId(0), 0, Light::Banded, None), "a stateless emitter has no bands");
+        assert!(!motes.set_look(EffectId(0), 0, Light::Lit, Some(Stepping::Twos)), "nor a drawing clock");
+        assert_eq!(motes, before, "a refused look changes nothing");
+        let text = laid.to_ron().expect("written");
+        assert!(text.contains("light: Banded") && text.contains("step: Some(Twos)"), "{text}");
+        assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), laid);
+        assert!(laid.has_banded());
+        assert!(laid.set_look(EffectId(0), 0, Light::Emissive, None));
+        assert_eq!(laid, plain);
+        assert_eq!([Stepping::Ones, Stepping::Twos, Stepping::Threes].map(Stepping::frames), [1, 2, 3]);
     }
 
     /// An emitter called `name` whose particles fire `events`, each `(trigger, sub-emitter)`.

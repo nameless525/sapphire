@@ -93,7 +93,7 @@ pub use decal::{DecalBlend, DecalLayerDesc, DecalShape, MAX_DECAL_LAYERS, MAX_DE
 pub use document::{
     DEFAULT_LIBRARY_FILE, Effect, EffectId, EffectLibrary, EffectLibraryError, EmitterDesc, Facing,
     LIBRARY_SUFFIX, Light, MAX_EMITTERS, MAX_TRAIL_SAMPLES, Motion, Range, Shape, Sim, Source, Spawn,
-    TrailCore, TrailDesc, is_library_file,
+    Stepping, TrailCore, TrailDesc, is_library_file,
 };
 pub use events::{EventTrigger, MAX_EVENT_DEPTH, MAX_EVENTS, ParticleEvent};
 pub use forces::{Force, Ground, MAX_FORCES, MAX_NOISE_OCTAVES};

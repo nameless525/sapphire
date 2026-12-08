@@ -89,6 +89,7 @@ impl Arm {
             shape: Shape::SoftDot,
             facing: Facing::Camera { spin: (-1.0, 1.0) },
             light: Light::Emissive,
+            step: None,
             additive: 1.0,
             soft: 0.02,
             size_scale: (0.7, 1.3),

@@ -6,7 +6,8 @@
 //! - **Colors** are linear. A [`VfxLight::Emissive`] color is relative to the display: the renderer
 //!   divides it by the frame's exposure, so 1.0 reaches post's tone curve as 1.0 at noon and at
 //!   midnight, and a spark's core stays what its author set whatever the hour. A [`VfxLight::Lit`]
-//!   color is an albedo the frame's ambient and key light fall on: dust is dim at night.
+//!   color is an albedo the frame's ambient and key light fall on: dust is dim at night. A [`VfxLight::Banded`]
+//!   one takes the key light in painted bands, with a rim where the light is behind it (M6 N5).
 //! - **Blending** is premultiplied, with one number between its two ends: [`VfxSprite::additive`]
 //!   is 1 for pure light over what's behind, 0 for a surface that covers it, and anything between
 //!   for light with some body, which is what keeps a tinted edge readable over white plaster.
@@ -28,7 +29,7 @@ use glam::{Vec2, Vec3};
 
 pub use decal::VfxDecal;
 pub use mesh::{VfxDistortion, VfxMesh};
-pub use sheet::{VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming};
+pub use sheet::{DRAWINGS_PER_SECOND, VfxAtlasId, VfxSheet, VfxSheetFrame, VfxSheetTiming, drawing_time};
 
 /// What a sprite shows: a layer of the generated map (see the module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -139,6 +140,10 @@ pub enum VfxLight {
     Emissive,
     /// Its color is an albedo under the frame's ambient and key light: dust.
     Lit,
+    /// As [`Self::Lit`], its key light in bands rather than a smooth term (M6 N5): read as a ball facing the camera,
+    /// it takes the key light in three hard steps by how far each point of it faces the light, each edge a pixel
+    /// wide, so its terminator reads painted; and with the key light behind it, its coverage's edge is lit as a rim.
+    Banded,
 }
 
 /// A quad the renderer draws (rule R4).
@@ -241,6 +246,9 @@ pub struct VfxStats {
     pub events: u64,
     /// Events not fired because a step's cap was full, since the simulation began: never kept for a later step.
     pub dropped_events: u64,
+    /// Sprites the last frame written held on a drawing clock (M6 N5, [`sheet::drawing_time`]): their emitters'
+    /// look stepped on ones, twos or threes.
+    pub stepped_sprites: u32,
     /// The app's measure of the last simulation step and frame write, against spec §3.2's budget
     /// (0.3 ms on Desktop-Low, 0.6 on Mobile-Low). Zero until an app measures it: the simulation
     /// can't read the clock itself (rule R2).

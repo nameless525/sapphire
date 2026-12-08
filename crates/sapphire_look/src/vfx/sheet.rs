@@ -5,6 +5,10 @@
 //! names it by a [`VfxAtlasId`]). The simulation holds a [`VfxSheet`] for each sheet its emitters name, and
 //! resolves each particle's frame from its age ([`VfxSheet::frame`]) into a [`VfxSheetFrame`] on its sprite, so
 //! the renderer sees a layer, never a sheet, a timing or a clock (rule R4).
+//!
+//! **Stepped timing** (M6 N5, [`drawing_time`]): an emitter may hold its look on ones, twos or threes of a drawing
+//! clock of [`DRAWINGS_PER_SECOND`], as hand-drawn effects are timed, so a sheet on twos turns twelve times a second
+//! whatever the render rate. The clock is its effect's, on its owner's clock, so a hitstop holds it.
 
 /// One effects atlas, as the renderer that built it names it: each library with sheets has its own. 0 is never
 /// one, so a default frame names none.
@@ -57,6 +61,23 @@ impl VfxSheet {
     }
 }
 
+/// The drawing clock's rate on ones (M6 N5): hand-drawn animation's 24 drawings a second, which twos and threes
+/// hold for two and three of.
+pub const DRAWINGS_PER_SECOND: f32 = 24.0;
+
+/// When the drawing a clock `time` seconds in shows was drawn, on a clock that holds each drawing for `frames` (1, 2
+/// or 3) of [`DRAWINGS_PER_SECOND`]: the last boundary at or before `time`, never before 0, and always the same value
+/// for every time inside one drawing. It depends on `time` alone, so two render rates showing the same world time
+/// show the same drawing. A clock summed from steps can fall an ulp short of a boundary it has reached, so it turns a
+/// thousandth of a drawing early, and then reads the boundary itself, a little past `time`; a time that isn't a
+/// number is held at 0.
+#[must_use]
+pub fn drawing_time(time: f32, frames: u32) -> f32 {
+    let rate = DRAWINGS_PER_SECOND / frames.max(1) as f32;
+    // `max` passes over NaN.
+    ((time * rate + 1e-3).floor() / rate).max(0.0)
+}
+
 /// The painted frame a quad shows ([`VfxSprite::sheet`](super::VfxSprite::sheet)): a layer of an atlas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VfxSheetFrame {
@@ -92,6 +113,29 @@ mod tests {
         assert_eq!(ages.map(|age| looped.frame(age, 1.0)), [0, 0, 1, 3, 0, 0]);
         // The life doesn't matter at a rate.
         assert_eq!(held.frame(0.09, 0.01), 1);
+    }
+
+    /// On twos a drawing holds a twelfth of a second: every time inside one shows its start, and the next turns on
+    /// the boundary, even from a clock summed a step at a time that falls just short of it.
+    #[test]
+    fn a_drawing_clock_holds_each_drawing_to_its_boundary() {
+        let twelfth = 1.0 / 12.0;
+        for time in [0.0, 0.01, 0.05, 0.08] {
+            assert_eq!(drawing_time(time, 2), 0.0, "{time}");
+        }
+        assert_eq!(drawing_time(0.1, 2), twelfth);
+        assert_eq!(drawing_time(0.5, 2), 0.5);
+        // Five steps of a 60 Hz clock and ten of a 120 Hz one reach the same boundary.
+        let summed = |step: f32, steps: u32| (0..steps).fold(0.0_f32, |time, _| time + step);
+        assert_eq!(drawing_time(summed(1.0 / 60.0, 5), 2), twelfth);
+        assert_eq!(drawing_time(summed(1.0 / 120.0, 10), 2), twelfth);
+        // Ones and threes; a time a hair short of a boundary reads the boundary, as every time after it does.
+        assert_eq!(drawing_time(0.05, 1), 1.0 / 24.0);
+        assert_eq!(drawing_time(0.2, 3), 0.125);
+        assert_eq!(drawing_time(0.124_999, 3), 0.125);
+        assert_eq!(drawing_time(0.124, 3), 0.0);
+        assert_eq!(drawing_time(f32::NAN, 2), 0.0);
+        assert_eq!(drawing_time(-1.0, 2), 0.0);
     }
 
     #[test]

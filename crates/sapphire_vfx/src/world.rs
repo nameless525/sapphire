@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
-use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite, VfxStats};
+use sapphire_look::{VfxBound, VfxFrame, VfxRibbonPoint, VfxSheet, VfxSprite, VfxStats, drawing_time};
 use sapphire_serialize::AssetId;
 
 use crate::budget::VfxBudget;
@@ -184,6 +184,9 @@ struct Particle {
     velocity: Vec3,
     age: f32,
     lifetime: f32,
+    /// Its effect's age when it was born (M6 N5): what a stepped emitter's drawings are counted from, so each holds
+    /// the same age to the bit across the frames it's shown.
+    born: f32,
     rotation: f32,
     spin: f32,
     size: f32,
@@ -777,7 +780,7 @@ impl VfxWorld {
                     let state = &mut slot.emitters[place];
                     let key = root_key(place, state.born);
                     state.born = state.born.wrapping_add(1);
-                    let at = Born { origin, slot: index as u16, emitter: place as u8, key };
+                    let at = Born { origin, slot: index as u16, emitter: place as u8, key, age: slot.age };
                     let particle = birth(emitter, &mut slot.rng, &slot.placement, at);
                     if particle.fires.on(EventTrigger::Birth) {
                         queue.meet(&emitter.events, EventTrigger::Birth, pending(&particle));
@@ -815,7 +818,13 @@ impl VfxWorld {
             let born = room.min(count as usize);
             for child in 0..born {
                 let key = child_key(event.key, number, child as u32);
-                let at = Born { origin: event.position, slot: event.slot, emitter: target as u8, key };
+                let at = Born {
+                    origin: event.position,
+                    slot: event.slot,
+                    emitter: target as u8,
+                    key,
+                    age: slot.age,
+                };
                 let mut particle = birth(sub, &mut rng, &slot.placement, at);
                 particle.velocity += event.velocity * desc.inherit;
                 if particle.fires.on(EventTrigger::Birth) {
@@ -905,6 +914,7 @@ impl VfxWorld {
         }
         frame.effects.resize(base + self.by_age.len(), VfxBound::EMPTY);
         frame.sprites.reserve(self.particles.len());
+        let mut stepped = 0;
         frame.owners.sprites.reserve(self.particles.len());
         for particle in &self.particles {
             let slot = &self.slots[usize::from(particle.slot)];
@@ -915,8 +925,9 @@ impl VfxWorld {
                 .emitter_sheets
                 .get(usize::from(slot.effect))
                 .and_then(|sheets| sheets.get(usize::from(particle.emitter)).copied().flatten());
-            frame.sprites.push(sprite(particle, emitter, unplayed * slot.step, floor, sheet));
+            frame.sprites.push(sprite(particle, emitter, (slot.age, unplayed * slot.step), floor, sheet));
             frame.owners.sprites.push(slot.drawn);
+            stepped += u32::from(emitter.step.is_some());
         }
         let mut ribbons = 0;
         for slot in self.slots.iter().filter(|slot| slot.live) {
@@ -952,6 +963,7 @@ impl VfxWorld {
             meshes: wrote.meshes as u32,
             decals: wrote.decals as u32,
             distortions: wrote.distortions as u32,
+            stepped_sprites: stepped,
             ..self.stats()
         }
     }
@@ -1358,11 +1370,13 @@ struct Born {
     slot: u16,
     emitter: u8,
     key: u64,
+    /// Its effect's age (M6 N5).
+    age: f32,
 }
 
 /// A new particle of `emitter`, from `rng` (its effect's stream, or an event's), in its effect's `placement`.
 fn birth(emitter: &EmitterDesc, rng: &mut Rng, placement: &Placement, born: Born) -> Particle {
-    let Born { origin, slot: slot_index, emitter: place, key } = born;
+    let Born { origin, slot: slot_index, emitter: place, key, age: born } = born;
     let source = match emitter.source {
         Source::Point => Vec3::ZERO,
         Source::Sphere(radius) => radius * rng.unit().cbrt() * unit_vector(rng),
@@ -1399,6 +1413,7 @@ fn birth(emitter: &EmitterDesc, rng: &mut Rng, placement: &Placement, born: Born
         velocity,
         age: 0.0,
         lifetime: rng.between(emitter.lifetime),
+        born,
         rotation,
         spin,
         size: rng.between(emitter.size_scale),
@@ -1432,17 +1447,32 @@ fn cone(axis: Vec3, spread: f32, rng: &mut Rng) -> Vec3 {
 }
 
 /// `particle` as its emitter's curves show it at its age, `behind` seconds of its owner's clock before
-/// its latest step. It moved in a straight line over that step, so this is where it was, and no further
-/// back than its birth; and never under the `floor` it bounced on, if it collides (M6 N2).
+/// its latest step, of its effect `effect_age` seconds old at that step. It moved in a straight line over that step,
+/// so this is where it was, and no further back than its birth; and never under the `floor` it bounced on, if it
+/// collides (M6 N2).
+///
+/// A stepped emitter's look (M6 N5, [`EmitterDesc::step`]) is read at the age its particle had when its effect's
+/// drawing clock last turned ([`drawing_time`]), never before its birth: its sheet's frame, size, color, opacity and
+/// turn hold for the drawing, while it goes on moving. Every particle of an effect turns on the same boundary, and
+/// the age is counted from its birth on that clock, so it's the same to the bit on every frame of a drawing.
 fn sprite(
     particle: &Particle,
     emitter: &EmitterDesc,
-    behind: f32,
+    (effect_age, behind): (f32, f32),
     floor: Option<f32>,
     sheet: Option<VfxSheet>,
 ) -> VfxSprite {
+    let now = effect_age - behind;
     let behind = behind.min(particle.age);
-    let t = (particle.age - behind) / particle.lifetime;
+    // The age its look is read at, and how far before its latest step that is: the frame's own, unstepped.
+    let (age, turned_behind) = match emitter.step {
+        Some(step) => {
+            let age = (drawing_time(now, step.frames()) - particle.born).max(0.0);
+            (age, particle.age - age)
+        }
+        None => (particle.age - behind, behind),
+    };
+    let t = age / particle.lifetime;
     let half_width = emitter.size.sample(t) * particle.size;
     let (axis, half_length) = match emitter.facing {
         Facing::Camera { .. } | Facing::Upright => (Vec3::ZERO, half_width),
@@ -1457,7 +1487,7 @@ fn sprite(
     VfxSprite {
         position,
         axis,
-        rotation: particle.rotation - particle.spin * behind,
+        rotation: particle.rotation - particle.spin * turned_behind,
         half_width,
         half_length,
         color: emitter.color.sample_vec3(t),
@@ -1466,7 +1496,7 @@ fn sprite(
         soft: emitter.soft,
         shape: emitter.shape.into(),
         light: emitter.light.into(),
-        sheet: sheet.map(|sheet| sheet.at(particle.age - behind, particle.lifetime)),
+        sheet: sheet.map(|sheet| sheet.at(age, particle.lifetime)),
     }
 }
 

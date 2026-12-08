@@ -404,7 +404,8 @@ impl StatelessEmitter {
         let octaves = if noise.strength == 0.0 { 0 } else { noise.octaves.clamp(1, 2) };
         let light = match params.light {
             VfxLight::Emissive => 0,
-            VfxLight::Lit => 1,
+            // The stateless path has no bands: a document refuses a banded stateless emitter, so this arm draws lit.
+            VfxLight::Lit | VfxLight::Banded => 1,
         };
         let axis = params.direction.normalize_or(Vec3::Y);
         let (across_x, across_y) = axis.any_orthonormal_pair();

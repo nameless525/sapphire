@@ -1614,48 +1614,56 @@
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "starEyes"],
+                ci_seconds: (lavapipe: 28.1, warp: 57.8),
             ),
             (
                 name: "face-eyes-swap-desktop-low",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "starEyes"],
+                ci_seconds: (lavapipe: 17.8, warp: 65.5),
             ),
             (
                 name: "face-eyes-swap-mobile-high",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-high", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "starEyes"],
+                ci_seconds: (lavapipe: 29.6, warp: 55.4),
             ),
             (
                 name: "face-eyes-swap-mobile-low",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "starEyes"],
+                ci_seconds: (lavapipe: 57.8, warp: 40.1),
             ),
             (
                 name: "face-blush-desktop-high",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "blush"],
+                ci_seconds: (lavapipe: 27.9, warp: 83.2),
             ),
             (
                 name: "face-blush-desktop-low",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-low", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "blush"],
+                ci_seconds: (lavapipe: 16.8, warp: 42.9),
             ),
             (
                 name: "face-blush-mobile-high",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-high", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "blush"],
+                ci_seconds: (lavapipe: 30.4, warp: 61.1),
             ),
             (
                 name: "face-blush-mobile-low",
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "mobile-low", "--ao", "off",
                        "--capture-frames", "32", "--face-custom", "blush"],
+                ci_seconds: (lavapipe: 28.4, warp: 72.6),
             ),
             // The seam lip-sync drives (M5 C6): the rest face with its mouth open as a voice's envelope would
             // have it, `aa` over the resting expression.
@@ -4890,6 +4898,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                ci_seconds: (lavapipe: 6.3, warp: 28.4),
             ),
             // The same under the snow: slow flakes drifting on the wind, none under the roof.
             (
@@ -4897,6 +4906,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "snow"],
+                ci_seconds: (lavapipe: 6.0, warp: 23.4),
             ),
             // The rain in the main pass, against its depth (Mobile-High's MSAA, no TAA): the same place and look,
             // a phone's 3,000 drops. Metal only.
@@ -4905,6 +4915,7 @@
                 ticks: 90,
                 args: ["--zone", "proving_ground:-24,0,25,0", "--time-of-day", "13", "--tier", "mobile-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain"],
+                ci_seconds: (lavapipe: 9.1, warp: 23.6),
             ),
             // The rain about a moving camera: the district's street at dusk, 8 m down it on the tour, as
             // `zone-district-street-dusk` stands, the camera walking. Each drop is born of its slot and its fall's
@@ -4917,6 +4928,7 @@
                 args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
                        "--tier", "desktop-high", "--capture-frames", "32", "--no-probe-grid",
                        "--no-reflection-probes", "--weather-state", "rain"],
+                ci_seconds: (lavapipe: 15.1, warp: 35.6),
             ),
             // Lightning (M6 W8b): the environment in a settled storm at 21:00, a strike forced 14 degrees right of
             // the camera's look, 400 m out, at 1.37 s (`--strike`). It falls on the frame of tick 83 and the capture
@@ -4930,6 +4942,7 @@
                 args: ["--environment", "--time-of-day", "21", "--aa", "taa", "--capture-frames", "32",
                        "--capture-step", "1", "--shadows", "off", "--ao", "off", "--weather-state", "storm",
                        "--strike", "1.37,0.2,400", "--precipitation", "off"],
+                ci_seconds: (lavapipe: 5.7, warp: 14.1),
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the

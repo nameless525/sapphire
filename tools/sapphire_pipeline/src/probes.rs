@@ -3,7 +3,9 @@
 //!
 //! A probe grid source is a RON document ([`ProbeGridDocument`]) naming what the grid sees, the
 //! zone's meshes by ID, each placed where the zone puts it, and the box the probes fill, with a
-//! sidecar like any asset (`importer: ProbeGrid(())`). The bake reads the meshes as they cooked,
+//! sidecar like any asset (`importer: ProbeGrid(())`). Its types are plain data in `sapphire_zone`
+//! ([`sapphire_zone::probe_grid`], M6 T21b), so the editor can make and edit one, and are
+//! re-exported here. The bake reads the meshes as they cooked,
 //! the materials their slots name and those materials' color maps, and time of day's default
 //! day for the keys' light, all of it part of the cache key ([`Dependency::Asset`] for every
 //! mesh and material, by key, and the keys as the bake reads them, resolved: each key's hour,
@@ -87,7 +89,6 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
-use bevy_reflect::TypePath;
 use glam::{Quat, Vec2, Vec3};
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{AnyMaterialDocument, FoliageMaterial, MaterialFamily};
@@ -95,7 +96,6 @@ use sapphire_assets::mesh::{Mesh, SlotMaterial};
 use sapphire_assets::probes::{ProbeGrid, ProbeGridError};
 use sapphire_look::sky::sky_radiance;
 use sapphire_math::det;
-use sapphire_reflect::Versioned;
 use sapphire_serialize::DocumentError;
 use sapphire_tod::TodTimeline;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,10 @@ use crate::meta::ImportSettings;
 use crate::texture::{self, TextureError};
 use bake::margin::Growth;
 use bake::{BakeError, BakeKey, BakeMaterial, BakeScene, BakeSettings, BakeTriangle, Cutout};
+
+pub use sapphire_zone::probe_grid::{
+    BakeBounds, BakeMesh, BakeTimeline, PerCook, ProbeGridDocument, ShOrder,
+};
 
 /// Reading the document, as cache keys know it. Bump the version whenever its output changes
 /// for the same file.
@@ -142,105 +146,6 @@ pub fn default_day_path() -> &'static Path {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProbeGridSettings {}
-
-/// A probe grid document (see the [module docs](self)).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
-#[type_path = "sapphire::pipeline"]
-#[serde(deny_unknown_fields)]
-pub struct ProbeGridDocument {
-    /// The world-space box the probes fill: the zone's playable space. The bake grows it a cell or
-    /// two past each face that lookups of geometry inside it would come within a cell of
-    /// ([`bake::margin`]).
-    pub bounds: BakeBounds,
-    /// Meters between probes, per cook: phones get fewer (spec §5.27).
-    pub spacing: PerCook<f32>,
-    /// The sky visibility's SH order, per cook.
-    pub visibility: PerCook<ShOrder>,
-    /// Rays each probe casts, per cook.
-    pub rays: PerCook<u32>,
-    /// Rays each surfel casts over its hemisphere.
-    pub surfel_rays: u32,
-    /// Meters between surfels.
-    pub surfel_spacing: f32,
-    /// Light bounces between surfaces: 1 is surfaces lit directly, 2 adds a bounce between them.
-    pub bounces: u32,
-    /// Scale on the bounce light: 1 is what the bake computes, lower keeps shade darker.
-    pub bounce_strength: f32,
-    /// The time of day the bounce is baked under.
-    pub timeline: BakeTimeline,
-    /// What the grid sees.
-    pub meshes: Vec<BakeMesh>,
-}
-
-impl Versioned for ProbeGridDocument {
-    /// 1: M1 W5.
-    const VERSION: u32 = 1;
-}
-
-/// A world-space box.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BakeBounds {
-    pub min: [f32; 3],
-    pub max: [f32; 3],
-}
-
-/// A value per cook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PerCook<T> {
-    pub desktop: T,
-    pub mobile: T,
-}
-
-impl<T: Copy> PerCook<T> {
-    pub fn get(&self, cook: Cook) -> T {
-        match cook {
-            Cook::Desktop => self.desktop,
-            Cook::Mobile => self.mobile,
-        }
-    }
-}
-
-/// How many SH bands sky visibility keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ShOrder {
-    /// 4 coefficients: the direction the sky is open toward and how much.
-    L1,
-    /// 9: also the shape of the opening (a slot of sky between two walls, a window).
-    L2,
-}
-
-impl ShOrder {
-    fn coefficients(self) -> u32 {
-        match self {
-            Self::L1 => 4,
-            Self::L2 => 9,
-        }
-    }
-}
-
-/// The time of day a grid's bounce is baked under.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BakeTimeline {
-    /// `sapphire_world`'s default day, every key of it ([`default_day_path`]).
-    DefaultDay,
-    /// A time-of-day document, from this document's directory: the day its zone runs on (M3 C1).
-    Document(String),
-}
-
-/// A mesh the grid sees, placed in the zone.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BakeMesh {
-    pub mesh: AssetId,
-    /// Meters.
-    #[serde(default)]
-    pub translation: [f32; 3],
-    /// A turn about +Y, in degrees, before the translation.
-    #[serde(default)]
-    pub yaw: f32,
-}
 
 /// A mesh a bake sees, where it stands: `rotation · (scale × p) + translation`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -418,9 +323,9 @@ pub fn settings(document: &ProbeGridDocument, cook: Cook) -> BakeSettings {
     BakeSettings {
         min: Vec3::from(document.bounds.min),
         max: Vec3::from(document.bounds.max),
-        spacing: document.spacing.get(cook),
-        visibility_coefficients: document.visibility.get(cook).coefficients(),
-        probe_rays: document.rays.get(cook),
+        spacing: cook.pick(document.spacing),
+        visibility_coefficients: cook.pick(document.visibility).coefficients(),
+        probe_rays: cook.pick(document.rays),
         surfel_rays: document.surfel_rays,
         surfel_spacing: document.surfel_spacing,
         bounces: document.bounces,

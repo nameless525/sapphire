@@ -80,6 +80,7 @@ default_effects.ron merge=sapphire-document
 *.terrain.ron merge=sapphire-document
 *.weather.ron merge=sapphire-document
 *.scenario.ron merge=sapphire-document
+*.probes.ron merge=sapphire-document
 
 # Third-party content stays byte for byte as downloaded (content/third_party/README.md); only
 # the project's own provenance notes and sidecars there are normalized.

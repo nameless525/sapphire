@@ -65,11 +65,15 @@
 //!   (`.sencounter`), which a zone lists.
 //! - **Prefabs** ([`prefab`], M6 T4): `.assembly.ron`, [`Assembly`], as plain data: what a zone places as a
 //!   prefab, and what the cooker builds into a mesh.
+//! - **The probe grid** ([`probe_grid`], M6 T21b): `.probes.ron`, [`ProbeGridDocument`], as plain data: the box a
+//!   zone's ambient probes fill, how each cook bakes them and the meshes they see, which a zone names by its `probes`
+//!   and the cooker bakes into a `.sprobe`.
 //!
 //! # Does not own
 //!
 //! - Reading sources and sidecars, merging placed pieces into a mesh per cell, cache keys and packs:
-//!   `sapphire_pipeline`'s `zone` module; building a prefab's triangles, its `assembly` module.
+//!   `sapphire_pipeline`'s `zone` module; building a prefab's triangles, its `assembly` module; baking a probe grid,
+//!   its `probes` module.
 //! - Asset kinds and residency: `sapphire_assets`, which reads this crate's format as
 //!   `AssetKind::Zone`.
 //! - Activating cells: `sapphire_world`. Spawning, firing triggers and running encounters:
@@ -105,6 +109,7 @@ pub mod ids;
 pub mod layers;
 pub mod look;
 pub mod prefab;
+pub mod probe_grid;
 pub mod reflections;
 pub mod rooms;
 pub mod shape;
@@ -153,6 +158,7 @@ pub use ids::IdList;
 pub use layers::{LAYER_SUFFIX, ZoneLayer};
 pub use look::{ArchivedZoneFog, ArchivedZoneWeather, ArchivedZoneWind, ZoneFog, ZoneWeather, ZoneWind};
 pub use prefab::Assembly;
+pub use probe_grid::ProbeGridDocument;
 pub use reflections::{ParallaxBox, ReflectionProbe};
 pub use rooms::{ArchivedCookedRoom, CookedRoom, ZoneRoom};
 pub use shape::{ArchivedZoneShape, ZoneShape};

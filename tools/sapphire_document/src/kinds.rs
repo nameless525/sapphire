@@ -37,7 +37,8 @@ use sapphire_vfx::EffectLibrary;
 use sapphire_zone::encounter::EncounterDocument;
 use sapphire_zone::foliage::{StrokeTile, edit as foliage_edit};
 use sapphire_zone::prefab::Assembly;
-use sapphire_zone::{FoliageDocument, TerrainDocument, ZoneDocument, ZoneLayer};
+use sapphire_zone::probe_grid::{PerCook, ShOrder};
+use sapphire_zone::{FoliageDocument, ProbeGridDocument, TerrainDocument, ZoneDocument, ZoneLayer};
 
 use crate::binary::BinaryKind;
 use crate::journal::JournalEntry;
@@ -370,6 +371,14 @@ pub fn scenario() -> Schema<ScenarioDocument> {
     }
 }
 
+/// A zone's `.probes.ron` (M6 T21b): the box its ambient probes fill, how each cook bakes them and the meshes they
+/// see. Its rules are its bake's (a box with room in it, a spacing, enough rays), and whether its meshes are the
+/// tree's is a cook's to check.
+#[must_use]
+pub fn probe_grid() -> Schema<ProbeGridDocument> {
+    Schema { parse: read_document, check: no_rules, importer: Some("ProbeGrid(())") }
+}
+
 /// The kinds of document there are, which a browser lists and a file's name says. A script names one by its
 /// variant (`New(kind: Zone, path: …)`, M6 T21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -396,6 +405,7 @@ pub enum Kind {
     Terrain,
     Weather,
     Scenario,
+    ProbeGrid,
 }
 
 /// A tile of foliage strokes (`.foliagetile`, M6 G7): a byte a kind for each 2 m square of a zone's cell, which
@@ -438,7 +448,7 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Moves,
         Self::Graph,
         Self::Cue,
@@ -461,6 +471,7 @@ impl Kind {
         Self::Terrain,
         Self::Weather,
         Self::Scenario,
+        Self::ProbeGrid,
     ];
 
     /// What a file is, if it's a document this crate knows: by its name, and for a material by the family its
@@ -573,6 +584,7 @@ impl Kind {
             Self::Terrain => ".terrain.ron",
             Self::Weather => ".weather.ron",
             Self::Scenario => ".scenario.ron",
+            Self::ProbeGrid => ".probes.ron",
         })
     }
 
@@ -602,6 +614,7 @@ impl Kind {
             Self::Terrain => "Terrain",
             Self::Weather => "Weather",
             Self::Scenario => "Scenarios",
+            Self::ProbeGrid => "Probe grids",
         }
     }
 
@@ -632,6 +645,7 @@ impl Kind {
             Self::Terrain => set.open(path, terrain(), Arc::new(registry_of::<TerrainDocument>())),
             Self::Weather => set.open(path, weather(), Arc::new(registry_of::<WeatherDocument>())),
             Self::Scenario => set.open(path, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
+            Self::ProbeGrid => set.open(path, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>())),
         }
     }
 
@@ -664,6 +678,7 @@ impl Kind {
             Self::Terrain => read(terrain(), text),
             Self::Weather => read(weather(), text),
             Self::Scenario => read(scenario(), text),
+            Self::ProbeGrid => read(probe_grid(), text),
         }
     }
 
@@ -699,6 +714,7 @@ impl Kind {
             Self::Terrain => value(terrain(), text),
             Self::Weather => value(weather(), text),
             Self::Scenario => value(scenario(), text),
+            Self::ProbeGrid => value(probe_grid(), text),
         }
     }
 
@@ -729,6 +745,7 @@ impl Kind {
             Self::Terrain => by_path(self, terrain(), base, ours, theirs),
             Self::Weather => by_path(self, weather(), base, ours, theirs),
             Self::Scenario => by_path(self, scenario(), base, ours, theirs),
+            Self::ProbeGrid => by_path(self, probe_grid(), base, ours, theirs),
         }
     }
 
@@ -761,6 +778,7 @@ impl Kind {
             Self::Terrain => set.recover(entry, terrain(), Arc::new(registry_of::<TerrainDocument>())),
             Self::Weather => set.recover(entry, weather(), Arc::new(registry_of::<WeatherDocument>())),
             Self::Scenario => set.recover(entry, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
+            Self::ProbeGrid => set.recover(entry, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>())),
         }
     }
 
@@ -793,6 +811,7 @@ impl Kind {
             Self::Terrain => blank_of::<TerrainDocument>(terrain(), none),
             Self::Weather => blank_of::<WeatherDocument>(weather(), none),
             Self::Scenario => blank_of::<ScenarioDocument>(scenario(), none),
+            Self::ProbeGrid => blank_of::<ProbeGridDocument>(probe_grid(), start_grid),
         }
     }
 
@@ -868,6 +887,9 @@ impl Kind {
             Self::Scenario => {
                 set.create_as(path, &text, scenario(), Arc::new(registry_of::<ScenarioDocument>()), id)
             }
+            Self::ProbeGrid => {
+                set.create_as(path, &text, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>()), id)
+            }
         }
     }
 
@@ -879,6 +901,20 @@ impl Kind {
             (None, _) => format!("`<name>{MATERIAL_SUFFIX}`, its envelope naming its family"),
         }
     }
+}
+
+/// What a new probe grid bakes by ([`Kind::blank`]): the shipped zones' grids' settings (the Lantern Ward's and the
+/// proving hub's), whose zeros the bake would refuse: a probe every 3 m on the desktop and 6 m on phones (spec
+/// §5.27), the sky's visibility to L2 and L1, 128 and 64 rays a probe, surfels a metre apart casting 32, and two
+/// bounces at full strength, under the default day. Its box and its meshes are its zone's, and left empty.
+fn start_grid(grid: &mut ProbeGridDocument) {
+    grid.spacing = PerCook { desktop: 3.0, mobile: 6.0 };
+    grid.visibility = PerCook { desktop: ShOrder::L2, mobile: ShOrder::L1 };
+    grid.rays = PerCook { desktop: 128, mobile: 64 };
+    grid.surfel_rays = 32;
+    grid.surfel_spacing = 1.0;
+    grid.bounces = 2;
+    grid.bounce_strength = 1.0;
 }
 
 /// A new zone's cell, in metres: what [`Kind::blank`] gives its grid, which can't be 0. The size a small zone's
@@ -941,6 +977,8 @@ mod tests {
             (".zone.ron", Some(Kind::Zone)),
             ("Market.ZoneLayer.ron", Some(Kind::ZoneLayer)),
             ("market.zonelayer.ron.meta", None),
+            ("Hub.PROBES.ron", Some(Kind::ProbeGrid)),
+            ("probes.ron", None),
             ("hit.cue.ron.meta", None),
         ] {
             assert_eq!(Kind::of_text(Path::new(name), || None), kind, "{name}");

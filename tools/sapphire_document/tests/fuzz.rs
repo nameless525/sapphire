@@ -542,6 +542,12 @@ fn every_property_of_every_scenario_undoes_to_the_same_bytes() {
     every_shipped(Kind::Scenario, &[], kinds::scenario(), false);
 }
 
+/// A zone's probe grid, which T21b made a kind so a script can make the grid a made zone names.
+#[test]
+fn every_property_of_every_probe_grid_undoes_to_the_same_bytes() {
+    every_shipped(Kind::ProbeGrid, &[], kinds::probe_grid(), false);
+}
+
 /// A zone's colliders, which T2 made a kind so a placement moves with what it names.
 #[test]
 fn every_property_of_every_colliders_document_undoes_to_the_same_bytes() {
@@ -617,6 +623,7 @@ fn every_committed_document_opens_for_editing() {
             Kind::Terrain => open(&relative, kinds::terrain()).failure().cloned(),
             Kind::Weather => open(&relative, kinds::weather()).failure().cloned(),
             Kind::Scenario => open(&relative, kinds::scenario()).failure().cloned(),
+            Kind::ProbeGrid => open(&relative, kinds::probe_grid()).failure().cloned(),
         };
         assert_eq!(failure, None, "{relative}");
         seen.insert(kind);

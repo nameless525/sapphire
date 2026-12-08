@@ -77,6 +77,7 @@ fn the_kinds_say_the_importer_a_cook_would_give_them() {
         ("a.foliage.ron", kinds::foliage().importer),
         ("a.terrain.ron", kinds::terrain().importer),
         ("a.effects.ron", kinds::effects().importer),
+        ("a.probes.ron", kinds::probe_grid().importer),
     ] {
         let id = meta::new_id().expect("an ID");
         let settings = ImportSettings::for_new_sidecar(Path::new(name)).expect("a source");
@@ -211,11 +212,11 @@ fn a_cook_leaves_a_document_with_no_importer_alone() {
 fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
     use sapphire_pipeline::character_maps::MapKind;
     use sapphire_pipeline::{
-        anim_graph, assembly, audio, colliders, dialogue, encounter, foliage, material, moves, terrain,
-        timeline, ui, zone,
+        anim_graph, assembly, audio, colliders, dialogue, encounter, foliage, material, moves, probes,
+        terrain, timeline, ui, zone,
     };
     type Rule = fn(&Path) -> bool;
-    let rules: [(Kind, &str, Rule); 17] = [
+    let rules: [(Kind, &str, Rule); 18] = [
         (Kind::Moves, ".moves.ron", moves::is_source),
         (Kind::Graph, ".animgraph.ron", anim_graph::is_source),
         (Kind::Cue, ".cue.ron", audio::is_cue_source),
@@ -234,6 +235,7 @@ fn the_editor_knows_a_file_by_its_name_as_the_cook_does() {
         (Kind::Foliage, ".foliage.ron", foliage::is_source),
         (Kind::Terrain, ".terrain.ron", terrain::is_document_source),
         (Kind::Effects, ".effects.ron", effects::is_source),
+        (Kind::ProbeGrid, ".probes.ron", probes::is_source),
         // Both materials share a suffix and are told apart by their envelope, read below.
         (Kind::Material, ".material.ron", material::is_source),
         (Kind::EnvironmentMaterial, ".material.ron", material::is_source),

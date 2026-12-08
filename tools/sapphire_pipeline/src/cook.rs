@@ -245,7 +245,7 @@ use crate::motion::{self, MotionCookError};
 use crate::moves::{self, BakeError, MoveSetCookError, TableInput};
 use crate::nav;
 use crate::playable::{self, PlayableCookError};
-use crate::probes::{self, ProbeCookError, ProbeInput};
+use crate::probes::{self, PerCook, ProbeCookError, ProbeInput};
 use crate::procedural::{self, ProceduralError};
 use crate::ragdoll::{self, RagdollCookError};
 use crate::reflections::{self, ReflectionCookError};
@@ -277,6 +277,14 @@ impl Cook {
         match self {
             Self::Desktop => "desktop",
             Self::Mobile => "mobile",
+        }
+    }
+
+    /// This cook's value of a document's values per cook (a probe grid's spacing, say).
+    pub fn pick<T: Copy>(self, value: PerCook<T>) -> T {
+        match self {
+            Self::Desktop => value.desktop,
+            Self::Mobile => value.mobile,
         }
     }
 }
@@ -3365,7 +3373,7 @@ fn cook_probe_grid(
     let document = probes::read(bytes).map_err(probe_error(path))?;
     let (cooked, growth) =
         probes::cook(&document, path, cook, |id| assets.probe_input(id)).map_err(probe_error(path))?;
-    let spacing = document.spacing.get(cook);
+    let spacing = cook.pick(document.spacing);
     let note = (!growth.is_none()).then(|| {
         format!("its box grows {growth}, {spacing} m a cell, so every lookup of what lies inside them is a cell inside it")
     });

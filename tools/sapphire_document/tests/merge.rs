@@ -551,6 +551,7 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::Terrain => corpus(kind, kinds::terrain()),
             Kind::Weather => corpus(kind, kinds::weather()),
             Kind::Scenario => corpus(kind, kinds::scenario()),
+            Kind::ProbeGrid => corpus(kind, kinds::probe_grid()),
         };
         eprintln!("{kind:?}: {ran:?}");
         assert!(ran.clash.is_some(), "{kind:?}: no field to clash on: {ran:?}");
@@ -574,7 +575,8 @@ fn every_kind_merges_the_three_cases_as_stated() {
             Kind::Day,
             Kind::CueTable,
             Kind::Terrain,
-            Kind::Scenario
+            Kind::Scenario,
+            Kind::ProbeGrid
         ],
         "kinds with no list of named entries to append to"
     );

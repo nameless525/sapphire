@@ -2013,9 +2013,9 @@ fn add_probe_grid(tree: &Tree) {
     add_lamp(tree);
     let document = probes::ProbeGridDocument {
         bounds: probes::BakeBounds { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] },
-        spacing: probes::PerCook { desktop: 1.0, mobile: 1.0 },
-        visibility: probes::PerCook { desktop: probes::ShOrder::L1, mobile: probes::ShOrder::L1 },
-        rays: probes::PerCook { desktop: 16, mobile: 16 },
+        spacing: PerCook { desktop: 1.0, mobile: 1.0 },
+        visibility: PerCook { desktop: probes::ShOrder::L1, mobile: probes::ShOrder::L1 },
+        rays: PerCook { desktop: 16, mobile: 16 },
         surfel_rays: 16,
         surfel_spacing: 1.0,
         bounces: 1,

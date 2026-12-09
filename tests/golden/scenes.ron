@@ -4611,33 +4611,33 @@
             // each tier: the CDLOD patches from their pages in plain shading (each square its dominant layer's
             // colour, W13b's blend to come), casting into the cascades at their coarser levels, the cell meshes
             // placed undrawn as their tiles' stand-ins. The probe grid and reflection probes are pinned off, as the
-            // district's are.
+            // district's are, and the valley's fog volumes (M6 V2), which came after.
             (
                 name: "terrain-nature-desktop-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-high", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 13.9, warp: 34.2),
             ),
             (
                 name: "terrain-nature-desktop-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-low", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 9.3, warp: 33.8),
             ),
             (
                 name: "terrain-nature-mobile-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 15.2, warp: 35.0),
             ),
             (
                 name: "terrain-nature-mobile-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-low", "--capture-frames", "32",
-                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes"],
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 16.3, warp: 32.8),
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
@@ -5090,6 +5090,38 @@
                 args: ["--zone", "water_garden:pond_shore", "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
                 ci_seconds: (lavapipe: 13.7, warp: 21.5),
+            ),
+            // Local fog volumes (M6 V2): the benchmark's nature zone (its `ci` preset, which the golden jobs cook beside
+            // the content) walked from the valley's rim down into its mist, at 17:00 before the plan's rain: the
+            // wide low layer filling the bowl and the pockets along its floor, the tier's nearest eight of its ten
+            // drawn inside the fog ray. Every other scene that opens the nature zone pins them off
+            // (`--no-fog-volumes`). Metal only.
+            (
+                name: "fog-volume-valley",
+                ticks: 240,
+                args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-high",
+                       "--capture-frames", "32"],
+            ),
+            // The same on Desktop-Low: eight volumes, its own post and shadows.
+            (
+                name: "fog-volume-valley-desktop-low",
+                ticks: 240,
+                args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-low",
+                       "--capture-frames", "32"],
+            ),
+            // On Mobile-High: its six nearest.
+            (
+                name: "fog-volume-valley-mobile-high",
+                ticks: 240,
+                args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-high",
+                       "--capture-frames", "32"],
+            ),
+            // On Mobile-Low: its four nearest, each one density throughout (no falloff with height).
+            (
+                name: "fog-volume-valley-mobile-low",
+                ticks: 240,
+                args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-low",
+                       "--capture-frames", "32"],
             ),
         ],
     ),

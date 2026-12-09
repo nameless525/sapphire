@@ -832,8 +832,8 @@ mod tests {
         // Every scene from before M1 W5 pins AO off and loads no grid, so it draws as it did; the
         // ambient scenes pin fog off instead. A zone's brings its grid and pins nothing, since it's its look, but
         // the benchmark district's: it gained a grid and reflection probes in M6 B4, and its scenes pin both off,
-        // as M5 drew it.
-        let mut district = 0;
+        // as M5 drew it; and the benchmark nature zone's, which pin off the fog volumes M6 V2 gave it.
+        let (mut district, mut nature) = (0, 0);
         for scene in committed_scenes() {
             let pinned = |flag: &str, value: &str| scene.args.windows(2).any(|pair| pair == [flag, value]);
             if scene.value("--zone").is_some_and(|zone| zone == "district" || zone.starts_with("district:")) {
@@ -843,6 +843,18 @@ mod tests {
                     scene.name
                 );
                 district += 1;
+            }
+            // The nature zone gained fog volumes in M6 V2: every scene of it but their own pins them off, as it drew
+            // before them.
+            if scene.value("--zone").is_some_and(|zone| zone == "nature" || zone.starts_with("nature:"))
+                && !scene.name.starts_with("fog-volume-")
+            {
+                assert!(
+                    scene.has("--no-fog-volumes"),
+                    "{} pins the nature zone's fog volumes off",
+                    scene.name
+                );
+                nature += 1;
             }
             if scene.name.starts_with("ambient-") {
                 assert!(pinned("--fog", "off"), "{}", scene.name);
@@ -871,6 +883,11 @@ mod tests {
                 // A tier as it ships (M4 T0), whose GTAO the thermal ladder's rungs shed; its levels of
                 // detail (M5 D4) too.
                 assert!(scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
+            } else if scene.name.starts_with("fog-volume-") {
+                // A zone's fog volumes (M6 V2) walked on a tier as it ships: each tier's count and falloff, and its
+                // ambient occlusion, are the picture.
+                assert!(scene.has("--zone") && scene.has("--tier") && !scene.has("--ao"), "{}", scene.name);
+                assert!(!scene.has("--probes"), "{}", scene.name);
             } else if scene.name.starts_with("upscale-") {
                 // A phone tier's upscaler (M5 L14), on the tier as it ships, or with AO off under a screen effect.
                 assert!(scene.has("--tier") && !scene.has("--probes"), "{}", scene.name);
@@ -886,6 +903,7 @@ mod tests {
             }
         }
         assert!(district >= 11, "the district's scenes are found by their `--zone`: {district}");
+        assert!(nature >= 4, "the nature zone's scenes are found by their `--zone`: {nature}");
     }
 
     #[test]

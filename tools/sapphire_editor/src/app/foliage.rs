@@ -11,17 +11,22 @@
 //! it shows is [`Command::FoliageCell`].
 //!
 //! The viewport draws the same cell in 3D (M6 G2c, [`Editor::foliage_preview`]): the cook's set of it in the
-//! renderer's foliage field, as a zone's streamer places a cell, on a stage laying out the zone's own meshes there,
-//! so a rule's edit or a stroke shows there too once its cook lands.
+//! renderer's foliage field, as a zone's streamer places a cell, on a stage laying out the zone's own meshes
+//! there, so a rule's edit or a stroke shows there too once its cook lands. The row under the stroke's picks
+//! what the viewport shows of G3's bake ([`Editor::set_foliage_view`]): every plant at a level (Auto by
+//! distance, or LOD0 to LOD3, each kind at its last if it has fewer), and the canopy proxies the trees cast
+//! in the shadows drawn in their cards' place, a renderer's preview ([`sapphire_render::FieldPreview`]) that
+//! no capture or game has.
 //!
-//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a stroke
-//! drawn on the viewport.
+//! Joins later: G4's palettes, W16's and G2b's impostors as previews beside the plan, and T13b's brush for a
+//! stroke drawn on the viewport.
 
 use std::collections::BTreeMap;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use sapphire_assets::AssetId;
 use sapphire_document::{Document, PropertyPath, Refused};
+use sapphire_render::FieldPreview;
 use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::foliage::edit::Stroke;
 use sapphire_zone::grid::CellCoord;
@@ -58,10 +63,12 @@ pub(super) struct FoliagePanel {
     kept: BTreeMap<AssetId, AssetId>,
     /// The viewport's preview of the cell shown (M6 G2c), and what it was made from.
     pub(super) preview: Option<(PreviewKey, Result<FoliagePreview, String>)>,
+    /// What the viewport shows of the cell's plants: a level forced, the proxies drawn (M6 G2c).
+    pub(super) view: FieldPreview,
 }
 
-/// What the viewport's preview was made from, so it's made again only when one moves: the document, the cook and
-/// the cell picked.
+/// What the viewport's preview was made from, so it's made again only when one moves: the document, the cook
+/// and the cell picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PreviewKey {
     foliage: AssetId,
@@ -149,6 +156,19 @@ impl Editor {
             self.foliage.preview = Some((key, made));
         }
         self.foliage.preview.as_ref().map(|(_, made)| made.as_ref().map_err(String::as_str))
+    }
+
+    /// What the viewport shows of the foliage pane's cell (M6 G2c): a level forced on every plant, and
+    /// whether the trees draw the canopy proxies they cast.
+    #[must_use]
+    pub fn foliage_view(&self) -> FieldPreview {
+        self.foliage.view
+    }
+
+    /// Sets what the viewport shows of the foliage pane's cell (M6 G2c): a preview, not a document's edit, so
+    /// no step of undo; the pane's Level and Proxies pick it.
+    pub fn set_foliage_view(&mut self, view: FieldPreview) {
+        self.foliage.view = view;
     }
 
     /// The plan the foliage pane shows and where it was last drawn, in points, if it shows one (M6 G7).
@@ -379,6 +399,7 @@ impl Editor {
         let size = (ui.available_width().floor() as u32).clamp(32, PLAN_SIZE);
         self.foliage_shown(id, size);
         self.foliage_brush_ui(ui, &document);
+        self.foliage_view_ui(ui);
         self.foliage_plan_ui(ui, &mut asked);
         ui.separator();
         ui.label(RichText::new("Kinds").strong());
@@ -476,6 +497,31 @@ impl Editor {
                 });
             ui.add(egui::DragValue::new(&mut brush.radius).range(0.5..=64.0).speed(0.1).prefix("radius "));
             ui.add(egui::DragValue::new(&mut brush.density).speed(1.0).prefix("density "));
+        });
+    }
+
+    /// What the viewport shows of the cell's plants: a level, Auto by distance, and the canopy proxies (M6
+    /// G2c).
+    fn foliage_view_ui(&mut self, ui: &mut Ui) {
+        let view = &mut self.foliage.view;
+        let named =
+            |level: Option<u8>| level.map_or_else(|| "Auto".to_owned(), |level| format!("LOD{level}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Viewport");
+            egui::ComboBox::from_id_salt("foliage preview level")
+                .selected_text(named(view.level))
+                .show_ui(ui, |ui| {
+                    for level in [None, Some(0), Some(1), Some(2), Some(3)] {
+                        ui.selectable_value(&mut view.level, level, named(level));
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Every plant at this level, a kind with fewer at its last; Auto chooses by distance",
+                );
+            ui.checkbox(&mut view.proxies, "Proxies").on_hover_text(
+                "Trees draw the canopy proxies they cast in the shadows, in their cards' place",
+            );
         });
     }
 

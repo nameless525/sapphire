@@ -17,11 +17,15 @@
 //! refusals, [`crate::overlay`]). An edit moves an instance: nothing is cooked, loaded or built. The character
 //! stands at the zone's origin, for a measure of size.
 //!
-//! A foliage document (M6 G2c) stands a zone's stage too, with the cell its pane shows drawn in 3D: the cook's set of
-//! the cell in the renderer's foliage field ([`sapphire_stage::Content::preview_zone_field`]), as a zone's streamer
-//! places a cell, every grass chunk at once, among the zone's own meshes there laid out as a zone's are
-//! ([`crate::foliage::FoliagePreview`]). A new cook, a cell picked or another document draws it again; the view
-//! starts over the cell's plants, and a new cook of the same cell keeps where it looks.
+//! A foliage document (M6 G2c) stands a zone's stage too, with the cell its pane shows drawn in 3D: the
+//! cook's set of the cell in the renderer's foliage field ([`sapphire_stage::Content::preview_zone_field`]),
+//! as a zone's streamer places a cell, every grass chunk at once, among the zone's own meshes there laid out
+//! as a zone's are ([`crate::foliage::FoliagePreview`]). A new cook, a cell picked or another document draws
+//! it again; the view starts over the cell's plants, and a new cook of the same cell keeps where it looks.
+//! The pane's Viewport row sets the renderer's preview of the field on that stage alone
+//! ([`sapphire_render::FieldPreview`]: a level forced, the canopy proxies drawn); another stands the stage
+//! again, so the view settles from nothing as a capture with the same preview does, rather than on the
+//! history the old one drew.
 //!
 //! A screen (M3 E5) stands a stage with no fight, and draws over it as the game does, through `game_ui`'s
 //! [`ScreenStack`], loaded from the cook and then shown as its document reads now, with the stand-in values the
@@ -113,6 +117,7 @@ use crate::overlay::{OverlayDrawn, ZoneOverlay};
 use crate::play::{PlayRequest, Snapshot};
 use crate::screen::{ScreenShown, StandIn, model_of};
 use crate::sequence::View;
+use sapphire_render::FieldPreview;
 
 /// The format a viewport draws in: an sRGB target, which encodes what post returns (`post.wgsl`).
 pub const VIEWPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -1215,8 +1220,15 @@ pub struct ViewportFrame<'a> {
     pub moves: Option<(&'a str, &'a MoveSet)>,
     /// The zone being edited, if the current document is one: it's what shows, rather than the fight.
     pub zone: Option<ZoneShown<'a>>,
-    /// The cell the foliage pane shows, if the current document is a foliage document the cook placed (M6 G2c).
+    /// The cell the foliage pane shows, if the current document is a foliage document the cook placed (M6
+    /// G2c).
     pub foliage: Option<&'a FoliagePreview>,
+    /// Why the current foliage document's cell isn't drawn, if it's one with no preview (no cook yet, a cell
+    /// without a set): the pane says so over the fight it stands instead.
+    pub foliage_why: Option<String>,
+    /// What the viewport shows of the foliage pane's cell (M6 G2c): the renderer's preview of the field, for
+    /// the cell's stage alone.
+    pub field_view: FieldPreview,
     /// The timeline being edited, if the current document is one that cooks: the fight plays it.
     pub timeline: Option<TimelineShown>,
     /// The screen being edited, if the current document is one with a model that reads.
@@ -1261,6 +1273,8 @@ pub struct StageView {
     fielded: bool,
     /// The foliage document, cell and cook it draws the plants of.
     field: Option<(AssetId, CellCoord, u64)>,
+    /// What it shows of the plants (M6 G2c): a new one stands the stage again.
+    field_view: FieldPreview,
     /// The timeline the stage plays, and the frame it's played to.
     sequenced: Option<(Arc<Timeline>, u32)>,
     /// The stage stood is a screen's, with no fight.
@@ -1368,8 +1382,21 @@ impl StageView {
         painter: &mut egui_wgpu::Renderer,
         frame: ViewportFrame<'_>,
     ) {
-        let ViewportFrame { pane, open, content, cooked, moves, zone, foliage, timeline, screen, look, now } =
-            frame;
+        let ViewportFrame {
+            pane,
+            open,
+            content,
+            cooked,
+            moves,
+            zone,
+            foliage,
+            foliage_why,
+            field_view,
+            timeline,
+            screen,
+            look,
+            now,
+        } = frame;
         pane.pilot = None;
         // Live only from a pass that draws a stage with a graph character (M6 T17b): a pane behind a tab, closed
         // or standing has no live graph state, whatever it last read.
@@ -1422,7 +1449,11 @@ impl StageView {
             || self.fielded != (stood == Stood::Field)
             || self.screened != (stood == Stood::Screen)
             || self.sequenced.is_some() != timeline.is_some()
-            || self.fought != fight;
+            || self.fought != fight
+            // Another view of a foliage cell's plants stands it again, so it settles from nothing as a
+            // capture does.
+            || (stood == Stood::Field && self.field_view != field_view);
+        self.field_view = field_view;
         if self.run.is_none() && self.stage.is_some() && changed {
             self.stage = None;
             self.sequenced = None;
@@ -1454,11 +1485,14 @@ impl StageView {
             match (screen, zone, foliage, timeline) {
                 (Some(screen), ..) => self.follow_screen(&screen, pane),
                 (None, Some(zone), ..) => self.follow_zone(zone, pane),
-                (None, None, Some(foliage), _) => self.follow_field(foliage, pane),
+                (None, None, Some(foliage), _) => self.follow_field(foliage, field_view, pane),
                 (None, None, None, Some(timeline)) => {
                     self.follow_timeline(gpu, content, timeline, size, pane);
                 }
                 (None, None, None, None) => self.follow(moves, pane),
+            }
+            if let Some(why) = foliage_why.filter(|_| foliage.is_none()) {
+                pane.note = Some(format!("The foliage pane's cell isn't drawn: {why}"));
             }
         }
         self.look(pane, size);
@@ -1748,11 +1782,13 @@ impl StageView {
         self.settling = SETTLING_FRAMES;
     }
 
-    /// Draws the foliage pane's cell (M6 G2c): the zone's own meshes there laid out, and the cook's set of it in the
-    /// foliage field, each again only when the document, the cell or the cook moves. The view starts over the cell's
-    /// plants when the document or the cell is another; a new cook of the same keeps it.
-    fn follow_field(&mut self, preview: &FoliagePreview, pane: &mut ViewportPane) {
+    /// Draws the foliage pane's cell (M6 G2c): the zone's own meshes there laid out, and the cook's set of it
+    /// in the foliage field, each again only when the document, the cell or the cook moves. The view starts
+    /// over the cell's plants when the document or the cell is another; a new cook of the same keeps it.
+    fn follow_field(&mut self, preview: &FoliagePreview, view: FieldPreview, pane: &mut ViewportPane) {
         let Some(stage) = &mut self.stage else { return };
+        // What the pane shows of the plants, set every pass: a stage of its own, so nothing else sees it.
+        stage.renderer.set_field_preview(Some(view));
         let key = (preview.foliage, preview.cell, preview.landed);
         if self.field == Some(key) {
             return;

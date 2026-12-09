@@ -1053,7 +1053,7 @@ pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
 pub use fog::{FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings};
 pub use foliage::{FoliageSettings, LocalAir};
 pub use foliage_field::{
-    FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldSettings, FieldStats,
+    FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldPreview, FieldSettings, FieldStats,
 };
 pub use frame::{
     CameraData, CellPart, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance, CharacterWeather,

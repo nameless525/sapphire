@@ -43,6 +43,7 @@ use sapphire_gameplay::replay::{LiveMoves, SCENARIOS, find_scenario};
 use sapphire_gameplay::targeting::TargetingTuning;
 use sapphire_gameplay::{ActorId, SimConfig, Simulation};
 use sapphire_platform::{Event, Host, KeyEvent, Keycode, Modifiers, Scancode, Timestamp, WindowId};
+use sapphire_render::FieldPreview;
 use sapphire_render::quality::TierId;
 use sapphire_rhi::{GpuContext, wgpu};
 use sapphire_stage::lookdev::{LookDevDesc, Shot};
@@ -4466,11 +4467,12 @@ fn the_weather_panes_switch_turns_eye_adaptation_on() {
     harness.state_mut().weather_capture().expect("a scrub").expect("the preview off");
 }
 
-/// The grove's document with the shipped foliage samples' meshes for its kinds (`sapphire_stage::foliage`'s tree,
-/// bush and grass): its oaks the tree, its ferns the bush and its grass clumps the grass.
+/// The grove's document with the shipped foliage samples' meshes for its kinds (`sapphire_stage::foliage`'s
+/// levelled tree, bush and grass): its oaks the levelled tree (`tree_levels.glb`, four levels and a canopy
+/// proxy, which the pane previews), its ferns the bush and its grass clumps the grass.
 fn sampled_grove() -> String {
     foliage_cook::GROVE
-        .replace("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21", "2feef8a7-6b16-4c41-ae6d-44b73cdabb44")
+        .replace("2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21", "b06d6054-811b-4bcb-b585-028c1b892d11")
         .replace("8f5a7c1e-0c3d-4e1b-a2f6-3d9e4b7c5a10", "a24406d9-3d40-4468-b165-d8eaa06d10bf")
         .replace("4d2c6b8a-1e3f-4a5b-9c7d-0e1f2a3b4c5d", "14d8adcb-6683-4cdd-babd-a3433d3dac33")
 }
@@ -4508,11 +4510,15 @@ fn release_too(cook: &Path, name: &str) {
     std::fs::write(&path, release.encode(&[]).expect("encodes")).expect("written");
 }
 
-/// The foliage pane's cell drawn in the viewport (M6 G2c, G7's 3D preview) is what a capture of the same draws: a
-/// zone's stage with the cook's set of the cell in the foliage field, through the same `Content::preview_zone_field`
-/// a still view of a zone calls, every grass chunk placed. The grove's kinds are the shipped samples' meshes, its
-/// cook the shipped one with the grove's pack beside it (its zone, its `.sfoliage` and its sets), so the plants are
-/// real meshes the field draws: the pane shows plants a stage without the field doesn't, and the field drew them.
+/// The foliage pane's cell drawn in the viewport (M6 G2c, G7's 3D preview) is what a capture of the same
+/// draws: a zone's stage with the cook's set of the cell in the foliage field, through the same
+/// `Content::preview_zone_field` the foliage pane's viewport calls, every grass chunk placed. It proves the
+/// pane draws what a stage given the same preview does, not what a zone's streamer places there (`scripts.rs`
+/// holds the preview's set and meshes to the cook's). The grove's kinds are the shipped samples' meshes, its
+/// cook the shipped one with the grove's pack beside it (its zone, its `.sfoliage` and its sets), so the
+/// plants are real meshes the field draws: the pane shows plants a stage without the field doesn't, and the
+/// field drew them. The pane's Viewport row (G3's levels and proxies previewed) shows what a capture with the
+/// same renderer preview does too: every plant at its coarsest level, the trees drawing their canopy proxies.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
@@ -4549,11 +4555,12 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     let (laid, set) = (preview.laid.clone(), preview.set.clone());
 
     // A capture: a zone's stage, the cell laid out and its set placed in the field.
-    let capture_cell = |placed: bool| {
+    let capture_cell = |placed: bool, view: Option<FieldPreview>| {
         let mut stage = stand_zone_stage(&Host::with_content_at(&grove.cook), &gpu).expect("stands");
         stage.show.outside = outside;
         capture(&mut stage, &[pixels], |stage, _| {
             let Stage { scene, content, renderer, gpu, .. } = stage;
+            renderer.set_field_preview(view);
             let layout = scene.lay_out_zone(content, &pack, &laid, renderer, gpu).expect("laid out");
             assert!(layout.missing.is_empty(), "{layout:?}");
             if placed {
@@ -4564,12 +4571,33 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
             }
         })
     };
-    let frame = capture_cell(true);
+    let frame = capture_cell(true, None);
     is_a_picture(&frame, "foliage_cell");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     println!("the cell: {count} of {all} pixels differ, by at most {most}");
     assert_runs_agree(most, count, "the foliage cell");
-    let bare = capture_cell(false);
+    let bare = capture_cell(false, None);
     let (_, plants, _) = differences(&bare, &shell, rect, 1.0, 0);
     assert!(plants > 5000, "the plants show: {plants} pixels differ from the cell without them");
+
+    // The pane's preview of G3's bake: every plant at LOD3 (each kind at its last), the trees' proxies drawn.
+    let coarse = FieldPreview { level: Some(3), proxies: true };
+    harness.state_mut().set_foliage_view(coarse);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let field = view.stage().expect("stood").renderer.stats().foliage_field;
+    println!("the field previewed: {field:?}");
+    // The trees at LOD3; the bush and the grass, of one level each, at theirs.
+    let [single, middle, more, last] = field.plants_by_level;
+    assert!(last > 0 && single > 0 && middle + more == 0, "each kind at its last level: {field:?}");
+    let shell = painter.paint(&gpu, &harness);
+    let previewed = capture_cell(true, Some(coarse));
+    let (most, count, all) = differences(&previewed, &shell, rect, 1.0, 0);
+    println!("the cell previewed: {count} of {all} pixels differ, by at most {most}");
+    assert_runs_agree(most, count, "the foliage cell previewed");
+    let (_, apart, _) = differences(&frame, &shell, rect, 1.0, 0);
+    println!("the preview moves {apart} pixels from the cell as the tier draws it");
+    assert!(apart > 1000, "the preview shows another level and the proxies: {apart} pixels");
+    // The cook's copy is large: gone once it has proved what it's for.
+    drop(harness);
+    let _ = std::fs::remove_dir_all(&dir);
 }

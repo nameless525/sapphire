@@ -1202,7 +1202,9 @@ impl Editor {
     pub fn viewport_frame(&mut self) -> ViewportFrame<'_> {
         self.follow_zone();
         // The foliage pane's cell, made again if its document, cell or cook moved (M6 G2c).
-        let previewed = self.foliage_preview().is_some_and(|preview| preview.is_ok());
+        let preview = self.foliage_preview();
+        let previewed = preview.is_some_and(|preview| preview.is_ok());
+        let foliage_why = preview.and_then(Result::err).map(str::to_owned);
         if let Some((asked, active)) = self.viewport.take_look_refused() {
             self.tier_refused(asked, active);
         }
@@ -1226,6 +1228,8 @@ impl Editor {
                 .zip(self.preview.as_ref().map(|preview| &preview.set)),
             zone,
             foliage,
+            foliage_why,
+            field_view: self.foliage.view,
             timeline,
             screen,
             look,

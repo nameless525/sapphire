@@ -87,6 +87,13 @@
 //!
 //! # What it can't yet do
 //!
+//! - **A preview (M6 G2c, G7's foliage pane):** [`FieldPreview`], an editor's override and not a
+//!   tier setting ([`Renderer::set_field_preview`](crate::Renderer::set_field_preview)), forces
+//!   every chunk's level, clamped to its kind's last, in the main view and the cascades alike, and
+//!   can draw the main view as the cascades cast it: a kind with a canopy proxy as its opaque
+//!   submeshes and its proxy, in place of its cut-out cards. The cascades' lists and counters are
+//!   the tier's whatever the preview.
+//!
 //! A level switch pops rather than crossfading by dither: G3's trees have four levels, but a
 //! dithered fade would cost the opaque variants their hidden-surface removal, and isn't built. The
 //! debug views' replays don't know the field. Its pipelines are the pipeline inventory's
@@ -327,6 +334,37 @@ impl FieldSettings {
     }
 }
 
+/// An editor's preview of the field (M6 G2c, G7's foliage pane; see the [module docs](self)): not a
+/// tier setting, so a capture or a game never has one unless it sets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldPreview {
+    /// Every chunk draws and casts this level, clamped to its kind's last, whatever its distance.
+    pub level: Option<u8>,
+    /// The main view draws each kind with a canopy proxy as the cascades cast it: its opaque
+    /// submeshes and its proxy, in place of its cut-out cards.
+    pub proxies: bool,
+}
+
+impl FieldPreview {
+    /// The level a chunk `distance` metres away draws at, of a mesh's `levels`: the forced one,
+    /// clamped, or `settings`' by distance and hysteresis.
+    fn level(self, settings: &FieldSettings, distance: f32, levels: usize, held: Option<u8>) -> u8 {
+        match self.level {
+            Some(level) => level.min(levels.clamp(1, LEVELS) as u8 - 1),
+            None => settings.level(distance, levels, held),
+        }
+    }
+}
+
+/// Which view a list of draws is for, and whether its kinds with a canopy proxy draw it in place
+/// of their cut-out submeshes: the cascades' choice is the tier's and is counted in
+/// [`FieldStats`]; the main view's is a [`FieldPreview`]'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListView {
+    Main { proxies: bool },
+    Cascade { proxies: bool },
+}
+
 /// The field's counters from the last prepared frame (rule R9), against the foliage CPU row (0.15 /
 /// 0.2 / 0.25 / 0.4 ms) and the foliage draws (150 / 150 / 60 / 40).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -531,6 +569,8 @@ pub(crate) struct FieldFrameInputs<'a> {
     /// A camera cut: levels are chosen afresh.
     pub cut: bool,
     pub settings: FieldSettings,
+    /// An editor's preview, none in a game or a capture.
+    pub preview: FieldPreview,
     /// How far the frame's wind can carry a plant of a mesh past its bounds.
     pub margin: &'a dyn Fn(&MeshRecord) -> f32,
     /// The cascades this frame draws.
@@ -667,6 +707,7 @@ struct CullFrame<'a> {
     frustum: Frustum,
     eye: Vec3,
     settings: FieldSettings,
+    preview: FieldPreview,
     /// A camera cut: levels are chosen afresh.
     cut: bool,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
@@ -897,7 +938,7 @@ impl FieldLists {
     /// Culls the chunks against the main view and each cascade of `frame`, choosing their levels,
     /// and lists the draws, with [`Self::resolved`] set for the frame.
     fn cull(&mut self, frame: &CullFrame<'_>) {
-        let (eye, settings) = (frame.eye, frame.settings);
+        let (eye, settings, preview) = (frame.eye, frame.settings, frame.preview);
         self.grass_ring = settings.grass_ring as f32;
         self.listed.clear();
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
@@ -922,7 +963,8 @@ impl FieldLists {
                 // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
                 // impostor's, whatever levels its mesh has.
                 let impostor = settings.impostors && kind.impostor.is_some();
-                let level = settings.level(distance, if impostor { LEVELS } else { kind.levels.len() }, held);
+                let levels = if impostor { LEVELS } else { kind.levels.len() };
+                let level = preview.level(&settings, distance, levels, held);
                 chunk.held = Some(level);
                 self.stats.chunks_drawn += 1;
                 let listed = if impostor && usize::from(level) == LEVELS - 1 {
@@ -959,13 +1001,16 @@ impl FieldLists {
             // levels (an impostor's plants cast its coarsest).
             let last = kind.levels.len().max(1) as u8 - 1;
             let cast = (drawable && self.kinds[chunk.kind as usize].casts_shadows).then(|| {
-                chunk.held.unwrap_or_else(|| settings.level(distance, kind.levels.len(), None)).min(last)
+                chunk
+                    .held
+                    .unwrap_or_else(|| preview.level(&settings, distance, kind.levels.len(), None))
+                    .min(last)
             });
             self.cast_changed |= chunk.cast.is_some() && cast != chunk.cast;
             chunk.cast = cast;
         }
         let start = self.draws.len();
-        let over = self.list_draws(settings.max_draws, None);
+        let over = self.list_draws(settings.max_draws, ListView::Main { proxies: preview.proxies });
         self.main = start..self.draws.len();
         Self::reads(&self.draws[self.main.clone()], false, &mut self.main_reads);
         self.stats.light_lists = self.light_lists.len() as u32;
@@ -1002,7 +1047,8 @@ impl FieldLists {
                 });
             }
             let start = self.draws.len();
-            self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, Some(settings.proxies));
+            let view = ListView::Cascade { proxies: settings.proxies };
+            self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.cascades[index] = start..self.draws.len();
             Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
             self.stats.caster_draws += self.cascades[index].len() as u32;
@@ -1027,7 +1073,8 @@ impl FieldLists {
                 self.listed.push(Listed { level, kind, first, count, near, list: 0 });
             }
             let start = self.draws.len();
-            self.stats.spot_draws_over_cap += self.list_draws(settings.max_draws, Some(settings.proxies));
+            let view = ListView::Cascade { proxies: settings.proxies };
+            self.stats.spot_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.spots[tile] = start..self.draws.len();
             self.stats.spot_draws += self.spots[tile].len() as u32;
         }
@@ -1048,10 +1095,10 @@ impl FieldLists {
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
     /// its chunks' plants merged into runs. Finest levels first, and within a level the groups
     /// nearest the eye first (by their nearest chunk), so the cap leaves out the coarsest and, of
-    /// those, the farthest. `proxies` is `None` for the main view and, for a cascade's list, whether
-    /// proxies are on: then a kind with a canopy proxy draws its opaque submeshes and its proxy
-    /// instead of its cut-out ones. Returns how many were left out.
-    fn list_draws(&mut self, cap: u32, proxies: Option<bool>) -> u32 {
+    /// those, the farthest. With `view`'s proxies on, a kind with a canopy proxy draws its opaque
+    /// submeshes and its proxy instead of its cut-out ones; only a cascade's count as casters.
+    /// Returns how many were left out.
+    fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
         self.listed.sort_unstable();
         self.groups.clear();
         let mut at = 0;
@@ -1126,11 +1173,12 @@ impl FieldLists {
                 continue;
             }
             let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
-            let proxy = resolved.proxy.filter(|_| proxies == Some(true));
-            match (proxies, proxy) {
-                (None, _) => {}
-                (Some(_), Some(_)) => self.stats.proxy_casters += before,
-                (Some(_), None) => self.stats.card_casters += before,
+            let (ListView::Main { proxies } | ListView::Cascade { proxies }) = view;
+            let proxy = resolved.proxy.filter(|_| proxies);
+            match (view, proxy) {
+                (ListView::Main { .. }, _) => {}
+                (ListView::Cascade { .. }, Some(_)) => self.stats.proxy_casters += before,
+                (ListView::Cascade { .. }, None) => self.stats.card_casters += before,
             }
             let kept =
                 submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
@@ -1578,6 +1626,7 @@ impl FoliageField {
             frustum: Frustum::new(camera.proj * camera.view, size, PAD_PIXELS + 1.0),
             eye: camera.position,
             settings: inputs.settings,
+            preview: inputs.preview,
             cut: inputs.cut,
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)

@@ -76,6 +76,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         frustum: Frustum::new(camera.proj * camera.view, (1600, 900), PAD_PIXELS + 1.0),
         eye: camera.position,
         settings,
+        preview: FieldPreview::default(),
         cut: false,
         cascades: [None; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
@@ -660,4 +661,90 @@ fn an_impostor_chooses_no_lights_and_reads_no_texture() {
     assert_eq!(lists.stats.lights_chosen, 1);
     assert!(lists.runs.iter().all(|run| run[2] == 101), "{:?}", lists.runs);
     assert_eq!(lists.main_reads.len(), draws.len());
+}
+
+/// A tree of 4 levels, each its wood (opaque) and its cards (alpha-tested), with a canopy proxy.
+fn proxied_tree() -> KindDraws {
+    let submesh = |first: u32, coverage| KindSubmesh {
+        indices: (first, 100),
+        material: MaterialHandle::from_raw(1),
+        slot: 7,
+        coverage,
+    };
+    KindDraws {
+        levels: (0..4)
+            .map(|level| {
+                vec![submesh(level * 200, Coverage::Opaque), submesh(level * 200 + 100, Coverage::AlphaTest)]
+            })
+            .collect(),
+        proxy: Some(submesh(800, Coverage::Opaque)),
+        ..kind(1)
+    }
+}
+
+/// What each main-view draw of `lists` draws: its level and its first index.
+fn main_draws(lists: &FieldLists) -> Vec<(u8, u32)> {
+    lists.draws[lists.main.clone()].iter().map(|draw| (draw.level, draw.indices.start)).collect()
+}
+
+#[test]
+fn a_previews_level_overrides_distance_clamped_to_the_kinds_last_in_both_views() {
+    // A tree near and a bush of two levels near: the tier draws both at level 0.
+    let mut lists = lists(&[true, true], vec![proxied_tree(), kind(2)]);
+    let trees = chunk_plants(-2.0, -12.0, 4);
+    let bushes = chunk_plants(-2.0, -14.0, 3);
+    lists.place([0, 0], &[chunk(0, &trees), chunk(1, &bushes)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
+    let camera = camera();
+    let tier = CullFrame { cascades, ..frame(&camera, FieldSettings::default()) };
+    cull(&mut lists, &tier);
+    assert_eq!(main_draws(&lists), [(0, 0), (0, 100), (0, 0)]);
+
+    // Level 2 forced: the tree at its third level, the bush at its last, in the cascade too.
+    let preview = FieldPreview { level: Some(2), proxies: false };
+    cull(&mut lists, &CullFrame { preview, ..tier });
+    assert_eq!(main_draws(&lists), [(1, 300), (2, 400), (2, 500)]);
+    assert_eq!(lists.stats.plants_by_level, [0, 3, 4, 0]);
+    let cascade = &lists.draws[lists.cascades[0].clone()];
+    assert_eq!(cascade.iter().map(|draw| draw.level).collect::<Vec<_>>(), [1, 2, 2]);
+
+    // Past every kind's last: each at its own last. Off again: the distances choose.
+    cull(&mut lists, &CullFrame { preview: FieldPreview { level: Some(9), proxies: false }, ..tier });
+    assert_eq!(lists.stats.plants_by_level, [0, 3, 0, 4]);
+    cull(&mut lists, &CullFrame { cut: true, ..tier });
+    assert_eq!(lists.stats.plants_by_level, [7, 0, 0, 0]);
+}
+
+#[test]
+fn a_previews_proxies_draw_the_main_view_as_the_cascades_cast_it_and_count_no_casters() {
+    let mut lists = lists(&[true], vec![proxied_tree()]);
+    let trees = chunk_plants(-2.0, -12.0, 4);
+    lists.place([0, 0], &[chunk(0, &trees)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
+    let camera = camera();
+    let tier = CullFrame { cascades, ..frame(&camera, FieldSettings::default()) };
+    cull(&mut lists, &tier);
+    let (cards, casters) = (main_draws(&lists), lists.draws[lists.cascades[0].clone()].to_vec());
+    let counted = (lists.stats.proxy_casters, lists.stats.card_casters, lists.stats.caster_draws);
+    assert_eq!(cards, [(0, 0), (0, 100)], "the wood and the cards");
+    assert_eq!(counted, (4, 0, 2), "the cascade casts the wood and the proxy");
+
+    let preview = FieldPreview { level: None, proxies: true };
+    cull(&mut lists, &CullFrame { preview, ..tier });
+    assert_eq!(main_draws(&lists), [(0, 0), (0, 800)], "the wood and the proxy, as cast");
+    let cascade = lists.draws[lists.cascades[0].clone()].to_vec();
+    assert_eq!(
+        cascade.iter().map(|draw| (draw.level, draw.indices.clone())).collect::<Vec<_>>(),
+        casters.iter().map(|draw| (draw.level, draw.indices.clone())).collect::<Vec<_>>(),
+        "the cascade's list is the tier's"
+    );
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters, lists.stats.caster_draws), counted);
+
+    // Proxies off on the tier: the cascade casts the cards, whatever the preview shows.
+    let settings = FieldSettings { proxies: false, ..FieldSettings::default() };
+    cull(&mut lists, &CullFrame { preview, cascades, ..frame(&camera, settings) });
+    assert_eq!(main_draws(&lists), [(0, 0), (0, 800)]);
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (0, 4));
 }

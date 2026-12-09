@@ -45,7 +45,8 @@ use crate::environment::EnvironmentSettings;
 use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog};
 use crate::foliage::{self, FoliageSettings, WindPush};
 use crate::foliage_field::{
-    FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldSettings, FieldStats, FieldView, FoliageField,
+    FieldChunk, FieldError, FieldFrameInputs, FieldKind, FieldPreview, FieldSettings, FieldStats, FieldView,
+    FoliageField,
 };
 use crate::gpu_types::{FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
@@ -1179,6 +1180,9 @@ pub struct Renderer {
     wind: GpuWind,
     /// A zone's scattered plants (M6 G2a). Boxed: its lists and buffers are a renderer's to move.
     field: Box<FoliageField>,
+    /// An editor's preview of the field (M6 G2c), and whether it changed since the last frame.
+    field_preview: FieldPreview,
+    field_preview_cut: bool,
     /// The ambient probe grid, the reflection cube, GTAO and their passes (M1 W5).
     ambient: Box<Ambient>,
     meshes: MeshPool,
@@ -1683,6 +1687,8 @@ impl Renderer {
             shadows: Box::new(shadows),
             wind,
             field,
+            field_preview: FieldPreview::default(),
+            field_preview_cut: false,
             ambient,
             meshes,
             materials,
@@ -1960,6 +1966,16 @@ impl Renderer {
             self.field.build_pipelines(device, pipelines, meshes);
         }
         Ok(())
+    }
+
+    /// Sets an editor's preview of the foliage field (M6 G2c, G7's foliage pane): every chunk at a
+    /// forced level, or the main view drawn with the canopy proxies the cascades cast; `None` for
+    /// none, as a game and a capture have. Not a tier setting. A change chooses every chunk's level
+    /// afresh on the next frame, as a camera cut does.
+    pub fn set_field_preview(&mut self, preview: Option<FieldPreview>) {
+        let preview = preview.unwrap_or_default();
+        self.field_preview_cut |= preview != self.field_preview;
+        self.field_preview = preview;
     }
 
     /// Places a cell's plants in the foliage field (M6 G2a): `chunks`, each one kind's plants in one
@@ -5928,8 +5944,9 @@ impl Renderer {
             meshes: &self.meshes,
             materials: self.materials.records(),
             camera: view.map(|view| (&view.camera, self.stats.scene_size)),
-            cut: view.is_some_and(|view| view.cut),
+            cut: view.is_some_and(|view| view.cut) || std::mem::take(&mut self.field_preview_cut),
             settings,
+            preview: self.field_preview,
             margin: &margin,
             cascades: self.shadows.drawn_fits(),
             spots: if settings.spot_casters {

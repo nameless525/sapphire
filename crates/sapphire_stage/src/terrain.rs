@@ -70,6 +70,10 @@ pub(crate) struct ZoneTerrain {
     /// in when the table is.
     material: Option<Handle<Material>>,
     priority: LoadPriority,
+    /// Each cell a brush pushed live (M6 W14b), its tile as the pushes left it, as its source file: what each push
+    /// is laid on, laid again over the cook's after each re-give until a cook equal to it lands ([`Self::edit`]).
+    #[cfg(feature = "dev")]
+    live: std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
 }
 
 /// The meshes a zone places undrawn while its terrain draws, sorted, and whether that list moved since the stage
@@ -147,6 +151,8 @@ impl ZoneTerrain {
             stand_ins,
             material: None,
             priority,
+            #[cfg(feature = "dev")]
+            live: std::collections::BTreeMap::new(),
         }))
     }
 
@@ -245,6 +251,8 @@ impl ZoneTerrain {
                 if reread {
                     self.read_stand_ins(server);
                 }
+                #[cfg(feature = "dev")]
+                self.give_live(renderer);
                 false
             }
             Ok(Err(error)) | Err(error) => {
@@ -257,6 +265,58 @@ impl ZoneTerrain {
             }
         };
         self.given = Some((generations, refused));
+    }
+
+    /// Lays a frame of a brush's strokes on the zone's tiles (M6 W14b, a terrain push on the live link): each cell's
+    /// tile as the pushes left it (its `live` copy), or as the renderer draws it at the cell's first push, its runs
+    /// laid on it in order ([`lay_runs`]), and the new tiles handed to the renderer, which writes each alone
+    /// ([`Renderer::edit_terrain`]), then kept as the cells' copies. All or none: refused for another zone, a
+    /// terrain not on the renderer, or as [`lay_runs`] refuses. Returns each edited cell's ground as the collision
+    /// world takes it (its heights and holes, `field_cell`), always laid on the copies, so a re-give of the cook's
+    /// tiles in between never loses a dab from the fight. [`Self::follow`] lays the copies again after each re-give
+    /// (a later version of the tiles, or a new renderer: a tier change, a lost device) until a cook equal to them
+    /// lands. Grass's cover isn't read again, nor the navmesh.
+    #[cfg(feature = "dev")]
+    pub(crate) fn edit(
+        &mut self,
+        edit: &sapphire_livelink::protocol::TerrainEdit,
+        renderer: &mut Renderer,
+    ) -> Result<Vec<sapphire_gameplay::TerrainCellEdit>, String> {
+        if edit.zone != self.zone {
+            return Err(format!("zone {} isn't the zone on stage, {}", edit.zone, self.zone));
+        }
+        if !matches!(self.given, Some((_, false))) || !renderer.has_terrain() {
+            return Err(format!("zone {}'s terrain isn't on the renderer", self.zone));
+        }
+        let side = self.shape.side();
+        let files = lay_runs(edit, side, self.tiles.len(), &self.live, |cell| {
+            renderer.terrain_tile(cell).map(|drawn| source_of(drawn, side))
+        })?;
+        let drawn = files.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect();
+        renderer.edit_terrain(drawn).map_err(|error| error.to_string())?;
+        let cells = files.iter().map(|(cell, file)| ground_of(*cell, file)).collect();
+        self.live.extend(files);
+        Ok(cells)
+    }
+
+    /// After the renderer was given the cook's tiles again (M6 W14b): drops each live copy the cook now equals (it
+    /// caught up), and lays the rest again, so the drawing stays what the fight collides with. A refusal, which
+    /// would need a terrain of another shape, drops them all.
+    #[cfg(feature = "dev")]
+    fn give_live(&mut self, renderer: &mut Renderer) {
+        let again = still_live(&mut self.live, |cell| renderer.terrain_tile(cell).cloned());
+        if again.is_empty() {
+            return;
+        }
+        match renderer.edit_terrain(again) {
+            Ok(tiles) => {
+                tracing::info!(target: LOG_TARGET, zone = %self.zone, tiles, "a zone's live terrain edits laid again over its cook");
+            }
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, zone = %self.zone, %error, "a zone's live terrain edits can't be laid again");
+                self.live.clear();
+            }
+        }
     }
 
     /// The renderer's terrain from the resident table, its material and tiles: each tile's heights, control map
@@ -382,11 +442,198 @@ fn span(coords: &[[i32; 2]]) -> Result<([i32; 2], [u32; 2]), String> {
     Ok(([x0, z0], cells))
 }
 
+/// Lays a push's runs (M6 W14b) on `live`'s tiles, a cell's tile from `drawn` where `live` has none: all or none,
+/// each cell's runs in order (`apply_writes`, each checked as a file's write). Refused for tiles not `side` samples a
+/// side (a mobile cook's are half the source's), more tiles than the terrain's `cells`, a cell named twice, a cell
+/// `drawn` lacks or a run its file refuses. Returns each cell's new file, in the push's order.
+#[cfg(feature = "dev")]
+pub(crate) fn lay_runs(
+    edit: &sapphire_livelink::protocol::TerrainEdit,
+    side: u32,
+    cells: usize,
+    live: &std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
+    drawn: impl Fn([i32; 2]) -> Option<sapphire_zone::terrain::TileFile>,
+) -> Result<Vec<([i32; 2], sapphire_zone::terrain::TileFile)>, String> {
+    use sapphire_zone::terrain::edit::{Write, apply_writes};
+
+    if edit.side != side {
+        return Err(format!("its tiles are {} samples a side, and the zone's cook's {side}", edit.side));
+    }
+    if edit.tiles.len() > cells {
+        return Err(format!("it names {} tiles, and the terrain has {cells}", edit.tiles.len()));
+    }
+    let mut files: Vec<([i32; 2], sapphire_zone::terrain::TileFile)> = Vec::with_capacity(edit.tiles.len());
+    for tile in &edit.tiles {
+        let [x, z] = tile.cell;
+        if files.iter().any(|(cell, _)| *cell == tile.cell) {
+            return Err(format!("it names cell ({x}, {z}) twice"));
+        }
+        let mut file = match live.get(&tile.cell) {
+            Some(file) => file.clone(),
+            None => drawn(tile.cell).ok_or_else(|| format!("cell ({x}, {z}) isn't its terrain's"))?,
+        };
+        let writes: Vec<Write> = tile
+            .writes
+            .iter()
+            .map(|write| Write { at: write.at as usize, bytes: write.bytes.clone() })
+            .collect();
+        apply_writes(&mut file, &writes).map_err(|error| format!("cell ({x}, {z}): {error}"))?;
+        files.push((tile.cell, file));
+    }
+    Ok(files)
+}
+
+/// The tiles of `live` the renderer's (`drawn`) differ from, to lay again after a re-give (M6 W14b); the rest, the
+/// cook having caught up with them or the terrain lacking them, are dropped from `live`.
+#[cfg(feature = "dev")]
+fn still_live(
+    live: &mut std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
+    drawn: impl Fn([i32; 2]) -> Option<DrawnTile>,
+) -> Vec<([i32; 2], DrawnTile)> {
+    live.retain(|&cell, file| {
+        drawn(cell).is_some_and(|tile| {
+            tile.heights != file.heights || tile.control != file.control || tile.tint != file.tint
+        })
+    });
+    live.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect()
+}
+
+/// A drawn tile as a source file of `side` samples a side, its cover none (the renderer holds none).
+#[cfg(feature = "dev")]
+fn source_of(drawn: &DrawnTile, side: u32) -> sapphire_zone::terrain::TileFile {
+    sapphire_zone::terrain::TileFile {
+        side,
+        control: drawn.control.clone(),
+        tint: drawn.tint.clone(),
+        heights: drawn.heights.clone(),
+        cover: vec![[0; 2]; drawn.heights.len()],
+    }
+}
+
+/// A source file's tile as the renderer draws it.
+#[cfg(feature = "dev")]
+fn drawn_of(file: &sapphire_zone::terrain::TileFile) -> DrawnTile {
+    DrawnTile { heights: file.heights.clone(), control: file.control.clone(), tint: file.tint.clone() }
+}
+
+/// A source file's ground as the collision world takes it: its heights and holes (`field_cell`).
+#[cfg(feature = "dev")]
+fn ground_of(
+    [x, z]: [i32; 2],
+    file: &sapphire_zone::terrain::TileFile,
+) -> sapphire_gameplay::TerrainCellEdit {
+    let cell = sapphire_zone::terrain::field_cell(sapphire_zone::CellCoord { x, z }, file);
+    sapphire_gameplay::TerrainCellEdit { cell: cell.coord, heights: cell.heights, holes: cell.holes }
+}
+
 #[cfg(test)]
 mod tests {
     use sapphire_assets::AssetId;
 
     use super::{StandIns, span};
+
+    /// A push's runs (M6 W14b) for cell `cell`: each `(sample, height)` written into the heights channel.
+    #[cfg(feature = "dev")]
+    fn raise(cell: [i32; 2], samples: &[(usize, u16)]) -> sapphire_livelink::protocol::TileWrites {
+        let heights = sapphire_zone::terrain::tile::channel_offsets(SIDE)[2];
+        let writes = samples
+            .iter()
+            .map(|&(sample, height)| sapphire_livelink::protocol::TileWrite {
+                at: (heights + 2 * sample) as u32,
+                bytes: height.to_le_bytes().to_vec(),
+            })
+            .collect();
+        sapphire_livelink::protocol::TileWrites { cell, writes }
+    }
+
+    #[cfg(feature = "dev")]
+    const SIDE: u32 = 5;
+
+    /// The cook's tile: flat, one layer, no tint.
+    #[cfg(feature = "dev")]
+    fn cooked() -> sapphire_zone::terrain::TileFile {
+        let samples = (SIDE * SIDE) as usize;
+        sapphire_zone::terrain::TileFile {
+            side: SIDE,
+            control: vec![0; samples],
+            tint: vec![[255; 4]; samples],
+            heights: vec![100; samples],
+            cover: vec![[0; 2]; samples],
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    fn push(tiles: Vec<sapphire_livelink::protocol::TileWrites>) -> sapphire_livelink::protocol::TerrainEdit {
+        sapphire_livelink::protocol::TerrainEdit { zone: AssetId::from_bytes([7; 16]), side: SIDE, tiles }
+    }
+
+    /// The cook's tiles of a 2 × 1 terrain, as the renderer would hold them after a re-give.
+    #[cfg(feature = "dev")]
+    fn drawn(cell: [i32; 2]) -> Option<sapphire_zone::terrain::TileFile> {
+        (cell == [0, 0] || cell == [1, 0]).then(cooked)
+    }
+
+    /// M6 W14b's review S1: a push is laid on the tiles as the pushes left them, never on the tile the renderer
+    /// draws now, so the cook's tiles given again between two pushes (a pack landing from an older save, a tier
+    /// change) lose no dab, from the drawing (laid again) or from the fight (each cell's ground has both).
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_push_is_laid_on_the_live_tiles_and_laid_again_over_an_older_cook() {
+        use std::collections::BTreeMap;
+
+        use super::{ground_of, lay_runs, still_live};
+
+        // A drawn tile is its source file, its cover none: what a cell's first push starts from.
+        assert_eq!(super::source_of(&super::drawn_of(&cooked()), SIDE), cooked());
+        let mut live = BTreeMap::new();
+        let first = lay_runs(&push(vec![raise([0, 0], &[(0, 1000)])]), SIDE, 2, &live, drawn).expect("taken");
+        live.extend(first);
+        // The renderer took the cook's tiles again: the edited tile differs from them, so it's laid again.
+        let again = still_live(&mut live, |cell| drawn(cell).map(|file| super::drawn_of(&file)));
+        assert_eq!(again.len(), 1);
+        assert_eq!((again[0].0, again[0].1.heights[0]), ([0, 0], 1000));
+        // A later push lands on the live tile, not the cook's: both dabs hold, drawn and collided.
+        let second =
+            lay_runs(&push(vec![raise([0, 0], &[(1, 2000)])]), SIDE, 2, &live, drawn).expect("taken");
+        assert_eq!(&second[0].1.heights[..3], &[1000, 2000, 100]);
+        let ground = ground_of(second[0].0, &second[0].1);
+        assert_eq!((ground.cell, &ground.heights[..3]), ([0, 0], &[1000, 2000, 100][..]));
+        live.extend(second);
+        // A cook that caught up drops the tile: nothing to lay again, and the next push starts from the cook's.
+        let caught_up = live[&[0, 0]].clone();
+        assert!(still_live(&mut live, |_| Some(super::drawn_of(&caught_up))).is_empty());
+        assert!(live.is_empty());
+    }
+
+    /// M6 W14b's review S3: refused whole, before anything is laid, for another side, more tiles than the terrain
+    /// has, a cell named twice (each would start from the same tile, and a frame of them could hold any number),
+    /// a cell the terrain lacks, and a run past its tile.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_push_is_refused_whole_for_a_repeated_cell_or_more_tiles_than_the_terrain() {
+        use std::collections::BTreeMap;
+
+        use super::lay_runs;
+
+        let live = BTreeMap::new();
+        let refused = |edit: sapphire_livelink::protocol::TerrainEdit| {
+            lay_runs(&edit, SIDE, 2, &live, drawn).expect_err("refused")
+        };
+        let halved =
+            sapphire_livelink::protocol::TerrainEdit { side: 3, ..push(vec![raise([0, 0], &[(0, 1)])]) };
+        assert!(refused(halved).contains("3 samples a side"));
+        let many = push(vec![raise([0, 0], &[]), raise([1, 0], &[]), raise([2, 0], &[])]);
+        assert!(refused(many).contains("3 tiles, and the terrain has 2"));
+        let twice = push(vec![raise([0, 0], &[(0, 1)]), raise([0, 0], &[(1, 2)])]);
+        assert!(refused(twice).contains("cell (0, 0) twice"));
+        assert!(refused(push(vec![raise([5, 5], &[(0, 1)])])).contains("cell (5, 5) isn't its terrain's"));
+        let end = sapphire_zone::terrain::tile::file_len(SIDE) as u32;
+        let past = sapphire_livelink::protocol::TileWrites {
+            cell: [1, 0],
+            writes: vec![sapphire_livelink::protocol::TileWrite { at: end - 1, bytes: vec![0; 2] }],
+        };
+        assert!(refused(push(vec![past])).contains("cell (1, 0)"));
+    }
 
     #[test]
     fn a_refused_terrain_draws_its_stand_ins_and_a_taken_one_hides_them_again() {

@@ -141,6 +141,10 @@ pub struct LiveLinkStatus<'a> {
     pub applied: u32,
     pub refused: u32,
     pub received: u64,
+    /// Terrain pushes taken (M6 W14b), the tiles the renderer wrote again for them and the colliders swapped.
+    pub terrain_pushes: u32,
+    pub terrain_tiles: u32,
+    pub terrain_colliders: u32,
     /// The last refusals; each push refused kept what it would have replaced.
     pub errors: &'a [String],
 }

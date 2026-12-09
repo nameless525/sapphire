@@ -3117,6 +3117,21 @@ impl Content {
         self.gpu.give_back = GiveBack::Arrived;
     }
 
+    /// Lays a frame of a brush's strokes on the zone on stage's terrain (M6 W14b: a terrain push on the live link,
+    /// which only a `dev` build has): on the tiles as the pushes left them, which the stage holds and lays again over
+    /// each re-give of the cook's until a cook equal to them lands; the renderer writes each edited tile alone from
+    /// the next frame on. All or none. Returns each edited cell's ground for the collision world
+    /// ([`sapphire_gameplay::Simulation::edit_terrain`]).
+    #[cfg(feature = "dev")]
+    pub fn edit_terrain(
+        &mut self,
+        edit: &sapphire_livelink::protocol::TerrainEdit,
+        renderer: &mut Renderer,
+    ) -> Result<Vec<sapphire_gameplay::TerrainCellEdit>, String> {
+        let terrain = self.zone_terrain.as_mut().ok_or("no zone with terrain is on stage")?;
+        terrain.edit(edit, renderer)
+    }
+
     /// Lets go of the zone on stage's terrain: the next update takes it off the renderer (M6 W13a). A zone's
     /// close.
     pub(crate) fn leave_zone_terrain(&mut self) {

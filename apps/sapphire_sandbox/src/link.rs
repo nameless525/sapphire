@@ -41,6 +41,7 @@ use sapphire_core::cvar::CvarRegistry;
 use sapphire_debug::LiveLinkStatus;
 use sapphire_livelink::protocol::{
     AudioReport, Capture, DeviceStatus, MAX_CAPTURE, MoveAttempt, PushedPackStatus, ReplyBody, SourceFile,
+    TerrainApplied, TerrainEdit,
 };
 use sapphire_livelink::{
     LinkMode, LiveLink, LivePacks, Push, ReloadTracker, Responder, capture_refusal, list_cvars, set_cvar,
@@ -97,6 +98,9 @@ pub(crate) struct Link {
     audio_asks: Vec<Responder>,
     /// A pushed pack landed since the last [`Self::serve_audio`], which adds again what it changed in the mixer.
     audio_pack_landed: bool,
+    /// Terrain pushes taken (M6 W14b), with the tiles they gave the renderer and the colliders they swapped.
+    terrain: TerrainApplied,
+    terrain_pushes: u32,
     /// Holds the readback/encoder slot through reply enqueueing. Pending replies and socket writes
     /// retain separate live-link request permits.
     encoding: Arc<AtomicBool>,
@@ -155,6 +159,8 @@ impl Link {
             captures: Vec::new(),
             audio_asks: Vec::new(),
             audio_pack_landed: false,
+            terrain: TerrainApplied::default(),
+            terrain_pushes: 0,
             encoding: Arc::default(),
         };
         let mode = match option {
@@ -327,8 +333,23 @@ impl Link {
                 Push::Capture { reply } => {
                     reply.refuse(format!("{WAITING_CAPTURES} captures wait for a frame already"))
                 }
-                // Terrain edits land with the stage's half (M6 W14b): until then this app takes none.
-                Push::Terrain { reply, .. } => reply.refuse("this app takes no terrain edits"),
+                Push::Terrain { edit, reply } => match terrain(&edit, content, renderer, fight) {
+                    Ok(applied) => {
+                        self.terrain_pushes += 1;
+                        self.terrain.tiles += applied.tiles;
+                        self.terrain.colliders += applied.colliders;
+                        tracing::info!(
+                            target: LOG_TARGET,
+                            zone = %edit.zone,
+                            tiles = applied.tiles,
+                            colliders = applied.colliders,
+                            pushes = self.terrain_pushes,
+                            "live link took a terrain edit"
+                        );
+                        reply.reply(ReplyBody::TerrainApplied(applied));
+                    }
+                    Err(error) => refuse(&mut self.errors, reply, format!("terrain: {error}")),
+                },
                 Push::Audio { reply } if self.audio_asks.len() < WAITING_AUDIO => self.audio_asks.push(reply),
                 Push::Audio { reply } => {
                     reply.refuse(format!("{WAITING_AUDIO} audio reports wait for a frame already"))
@@ -410,9 +431,33 @@ impl Link {
             applied: counters.applied,
             refused: counters.refused,
             received: counters.received,
+            terrain_pushes: self.terrain_pushes,
+            terrain_tiles: self.terrain.tiles,
+            terrain_colliders: self.terrain.colliders,
             errors: &self.errors,
         }
     }
+}
+
+/// A frame of a brush's strokes, pushed (M6 W14b): the zone on stage's tiles as the renderer draws them, each
+/// written alone from the next frame on, then the fight's collision world, between steps, so the next step meets
+/// the new ground. A replay refuses before anything changes: it plays what it recorded. A recording ends its file
+/// at the edit. Navigation keeps the cook's ground, and grass the cook's cover.
+fn terrain(
+    edit: &TerrainEdit,
+    content: &mut Content,
+    renderer: &mut Renderer,
+    fight: &mut Fight,
+) -> Result<TerrainApplied, String> {
+    if fight.combat.as_ref().is_some_and(Combat::is_replay) {
+        return Err("a replay plays what it recorded: it takes no live edits".to_owned());
+    }
+    let cells = content.edit_terrain(edit, renderer)?;
+    let colliders = match fight.combat.as_mut() {
+        Some(combat) => combat.edit_terrain(&cells)?,
+        None => 0,
+    };
+    Ok(TerrainApplied { tiles: cells.len() as u32, colliders })
 }
 
 /// What the fight's fighters are playing, for the status.

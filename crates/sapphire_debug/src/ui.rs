@@ -679,6 +679,14 @@ fn live_link(ui: &mut Ui, status: &LiveLinkStatus<'_>) {
             status.connections
         ));
         ui.end_row();
+        if status.terrain_pushes > 0 {
+            ui.label("Terrain");
+            ui.monospace(format!(
+                "{} pushes, {} tiles re-uploaded, {} colliders swapped",
+                status.terrain_pushes, status.terrain_tiles, status.terrain_colliders
+            ));
+            ui.end_row();
+        }
     });
     for error in status.errors {
         ui.label(RichText::new(error).monospace().color(OVER));

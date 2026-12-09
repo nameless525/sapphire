@@ -54,8 +54,8 @@ A `--bench` of the walk (M5 B4) measures it as a fight is measured, by phases: a
 start, then a walk again for the CPU rows and another for the GPU rows, each `<frames>` long (a lap of the
 tour at run speed is about 7,560 frames, half that on Mobile-Low's two steps a frame). It logs every row's
 median, p95 and worst with the metres walked at the worst frame, each counter of what the frame drew against
-spec §3.4's budgets (`count row`), and how the frames split between performance and efficiency cores (`frames
-by core`); `--bench-trace <csv>` writes every frame. Spec §3.8 is its first reading.
+spec §3.4's budgets (`count row`), and how the frames split between the chip's performance levels, named as the OS names them (`frames
+by core`: performance and efficiency cores on an M5, Super and Performance cores on an M5 Max); `--bench-trace <csv>` writes every frame. Spec §3.8 is its first reading.
 
 The district's fight (M5 B5) is `content/scenarios/district-encounter.scenario.ron` and its replay: a party of
 three up the avenue into the plaza, whose twelve come at it. Only a `dev` build's fight and the replay runner
@@ -138,6 +138,11 @@ the batch and read its report.
 before they are built, each naming the packages it settles. `cargo xtask bench-scale plan|run|report --probes`
 plans, runs and reports them from the batch's prepared commit into `target/bench-scale/<commit>/probes/`,
 and the spec's §3.9 holds what they read.
+
+`bench/reference.ron` (M6 B10) holds what a timed line set on the MacBook is judged at on the Mac Studio:
+each anchor commit's figures on both machines, by unit, tier, row and percentile, and the units that borrow
+another's factor. `cargo xtask bench-scale report --reference bench/reference.ron` judges each budgeted row
+at its line times its factor, and the spec's §3.11 holds the factors.
 
 See `docs/m5-plan.md` (B1 to B4) and the spec's §5.27 for the route, and `sapphire_pipeline::procedural` for
 the procedural texture documents.

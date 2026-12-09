@@ -1422,6 +1422,7 @@ mod tests {
             manifest: &manifest,
             logs: &out,
             baseline: None,
+            reference: None,
             commit: "",
             smoke: false,
         };

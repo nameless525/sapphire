@@ -26,6 +26,7 @@
 
 pub mod log;
 pub mod manifest;
+pub mod reference;
 pub mod report;
 pub mod status;
 

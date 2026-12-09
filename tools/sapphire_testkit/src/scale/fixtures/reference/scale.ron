@@ -1,0 +1,24 @@
+// The report's reference test's manifest (M6 B10): the district fight on Desktop-Low, whose logs beside it are
+// the MacBook's own at f4efa213e (M5's final run, both rounds), cut down by hand to the CPU and GPU phases' rows.
+(
+    type: "sapphire::testkit::ScaleBench",
+    version: 1,
+    data: (
+        preset: "budget",
+        rounds: 2,
+        sitting_seconds: 600,
+        load_bound: 8.0,
+        tiers: [
+            (name: "desktop-low", size: "1920x1080", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12),
+        ],
+        runs: [
+            (
+                name: "district-fight",
+                about: "the party of three against the twelve, at night",
+                args: ["--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23"],
+                frames: Count(1600),
+                read: [Cpu, Gpu],
+            ),
+        ],
+    ),
+)

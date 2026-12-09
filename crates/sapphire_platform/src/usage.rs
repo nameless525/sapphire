@@ -73,22 +73,19 @@ impl Ticks {
     }
 }
 
-/// The machine's cores' ticks since it started, by kind. On a CPU of one kind every core counts as a
-/// performance core.
+/// The machine's cores' ticks since it started, by kind: performance levels 0 and 1 (`cores`). On a CPU of one
+/// kind every core counts as level 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CoreTicks {
-    pub performance: Ticks,
-    pub efficiency: Ticks,
+    pub level0: Ticks,
+    pub level1: Ticks,
 }
 
 impl CoreTicks {
     /// The ticks between `before` and this read.
     #[must_use]
     pub fn since(self, before: Self) -> Self {
-        Self {
-            performance: self.performance.since(before.performance),
-            efficiency: self.efficiency.since(before.efficiency),
-        }
+        Self { level0: self.level0.since(before.level0), level1: self.level1.since(before.level1) }
     }
 }
 
@@ -167,13 +164,13 @@ mod os {
         let loads = unsafe {
             std::slice::from_raw_parts(info.cast::<libc::processor_cpu_load_info>(), cpus as usize)
         };
-        // Apple numbers a chip's efficiency cores first (`cores`).
-        let efficiency = core_layout().map_or(0, |layout| layout.efficiency as usize);
+        // Apple numbers a chip's level 1 first (`cores`).
+        let level1 = core_layout().map_or(0, |layout| layout.level1 as usize);
         let mut ticks = CoreTicks::default();
         for (cpu, load) in loads.iter().enumerate() {
             let tick = |state: c_int| u64::from(load.cpu_ticks[state as usize]);
             let busy = tick(libc::CPU_STATE_USER) + tick(libc::CPU_STATE_SYSTEM) + tick(libc::CPU_STATE_NICE);
-            let kind = if cpu < efficiency { &mut ticks.efficiency } else { &mut ticks.performance };
+            let kind = if cpu < level1 { &mut ticks.level1 } else { &mut ticks.level0 };
             kind.busy += busy;
             kind.all += busy + tick(libc::CPU_STATE_IDLE);
         }
@@ -275,9 +272,9 @@ mod tests {
         if let Some(before) = core_ticks() {
             std::thread::sleep(Duration::from_millis(30));
             let since = core_ticks().expect("read once").since(before);
-            let kinds = [since.performance, since.efficiency];
+            let kinds = [since.level0, since.level1];
             assert!(kinds.iter().all(|ticks| ticks.busy <= ticks.all), "{since:?}");
-            assert!(since.performance.all > 0, "30 ms is ticks on every core: {since:?}");
+            assert!(since.level0.all > 0, "30 ms is ticks on every core: {since:?}");
         }
         assert_eq!(Ticks { busy: 3, all: 12 }.busy_share(), Some(0.25));
         assert_eq!(Ticks::default().busy_share(), None);

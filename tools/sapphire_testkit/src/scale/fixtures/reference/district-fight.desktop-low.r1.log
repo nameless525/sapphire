@@ -1,0 +1,44 @@
+x INFO sapphire::sandbox: fight row phase="cpu" row="cpu frame" samples=1599 p50_us=1242.3 p95_us=2156.3 p99_us=2688.5 worst_us=5740.2 worst_tick=1323 budget_us=Some(12000) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="game side" samples=1599 p50_us=347.0 p95_us=788.9 p99_us=1036.0 worst_us=3505.9 worst_tick=1323 budget_us=Some(6000) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="simulation" samples=1599 p50_us=30.1 p95_us=39.9 p99_us=47.1 worst_us=3037.9 worst_tick=1323 budget_us=Some(1000) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row phase="cpu" row="physics" samples=1599 p50_us=9.0 p95_us=11.2 p99_us=12.7 worst_us=2969.0 worst_tick=1323 budget_us=Some(700) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row phase="cpu" row="animation and ik" samples=1599 p50_us=30.2 p95_us=49.2 p99_us=69.7 worst_us=107.1 worst_tick=1324 budget_us=Some(1500) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="secondary motion" samples=1599 p50_us=53.0 p95_us=326.7 p99_us=443.6 worst_us=1570.0 worst_tick=1001 budget_us=Some(500) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row phase="cpu" row="vfx simulation" samples=1599 p50_us=0.0 p95_us=0.0 p99_us=0.0 worst_us=0.0 worst_tick=1600 budget_us=Some(300) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row not exercised phase="cpu" row="script events"
+x INFO sapphire::sandbox: fight row phase="cpu" row="streaming activation" samples=1599 p50_us=0.0 p95_us=0.6 p99_us=1.1 worst_us=2.5 worst_tick=100 budget_us=Some(500) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="ambient activation" samples=1599 p50_us=2.1 p95_us=3.5 p99_us=5.1 worst_us=128.1 worst_tick=2 budget_us=Some(500) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="texture streaming" samples=1599 p50_us=143.0 p95_us=389.0 p99_us=513.0 worst_us=815.0 worst_tick=3 budget_us=Some(500) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row phase="cpu" row="audio update" samples=1599 p50_us=0.0 p95_us=0.1 p99_us=0.2 worst_us=0.5 worst_tick=551 budget_us=Some(200) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="extract" samples=1599 p50_us=14.8 p95_us=20.4 p99_us=24.9 worst_us=45.2 worst_tick=1518 budget_us=Some(700) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="render" samples=1599 p50_us=883.2 p95_us=1390.9 p99_us=1631.8 worst_us=2837.9 worst_tick=1518 budget_us=Some(4000) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="cues" samples=1599 p50_us=5.0 p95_us=5.9 p99_us=6.7 worst_us=16.7 worst_tick=548 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="scene step" samples=1599 p50_us=3.2 p95_us=5.5 p99_us=7.0 worst_us=15.8 worst_tick=1518 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="camera" samples=1599 p50_us=2.3 p95_us=3.8 p99_us=5.1 worst_us=9.3 worst_tick=1518 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="hud" samples=1599 p50_us=1.6 p95_us=2.2 p99_us=2.8 worst_us=5.1 worst_tick=92 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="content" samples=1599 p50_us=162.1 p95_us=431.8 p99_us=613.1 worst_us=1096.0 worst_tick=92 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="texture raising" samples=1599 p50_us=0.0 p95_us=172.0 p99_us=268.0 worst_us=542.0 worst_tick=3 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="texture coverage" samples=1599 p50_us=47.0 p95_us=65.0 p99_us=77.0 worst_us=168.0 worst_tick=1324 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="zone prefetch" samples=1200 p50_us=0.1 p95_us=0.2 p99_us=0.4 worst_us=0.6 worst_tick=1177 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="cpu" row="gpu wait" samples=1599 p50_us=7909.8 p95_us=8446.3 p99_us=8935.7 worst_us=10447.4 worst_tick=126 budget_us=None proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu frame" samples=1598 p50_us=7675.8 p95_us=8088.4 p99_us=8223.5 worst_us=9799.8 worst_tick=1439 budget_us=Some(14000) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu prepasses" samples=1598 p50_us=1584.4 p95_us=1743.6 p99_us=1786.0 worst_us=2095.7 worst_tick=1440 budget_us=Some(1500) proposed_us=None over_p50=true over_worst=true
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu prepasses" samples=1284 p50_us=1624.5 p95_us=1747.7 p99_us=1787.4
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu shadows" samples=1598 p50_us=185.6 p95_us=462.2 p99_us=1941.0 worst_us=2359.4 worst_tick=48 budget_us=Some(2000) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu shadows" samples=1284 p50_us=175.4 p95_us=428.1 p99_us=1927.3
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu depth only" samples=1598 p50_us=1799.7 p95_us=1977.2 p99_us=2365.3 worst_us=2737.1 worst_tick=86 budget_us=Some(3500) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu depth only" samples=1284 p50_us=1813.0 p95_us=1946.2 p99_us=2361.2
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu clustering and ao" samples=1598 p50_us=559.2 p95_us=616.9 p99_us=692.7 worst_us=759.6 worst_tick=129 budget_us=Some(1500) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu clustering and ao" samples=1284 p50_us=553.0 p95_us=590.3 p99_us=599.9
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu main" samples=1598 p50_us=3965.9 p95_us=4330.0 p99_us=4443.5 worst_us=5497.6 worst_tick=1439 budget_us=Some(4900) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu main" samples=1284 p50_us=4022.2 p95_us=4344.8 p99_us=4445.6
+x INFO sapphire::sandbox: fight row not exercised phase="gpu" row="gpu effects"
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu taa" samples=1598 p50_us=615.2 p95_us=631.0 p99_us=700.0 worst_us=831.0 worst_tick=608 budget_us=Some(800) proposed_us=None over_p50=false over_worst=true
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu taa" samples=1284 p50_us=617.4 p95_us=630.1 p99_us=635.1
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu post" samples=1598 p50_us=503.3 p95_us=509.9 p99_us=569.8 worst_us=691.2 worst_tick=1526 budget_us=Some(700) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu post" samples=1284 p50_us=503.5 p95_us=508.5 p99_us=513.4
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu ui" samples=1598 p50_us=19.3 p95_us=22.0 p99_us=22.8 worst_us=27.3 worst_tick=255 budget_us=Some(300) proposed_us=None over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu ui" samples=1284 p50_us=17.8 p95_us=22.0 p99_us=22.6
+x INFO sapphire::sandbox: fight row phase="gpu" row="gpu skinning" samples=1598 p50_us=87.9 p95_us=107.6 p99_us=113.1 worst_us=118.4 worst_tick=1527 budget_us=None proposed_us=Some(500) over_p50=false over_worst=false
+x INFO sapphire::sandbox: fight row no upload phase="gpu" row="gpu skinning" samples=1284 p50_us=92.6 p95_us=108.0 p99_us=113.1
+x INFO sapphire::sandbox: fight gpu reading phase="gpu" backend="metal" overlaps=true timed_frames=1598 no_upload_frames=1284 in_flight_pct=19.6 taa_slow_in_flight_pct=4.1 taa_slow_no_upload_pct=0.1 post_slow_in_flight_pct=1.6 post_slow_no_upload_pct=0.2 slow_frames=120 lock=0.069 lock_period_us=16661.667

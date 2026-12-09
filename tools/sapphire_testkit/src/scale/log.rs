@@ -213,6 +213,9 @@ pub struct Overlap {
 /// the bench read it (M6 B3).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ByCore {
+    /// The kind's performance level, 0 the fastest (M6 B10); a log from before it read by the MacBook's names,
+    /// `performance` 0 and `efficiency` 1.
+    pub level: Option<u8>,
     pub samples: u64,
     pub share: f64,
     pub cpu_p50: f64,
@@ -348,6 +351,11 @@ impl Log {
                 log.by_core.push((
                     (phase.to_owned(), core.to_owned()),
                     ByCore {
+                        level: int("level").and_then(|level| u8::try_from(level).ok()).or(match core {
+                            "performance" => Some(0),
+                            "efficiency" => Some(1),
+                            _ => None,
+                        }),
                         samples,
                         share: float("share").unwrap_or(0.0),
                         cpu_p50,
@@ -755,7 +763,9 @@ mod tests {
              cpu_over_4ms=3 cpu_us_p50=\"2230.0\" cpu_us_p95=\"3000.0\" cpu_us_worst=\"4000.0\" \
              on_core_us_p50=\"1100.0\" on_core_us_p95=\"1500.0\" gpu_us_p50=None\n\
              x  INFO sapphire::sandbox: frames by core phase=\"first\" core=\"performance\" samples=5 share=1.000 \
-             cpu_us_p50=\"900.0\" cpu_us_p95=\"990.0\" cpu_us_worst=\"999.0\"",
+             cpu_us_p50=\"900.0\" cpu_us_p95=\"990.0\" cpu_us_worst=\"999.0\"\n\
+             x  INFO sapphire::sandbox: frames by core phase=\"cpu\" core=\"performance\" level=1 samples=9 \
+             share=0.900 cpu_over_4ms=0 cpu_us_p50=\"900.0\" cpu_us_p95=\"990.0\" cpu_us_worst=\"999.0\"",
         );
         let ((phase, reason), restart) = &log.excluded[0];
         assert_eq!((phase.as_str(), reason.as_str()), ("cpu", "restart"));
@@ -779,6 +789,10 @@ mod tests {
         assert_eq!(efficiency.over_4ms, Some(3));
         assert_eq!(log.by_core[1].1.on_core_p95, None, "a line from before the thread's CPU time");
         assert_eq!(log.by_core[1].1.over_4ms, None, "a line from before J3");
+        // A line from before M6 B10 is the MacBook's, its levels named `performance` and `efficiency`; since,
+        // the level is logged, so an M5 Max's level 1, its Performance cores, reads as level 1.
+        let levels: Vec<_> = log.by_core.iter().map(|((_, core), by)| (core.as_str(), by.level)).collect();
+        assert_eq!(levels, [("efficiency", Some(1)), ("performance", Some(0)), ("performance", Some(1))]);
         assert!(log.timed.is_empty(), "neither is a fight row");
     }
 

@@ -367,6 +367,15 @@ each run (the packages of [m6-plan.md](m6-plan.md) its reading decides), on the 
 settles and gives no verdicts, since no exit test reads a probe. A new probe is one more run at the end of
 the manifest, so no earlier sitting moves; spec §3.9 takes its reading.
 
+**Judged on the Mac Studio (M6 B10).** `report --reference bench/reference.ron` (with or without
+`--probes`) adds a section judging every budgeted row at its line times its factor, the Mac Studio's
+reading at an anchor commit over the MacBook's ([m6-plan.md](m6-plan.md) §1, "Judged on the Mac Studio"),
+and fails on a row over it. A factor whose Mac Studio side [`bench/reference.ron`](../bench/reference.ron)
+doesn't hold yet reads "factor not measured" and judges nothing; a row that passes its translated line by
+less than its rounds' spread reads "below this Mac's floor" and judges nothing (an over is always an over).
+The section ends with a tally of its verdicts. B0's sittings fill the Mac Studio's side: a figure is the median
+of the unit's valid rounds at the anchor, void rounds out on every row, the CPU's too, as the MacBook's are.
+
 **On a device (M5 Z2).** A run that names `devices` in the manifest walks there instead of on the Mac:
 `cargo xtask bench-scale device --platform ios-sim|android [--tier <name>] [--smoke]` needs no `prepare`. It puts
 the mobile cook and the device's preset's district together (the manifest's `devices` say `ci`: the budget's is

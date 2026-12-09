@@ -1,0 +1,20 @@
+// The report's reference test's reference (M6 B10): the MacBook's figures from its logs beside it, and Mac Studio
+// figures made up by hand, never measured: the GPU frame's at the MacBook's own (a factor of 1), secondary motion's
+// worst frame at half, and the CPU frame's left empty.
+(
+    type: "sapphire::testkit::Reference",
+    version: 1,
+    data: (
+        anchors: [
+            (
+                commit: "f4efa213e",
+                about: "M5's final run",
+                figures: [
+                    (run: "district-fight", tier: "desktop-low", row: "gpu frame", at: P95, macbook: 8.0884, source: "the MacBook's log at f4efa213e, `district-fight` (r1)", studio: Some(8.0884)),
+                    (run: "district-fight", tier: "desktop-low", row: "cpu frame", at: P95, macbook: 2.2401, source: "the MacBook's logs at f4efa213e, `district-fight` (r1, r2)"),
+                    (run: "district-fight", tier: "desktop-low", row: "secondary motion", at: Worst, macbook: 1.5687, source: "the MacBook's logs at f4efa213e, `district-fight` (r1, r2)", studio: Some(0.78435)),
+                ],
+            ),
+        ],
+    ),
+)

@@ -1,0 +1,479 @@
+//! The report's reference (M6 B10): `bench/reference.ron`, which says what a timed line set on the MacBook is
+//! judged at on the Mac Studio (docs/m6-plan.md §1, "Judged on the Mac Studio"; spec §3.11).
+//!
+//! A line L on row R at percentile q of a unit is judged at L × R<sub>S</sub> / R<sub>M</sub>: R's q on the unit at
+//! an anchor commit, on the Mac Studio and on the MacBook, each the median of its valid rounds. The document holds
+//! those figures, the MacBook's with the tracked record each comes from and the Mac Studio's once B0 has measured
+//! them, and how a row without a figure of its own finds one:
+//!
+//! 1. **Its own:** the first anchor, in the document's order, holding a figure for the unit's run, arm, tier, row
+//!    and percentile.
+//! 2. **A class ratio:** a class of rows on the tier whose saving B0's validation pairs showed scaling off the
+//!    frame's factor, measured as a pair on both machines.
+//! 3. **The frame's:** the unit's own `gpu frame` for a GPU pass row, `cpu frame` for a CPU row.
+//! 4. **Borrowed:** a unit the MacBook never ran takes a named unit's factor, by the same steps.
+//!
+//! A figure the Mac Studio hasn't read yet is a factor not measured, and judges nothing; a row with none at all
+//! has no factor. Figures are milliseconds, as the plan and the spec write them.
+
+use std::collections::BTreeSet;
+
+use bevy_reflect::TypePath;
+use sapphire_reflect::Versioned;
+use serde::Deserialize;
+
+/// The reference's place, relative to the workspace root.
+pub const REFERENCE: &str = "bench/reference.ron";
+
+/// The reference as written.
+#[derive(Debug, Deserialize, TypePath)]
+#[type_path = "sapphire::testkit"]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    /// The anchor commits, preferred first: a row's figure comes from the first that holds it (4cf2a9c84, then
+    /// f4efa213e, by the plan's rule).
+    pub anchors: Vec<Anchor>,
+    /// Rows whose savings scale off the frame's factor, each with a pair's saving on both machines.
+    #[serde(default)]
+    pub classes: Vec<Class>,
+    /// Units the MacBook never ran, each with the unit whose factor it takes.
+    #[serde(default)]
+    pub borrowed: Vec<Borrowed>,
+}
+
+impl Versioned for Reference {
+    /// 1: M6 B10.
+    const VERSION: u32 = 1;
+}
+
+/// One anchor commit and what was read at it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    /// The commit both machines measured, as a batch's folder names it (`target/bench-scale/<commit>/`).
+    pub commit: String,
+    /// What the commit is, in the report's words.
+    pub about: String,
+    pub figures: Vec<Figure>,
+}
+
+/// A unit's row at one percentile, on both machines.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Figure {
+    /// The manifest's run, and its arm for a pair's variant.
+    pub run: String,
+    #[serde(default)]
+    pub arm: Option<String>,
+    pub tier: String,
+    /// The bench's row, `gpu frame` or `secondary motion`, as its log names it.
+    pub row: String,
+    pub at: Percentile,
+    /// The MacBook's reading, in ms: the median of its valid rounds.
+    pub macbook: f64,
+    /// Where the MacBook's reading is recorded: the plan, the spec, the runbook, or the MacBook's logs at a commit.
+    pub source: String,
+    /// The Mac Studio's reading, in ms, the same way: none until B0 has measured it.
+    #[serde(default)]
+    pub studio: Option<f64>,
+}
+
+/// Which of a row's statistics a figure is.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Percentile {
+    P50,
+    P95,
+    /// The worst frame, which exit test 4 reads the CPU's tails at.
+    Worst,
+}
+
+impl Percentile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::P50 => "p50",
+            Self::P95 => "p95",
+            Self::Worst => "worst",
+        }
+    }
+}
+
+/// A class of rows that takes its own ratio on a tier (fixed per-pass costs, per-pixel work, bandwidth), from a
+/// validation pair's saving measured on both machines.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Class {
+    pub name: String,
+    pub tier: String,
+    /// The rows it takes, as the bench's log names them.
+    pub rows: Vec<String>,
+    /// The pair's saving on the MacBook, in ms, and where it is recorded.
+    pub macbook: f64,
+    pub source: String,
+    /// The same pair's saving on the Mac Studio: none until B0 has measured it.
+    #[serde(default)]
+    pub studio: Option<f64>,
+}
+
+/// A unit the MacBook never ran, and the unit whose factor it takes.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Borrowed {
+    pub run: String,
+    /// The tiers it borrows on: every tier if none.
+    #[serde(default)]
+    pub tiers: Vec<String>,
+    /// The run it takes its factor from, on the same tier unless `from_tier` names one.
+    pub from: String,
+    #[serde(default)]
+    pub from_tier: Option<String>,
+    /// Why that unit is the nearest, in the report's words.
+    pub why: String,
+}
+
+/// A factor found for a row, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Factor<'a> {
+    pub how: How<'a>,
+    /// The anchor's commit the figures were read at; none for a class's, which a pair's saving gives.
+    pub at: Option<&'a str>,
+    pub macbook: f64,
+    pub studio: Option<f64>,
+}
+
+/// Where a row's factor came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum How<'a> {
+    Own,
+    /// The unit's frame row's (`gpu frame` or `cpu frame`).
+    Frame(&'static str),
+    Class(&'a str),
+    /// Another unit's, by its run (on another tier where the borrowing names one), and how that one found it.
+    Borrowed {
+        from: &'a str,
+        tier: Option<&'a str>,
+        how: Box<How<'a>>,
+    },
+}
+
+impl Factor<'_> {
+    /// The Mac Studio's reading over the MacBook's: what a line in ms is multiplied by. `None` until measured.
+    pub fn value(&self) -> Option<f64> {
+        Some(self.studio? / self.macbook)
+    }
+}
+
+/// What a row is, for its factor: a unit (a run on a tier, an arm of a pair), a row and a percentile.
+#[derive(Clone, Copy, Debug)]
+pub struct Key<'k> {
+    pub run: &'k str,
+    pub arm: Option<&'k str>,
+    pub tier: &'k str,
+    pub row: &'k str,
+    pub at: Percentile,
+}
+
+impl Reference {
+    /// Reads and checks a reference: a malformed one is an error, never a panic.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let reference: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+        reference.check()?;
+        Ok(reference)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let reading = |what: &str, value: f64| {
+            if value.is_finite() && value > 0.0 {
+                Ok(())
+            } else {
+                Err(format!("{what}: a reading must be a number of ms above 0, not {value}"))
+            }
+        };
+        if self.anchors.is_empty() {
+            return Err("the reference names no anchor".into());
+        }
+        let mut commits = BTreeSet::new();
+        let mut owned = BTreeSet::new();
+        for anchor in &self.anchors {
+            if anchor.commit.is_empty() || !commits.insert(anchor.commit.as_str()) {
+                return Err(format!("anchor {:?} is empty or listed twice", anchor.commit));
+            }
+            let mut keys = BTreeSet::new();
+            for figure in &anchor.figures {
+                let what = format!(
+                    "{} {}{} {} {} {}",
+                    anchor.commit,
+                    figure.run,
+                    figure.arm.as_deref().map(|arm| format!(" {arm}")).unwrap_or_default(),
+                    figure.tier,
+                    figure.row,
+                    figure.at.name()
+                );
+                if !keys.insert((&figure.run, &figure.arm, &figure.tier, &figure.row, figure.at)) {
+                    return Err(format!("{what} is listed twice"));
+                }
+                if figure.source.trim().is_empty() {
+                    return Err(format!("{what}: the MacBook's figure names no source"));
+                }
+                reading(&what, figure.macbook)?;
+                if let Some(studio) = figure.studio {
+                    reading(&what, studio)?;
+                }
+                owned.insert((figure.run.as_str(), figure.tier.as_str()));
+            }
+        }
+        for class in &self.classes {
+            if class.rows.is_empty() || class.source.trim().is_empty() {
+                return Err(format!("class {:?} needs its rows and its source", class.name));
+            }
+            reading(&format!("class {}", class.name), class.macbook)?;
+            if let Some(studio) = class.studio {
+                reading(&format!("class {}", class.name), studio)?;
+            }
+        }
+        for borrowed in &self.borrowed {
+            if borrowed.from == borrowed.run && borrowed.from_tier.is_none() {
+                return Err(format!("{} borrows from itself", borrowed.run));
+            }
+            let lent = owned.iter().any(|&(run, tier)| {
+                run == borrowed.run && (borrowed.tiers.is_empty() || borrowed.tiers.iter().any(|t| t == tier))
+            });
+            if lent {
+                return Err(format!(
+                    "{} borrows {}'s factor on a tier it has figures of its own on",
+                    borrowed.run, borrowed.from
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The row's factor, by the module's order, or `None` where the MacBook has no figure the row can take.
+    pub fn factor(&self, key: Key<'_>) -> Option<Factor<'_>> {
+        self.find(key, 0)
+    }
+
+    fn find(&self, key: Key<'_>, depth: usize) -> Option<Factor<'_>> {
+        if let Some(found) = self.own(key) {
+            return Some(found);
+        }
+        if let Some(class) = self
+            .classes
+            .iter()
+            .find(|class| class.tier == key.tier && class.rows.iter().any(|row| row == key.row))
+        {
+            return Some(Factor {
+                how: How::Class(&class.name),
+                at: None,
+                macbook: class.macbook,
+                studio: class.studio,
+            });
+        }
+        let frame = if key.row.starts_with("gpu ") { "gpu frame" } else { "cpu frame" };
+        if key.row != frame
+            && let Some(found) = self.own(Key { row: frame, ..key })
+        {
+            return Some(Factor { how: How::Frame(frame), ..found });
+        }
+        // A borrowing never chains past one step, so a cycle in the document can't loop.
+        if depth > 0 {
+            return None;
+        }
+        let borrowed = self.borrowed.iter().find(|borrowed| {
+            borrowed.run == key.run
+                && (borrowed.tiers.is_empty() || borrowed.tiers.iter().any(|t| t == key.tier))
+        })?;
+        let tier = borrowed.from_tier.as_deref().unwrap_or(key.tier);
+        let lender = self.find(Key { run: &borrowed.from, arm: None, tier, ..key }, depth + 1)?;
+        let how = How::Borrowed {
+            from: &borrowed.from,
+            tier: borrowed.from_tier.as_deref(),
+            how: Box::new(lender.how),
+        };
+        Some(Factor { how, ..lender })
+    }
+
+    fn own(&self, key: Key<'_>) -> Option<Factor<'_>> {
+        self.anchors.iter().find_map(|anchor| {
+            anchor
+                .figures
+                .iter()
+                .find(|figure| {
+                    figure.run == key.run
+                        && figure.arm.as_deref() == key.arm
+                        && figure.tier == key.tier
+                        && figure.row == key.row
+                        && figure.at == key.at
+                })
+                .map(|figure| Factor {
+                    how: How::Own,
+                    at: Some(&anchor.commit),
+                    macbook: figure.macbook,
+                    studio: figure.studio,
+                })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reference in its envelope, around `data`'s fields.
+    fn document(data: &str) -> String {
+        format!("(type: \"sapphire::testkit::Reference\", version: 1, data: ({data}))")
+    }
+
+    fn figure(run: &str, tier: &str, row: &str, at: &str, macbook: f64, studio: Option<f64>) -> String {
+        let studio = studio.map_or_else(String::new, |studio| format!(", studio: Some({studio})"));
+        format!(
+            "(run: \"{run}\", tier: \"{tier}\", row: \"{row}\", at: {at}, macbook: {macbook}, source: \"a record\"{studio})"
+        )
+    }
+
+    fn key<'k>(run: &'k str, tier: &'k str, row: &'k str, at: Percentile) -> Key<'k> {
+        Key { run, arm: None, tier, row, at }
+    }
+
+    /// The arithmetic: the Mac Studio's reading over the MacBook's, from the first anchor that holds the row;
+    /// a row with none of its own takes its class's, else its frame row's.
+    #[test]
+    fn a_factor_is_the_studios_reading_over_the_macbooks_from_the_first_anchor() {
+        let text = document(&format!(
+            "anchors: [(commit: \"new\", about: \"later\", figures: [{}]), \
+             (commit: \"old\", about: \"earlier\", figures: [{}, {}])], \
+             classes: [(name: \"per pixel\", tier: \"desktop-low\", rows: [\"gpu taa\"], macbook: 0.6, \
+             source: \"a pair\", studio: Some(0.12))]",
+            figure("fight", "desktop-low", "gpu frame", "P95", 8.0, Some(2.0)),
+            figure("fight", "desktop-low", "gpu frame", "P95", 10.0, Some(3.0)),
+            figure("fight", "desktop-low", "cpu frame", "P95", 2.0, None),
+        ));
+        let reference = Reference::parse(&text).unwrap();
+        let frame = reference.factor(key("fight", "desktop-low", "gpu frame", Percentile::P95)).unwrap();
+        assert_eq!((frame.how.clone(), frame.at, frame.value()), (How::Own, Some("new"), Some(0.25)));
+        // A pass row with no figure of its own takes the frame's; one in a class takes the class's.
+        let main = reference.factor(key("fight", "desktop-low", "gpu main", Percentile::P95)).unwrap();
+        assert_eq!((main.value(), main.how), (Some(0.25), How::Frame("gpu frame")));
+        let taa = reference.factor(key("fight", "desktop-low", "gpu taa", Percentile::P95)).unwrap();
+        assert_eq!((taa.how.clone(), taa.at), (How::Class("per pixel"), None));
+        assert!((taa.value().unwrap() - 0.2).abs() < 1e-12);
+        // A CPU row takes the CPU frame's, here not measured yet: a factor, with no value.
+        let springs =
+            reference.factor(key("fight", "desktop-low", "secondary motion", Percentile::P95)).unwrap();
+        assert_eq!((springs.value(), springs.how), (None, How::Frame("cpu frame")));
+        // Another percentile, tier or run has nothing to take.
+        assert!(reference.factor(key("fight", "desktop-low", "gpu frame", Percentile::Worst)).is_none());
+        assert!(reference.factor(key("fight", "mobile-low", "gpu frame", Percentile::P95)).is_none());
+        assert!(reference.factor(key("walk", "desktop-low", "gpu frame", Percentile::P95)).is_none());
+    }
+
+    /// A unit the MacBook never ran takes the named unit's factor on its tier (or the one named), marked as
+    /// borrowed with how the lender found it, and only on the tiers it borrows on.
+    #[test]
+    fn a_borrowed_factor_is_the_lenders_and_says_so() {
+        let text = document(&format!(
+            "anchors: [(commit: \"a\", about: \"\", figures: [{}, {}, {}])], borrowed: [\
+             (run: \"rain\", from: \"walk\", why: \"the walk, wet\"), \
+             (run: \"fight\", tiers: [\"mobile-low\"], from: \"walk\", why: \"void there\"), \
+             (run: \"wide\", from: \"walk\", from_tier: Some(\"desktop-high\"), why: \"4K on Desktop-High\")]",
+            figure("walk", "mobile-low", "gpu frame", "P95", 2.0, Some(1.0)),
+            figure("walk", "desktop-high", "gpu frame", "P95", 10.0, Some(4.0)),
+            figure("fight", "desktop-high", "gpu frame", "P95", 10.0, Some(5.0)),
+        ));
+        let reference = Reference::parse(&text).unwrap();
+        let rain = reference.factor(key("rain", "mobile-low", "gpu main", Percentile::P95)).unwrap();
+        let lent = How::Borrowed { from: "walk", tier: None, how: Box::new(How::Frame("gpu frame")) };
+        assert_eq!((rain.value(), rain.how), (Some(0.5), lent));
+        let fight = reference.factor(key("fight", "mobile-low", "gpu frame", Percentile::P95)).unwrap();
+        assert!(matches!(fight.how, How::Borrowed { from: "walk", .. }));
+        // Where it has its own it keeps them.
+        let own = reference.factor(key("fight", "desktop-high", "gpu frame", Percentile::P95)).unwrap();
+        assert_eq!((own.value(), own.how), (Some(0.5), How::Own));
+        let wide = reference.factor(key("wide", "desktop-low", "gpu frame", Percentile::P95)).unwrap();
+        assert_eq!(wide.value(), Some(0.4));
+        assert!(matches!(wide.how, How::Borrowed { tier: Some("desktop-high"), .. }));
+        // A lender with nothing on the tier lends nothing.
+        assert!(reference.factor(key("rain", "desktop-low", "gpu frame", Percentile::P95)).is_none());
+    }
+
+    /// A reference that is wrong is an error naming what is wrong, never a panic.
+    #[test]
+    fn a_malformed_reference_is_refused() {
+        let one = figure("fight", "desktop-low", "gpu frame", "P95", 8.0, None);
+        let anchors =
+            |figures: &str| format!("anchors: [(commit: \"a\", about: \"\", figures: [{figures}])]");
+        let refused = |data: String, why: &str| {
+            let error = Reference::parse(&document(&data)).unwrap_err();
+            assert!(error.contains(why), "{why}: {error}");
+        };
+        refused(format!("{}, extra: 1", anchors(&one)), "extra");
+        refused("anchors: []".to_owned(), "no anchor");
+        refused(anchors(&format!("{one}, {one}")), "listed twice");
+        refused(anchors(&figure("fight", "desktop-low", "gpu frame", "P95", 0.0, None)), "above 0");
+        refused(anchors(&figure("fight", "desktop-low", "gpu frame", "P95", 8.0, Some(-1.0))), "above 0");
+        refused(anchors(&one.replace("a record", " ")), "no source");
+        refused(anchors(&one.replace("P95", "P90")), "P90");
+        refused(
+            format!("{}, borrowed: [(run: \"fight\", from: \"walk\", why: \"\")]", anchors(&one)),
+            "of its own",
+        );
+        refused(
+            format!("{}, borrowed: [(run: \"walk\", from: \"walk\", why: \"\")]", anchors(&one)),
+            "from itself",
+        );
+        let wrong_type = document(&anchors(&one)).replace("Reference", "ScaleBench");
+        assert!(Reference::parse(&wrong_type).is_err());
+        assert!(Reference::parse(&document(&anchors(&one)).replace("version: 1", "version: 2")).is_err());
+    }
+
+    /// The committed reference reads, prefers B9's batch, and holds exit test 2's figure.
+    #[test]
+    fn the_committed_reference_reads() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../").join(REFERENCE);
+        let text = std::fs::read_to_string(&path).expect("the committed reference");
+        let reference = Reference::parse(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(reference.anchors[0].commit, "4cf2a9c84", "B9's batch is preferred");
+        let figures: usize = reference.anchors.iter().map(|anchor| anchor.figures.len()).sum();
+        assert!(figures > 100, "{figures}");
+        // Every row's figure is the median of its valid rounds, the CPU's too: exit test 4's divisors, each its
+        // tier's one valid round at f4efa213e, and the district fight's CPU frame on Desktop-High (r2; r1 void).
+        let figure =
+            |tier, row, at| reference.factor(key("district-fight", tier, row, at)).map(|f| f.macbook);
+        assert_eq!(figure("desktop-low", "secondary motion", Percentile::Worst), Some(1.57));
+        assert_eq!(figure("mobile-low", "secondary motion", Percentile::Worst), Some(1.5418));
+        assert_eq!(figure("desktop-low", "texture streaming", Percentile::Worst), Some(0.815));
+        assert_eq!(figure("desktop-high", "cpu frame", Percentile::P95), Some(2.9827));
+        // Desktop-High's district fight at p95, the median of B9's 13 valid rounds.
+        let exit_two = reference.factor(key("district-fight", "desktop-high", "gpu frame", Percentile::P95));
+        assert_eq!(exit_two.map(|factor| (factor.at, factor.macbook)), Some((Some("4cf2a9c84"), 11.36)));
+        // Every figure is a run, arm and tier of the batch's or the probes' manifest, as is every lender; a unit
+        // that borrows may be one still to come.
+        let manifests: Vec<_> = ["bench/scale.ron", "bench/probes.ron"]
+            .map(|manifest| {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../").join(manifest);
+                crate::scale::manifest::ScaleBench::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+            })
+            .into();
+        let known = |run: &str, arm: Option<&str>, tier: &str| {
+            manifests.iter().flat_map(|manifest| &manifest.runs).any(|known| {
+                known.name == run
+                    && known.on(tier)
+                    && arm.is_none_or(|arm| known.variants.iter().any(|variant| variant.name == arm))
+            })
+        };
+        for anchor in &reference.anchors {
+            for figure in &anchor.figures {
+                assert!(
+                    known(&figure.run, figure.arm.as_deref(), &figure.tier),
+                    "{} {figure:?}",
+                    anchor.commit
+                );
+            }
+        }
+        for borrowed in &reference.borrowed {
+            assert!(
+                manifests.iter().flat_map(|m| &m.runs).any(|run| run.name == borrowed.from),
+                "{borrowed:?}"
+            );
+        }
+    }
+}

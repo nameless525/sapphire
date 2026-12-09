@@ -20,6 +20,9 @@
 //!   `report`, whose runs are `bench/probes.ron`'s: they run from the same prepared content, sandbox and replays,
 //!   and their sittings and report stay apart from the batch's.
 //!
+//! `report --reference <file>` (M6 B10) passes the testkit a reference, `bench/reference.ron`, by which its
+//! report judges each line on the Mac Studio, at its line times the row's factor (docs/m6-plan.md §1).
+//!
 //! `device --platform ios-sim|android` (M5 Z2) walks the manifest's runs that name a device there: it puts the
 //! mobile cook and the device's preset's district together in `content/<preset>/mobile/`, bundles the release
 //! `dev` sandbox with them, boots a device of its own (a private simulator, or the headless emulator), installs
@@ -125,12 +128,16 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
         }
         "report" => {
             let baseline = args.value::<PathBuf>("--baseline")?;
+            let reference = args.value::<PathBuf>("--reference")?.map(|path| workspace::root().join(path));
             args.finish(false)?;
             let mut testkit = testkit(&folder, which, "report", smoke)?;
             let commit = folder.file_name().expect("keyed by commit").to_string_lossy().into_owned();
             testkit.arg("--commit").arg(commit);
             if let Some(baseline) = baseline {
                 testkit.arg("--baseline").arg(baseline);
+            }
+            if let Some(reference) = reference {
+                testkit.arg("--reference").arg(reference);
             }
             workspace::run(&mut testkit)
         }

@@ -63,7 +63,7 @@ Usage:
                              [--smoke] --launch <program> [<argument>...]
   sapphire_testkit scale preset --manifest <file> [--device <name>]
   sapphire_testkit scale report --manifest <file> --out <dir> [--baseline <dir>] [--commit <name>]
-                                [--smoke]
+                                [--reference <file>] [--smoke]
       The benches at scale (sapphire_testkit::scale, `cargo xtask bench-scale`). `plan` prints the
       manifest's sittings and their minutes by tier, and with --out what is done. `run` runs one
       sitting, the next with a unit left unless --sitting names one, skipping complete units, or
@@ -78,6 +78,8 @@ Usage:
       the device's.
       `report` writes <out>/report.md from the logs, beside the baseline's folder of logs named
       as the runs they stand beside, and fails on counts that moved where they must be exact.
+      With --reference (bench/reference.ron, M6 B10) it judges every budgeted row at its line
+      times its factor on the Mac Studio too, and fails on a row over it.
   sapphire_testkit measure <with lines.png> <without lines.png> [--region <x,y,width,height>]
       Measure two captures of one shot, drawn with lines and without (the sandbox's
       --outline-distance 0), over the region or the whole image, in output pixels: the
@@ -346,11 +348,19 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
             let out = out.ok_or("missing --out")?;
             let baseline = value("--baseline")?.map(PathBuf::from);
             let commit = value("--commit")?.unwrap_or_else(|| out.display().to_string());
+            let reference = value("--reference")?
+                .map(|path| {
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| format!("failed to read {path}: {e}"))?;
+                    scale::reference::Reference::parse(&text).map_err(|e| format!("{path}: {e}"))
+                })
+                .transpose()?;
             finish(&args)?;
             let inputs = scale::report::Inputs {
                 manifest: &manifest,
                 logs: &out,
                 baseline: baseline.as_deref(),
+                reference: reference.as_ref(),
                 commit: &commit,
                 smoke: smoke.is_some(),
             };

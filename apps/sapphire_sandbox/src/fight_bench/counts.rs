@@ -20,8 +20,9 @@
 //!   counts`), and they time nothing. So does a fight's bench under `--draw-every`, over the frames of its one
 //!   phase that drew (M5 B5).
 //! - **Core kinds:** each frame samples which kind of core the main thread was on as its CPU work ended
-//!   (`sapphire_platform::current_core`), and each phase logs its frames' CPU and GPU times split by kind,
-//!   which is what explains a ×2.6–3 spread between runs of one build: a frame on an efficiency core. Beside
+//!   (`sapphire_platform::current_core`: the chip's performance level, named as the OS names it), and each
+//!   phase logs its frames' CPU and GPU times split by kind, which is what explained a ×2.6–3 spread between
+//!   runs of one build on the MacBook: a frame on an efficiency core, its level 1. Beside
 //!   them, the thread's CPU time over those frames (M6 B3), which says whether a slow frame worked or waited,
 //!   and how many took over 4 ms of CPU frame (`cpu_over_4ms`: M6 J3's kill line, by the kind of core).
 
@@ -1074,7 +1075,7 @@ pub(super) fn report(trace: &[Traced], phase: Phase, budgets: &RunBudgets) {
         return;
     }
     rows(|| frames().map(|frame| (&frame.counted, frame.tick, frame.walked)), phase.name(), budgets);
-    for core in [Some(CoreKind::Performance), Some(CoreKind::Efficiency), None] {
+    for core in [Some(CoreKind::Level0), Some(CoreKind::Level1), None] {
         let on = || frames().filter(move |frame| frame.core == core);
         let samples = on().count();
         if samples == 0 {
@@ -1090,6 +1091,7 @@ pub(super) fn report(trace: &[Traced], phase: Phase, budgets: &RunBudgets) {
             target: LOG_TARGET,
             phase = phase.name(),
             core = core.map_or("unknown", CoreKind::name),
+            level = core.map(CoreKind::level),
             samples,
             share = format_args!("{:.3}", samples as f64 / frames().count() as f64),
             cpu_over_4ms = tails,
@@ -1268,8 +1270,8 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed:
         None => line.push(','),
     }
     let core = match core {
-        Some(CoreKind::Performance) => "p",
-        Some(CoreKind::Efficiency) => "e",
+        Some(CoreKind::Level0) => "0",
+        Some(CoreKind::Level1) => "1",
         None => "",
     };
     let total = c.passes.total();

@@ -29,7 +29,10 @@
 //!   and the report fails on any that fails. On Metal they read the bench's `fight row no upload` and
 //!   `fight gpu reading` lines beside its rows: the depth-only row, the frames with no upload in flight, the
 //!   uploads' cost and the display's lock.
+//! - **On the Mac Studio** (the `translated` module, M6 B10): with a reference, every budgeted row judged at its
+//!   line times its factor (`scale::reference`), and the report fails on any over it.
 
+mod translated;
 mod verdict;
 
 use std::collections::BTreeMap;
@@ -38,6 +41,7 @@ use std::path::Path;
 
 use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
 use super::manifest::{Device, Read, Run, ScaleBench, Tier, Unit};
+use super::reference::Reference;
 use super::status::Status;
 
 /// Count rows the report's counts table shows, after every row with a budget (spec §3.4's): draws, lights,
@@ -128,6 +132,8 @@ pub struct Inputs<'a> {
     pub manifest: &'a ScaleBench,
     pub logs: &'a Path,
     pub baseline: Option<&'a Path>,
+    /// The reference that judges each line on the Mac Studio (M6 B10, `report/translated.rs`), if given.
+    pub reference: Option<&'a Reference>,
     /// What the folder's commit is called, for the title.
     pub commit: &'a str,
     pub smoke: bool,
@@ -468,6 +474,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     if manifest.runs.iter().any(|run| !run.serves.is_empty()) {
         verdict::section(&mut out, &mut failures, inputs, &units, &statuses);
     }
+    if let Some(reference) = inputs.reference {
+        translated::section(&mut out, &mut failures, inputs, reference, &units, &statuses);
+    }
     packages_section(&mut out, manifest);
     if !manifest.gaps.is_empty() {
         let _ = writeln!(out, "**What this batch can't measure yet:**\n");
@@ -581,7 +590,7 @@ fn device_note(device: &Device) -> String {
 /// Each verdict of the units that walked on device `device` (by its index) in `logs`, a line each, and a line
 /// for each that failed (M5 Z2): what `bench-scale device` prints when its walks are done.
 pub fn device_verdicts(manifest: &ScaleBench, logs: &Path, device: usize) -> (Vec<String>, Vec<String>) {
-    let inputs = Inputs { manifest, logs, baseline: None, commit: "", smoke: false };
+    let inputs = Inputs { manifest, logs, baseline: None, reference: None, commit: "", smoke: false };
     let units = manifest.on_device(device, &[], None);
     let statuses: BTreeMap<&str, Option<Status>> =
         units.iter().map(|unit| (unit.name.as_str(), Status::read(logs, &unit.name))).collect();
@@ -896,8 +905,8 @@ fn spans_table(out: &mut String, rounds: &Rounds) {
     }
     let _ = writeln!(
         out,
-        "Its CPU frames by the kind of core they ended on (r{}), p50 / p95, and those over 4 ms of CPU frame (M6 \
-         J3's kill line):\n",
+        "Its CPU frames by the kind of core they ended on (r{}), its performance level and the OS's name for it, p50 \
+         / p95, and those over 4 ms of CPU frame (M6 J3's kill line):\n",
         round.round
     );
     let _ = writeln!(out, "| Core | Frames | Share | CPU frame | On core | Over 4 ms |");
@@ -911,7 +920,7 @@ fn spans_table(out: &mut String, rounds: &Rounds) {
         let _ = writeln!(
             out,
             "| {} | {} | {:.1}% | {} / {} | {on_core} | {tails} |",
-            capital(core),
+            by.level.map_or_else(|| capital(core), |level| format!("{} (level {level})", capital(core))),
             thousands(by.samples),
             by.share * 100.0,
             ms(by.cpu_p50),
@@ -1694,8 +1703,9 @@ fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tie
 /// A pair's row of its CPU frames over 4 ms (M6 J3's kill line), under its timed rows.
 const TAILS_ROW: &str = "frames over 4 ms";
 
-/// A pair's [`TAILS_ROW`] cell: each round's frames over 4 ms of CPU frame in its cpu phase, the efficiency cores'
-/// part beside it (`frames by core`), round by round, since the kill line reads the count on a valid round.
+/// A pair's [`TAILS_ROW`] cell: each round's frames over 4 ms of CPU frame in its cpu phase, the part on the chip's
+/// performance level 1 beside it (`frames by core`), by its name's initial (E on the MacBook's M5, P on the Mac
+/// Studio's M5 Max), round by round, since the kill line reads the count on a valid round.
 /// `None` where no round counted them (a log from before M6 J3, or one with no core kinds).
 fn tails_cell(rounds: &Rounds) -> Option<String> {
     let cells: Vec<String> = rounds
@@ -1705,9 +1715,12 @@ fn tails_cell(rounds: &Rounds) -> Option<String> {
             let cpu = || round.log.by_core.iter().filter(|((phase, _), _)| phase == "cpu");
             let total =
                 cpu().map(|(_, by)| by.over_4ms).sum::<Option<u64>>().filter(|_| cpu().next().is_some())?;
-            let efficiency: u64 =
-                cpu().filter(|((_, core), _)| core == "efficiency").filter_map(|(_, by)| by.over_4ms).sum();
-            Some(format!("{} ({} E) r{}", thousands(total), thousands(efficiency), round.round))
+            let level1 = || cpu().filter(|(_, by)| by.level == Some(1));
+            let tails: u64 = level1().filter_map(|(_, by)| by.over_4ms).sum();
+            let initial = level1()
+                .find_map(|((_, core), _)| core.chars().next())
+                .map_or('E', |initial| initial.to_ascii_uppercase());
+            Some(format!("{} ({} {initial}) r{}", thousands(total), thousands(tails), round.round))
         })
         .collect();
     (!cells.is_empty()).then(|| cells.join(", "))
@@ -1861,6 +1874,7 @@ mod tests {
             manifest: &manifest,
             logs: &logs,
             baseline: baseline.then_some(base.as_path()),
+            reference: None,
             commit: "fixture",
             smoke: false,
         })
@@ -1901,8 +1915,14 @@ mod tests {
     fn the_probes_report_what_each_run_settles_and_no_verdicts() {
         let probes = ScaleBench::parse(include_str!("../../../../bench/probes.ron")).unwrap();
         let empty = std::env::temp_dir().join(format!("testkit_probes_report_{}", std::process::id()));
-        let (text, failures) =
-            report(&Inputs { manifest: &probes, logs: &empty, baseline: None, commit: "c", smoke: false });
+        let (text, failures) = report(&Inputs {
+            manifest: &probes,
+            logs: &empty,
+            baseline: None,
+            reference: None,
+            commit: "c",
+            smoke: false,
+        });
         assert!(text.starts_with("# M6's probes: c\n"), "{text}");
         assert!(!text.contains("## Verdicts"), "no exit test is served");
         assert!(text.contains("## What each run settles"));
@@ -2525,7 +2545,10 @@ mod tests {
             line("Gpu wait"),
             "| Gpu wait | 3.000 / 4.000 / 6.000 (r1) | 0.020 / 0.040 / 0.080 | 2.980 |"
         );
-        assert!(out.contains("| Performance | 980 | 98.0% | 0.990 / 1.400 | 0.900 / 1.000 | 12 |"), "{out}");
+        assert!(
+            out.contains("| Performance (level 0) | 980 | 98.0% | 0.990 / 1.400 | 0.900 / 1.000 | 12 |"),
+            "{out}"
+        );
         assert!(
             out.contains("| Span | Wall | On core | Wall p50 less on-core p50 |")
                 && out.contains("difference of medians"),

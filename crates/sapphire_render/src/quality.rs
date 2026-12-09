@@ -2196,7 +2196,9 @@ mod tests {
     }
 
     /// M4 T4: the adapters goldens are drawn on select exactly what they did before the GPU table, at any RAM:
-    /// CI's lavapipe and WARP, macOS runners' paravirtual GPU, and the Apple M5 the Metal goldens come from.
+    /// CI's lavapipe and WARP, macOS runners' paravirtual GPU, the Apple M5 the Metal goldens came from (the
+    /// MacBook), and the Apple M5 Max they're drawn on since (the Mac Studio, M6 B10), which no row names either:
+    /// each at its own machine's RAM takes Desktop-High by the rules.
     #[test]
     fn golden_adapters_select_as_before_the_gpu_table() {
         use GpuBackend::{Dx12, Metal, Vulkan};
@@ -2205,20 +2207,21 @@ mod tests {
         let shipped = GpuTable::shipped();
         let none = GpuTable::new(Vec::new()).unwrap();
         let adapters = [
-            (Cpu, Vulkan, 0x10005, "llvmpipe (LLVM 15.0.7, 256 bits)", TierId::DesktopLow),
-            (Cpu, Dx12, 0x1414, "Microsoft Basic Render Driver", TierId::DesktopLow),
-            (Virtual, Metal, 0, "Apple Paravirtual device", TierId::DesktopLow),
-            (Integrated, Metal, 0, "Apple M5", TierId::DesktopHigh),
+            (Cpu, Vulkan, 0x10005, "llvmpipe (LLVM 15.0.7, 256 bits)", 24, TierId::DesktopLow),
+            (Cpu, Dx12, 0x1414, "Microsoft Basic Render Driver", 24, TierId::DesktopLow),
+            (Virtual, Metal, 0, "Apple Paravirtual device", 24, TierId::DesktopLow),
+            (Integrated, Metal, 0, "Apple M5", 24, TierId::DesktopHigh),
+            (Integrated, Metal, 0, "Apple M5 Max", 128, TierId::DesktopHigh),
         ];
-        for (gpu, backend, vendor, name, at_24_gib) in adapters {
-            for ram_gib in [4, 8, 16, 24, 64] {
+        for (gpu, backend, vendor, name, its_ram, at_its_ram) in adapters {
+            for ram_gib in [4, 8, 16, 24, 64, 128] {
                 let profile = named(device(FormFactor::Desktop, gpu, backend, ram_gib), vendor, name);
                 let selection = table.select(&shipped, &profile);
                 assert_eq!(selection, table.select(&none, &profile), "{name} with {ram_gib} GiB");
                 assert_eq!(selection.by, SelectedBy::Rules { gpu: None }, "{name}");
             }
-            let profile = named(device(FormFactor::Desktop, gpu, backend, 24), vendor, name);
-            assert_eq!(table.select(&shipped, &profile).tier, at_24_gib, "{name}: this Mac's RAM");
+            let profile = named(device(FormFactor::Desktop, gpu, backend, its_ram), vendor, name);
+            assert_eq!(table.select(&shipped, &profile).tier, at_its_ram, "{name} at {its_ram} GiB");
         }
     }
 

@@ -422,7 +422,7 @@ impl TracedFrame {
         format!(
             "zero_hitches: boot frame {}: step={} left_in={} took={} advance={} prepare={} submit={} own_wait={} \
              rest_wait={} queue_busy={} building={}/{} started={} finished={} disk_kib={} page_ins={} \
-             thread_cpu={} p_busy={} e_busy={} core={}{}",
+             thread_cpu={} level0_busy={} level1_busy={} core={}{}",
             self.frame,
             self.laps.step,
             self.laps.left_in,
@@ -440,8 +440,8 @@ impl TracedFrame {
             reads.map_or("-".to_owned(), |reads| (reads.disk_bytes / 1024).to_string()),
             reads.map_or("-".to_owned(), |reads| reads.page_ins.to_string()),
             cpu.map_or("-".to_owned(), ms),
-            share(ticks.and_then(|ticks| ticks.performance.busy_share())),
-            share(ticks.and_then(|ticks| ticks.efficiency.busy_share())),
+            share(ticks.and_then(|ticks| ticks.level0.busy_share())),
+            share(ticks.and_then(|ticks| ticks.level1.busy_share())),
             self.core.map_or("-", CoreKind::name),
             if worst { " worst=1" } else { "" },
         )

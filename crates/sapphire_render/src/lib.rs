@@ -1113,7 +1113,7 @@ pub use sapphire_look::{
     UiGlyphStats, UiPageState, UiPageUpload, UiQuad, UiRun, UiSource, VfxAtlasId, VfxBend, VfxBound,
     VfxDecal, VfxDecalBlend, VfxDecalShape, VfxDistortion, VfxErosion, VfxFlipbook, VfxFrame, VfxLight,
     VfxMesh, VfxMeshShape, VfxOwners, VfxPattern, VfxRibbonPoint, VfxShape, VfxSheet, VfxSheetFrame,
-    VfxSheetTiming, VfxSprite, VfxStatelessEmitter, VfxStats,
+    VfxSheetTiming, VfxSprite, VfxStamp, VfxStatelessEmitter, VfxStats,
 };
 pub use scene::{DrawListChange, DrawListRebuild};
 pub use shader_builds::{ShaderBuildStats, ShaderOutcome, ShaderRequest};

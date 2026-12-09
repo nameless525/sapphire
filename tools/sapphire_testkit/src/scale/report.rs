@@ -105,7 +105,7 @@ const SPANS: [(&str, &str); 3] =
 
 /// The memory line's fields the report shows, in MiB, and the names it gives them: the memory ledger's rows
 /// (`sapphire_render::LEDGER_ROWS`), those since M6 X2 last, and the heap.
-const MEMORY: [(&str, &str); 19] = [
+const MEMORY: [(&str, &str); 20] = [
     ("process_mib", "Process"),
     ("textures_mib", "Textures"),
     ("resident_textures_mib", "Textures resident in the asset server"),
@@ -121,6 +121,7 @@ const MEMORY: [(&str, &str); 19] = [
     ("audio_encoded_mib", "Streamed audio, cooked, the mixer holds"),
     ("held_frame_mib", "Held frame under a modal screen"),
     ("effects_atlas_mib", "Effects atlases"),
+    ("stamp_atlas_mib", "Footprints' stamp atlas"),
     ("water_mib", "Water bodies' surfaces"),
     ("terrain_gpu_mib", "A zone's terrain on the GPU"),
     (

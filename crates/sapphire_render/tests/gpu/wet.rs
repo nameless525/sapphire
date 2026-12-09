@@ -34,7 +34,7 @@ use sapphire_render::{
     EnvironmentSpecular, FramePacketRing, InstanceId, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
     PostParams, PrecipitationFrame, PrecipitationSettings, ProbeKeys, ProbeLookup, RainSurfaceSettings,
     RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, SkyGradient,
-    ToneCurve, ViewData, Vignette, Weather,
+    ToneCurve, VfxStamp, ViewData, Vignette, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -208,6 +208,8 @@ struct Harness {
     /// What falls and the shelter over it (M6 W7), and the frame's clock.
     precipitation: PrecipitationFrame,
     time: f64,
+    /// Footprints' stamps on the floor, every frame (M6 V7).
+    stamps: Vec<VfxStamp>,
 }
 
 impl Harness {
@@ -244,6 +246,7 @@ impl Harness {
             light,
             precipitation: PrecipitationFrame::default(),
             time: 0.0,
+            stamps: Vec::new(),
         }
     }
 
@@ -299,6 +302,7 @@ impl Harness {
         packet.reflection_keys = ProbeKeys::single(0);
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
+        packet.stamps.clone_from(&self.stamps);
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
         let mut graph = FrameGraph::new();

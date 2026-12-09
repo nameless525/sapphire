@@ -1,6 +1,7 @@
 // The frame's ground decals (M5 L7; `sapphire_render::vfx::decal`, whose docs have the design): a quad lying in
 // the ground's plane per decal, drawn instanced in the main pass after the opaque world, unlit, its shape a
-// signed distance evaluated per pixel. The program is frame.wgsl, materials.wgsl, then this file.
+// signed distance evaluated per pixel. The program is frame.wgsl, materials.wgsl, cover.wgsl (the stamps' alone),
+// then this file.
 //
 // `sapphire_look::vfx::decal` holds the reference: `VfxDecalShape::distance` and `progress`, `edge_noise`
 // and `VfxDecal::opacity` are this file's functions, and their tests are its.
@@ -216,4 +217,120 @@ fn fs_vfx_decal(in: VfxDecalVaryings) -> @location(0) vec4<f32> {
     }
     // The alpha is never written: scene color's keeps marking what's a character for post.
     return vec4<f32>(color, 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Footprints' stamps (M6 V7; `sapphire_render::vfx::stamp`, whose docs have the design, and `sapphire_look::vfx::stamp`
+// the shapes): a quad lying on the ground per print, its shape a layer of the stamp atlas (R the depth, G the rim's
+// lift), drawn by its own pipeline of this program before the decals. A print multiplies what the main pass drew
+// there (blend zero, source): the ground toward its shade by its depth, and where weather's cover lies there
+// (cover.wgsl, read as the environment's cover surfaces read it), toward the cover's own cool shade, so a print in
+// snow reads as a shadowed hollow, never a stain; the whole pixel scaled by the key light's bend over the depth's
+// slope (ambient too); the rim lifted.
+
+// The depth a fresh print reads as, meters, for its walls' slope; how far the key light's bend scales the pixel at
+// most either way; and how much the rim's lift brightens.
+const STAMP_DEPTH: f32 = 0.05;
+const STAMP_BEND: f32 = 0.6;
+const STAMP_RIM_LIFT: f32 = 0.12;
+// The atlas's step across a print either side, for its slope: 6 texels of its top level.
+const STAMP_SLOPE_STEP: f32 = 6.0 / 512.0;
+// How far over the ground a print's quad lies, meters, along its normal: a flat quad on a terrain's triangles, which a
+// coarser level may draw a centimeter higher, still passes the depth test where the foot stood.
+const STAMP_LIFT: f32 = 0.02;
+
+// Mirrors `vfx::stamp::GpuVfxStamp`.
+struct VfxStamp {
+    // Rotation and translation: local +Y the ground's normal, +Z the way the foot pointed.
+    world_from_local: mat4x4<f32>,
+    // x, y: across and along, meters; z: the atlas layer; w: how deep it still reads, 0 to 1.
+    size: vec4<f32>,
+    // rgb: what it multiplies bare ground by at its deepest; a: 1 where the renderer draws the weather's cover, 0
+    // where it's off (`--cover off`), so a print on bare ground keeps its own shade under falling snow.
+    shade: vec4<f32>,
+}
+
+// The vertex stage alone reads the stamps, as the decals: the fragment stage has no storage buffer to spare.
+@group(2) @binding(2) var<storage, read> vfx_stamps: array<VfxStamp>;
+@group(2) @binding(3) var stamp_atlas: texture_2d_array<f32>;
+@group(2) @binding(4) var stamp_sampler: sampler;
+// The world's frame group's shelter map (M6 W6), which the cover's exposure reads.
+@group(0) @binding(23) var stamp_shelter: texture_2d<u32>;
+
+struct VfxStampVaryings {
+    @builtin(position) clip_position: vec4<f32>,
+    // The atlas's (u, v): u across, v along from the heel.
+    @location(0) uv: vec2<f32>,
+    @location(1) world: vec3<f32>,
+    // The local axes in the world: across, the ground's normal, along.
+    @location(2) @interpolate(flat) across: vec3<f32>,
+    @location(3) @interpolate(flat) normal: vec3<f32>,
+    @location(4) @interpolate(flat) along: vec3<f32>,
+    // rgb: its shade; a: how deep it reads.
+    @location(5) @interpolate(flat) shade: vec4<f32>,
+    // Its atlas layer, and its size across and along, meters, for its slope.
+    @location(6) @interpolate(flat) layer: u32,
+    @location(7) @interpolate(flat) size: vec2<f32>,
+    // 1 where the cover draws, 0 where it's off.
+    @location(8) @interpolate(flat) cover: f32,
+}
+
+@vertex
+fn vs_vfx_stamp(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VfxStampVaryings {
+    let stamp = vfx_stamps[instance];
+    let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
+    let local = (corner - 0.5) * stamp.size.xy;
+    let world = (stamp.world_from_local * vec4<f32>(local.x, STAMP_LIFT, local.y, 1.0)).xyz;
+    var out: VfxStampVaryings;
+    out.clip_position = view.clip_from_world * vec4<f32>(world, 1.0);
+    out.clip_position.z *= 1.0 + VFX_DECAL_PULL;
+    out.uv = corner;
+    out.world = world;
+    out.across = stamp.world_from_local[0].xyz;
+    out.normal = stamp.world_from_local[1].xyz;
+    out.along = stamp.world_from_local[2].xyz;
+    out.shade = vec4<f32>(stamp.shade.rgb, stamp.size.w);
+    out.layer = u32(stamp.size.z);
+    out.size = stamp.size.xy;
+    out.cover = stamp.shade.a;
+    return out;
+}
+
+// The atlas's depth at `uv` of layer `layer`.
+fn stamp_depth(uv: vec2<f32>, layer: u32) -> f32 {
+    return textureSample(stamp_atlas, stamp_sampler, uv, layer).r;
+}
+
+@fragment
+fn fs_vfx_stamp(in: VfxStampVaryings) -> @location(0) vec4<f32> {
+    // Every derivative first: the atlas's implicit levels and the cover's patch width.
+    let texel = textureSample(stamp_atlas, stamp_sampler, in.uv, in.layer);
+    let du = vec2<f32>(STAMP_SLOPE_STEP, 0.0);
+    let dv = vec2<f32>(0.0, STAMP_SLOPE_STEP);
+    let slope = vec2<f32>(
+        stamp_depth(in.uv + du, in.layer) - stamp_depth(in.uv - du, in.layer),
+        stamp_depth(in.uv + dv, in.layer) - stamp_depth(in.uv - dv, in.layer),
+    ) / (2.0 * STAMP_SLOPE_STEP * max(in.size, vec2<f32>(1e-3)));
+    let level = cover_level(in.world.xz);
+    let width = fwidth(level);
+
+    let fresh = in.shade.a;
+    let depth = texel.r * fresh;
+    let rim = texel.g * fresh;
+    // Where cover lies, the hollow takes its cool shade (snow's shade in shadow), else the print's own.
+    let exposure = cover_exposure(stamp_shelter, frame.shelter, in.world, in.normal);
+    let cover = surface_cover(vec3<f32>(frame.weather.z, frame.weather.w, 0.0), in.normal.y, level, width, exposure);
+    let hollow = mix(in.shade.rgb, SNOW_SHADE, cover.snow * in.cover);
+    // The whole pixel scaled by the key light's bend over the hollow's walls (ambient too, so a print in a cast
+    // shadow still shows them): the ground's height falls by the depth, so its normal leans toward where it deepens.
+    let lean = slope * STAMP_DEPTH * fresh;
+    let bent = normalize(in.normal + in.across * lean.x + in.along * lean.y);
+    let light = frame.sun_direction.xyz;
+    let flat_light = dot(in.normal, light);
+    let ratio = select(1.0, dot(bent, light) / max(flat_light, 0.1), flat_light > 0.0);
+    let bend = clamp(ratio, 1.0 - STAMP_BEND, 1.0 + STAMP_BEND);
+    var shade = mix(vec3<f32>(1.0), hollow, depth) * bend * (1.0 + STAMP_RIM_LIFT * rim);
+    // The fog in front scales the whole fogged pixel, as a darkening decal's.
+    shade = mix(vec3<f32>(1.0), shade, decal_transmittance(in.world));
+    return vec4<f32>(shade, 0.0);
 }

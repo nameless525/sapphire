@@ -283,6 +283,10 @@ pub struct QualityTier {
     /// with the tier's world (`Scene::set_world_tier`), beside its row of the world's effects; the renderer doesn't,
     /// so it's no render setting.
     pub ambient_motes: u32,
+    /// The most footprints the stage's pool holds (M6 V7): a print laid when it's full replaces the oldest. The
+    /// stage reads it with the tier's world (`Scene::set_world_tier`), as it does the ambient motes; the renderer
+    /// draws whatever stamps a frame lists and doesn't, so it's no render setting.
+    pub footprints: u32,
     /// The levels of detail's allowance exponent (M5 D4, the `levels` module): a level is good
     /// enough when its error covers at most 2^`lod_bias` output pixels, so positive picks coarser
     /// levels sooner ([`RenderSettings::levels`]). The ladder's
@@ -759,6 +763,9 @@ impl QualityTier {
         }
         if self.ambient_motes > self.stateless_particles {
             return invalid("ambient_motes", "must be at most stateless_particles");
+        }
+        if !(1..=1024).contains(&self.footprints) {
+            return invalid("footprints", "must be within 1..=1024");
         }
         if !(-4.0..=4.0).contains(&self.lod_bias) {
             return invalid("lod_bias", "must be within -4..=4");
@@ -2228,6 +2235,8 @@ mod tests {
                 ..RenderSettings::default()
             };
             assert_eq!(tier.render_settings(), expected, "{id}");
+            // M6 V7's pools, the stage's.
+            assert_eq!(tier.footprints, if id == TierId::DesktopHigh { 64 } else { 48 }, "{id}");
             // No MSAA, so an inset supersamples: a cut-in too, until E2's probe prices 1.5× (M6 E2).
             let twice = (tier.inset.supersample, tier.inset.cutin_supersample);
             assert_eq!(
@@ -2274,6 +2283,8 @@ mod tests {
             assert_eq!(settings.stateless_particles, if insets { 6_000 } else { 3_000 }, "{id}");
             // Eye adaptation (M6 V4) on Mobile-High; Mobile-Low keeps the authored exposure (m6-plan §3).
             assert_eq!(settings.adaptation, insets, "{id}");
+            // Footprints' pools (M6 V7).
+            assert_eq!(table.get(id).footprints, if insets { 32 } else { 16 }, "{id}");
         }
         // And on both desktops, whose temporal AA keeps it.
         for id in [TierId::DesktopHigh, TierId::DesktopLow] {

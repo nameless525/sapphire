@@ -1,7 +1,8 @@
 //! The weather's cover (M6 V5), on wet surfaces' floor and harness (a child of `wet`): snow whitens the floor and
 //! a bare frame after it draws to the byte as before; a declared cover builds nothing as it comes, an undeclared
 //! one its pipelines as first uses, and a tier that draws no cover none; no snow lies under the shelter; and snow
-//! glints on the desktops, on none on Mobile-Low. Run with
+//! glints on the desktops, on none on Mobile-Low; and a footprint takes snow's shade only where the cover draws
+//! (M6 V7). Run with
 //! `cargo test -p sapphire_render --test gpu cover:: -- --ignored --test-threads=1`.
 //!
 //! The cover's thresholds are held to a CPU model by the library's own GPU test
@@ -79,6 +80,48 @@ fn a_declared_cover_builds_nothing_as_it_comes_and_an_undeclared_one_as_first_us
     assert_eq!(snowy.differs_from(&bare), 0, "no cover drawn");
     assert_eq!(harness.pipelines(), pipelines);
     assert_eq!(snowy.stats.cover_surfaces, CoverSurfaceStats::default());
+}
+
+/// A footprint under snow (M6 V7): a disc's print in the floor's middle, its own shade a warm red, takes the snow's
+/// cool shade where the cover lies, a hollow darker and bluer than the bare snow beside it, and with the cover off
+/// (`--cover off`) keeps its own in the same snow, drawing to the byte as it does on dry ground.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_print_under_snow_takes_the_covers_shade_and_with_the_cover_off_its_own() {
+    let print = VfxStamp {
+        position: Vec3::ZERO,
+        rotation: glam::Quat::IDENTITY,
+        size: glam::Vec2::splat(1.6),
+        shape: sapphire_look::StampShape::Disc.layer(),
+        shade: Vec3::new(0.9, 0.3, 0.3),
+        depth: 1.0,
+    };
+    let middle = Vec3::ZERO;
+    let mut on = grey_floor(settings(EnvironmentSpecular::Full));
+    on.stamps = vec![print];
+    let dry = on.settle(Weather::DRY, 3);
+    let warm = dry.at(middle);
+    assert!(warm.x > 2.0 * warm.z, "on dry ground its own red: {warm}");
+    let snow = on.settle(SNOW, 2);
+    let (snowy, beside) = (snow.at(middle), snow.at(Vec3::new(1.2, 0.0, 0.0)));
+    assert!(snowy.z >= snowy.x, "in the snow the cover's cool shade: {snowy}");
+    // Against the bare snow beside it, past the disc's rim: a hollow, darker and bluer.
+    assert!(snowy.x <= 0.9 * beside.x, "darker than the snow beside it: {snowy} against {beside}");
+    assert!(
+        snowy.z / snowy.x > beside.z / beside.x,
+        "bluer than the snow beside it: {snowy} against {beside}"
+    );
+
+    let off = RenderSettings {
+        cover_surfaces: CoverSurfaceSettings { cover: false, ..CoverSurfaceSettings::default() },
+        ..settings(EnvironmentSpecular::Full)
+    };
+    let mut off = grey_floor(off);
+    off.stamps = vec![print];
+    let dry = off.settle(Weather::DRY, 3);
+    let snowy = off.settle(SNOW, 2);
+    assert!(snowy.at(middle).x > 2.0 * snowy.at(middle).z, "its own red under the snow");
+    assert_eq!(snowy.differs_from(&dry), 0, "with the cover off, the snow changes nothing of it");
 }
 
 #[test]

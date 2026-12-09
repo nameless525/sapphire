@@ -3313,6 +3313,7 @@ impl Renderer {
                     sprites: inventory.effects,
                     meshes: inventory.effect_meshes,
                     decals: inventory.decals,
+                    stamps: inventory.footprints,
                     distortion: inventory.distortion,
                     mask: true,
                     sheets: inventory.effect_sheets,
@@ -3507,6 +3508,7 @@ impl Renderer {
                 sprites: inventory.effects,
                 meshes: inventory.effect_meshes,
                 decals: inventory.decals,
+                stamps: inventory.footprints,
                 distortion: inventory.distortion,
                 mask: true,
                 sheets: inventory.effect_sheets,
@@ -4148,7 +4150,15 @@ impl Renderer {
         self.checked_build(|renderer| {
             let on = BuildOn::sources(renderer.edited_shaders);
             let (exposure, mask) = (renderer.post.exposure(), renderer.post.reads_character_mask());
-            renderer.vfx.prepare(&packet.vfx, camera.as_ref(), exposure, mask, &renderer.shaders, on);
+            renderer.vfx.prepare(
+                &packet.vfx,
+                (&packet.stamps, renderer.settings.cover_surfaces.cover),
+                camera.as_ref(),
+                exposure,
+                mask,
+                &renderer.shaders,
+                on,
+            );
         });
         let counts = self.scene.draw_counts();
         let draws = |include: fn(SurfaceVariant) -> bool| -> u32 {
@@ -4857,9 +4867,9 @@ impl Renderer {
         // of it (M5 L6).
         let post_input = if temporal.is_some() { output } else { size };
         let (vfx_upload, vfx_draw) = vfx.split_for_record(output, post_input).unzip();
-        let (vfx_main, vfx_after, vfx_decals, vfx_distortion) = match vfx_draw {
-            Some(draw) => (Some(draw.main), draw.after, draw.decals, draw.distortion),
-            None => (None, None, None, None),
+        let (vfx_main, vfx_after, vfx_decals, vfx_stamps, vfx_distortion) = match vfx_draw {
+            Some(draw) => (Some(draw.main), draw.after, draw.decals, draw.stamps, draw.distortion),
+            None => (None, None, None, None, None),
         };
         // The frame's rain and snow (M6 W6), if anything falls: after the resolve under temporal AA, at the end of
         // the main pass without it.
@@ -5324,32 +5334,38 @@ impl Renderer {
                 view_draws.counter.add(&PassCounts::fullscreen());
             };
             // Terrain after the opaque world's meshes (M6 W13a), then the foliage field's plants (M6 G2a) after the
-            // opaque and alpha-tested surfaces, the world's frame group bound, then the ground decals over all of them,
-            // under outlines and everything after (M5 L7). Terrain binds its own index buffer, and the mesh pool's is
-            // bound again after it; the field and the decals bind their own groups 0 and 2, and what follows binds its
-            // own again.
+            // opaque and alpha-tested surfaces, the world's frame group bound, then the footprints' stamps (M6 V7)
+            // and the ground decals over all of them, under outlines and everything after (M5 L7). Terrain binds its
+            // own index buffer, and the mesh pool's is bound again after it; the field and the decals bind their own
+            // groups 0 and 2, and what follows binds its own again.
             let counter = &view_draws.counter;
             let terrain = terrain.as_deref().filter(|_| terrain_drawn);
             let terrain_covered = pipelines.weather().covered;
             let field_draws = field.view(FieldView::Main);
             let world = groups.frame.get(FrameGroup::World);
-            let after_surfaces = (terrain.is_some() || vfx_decals.is_some() || !field_draws.is_empty())
-                .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
-                    if let Some(terrain) = terrain {
-                        pass.set_bind_group(0, world, &[]);
-                        // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
-                        // terrain's prepass drew.
-                        // And its covered ones on a frame with the weather's cover (M6 V5).
-                        let equal = main_depth == MainDepth::FromPrepass;
-                        let pipelines = terrain.pipelines.drawn(terrain_covered, equal);
-                        counter.add(&terrain.draw(pass, pipelines));
-                        pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
-                    }
-                    field_draws.record(pass, Some(world), &view_draws);
-                    if let Some(decals) = vfx_decals {
-                        counter.add(&decals.draw(pass, world));
-                    }
-                });
+            let after_surfaces = (terrain.is_some()
+                || vfx_decals.is_some()
+                || vfx_stamps.is_some()
+                || !field_draws.is_empty())
+            .then_some(move |pass: &mut wgpu::RenderPass<'_>| {
+                if let Some(terrain) = terrain {
+                    pass.set_bind_group(0, world, &[]);
+                    // Its `Equal` twin where the main pass tests against the prepass's depth (M6 F5), which
+                    // terrain's prepass drew.
+                    // And its covered ones on a frame with the weather's cover (M6 V5).
+                    let equal = main_depth == MainDepth::FromPrepass;
+                    let pipelines = terrain.pipelines.drawn(terrain_covered, equal);
+                    counter.add(&terrain.draw(pass, pipelines));
+                    pass.set_index_buffer(meshes.index_buffer().slice(..), wgpu::IndexFormat::Uint32);
+                }
+                field_draws.record(pass, Some(world), &view_draws);
+                if let Some(stamps) = vfx_stamps {
+                    counter.add(&stamps.draw(pass, world));
+                }
+                if let Some(decals) = vfx_decals {
+                    counter.add(&decals.draw(pass, world));
+                }
+            });
             let decals = after_surfaces.as_ref().map(|draw| draw as &dyn Fn(&mut wgpu::RenderPass<'_>));
             // The water binds its own groups 0, 2 and 3 and index buffer, then the view's again.
             let water = water_draw.as_ref().map(|draw| {

@@ -216,6 +216,10 @@ pub struct PipelineInventory {
     /// Its effects have ground decals (M5 L7, `EffectLibrary::has_decals`): their own two pipelines, so a load
     /// whose effects have none builds none of them.
     pub decals: bool,
+    /// Footprints may print in its frames (M6 V7: a zone whose ground has a print): the stamps' pipeline, of the
+    /// decals' family, and their atlas, so the first print builds nothing. Undeclared, the first frame with a stamp
+    /// builds it as a first use.
+    pub footprints: bool,
     /// Its effects bend the picture behind them (M5 L6, `EffectLibrary::has_distortion`): the offsets' pipeline
     /// and post's distorted composites of the variants it's ready for, on a tier with bends; nothing on a tier
     /// without.
@@ -311,9 +315,8 @@ pub struct PipelineInventory {
 impl PipelineInventory {
     /// The name of each entry: `mesh` and a key, `post`, `effects`, `effect-meshes`, `decals`, `distortion`,
     /// `effect-sheets`, `effect-bands`, `stateless-effects`, `skinning`, `ui`, `inset`, `focus`, `sky`, `water`,
-    /// `ambient`, `precipitation`, `beams` and
-    /// `terrain` as a miss names them, and `ocean`, `fades`, `wet`, `cover`, `fog-volumes`,
-    /// `storm`, `optics`, `foliage-field` and `debug`.
+    /// `ambient`, `precipitation`, `beams` and `terrain` as a miss names them, and `ocean`, `footprints`, `fades`,
+    /// `wet`, `cover`, `fog-volumes`, `storm`, `optics`, `foliage-field` and `debug`.
     pub fn entries(&self) -> Vec<String> {
         let mut entries: Vec<String> = self.meshes.iter().map(|key| format!("mesh {key}")).collect();
         let others = [
@@ -334,6 +337,7 @@ impl PipelineInventory {
             ("ocean", self.ocean),
             (PipelineFamily::Ambient.name(), self.probe_grid || self.reflection_probes),
             (PipelineFamily::Terrain.name(), self.terrain),
+            ("footprints", self.footprints),
             ("fades", self.fades),
             ("wet", self.wet_surfaces),
             ("cover", self.cover_surfaces),
@@ -358,6 +362,7 @@ impl PipelineInventory {
             "effects" => self.effects = false,
             "effect-meshes" => self.effect_meshes = false,
             "decals" => self.decals = false,
+            "footprints" => self.footprints = false,
             "distortion" => self.distortion = false,
             "effect-sheets" => self.effect_sheets = false,
             "effect-bands" => self.effect_bands = false,
@@ -401,6 +406,7 @@ impl PipelineInventory {
             effects,
             effect_meshes,
             decals,
+            footprints,
             distortion,
             effect_sheets,
             effect_bands,
@@ -432,6 +438,7 @@ impl PipelineInventory {
         self.effects |= effects;
         self.effect_meshes |= effect_meshes;
         self.decals |= decals;
+        self.footprints |= footprints;
         self.distortion |= distortion;
         self.effect_sheets |= effect_sheets;
         self.effect_bands |= effect_bands;

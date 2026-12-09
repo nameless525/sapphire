@@ -121,12 +121,14 @@ pub(crate) mod distortion;
 mod gpu_tests;
 pub(crate) mod mesh;
 mod pixels;
+pub(crate) mod stamp;
 pub(crate) mod stateless;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use sapphire_look::{
-    VfxAtlasId, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSheetFrame, VfxSprite, VfxStats,
+    VfxAtlasId, VfxFrame, VfxLight, VfxOwners, VfxRibbonPoint, VfxShape, VfxSheetFrame, VfxSprite, VfxStamp,
+    VfxStats,
 };
 use sapphire_rhi::{TransientDesc, wgpu};
 
@@ -147,6 +149,7 @@ use distortion::{
     WarmedDistortion,
 };
 use mesh::{ColorStep, MeshBind, MeshDraws, MeshPipelines, MeshUpload, VfxMeshes, WarmedMeshes};
+use stamp::{StampDraw, StampGpu, StampPipeline, StampUpload, VfxStamps};
 use stateless::{
     StatelessAfter, StatelessDraws, StatelessMain, StatelessPipelines, StatelessUpload, VfxStateless,
     WarmedStateless,
@@ -198,6 +201,11 @@ pub struct VfxRenderStats {
     pub meshes: u32,
     /// Ground decals drawn in the last prepared frame (M5 L7, the `decal` module), in the main pass.
     pub decals: u32,
+    /// Footprints' stamps drawn in the last prepared frame (M6 V7, the `stamp` module), in the main pass, and their
+    /// atlas's bytes on the GPU, made with their pipeline by a warm-up or the first stamp (about 5.6 MB on every
+    /// tier), else 0.
+    pub stamps: u32,
+    pub stamp_atlas_bytes: u64,
     /// Bends drawn into the offsets in the last prepared frame (M5 L6, the `distortion` module), in its own pass:
     /// 0 on a tier without them, whatever the frame asked.
     pub distortions: u32,
@@ -803,6 +811,7 @@ pub(crate) struct VfxPipelines {
     sprites: Option<SpritePipelines>,
     meshes: Option<MeshPipelines>,
     decals: Option<DecalPipelines>,
+    stamps: Option<StampPipeline>,
     distortion: Option<DistortionPipeline>,
     stateless: Option<StatelessPipelines>,
 }
@@ -813,6 +822,7 @@ impl VfxPipelines {
         self.sprites.as_ref().map_or(0, SpritePipelines::count)
             + self.meshes.as_ref().map_or(0, MeshPipelines::count)
             + self.decals.as_ref().map_or(0, |_| DecalPipelines::COUNT)
+            + self.stamps.as_ref().map_or(0, |_| StampPipeline::COUNT)
             + u32::from(self.distortion.is_some())
             + self.stateless.as_ref().map_or(0, StatelessPipelines::count)
     }
@@ -1000,6 +1010,7 @@ pub(crate) struct WarmedVfx {
     sprites: Option<WarmedSprites>,
     meshes: Option<WarmedMeshes>,
     decals: Option<Box<DecalGpu>>,
+    stamps: Option<Box<StampGpu>>,
     distortion: Option<WarmedDistortion>,
     stateless: Option<WarmedStateless>,
 }
@@ -1008,12 +1019,14 @@ pub(crate) struct WarmedVfx {
 /// (M5 L7), the bends' (M5 L6, only on a tier with them), and with sprites or meshes the mask's pipeline, where
 /// post reads scene color's alpha. With sprites, `sheets` builds their textured variant too (M6 N4b), and its mask
 /// with `mask`; `banded` their banded colour pipelines (M6 N5), the textured one's too with `sheets`. `stateless`
-/// builds the stateless particles' pipeline (M6 N8b), and `stateless_sheets` its sheet variant.
+/// builds the stateless particles' pipeline (M6 N8b), and `stateless_sheets` its sheet variant. `stamps` builds the
+/// footprints' stamps' (M6 V7), with their atlas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VfxParts {
     pub sprites: bool,
     pub meshes: bool,
     pub decals: bool,
+    pub stamps: bool,
     pub distortion: bool,
     pub mask: bool,
     pub sheets: bool,
@@ -1025,7 +1038,7 @@ pub(crate) struct VfxParts {
 impl VfxParts {
     /// Whether it builds anything.
     pub(crate) fn any(self) -> bool {
-        self.sprites || self.meshes || self.decals || self.distortion || self.stateless
+        self.sprites || self.meshes || self.decals || self.stamps || self.distortion || self.stateless
     }
 
     /// The sprites' share.
@@ -1309,6 +1322,8 @@ pub(crate) struct Vfx {
     meshes: VfxMeshes,
     /// The ground decals' part (M5 L7), made only for a decal.
     decals: VfxDecals,
+    /// The footprints' stamps' part (M6 V7), made only for a stamp.
+    stamps: VfxStamps,
     /// The bends' part (M5 L6), made only for a bend on a tier with them.
     distortions: VfxDistortions,
     /// The stateless particles' part (M6 N8b), made only for a stateless instance, and the most particles it
@@ -1378,6 +1393,7 @@ impl Vfx {
             gpu: None,
             meshes: VfxMeshes::default(),
             decals: VfxDecals::default(),
+            stamps: VfxStamps::default(),
             distortions: VfxDistortions::new(distortion),
             stateless: VfxStateless::default(),
             stateless_cap: stateless::DEFAULT_PARTICLES,
@@ -1424,6 +1440,9 @@ impl Vfx {
         if parts.decals {
             self.decals.build(&self.maker(), sources, on);
         }
+        if parts.stamps {
+            self.stamps.build(&self.maker(), &self.queue, sources, on);
+        }
         if parts.distortion {
             self.distortions.build(&self.maker(), &self.queue, sources);
         }
@@ -1437,6 +1456,7 @@ impl Vfx {
         self.stats.pipelines = self.gpu.as_ref().map_or(0, |gpu| gpu.pipelines.count())
             + self.meshes.pipelines()
             + self.decals.pipelines()
+            + self.stamps.pipelines()
             + self.distortions.pipelines()
             + self.stateless.pipelines();
     }
@@ -1531,21 +1551,23 @@ impl Vfx {
         let banded = self.gpu.as_ref().is_some_and(|gpu| gpu.pipelines.banded_color.is_some());
         let meshes = self.meshes.held();
         let decals = self.decals.held();
+        let stamps = self.stamps.held();
         let distortion = self.distortions.held();
         let stateless = self.stateless.held();
-        (sprites.is_some() || meshes.is_some() || decals || distortion || stateless.is_some()).then(|| {
-            VfxParts {
+        (sprites.is_some() || meshes.is_some() || decals || stamps || distortion || stateless.is_some()).then(
+            || VfxParts {
                 sprites: sprites.is_some(),
                 meshes: meshes.is_some(),
                 decals,
+                stamps,
                 distortion,
                 mask: sprites.unwrap_or(false) || meshes.unwrap_or(false),
                 sheets,
                 banded,
                 stateless: stateless.is_some(),
                 stateless_sheets: stateless.unwrap_or(false),
-            }
-        })
+            },
+        )
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::build`] would make and build of `parts`, where `on` says,
@@ -1555,6 +1577,7 @@ impl Vfx {
         let meshes =
             parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, parts.mask, on)).flatten();
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
+        let stamps = parts.stamps.then(|| self.stamps.warm(self.maker(), &self.queue, on)).flatten();
         let distortion =
             parts.distortion.then(|| self.distortions.warm(self.maker(), &self.queue, on)).flatten();
         let stateless = parts
@@ -1564,6 +1587,7 @@ impl Vfx {
         if sprites.is_none()
             && meshes.is_none()
             && decals.is_none()
+            && stamps.is_none()
             && distortion.is_none()
             && stateless.is_none()
         {
@@ -1573,6 +1597,7 @@ impl Vfx {
             sprites: sprites.map(|step| step(sources, cancel)),
             meshes: meshes.map(|step| step(sources, cancel)),
             decals: decals.map(|step| step(sources, cancel)),
+            stamps: stamps.map(|step| step(sources, cancel)),
             distortion: distortion.map(|step| step(sources, cancel)),
             stateless: stateless.map(|step| step(sources, cancel)),
         }))
@@ -1613,6 +1638,9 @@ impl Vfx {
         if let Some(decals) = warmed.decals {
             self.decals.adopt(decals);
         }
+        if let Some(stamps) = warmed.stamps {
+            self.stamps.adopt(stamps);
+        }
         if let Some(distortion) = warmed.distortion {
             self.distortions.adopt(distortion);
         }
@@ -1642,9 +1670,13 @@ impl Vfx {
     ///
     /// It draws what [`Self::test_view`] kept of `frame` this frame, and builds for the whole of it, so an effect
     /// the test culled finds its pipelines built as it comes into view, as it would have without the test.
+    /// `stamps` are the frame's footprints (M6 V7), which aren't effects: drawn whole, with their part built for
+    /// the first.
+    #[allow(clippy::too_many_arguments, reason = "the frame's two lists beside what draws them")]
     pub(crate) fn prepare(
         &mut self,
         frame: &VfxFrame,
+        stamps: (&[VfxStamp], bool),
         camera: Option<&CameraData>,
         exposure: f32,
         mask: bool,
@@ -1656,6 +1688,33 @@ impl Vfx {
         let drawn = if self.culled { &kept } else { frame };
         self.prepare_drawn(frame, drawn, camera, (exposure, mask), sources, on);
         self.kept = kept;
+        self.prepare_stamps(stamps, camera.is_some(), sources, on);
+    }
+
+    /// The stamps' share of [`Self::prepare`]: their part built for the first, and packed, unless there's no view;
+    /// with the cover's shade where `stamps.1` (the renderer draws the weather's cover).
+    fn prepare_stamps(
+        &mut self,
+        stamps: (&[VfxStamp], bool),
+        view: bool,
+        sources: &ShaderSources,
+        on: BuildOn,
+    ) {
+        let (stamps, cover) = stamps;
+        self.stamps.clear();
+        self.stats.stamps = 0;
+        self.stats.stamp_atlas_bytes = self.stamps.atlas_bytes();
+        if stamps.is_empty() || !view {
+            return;
+        }
+        if !self.stamps.held() {
+            self.build(sources, VfxParts { stamps: true, ..VfxParts::default() }, on);
+            self.stats.stamp_atlas_bytes = self.stamps.atlas_bytes();
+        }
+        self.stamps.prepare((stamps, cover), &self.device, &self.queue);
+        self.stats.stamps = self.stamps.count();
+        self.stats.rejected += self.stamps.rejected;
+        self.stats.bytes += self.stamps.bytes();
     }
 
     /// [`Self::prepare`], building for `frame` and drawing `drawn`.
@@ -1720,6 +1779,7 @@ impl Vfx {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
             meshes: !frame.meshes.is_empty(),
             decals: !frame.decals.is_empty(),
+            stamps: false,
             distortion: !frame.distortions.is_empty() && bends,
             mask,
             sheets: frame_atlas(&frame.sprites, atlases).is_some(),
@@ -1982,6 +2042,7 @@ impl Vfx {
         self.stats.world_pixels = if sprites.is_some() { world_pixels } else { 0 };
         let meshes = self.meshes.split_for_record(output, self.emissive, self.after_resolve, self.mask_read);
         let decals = self.decals.split_for_record(self.emissive);
+        let stamps = self.stamps.split_for_record();
         let distortion = self.distortions.split_for_record(post_input);
         let stateless =
             self.stateless.split_for_record(output, self.emissive, self.after_resolve, &self.atlases);
@@ -1989,6 +2050,7 @@ impl Vfx {
         if sprites.is_none()
             && meshes.is_none()
             && decals.is_none()
+            && stamps.is_none()
             && distortion.is_none()
             && stateless.is_none()
         {
@@ -2004,6 +2066,7 @@ impl Vfx {
             None => (None, None),
         };
         let (decal_upload, decals) = decals.unzip();
+        let (stamp_upload, stamps) = stamps.unzip();
         let (distortion_upload, distortion) = distortion.unzip();
         let (stateless_upload, stateless_draws) = stateless.unzip();
         let (stateless_main, stateless_after) = match stateless_draws {
@@ -2014,6 +2077,7 @@ impl Vfx {
             sprites: sprite_upload,
             meshes: mesh_upload,
             decals: decal_upload,
+            stamps: stamp_upload,
             distortion: distortion_upload,
             stateless: stateless_upload,
         };
@@ -2032,12 +2096,12 @@ impl Vfx {
             steps: &self.steps,
             stateless: stateless_after,
         });
-        Some((upload, VfxDraw { main, after, decals, distortion }))
+        Some((upload, VfxDraw { main, after, decals, stamps, distortion }))
     }
 
     /// The pipelines built so far, to build anew from new sources (`shader_builds`): the sprites' if
-    /// `sprites` changed, the meshes' if `meshes` did, the decals' if `decals` did, the bends' if `distortion`
-    /// did. `None` until the first effect: nothing to build.
+    /// `sprites` changed, the meshes' if `meshes` did, the decals' and the stamps' (their program's) if `decals`
+    /// did, the bends' if `distortion` did. `None` until the first effect: nothing to build.
     pub(crate) fn rebuild(
         &self,
         sprites: bool,
@@ -2067,12 +2131,14 @@ impl Vfx {
             }
         });
         let meshes = meshes.then(|| self.meshes.rebuild()).flatten();
+        let stamps = decals.then(|| self.stamps.rebuild()).flatten();
         let decals = decals.then(|| self.decals.rebuild()).flatten();
         let distortion = distortion.then(|| self.distortions.rebuild()).flatten();
         let stateless = stateless.then(|| self.stateless.rebuild()).flatten();
         if sprites.is_none()
             && meshes.is_none()
             && decals.is_none()
+            && stamps.is_none()
             && distortion.is_none()
             && stateless.is_none()
         {
@@ -2082,6 +2148,7 @@ impl Vfx {
             sprites: sprites.map(|build| build(sources)),
             meshes: meshes.map(|step| step(sources, cancel)),
             decals: decals.map(|step| step(sources, cancel)),
+            stamps: stamps.map(|step| step(sources, cancel)),
             distortion: distortion.map(|step| step(sources, cancel)),
             stateless: stateless.map(|step| step(sources, cancel)),
         }))
@@ -2102,6 +2169,9 @@ impl Vfx {
         }
         if let Some(decals) = pipelines.decals {
             self.decals.set_pipelines(decals);
+        }
+        if let Some(stamps) = pipelines.stamps {
+            self.stamps.set_pipelines(stamps);
         }
         if let Some(distortion) = pipelines.distortion {
             self.distortions.set_pipelines(distortion);
@@ -2183,6 +2253,7 @@ pub(crate) struct VfxUpload<'a> {
     sprites: Option<SpriteUpload<'a>>,
     meshes: Option<MeshUpload<'a>>,
     decals: Option<DecalUpload<'a>>,
+    stamps: Option<StampUpload<'a>>,
     distortion: Option<DistortionUpload<'a>>,
     stateless: Option<StatelessUpload<'a>>,
 }
@@ -2211,6 +2282,9 @@ impl VfxUpload<'_> {
         if let Some(decals) = &self.decals {
             decals.write(belt, encoder);
         }
+        if let Some(stamps) = &self.stamps {
+            stamps.write(belt, encoder);
+        }
         if let Some(distortion) = &self.distortion {
             distortion.write(belt, encoder);
         }
@@ -2230,6 +2304,9 @@ pub(crate) struct VfxDraw<'a> {
     /// The ground decals (M5 L7), which draw inside the main pass after its opaque surfaces (the `decal`
     /// module's docs).
     pub decals: Option<DecalDraw<'a>>,
+    /// The footprints' stamps (M6 V7), which draw in the main pass with the decals, before them (the `stamp`
+    /// module's docs).
+    pub stamps: Option<StampDraw<'a>>,
     /// The bends (M5 L6), drawn into their offsets in [`distortion::PASS`] before post's composite reads them:
     /// `None` without a bend, or on a tier without them.
     pub distortion: Option<DistortionDraw<'a>>,

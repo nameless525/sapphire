@@ -91,7 +91,8 @@ pub struct VfxStamp {
     pub rotation: Quat,
     /// Across and along, metres ([`StampShape::size`]).
     pub size: Vec2,
-    /// Its shape's atlas layer, 0 to [`STAMP_SHAPES`] − 1.
+    /// Its shape's atlas layer, 0 to [`STAMP_SHAPES`] − 1: past the last, a boot's ([`StampShape::of`]), as the stage
+    /// sizes it and the renderer draws it.
     pub shape: u8,
     /// What the print multiplies bare ground by at its deepest, linear RGB, each 0 to 1: the zone's print's shade.
     /// Where cover lies the renderer takes the cover's own instead.

@@ -34,7 +34,7 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
         ..VfxFrame::default()
     };
     for no_view in [false, true] {
-        vfx.prepare(&active, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+        vfx.prepare(&active, (&[], true), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
         let state = vfx.gpu.as_mut().expect("active effects built");
         let depth = gpu
             .device()
@@ -51,16 +51,24 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
             .create_view(&Default::default());
         let first =
             state.depth_groups.get(gpu.device(), None, &state.textures_layout, &[&state.map, &depth]).clone();
-        vfx.prepare(&active, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+        vfx.prepare(&active, (&[], true), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
         let state = vfx.gpu.as_mut().expect("built");
         assert_eq!(
             state.depth_groups.get(gpu.device(), None, &state.textures_layout, &[&state.map, &depth]),
             &first
         );
         if no_view {
-            vfx.prepare(&active, None, 1.0, false, &sources, BuildOn::ThisThread);
+            vfx.prepare(&active, (&[], true), None, 1.0, false, &sources, BuildOn::ThisThread);
         } else {
-            vfx.prepare(&VfxFrame::default(), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+            vfx.prepare(
+                &VfxFrame::default(),
+                (&[], true),
+                Some(&camera),
+                1.0,
+                false,
+                &sources,
+                BuildOn::ThisThread,
+            );
         }
         assert!(vfx.gpu.as_ref().expect("built").depth_groups.is_empty());
     }
@@ -105,10 +113,18 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
             DistortionResolution::Off,
             &builds,
         );
-        vfx.prepare(&active, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+        vfx.prepare(&active, (&[], true), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
         assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
         assert_eq!(vfx.stats().pixels, pixels, "after the resolve: {after_resolve}");
-        vfx.prepare(&VfxFrame::default(), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+        vfx.prepare(
+            &VfxFrame::default(),
+            (&[], true),
+            Some(&camera),
+            1.0,
+            false,
+            &sources,
+            BuildOn::ThisThread,
+        );
         assert!(vfx.split_for_record((100, 100), (50, 50)).is_none());
         assert_eq!(vfx.stats().pixels, 0);
     }
@@ -119,12 +135,12 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
     two.appended_from = Some(1);
     let mut vfx =
         Vfx::new(&gpu, frame, &layouts.view, (1, DEPTH_FORMAT), true, DistortionResolution::Off, &builds);
-    vfx.prepare(&two, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+    vfx.prepare(&two, (&[], true), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
     assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
     assert_eq!((vfx.stats().pixels, vfx.stats().world_pixels), (400, 200));
     // One world's frame has none of the second's.
     two.appended_from = None;
-    vfx.prepare(&two, Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
+    vfx.prepare(&two, (&[], true), Some(&camera), 1.0, false, &sources, BuildOn::ThisThread);
     assert!(vfx.split_for_record((100, 100), (50, 50)).is_some());
     assert_eq!((vfx.stats().pixels, vfx.stats().world_pixels), (400, 0));
 }

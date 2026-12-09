@@ -48,7 +48,7 @@ use glam::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use sapphire_core::debug_draw::DebugDrawList;
 use sapphire_look::{
     AmbientLight, Celestial, CharacterLight, CharacterLighting, DirectionalLight, Fog, FogLift, FogVolume,
-    PostParams, SkyGradient, SkyLayers, UiDrawList, VfxFrame,
+    PostParams, SkyGradient, SkyLayers, UiDrawList, VfxFrame, VfxStamp,
 };
 // The frame's weather is the look's plain data (M5 L4), re-exported here as it always was, and so are
 // its wind (M6 Y1), its storm's sky (M6 Y4) and the sky's optics (M6 V11).
@@ -228,6 +228,10 @@ pub struct FramePacket {
     /// values the renderer draws without knowing an emitter, a curve or an owner's clock (rule
     /// R4). Empty, the default, costs nothing: see the [`vfx`](crate::vfx) module.
     pub vfx: VfxFrame,
+    /// This frame's footprints (M6 V7, the [`vfx`](crate::vfx) module's `stamp`): the prints the stage's pool
+    /// holds, each where a foot landed, as deep as it still reads. Rewritten whole every frame; empty, the
+    /// default, builds and draws nothing.
+    pub stamps: Vec<VfxStamp>,
     /// The on-screen interface, drawn over the finished frame (M2 I2, the `ui` module): rewritten
     /// whole every frame, like the lights. Left empty, nothing of it is built or drawn.
     pub ui: UiDrawList,
@@ -316,6 +320,7 @@ impl FramePacket {
             morph_weights,
             debug,
             vfx,
+            stamps,
             ui,
             insets,
             inset_instances,
@@ -360,6 +365,7 @@ impl FramePacket {
         morph_weights.clear();
         debug.clear();
         vfx.clear();
+        stamps.clear();
         ui.reset();
         insets.clear();
         inset_instances.clear();
@@ -422,6 +428,7 @@ impl Default for FramePacket {
             morph_weights: Vec::new(),
             debug: DebugDrawList::default(),
             vfx: VfxFrame::default(),
+            stamps: Vec::new(),
             ui: UiDrawList::default(),
             insets: Vec::new(),
             inset_instances: Vec::new(),

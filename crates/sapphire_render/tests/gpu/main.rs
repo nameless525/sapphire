@@ -51,6 +51,7 @@ mod vfx_decal;
 mod vfx_distortion;
 mod vfx_mesh;
 mod vfx_sheets;
+mod vfx_stamp;
 mod vfx_stateless;
 mod view_culling;
 mod water;

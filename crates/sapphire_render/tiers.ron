@@ -249,6 +249,9 @@
 // - `ambient_motes` (M6 V9, spec §3.4's proposed row): the most motes a zone's ambience lays about the eye, its
 //   kinds' whole copies nearest and most specific first, within the world's stateless instances; the renderer
 //   doesn't read it, the stage's world does (`sapphire_world::ambience`).
+// - `footprints` (M6 V7): the most prints the stage's footprints' pool holds, 64, 48, 32 and 16, the oldest replaced
+//   when it's full; each a quad of the main pass, so the full pool is its cost (the package's kill line: 0.05 ms on
+//   Desktop-High, 0.03 on Mobile-Low, read in a timed sitting).
 // - Read by later packages: `volumetric_fog`, `screen_space_outlines` (C4) and `max_particles`
 //   (sapphire_vfx, M2).
 //
@@ -349,6 +352,7 @@
                 max_particles: 50000,
                 stateless_particles: 24000,
                 ambient_motes: 1500,
+                footprints: 64,
                 lod_bias: 0.0,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -417,6 +421,7 @@
                 max_particles: 50000,
                 stateless_particles: 16000,
                 ambient_motes: 1000,
+                footprints: 48,
                 lod_bias: 0.5,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -484,6 +489,7 @@
                 max_particles: 8000,
                 stateless_particles: 6000,
                 ambient_motes: 600,
+                footprints: 32,
                 lod_bias: 0.0,
                 sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true, aurora_bands: 2),
                 environment: (specular: Approximate, probes: PerPixel),
@@ -554,6 +560,7 @@
                 max_particles: 8000,
                 stateless_particles: 3000,
                 ambient_motes: 250,
+                footprints: 16,
                 lod_bias: 0.5,
                 // A face every other frame is a full cube every 0.4 s at 30 fps; the card clouds
                 // carry the look without the cirrus layer.

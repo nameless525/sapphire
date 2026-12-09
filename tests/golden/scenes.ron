@@ -4993,15 +4993,48 @@
             // at tick 90 is 0.13 s after it, the flash's second stroke at its height: the sky and clouds lifted
             // blue-white over the storm's and the characters' key lit, and the bolt's upper reach forking over the
             // hills behind the yard, which hide its foot. The frames step a tick apart so the clock passes the
-            // strike. It pins the storm's rain off (`--precipitation off`, M6 W6) and its deck and cells
-            // (`--storm-sky off`, M6 Y4), as W8b drew it. Metal only.
+            // strike. It pins the storm's rain off (`--precipitation off`, M6 W6), as W8b drew it. Since M6 Y4 the
+            // storm's deck closes over the yard, lit from within over the strike (re-baselined with it). Metal only.
             (
                 name: "weather-lightning",
                 ticks: 90,
                 args: ["--environment", "--time-of-day", "21", "--aa", "taa", "--capture-frames", "32",
                        "--capture-step", "1", "--shadows", "off", "--ao", "off", "--weather-state", "storm",
-                       "--strike", "1.37,0.2,400", "--precipitation", "off", "--storm-sky", "off"],
+                       "--strike", "1.37,0.2,400", "--precipitation", "off"],
                 ci_seconds: (lavapipe: 5.7, warp: 14.1),
+            ),
+            // The storm sky (M6 Y4): the look-dev town's wide shot in a settled storm at 16:30 (`--weather-state
+            // storm`), its rain pinned off (`--precipitation off`) so the sky reads: the deck low over the roofs in
+            // its painted bands, a dark belly broken by lighter gaps, thinning toward the horizon. The hour's storm
+            // cells stand below the halls' roofs from here (a GPU test sees them), so the tiers differ in the deck:
+            // Mobile-Low draws it without its detail.
+            (
+                name: "weather-storm-sky",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "desktop-high", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
+                       "--precipitation", "off"],
+            ),
+            (
+                name: "weather-storm-sky-desktop-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "desktop-low", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
+                       "--precipitation", "off"],
+            ),
+            (
+                name: "weather-storm-sky-mobile-high",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "mobile-high", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
+                       "--precipitation", "off"],
+            ),
+            (
+                name: "weather-storm-sky-mobile-low",
+                ticks: 90,
+                args: ["--lods", "off", "--look-dev", "wide", "--time-of-day", "16.5", "--tier", "mobile-low", "--ao", "off",
+                       "--capture-frames", "32", "--local-air", "off", "--weather-state", "storm",
+                       "--precipitation", "off"],
             ),
             // The water surface (M6 W3b) in the water garden, the first zone with water, so no scene before these
             // draws any. The pond at noon on Desktop-High from its south shore: the bed's band over the shelf, the

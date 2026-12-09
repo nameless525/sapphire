@@ -1381,7 +1381,13 @@ mod tests {
                 "energy_ribbon",
                 "arc_beam",
                 "river_spray",
-                "fall_mist"
+                "fall_mist",
+                "ambient_pollen",
+                "ambient_fireflies",
+                "ambient_cave_dust",
+                "ambient_diamond_dust",
+                "ambient_embers",
+                "ambient_shrine_sparks"
             ]
         );
         let trail = library.find("sword_trail").and_then(|id| library.effect(id)).expect("its trail");

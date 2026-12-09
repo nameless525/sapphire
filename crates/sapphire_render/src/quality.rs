@@ -277,6 +277,11 @@ pub struct QualityTier {
     /// the slots the frame's stateless instances draw, the nearest instances' first, the farthest left out and
     /// counted past it ([`RenderSettings::stateless_particles`]).
     pub stateless_particles: u32,
+    /// Ambient motes at most (M6 V9, spec §3.4's proposed row; `sapphire_world::ambience`): what a zone's
+    /// ambience lays about the eye, the kinds' whole copies nearest and most specific first. The stage reads it
+    /// with the tier's world (`Scene::set_world_tier`), beside its row of the world's effects; the renderer doesn't,
+    /// so it's no render setting.
+    pub ambient_motes: u32,
     /// The levels of detail's allowance exponent (M5 D4, the `levels` module): a level is good
     /// enough when its error covers at most 2^`lod_bias` output pixels, so positive picks coarser
     /// levels sooner ([`RenderSettings::levels`]). The ladder's
@@ -745,6 +750,9 @@ impl QualityTier {
         }
         if !(1..=1_000_000).contains(&self.stateless_particles) {
             return invalid("stateless_particles", "must be within 1..=1000000");
+        }
+        if self.ambient_motes > self.stateless_particles {
+            return invalid("ambient_motes", "must be at most stateless_particles");
         }
         if !(-4.0..=4.0).contains(&self.lod_bias) {
             return invalid("lod_bias", "must be within -4..=4");
@@ -2384,6 +2392,18 @@ mod tests {
         assert_eq!(most, [crate::graph::MAX_ENCODERS, crate::graph::MAX_ENCODERS, 4, 3]);
         assert_eq!(invalid_field(edited(MobileLow, |tier| tier.max_encoders = 0)), "max_encoders");
         assert_eq!(invalid_field(edited(DesktopHigh, |tier| tier.max_encoders = 17)), "max_encoders");
+    }
+
+    /// The most ambient motes a zone's ambience lays (M6 V9, spec §3.4's proposed row), each within the tier's
+    /// stateless particles, which draw them.
+    #[test]
+    fn each_tier_has_its_most_ambient_motes() {
+        use TierId::*;
+        let table = TierTable::shipped();
+        let most = [DesktopHigh, DesktopLow, MobileHigh, MobileLow].map(|id| table.get(id).ambient_motes);
+        assert_eq!(most, [1_500, 1_000, 600, 250]);
+        let over = |tier: &mut QualityTier| tier.ambient_motes = tier.stateless_particles + 1;
+        assert_eq!(invalid_field(edited(MobileLow, over)), "ambient_motes");
     }
 
     #[test]

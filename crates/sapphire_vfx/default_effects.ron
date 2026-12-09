@@ -909,6 +909,153 @@
                     ),
                 ],
             ),
+            // The ambient life a zone names (M6 V9, `content/ambience/`): six motes on the stateless path, each in a
+            // box about the eye it wraps into, played in whole copies as many as an ambience's motes and the tier
+            // allow, endless until the ambience stops. A copy's slots are its rate times its longest life.
+            (
+                // Pollen in a meadow's sun: warm, soft, slow and many, swaying with the wind. 100 a copy.
+                name: "ambient_pollen",
+                emitters: [
+                    (
+                        name: "pollen",
+                        spawn: Rate(per_second: 20.0, duration: 0.0),
+                        source: Box((9.0, 3.0, 9.0)),
+                        lifetime: (3.5, 5.0),
+                        motion: (speed: (0.02, 0.1), spread: 180.0, gravity: -0.02, drag: 0.5),
+                        shape: SoftDot,
+                        size_scale: (0.7, 1.3),
+                        size: [(0.0, 0.012), (0.5, 0.02), (1.0, 0.012)],
+                        color: [(0.0, (1.3, 1.15, 0.7)), (1.0, (1.15, 1.1, 0.75))],
+                        alpha: [(0.0, 0.0), (0.25, 0.7), (0.75, 0.7), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 0.3, frequency: 0.35, octaves: 1, drift: 0.2),
+                            Wind(response: 0.6),
+                        ],
+                        sim: Stateless,
+                        wrap: Some((9.0, 3.0, 9.0)),
+                    ),
+                ],
+            ),
+            (
+                // Fireflies over the grass at night: green-gold sparks low about the eye, each glowing up and dimming
+                // twice in its life, wandering on a slow noise, barely leaning with the wind. 60 a copy.
+                name: "ambient_fireflies",
+                emitters: [
+                    (
+                        name: "fireflies",
+                        spawn: Rate(per_second: 12.0, duration: 0.0),
+                        source: Box((10.0, 1.5, 10.0)),
+                        lifetime: (3.0, 5.0),
+                        motion: (speed: (0.05, 0.25), spread: 180.0, gravity: 0.0, drag: 0.8),
+                        shape: SoftDot,
+                        size_scale: (0.8, 1.2),
+                        size: [(0.0, 0.03), (0.5, 0.045), (1.0, 0.03)],
+                        color: [(0.0, (2.2, 3.0, 0.9)), (0.5, (2.8, 3.4, 1.0)), (1.0, (1.8, 2.6, 0.8))],
+                        alpha: [(0.0, 0.0), (0.15, 1.0), (0.35, 0.15), (0.55, 1.0), (0.8, 0.2), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 0.6, frequency: 0.4, octaves: 1, drift: 0.25),
+                            Wind(response: 0.15),
+                        ],
+                        sim: Stateless,
+                        wrap: Some((10.0, 1.5, 10.0)),
+                        additive: 1.0,
+                    ),
+                ],
+            ),
+            (
+                // Dust turning in a cave's still air: small, grey and faint, sinking slowly, close about the eye.
+                // 150 a copy.
+                name: "ambient_cave_dust",
+                emitters: [
+                    (
+                        name: "dust",
+                        spawn: Rate(per_second: 25.0, duration: 0.0),
+                        source: Box((6.0, 2.5, 6.0)),
+                        lifetime: (4.0, 6.0),
+                        motion: (speed: (0.01, 0.05), spread: 180.0, gravity: 0.01, drag: 0.7),
+                        shape: SoftDot,
+                        size_scale: (0.6, 1.4),
+                        size: [(0.0, 0.008), (0.5, 0.014), (1.0, 0.008)],
+                        color: [(0.0, (0.75, 0.72, 0.68)), (1.0, (0.65, 0.66, 0.7))],
+                        alpha: [(0.0, 0.0), (0.3, 0.45), (0.7, 0.45), (1.0, 0.0)],
+                        forces: [Noise(strength: 0.15, frequency: 0.5, octaves: 1, drift: 0.1)],
+                        sim: Stateless,
+                        wrap: Some((6.0, 2.5, 6.0)),
+                    ),
+                ],
+            ),
+            (
+                // Diamond dust over a snowfield in the cold: tiny four-pointed glints, falling slowly and flashing
+                // once each. 90 a copy.
+                name: "ambient_diamond_dust",
+                emitters: [
+                    (
+                        name: "glints",
+                        spawn: Rate(per_second: 30.0, duration: 0.0),
+                        source: Box((8.0, 3.0, 8.0)),
+                        lifetime: (2.0, 3.0),
+                        motion: (speed: (0.02, 0.08), spread: 180.0, gravity: 0.05, drag: 0.6),
+                        shape: Star,
+                        size_scale: (0.6, 1.2),
+                        size: [(0.0, 0.006), (0.45, 0.018), (1.0, 0.006)],
+                        color: [(0.0, (1.6, 1.8, 2.2)), (1.0, (1.3, 1.5, 1.9))],
+                        alpha: [(0.0, 0.0), (0.4, 0.2), (0.5, 1.0), (0.6, 0.2), (1.0, 0.0)],
+                        forces: [Wind(response: 0.5)],
+                        sim: Stateless,
+                        wrap: Some((8.0, 3.0, 8.0)),
+                        additive: 1.0,
+                    ),
+                ],
+            ),
+            (
+                // Embers rising on hot air, a desert's or a burnt field's: orange, small, climbing and swirling,
+                // leaning hard with the wind. 60 a copy.
+                name: "ambient_embers",
+                emitters: [
+                    (
+                        name: "embers",
+                        spawn: Rate(per_second: 15.0, duration: 0.0),
+                        source: Box((8.0, 3.0, 8.0)),
+                        lifetime: (3.0, 4.0),
+                        motion: (speed: (0.1, 0.3), spread: 30.0, gravity: -0.15, drag: 0.8),
+                        shape: SoftDot,
+                        size_scale: (0.6, 1.4),
+                        size: [(0.0, 0.016), (0.3, 0.022), (1.0, 0.008)],
+                        color: [(0.0, (3.2, 1.6, 0.5)), (0.7, (2.2, 0.7, 0.15)), (1.0, (0.9, 0.2, 0.05))],
+                        alpha: [(0.0, 0.0), (0.15, 1.0), (0.7, 0.7), (1.0, 0.0)],
+                        forces: [
+                            Noise(strength: 0.8, frequency: 0.8, octaves: 2, drift: 0.4),
+                            Wind(response: 1.0),
+                        ],
+                        sim: Stateless,
+                        wrap: Some((8.0, 3.0, 8.0)),
+                        additive: 1.0,
+                    ),
+                ],
+            ),
+            (
+                // Sparks drifting up about a shrine: pale gold and cyan, rising gently and fading, few and bright.
+                // 40 a copy.
+                name: "ambient_shrine_sparks",
+                emitters: [
+                    (
+                        name: "sparks",
+                        spawn: Rate(per_second: 10.0, duration: 0.0),
+                        source: Box((7.0, 2.5, 7.0)),
+                        lifetime: (2.5, 4.0),
+                        motion: (speed: (0.05, 0.15), spread: 20.0, gravity: -0.06, drag: 0.5),
+                        shape: Star,
+                        size_scale: (0.7, 1.3),
+                        size: [(0.0, 0.012), (0.4, 0.024), (1.0, 0.01)],
+                        color: [(0.0, (2.4, 2.1, 1.1)), (0.5, (1.4, 2.4, 2.6)), (1.0, (1.0, 1.8, 2.4))],
+                        alpha: [(0.0, 0.0), (0.2, 1.0), (0.75, 0.6), (1.0, 0.0)],
+                        forces: [Noise(strength: 0.4, frequency: 0.5, octaves: 1, drift: 0.2)],
+                        sim: Stateless,
+                        wrap: Some((7.0, 2.5, 7.0)),
+                        additive: 1.0,
+                    ),
+                ],
+            ),
         ],
     ),
 )

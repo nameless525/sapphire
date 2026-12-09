@@ -218,6 +218,9 @@
 //   slots of the frame's stateless instances, nearest first; past it the farthest instances' slots are left out
 //   and counted, and nothing reallocates within a frame. Mobile-Low's 3,000 halves if it costs over 0.4 ms there
 //   (the package's kill line, read in a timed sitting).
+// - `ambient_motes` (M6 V9, spec §3.4's proposed row): the most motes a zone's ambience lays about the eye, its
+//   kinds' whole copies nearest and most specific first, within the world's stateless instances; the renderer
+//   doesn't read it, the stage's world does (`sapphire_world::ambience`).
 // - Read by later packages: `volumetric_fog`, `screen_space_outlines` (C4) and `max_particles`
 //   (sapphire_vfx, M2).
 //
@@ -317,6 +320,7 @@
                 max_encoders: 6,
                 max_particles: 50000,
                 stateless_particles: 24000,
+                ambient_motes: 1500,
                 lod_bias: 0.0,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -383,6 +387,7 @@
                 max_encoders: 6,
                 max_particles: 50000,
                 stateless_particles: 16000,
+                ambient_motes: 1000,
                 lod_bias: 0.5,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -448,6 +453,7 @@
                 max_encoders: 4,
                 max_particles: 8000,
                 stateless_particles: 6000,
+                ambient_motes: 600,
                 lod_bias: 0.0,
                 sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true, aurora_bands: 2),
                 environment: (specular: Approximate, probes: PerPixel),
@@ -516,6 +522,7 @@
                 max_encoders: 3,
                 max_particles: 8000,
                 stateless_particles: 3000,
+                ambient_motes: 250,
                 lod_bias: 0.5,
                 // A face every other frame is a full cube every 0.4 s at 30 fps; the card clouds
                 // carry the look without the cirrus layer.

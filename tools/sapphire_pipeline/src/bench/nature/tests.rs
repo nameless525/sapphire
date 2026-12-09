@@ -466,7 +466,8 @@ fn the_cave_holds_its_dark_and_its_torches() {
     };
     assert!(dark.darkness >= sapphire_zone::CARRIED_DARKNESS, "dark enough to light the lead's lantern");
     assert!(cave.contains([dark.position[0], dark.position[2]]));
-    assert_eq!(zone.lights.len(), 2);
+    // The torches are the document's lights, placed first; V10's lamps along the walk follow them.
+    assert_eq!(nature.lights.len(), 2);
     for (placed, written) in zone.lights.iter().zip(&nature.lights) {
         let [x, lift, z] = written.position;
         assert_eq!(placed.position, [x, land.height([x, z]) + lift, z], "{}", written.id);

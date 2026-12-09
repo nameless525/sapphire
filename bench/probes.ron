@@ -1949,6 +1949,33 @@
                     "adaptation closed milli-ev"],
                 settles: ["V4"],
             ),
+            // V10: the nature walk at night, its lamps lit, on `nature-walk`'s exact arguments and its lap on every
+            // tier but at 22:00. `on` (the default) draws the lamps' beams, the nearest and brightest in the tier's
+            // cap of slots of view (8, 8, 4 and 2), after the resolve on the desktops in a pass of their own (`gpu
+            // beams`) and inside `gpu main` on the phones; `off` (`--beams off`, `dev` builds alone) declares and
+            // draws none, the lamps still lit. The kill line (V10's row): `on` over `off` by more than 0.05 ms of
+            // `gpu frame` on Desktop-High, at the cap. The walk offers 5 or 6 beams at once (p50 5, worst 6), so
+            // Desktop-High reads below its 8: a rough bound at the cap scales `on` over `off` by 8/5 at the median
+            // (8/6 at the worst), rough because a beam costs by the pixels it covers (the nearest most), not by the
+            // count. The count rows say what each arm drew and whether the shafts streamed from the moon. Each lamp
+            // is a light hung where a lamp would stand, with no post.
+            (
+                name: "night-lamps",
+                about: "the nature walk at night with its lamps lit, their beams drawn or none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Lap,
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--beams", "on"]),
+                    (name: "off", args: ["--beams", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu beams", "beams offered", "beams drawn", "moon shafts"],
+                settles: ["V10"],
+            ),
         ],
     ),
 )

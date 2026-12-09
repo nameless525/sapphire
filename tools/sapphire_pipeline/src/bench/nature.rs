@@ -82,8 +82,7 @@ use sapphire_assets::material::{
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
-use sapphire_zone::EffectPlacement;
-use sapphire_zone::document::{Instance, Light, Placement, Spline, ZoneDocument};
+use sapphire_zone::document::{Instance, Light, LightShape, Placement, Spline, ZoneDocument};
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::tile::TILE_SUFFIX;
 use sapphire_zone::terrain::{
@@ -92,6 +91,7 @@ use sapphire_zone::terrain::{
 };
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
+use sapphire_zone::{EffectPlacement, LightBeam};
 use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneWind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -148,6 +148,15 @@ const MAX_SCATTERED: usize = 100_000;
 const WALK_STEP: f32 = 8.0;
 /// How far from a water body's edge nothing stands and no walk goes, in metres.
 const WATER_CLEAR: f32 = 4.0;
+/// The lamps along the nature walk (M6 V10): one every this many metres of it, from its start.
+const LAMP_SPACING: f32 = 40.0;
+/// How far to the walk's left a lamp stands, inside the corridor trees keep clear of, and how high it hangs over
+/// the terrain, in metres.
+const LAMP_SIDE: f32 = 2.0;
+const LAMP_HEIGHT: f32 = 4.5;
+/// How far a lamp's beam reaches, short of flat ground under it by half a metre, so its far cap doesn't lie on the
+/// terrain (where the phones' main pass would draw it against the ground's depth).
+const LAMP_BEAM: f32 = 4.0;
 
 /// The nature zone's document, `bench/nature/nature.ron` (`sapphire::pipeline::BenchNature`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TypePath)]
@@ -494,6 +503,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 let [x, lift, z] = light.position;
                 Light { position: [x, land.height([x, z]) + lift, z], ..light.clone() }
             })
+            .chain(walk_lamps(&nature, &land))
             .collect(),
         probes: Some(asset_id(PART, PROBES)),
         reflections: nature.reflections.clone(),
@@ -765,6 +775,60 @@ impl Land {
         rail.push([last[0], self.height(last) + lift, last[1]]);
         rail
     }
+}
+
+/// The lamps along the nature walk (M6 V10): one every [`LAMP_SPACING`] metres of the [`WALK`] rail, to its left,
+/// a warm spot straight down that lights by night, two of every three with a beam in the air under it. Each is a
+/// light hung where a lamp would stand, with no post: the bench parts have no lamp mesh, so a post is content for
+/// later. The beam's [`LAMP_BEAM`] keeps its end above flat ground; ground sloping past about 8° rises into its
+/// far cap's footprint on the uphill side. Plain arithmetic on the rail's points, so every machine places them
+/// alike; without the walk there are none.
+fn walk_lamps(nature: &BenchNature, land: &Land) -> Vec<Light> {
+    let Some(walk) = nature.walks.iter().find(|walk| walk.name == WALK) else { return Vec::new() };
+    let mut lamps = Vec::new();
+    // How far along the rail the next lamp stands, from the start of the leg in hand.
+    let mut next = 0.0;
+    for leg in walk.points.windows(2) {
+        let length = distance(leg[0], leg[1]);
+        if length <= 0.0 {
+            continue;
+        }
+        let along = [(leg[1][0] - leg[0][0]) / length, (leg[1][1] - leg[0][1]) / length];
+        // The walk's left, seen from above: up × along, with +Y up.
+        let left = [along[1], -along[0]];
+        while next <= length {
+            let at = [
+                leg[0][0] + along[0] * next + left[0] * LAMP_SIDE,
+                leg[0][1] + along[1] * next + left[1] * LAMP_SIDE,
+            ];
+            let beam = lamps.len() % 3 != 2;
+            lamps.push(Light {
+                id: String::new(),
+                position: [at[0], land.height(at) + LAMP_HEIGHT, at[1]],
+                color: [1.0, 0.72, 0.42],
+                intensity: 8.0,
+                range: 12.0,
+                shape: LightShape::Spot {
+                    direction: [0.0, -1.0, 0.0],
+                    inner_degrees: 26.0,
+                    outer_degrees: 40.0,
+                    shadow: false,
+                },
+                at_night: true,
+                backdrop: false,
+                flicker: None,
+                beam: beam.then_some(LightBeam {
+                    length: LAMP_BEAM,
+                    radius: 0.15,
+                    softness: 0.6,
+                    strength: 1.0,
+                }),
+            });
+            next += LAMP_SPACING;
+        }
+        next -= length;
+    }
+    lamps
 }
 
 /// The zone's probe grid: its box from the document over the walks' ground, seeing every terrain tile and tree

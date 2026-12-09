@@ -190,6 +190,7 @@ impl EditorApp {
         let events = self.input.take();
         let released = self.input.take_released();
         let size = egui::vec2(pixels.width as f32, pixels.height as f32) / scale;
+        self.input.set_size_in_points(size);
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             time: Some(now),

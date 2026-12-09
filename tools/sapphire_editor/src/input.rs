@@ -5,7 +5,8 @@
 
 use egui::{Key, PointerButton, Pos2, Vec2};
 use sapphire_platform::{
-    Event, KeyEvent, Keycode, LifecycleEvent, Modifiers, MouseButton, Os, Scancode, WindowEvent,
+    Event, KeyEvent, Keycode, LifecycleEvent, Modifiers, MouseButton, Os, Scancode, TouchEvent, TouchPhase,
+    WindowEvent,
 };
 
 /// Events waiting for the next pass.
@@ -15,6 +16,13 @@ pub struct WindowInput {
     modifiers: egui::Modifiers,
     /// Points per window coordinate.
     points_per_unit: f32,
+    /// The window's size in points, which a pen's position (a share of the window) is scaled by.
+    size_in_points: Vec2,
+    /// The pen's pressure while it touches.
+    pen: Option<f32>,
+    /// The pressure of the pen's last touch down, until a pass takes it: a tap whose down and up come before a
+    /// pass still presses at its own pressure.
+    tapped: Option<f32>,
     /// Whether Cmd is egui's `command`.
     command_is_gui: bool,
     /// Whether anything has come since the last pass.
@@ -29,6 +37,9 @@ impl Default for WindowInput {
             events: Vec::new(),
             modifiers: egui::Modifiers::NONE,
             points_per_unit: 1.0,
+            size_in_points: Vec2::ZERO,
+            pen: None,
+            tapped: None,
             command_is_gui: matches!(Os::CURRENT, Os::MacOs | Os::Ios),
             woken: true,
             released: false,
@@ -40,6 +51,11 @@ impl WindowInput {
     /// Takes the window's scale, for the events that follow.
     pub fn set_points_per_unit(&mut self, points_per_unit: f32) {
         self.points_per_unit = points_per_unit;
+    }
+
+    /// Takes the window's size in points, for the pen's events that follow (M6 T13b).
+    pub fn set_size_in_points(&mut self, size: Vec2) {
+        self.size_in_points = size;
     }
 
     fn at(&self, x: f32, y: f32) -> Pos2 {
@@ -86,6 +102,7 @@ impl WindowInput {
                     modifiers: self.modifiers,
                 });
             }
+            Event::Touch(touch) if touch.finger.device().is_pen() => self.pen(&touch),
             Event::MouseWheel(wheel) => self.events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Line,
                 delta: Vec2::new(wheel.x, wheel.y),
@@ -98,6 +115,7 @@ impl WindowInput {
             | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. } => {
                 self.modifiers = egui::Modifiers::NONE;
                 self.released = true;
+                (self.pen, self.tapped) = (None, None);
                 self.events.push(egui::Event::PointerGone);
                 self.events.push(egui::Event::WindowFocused(false));
             }
@@ -106,6 +124,50 @@ impl WindowInput {
             }
             _ => {}
         }
+    }
+
+    /// A pen, which the platform gives as a touch of its own device (M6 T13b): the pointer, pressed while the pen
+    /// touches, as egui hears a mouse, and its pressure kept beside egui's events ([`Self::take_pen_pressure`]),
+    /// which the terrain brush reads. egui hears no touch, so it never takes the editor for a touch screen (a drag on
+    /// a list would scroll it, a pen held still would right-click). A touch the platform cancels lets go with no
+    /// click, as a lost focus does. A touch screen's fingers stay unheard: the editor is a tool for a mouse and a
+    /// keyboard.
+    fn pen(&mut self, touch: &TouchEvent) {
+        let pos = Pos2::new(touch.x * self.size_in_points.x, touch.y * self.size_in_points.y);
+        let pressed = match touch.phase {
+            TouchPhase::Down => true,
+            TouchPhase::Moved => {
+                self.pen = Some(touch.pressure);
+                self.events.push(egui::Event::PointerMoved(pos));
+                return;
+            }
+            TouchPhase::Up => false,
+            TouchPhase::Canceled => {
+                (self.pen, self.tapped) = (None, None);
+                self.released = true;
+                self.events.push(egui::Event::PointerGone);
+                return;
+            }
+        };
+        self.pen = pressed.then_some(touch.pressure);
+        if pressed {
+            self.tapped = Some(touch.pressure);
+        }
+        self.events.push(egui::Event::PointerMoved(pos));
+        let modifiers = self.modifiers;
+        self.events.push(egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+
+    /// The pen's pressure for a pass, `0.0..=1.0` as the platform gives it: while it touches, or the pressure of a
+    /// touch down since the last pass (a tap); `None` with no pen down.
+    pub fn take_pen_pressure(&mut self) -> Option<f32> {
+        let tapped = self.tapped.take();
+        self.pen.or(tapped)
     }
 
     fn key(&mut self, key: &KeyEvent) {
@@ -276,6 +338,70 @@ mod tests {
             egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. }
                 if pos == Pos2::new(50.0, 20.0)
         ));
+    }
+
+    /// A pen moves and presses the pointer, where its share of the window puts it, with its pressure kept beside
+    /// egui's events, which hear no touch; a cancelled touch lets go with no click; a finger on a touch screen is
+    /// unheard.
+    #[test]
+    fn a_pen_presses_the_pointer_with_its_pressure_beside() {
+        use sapphire_platform::{FingerId, TouchDeviceId};
+        let mut input = WindowInput::default();
+        input.set_size_in_points(Vec2::new(800.0, 600.0));
+        let touch = |finger, phase, pressure| {
+            Event::Touch(TouchEvent {
+                timestamp: Timestamp::from_nanos(0),
+                window: WindowId::from_raw(1),
+                finger,
+                phase,
+                x: 0.25,
+                y: 0.5,
+                pressure,
+            })
+        };
+        input.push(&touch(FingerId::new(TouchDeviceId::from_raw(7), 0), TouchPhase::Down, 1.0));
+        assert!(input.take().is_empty(), "a finger is unheard");
+        // SDL's pen's touch device, `SDL_PEN_TOUCHID`.
+        let pen = FingerId::new(TouchDeviceId::from_raw(u64::MAX - 1), 0);
+        assert!(pen.device().is_pen());
+        input.push(&touch(pen, TouchPhase::Down, 0.4));
+        assert_eq!(input.take_pen_pressure(), Some(0.4));
+        input.push(&touch(pen, TouchPhase::Moved, 0.7));
+        assert_eq!(input.take_pen_pressure(), Some(0.7));
+        input.push(&touch(pen, TouchPhase::Up, 0.0));
+        assert_eq!(input.take_pen_pressure(), None, "none once it's up");
+        let events = input.take();
+        let at = Pos2::new(200.0, 300.0);
+        assert!(
+            events.iter().all(|event| !matches!(event, egui::Event::Touch { .. })),
+            "egui hears no touch"
+        );
+        assert!(matches!(events[0], egui::Event::PointerMoved(pos) if pos == at));
+        assert!(matches!(events[1], egui::Event::PointerButton { pressed: true, pos, .. } if pos == at));
+        assert!(matches!(events.last(), Some(egui::Event::PointerButton { pressed: false, .. })));
+
+        input.push(&touch(pen, TouchPhase::Down, 0.5));
+        input.take();
+        input.push(&touch(pen, TouchPhase::Canceled, 0.5));
+        let events = input.take();
+        assert!(events.iter().all(|event| !matches!(event, egui::Event::PointerButton { .. })), "no click");
+        assert!(events.iter().any(|event| matches!(event, egui::Event::PointerGone)));
+        assert!(input.take_released(), "let go of, as a lost focus is");
+        assert_eq!(input.take_pen_pressure(), None);
+
+        // A tap whose down and up come before a pass presses at its own pressure, once.
+        input.push(&touch(pen, TouchPhase::Down, 0.3));
+        input.push(&touch(pen, TouchPhase::Up, 0.0));
+        assert_eq!(input.take_pen_pressure(), Some(0.3));
+        assert_eq!(input.take_pen_pressure(), None);
+        // A lost focus forgets the pen, whose up may go to another window.
+        input.push(&touch(pen, TouchPhase::Down, 0.6));
+        input.push(&Event::Window {
+            timestamp: Timestamp::from_nanos(0),
+            window: WindowId::from_raw(1),
+            event: WindowEvent::FocusLost,
+        });
+        assert_eq!(input.take_pen_pressure(), None);
     }
 
     #[test]

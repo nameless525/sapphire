@@ -235,6 +235,8 @@ pub(crate) struct ZoneLookPipelines {
     pub optics: bool,
     /// Its lights have beams (M6 V10): the beams' pipeline.
     pub beams: bool,
+    /// A cover may lie in it: the environment's cover surfaces (M6 V5).
+    pub covers: bool,
     /// It has water bodies with drawn surfaces (M6 W3b): the water's pipelines.
     pub water: bool,
     /// It has a sea drawn through the grid (M6 H1b): the grid's pipelines.
@@ -2788,6 +2790,7 @@ impl Content {
         // The zone's weather plan read once (M6 Y4): whether it may wet, fall and storm.
         let air = scene::weather_reach(&read.view().presentation);
         let wet_surfaces = air.wet;
+        let cover_surfaces = air.covers;
         let precipitation = self.precipitation && air.falls;
         let storm_sky = self.storm_sky && air.storms;
         let sky_optics = self.sky_optics && air.optics;
@@ -2804,6 +2807,7 @@ impl Content {
             probe_grid,
             reflection_probes,
             wet_surfaces,
+            cover_surfaces,
             precipitation,
             storm_sky,
             sky_optics,
@@ -2897,7 +2901,7 @@ impl Content {
             });
         let beams =
             self.beams && self.server.get(&zone).is_some_and(|zone| !zone.presentation.beams.is_empty());
-        let scene::WeatherReach { wet, falls, storms, optics } = air;
+        let scene::WeatherReach { wet, falls, storms, optics, covers } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b); and its shape, for the twin (M6 H1a).
         let water: Vec<DrawnWater> =
             self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
@@ -2919,6 +2923,7 @@ impl Content {
             storms,
             optics,
             beams,
+            covers,
             water: !water.is_empty() || matches!(sea, Some((_, SeaDraw::Plane))),
             ocean: matches!(sea, Some((_, SeaDraw::Grid))),
             terrain,
@@ -3301,6 +3306,7 @@ impl Content {
             storms,
             optics,
             beams,
+            covers,
             water,
             ocean,
             terrain,
@@ -3311,6 +3317,7 @@ impl Content {
             probe_grid,
             reflection_probes,
             wet_surfaces: wet,
+            cover_surfaces: covers,
             precipitation: falls,
             storm_sky: storms,
             sky_optics: optics,

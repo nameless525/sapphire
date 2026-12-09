@@ -412,6 +412,10 @@ impl NextZone {
                     || look.volumes.iter().any(|volume| volume.timeline.keys_a_moon_phase()));
                 let sky_optics =
                     optics_on && (wet || carried.wet || plan_optics || carried.optics || day_moon);
+                // Its cover (M6 V5), as its rain: a tool's weather is declared with the scene's.
+                let plan_covers =
+                    matches!(&parsed, Ok(ParsedLook { weather: Some(setup), .. }) if setup.may_cover());
+                let cover_surfaces = plan_covers || carried.covers;
                 // And its placed effects' (M6 N9), as unsaid.
                 // And terrain's (M6 W13a), for a zone whose ground it draws.
                 let terrain = ground == ZoneGround::Terrain && presentation.terrain.is_some();
@@ -421,6 +425,7 @@ impl NextZone {
                 let beams = beams && !presentation.beams.is_empty();
                 let mut look = PipelineInventory {
                     wet_surfaces: wet,
+                    cover_surfaces,
                     precipitation,
                     storm_sky,
                     sky_optics,
@@ -787,6 +792,8 @@ pub(crate) struct Carried {
     pub storms: bool,
     /// A halo or an aurora may draw, or the tool's moon is in a phase (M6 V11).
     pub optics: bool,
+    /// A cover may lie (M6 V5).
+    pub covers: bool,
 }
 
 /// Which of the weather's questions a trip asks of the plan it keeps (`Carried`).
@@ -796,6 +803,7 @@ enum Air {
     Falls,
     Storms,
     Optics,
+    Covers,
 }
 
 /// What a zone's weather may bring to its frames (M6 W6, Y4), read from its plan once: what a load or a trip
@@ -813,6 +821,9 @@ pub(crate) struct WeatherReach {
     /// Its sky may show its optics (M6 V11): a rainbow where it may go wet, a halo or an aurora a state its plan
     /// may show draws, or a moon its day or a look volume keys in a phase (`PipelineInventory::sky_optics`).
     pub optics: bool,
+    /// A cover may lie in it (M6 V5): a state its plan may show lays snow, sand, ice or frost
+    /// (`PipelineInventory::cover_surfaces`). A zone's fixed weather is wetness and puddles alone.
+    pub covers: bool,
 }
 
 /// What a zone's weather may bring ([`WeatherReach`]): a load's or a boot's, which parses its plan, day and looks on a
@@ -857,6 +868,7 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
             || asks(WeatherSetup::may_show_halo_or_aurora)
             || day().is_some_and(TodTimeline::keys_a_moon_phase)
             || looks(TodTimeline::keys_a_moon_phase),
+        covers: asks(WeatherSetup::may_cover),
     }
 }
 
@@ -1789,6 +1801,7 @@ impl Scene {
                     Air::Falls => plan.may_precipitate(document),
                     Air::Storms => plan.may_storm(document),
                     Air::Optics => plan.may_show_halo_or_aurora(document),
+                    Air::Covers => plan.may_cover(document),
                 };
                 !names_a_plan
                     && match own {
@@ -1804,6 +1817,7 @@ impl Scene {
                     || system.override_halo_or_aurora()
                     || system.tool_halo_or_aurora()
                     || own_plan(Air::Optics),
+                covers: system.override_covers() || system.tool_covers() || own_plan(Air::Covers),
             }
         };
         let library = self.world_effects.library();

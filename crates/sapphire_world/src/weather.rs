@@ -212,6 +212,12 @@ impl WeatherPlan {
         self.states().any(|state| falls(document, Some(state)))
     }
 
+    /// Whether any state the plan may show lays snow, sand, ice or frost (M6 V5, [`covers`]): what a stage
+    /// declares the environment's cover surfaces by.
+    pub fn may_cover(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| covers(document, Some(state)))
+    }
+
     /// Whether any state the plan may show draws a storm deck (M6 Y4, [`WeatherState::storms`]): what a stage
     /// declares the sky's storm variants by.
     pub fn may_storm(&self, document: &WeatherDocument) -> bool {
@@ -238,6 +244,17 @@ pub fn storms(document: &WeatherDocument, state: usize) -> bool {
 /// Whether `state` of `document` draws a halo or an aurora (M6 V11, [`WeatherState::halo_or_aurora`]).
 pub fn halo_or_aurora(document: &WeatherDocument, state: usize) -> bool {
     document.states().get(state).is_some_and(WeatherState::halo_or_aurora)
+}
+
+/// Whether `state` of `document` lays a cover (M6 V5): its targets lay snow, sand or ice at its temperature
+/// ([`Accumulation::covers`]), or it keys frost.
+pub fn covers(document: &WeatherDocument, state: Option<usize>) -> bool {
+    let (toward, temperature) = accumulation(document, state);
+    let frost = state
+        .and_then(|state| document.states().get(state))
+        .and_then(|state| state.environment)
+        .is_some_and(|environment| environment.frost > 0.0);
+    toward.covers(temperature) || frost
 }
 
 /// What the shares move toward under `state` of `document` (none: dry), and at what temperature.
@@ -446,6 +463,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show lets rain or snow fall (M6 W6, [`WeatherPlan::may_precipitate`]).
     pub fn may_precipitate(&self) -> bool {
         self.plan.may_precipitate(&self.document)
+    }
+
+    /// Whether a state its plan may show lays a cover (M6 V5, [`WeatherPlan::may_cover`]).
+    pub fn may_cover(&self) -> bool {
+        self.plan.may_cover(&self.document)
     }
 
     /// Whether a state its plan may show draws a storm deck (M6 Y4, [`WeatherPlan::may_storm`]).
@@ -808,6 +830,31 @@ impl WeatherSystem {
             || self.override_falls()
             || self.shot.is_some_and(|(state, _)| falls(&self.document, Some(state)))
             || self.plan.as_ref().is_some_and(|plan| plan.may_precipitate(&self.document))
+    }
+
+    /// Whether a cover may lie here (M6 V5): snow, sand or ice lie already, or a state the plan may show, the
+    /// override's, the tool's blend or the last resolve's cutscene's lays one ([`covers`]). What a stage declares
+    /// the environment's cover surfaces by. Kept apart from the cold's predicates (Y7's): frost and sand cover
+    /// without a chill, and a cold state with nothing laid covers nothing.
+    pub fn may_cover(&self) -> bool {
+        let now = self.shares.now;
+        now.is_covered()
+            || now.ice > 0.0
+            || self.tool_covers()
+            || self.override_covers()
+            || self.shot.is_some_and(|(state, _)| covers(&self.document, Some(state)))
+            || self.plan.as_ref().is_some_and(|plan| plan.may_cover(&self.document))
+    }
+
+    /// Whether the override's state lays a cover (M6 V5), as [`Self::override_falls`].
+    pub fn override_covers(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| covers(&self.document, Some(request.state)))
+    }
+
+    /// Whether either state of the tool's blend lays a cover (M6 V5), as [`Self::tool_falls`].
+    pub fn tool_covers(&self) -> bool {
+        self.tool()
+            .is_some_and(|blend| covers(&self.document, blend.from) || covers(&self.document, Some(blend.to)))
     }
 
     /// Whether the override's state lets rain or snow fall (M6 W6), as [`Self::override_wets`].

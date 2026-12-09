@@ -762,6 +762,8 @@ pub struct Scene {
     sea: Option<f32>,
     /// Every water body drawn still ([`Self::set_river_flow`], M6 H3b).
     still_water: bool,
+    /// The frost the cover draws in place of the weather's (M6 V5): `--weather dry`'s 0, or the weather's with `None`.
+    frost: Option<f32>,
     /// The zone's water's waves on the CPU (M6 H1a), at the share and tier the last packet drew them at, and the
     /// content's water stamp its bodies were read at.
     water_twin: WaterTwin,
@@ -1037,6 +1039,7 @@ impl Scene {
             weather: None,
             sea: None,
             still_water: false,
+            frost: None,
             water_twin: WaterTwin::default(),
             water_stamp: 0,
             water_stats: WaterTwinStats::default(),
@@ -1224,6 +1227,13 @@ impl Scene {
     /// three places the frame's weather comes from, for captures and benches (`--weather`). A trip keeps it.
     pub fn set_weather(&mut self, weather: Option<Weather>) {
         self.weather = weather;
+    }
+
+    /// Draws the weather's cover with `frost` as its frost whatever the weather keys (M6 V5), or the weather's
+    /// again with `None`: `--weather dry`'s 0, so a scene pinned dry lays no rime. A tool's shares alone
+    /// ([`Self::set_weather`]) keep the state's keyed frost, as the weather pane's scrub does.
+    pub fn set_frost(&mut self, frost: Option<f32>) {
+        self.frost = frost.map(|frost| if frost.is_finite() { frost.clamp(0.0, 1.0) } else { 0.0 });
     }
 
     /// Draws every water body's waves at `share` of a storm's (0 calm to 1, M6 H1a) whatever the weather says, or
@@ -3549,6 +3559,7 @@ impl Scene {
             debug_draw: demo || debug_draw::enabled(),
             color_vision: COLOR_VISION.get().dichromacy().into_iter().collect(),
             wet_surfaces: self.may_be_wet(),
+            cover_surfaces: self.may_cover(),
             precipitation: self.may_precipitate(),
             fog_volumes: !self.zone_air.fog_volumes.is_empty(),
             storm_sky: self.may_storm(),
@@ -3587,6 +3598,17 @@ impl Scene {
                     || time_of_day.volumes().any(|(_, volume)| volume.timeline.may_be_wet())
             }
         }
+    }
+
+    /// Whether this scene's frames may take a cover (M6 V5): snow, sand or frost by a tool's weather if it set one,
+    /// or by the weather's shares, tool, override, cutscene or plan (the zone's, or the stage's), the weather's
+    /// own question ([`WeatherSystem::may_cover`]); a zone's fixed weather and a day's keyed weather are wetness and
+    /// puddles alone. What it declares the environment's cover surfaces by; a trip into a zone whose plan may cover
+    /// declares them as the zone comes.
+    pub fn may_cover(&self) -> bool {
+        let system = &self.weather_system;
+        let tool = self.weather.is_some_and(|weather| weather.is_covered() || weather.ice > 0.0);
+        tool || system.may_cover()
     }
 
     /// Readies `renderer` for what this scene and `show` declare ([`Self::declared_pipelines`]), so none of it
@@ -3667,7 +3689,8 @@ impl Scene {
         let bodies = self.water_twin.bodies().len() as u32;
         self.water_stats = WaterTwinStats { bodies, evaluations: self.water_twin.take_evaluations() };
         let (sky_material, cloud_cover, plain_sky) = (self.sky_material, self.cloud_cover, self.plain_sky);
-        let (fog, weather, sea, still_water) = (self.fog, self.weather, self.sea, self.still_water);
+        let (fog, weather, sea, still_water, frost) =
+            (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
@@ -3771,6 +3794,10 @@ impl Scene {
             if let Some(weather) = weather {
                 packet.weather = weather;
             }
+            // The frost the cover draws (M6 V5): the weather's keyed frost, or the ice its shares (or a tool's) lay,
+            // whichever is more; ice draws as frost's rime until it has a glaze of its own. A tool's frost in place
+            // of both (`--weather dry`'s 0) over all; a tool's shares (and the weather pane's) keep the keyed frost.
+            packet.frost = frost.unwrap_or_else(|| weather_frame.environment.frost.max(packet.weather.ice));
             // What the zone's ambience hears of the day (M6 U7): the hour, the ground's wetness as drawn, the clock.
             *ambience_air = (time_of_day.clock().hours(alpha), packet.weather.wetness, packet.time_seconds);
             if let Some(cover) = cloud_cover {
@@ -7357,6 +7384,30 @@ mod tests {
         assert!(!scene.declared_pipelines(&()).wet_surfaces, "a tool's dry weather declares none");
         scene.set_weather(None);
         assert_eq!(weather(&mut scene), keyed);
+    }
+
+    /// The cover's frost (M6 V5): mist keys a little; a tool's shares (as the weather pane's scrub lays them) keep
+    /// it, and only a tool's frost (`--weather dry`'s 0) clears it.
+    #[test]
+    fn only_a_tool_s_frost_clears_the_keyed_frost_and_its_shares_keep_it() {
+        let frost = |scene: &mut Scene| {
+            let frost = scene.frame_packet(1.0, None, &mut ()).frost;
+            scene.end_frame();
+            frost
+        };
+        let mut scene = scene();
+        assert_eq!(frost(&mut scene), 0.0, "no weather, no frost");
+        let document = sapphire_world::weather::default_weather();
+        let mist = document.state("mist").expect("shipped");
+        scene.set_weather_plan(Arc::clone(&document), Some(WeatherPlan::always(mist)));
+        let keyed = frost(&mut scene);
+        assert!(keyed > 0.0, "mist keys frost");
+        scene.set_weather(Some(Weather::DRY));
+        assert_eq!(frost(&mut scene), keyed, "a tool's shares, the pane's scrub too, keep it");
+        scene.set_frost(Some(0.0));
+        assert_eq!(frost(&mut scene), 0.0, "--weather dry clears it");
+        scene.set_frost(None);
+        assert_eq!(frost(&mut scene), keyed);
     }
 
     /// With a weather plan live (M6 Y2, m6-plan §3), the plan's shares lie over the day's keyed weather and the

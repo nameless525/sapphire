@@ -1000,6 +1000,49 @@ fn a_plan_may_precipitate_by_its_states_an_override_and_the_tool() {
     assert!(!system.tool_falls() && !system.may_precipitate());
 }
 
+/// What may cover, so what declares the environment's cover surfaces (M6 V5): a plan's state or a region's that
+/// lays snow, sand or ice or keys frost (snow, the blizzard, hail's ice, the sandstorm, the mist's frost), never
+/// a dry or rainy one; a cutscene's from the shot's first resolve; an override's state; either side of the
+/// tool's blend.
+#[test]
+fn a_plan_may_cover_by_its_states_an_override_the_tool_and_its_shares() {
+    let document = default_weather();
+    let plan_of = |names: &[&str]| {
+        let slots =
+            names.iter().enumerate().map(|(slot, name)| (slot as f32, vec![(index(&document, name), 1)]));
+        WeatherPlan::new(WeatherSchedule::new(0, slots.collect(), 10).expect("valid"), Vec::new())
+    };
+    let covers = |names: &[&str]| plan_of(names).may_cover(&document);
+    assert!(!covers(&["clear", "overcast", "drizzle", "rain", "storm"]), "bare and wet skies");
+    for state in ["snow", "blizzard", "hail", "sandstorm", "mist"] {
+        assert!(covers(&["clear", state]), "{state}");
+    }
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 },
+        priority: 0,
+        state: index(&document, "snow"),
+    };
+    let regioned = WeatherPlan::new(WeatherSchedule::always(index(&document, "clear")), vec![region]);
+    assert!(regioned.may_cover(&document), "a region's state counts");
+
+    let (clear, snow, sandstorm) =
+        (index(&document, "clear"), index(&document, "snow"), index(&document, "sandstorm"));
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(plan_of(&["clear"])));
+    assert!(!system.may_cover());
+    let at = clock(0.0, 900.0);
+    system.resolve(at, Vec3::ZERO, Some(("snow", 0.5)));
+    assert!(system.may_cover(), "a snowy shot");
+    system.resolve(at, Vec3::ZERO, None);
+    assert!(!system.may_cover(), "the shot over");
+    system.set_override(Some(WeatherOverride { state: sandstorm, seconds: None })).expect("a state");
+    assert!(system.may_cover(), "a story flag's sandstorm");
+    system.set_override(None).expect("cleared");
+    system.set_tool(Some(WeatherBlend { from: Some(snow), to: clear, weight: 0.5 })).expect("states");
+    assert!(system.may_cover(), "the blend's from side snows");
+    system.set_tool(Some(WeatherBlend::settled(clear))).expect("a state");
+    assert!(!system.may_cover());
+}
+
 /// The storm deck (M6 Y4) follows the blend: stepped at 20 Hz through the shipped clear-to-storm change (90 s),
 /// its cover is the storm's weight at every tick, rising without a step back, its shape the storm's throughout;
 /// only the storm keys one; and it may draw by a plan's state, an override's, a cutscene's or the tool's, as the

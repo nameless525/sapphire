@@ -4618,28 +4618,28 @@
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-high", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 13.9, warp: 34.2),
+                ci_seconds: (lavapipe: 15.0, warp: 54.9),
             ),
             (
                 name: "terrain-nature-desktop-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "desktop-low", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 9.3, warp: 33.8),
+                ci_seconds: (lavapipe: 21.6, warp: 40.8),
             ),
             (
                 name: "terrain-nature-mobile-high",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 15.2, warp: 35.0),
+                ci_seconds: (lavapipe: 96.5, warp: 29.7),
             ),
             (
                 name: "terrain-nature-mobile-low",
                 ticks: 90,
                 args: ["--zone", "nature", "--time-of-day", "10", "--tier", "mobile-low", "--capture-frames", "32",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
-                ci_seconds: (lavapipe: 16.3, warp: 32.8),
+                ci_seconds: (lavapipe: 67.8, warp: 28.8),
             ),
             // Terrain's look up close (M6 W13b): north along the forest's east edge, where the meadow meets the
             // forest floor and the control map blends them, so the edge shows the material's height threshold and
@@ -4651,6 +4651,7 @@
                 args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 24.9, warp: 45.3),
             ),
             (
                 name: "terrain-blend-mobile-low",
@@ -4658,6 +4659,7 @@
                 args: ["--zone", "nature", "--zone-walk", "edge", "--time-of-day", "10", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 78.9, warp: 42.3),
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
@@ -5108,7 +5110,7 @@
                 ticks: 90,
                 args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field",
                        "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
-                ci_seconds: (lavapipe: 254.9, warp: 453.0),
+                ci_seconds: (lavapipe: 76.3, warp: 101.8),
             ),
             // The field on Mobile-Low: its four pipelines (no scene prepass), cards' edges through
             // alpha-to-coverage under 4× MSAA, two wind levels and no translucency.
@@ -5117,7 +5119,7 @@
                 ticks: 90,
                 args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "field",
                        "--tier", "mobile-low"],
-                ci_seconds: (lavapipe: 3.6, warp: 8.6),
+                ci_seconds: (lavapipe: 3.7, warp: 7.2),
             ),
             // The pond's waves (M6 H1a), its swell and the three waves across it moving the surface and bending the
             // light, with its two detail normals' chop: on Desktop-High at a light sea's share (0.2, the snow preset's
@@ -5161,7 +5163,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-high",
                        "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 34.3, warp: 42.1),
+                ci_seconds: (lavapipe: 21.6, warp: 71.5),
             ),
             // The same on Desktop-Low: eight volumes, its own post and shadows.
             (
@@ -5169,7 +5171,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "desktop-low",
                        "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 12.7, warp: 67.2),
+                ci_seconds: (lavapipe: 21.5, warp: 67.6),
             ),
             // On Mobile-High: its six nearest.
             (
@@ -5177,7 +5179,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-high",
                        "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 25.6, warp: 65.7),
+                ci_seconds: (lavapipe: 79.6, warp: 70.3),
             ),
             // On Mobile-Low: its four nearest, each one density throughout (no falloff with height).
             (
@@ -5185,7 +5187,7 @@
                 ticks: 240,
                 args: ["--zone", "nature", "--zone-walk", "valley", "--time-of-day", "17", "--tier", "mobile-low",
                        "--capture-frames", "32"],
-                ci_seconds: (lavapipe: 43.0, warp: 51.5),
+                ci_seconds: (lavapipe: 71.7, warp: 52.5),
             ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
@@ -5230,6 +5232,7 @@
                 ticks: 90,
                 args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "proxies",
                        "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
+                ci_seconds: (lavapipe: 17.5, warp: 36.0),
             ),
             // The nature zone's forest (M6 G2b): its block's foliage document placed cell by cell as the streamer
             // activates them, every tree, bush, fern, flower and clump of grass one of the field's instances, stood
@@ -5242,6 +5245,7 @@
                 args: ["--zone", "nature", "--zone-walk", "forest", "--time-of-day", "10", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 43.0, warp: 89.7),
             ),
             // The forest from its overlook off the block's east edge, 30 m up, looking west over the canopy at
             // dusk in the plan's rain, on Desktop-High: the field's far chunks at their coarser levels, the cap's
@@ -5252,6 +5256,7 @@
                 args: ["--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 52.0, warp: 93.9),
             ),
             // The forest walked into on Mobile-Low: the field's four pipelines, grass placed four chunks a frame,
             // the tier's 40 draws a view. Metal only.
@@ -5261,6 +5266,7 @@
                 args: ["--zone", "nature", "--zone-walk", "forest", "--time-of-day", "10", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 92.5, warp: 52.4),
             ),
         ],
     ),

@@ -420,10 +420,15 @@ struct FieldLists {
     plants: Vec<FieldInstance>,
     /// Per kind, its plants placed.
     placed: Vec<u32>,
+    /// The cells changed since [`Self::plants`] was laid out: a frame lays it out once, however many
+    /// cells were placed or taken out before it ([`Self::settle`]).
+    cells_changed: bool,
     /// The plants changed since the buffer was written.
     plants_changed: bool,
     /// A chunk's casters changed level since the shadow plan last asked ([`FoliageField::casters`]).
     cast_changed: bool,
+    /// How many times [`Self::plants`] was laid out.
+    repacks: u64,
     /// Whether a frame's draws past the cap were logged: once a field.
     warned: bool,
     /// The kinds as their meshes draw this frame.
@@ -521,8 +526,9 @@ pub(crate) fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 impl FieldLists {
-    /// Places `chunks` as cell `cell`, replacing what it held.
-    fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<(), FieldError> {
+    /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
+    /// casts changed, which leaves the kept cascades' maps stale. Laid out at the next [`Self::settle`].
+    fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
         let mut placed = Cell::default();
         for (index, chunk) in chunks.iter().enumerate() {
             if chunk.kind as usize >= self.kinds.len() {
@@ -545,18 +551,37 @@ impl FieldLists {
         if (others + placed.plants.len()) as u64 > max {
             return Err(FieldError::TooManyPlants { max });
         }
-        self.cells.insert(cell, placed);
-        self.repack();
-        Ok(())
+        let old = self.cells.insert(cell, placed);
+        self.cells_changed = true;
+        let (kinds, new) = (&self.kinds, &self.cells[&cell]);
+        Ok(match old {
+            Some(old) => !Self::cast_plants(kinds, &old).eq(Self::cast_plants(kinds, new)),
+            None => Self::cast_plants(kinds, new).next().is_some(),
+        })
     }
 
-    /// Takes cell `cell` out; whether it held one.
-    fn remove(&mut self, cell: [i32; 2]) -> bool {
-        let removed = self.cells.remove(&cell).is_some();
-        if removed {
+    /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts.
+    fn remove(&mut self, cell: [i32; 2]) -> Option<bool> {
+        let removed = self.cells.remove(&cell)?;
+        self.cells_changed = true;
+        Some(Self::cast_plants(&self.kinds, &removed).next().is_some())
+    }
+
+    /// A cell's chunks of a kind that casts, with their plants: what its shadows are drawn from.
+    fn cast_plants<'a>(
+        kinds: &'a [FieldKind],
+        cell: &'a Cell,
+    ) -> impl Iterator<Item = (u32, (Vec3, Vec3), &'a [FieldInstance])> + 'a {
+        let casts = |chunk: &&Chunk| chunk.count > 0 && kinds[chunk.kind as usize].casts_shadows;
+        let plants = |chunk: &Chunk| &cell.plants[chunk.local as usize..(chunk.local + chunk.count) as usize];
+        cell.chunks.iter().filter(casts).map(move |chunk| (chunk.kind, chunk.roots, plants(chunk)))
+    }
+
+    /// Lays the plants out again if a cell changed since they last were.
+    fn settle(&mut self) {
+        if self.cells_changed {
             self.repack();
         }
-        removed
     }
 
     /// Lays every cell's plants out one after another, as the buffer will hold them.
@@ -572,11 +597,13 @@ impl FieldLists {
             }
             self.plants.extend_from_slice(&cell.plants);
         }
-        self.plants_changed = true;
+        self.repacks += 1;
+        (self.cells_changed, self.plants_changed) = (false, true);
     }
 
     /// Starts a frame: no draws, and the counts of what the field holds.
     fn begin(&mut self) {
+        self.settle();
         self.draws.clear();
         self.runs.clear();
         self.blocks.clear();
@@ -819,13 +846,14 @@ impl FoliageField {
         Ok(())
     }
 
-    /// Places `chunks` as cell `cell`, replacing what it held.
-    pub(crate) fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<(), FieldError> {
+    /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
+    /// casts changed. The plants are laid out again once, at the next frame.
+    pub(crate) fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
         self.lists.place(cell, chunks)
     }
 
-    /// Takes cell `cell` out; whether it held one.
-    pub(crate) fn remove(&mut self, cell: [i32; 2]) -> bool {
+    /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts.
+    pub(crate) fn remove(&mut self, cell: [i32; 2]) -> Option<bool> {
         self.lists.remove(cell)
     }
 
@@ -845,6 +873,7 @@ impl FoliageField {
         margin: &dyn Fn(&MeshRecord) -> f32,
     ) -> FieldCasters {
         let lists = &mut self.lists;
+        lists.settle();
         let changed = if std::mem::take(&mut lists.cast_changed) { u8::MAX } else { 0 };
         let mut casters = FieldCasters { changed, ..FieldCasters::NONE };
         if !enabled || self.gpu.pipelines.is_empty() {

@@ -1918,21 +1918,23 @@ impl Renderer {
 
     /// Places a cell's plants in the foliage field (M6 G2a): `chunks`, each one kind's plants in one
     /// chunk square, replacing what `cell` held. What a zone's cell activation calls with its cooked
-    /// scatter set's chunks (G2b's `place_scatter`). The plant buffer is written again on the next
-    /// frame, and the cascades drawn again on their turns.
+    /// scatter set's chunks (G2b's `place_scatter`). The plants are laid out and the buffer written
+    /// once on the next frame, however many cells change before it; the cascades are drawn again on
+    /// their turns only if plants of a kind that casts changed (grass casts none).
     pub fn place_field_cell(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<(), FieldError> {
-        self.field.place(cell, chunks)?;
-        self.shadows.forget_maps();
+        if self.field.place(cell, chunks)? {
+            self.shadows.forget_maps();
+        }
         Ok(())
     }
 
     /// Takes a cell's plants out of the foliage field (M6 G2a); whether it held any.
     pub fn remove_field_cell(&mut self, cell: [i32; 2]) -> bool {
         let removed = self.field.remove(cell);
-        if removed {
+        if removed == Some(true) {
             self.shadows.forget_maps();
         }
-        removed
+        removed.is_some()
     }
 
     /// Validates and uploads a cooked mesh, read in place ([`sapphire_assets::mesh::Mesh::read`]),

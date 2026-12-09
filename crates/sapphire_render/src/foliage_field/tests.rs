@@ -327,8 +327,44 @@ fn a_cell_is_refused_for_a_kind_it_lacks_or_a_box_inside_out() {
     // Replacing a cell and taking it out repacks what's left.
     lists.place([0, 0], &[chunk(0, &plants)]).unwrap();
     lists.place([5, 5], &[chunk(0, &chunk_plants(9.0, 0.0, 3))]).unwrap();
+    lists.settle();
     assert_eq!(lists.plants.len(), 5);
-    assert!(lists.remove([0, 0]) && !lists.remove([0, 0]));
+    assert!(lists.remove([0, 0]).is_some() && lists.remove([0, 0]).is_none());
+    lists.settle();
     assert_eq!(lists.plants.len(), 3);
     assert_eq!(lists.cells[&[5, 5]].chunks[0].first, 0);
+}
+
+#[test]
+fn a_frame_lays_the_plants_out_once_and_only_casting_plants_stale_the_cascades() {
+    // Trees cast, grass doesn't.
+    let mut lists = lists(&[true, false], vec![kind(1), kind(1)]);
+    let (trees, grass, more_grass) =
+        (chunk_plants(-0.5, -35.0, 2), chunk_plants(0.5, -35.0, 3), chunk_plants(0.5, -30.0, 4));
+    let cells: Vec<[i32; 2]> = (0..64).map(|index| [index % 8, index / 8]).collect();
+    for &cell in &cells {
+        assert!(lists.place(cell, &[chunk(0, &trees)]).unwrap(), "new trees stale the cascades");
+    }
+    assert_eq!(lists.repacks, 0, "nothing laid out before the frame");
+    let camera = camera();
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!((lists.repacks, lists.plants.len()), (1, 128), "64 cells, laid out once");
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!(lists.repacks, 1, "nothing changed: not laid out again");
+
+    // The grass arriving re-sends each cell with its trees: the cascades keep their maps.
+    for &cell in &cells {
+        assert!(!lists.place(cell, &[chunk(0, &trees), chunk(1, &grass)]).unwrap());
+        assert!(!lists.place(cell, &[chunk(0, &trees), chunk(1, &more_grass)]).unwrap());
+    }
+    assert!(lists.place([9, 9], &[chunk(1, &grass)]).is_ok_and(|cast| !cast), "a cell of grass alone");
+    assert_eq!(lists.remove([9, 9]), Some(false));
+    cull(&mut lists, &frame(&camera, FieldSettings::default()));
+    assert_eq!((lists.repacks, lists.plants.len()), (2, 64 * 6));
+    // Trees moved, or taken out with their cell, do.
+    assert!(lists.place([0, 0], &[chunk(0, &chunk_plants(-0.5, -34.0, 2))]).unwrap());
+    assert!(lists.place([0, 0], &[]).unwrap());
+    assert!(!lists.place([0, 0], &[]).unwrap());
+    assert_eq!(lists.remove([1, 0]), Some(true));
+    assert_eq!(lists.remove([1, 0]), None);
 }

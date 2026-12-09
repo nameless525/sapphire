@@ -743,3 +743,17 @@ fn a_cascade_casts_its_own_patches_after_the_main_views_from_the_same_eye() {
     frame.prepare(eye, None);
     assert!(frame.cast_range(0).is_none() && frame.instances().len() as u32 == main);
 }
+
+#[test]
+fn a_software_rasterizer_filters_the_layers_without_anisotropy() {
+    use super::draw::layer_anisotropy;
+    assert_eq!(layer_anisotropy(wgpu::DeviceType::Cpu), 1, "lavapipe and WARP pay per anisotropic sample");
+    for gpu in [
+        wgpu::DeviceType::IntegratedGpu,
+        wgpu::DeviceType::DiscreteGpu,
+        wgpu::DeviceType::VirtualGpu,
+        wgpu::DeviceType::Other,
+    ] {
+        assert_eq!(layer_anisotropy(gpu), 8, "{gpu:?}");
+    }
+}

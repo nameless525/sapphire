@@ -677,8 +677,18 @@ const TEXEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 /// A [`Texel`]'s bytes.
 const TEXEL_BYTES: u32 = 8;
 
-/// How the layers' textures are filtered: trilinear, at most this many samples across.
+/// How the layers' textures are filtered on a GPU: trilinear, at most this many samples across.
 const ANISOTROPY: u16 = 8;
+
+/// How anisotropic the layers' sampler is on a device of `device_type`: [`ANISOTROPY`] on a GPU, and trilinear
+/// alone on a software rasterizer (lavapipe, WARP, a machine with no GPU driver), where each of a pixel's
+/// anisotropic samples is up to [`ANISOTROPY`] trilinear ones whose compressed texels it decodes in software,
+/// and lavapipe under MSAA shades every block it rasterizes, hidden or not: with it, the phone tiers' valley
+/// took 16 s a frame on lavapipe, against 0.6 before W13b's look (line 39's CI, 2026-12-09). No GPU's look
+/// moves.
+pub(super) fn layer_anisotropy(device_type: wgpu::DeviceType) -> u16 {
+    if device_type == wgpu::DeviceType::Cpu { 1 } else { ANISOTROPY }
+}
 
 /// The quarter instances' vertex buffer layout: `@location(0)`, four `u32`s an instance.
 pub(crate) const INSTANCE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -821,7 +831,7 @@ impl TerrainGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: ANISOTROPY,
+            anisotropy_clamp: layer_anisotropy(device.adapter_info().device_type),
             ..Default::default()
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {

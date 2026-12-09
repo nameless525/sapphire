@@ -9,6 +9,11 @@ writes no RON itself.
 - The slots: the material slots whose normals transfer, picked from the object's materials. None picked:
   every slot.
 - Blend (0 to 1) and Canopy from (0 to 1), as the sidecar's `blend` and `canopy_from`.
+- A tree's levels (M6 G2c, for G3's bake): up to three after LOD0, finest first, each the share of LOD0's
+  cards it keeps and of its wood's triangles it aims for (`--level <cards>:<wood>`); and its canopy proxy
+  (`--proxy`), which needs Clumps or Hull. The bake works out each level's error. None, and off: the sidecar's
+  levels and proxy stay as they are (`set-foliage` reads them as unset), so a sidecar edited by hand keeps its
+  own.
 
 A file's sidecar holds one foliage bake, so an export takes it from the meshes it writes: none with the
 panel on, and the sidecar is left as it is (a rock exported beside a tree keeps its own); one setting among
@@ -16,10 +21,13 @@ them, and that one is written; meshes in one file with different settings, and t
 it writes anything, naming them. There is no preview of the bake: its clumps are a k-means over the exported
 cards, welded as the cook welds them, which only the cook computes; cook the export to see them."""
 
+import struct
+
 import bpy
-from bpy.props import StringProperty
+from bpy.props import IntProperty, StringProperty
 
 from . import pipeline
+from .settings import MAX_LEVELS
 
 # The panel's volumes as `set-foliage --normals` takes them; Clumps and Hull add their count.
 NORMALS = {"SPHERE": "sphere", "CLUMPS": "clumps", "HULL": "hull", "UP": "up"}
@@ -54,12 +62,44 @@ def toggle_slot(settings, name):
     settings.slots.add().name = name
 
 
+def _share(value):
+    """A panel's share (a 32-bit float) in the fewest digits that read back as it: 0.3, not
+    0.30000001192092896."""
+    exact = struct.pack("<f", value)
+    texts = (f"{value:.{places}g}" for places in range(1, 10))
+    return next(text for text in texts if struct.pack("<f", float(text)) == exact)
+
+
+def levels(settings):
+    """An object's levels as `set-foliage --level` takes them, finest first: `<cards>:<wood>` each."""
+    return tuple(f"{_share(level.cards)}:{_share(level.wood)}" for level in settings.levels)
+
+
+def add_level(settings):
+    """Adds a level after the last, half its cards and wood (half LOD0's for the first); False past
+    MAX_LEVELS."""
+    if len(settings.levels) >= MAX_LEVELS:
+        return False
+    last = settings.levels[-1] if len(settings.levels) else None
+    level = settings.levels.add()
+    level.cards = last.cards / 2 if last else 0.5
+    level.wood = last.wood / 2 if last else 0.5
+    return True
+
+
 def bake(settings):
     """An object's foliage settings as `set-foliage` takes them, a tuple that compares equal for equal
-    settings: (normals, slots, blend, canopy_from); None with its panel off."""
+    settings: (normals, slots, blend, canopy_from, levels, proxy); None with its panel off."""
     if not settings.enabled:
         return None
-    return (normals_argument(settings), tuple(slots(settings)), settings.blend, settings.canopy_from)
+    return (
+        normals_argument(settings),
+        tuple(slots(settings)),
+        settings.blend,
+        settings.canopy_from,
+        levels(settings),
+        settings.proxy,
+    )
 
 
 def counts(obj):
@@ -86,15 +126,20 @@ def for_export(objects):
 
 
 def _said(setting):
-    normals, picked, blend, canopy_from = setting
-    return f"{normals}, slots {', '.join(picked) or 'all'}, blend {blend:g}, canopy from {canopy_from:g}"
+    normals, picked, blend, canopy_from, kept, proxy = setting
+    said = f"{normals}, slots {', '.join(picked) or 'all'}, blend {blend:g}, canopy from {canopy_from:g}"
+    if kept:
+        said += f", levels {' '.join(kept)}"
+    return said + (", a proxy" if proxy else "")
 
 
 def write(context, source, setting):
     """Writes `setting` (as `for_export` gives it) into the sidecar of the exported `source`; returns what the
     pipeline said it did. Raises `pipeline.PipelineError` with the bake's words if it refuses them."""
-    normals, picked, blend, canopy_from = setting
-    return pipeline.set_foliage(pipeline.binary(context), source, normals, picked, blend, canopy_from)
+    normals, picked, blend, canopy_from, kept, proxy = setting
+    return pipeline.set_foliage(
+        pipeline.binary(context), source, normals, picked, blend, canopy_from, levels=kept, proxy=proxy
+    )
 
 
 class SAPPHIRE_OT_foliage_slot(bpy.types.Operator):
@@ -115,6 +160,44 @@ class SAPPHIRE_OT_foliage_slot(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (SAPPHIRE_OT_foliage_slot,)
+class SAPPHIRE_OT_foliage_level_add(bpy.types.Operator):
+    """Add a level after the active object's last: half its cards and wood"""
+
+    bl_idname = "sapphire.foliage_level_add"
+    bl_label = "Add Level"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and len(obj.sapphire_foliage.levels) < MAX_LEVELS
+
+    def execute(self, context):
+        add_level(context.active_object.sapphire_foliage)
+        return {"FINISHED"}
+
+
+class SAPPHIRE_OT_foliage_level_remove(bpy.types.Operator):
+    """Remove this level from the active object's foliage bake"""
+
+    bl_idname = "sapphire.foliage_level_remove"
+    bl_label = "Remove Level"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(name="Level", description="The level's place, 0 the finest after LOD0")
+
+    @classmethod
+    def poll(cls, context):
+        return context.active_object is not None
+
+    def execute(self, context):
+        settings = context.active_object.sapphire_foliage
+        if not 0 <= self.index < len(settings.levels):
+            return {"CANCELLED"}
+        settings.levels.remove(self.index)
+        return {"FINISHED"}
+
+
+CLASSES = (SAPPHIRE_OT_foliage_slot, SAPPHIRE_OT_foliage_level_add, SAPPHIRE_OT_foliage_level_remove)
 
 register, unregister = bpy.utils.register_classes_factory(CLASSES)

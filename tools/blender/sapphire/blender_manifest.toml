@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "sapphire"
-version = "0.4.0"
+version = "0.5.0"
 name = "Sapphire"
 tagline = "Author and export anime characters and foliage for Sapphire"
 maintainer = "nameless525"

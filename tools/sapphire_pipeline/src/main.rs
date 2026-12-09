@@ -12,7 +12,7 @@ use anyhow::{Context as _, anyhow, bail, ensure};
 use sapphire_pipeline::anim_graph;
 use sapphire_pipeline::audit;
 use sapphire_pipeline::bake::OutlineSettings;
-use sapphire_pipeline::bake::foliage::{FoliageSettings, NormalTransfer};
+use sapphire_pipeline::bake::foliage::{FoliageLevel, FoliageSettings, NormalTransfer};
 use sapphire_pipeline::bench::{self, Preset};
 use sapphire_pipeline::character_maps::{self, FaceSdfSettings, MapKind, MapSettings};
 use sapphire_pipeline::check;
@@ -97,16 +97,18 @@ Usage:
       bind textures; --all extracts every material. Never overwrites a file, and keeps the
       materials the sidecar already binds.
   sapphire_pipeline set-foliage <SOURCE> --normals <VOLUME> [--slot <NAME>]... [--blend <X>]
-                                [--canopy-from <X>]
+                                [--canopy-from <X>] [--level <CARDS>:<WOOD>]... [--proxy]
       Set the foliage bake (M1 W6) in the sidecar of the .glb/.gltf/.fbx SOURCE, leaving every other byte
       of it as it was, comments included; a source with no sidecar gets a new one, with a new ID, as a cook
       would make it. VOLUME is sphere, up, clumps:<N> or hull:<N> (N clumps, 1 to 64); each --slot names a
       material slot whose normals transfer (none: every slot); --blend is how much of the volume's normal
       replaces each card's (0 to 1, default 0.8), and --canopy-from the share of the height below which
       the slots' pieces are wood (default 0). The source is cooked with the settings first, to memory, so
-      what the bake refuses is refused in its words and the sidecar is left alone. A tree's levels and
-      canopy proxy (M6 G3) stay as the sidecar has them. What the Blender add-on's foliage panel runs on
-      each export (M6 G9).
+      what the bake refuses is refused in its words and the sidecar is left alone. Each --level is a
+      tree's level after LOD0 (M6 G3), finest first: the share of LOD0's cards it keeps and of its wood's
+      triangles it aims for; --proxy bakes a canopy proxy. None of them, and the sidecar's levels and
+      proxy stay as it has them: given, they replace them. What the Blender add-on's foliage panel runs
+      on each export (M6 G9, its levels and proxy M6 G2c).
   sapphire_pipeline upgrade-graphs <DIR>
       Move every version 1 animation graph document under DIR (.animgraph.ron) to version 2 on disk,
       written as the converter reads it, so it compiles to the program it cooked before. A document
@@ -225,6 +227,8 @@ Options:
   --slot <NAME>              set-foliage: a material slot the foliage bake transfers normals onto.
   --blend <X>                set-foliage: how much of the volume normal replaces the slots' own.
   --canopy-from <X>          set-foliage: the share of the height below which the slots' pieces are wood.
+  --level <CARDS>:<WOOD>     set-foliage: a tree's level, its shares of LOD0's cards and wood triangles.
+  --proxy                    set-foliage: bake a tree's canopy proxy.
   --check                    vo: write nothing, and fail on any file an import would change.
   --json                     check: the report as JSON on stdout.
   --index <FILE>             graph: the asset index to read.
@@ -821,6 +825,18 @@ fn normal_transfer(text: &str) -> anyhow::Result<NormalTransfer> {
     })
 }
 
+/// A `--level`'s `<CARDS>:<WOOD>`: a tree's level's shares of LOD0's cards and wood (M6 G3), which the bake
+/// checks.
+fn foliage_level(text: &str) -> anyhow::Result<FoliageLevel> {
+    let share = |share: &str| {
+        share.parse::<f32>().with_context(|| format!("--level {text:?}: {share:?} isn't a share"))
+    };
+    let Some((cards, wood)) = text.split_once(':') else {
+        bail!("--level {text:?}: give <CARDS>:<WOOD>, as 0.5:0.5")
+    };
+    Ok(FoliageLevel { cards: share(cards)?, wood: share(wood)? })
+}
+
 /// `--sheet`'s comma-separated light angles, each 0 to 180 degrees.
 fn sheet_angles(text: &str) -> anyhow::Result<Vec<f32>> {
     text.split(',')
@@ -1092,13 +1108,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 ensure!(!slots.contains(&slot), "--slot names {slot:?} twice");
                 slots.push(slot);
             }
+            let mut levels = Vec::new();
+            while let Some(level) = options.value::<String>("--level")? {
+                levels.push(foliage_level(&level)?);
+            }
             let defaults = FoliageSettings::default();
             let foliage = FoliageSettings {
                 normals,
                 slots,
                 blend: options.value("--blend")?.unwrap_or(defaults.blend),
                 canopy_from: options.value("--canopy-from")?.unwrap_or(defaults.canopy_from),
-                ..defaults
+                levels,
+                proxy: options.flag("--proxy"),
             };
             let [source] = options.positional()?;
             Command::SetFoliage { source: source.into(), foliage }
@@ -1430,6 +1451,34 @@ mod tests {
             assert!(parse(&["set-foliage", "t.glb", "--normals", bad]).is_err(), "{bad}");
         }
         assert!(parse(&["set-foliage", "t.glb", "--normals", "up", "--slot", "A", "--slot", "A"]).is_err());
+        // A tree's levels and proxy (M6 G2c), finest first; the bake checks the shares.
+        let level = |cards, wood| FoliageLevel { cards, wood };
+        assert_eq!(
+            parse(&[
+                "set-foliage",
+                "t.glb",
+                "--normals",
+                "clumps:6",
+                "--level",
+                "0.5:0.5",
+                "--level",
+                "0.25:0.3",
+                "--proxy"
+            ])
+            .unwrap(),
+            Command::SetFoliage {
+                source: "t.glb".into(),
+                foliage: FoliageSettings {
+                    normals: NormalTransfer::Clumps { count: 6 },
+                    levels: vec![level(0.5, 0.5), level(0.25, 0.3)],
+                    proxy: true,
+                    ..FoliageSettings::default()
+                },
+            }
+        );
+        for bad in ["0.5", "half:0.5", "0.5:"] {
+            assert!(parse(&["set-foliage", "t.glb", "--normals", "up", "--level", bad]).is_err(), "{bad}");
+        }
         assert_eq!(
             parse(&["extract-materials", "alicia.vrm"]).unwrap(),
             Command::ExtractMaterials { source: "alicia.vrm".into(), all: false }

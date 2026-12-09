@@ -21,6 +21,21 @@
                     "Leaves",
                 ],
                 blend: 0.8,
+                levels: [
+                    (
+                        cards: 0.5,
+                        wood: 0.5,
+                    ),
+                    (
+                        cards: 0.25,
+                        wood: 0.3,
+                    ),
+                    (
+                        cards: 0.125,
+                        wood: 0.15,
+                    ),
+                ],
+                proxy: true,
             )),
         )),
         budget: Some((

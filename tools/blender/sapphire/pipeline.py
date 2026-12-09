@@ -112,15 +112,20 @@ def describe(report):
     return lines
 
 
-def set_foliage(pipeline, source, normals, slots, blend, canopy_from):
+def set_foliage(pipeline, source, normals, slots, blend, canopy_from, levels=(), proxy=False):
     """Sets the foliage bake of the mesh source at `source` in its sidecar, every other byte of it kept:
-    `sapphire_pipeline set-foliage`. `normals` is its `--normals` (`clumps:6`), `slots` the slots' names.
+    `sapphire_pipeline set-foliage`. `normals` is its `--normals` (`clumps:6`), `slots` the slots' names,
+    `levels` each a `--level` (`0.5:0.5`), and `proxy` its `--proxy`: none and off keep the sidecar's own.
     Returns the binary's line saying what it did; what the bake refuses raises, its `reason` the bake's own
     words and its `account` the binary's whole chain."""
     arguments = [pipeline, "set-foliage", source, "--normals", normals]
     for slot in slots:
         arguments += ["--slot", slot]
     arguments += ["--blend", repr(float(blend)), "--canopy-from", repr(float(canopy_from))]
+    for level in levels:
+        arguments += ["--level", level]
+    if proxy:
+        arguments.append("--proxy")
     finished = _run(arguments)
     if finished.returncode != 0:
         said = finished.stderr or finished.stdout or f"set-foliage exited with {finished.returncode}"

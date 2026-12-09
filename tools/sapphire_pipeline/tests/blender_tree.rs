@@ -19,18 +19,17 @@
 //! export renumbered or split its vertices; the bark's UVs, which Blender moves by up to 3e-8 on 1,044
 //! corners, and the normals aren't part of it.
 //!
-//! The panel sets the volume normals, not a tree's levels and canopy proxy (M6 G3), which `set-foliage`
-//! leaves as the sidecar has them, so the generator's side is held without them. The export is cooked with
-//! the species' levels and proxy too, as a sidecar edited by hand gives them: its levels are the generator's
-//! triangle for triangle, and its proxy is but for the hull of the clump holding the two split corners, whose
-//! spread counts them twice.
+//! The panel sets a tree's levels and canopy proxy (M6 G3) too, since M6 G2c (`--level`, `--proxy`), so the
+//! sidecar's foliage is the generator's whole. The export cooks the generator's levels triangle for triangle,
+//! and its proxy but for the hull of the clump holding the two split corners, whose spread counts them twice;
+//! LOD0's triangles and vertices are counted with the volume normals alone, before the levels' copies.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
 use sapphire_assets::mesh::{Mesh, Positions, Submesh, VertexFoliage};
-use sapphire_pipeline::bake::foliage::{FoliageSettings, MAX_CLUMPS};
+use sapphire_pipeline::bake::foliage::{FoliageSettings, MAX_CLUMPS, MAX_LEVELS};
 use sapphire_pipeline::bench::asset_id;
 use sapphire_pipeline::bench::trees::{PART, model_path, species_sources};
 use sapphire_pipeline::cook::{self, Cook};
@@ -55,13 +54,12 @@ fn species() -> (TreeSpecies, usize) {
     (species, age)
 }
 
-/// What the add-on's panel sets of a tree's `foliage`: all of it but its levels and canopy proxy (M6 G3).
-fn panel(foliage: FoliageSettings) -> FoliageSettings {
+/// A tree's `foliage` without its levels and canopy proxy (M6 G3): its volume normals alone.
+fn volume_only(foliage: FoliageSettings) -> FoliageSettings {
     FoliageSettings { levels: Vec::new(), proxy: false, ..foliage }
 }
 
-/// The generator's own model of the tree and its sidecar, as `gen-bench` writes them, the sidecar's foliage
-/// what the panel sets of it.
+/// The generator's own model of the tree and its sidecar, as `gen-bench` writes them.
 fn generated() -> (Vec<u8>, AssetMeta) {
     let (species, age) = species();
     let mut sources = Vec::new();
@@ -69,10 +67,7 @@ fn generated() -> (Vec<u8>, AssetMeta) {
     let path = model_path(&species, age);
     let model = sources.into_iter().find(|source| source.path == path).unwrap();
     let (importer, cook) = model.sidecar.unwrap();
-    let mut meta = AssetMeta { id: asset_id(PART, &path), importer, cook, budget: model.budget };
-    let ImportSettings::Gltf(settings) = &mut meta.importer else { panic!("a tree's sidecar is a glTF's") };
-    settings.foliage = settings.foliage.take().map(panel);
-    (model.bytes, meta)
+    (model.bytes, AssetMeta { id: asset_id(PART, &path), importer, cook, budget: model.budget })
 }
 
 fn mesh_settings(meta: &AssetMeta) -> &MeshSettings {
@@ -95,8 +90,8 @@ fn the_sidecars_foliage_is_the_generators_byte_for_byte() {
     let exported = meta::read(&meta::sidecar_path(&export())).unwrap();
     assert_eq!(
         mesh_settings(&exported).foliage,
-        Some(panel(species.foliage(age))),
-        "set-foliage wrote the panel's"
+        Some(species.foliage(age)),
+        "set-foliage wrote the panel's, its levels and proxy included"
     );
     let written = sapphire_serialize::to_ron(&generated).unwrap();
     assert_eq!(foliage_text(&sidecar), foliage_text(&written), "the same text as the generator's sidecar");
@@ -145,8 +140,10 @@ fn drawn(mesh: &Mesh, submeshes: &[Submesh]) -> BTreeMap<[Corner; 3], usize> {
 #[test]
 fn the_exports_cooked_triangles_are_the_generators() {
     let (bytes, meta) = generated();
-    let settings = mesh_settings(&meta::read(&meta::sidecar_path(&export())).unwrap()).clone();
-    assert_eq!(settings.foliage, mesh_settings(&meta).foliage);
+    let full = mesh_settings(&meta::read(&meta::sidecar_path(&export())).unwrap()).clone();
+    assert_eq!(full.foliage, mesh_settings(&meta).foliage);
+    // LOD0 with the volume normals alone, before the levels' copies of the cards.
+    let settings = MeshSettings { foliage: full.foliage.clone().map(volume_only), ..full.clone() };
     let dir = env::temp_dir().join(format!("sapphire_blender_tree_{}", process::id()));
     fs::create_dir_all(&dir).unwrap();
     let source = dir.join(format!("{SPECIES}_{AGE}.glb"));
@@ -163,10 +160,8 @@ fn the_exports_cooked_triangles_are_the_generators() {
     assert_eq!(generator.values().sum::<usize>(), 2973, "the broadleaf's triangles, bark and leaves");
     assert!(addon == generator, "the export's cooked triangles, with their bake, are the generator's");
 
-    // With the species' levels and canopy proxy, which the panel doesn't set (a sidecar edited by hand, or
-    // G2c's panel): the export cooks the generator's levels triangle for triangle, and its proxy but one hull.
-    let (species, age) = species();
-    let full = MeshSettings { foliage: Some(species.foliage(age)), ..settings };
+    // With the species' levels and canopy proxy, as the panel set them: the export cooks the generator's levels
+    // triangle for triangle, and its proxy but one hull.
     let full_foliage = full.foliage.as_ref().unwrap();
     assert!(full_foliage.proxy && !full_foliage.levels.is_empty(), "the species asks for levels and a proxy");
     fs::create_dir_all(&dir).unwrap();
@@ -234,8 +229,12 @@ fn quantum(mesh: &Mesh) -> [f32; 3] {
 }
 
 #[test]
-fn the_panels_clump_limit_is_the_bakes() {
+fn the_panels_clump_and_level_limits_are_the_bakes() {
     let settings = fs::read_to_string(manifest_dir().join("../blender/sapphire/settings.py")).unwrap();
-    let limit = settings.lines().find_map(|line| line.strip_prefix("MAX_CLUMPS = ")).unwrap();
-    assert_eq!(limit.trim().parse::<u32>().unwrap(), MAX_CLUMPS);
+    let limit = |name: &str| {
+        let line = settings.lines().find_map(|line| line.strip_prefix(&format!("{name} = "))).unwrap();
+        line.trim().parse::<usize>().unwrap()
+    };
+    assert_eq!(limit("MAX_CLUMPS"), MAX_CLUMPS as usize);
+    assert_eq!(limit("MAX_LEVELS"), MAX_LEVELS);
 }

@@ -26,6 +26,7 @@ use sapphire_serialize::{from_ron, to_ron};
 use crate::bake::foliage::FoliageSettings;
 use crate::cook::{self, Cook, CookError};
 use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
+use crate::optimize::LodSettings;
 use crate::preset;
 
 /// What [`set_foliage`] did to the sidecar.
@@ -66,8 +67,11 @@ pub enum SidecarEditError {
 
 /// Sets the foliage bake of the glTF or FBX source at `source` to `foliage` in its sidecar, leaving every
 /// other byte as it was (see the [module docs](self)); a source with no sidecar gets one, its ID from `ids`.
-/// A tree's levels and canopy proxy (M6 G3) that `foliage` leaves unset (no levels, no proxy) stay as the
-/// sidecar has them: the add-on's panel sets the volume normals, not those. So this can add levels or a
+/// When the foliage builds levels and the sidecar's `lods` is the default chain a cook writes, its `lods` is
+/// set to none too (M6 G2c), since a tree's levels are its bake's: a new sidecar, one a cook made and one an
+/// earlier export wrote alike. A `lods` written otherwise by hand is kept, and the bake refuses the two
+/// chains. A tree's levels and canopy proxy (M6 G3) that `foliage` leaves unset (no levels, no proxy) stay as
+/// the sidecar has them: the add-on's panel sets the volume normals, not those. So this can add levels or a
 /// proxy, or replace the levels, but never drop them or turn a proxy off: `proxy: false` and empty `levels`
 /// read as unset, and only an edit of the sidecar by hand removes them.
 pub fn set_foliage(
@@ -115,12 +119,15 @@ fn set_foliage_racing(
         fs::read_to_string(&path).map_err(|error| MetaError::Read { path: path.clone(), source: error })?;
     let mut meta: AssetMeta =
         from_ron(&text).map_err(|error| MetaError::Parse { path: path.clone(), source: Box::new(error) })?;
-    let (had, foliage) = check(source, &mut meta, foliage)?;
-    if had.as_ref() == Some(&foliage) {
+    let (had, foliage, lods_dropped) = check(source, &mut meta, foliage)?;
+    if had.as_ref() == Some(&foliage) && !lods_dropped {
         return Ok(Edited::Unchanged);
     }
     let unplaced = |why| SidecarEditError::Unplaced { path: path.clone(), why };
-    let edited = with_foliage(&text, &meta).map_err(unplaced)?;
+    let mut edited = with_field(&text, &meta, "foliage").map_err(unplaced)?;
+    if lods_dropped {
+        edited = with_field(&edited, &meta, "lods").map_err(unplaced)?;
+    }
     if from_ron::<AssetMeta>(&edited).ok().as_ref() != Some(&meta) {
         return Err(unplaced(
             "its text with the new foliage doesn't read back as the sidecar with only that changed",
@@ -133,13 +140,14 @@ fn set_foliage_racing(
 /// Sets `foliage` in `meta`, a glTF's or an FBX's sidecar, and cooks `source` with it to memory, as the cook
 /// would: what the bake refuses is refused here, whether or not the sidecar already held these settings (a
 /// renamed slot is caught at the export, not at the next cook). The levels and proxy `meta` held stay when
-/// `foliage` leaves them unset (empty `levels`, `proxy: false`), so they are never dropped here. Returns the
-/// foliage `meta` held before and the foliage it holds now.
+/// `foliage` leaves them unset (empty `levels`, `proxy: false`), so they are never dropped here. A foliage
+/// with levels drops a default `lods` ([`set_foliage`]). Returns the foliage `meta` held before, the foliage
+/// it holds now, and whether its `lods` was dropped.
 fn check(
     source: &Path,
     meta: &mut AssetMeta,
     foliage: &FoliageSettings,
-) -> Result<(Option<FoliageSettings>, FoliageSettings), SidecarEditError> {
+) -> Result<(Option<FoliageSettings>, FoliageSettings, bool), SidecarEditError> {
     let settings = match &mut meta.importer {
         ImportSettings::Gltf(settings) | ImportSettings::Fbx(settings) => settings,
         _ => return Err(SidecarEditError::NotAMesh { path: source.to_owned() }),
@@ -152,29 +160,34 @@ fn check(
         foliage.proxy |= had.proxy;
         foliage.validate().map_err(SidecarEditError::Invalid)?;
     }
+    let lods_dropped = !foliage.levels.is_empty() && settings.lods == LodSettings::default();
+    if lods_dropped {
+        settings.lods = LodSettings::none();
+    }
     let had = settings.foliage.replace(foliage.clone());
     cook::cook_mesh(source, settings, Cook::Desktop)
         .map_err(|error| SidecarEditError::Cook { path: source.to_owned(), source: Box::new(error) })?;
-    Ok((had, foliage))
+    Ok((had, foliage, lods_dropped))
 }
 
-/// The sidecar `text` with its mesh settings' `foliage` field replaced by, or joined by, `meta`'s, as
-/// `meta`'s own sidecar text writes it, in `text`'s line endings.
-fn with_foliage(text: &str, meta: &AssetMeta) -> Result<String, &'static str> {
+/// The sidecar `text` with its mesh settings' field `name` (`foliage`, or `lods`) replaced by, or joined by,
+/// `meta`'s, as `meta`'s own sidecar text writes it, in `text`'s line endings.
+fn with_field(text: &str, meta: &AssetMeta, name: &str) -> Result<String, &'static str> {
     // A file whose every line ends in CRLF is edited as LF and given its CRLF back.
     if text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count() {
-        return with_foliage(&text.replace("\r\n", "\n"), meta).map(|edited| edited.replace('\n', "\r\n"));
+        let edited = with_field(&text.replace("\r\n", "\n"), meta, name);
+        return edited.map(|edited| edited.replace('\n', "\r\n"));
     }
     let canonical = to_ron(meta).expect("an AssetMeta always serializes");
     let written = mesh_settings(&canonical).ok_or("the pipeline's own sidecar text has no mesh settings")?;
-    let field = written.fields.iter().find(|field| &canonical[field.name.clone()] == "foliage");
-    let field = field.ok_or("the pipeline's own sidecar text has no foliage")?;
+    let field = written.fields.iter().find(|field| &canonical[field.name.clone()] == name);
+    let field = field.ok_or("the pipeline's own sidecar text lacks the field")?;
     let value = &canonical[field.value.clone()];
     let from = indentation(&canonical, field.name.start);
 
     let found = mesh_settings(text).ok_or("its text has no mesh settings where a sidecar holds them")?;
     let mut edited = String::with_capacity(text.len() + value.len() + 16);
-    if let Some(old) = found.fields.iter().find(|field| &text[field.name.clone()] == "foliage") {
+    if let Some(old) = found.fields.iter().find(|field| &text[field.name.clone()] == name) {
         let to = indentation(text, old.name.start);
         edited.push_str(&text[..old.value.start]);
         edited.push_str(&indented(value, from, to));
@@ -201,7 +214,7 @@ fn with_foliage(text: &str, meta: &AssetMeta) -> Result<String, &'static str> {
         edited.push_str(comma);
         edited.push_str(&text[last.value.end..at]);
         let field = indented(value, from, to).replace('\n', newline);
-        edited.push_str(&format!("{newline}{to}foliage: {field},"));
+        edited.push_str(&format!("{newline}{to}{name}: {field},"));
         edited.push_str(&text[at..]);
     } else {
         // No fields yet (`Gltf(())`): the field on its own line, one step in from the line that opens them,
@@ -210,7 +223,7 @@ fn with_foliage(text: &str, meta: &AssetMeta) -> Result<String, &'static str> {
         let to = format!("{outer}    ");
         let inside = &text[found.interior.clone()];
         edited.push_str(&text[..found.interior.start]);
-        edited.push_str(&format!("\n{to}foliage: {},", indented(value, from, &to)));
+        edited.push_str(&format!("\n{to}{name}: {},", indented(value, from, &to)));
         match inside.trim().is_empty() {
             true => edited.push_str(&format!("\n{outer}")),
             false => edited.push_str(inside),
@@ -602,6 +615,65 @@ mod tests {
     }
 
     #[test]
+    fn levels_drop_a_default_lods_in_a_sidecar_a_cook_or_an_export_wrote_but_not_one_set_by_hand() {
+        let levelled = FoliageSettings {
+            levels: vec![FoliageLevel { cards: 0.5, wood: 0.5 }],
+            proxy: true,
+            ..clumps(4)
+        };
+        // A sidecar as a cook writes it, with the volume normals an earlier export set (add-on 0.4.0).
+        let dir = TempDir::new("sidecar-edit-cooks-lods");
+        let source = tree(&dir, None);
+        let mut cooks = preset::for_cook(&source, IdSource::seeded(3).next_id().unwrap()).unwrap();
+        let ImportSettings::Gltf(settings) = &mut cooks.importer else { panic!("a glTF's sidecar") };
+        settings.foliage = Some(clumps(4));
+        assert_eq!(settings.lods, LodSettings::default(), "a cook's sidecar names the default chain");
+        let text = to_ron(&cooks).unwrap();
+        let sidecar = meta::sidecar_path(&source);
+        fs::write(&sidecar, &text).unwrap();
+        assert_eq!(set_foliage(&source, &levelled, &mut IdSource::seeded(4)).unwrap(), Edited::Changed);
+        let meta = meta::read(&sidecar).unwrap();
+        let ImportSettings::Gltf(settings) = &meta.importer else { panic!("a glTF's sidecar") };
+        assert_eq!((&settings.lods, &settings.foliage), (&LodSettings::none(), &Some(levelled.clone())));
+        let mut expected = cooks.clone();
+        let ImportSettings::Gltf(want) = &mut expected.importer else { panic!("a glTF's sidecar") };
+        (want.lods, want.foliage) = (LodSettings::none(), Some(levelled.clone()));
+        assert_eq!(meta, expected, "only `lods` and `foliage` changed");
+        // Again: nothing to change.
+        assert_eq!(set_foliage(&source, &levelled, &mut IdSource::seeded(4)).unwrap(), Edited::Unchanged);
+
+        // A hand-written sidecar with no `lods` (the default) gets the field added after its last.
+        let bare = TempDir::new("sidecar-edit-bare-lods");
+        let unset =
+            HAND_WRITTEN.replace("            lods: (levels: []), // no levels: they'd merge cards\n", "");
+        let source = tree(&bare, Some(&unset));
+        assert_eq!(set_foliage(&source, &levelled, &mut IdSource::seeded(4)).unwrap(), Edited::Changed);
+        let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+        assert_eq!(meta.importer.mesh().unwrap().lods, LodSettings::none());
+
+        // Raced: the sidecar a cook writes first is given the same.
+        let raced = TempDir::new("sidecar-edit-race-lods");
+        let source = tree(&raced, None);
+        let sidecar = meta::sidecar_path(&source);
+        let cook_wins = |at: Race| {
+            if at == Race::Create {
+                fs::write(&sidecar, &text).unwrap();
+            }
+        };
+        let edited = set_foliage_racing(&source, &levelled, &mut IdSource::seeded(1), cook_wins).unwrap();
+        assert_eq!(edited, Edited::Changed);
+        assert_eq!(meta::read(&sidecar).unwrap().importer.mesh().unwrap().lods, LodSettings::none());
+
+        // A chain set by hand stays, and the bake refuses the two chains, the sidecar left alone.
+        let chained = TempDir::new("sidecar-edit-hand-lods");
+        let hand = HAND_WRITTEN.replace("lods: (levels: [])", "lods: (lock_border: true)");
+        let source = tree(&chained, Some(&hand));
+        let refused = set_foliage(&source, &levelled, &mut IdSource::seeded(4)).unwrap_err();
+        assert!(refused.to_string().contains("doesn't cook"), "{refused}");
+        assert_eq!(fs::read_to_string(meta::sidecar_path(&source)).unwrap(), hand);
+    }
+
+    #[test]
     fn a_new_sidecar_is_the_cooks_with_the_foliage() {
         let dir = TempDir::new("sidecar-edit-new");
         let source = tree(&dir, None);
@@ -613,6 +685,20 @@ mod tests {
         let ImportSettings::Gltf(settings) = &mut expected.importer else { panic!("a glTF's sidecar") };
         settings.foliage = Some(clumps(4));
         assert_eq!(meta, expected);
+
+        // A tree's levels are its bake's (M6 G2c): a new sidecar given levels drops the preset's default
+        // `lods`, which would otherwise be refused.
+        let other = TempDir::new("sidecar-edit-new-levelled");
+        let source = tree(&other, None);
+        let levelled = FoliageSettings {
+            levels: vec![FoliageLevel { cards: 0.5, wood: 0.5 }],
+            proxy: true,
+            ..clumps(4)
+        };
+        assert!(matches!(set_foliage(&source, &levelled, &mut ids), Ok(Edited::Created(_))));
+        let meta = meta::read(&meta::sidecar_path(&source)).unwrap();
+        let ImportSettings::Gltf(settings) = &meta.importer else { panic!("a glTF's sidecar") };
+        assert_eq!((&settings.lods, &settings.foliage), (&LodSettings::none(), &Some(levelled)));
     }
 
     #[test]

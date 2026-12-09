@@ -14,8 +14,8 @@ The tree is the broadleaf at its young age (`bench/trees/species/broadleaf.tree.
 `Bark` and a `Leaves` slot), grown by `sapphire_pipeline gen-bench --preset ci` into a temporary folder, so it is
 the project's own, made from numbers. It is imported with Blender's glTF importer at its defaults, the panel is
 set on the tree to what the species' own sidecar bakes (`TreeSpecies::foliage`: clumps over the leaves at
-the age's count, blend 0.8). The script writes the export's sidecar without foliage first (`BASE_SIDECAR`: a
-tree's budget role, the cook's defaults and a fixed ID, so each run's is the same), then Export for Sapphire
+the age's count, blend 0.8, the three levels of `tree::TREE_LEVELS` and a canopy proxy, M6 G2c). The
+script writes the export's sidecar without foliage first (`BASE_SIDECAR`: a tree's budget role, the cook's defaults and a fixed ID, so each run's is the same), then Export for Sapphire
 writes `broadleaf_young.glb` into `--out` and the pipeline's `set-foliage` splices the foliage into that
 sidecar, every other byte of it kept.
 
@@ -26,16 +26,16 @@ precision), two leaf corners with normals of their own, so the leaves have 810 v
 wrote 808, numbered otherwise; and 1,044 of the bark's UV corners move by at most 3e-8 (its V is flipped on
 the way in and out). The pipeline's test (`tools/sapphire_pipeline/tests/blender_tree.rs`) cooks the committed
 export and the generator's tree at the same settings: the sidecar's foliage is the generator's text byte for
-byte, and the two cooks' triangles are the same multiset, each triangle its corners' quantized positions with
-the foliage bytes baked at each, in its winding, so every triangle bakes and faces alike wherever the export
-renumbered its vertices.
+byte, its levels and proxy included, and the two cooks' triangles are the same multiset, each triangle its
+corners' quantized positions with the foliage bytes baked at each, in its winding, so every triangle bakes
+and faces alike wherever the export renumbered its vertices.
 
 It enables the add-on installed in Blender if there is one (`--installed` requires it), else imports it from
 this checkout. With `--refusals`, it then confirms, writing only into a temporary folder: that the export
-refuses a slot the tree doesn't have and a count over the bake's, the bake's words first in what it says,
-and leaves the sidecar alone; that a pipeline binary built before `set-foliage` is refused with its own
-first line ("unknown command"), not its usage's last; that the tree's panel off leaves the sidecar as it
-is; that a rock exported
+refuses a slot the tree doesn't have, a count over the bake's, a canopy proxy over one sphere and levels
+whose cards rise (M6 G2c), the bake's words first in what it says, and leaves the sidecar alone; that a
+pipeline binary built before `set-foliage` is refused with its own first line ("unknown command"), not its
+usage's last; that the tree's panel off leaves the sidecar as it is; that a rock exported
 from the same scene keeps its own sidecar, though the tree beside it sets a foliage bake; and that a tree
 and a rock set to different bakes are refused in one file, by name, before it is written."""
 
@@ -66,6 +66,10 @@ CLUMPS = 6
 SLOTS = ("Leaves",)
 BLEND = 0.8
 CANOPY_FROM = 0.0
+# Its levels after LOD0, (cards, wood) each (`tree::TREE_LEVELS`), and its canopy proxy (M6 G3, set by the
+# panel since M6 G2c).
+LEVELS = ((0.5, 0.5), (0.25, 0.3), (0.125, 0.15))
+PROXY = True
 # The export's sidecar before `set-foliage` adds its foliage: the pipeline's own text for a tree's glTF, with
 # a fixed ID, so the committed sidecar is the same on every run.
 TREE_ID = "567fd4e7-e765-4e83-b0ac-476d1efa626c"
@@ -139,6 +143,15 @@ def set_panel(obj):
             raise SystemExit(f"picking {slot} didn't finish")
     settings.blend = BLEND
     settings.canopy_from = CANOPY_FROM
+    settings.levels.clear()
+    for cards, wood in LEVELS:
+        if bpy.ops.sapphire.foliage_level_add() != {"FINISHED"}:
+            raise SystemExit("adding a level didn't finish")
+        settings.levels[-1].cards = cards
+        settings.levels[-1].wood = wood
+    if bpy.ops.sapphire.foliage_level_add.poll():
+        raise SystemExit("the panel offers a fourth level, past the bake's three")
+    settings.proxy = PROXY
 
 
 def read(path):
@@ -244,6 +257,24 @@ def confirm_refusals(sapphire, tree):
         finally:
             bpy.ops.sapphire.foliage_slot(slot="Petals")
 
+        # A proxy over one sphere, and levels whose cards rise: refused in the bake's words (M6 G2c).
+        settings.normals = "SPHERE"
+        try:
+            refused(
+                "but not its foliage settings: a foliage proxy needs clumps: normals Clumps or Hull",
+                lambda: bpy.ops.sapphire.export(filepath=path),
+            )
+        finally:
+            settings.normals = NORMALS
+        settings.levels[1].cards = 0.75
+        try:
+            refused(
+                "but not its foliage settings: foliage levels' cards must fall",
+                lambda: bpy.ops.sapphire.export(filepath=path),
+            )
+        finally:
+            settings.levels[1].cards = LEVELS[1][0]
+
         # The panel can't hold a count over the bake's (it is clamped there); the pipeline refuses one too.
         settings.count = 65
         if settings.count != 64:
@@ -323,7 +354,8 @@ def confirm_refusals(sapphire, tree):
         bpy.data.objects.remove(rock)
         bpy.context.view_layer.objects.active = tree
         print(
-            "refusals confirmed: a missing slot and 65 clumps refused with the bake's reason; an old binary with "
+            "refusals confirmed: a missing slot, 65 clumps, a proxy over a sphere and rising cards refused with "
+            "the bake's reason; an old binary with "
             "its own first line; off leaves the sidecar; a rock keeps its own; two bakes in one file refused by name"
         )
 

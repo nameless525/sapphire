@@ -76,6 +76,15 @@ class SAPPHIRE_PT_foliage(_Sidebar, bpy.types.Panel):
             column.label(text="This mesh has no materials to pick", icon="INFO")
         column.prop(settings, "blend")
         column.prop(settings, "canopy_from")
+        column.label(text="Levels after LOD0" if len(settings.levels) else "Levels: the sidecar's")
+        for index, level in enumerate(settings.levels):
+            row = column.row(align=True)
+            row.label(text=f"LOD{index + 1}")
+            row.prop(level, "cards")
+            row.prop(level, "wood")
+            row.operator("sapphire.foliage_level_remove", text="", icon="X").index = index
+        column.operator("sapphire.foliage_level_add", icon="ADD")
+        column.prop(settings, "proxy")
         column.label(text="No preview: cook the export to see its clumps", icon="INFO")
         if not settings.enabled:
             layout.label(text="Off: this mesh adds no foliage bake to its file's sidecar")

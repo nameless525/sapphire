@@ -83,6 +83,35 @@ class SapphireFoliageSlot(bpy.types.PropertyGroup):
     """A material slot whose normals the foliage bake transfers (its `name`)."""
 
 
+# The most levels the foliage bake builds after LOD0: the pipeline's `bake::foliage::MAX_LEVELS`, which its
+# test `tests/blender_tree.rs` holds this equal to.
+MAX_LEVELS = 3
+
+
+class SapphireFoliageLevel(bpy.types.PropertyGroup):
+    """A tree's level after LOD0 (M6 G3): the shares of LOD0's cards it keeps and of its wood it aims for."""
+
+    cards: FloatProperty(
+        name="Cards",
+        description=(
+            "The share of LOD0's leaf cards the level keeps, clump by clump, each kept card grown so the crown "
+            "keeps its coverage: below the level before's"
+        ),
+        min=0.01,
+        max=0.99,
+        default=0.5,
+    )
+    wood: FloatProperty(
+        name="Wood",
+        description=(
+            "The share of LOD0's trunk and branch triangles the simplifier aims for: at most the level before's"
+        ),
+        min=0.01,
+        max=1.0,
+        default=0.5,
+    )
+
+
 class SapphireFoliage(bpy.types.PropertyGroup):
     """An object's foliage bake (`foliage.py`), which each export writes into its file's sidecar."""
 
@@ -120,6 +149,21 @@ class SapphireFoliage(bpy.types.PropertyGroup):
         min=0.0,
         max=1.0,
         default=0.0,
+    )
+    levels: CollectionProperty(
+        type=SapphireFoliageLevel,
+        name="Levels",
+        description=(
+            "A tree's levels after LOD0, finest first (M6 G3): its cards thinned and grown, its wood simplified. "
+            "None: the sidecar's levels stay as they are"
+        ),
+    )
+    proxy: BoolProperty(
+        name="Canopy proxy",
+        description=(
+            "Bake a closed hull a clump that casts the crown's shadow in the leaves' place (M6 G3): needs Clumps "
+            "or Hull. Off: the sidecar's proxy stays as it is"
+        ),
     )
 
 
@@ -195,6 +239,7 @@ CLASSES = (
     SapphireFinding,
     SapphireMeasured,
     SapphireFoliageSlot,
+    SapphireFoliageLevel,
     SapphireFoliage,
     SapphireSettings,
 )

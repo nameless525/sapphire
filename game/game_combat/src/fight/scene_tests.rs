@@ -2094,6 +2094,76 @@ fn a_timelines_face_lane_reaches_the_players_face_and_a_body_clip_is_refused() {
     assert!(winced > 50 && refused_frames > 40, "{winced} frames winced and {refused_frames} refused");
 }
 
+/// Photo mode's hold on the player's face through the fight's own route (M6 W18): `hold_player_face` holds an
+/// expression over the pose at once, letting go asks for a release, the next posed frame shows the pose's own
+/// face and ends it, and letting go of nothing holds nothing. Her feet are her drawn root, under her head.
+#[test]
+fn photo_modes_face_holds_lets_go_and_ends_through_the_fight() {
+    use sapphire_assets::rig::{
+        CharacterRig, Expression, ExpressionOverride, ExpressionPreset, MorphTargetWeight,
+    };
+    use sapphire_core::Name;
+
+    use crate::faces::HeldFace;
+
+    let body = clip().to_cooked().expect("cooked");
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(Clip::read(&body).expect("a clip")))].into_iter());
+    let program = graph();
+    // A face whose `happy` is morph target 1 alone.
+    let rig = CharacterRig {
+        morph_target_count: 2,
+        expressions: vec![Expression {
+            name: "happy".to_owned(),
+            preset: Some(ExpressionPreset::Happy),
+            binary: false,
+            override_blink: ExpressionOverride::None,
+            override_look_at: ExpressionOverride::None,
+            override_mouth: ExpressionOverride::None,
+            morph_targets: vec![MorphTargetWeight { target: 1, weight: 1.0 }],
+            material_colors: Vec::new(),
+            texture_transforms: Vec::new(),
+        }],
+        ..CharacterRig::default()
+    };
+    let rig = rig.to_cooked().expect("cooked");
+    let face = sapphire_anim::FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None);
+    let player = driver_of(&table, &program).with_face(face).with_right_hand(1);
+    let (mut scene, mut sim, cast) =
+        fighting_on(player, driver_of(&table, &program), crate::arena::FIGHT_SCENARIO);
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    scene.follow_simulation(&sim, &cast);
+    scene.animate_fighters(&table, &table, 1.0);
+
+    let (id, character) = (instance_id(scene.character()), scene.character());
+    // One frame posed: the pose's own weights, and the drawn ones.
+    let posed = |scene: &mut Staged| {
+        scene.animate_fighters(&table, &table, 1.0);
+        let pose =
+            scene.world().get::<GraphDriver>(character).expect("playing").player.pose().weights().to_vec();
+        let weights = drawn(scene, 1.0, id).weights.expect("a face");
+        scene.end_frame();
+        (pose, weights)
+    };
+
+    scene.show.hold_player_face(Some((Name::new("happy"), 1.0)));
+    assert!(matches!(scene.show.held_face, HeldFace::Hold(_)));
+    let (_, weights) = posed(&mut scene);
+    assert_eq!(weights[1], 1.0, "held at once: {weights:?}");
+    assert!(matches!(scene.show.held_face, HeldFace::Hold(_)), "and still held");
+
+    scene.show.hold_player_face(None);
+    assert!(matches!(scene.show.held_face, HeldFace::Release));
+    let (pose, weights) = posed(&mut scene);
+    assert_eq!(weights[1], pose[1], "the pose's own face at once: {weights:?}");
+    assert!(matches!(scene.show.held_face, HeldFace::None), "the release ends with the frame that let go");
+    scene.show.hold_player_face(None);
+    assert!(matches!(scene.show.held_face, HeldFace::None), "nothing held, nothing to let go");
+
+    let head = scene.show.player_head(1.0).expect("a head");
+    let feet = scene.show.player_feet(1.0).expect("feet");
+    assert!((head - feet - Vec3::Y * PLAYER_EYES).length() < 1e-5, "{head} over {feet}");
+}
+
 /// The player's effect settings reach the world's own effects as they do combat's (M6 N9): the fight filters the
 /// whole frame once the world's are appended (`SceneShow::filter_effects`), so with distortion and decals off a
 /// world effect's bend and mark draw nothing, and with them on they draw as the world wrote them.

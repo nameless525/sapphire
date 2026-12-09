@@ -38,6 +38,33 @@ pub(crate) fn timeline_order(generation: u32, cue: FaceCue) -> FaceOrder {
     }
 }
 
+/// Photo mode's hold on the player's face (M6 W18): over every other order while it holds, then let go once.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum HeldFace {
+    #[default]
+    None,
+    Hold(FaceOrder),
+    /// Let go on the next frame the face is driven: what's under it shows at once, with no blend, since photo
+    /// mode stands in a pause, where a face's time doesn't move.
+    Release,
+}
+
+/// [`drive`] with photo mode's `held` over `order`: a hold shows at once, and a release puts back `order`, or the
+/// rest, at once.
+pub(crate) fn drive_held(face: &mut FaceLayer, dt: f32, held: HeldFace, order: Option<FaceOrder>) {
+    match held {
+        HeldFace::None => drive(face, dt, order),
+        HeldFace::Hold(held) => drive(face, dt, Some(held)),
+        HeldFace::Release => {
+            face.advance(dt);
+            match order {
+                Some(order) => face.show(FaceOrder { blend: 0.0, ..order }),
+                None => face.hand_back(0.0),
+            }
+        }
+    }
+}
+
 /// Moves `face` on by `dt` real seconds and asks it for `order`, or back to rest with none.
 pub(crate) fn drive(face: &mut FaceLayer, dt: f32, order: Option<FaceOrder>) {
     face.advance(dt);
@@ -122,6 +149,62 @@ mod tests {
             weight: 1.0,
             blend: 0.2,
         }
+    }
+
+    #[test]
+    fn photo_modes_face_shows_and_lets_go_at_once_in_a_pause() {
+        use sapphire_assets::rig::{
+            CharacterRig, Expression, ExpressionOverride, ExpressionPreset, MorphTargetWeight,
+        };
+        let expression = |name: &str, preset, target| Expression {
+            name: name.to_owned(),
+            preset: Some(preset),
+            binary: false,
+            override_blink: ExpressionOverride::None,
+            override_look_at: ExpressionOverride::None,
+            override_mouth: ExpressionOverride::None,
+            morph_targets: vec![MorphTargetWeight { target, weight: 1.0 }],
+            material_colors: Vec::new(),
+            texture_transforms: Vec::new(),
+        };
+        let rig = CharacterRig {
+            morph_target_count: 2,
+            expressions: vec![
+                expression("happy", ExpressionPreset::Happy, 0),
+                expression("surprised", ExpressionPreset::Surprised, 1),
+            ],
+            ..CharacterRig::default()
+        };
+        let rig = rig.to_cooked().expect("cooked");
+        let mut face = FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None).expect("a face");
+        let held = |name: &str| FaceOrder {
+            key: 1 << 61 | (Name::new(name).as_u64() >> 3),
+            expression: Name::new(name),
+            weight: 1.0,
+            blend: 0.0,
+            since: 0.0,
+        };
+        let line = FaceOrder { key: FROM_DIALOGUE | 7, blend: 0.2, ..held("surprised") };
+        let weight = |face: &FaceLayer, shown: ExpressionPreset| face.weights()[shown as usize];
+        // The fight paused: no face's time moves (`face_dt` is 0) all the while.
+        drive_held(&mut face, 0.0, HeldFace::Hold(held("happy")), None);
+        assert_eq!(weight(&face, ExpressionPreset::Happy), 1.0, "held at once");
+        // Stepped round to "her own": the rest, at once.
+        drive_held(&mut face, 0.0, HeldFace::Release, None);
+        assert!(face.weights().iter().all(|&weight| weight == 0.0), "her own face, the next frame");
+        drive_held(&mut face, 0.0, HeldFace::None, None);
+        assert!(face.weights().iter().all(|&weight| weight == 0.0), "and it stays");
+        // Held over a line's face, then left: the line's, at once, though the line blends.
+        drive_held(&mut face, 0.0, HeldFace::Hold(held("happy")), Some(line));
+        assert_eq!(weight(&face, ExpressionPreset::Happy), 1.0);
+        drive_held(&mut face, 0.0, HeldFace::Release, Some(line));
+        assert_eq!(
+            (weight(&face, ExpressionPreset::Happy), weight(&face, ExpressionPreset::Surprised)),
+            (0.0, 1.0),
+            "the line's face"
+        );
+        drive_held(&mut face, 0.0, HeldFace::None, Some(line));
+        assert_eq!(weight(&face, ExpressionPreset::Surprised), 1.0);
     }
 
     #[test]

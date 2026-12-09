@@ -17,8 +17,8 @@ use crate::dialogue::DialogueRunner;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use sapphire_anim::Skeleton;
 use sapphire_anim::ragdoll::CookedRagdoll;
+use sapphire_anim::{FaceOrder, Skeleton};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::{AssetId, Handle};
 #[cfg(feature = "dev")]
@@ -584,6 +584,8 @@ pub struct FightShow {
     timeline_generation: u32,
     /// The faces the open conversation's lines have set (M5 C5).
     dialogue_faces: DialogueFaces,
+    /// The expression photo mode holds on the player's face over every other (M6 W18).
+    held_face: crate::faces::HeldFace,
     /// What the audio said this frame: a conversation's voice and its mouth (M5 C6).
     said: Option<Said>,
     /// How much of the screen effects shows, as the player's flashes and camera motion say (M4 A2).
@@ -1828,6 +1830,42 @@ impl FightShow {
 
     pub fn arena_mut(&mut self) -> Option<&mut ArenaActors> {
         self.arena.as_deref_mut()
+    }
+
+    /// Where the player's head is, `alpha` of the way between the last two steps: what photo mode's camera turns
+    /// round (M6 W18). `None` with no arena.
+    #[must_use]
+    pub fn player_head(&self, alpha: f32) -> Option<Vec3> {
+        let arena = self.arena.as_deref()?;
+        (arena.fighter_count() > 0).then(|| arena.head(0, alpha))
+    }
+
+    /// Where the player's feet are, this frame, at `alpha`: her drawn root, under [`Self::player_head`]. What
+    /// photo mode keeps its camera over (M6 W18).
+    #[must_use]
+    pub fn player_feet(&self, alpha: f32) -> Option<Vec3> {
+        let arena = self.arena.as_deref()?;
+        (arena.fighter_count() > 0).then(|| arena.drawn(0, alpha).w_axis.truncate())
+    }
+
+    /// Holds `expression` at `weight` on the player's face, at once, over a timeline's face and a conversation's,
+    /// or lets them through again with `None`, at once too (photo mode stands in a pause, where faces don't
+    /// blend): photo mode's (M6 W18). Presentation alone: a face is never the simulation's.
+    pub fn hold_player_face(&mut self, expression: Option<(sapphire_core::Name, f32)>) {
+        // Its own key, past those of timelines and conversations, so a new expression starts a new blend.
+        const HELD: u64 = 1 << 61;
+        use crate::faces::HeldFace;
+        self.held_face = match expression {
+            Some((expression, weight)) => HeldFace::Hold(FaceOrder {
+                key: HELD | (expression.as_u64() >> 3),
+                expression,
+                weight,
+                blend: 0.0,
+                since: 0.0,
+            }),
+            None if matches!(self.held_face, HeldFace::None) => HeldFace::None,
+            None => HeldFace::Release,
+        };
     }
 
     /// Where the head is, this frame, of the fighter a timeline's `role` names (M6 T16b): what a camera key's focus on

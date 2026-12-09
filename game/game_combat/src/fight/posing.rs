@@ -143,6 +143,7 @@ impl FightShow {
             timeline,
             timeline_generation,
             dialogue_faces,
+            held_face,
             held_ticks,
             assets,
             fixed_fighters,
@@ -267,7 +268,15 @@ impl FightShow {
                 let said = || {
                     dialogue_faces.held().find(|&(role, _)| names(arena, role, index)).map(|(_, order)| order)
                 };
-                faces::drive(face, face_dt, order.or_else(said));
+                // Photo mode's expression over both, on the player alone (M6 W18).
+                if index == 0 {
+                    faces::drive_held(face, face_dt, *held_face, order.or_else(said));
+                    if matches!(held_face, faces::HeldFace::Release) {
+                        *held_face = faces::HeldFace::None;
+                    }
+                } else {
+                    faces::drive(face, face_dt, order.or_else(said));
+                }
                 // The voiced line's role's mouth (M5 C6); every other's shut.
                 let speaking = mouth.filter(|&(role, _)| names(arena, role, index));
                 face.set_mouth(speaking.map_or(Mouth::CLOSED, |(_, mouth)| mouth));

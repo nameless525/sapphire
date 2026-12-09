@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: dbf63269edc2286d (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 362057902a03c619 (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: ee4c9bd0c12043a9 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: f4cbc658f2f003f5 (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # reported in counts.txt, not held (the order cells arrive in is timing):
@@ -77,7 +77,10 @@ desktop-high-dusk | field plants at level 1 | not exercised
 desktop-high-dusk | field plants at level 2 | not exercised
 desktop-high-dusk | field plants at level 3 | not exercised
 desktop-high-dusk | flat upscale groups | not exercised
+desktop-high-dusk | fog volumes drawn | not exercised
+desktop-high-dusk | fog volumes in the zone | not exercised
 desktop-high-dusk | frame thread loads | not exercised
+desktop-high-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 desktop-high-dusk | frames waiting on a pipeline | not exercised
 desktop-high-dusk | frames with effects tested | not exercised
 desktop-high-dusk | frames with every effect culled | not exercised
@@ -186,6 +189,7 @@ desktop-high-dusk | skinned instances above level 0 | p50 12 p95 31 worst 36 tot
 desktop-high-dusk | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 63
 desktop-high-dusk | skinned vertices | p50 45769 p95 123773 worst 209152 total 28352072
 desktop-high-dusk | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 93307
+desktop-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
 desktop-high-dusk | spot draws | not exercised
 desktop-high-dusk | spot load bytes | not exercised
 desktop-high-dusk | spot tiles cached | not exercised
@@ -203,6 +207,8 @@ desktop-high-dusk | stateless particles | not exercised
 desktop-high-dusk | stateless particles left out | not exercised
 desktop-high-dusk | stateless written | not exercised
 desktop-high-dusk | stepped sprites | not exercised
+desktop-high-dusk | storm cells | not exercised
+desktop-high-dusk | storm deck | not exercised
 desktop-high-dusk | streamed texture bytes | p50 49350570 p95 49350570 worst 49350570 total 26254503240
 desktop-high-dusk | streamed texture pool | not exercised
 desktop-high-dusk | temporal draws | not exercised
@@ -248,6 +254,9 @@ desktop-high-dusk | water twin evaluations | not exercised
 desktop-high-dusk | water underside draws | not exercised
 desktop-high-dusk | water waves | not exercised
 desktop-high-dusk | wet characters | not exercised
+desktop-high-dusk | wet ring layers | not exercised
+desktop-high-dusk | wet shelter | not exercised
+desktop-high-dusk | wet streaks | not exercised
 desktop-high-dusk | world effects | not exercised
 desktop-high-dusk | world effects resident | not exercised
 desktop-high-dusk | world effects spawned | not exercised
@@ -319,7 +328,10 @@ desktop-high-night | field plants at level 1 | not exercised
 desktop-high-night | field plants at level 2 | not exercised
 desktop-high-night | field plants at level 3 | not exercised
 desktop-high-night | flat upscale groups | not exercised
+desktop-high-night | fog volumes drawn | not exercised
+desktop-high-night | fog volumes in the zone | not exercised
 desktop-high-night | frame thread loads | not exercised
+desktop-high-night | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 desktop-high-night | frames waiting on a pipeline | not exercised
 desktop-high-night | frames with effects tested | not exercised
 desktop-high-night | frames with every effect culled | not exercised
@@ -428,6 +440,7 @@ desktop-high-night | skinned instances above level 0 | p50 12 p95 31 worst 36 to
 desktop-high-night | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 62
 desktop-high-night | skinned vertices | p50 45769 p95 123773 worst 209152 total 28352072
 desktop-high-night | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 90238
+desktop-high-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
 desktop-high-night | spot draws | not exercised
 desktop-high-night | spot load bytes | not exercised
 desktop-high-night | spot tiles cached | not exercised
@@ -445,6 +458,8 @@ desktop-high-night | stateless particles | not exercised
 desktop-high-night | stateless particles left out | not exercised
 desktop-high-night | stateless written | not exercised
 desktop-high-night | stepped sprites | not exercised
+desktop-high-night | storm cells | not exercised
+desktop-high-night | storm deck | not exercised
 desktop-high-night | streamed texture bytes | p50 49350570 p95 49350570 worst 49350570 total 26254503240
 desktop-high-night | streamed texture pool | not exercised
 desktop-high-night | temporal draws | not exercised
@@ -490,6 +505,9 @@ desktop-high-night | water twin evaluations | not exercised
 desktop-high-night | water underside draws | not exercised
 desktop-high-night | water waves | not exercised
 desktop-high-night | wet characters | not exercised
+desktop-high-night | wet ring layers | not exercised
+desktop-high-night | wet shelter | not exercised
+desktop-high-night | wet streaks | not exercised
 desktop-high-night | world effects | not exercised
 desktop-high-night | world effects resident | not exercised
 desktop-high-night | world effects spawned | not exercised
@@ -561,7 +579,10 @@ desktop-low-dusk | field plants at level 1 | not exercised
 desktop-low-dusk | field plants at level 2 | not exercised
 desktop-low-dusk | field plants at level 3 | not exercised
 desktop-low-dusk | flat upscale groups | not exercised
+desktop-low-dusk | fog volumes drawn | not exercised
+desktop-low-dusk | fog volumes in the zone | not exercised
 desktop-low-dusk | frame thread loads | not exercised
+desktop-low-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 desktop-low-dusk | frames waiting on a pipeline | not exercised
 desktop-low-dusk | frames with effects tested | not exercised
 desktop-low-dusk | frames with every effect culled | not exercised
@@ -670,6 +691,7 @@ desktop-low-dusk | skinned instances above level 0 | p50 14 p95 33 worst 36 tota
 desktop-low-dusk | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 62
 desktop-low-dusk | skinned vertices | p50 54311 p95 129731 worst 187004 total 30269775
 desktop-low-dusk | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 94216
+desktop-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
 desktop-low-dusk | spot draws | not exercised
 desktop-low-dusk | spot load bytes | not exercised
 desktop-low-dusk | spot tiles cached | not exercised
@@ -687,6 +709,8 @@ desktop-low-dusk | stateless particles | not exercised
 desktop-low-dusk | stateless particles left out | not exercised
 desktop-low-dusk | stateless written | not exercised
 desktop-low-dusk | stepped sprites | not exercised
+desktop-low-dusk | storm cells | not exercised
+desktop-low-dusk | storm deck | not exercised
 desktop-low-dusk | streamed texture bytes | p50 49350570 p95 49350570 worst 49350570 total 26254503240
 desktop-low-dusk | streamed texture pool | not exercised
 desktop-low-dusk | temporal draws | not exercised
@@ -732,6 +756,9 @@ desktop-low-dusk | water twin evaluations | not exercised
 desktop-low-dusk | water underside draws | not exercised
 desktop-low-dusk | water waves | not exercised
 desktop-low-dusk | wet characters | not exercised
+desktop-low-dusk | wet ring layers | not exercised
+desktop-low-dusk | wet shelter | not exercised
+desktop-low-dusk | wet streaks | not exercised
 desktop-low-dusk | world effects | not exercised
 desktop-low-dusk | world effects resident | not exercised
 desktop-low-dusk | world effects spawned | not exercised
@@ -803,7 +830,10 @@ desktop-low-night | field plants at level 1 | not exercised
 desktop-low-night | field plants at level 2 | not exercised
 desktop-low-night | field plants at level 3 | not exercised
 desktop-low-night | flat upscale groups | not exercised
+desktop-low-night | fog volumes drawn | not exercised
+desktop-low-night | fog volumes in the zone | not exercised
 desktop-low-night | frame thread loads | not exercised
+desktop-low-night | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 desktop-low-night | frames waiting on a pipeline | not exercised
 desktop-low-night | frames with effects tested | not exercised
 desktop-low-night | frames with every effect culled | not exercised
@@ -912,6 +942,7 @@ desktop-low-night | skinned instances above level 0 | p50 14 p95 33 worst 36 tot
 desktop-low-night | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 61
 desktop-low-night | skinned vertices | p50 54311 p95 129731 worst 187004 total 30269775
 desktop-low-night | skinned vertices that held still | p50 0 p95 1264 worst 6138 total 91147
+desktop-low-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
 desktop-low-night | spot draws | not exercised
 desktop-low-night | spot load bytes | not exercised
 desktop-low-night | spot tiles cached | not exercised
@@ -929,6 +960,8 @@ desktop-low-night | stateless particles | not exercised
 desktop-low-night | stateless particles left out | not exercised
 desktop-low-night | stateless written | not exercised
 desktop-low-night | stepped sprites | not exercised
+desktop-low-night | storm cells | not exercised
+desktop-low-night | storm deck | not exercised
 desktop-low-night | streamed texture bytes | p50 49350570 p95 49350570 worst 49350570 total 26254503240
 desktop-low-night | streamed texture pool | not exercised
 desktop-low-night | temporal draws | not exercised
@@ -974,6 +1007,9 @@ desktop-low-night | water twin evaluations | not exercised
 desktop-low-night | water underside draws | not exercised
 desktop-low-night | water waves | not exercised
 desktop-low-night | wet characters | not exercised
+desktop-low-night | wet ring layers | not exercised
+desktop-low-night | wet shelter | not exercised
+desktop-low-night | wet streaks | not exercised
 desktop-low-night | world effects | not exercised
 desktop-low-night | world effects resident | not exercised
 desktop-low-night | world effects spawned | not exercised
@@ -1045,7 +1081,10 @@ mobile-high-dusk | field plants at level 1 | not exercised
 mobile-high-dusk | field plants at level 2 | not exercised
 mobile-high-dusk | field plants at level 3 | not exercised
 mobile-high-dusk | flat upscale groups | not exercised
+mobile-high-dusk | fog volumes drawn | not exercised
+mobile-high-dusk | fog volumes in the zone | not exercised
 mobile-high-dusk | frame thread loads | not exercised
+mobile-high-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 mobile-high-dusk | frames waiting on a pipeline | not exercised
 mobile-high-dusk | frames with effects tested | not exercised
 mobile-high-dusk | frames with every effect culled | not exercised
@@ -1154,6 +1193,7 @@ mobile-high-dusk | skinned instances above level 0 | not exercised
 mobile-high-dusk | skinned instances with vertices that held still | p50 0 p95 0 worst 2 total 22
 mobile-high-dusk | skinned vertices | p50 19197 p95 62305 worst 124610 total 13747574
 mobile-high-dusk | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32269
+mobile-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
 mobile-high-dusk | spot draws | not exercised
 mobile-high-dusk | spot load bytes | not exercised
 mobile-high-dusk | spot tiles cached | not exercised
@@ -1171,6 +1211,8 @@ mobile-high-dusk | stateless particles | not exercised
 mobile-high-dusk | stateless particles left out | not exercised
 mobile-high-dusk | stateless written | not exercised
 mobile-high-dusk | stepped sprites | not exercised
+mobile-high-dusk | storm cells | not exercised
+mobile-high-dusk | storm deck | not exercised
 mobile-high-dusk | streamed texture bytes | p50 28029525 p95 28029525 worst 28029525 total 14911707300
 mobile-high-dusk | streamed texture pool | not exercised
 mobile-high-dusk | temporal draws | not exercised
@@ -1216,6 +1258,9 @@ mobile-high-dusk | water twin evaluations | not exercised
 mobile-high-dusk | water underside draws | not exercised
 mobile-high-dusk | water waves | not exercised
 mobile-high-dusk | wet characters | not exercised
+mobile-high-dusk | wet ring layers | not exercised
+mobile-high-dusk | wet shelter | not exercised
+mobile-high-dusk | wet streaks | not exercised
 mobile-high-dusk | world effects | not exercised
 mobile-high-dusk | world effects resident | not exercised
 mobile-high-dusk | world effects spawned | not exercised
@@ -1287,7 +1332,10 @@ mobile-high-night | field plants at level 1 | not exercised
 mobile-high-night | field plants at level 2 | not exercised
 mobile-high-night | field plants at level 3 | not exercised
 mobile-high-night | flat upscale groups | not exercised
+mobile-high-night | fog volumes drawn | not exercised
+mobile-high-night | fog volumes in the zone | not exercised
 mobile-high-night | frame thread loads | not exercised
+mobile-high-night | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 mobile-high-night | frames waiting on a pipeline | not exercised
 mobile-high-night | frames with effects tested | not exercised
 mobile-high-night | frames with every effect culled | not exercised
@@ -1396,6 +1444,7 @@ mobile-high-night | skinned instances above level 0 | not exercised
 mobile-high-night | skinned instances with vertices that held still | p50 0 p95 0 worst 2 total 22
 mobile-high-night | skinned vertices | p50 19197 p95 62305 worst 124610 total 13747574
 mobile-high-night | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32269
+mobile-high-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
 mobile-high-night | spot draws | not exercised
 mobile-high-night | spot load bytes | not exercised
 mobile-high-night | spot tiles cached | not exercised
@@ -1413,6 +1462,8 @@ mobile-high-night | stateless particles | not exercised
 mobile-high-night | stateless particles left out | not exercised
 mobile-high-night | stateless written | not exercised
 mobile-high-night | stepped sprites | not exercised
+mobile-high-night | storm cells | not exercised
+mobile-high-night | storm deck | not exercised
 mobile-high-night | streamed texture bytes | p50 28029525 p95 28029525 worst 28029525 total 14911707300
 mobile-high-night | streamed texture pool | not exercised
 mobile-high-night | temporal draws | not exercised
@@ -1458,6 +1509,9 @@ mobile-high-night | water twin evaluations | not exercised
 mobile-high-night | water underside draws | not exercised
 mobile-high-night | water waves | not exercised
 mobile-high-night | wet characters | not exercised
+mobile-high-night | wet ring layers | not exercised
+mobile-high-night | wet shelter | not exercised
+mobile-high-night | wet streaks | not exercised
 mobile-high-night | world effects | not exercised
 mobile-high-night | world effects resident | not exercised
 mobile-high-night | world effects spawned | not exercised
@@ -1529,7 +1583,10 @@ mobile-low-dusk | field plants at level 1 | not exercised
 mobile-low-dusk | field plants at level 2 | not exercised
 mobile-low-dusk | field plants at level 3 | not exercised
 mobile-low-dusk | flat upscale groups | not exercised
+mobile-low-dusk | fog volumes drawn | not exercised
+mobile-low-dusk | fog volumes in the zone | not exercised
 mobile-low-dusk | frame thread loads | not exercised
+mobile-low-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 mobile-low-dusk | frames waiting on a pipeline | not exercised
 mobile-low-dusk | frames with effects tested | not exercised
 mobile-low-dusk | frames with every effect culled | not exercised
@@ -1638,6 +1695,7 @@ mobile-low-dusk | skinned instances above level 0 | not exercised
 mobile-low-dusk | skinned instances with vertices that held still | p50 0 p95 0 worst 2 total 22
 mobile-low-dusk | skinned vertices | p50 22293 p95 62305 worst 124610 total 13876880
 mobile-low-dusk | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32440
+mobile-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 5852
 mobile-low-dusk | spot draws | not exercised
 mobile-low-dusk | spot load bytes | not exercised
 mobile-low-dusk | spot tiles cached | not exercised
@@ -1655,6 +1713,8 @@ mobile-low-dusk | stateless particles | not exercised
 mobile-low-dusk | stateless particles left out | not exercised
 mobile-low-dusk | stateless written | not exercised
 mobile-low-dusk | stepped sprites | not exercised
+mobile-low-dusk | storm cells | not exercised
+mobile-low-dusk | storm deck | not exercised
 mobile-low-dusk | streamed texture bytes | p50 28029525 p95 28029525 worst 28029525 total 14911707300
 mobile-low-dusk | streamed texture pool | not exercised
 mobile-low-dusk | temporal draws | not exercised
@@ -1700,6 +1760,9 @@ mobile-low-dusk | water twin evaluations | not exercised
 mobile-low-dusk | water underside draws | not exercised
 mobile-low-dusk | water waves | not exercised
 mobile-low-dusk | wet characters | not exercised
+mobile-low-dusk | wet ring layers | not exercised
+mobile-low-dusk | wet shelter | not exercised
+mobile-low-dusk | wet streaks | not exercised
 mobile-low-dusk | world effects | not exercised
 mobile-low-dusk | world effects resident | not exercised
 mobile-low-dusk | world effects spawned | not exercised
@@ -1771,7 +1834,10 @@ mobile-low-night | field plants at level 1 | not exercised
 mobile-low-night | field plants at level 2 | not exercised
 mobile-low-night | field plants at level 3 | not exercised
 mobile-low-night | flat upscale groups | not exercised
+mobile-low-night | fog volumes drawn | not exercised
+mobile-low-night | fog volumes in the zone | not exercised
 mobile-low-night | frame thread loads | not exercised
+mobile-low-night | frame uniform bytes | p50 864 p95 864 worst 864 total 459648
 mobile-low-night | frames waiting on a pipeline | not exercised
 mobile-low-night | frames with effects tested | not exercised
 mobile-low-night | frames with every effect culled | not exercised
@@ -1880,6 +1946,7 @@ mobile-low-night | skinned instances above level 0 | not exercised
 mobile-low-night | skinned instances with vertices that held still | p50 0 p95 0 worst 2 total 22
 mobile-low-night | skinned vertices | p50 22293 p95 62305 worst 124610 total 13876880
 mobile-low-night | skinned vertices that held still | p50 0 p95 0 worst 6138 total 32440
+mobile-low-night | sky pipelines | p50 11 p95 11 worst 11 total 5852
 mobile-low-night | spot draws | not exercised
 mobile-low-night | spot load bytes | not exercised
 mobile-low-night | spot tiles cached | not exercised
@@ -1897,6 +1964,8 @@ mobile-low-night | stateless particles | not exercised
 mobile-low-night | stateless particles left out | not exercised
 mobile-low-night | stateless written | not exercised
 mobile-low-night | stepped sprites | not exercised
+mobile-low-night | storm cells | not exercised
+mobile-low-night | storm deck | not exercised
 mobile-low-night | streamed texture bytes | p50 28029525 p95 28029525 worst 28029525 total 14911707300
 mobile-low-night | streamed texture pool | not exercised
 mobile-low-night | temporal draws | not exercised
@@ -1942,6 +2011,9 @@ mobile-low-night | water twin evaluations | not exercised
 mobile-low-night | water underside draws | not exercised
 mobile-low-night | water waves | not exercised
 mobile-low-night | wet characters | not exercised
+mobile-low-night | wet ring layers | not exercised
+mobile-low-night | wet shelter | not exercised
+mobile-low-night | wet streaks | not exercised
 mobile-low-night | world effects | not exercised
 mobile-low-night | world effects resident | not exercised
 mobile-low-night | world effects spawned | not exercised
@@ -2013,7 +2085,10 @@ nature-desktop-high-dusk | field plants at level 1 | not exercised
 nature-desktop-high-dusk | field plants at level 2 | not exercised
 nature-desktop-high-dusk | field plants at level 3 | not exercised
 nature-desktop-high-dusk | flat upscale groups | not exercised
+nature-desktop-high-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5740
+nature-desktop-high-dusk | fog volumes in the zone | p50 10 p95 10 worst 10 total 11400
 nature-desktop-high-dusk | frame thread loads | not exercised
+nature-desktop-high-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 984960
 nature-desktop-high-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-high-dusk | frames with effects tested | not exercised
 nature-desktop-high-dusk | frames with every effect culled | not exercised
@@ -2057,7 +2132,7 @@ nature-desktop-high-dusk | moving shadow casters | not exercised
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-high-dusk | pipelines built on first use | not exercised
 nature-desktop-high-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-high-dusk | pipelines prewarmed | p50 101 p95 101 worst 101 total 101
+nature-desktop-high-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-desktop-high-dusk | pipelines rebuilt | not exercised
 nature-desktop-high-dusk | pipelines set | p50 26 p95 29 worst 30 total 30632
 nature-desktop-high-dusk | poses evaluated | not exercised
@@ -2122,6 +2197,7 @@ nature-desktop-high-dusk | skinned instances above level 0 | not exercised
 nature-desktop-high-dusk | skinned instances with vertices that held still | not exercised
 nature-desktop-high-dusk | skinned vertices | not exercised
 nature-desktop-high-dusk | skinned vertices that held still | not exercised
+nature-desktop-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 12540
 nature-desktop-high-dusk | spot draws | not exercised
 nature-desktop-high-dusk | spot load bytes | not exercised
 nature-desktop-high-dusk | spot tiles cached | not exercised
@@ -2139,6 +2215,8 @@ nature-desktop-high-dusk | stateless particles | not exercised
 nature-desktop-high-dusk | stateless particles left out | not exercised
 nature-desktop-high-dusk | stateless written | not exercised
 nature-desktop-high-dusk | stepped sprites | not exercised
+nature-desktop-high-dusk | storm cells | not exercised
+nature-desktop-high-dusk | storm deck | not exercised
 nature-desktop-high-dusk | streamed texture bytes | p50 47078442 p95 47078442 worst 47078442 total 53669423880
 nature-desktop-high-dusk | streamed texture pool | not exercised
 nature-desktop-high-dusk | temporal draws | p50 1 p95 1 worst 1 total 1140
@@ -2183,7 +2261,10 @@ nature-desktop-high-dusk | water info bytes | p50 308060 p95 308060 worst 308060
 nature-desktop-high-dusk | water twin evaluations | not exercised
 nature-desktop-high-dusk | water underside draws | not exercised
 nature-desktop-high-dusk | water waves | p50 4 p95 4 worst 4 total 3544
-nature-desktop-high-dusk | wet characters | not exercised
+nature-desktop-high-dusk | wet characters | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | wet ring layers | p50 3 p95 3 worst 3 total 3420
+nature-desktop-high-dusk | wet shelter | p50 1 p95 1 worst 1 total 1140
+nature-desktop-high-dusk | wet streaks | p50 1 p95 1 worst 1 total 1140
 nature-desktop-high-dusk | world effects | not exercised
 nature-desktop-high-dusk | world effects resident | not exercised
 nature-desktop-high-dusk | world effects spawned | not exercised
@@ -2255,7 +2336,10 @@ nature-desktop-low-dusk | field plants at level 1 | not exercised
 nature-desktop-low-dusk | field plants at level 2 | not exercised
 nature-desktop-low-dusk | field plants at level 3 | not exercised
 nature-desktop-low-dusk | flat upscale groups | not exercised
+nature-desktop-low-dusk | fog volumes drawn | p50 6 p95 7 worst 8 total 5740
+nature-desktop-low-dusk | fog volumes in the zone | p50 10 p95 10 worst 10 total 11400
 nature-desktop-low-dusk | frame thread loads | not exercised
+nature-desktop-low-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 984960
 nature-desktop-low-dusk | frames waiting on a pipeline | not exercised
 nature-desktop-low-dusk | frames with effects tested | not exercised
 nature-desktop-low-dusk | frames with every effect culled | not exercised
@@ -2299,7 +2383,7 @@ nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-desktop-low-dusk | pipelines built on first use | not exercised
 nature-desktop-low-dusk | pipelines built on the frame's thread | not exercised
-nature-desktop-low-dusk | pipelines prewarmed | p50 101 p95 101 worst 101 total 101
+nature-desktop-low-dusk | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 nature-desktop-low-dusk | pipelines rebuilt | not exercised
 nature-desktop-low-dusk | pipelines set | p50 27 p95 30 worst 30 total 30703
 nature-desktop-low-dusk | poses evaluated | not exercised
@@ -2364,6 +2448,7 @@ nature-desktop-low-dusk | skinned instances above level 0 | not exercised
 nature-desktop-low-dusk | skinned instances with vertices that held still | not exercised
 nature-desktop-low-dusk | skinned vertices | not exercised
 nature-desktop-low-dusk | skinned vertices that held still | not exercised
+nature-desktop-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 12540
 nature-desktop-low-dusk | spot draws | not exercised
 nature-desktop-low-dusk | spot load bytes | not exercised
 nature-desktop-low-dusk | spot tiles cached | not exercised
@@ -2381,6 +2466,8 @@ nature-desktop-low-dusk | stateless particles | not exercised
 nature-desktop-low-dusk | stateless particles left out | not exercised
 nature-desktop-low-dusk | stateless written | not exercised
 nature-desktop-low-dusk | stepped sprites | not exercised
+nature-desktop-low-dusk | storm cells | not exercised
+nature-desktop-low-dusk | storm deck | not exercised
 nature-desktop-low-dusk | streamed texture bytes | p50 47078442 p95 47078442 worst 47078442 total 53669423880
 nature-desktop-low-dusk | streamed texture pool | not exercised
 nature-desktop-low-dusk | temporal draws | p50 1 p95 1 worst 1 total 1140
@@ -2425,7 +2512,10 @@ nature-desktop-low-dusk | water info bytes | p50 308060 p95 308060 worst 308060 
 nature-desktop-low-dusk | water twin evaluations | not exercised
 nature-desktop-low-dusk | water underside draws | not exercised
 nature-desktop-low-dusk | water waves | p50 4 p95 4 worst 4 total 3544
-nature-desktop-low-dusk | wet characters | not exercised
+nature-desktop-low-dusk | wet characters | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | wet ring layers | p50 3 p95 3 worst 3 total 3420
+nature-desktop-low-dusk | wet shelter | p50 1 p95 1 worst 1 total 1140
+nature-desktop-low-dusk | wet streaks | p50 1 p95 1 worst 1 total 1140
 nature-desktop-low-dusk | world effects | not exercised
 nature-desktop-low-dusk | world effects resident | not exercised
 nature-desktop-low-dusk | world effects spawned | not exercised
@@ -2497,7 +2587,10 @@ nature-mobile-high-dusk | field plants at level 1 | not exercised
 nature-mobile-high-dusk | field plants at level 2 | not exercised
 nature-mobile-high-dusk | field plants at level 3 | not exercised
 nature-mobile-high-dusk | flat upscale groups | not exercised
+nature-mobile-high-dusk | fog volumes drawn | p50 6 p95 6 worst 6 total 5310
+nature-mobile-high-dusk | fog volumes in the zone | p50 10 p95 10 worst 10 total 11400
 nature-mobile-high-dusk | frame thread loads | not exercised
+nature-mobile-high-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 984960
 nature-mobile-high-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-high-dusk | frames with effects tested | not exercised
 nature-mobile-high-dusk | frames with every effect culled | not exercised
@@ -2541,7 +2634,7 @@ nature-mobile-high-dusk | moving shadow casters | not exercised
 nature-mobile-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
 nature-mobile-high-dusk | pipelines built on first use | not exercised
 nature-mobile-high-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-high-dusk | pipelines prewarmed | p50 98 p95 98 worst 98 total 98
+nature-mobile-high-dusk | pipelines prewarmed | p50 133 p95 133 worst 133 total 133
 nature-mobile-high-dusk | pipelines rebuilt | not exercised
 nature-mobile-high-dusk | pipelines set | p50 23 p95 25 worst 25 total 26532
 nature-mobile-high-dusk | poses evaluated | not exercised
@@ -2606,6 +2699,7 @@ nature-mobile-high-dusk | skinned instances above level 0 | not exercised
 nature-mobile-high-dusk | skinned instances with vertices that held still | not exercised
 nature-mobile-high-dusk | skinned vertices | not exercised
 nature-mobile-high-dusk | skinned vertices that held still | not exercised
+nature-mobile-high-dusk | sky pipelines | p50 11 p95 11 worst 11 total 12540
 nature-mobile-high-dusk | spot draws | not exercised
 nature-mobile-high-dusk | spot load bytes | not exercised
 nature-mobile-high-dusk | spot tiles cached | not exercised
@@ -2623,6 +2717,8 @@ nature-mobile-high-dusk | stateless particles | not exercised
 nature-mobile-high-dusk | stateless particles left out | not exercised
 nature-mobile-high-dusk | stateless written | not exercised
 nature-mobile-high-dusk | stepped sprites | not exercised
+nature-mobile-high-dusk | storm cells | not exercised
+nature-mobile-high-dusk | storm deck | not exercised
 nature-mobile-high-dusk | streamed texture bytes | p50 25232949 p95 25232949 worst 25232949 total 28765561860
 nature-mobile-high-dusk | streamed texture pool | not exercised
 nature-mobile-high-dusk | temporal draws | not exercised
@@ -2667,7 +2763,10 @@ nature-mobile-high-dusk | water info bytes | p50 244924 p95 244924 worst 244924 
 nature-mobile-high-dusk | water twin evaluations | not exercised
 nature-mobile-high-dusk | water underside draws | not exercised
 nature-mobile-high-dusk | water waves | p50 4 p95 4 worst 4 total 3544
-nature-mobile-high-dusk | wet characters | not exercised
+nature-mobile-high-dusk | wet characters | p50 1 p95 1 worst 1 total 1140
+nature-mobile-high-dusk | wet ring layers | p50 2 p95 2 worst 2 total 2280
+nature-mobile-high-dusk | wet shelter | p50 1 p95 1 worst 1 total 1140
+nature-mobile-high-dusk | wet streaks | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | world effects | not exercised
 nature-mobile-high-dusk | world effects resident | not exercised
 nature-mobile-high-dusk | world effects spawned | not exercised
@@ -2739,7 +2838,10 @@ nature-mobile-low-dusk | field plants at level 1 | not exercised
 nature-mobile-low-dusk | field plants at level 2 | not exercised
 nature-mobile-low-dusk | field plants at level 3 | not exercised
 nature-mobile-low-dusk | flat upscale groups | not exercised
+nature-mobile-low-dusk | fog volumes drawn | p50 4 p95 4 worst 4 total 3881
+nature-mobile-low-dusk | fog volumes in the zone | p50 10 p95 10 worst 10 total 11400
 nature-mobile-low-dusk | frame thread loads | not exercised
+nature-mobile-low-dusk | frame uniform bytes | p50 864 p95 864 worst 864 total 984960
 nature-mobile-low-dusk | frames waiting on a pipeline | not exercised
 nature-mobile-low-dusk | frames with effects tested | not exercised
 nature-mobile-low-dusk | frames with every effect culled | not exercised
@@ -2783,7 +2885,7 @@ nature-mobile-low-dusk | moving shadow casters | not exercised
 nature-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
 nature-mobile-low-dusk | pipelines built on first use | not exercised
 nature-mobile-low-dusk | pipelines built on the frame's thread | not exercised
-nature-mobile-low-dusk | pipelines prewarmed | p50 77 p95 77 worst 77 total 77
+nature-mobile-low-dusk | pipelines prewarmed | p50 112 p95 112 worst 112 total 112
 nature-mobile-low-dusk | pipelines rebuilt | not exercised
 nature-mobile-low-dusk | pipelines set | p50 19 p95 21 worst 21 total 22032
 nature-mobile-low-dusk | poses evaluated | not exercised
@@ -2848,6 +2950,7 @@ nature-mobile-low-dusk | skinned instances above level 0 | not exercised
 nature-mobile-low-dusk | skinned instances with vertices that held still | not exercised
 nature-mobile-low-dusk | skinned vertices | not exercised
 nature-mobile-low-dusk | skinned vertices that held still | not exercised
+nature-mobile-low-dusk | sky pipelines | p50 11 p95 11 worst 11 total 12540
 nature-mobile-low-dusk | spot draws | not exercised
 nature-mobile-low-dusk | spot load bytes | not exercised
 nature-mobile-low-dusk | spot tiles cached | not exercised
@@ -2865,6 +2968,8 @@ nature-mobile-low-dusk | stateless particles | not exercised
 nature-mobile-low-dusk | stateless particles left out | not exercised
 nature-mobile-low-dusk | stateless written | not exercised
 nature-mobile-low-dusk | stepped sprites | not exercised
+nature-mobile-low-dusk | storm cells | not exercised
+nature-mobile-low-dusk | storm deck | not exercised
 nature-mobile-low-dusk | streamed texture bytes | p50 25232949 p95 25232949 worst 25232949 total 28765561860
 nature-mobile-low-dusk | streamed texture pool | not exercised
 nature-mobile-low-dusk | temporal draws | not exercised
@@ -2909,7 +3014,10 @@ nature-mobile-low-dusk | water info bytes | p50 244924 p95 244924 worst 244924 t
 nature-mobile-low-dusk | water twin evaluations | not exercised
 nature-mobile-low-dusk | water underside draws | not exercised
 nature-mobile-low-dusk | water waves | p50 4 p95 4 worst 4 total 3544
-nature-mobile-low-dusk | wet characters | not exercised
+nature-mobile-low-dusk | wet characters | p50 1 p95 1 worst 1 total 1140
+nature-mobile-low-dusk | wet ring layers | not exercised
+nature-mobile-low-dusk | wet shelter | p50 1 p95 1 worst 1 total 1140
+nature-mobile-low-dusk | wet streaks | not exercised
 nature-mobile-low-dusk | world effects | not exercised
 nature-mobile-low-dusk | world effects resident | not exercised
 nature-mobile-low-dusk | world effects spawned | not exercised

@@ -10,7 +10,7 @@
 //!   not key `weather` (the wet shares): those accumulate toward the state's `accumulation`.
 //! - **The weather's own groups**, each optional: `precipitation`, `wind` (over the zone's),
 //!   `lightning` (a rate), `accumulation` (targets and rises), `temperature`, `sea`, `audio`,
-//!   `environment` (V's groups) and `sky` (the storm deck, M6 Y4). They resolve into `sapphire_look`'s [`WeatherFrame`]
+//!   `environment` (V's groups, with the halo M6 V11 draws) and `sky` (the storm deck, M6 Y4). They resolve into `sapphire_look`'s [`WeatherFrame`]
 //!   ([`WeatherDocument::frame`]).
 //!
 //! At most two states are live at once, as a [`WeatherBlend`]: the outgoing one and the incoming one
@@ -23,7 +23,7 @@
 //! ```ron
 //! (
 //!     type: "sapphire::world::WeatherDocument",
-//!     version: 2,
+//!     version: 3,
 //!     data: (
 //!         states: [
 //!             (name: "clear"),
@@ -106,12 +106,12 @@ pub struct WeatherDocument {
 
 impl Versioned for WeatherDocument {
     /// 1: M6 W8a. 2: M6 Y4's `sky` group, which a state without leaves out, so a version 1 document decodes as it
-    /// is.
-    const VERSION: u32 = 2;
+    /// is. 3: M6 V11's `environment.halo`, which a group without leaves at 0, so older documents decode as they are.
+    const VERSION: u32 = 3;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode().map_err(VersionError::Decode),
+            1 | 2 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -345,6 +345,8 @@ pub struct WeatherEnvironmentKey {
     pub frost: f32,
     pub rings: f32,
     pub aurora: f32,
+    /// A 22° ring about the sun, or the moon at night, under high thin cloud (M6 V11), 0 to 1.
+    pub halo: f32,
     pub fog_density: f32,
 }
 
@@ -355,6 +357,7 @@ impl Default for WeatherEnvironmentKey {
             frost: neutral.frost,
             rings: neutral.rings,
             aurora: neutral.aurora,
+            halo: neutral.halo,
             fog_density: neutral.fog_density,
         }
     }
@@ -362,7 +365,13 @@ impl Default for WeatherEnvironmentKey {
 
 impl From<WeatherEnvironmentKey> for WeatherEnvironment {
     fn from(key: WeatherEnvironmentKey) -> Self {
-        Self { frost: key.frost, rings: key.rings, aurora: key.aurora, fog_density: key.fog_density }
+        Self {
+            frost: key.frost,
+            rings: key.rings,
+            aurora: key.aurora,
+            halo: key.halo,
+            fog_density: key.fog_density,
+        }
     }
 }
 
@@ -658,6 +667,7 @@ impl WeatherDocument {
             environment.frost += keyed.frost * weight;
             environment.rings += keyed.rings * weight;
             environment.aurora += keyed.aurora * weight;
+            environment.halo += keyed.halo * weight;
             environment.fog_density += keyed.fog_density * weight;
             if let Some(key) = state.sky {
                 deck.cover += key.cover * weight;
@@ -714,6 +724,7 @@ impl WeatherDocument {
             environment.frost += neutral.frost * rest;
             environment.rings += neutral.rings * rest;
             environment.aurora += neutral.aurora * rest;
+            environment.halo += neutral.halo * rest;
             environment.fog_density += neutral.fog_density * rest;
             frame.environment = environment;
         }
@@ -735,6 +746,13 @@ impl WeatherState {
     #[must_use]
     pub fn storms(&self) -> bool {
         self.sky.is_some_and(|key| key.cover > 0.0)
+    }
+
+    /// Whether it draws an aurora or a halo (M6 V11), at any share: what a stage declares the sky's optics by, with
+    /// the rainbow's wet weather.
+    #[must_use]
+    pub fn halo_or_aurora(&self) -> bool {
+        self.environment.is_some_and(|key| key.aurora > 0.0 || key.halo > 0.0)
     }
 
     /// Checks every value the state sets is in range. Returns the field and what's wrong.
@@ -784,9 +802,12 @@ impl WeatherState {
             }
         }
         if let Some(environment) = self.environment {
-            for (name, value) in
-                [("frost", environment.frost), ("rings", environment.rings), ("aurora", environment.aurora)]
-            {
+            for (name, value) in [
+                ("frost", environment.frost),
+                ("rings", environment.rings),
+                ("aurora", environment.aurora),
+                ("halo", environment.halo),
+            ] {
                 share(value).map_err(|problem| (format!("environment.{name}"), problem))?;
             }
             range(environment.fog_density, 0.0, MAX_FOG_DENSITY)

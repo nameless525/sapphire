@@ -406,8 +406,8 @@ impl WeatherAudio {
     }
 }
 
-/// The environment's keyed groups (M6 W8a), for readers still to land (V's cover, rain rings, the
-/// aurora and the fog volumes' density).
+/// The environment's keyed groups (M6 W8a), for readers still to land (V's cover, rain rings and the fog
+/// volumes' density); the sky draws the aurora and the halo (M6 V11, [`SkyOptics`](crate::SkyOptics)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeatherEnvironment {
     /// Frost's share of the cover, 0 to 1.
@@ -416,14 +416,16 @@ pub struct WeatherEnvironment {
     pub rings: f32,
     /// The aurora's strength, 0 to 1.
     pub aurora: f32,
+    /// The halo's strength, 0 to 1 (M6 V11): high thin cloud ringing the sun, or the moon at night.
+    pub halo: f32,
     /// Times the fog volumes' density.
     pub fog_density: f32,
 }
 
 impl Default for WeatherEnvironment {
-    /// Nothing: no frost, rings or aurora, the fog volumes as authored.
+    /// Nothing: no frost, rings, aurora or halo, the fog volumes as authored.
     fn default() -> Self {
-        Self { frost: 0.0, rings: 0.0, aurora: 0.0, fog_density: 1.0 }
+        Self { frost: 0.0, rings: 0.0, aurora: 0.0, halo: 0.0, fog_density: 1.0 }
     }
 }
 

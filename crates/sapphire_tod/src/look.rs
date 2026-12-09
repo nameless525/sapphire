@@ -4,8 +4,8 @@
 use sapphire_look::{
     AmbientLight, BloomParams, CameraRim, Celestial, CharacterBloom, CharacterGi, CharacterLight,
     CharacterLighting, CharacterShade, CloudLight, ColorGrade, Diffusion, DirectionalLight, Fog, FogLayer,
-    GradientLayer, GradientShape, HeightFog, LensFlare, LightShafts, MAX_GRADIENT_LAYERS, Nebula, PostParams,
-    SkyDisc, SkyGradient, SkyLayers, Vignette, Weather,
+    GradientLayer, GradientShape, HeightFog, LensFlare, LightShafts, MAX_GRADIENT_LAYERS, MoonPhase, Nebula,
+    PostParams, SkyDisc, SkyGradient, SkyLayers, Vignette, Weather,
 };
 use sapphire_math::color::{luminance, mix_oklab};
 use sapphire_math::det::slerp_direction;
@@ -35,6 +35,8 @@ pub struct TodLook {
     /// (the sky's layers).
     pub sun_disc: SkyDisc,
     pub moon_disc: SkyDisc,
+    /// The moon's phase (M6 V11), its own group: full unless the day keys one.
+    pub moon_phase: MoonPhase,
     pub stars: f32,
     pub nebula: Nebula,
     pub clouds: CloudLight,
@@ -79,6 +81,7 @@ impl Default for TodLook {
             sky: SkyGradient::default(),
             sun_disc: layers.sun,
             moon_disc: layers.moon,
+            moon_phase: layers.moon_phase,
             stars: layers.stars,
             nebula: layers.nebula,
             clouds: layers.clouds,
@@ -196,6 +199,7 @@ impl TodLook {
         SkyLayers {
             sun: self.sun_disc,
             moon: self.moon_disc,
+            moon_phase: self.moon_phase,
             stars: self.stars,
             nebula: self.nebula,
             clouds: self.clouds,
@@ -295,6 +299,10 @@ impl TodLook {
             segment,
             weight(TodGroup::Discs),
         );
+        if let (Some(from), Some(to)) = (from.moon_phase, to.moon_phase) {
+            let phase = MoonPhase(from).lerp(MoonPhase(to), segment);
+            self.moon_phase = self.moon_phase.mix(&phase, weight(TodGroup::MoonPhase));
+        }
         group(&mut self.stars, from.stars.as_ref(), to.stars.as_ref(), segment, weight(TodGroup::Stars));
         group(&mut self.nebula, from.nebula.as_ref(), to.nebula.as_ref(), segment, weight(TodGroup::Nebula));
         group(&mut self.clouds, from.clouds.as_ref(), to.clouds.as_ref(), segment, weight(TodGroup::Clouds));
@@ -576,6 +584,13 @@ impl Mix for Quat {
     }
 }
 
+/// The moon's phase blends the short way round its cycle (M6 V11).
+impl Mix for MoonPhase {
+    fn mix(&self, other: &Self, t: f32) -> Self {
+        self.lerp(*other, t)
+    }
+}
+
 impl Mix for SkyDisc {
     fn mix(&self, other: &Self, t: f32) -> Self {
         Self {
@@ -831,6 +846,7 @@ impl Mix for TodLook {
             sky: self.sky.mix(&other.sky, t),
             sun_disc: self.sun_disc.mix(&other.sun_disc, t),
             moon_disc: self.moon_disc.mix(&other.moon_disc, t),
+            moon_phase: self.moon_phase.mix(&other.moon_phase, t),
             stars: self.stars.mix(&other.stars, t),
             nebula: self.nebula.mix(&other.nebula, t),
             clouds: self.clouds.mix(&other.clouds, t),

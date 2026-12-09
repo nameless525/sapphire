@@ -6,8 +6,23 @@ use sapphire_zone::{CookedWeatherRegion, WeatherChoice, WeatherSlot, ZoneShape};
 
 use super::*;
 
-const NAMES: [&str; 10] =
-    ["clear", "overcast", "drizzle", "rain", "storm", "snow", "blizzard", "hail", "sandstorm", "mist"];
+const NAMES: [&str; 12] = [
+    "clear",
+    "overcast",
+    "drizzle",
+    "rain",
+    "storm",
+    "snow",
+    "blizzard",
+    "hail",
+    "sandstorm",
+    "mist",
+    "veil",
+    "aurora",
+];
+
+/// The states that key no look and no wind: the day as it is, with an optic over it but for `clear`.
+const DAYS_AS_THEY_ARE: [&str; 3] = ["clear", "veil", "aurora"];
 
 fn index(document: &WeatherDocument, name: &str) -> usize {
     document.state(name).unwrap_or_else(|| panic!("`{name}` is shipped"))
@@ -26,7 +41,7 @@ fn clock(seconds: f64, day_seconds: f64) -> WeatherClock {
 }
 
 #[test]
-fn the_shipped_states_are_the_ten_and_read_back() {
+fn the_shipped_states_are_the_twelve_and_read_back() {
     let document = default_weather();
     let names: Vec<&str> = document.states().iter().map(|state| state.name.as_str()).collect();
     assert_eq!(names, NAMES);
@@ -34,7 +49,10 @@ fn the_shipped_states_are_the_ten_and_read_back() {
     assert!(Arc::ptr_eq(&document, &default_weather()), "parsed once");
     for state in document.states() {
         match &state.look {
-            None => assert_eq!(state.name, "clear", "only `clear` is the day as it is"),
+            // `veil` and `aurora` (M6 V11) are the day as it is with a halo or an aurora over it.
+            None => {
+                assert!(DAYS_AS_THEY_ARE.contains(&state.name.as_str()), "{} is the day as it is", state.name)
+            }
             Some(look) => {
                 assert!(!look.groups().contains(TodGroup::Weather), "{}: wetness accumulates", state.name);
                 assert!(
@@ -47,8 +65,8 @@ fn the_shipped_states_are_the_ten_and_read_back() {
         assert!(state.accumulation.is_some(), "{}: every state says where surfaces go", state.name);
         assert_eq!(
             state.wind.is_none(),
-            state.name == "clear",
-            "{}: only `clear` blows the zone's wind",
+            DAYS_AS_THEY_ARE.contains(&state.name.as_str()),
+            "{}: only the days as they are blow the zone's wind",
             state.name
         );
     }
@@ -396,7 +414,7 @@ fn a_cooked_plan_reads_and_a_name_its_states_lack_is_refused() {
         }],
     };
     let setup = WeatherSetup::read(&plan("snow")).expect("valid");
-    assert_eq!(setup.document.states().len(), 10);
+    assert_eq!(setup.document.states().len(), 12);
     assert_eq!(setup.plan.regions()[0].state, index(&setup.document, "snow"));
     assert_eq!(setup.plan.schedule().seed(), 3);
     assert_eq!(setup.plan.state_at(0, 10.0, Vec3::ZERO).0, index(&setup.document, "clear"));

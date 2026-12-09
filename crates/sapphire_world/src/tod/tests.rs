@@ -572,6 +572,7 @@ fn sky_layer_groups_round_trip_and_are_checked() {
             sun: DiscKey { color: [1.0, 0.9, 0.8], intensity: 30.0, glow: [0.5, 0.3, 0.1], glow_size: 35.0 },
             moon: DiscKey { color: [1.0, 1.0, 0.9], intensity: 2.0, ..DiscKey::default() },
         }),
+        moon_phase: Some(0.8),
         stars: Some(0.8),
         nebula: Some(NebulaKey {
             clouds: [0.05, 0.05, 0.2],
@@ -599,6 +600,10 @@ fn sky_layer_groups_round_trip_and_are_checked() {
     let look = timeline.evaluate(3.0);
     assert_eq!(look.nebula.wisps, Vec3::new(0.1, 0.4, 0.4), "the nebula's colors reach the look");
     assert_eq!(TodTimeline::from_ron(&text).expect("read"), timeline);
+    assert!(
+        text.contains("moon_phase: Some(0.8)") && (look.moon_phase.0 - 0.8).abs() < 1e-6,
+        "the moon's phase (M6 V11)"
+    );
     // Left-out glow and cloud fields default; left-out groups stay unset.
     let partial = TodTimeline::from_ron(
         r#"(type: "sapphire::world::TodTimeline", version: 1, data: (keys: [(time: 1.0, discs: (
@@ -609,6 +614,8 @@ fn sky_layer_groups_round_trip_and_are_checked() {
     let look = partial.evaluate(1.0);
     assert_eq!((look.sun_disc.glow, look.sun_disc.glow_radius), (Vec3::ZERO, 0.0));
     assert_eq!((look.clouds.coverage, look.clouds.rim), (0.0, Vec3::ZERO));
+    assert!(look.moon_phase.is_full(), "a left-out phase is the full moon");
+    assert!(!partial.to_ron().expect("write").contains("moon_phase"), "and stays left out");
     assert_eq!(partial.groups().iter().collect::<Vec<_>>(), [TodGroup::Discs, TodGroup::Clouds]);
     // Values out of range name their field.
     let invalid = |groups: &str| {
@@ -631,8 +638,34 @@ fn sky_layer_groups_round_trip_and_are_checked() {
     let glow = "discs: (sun: (color: (1.0, 1.0, 1.0), intensity: 1.0, glow_size: 200.0), \
                 moon: (color: (1.0, 1.0, 1.0), intensity: 0.0))";
     assert!(invalid(glow).contains("discs.sun.glow_size"));
+    assert!(invalid("moon_phase: 1.5").contains("`moon_phase`"));
     let typo = "clouds: (lit: (1.0, 1.0, 1.0), shade: (0.0, 0.0, 0.0), cover: 0.5)";
     assert!(invalid(typo).contains("cover"), "typos are errors");
+}
+
+/// A look keying the discs and no phase (a volume dimming the sun, a weather state hiding the moon) leaves the day's
+/// phase standing, at any weight (M6 V11): the phase is a group of its own, which a look may key alone.
+#[test]
+fn a_look_keying_discs_without_a_phase_leaves_the_days_phase() {
+    let discs = DiscsKey {
+        sun: DiscKey { color: [1.0, 0.9, 0.8], intensity: 30.0, ..DiscKey::default() },
+        moon: DiscKey { color: [1.0, 1.0, 0.9], intensity: 2.0, ..DiscKey::default() },
+    };
+    let day = TodTimeline::new(vec![TodKey { discs: Some(discs), moon_phase: Some(0.25), ..key(3.0) }])
+        .expect("valid");
+    assert!(day.keys_a_moon_phase());
+    let mut look = day.evaluate(3.0);
+    assert!((look.moon_phase.0 - 0.25).abs() < 1e-6, "the day's crescent");
+    let dim = TodTimeline::new(vec![TodKey { discs: Some(DiscsKey::default()), ..key(0.0) }]).expect("valid");
+    assert!(!dim.keys_a_moon_phase());
+    dim.apply(&mut look, 3.0, 0.7);
+    assert!(look.sun_disc.intensity < 10.0, "the discs dimmed: {}", look.sun_disc.intensity);
+    assert!((look.moon_phase.0 - 0.25).abs() < 1e-6, "the phase stands: {:?}", look.moon_phase);
+    // A phase alone turns it by its weight, the short way round.
+    let new_moon = TodTimeline::new(vec![TodKey { moon_phase: Some(0.5), ..key(0.0) }]).expect("valid");
+    assert_eq!(new_moon.groups().iter().collect::<Vec<_>>(), [TodGroup::MoonPhase]);
+    new_moon.apply(&mut look, 3.0, 0.5);
+    assert!((look.moon_phase.0 - 0.375).abs() < 1e-6, "{:?}", look.moon_phase);
 }
 
 #[test]
@@ -663,7 +696,7 @@ fn sky_layers_blend_in_oklab_like_the_rest() {
     let discs = TodKey {
         discs: Some(DiscsKey {
             sun: DiscKey { glow_size: 30.0, ..DiscKey::default() },
-            moon: DiscKey::default(),
+            ..DiscsKey::default()
         }),
         ..key(0.0)
     };

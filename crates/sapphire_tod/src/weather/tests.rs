@@ -389,6 +389,31 @@ fn the_storm_deck_grows_in_by_the_blend() {
     assert!(near(between.cover, 0.875) && near(between.base, 800.0), "{between:?}");
     assert!(near(between.darkness, 0.5) && near(between.drift, 1.375), "{between:?}");
     let text = document.to_ron().expect("writes");
-    assert!(text.contains("version: 2"), "{text}");
+    assert!(text.contains("version: 3"), "{text}");
     assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
+}
+
+/// M6 V11: the halo and the aurora blend by the weights, a state without them weighing in as none, and a state
+/// with either draws the sky's optics; a halo out of range names its field.
+#[test]
+fn the_halo_and_the_aurora_blend_by_the_weights() {
+    let library = document(
+        r#"states: [
+            (name: "clear"),
+            (name: "veil", environment: Some((halo: 0.8))),
+            (name: "aurora", environment: Some((aurora: 1.0, frost: 0.2))),
+        ]"#,
+    )
+    .expect("a version 1 document");
+    let optics: Vec<bool> = library.states().iter().map(WeatherState::halo_or_aurora).collect();
+    assert_eq!(optics, [false, true, true]);
+    let environment = |from: usize, to: usize, weight: f32| {
+        library.frame(WeatherBlend { from: Some(from), to, weight }).environment
+    };
+    let half = environment(0, 1, 0.5);
+    assert!((half.halo - 0.4).abs() < 1e-6 && half.aurora == 0.0, "{half:?}");
+    let across = environment(1, 2, 0.25);
+    assert!((across.halo - 0.6).abs() < 1e-6 && (across.aurora - 0.25).abs() < 1e-6, "{across:?}");
+    let invalid = document(r#"states: [(name: "veil", environment: Some((halo: 1.5)))]"#);
+    assert!(invalid.expect_err("out of range").to_string().contains("environment.halo"));
 }

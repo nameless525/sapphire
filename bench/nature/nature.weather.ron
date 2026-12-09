@@ -5,7 +5,7 @@
 // Every number is the presets'; change them there first, then here.
 (
     type: "sapphire::world::WeatherDocument",
-    version: 2,
+    version: 3,
     data: (
         states: [
             (
@@ -651,6 +651,22 @@
                 sea: 0.1,
                 audio: (precipitation: 0.0, wind: 0.1, thunder: 0.0),
                 environment: (frost: 0.1, rings: 0.0, aurora: 0.0, fog_density: 2.0),
+            ),
+            (
+                // High thin cloud (M6 V11): the day as it is under a veil of cirrostratus too thin to
+                // paint, ringing the sun, or the moon at night, with a 22° halo; everything drying.
+                name: "veil",
+                accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
+                temperature: Mild,
+                environment: (frost: 0.0, rings: 0.0, aurora: 0.0, halo: 0.8, fog_density: 1.0),
+            ),
+            (
+                // A clear, cold night under the aurora (M6 V11): the day as it is, its curtains hanging
+                // toward the sky's bearing 0 from dusk to dawn and lighting nothing; a little frost.
+                name: "aurora",
+                accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
+                temperature: Cold,
+                environment: (frost: 0.2, rings: 0.0, aurora: 1.0, halo: 0.0, fog_density: 1.0),
             ),
         ],
         transitions: (

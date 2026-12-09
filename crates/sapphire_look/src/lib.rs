@@ -61,6 +61,7 @@
 pub mod color_vision;
 pub mod fog;
 pub mod light;
+pub mod optics;
 pub mod post;
 pub mod sky;
 pub mod storm;
@@ -76,6 +77,7 @@ pub use light::{
     AmbientLight, CameraRim, Celestial, CharacterGi, CharacterLight, CharacterLighting, CharacterShade,
     DirectionalLight,
 };
+pub use optics::{HALO_RING, MoonPhase, PRIMARY_BOW, SECONDARY_BOW, SkyOptics};
 pub use post::{
     BloomParams, CharacterBloom, ChromaticAberration, ColorGrade, Crt, Desaturation, Diffusion, Duotone,
     EffectCoverage, EffectScale, Flash, Focus, Glitch, GradientBlend, GradientLayer, GradientShape, Halftone,

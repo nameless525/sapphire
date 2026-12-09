@@ -63,6 +63,13 @@ pub struct TodKey {
     /// The sky's sun and moon discs and their glows (M1 W2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discs: Option<DiscsKey>,
+    /// The moon's phase (M6 V11; [`sapphire_look::MoonPhase`]): the share of its cycle from full, 0 to 1 (a quarter
+    /// waning, a half new, three quarters waxing), between keys the short way round. A group of its own, apart from
+    /// the discs, so a look keying the discs and no phase (a volume dimming the sun, a weather state hiding the moon)
+    /// leaves the day's phase standing, and a look may key a phase alone. A timeline that leaves it out draws the
+    /// full moon, as every timeline written before it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moon_phase: Option<f32>,
     /// Star brightness: 0 by day, 1 for a full night sky (M1 W2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stars: Option<f32>,
@@ -656,10 +663,11 @@ pub enum TodGroup {
     CharacterShade,
     Weather,
     Shafts,
+    MoonPhase,
 }
 
 impl TodGroup {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Sun,
         Self::Moon,
         Self::Sky,
@@ -684,6 +692,7 @@ impl TodGroup {
         Self::CharacterShade,
         Self::Weather,
         Self::Shafts,
+        Self::MoonPhase,
     ];
 
     /// The sky's layers over its gradient (M1 W2, the nebula M1 X1 part 2e): optional even in
@@ -703,9 +712,9 @@ impl TodGroup {
     /// timeline that leaves it out keeps at 1, as authored, the characters' shadow hue (M1 C8),
     /// which a timeline that leaves it out leaves to the key light, and the weather (M5 L4), which
     /// a timeline that leaves it out leaves to the zone, and light shafts (M5 L13), which a timeline
-    /// that leaves them out draws none of. Each draws where unset as every timeline written before it
-    /// drew.
-    pub const OPTIONAL: [Self; 12] = [
+    /// that leaves them out draws none of, and the moon's phase (M6 V11), which a timeline that leaves it out
+    /// draws full. Each draws where unset as every timeline written before it drew.
+    pub const OPTIONAL: [Self; 13] = [
         Self::Discs,
         Self::Stars,
         Self::Clouds,
@@ -718,6 +727,7 @@ impl TodGroup {
         Self::CharacterShade,
         Self::Weather,
         Self::Shafts,
+        Self::MoonPhase,
     ];
 
     /// The group's field name in a key.
@@ -747,6 +757,7 @@ impl TodGroup {
             Self::CharacterShade => "character_shade",
             Self::Weather => "weather",
             Self::Shafts => "shafts",
+            Self::MoonPhase => "moon_phase",
         }
     }
 
@@ -848,6 +859,7 @@ impl TodKey {
             (TodGroup::CharacterShade, self.character_shade.is_some()),
             (TodGroup::Weather, self.weather.is_some()),
             (TodGroup::Shafts, self.shafts.is_some()),
+            (TodGroup::MoonPhase, self.moon_phase.is_some()),
         ];
         for (group, present) in set {
             if present {
@@ -938,6 +950,9 @@ impl TodKey {
                 &discs.moon,
                 ("discs.moon.color", "discs.moon.intensity", "discs.moon.glow", "discs.moon.glow_size"),
             )?;
+        }
+        if let Some(phase) = self.moon_phase {
+            within(phase, 0.0, 1.0, "moon_phase", "must be within 0..=1")?;
         }
         if let Some(stars) = self.stars {
             non_negative(stars, "stars")?;

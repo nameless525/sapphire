@@ -90,6 +90,12 @@ impl TodTimeline {
             .any(|weather| weather.wetness > 0.0 || weather.puddles > 0.0)
     }
 
+    /// Whether the day can draw the moon in a phase other than full (M6 V11): any key's is. Between keys the
+    /// phase turns from one key's to the next, so a day whose keys are all full stays full.
+    pub fn keys_a_moon_phase(&self) -> bool {
+        self.keys.iter().filter_map(|key| key.moon_phase).any(|phase| phase != 0.0)
+    }
+
     /// The groups every key sets.
     pub fn groups(&self) -> TodGroups {
         self.groups

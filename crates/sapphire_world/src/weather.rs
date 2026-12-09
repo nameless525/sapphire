@@ -107,8 +107,8 @@ pub use sapphire_look::{Precipitation, PrecipitationKind, Temperature};
 /// The shipped weather states' document (see [`default_weather`]).
 const PRESETS: &str = include_str!("../../../content/weather/presets.weather.ron");
 
-/// Sapphire's ten weather states (`content/weather/presets.weather.ron`), compiled in: clear, overcast,
-/// drizzle, rain, storm, snow, blizzard, hail, sandstorm and mist. A zone's plan may name this file or a
+/// Sapphire's twelve weather states (`content/weather/presets.weather.ron`), compiled in: clear, overcast,
+/// drizzle, rain, storm, snow, blizzard, hail, sandstorm, mist, veil and aurora (M6 V11). A zone's plan may name this file or a
 /// document of its own.
 /// Parsed once, on first use, and shared: a stage costs a reference count, not a parse.
 pub fn default_weather() -> Arc<WeatherDocument> {
@@ -217,6 +217,12 @@ impl WeatherPlan {
     pub fn may_storm(&self, document: &WeatherDocument) -> bool {
         self.states().any(|state| storms(document, state))
     }
+
+    /// Whether any state the plan may show rings the sun or moon with a halo or hangs an aurora (M6 V11,
+    /// [`WeatherState::halo_or_aurora`]): with its wet states, what a stage declares the sky's optics by.
+    pub fn may_show_halo_or_aurora(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| halo_or_aurora(document, state))
+    }
 }
 
 /// Whether `state` of `document` lets rain or snow fall (M6 W6, [`WeatherState::lets_fall`]).
@@ -227,6 +233,11 @@ pub fn falls(document: &WeatherDocument, state: Option<usize>) -> bool {
 /// Whether `state` of `document` draws a storm deck (M6 Y4, [`WeatherState::storms`]).
 pub fn storms(document: &WeatherDocument, state: usize) -> bool {
     document.states().get(state).is_some_and(WeatherState::storms)
+}
+
+/// Whether `state` of `document` draws a halo or an aurora (M6 V11, [`WeatherState::halo_or_aurora`]).
+pub fn halo_or_aurora(document: &WeatherDocument, state: usize) -> bool {
+    document.states().get(state).is_some_and(WeatherState::halo_or_aurora)
 }
 
 /// What the shares move toward under `state` of `document` (none: dry), and at what temperature.
@@ -434,6 +445,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show draws a storm deck (M6 Y4, [`WeatherPlan::may_storm`]).
     pub fn may_storm(&self) -> bool {
         self.plan.may_storm(&self.document)
+    }
+
+    /// Whether a state its plan may show draws a halo or an aurora (M6 V11, [`WeatherPlan::may_show_halo_or_aurora`]).
+    pub fn may_show_halo_or_aurora(&self) -> bool {
+        self.plan.may_show_halo_or_aurora(&self.document)
     }
 }
 
@@ -834,6 +850,30 @@ impl WeatherSystem {
     pub fn tool_storms(&self) -> bool {
         self.tool().is_some_and(|blend| {
             blend.from.is_some_and(|state| storms(&self.document, state)) || storms(&self.document, blend.to)
+        })
+    }
+
+    /// Whether a halo or an aurora may draw here (M6 V11): a state the plan may show, the override's, the tool's or
+    /// the last resolve's cutscene's draws one, as [`Self::may_storm`] asks of the deck. With the wet weather a
+    /// rainbow needs, what a stage declares the sky's optics by.
+    pub fn may_show_halo_or_aurora(&self) -> bool {
+        let shows = |state: usize| halo_or_aurora(&self.document, state);
+        self.plan.as_ref().is_some_and(|plan| plan.states().any(shows))
+            || self.override_halo_or_aurora()
+            || self.shot.is_some_and(|(state, _)| shows(state))
+            || self.tool_halo_or_aurora()
+    }
+
+    /// Whether the override's state draws a halo or an aurora (M6 V11), as [`Self::override_falls`].
+    pub fn override_halo_or_aurora(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| halo_or_aurora(&self.document, request.state))
+    }
+
+    /// Whether either state of the tool's blend draws a halo or an aurora (M6 V11), as [`Self::tool_falls`].
+    pub fn tool_halo_or_aurora(&self) -> bool {
+        self.tool().is_some_and(|blend| {
+            blend.from.is_some_and(|state| halo_or_aurora(&self.document, state))
+                || halo_or_aurora(&self.document, blend.to)
         })
     }
 

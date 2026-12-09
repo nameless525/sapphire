@@ -18,6 +18,8 @@ use crate::AmbientLight;
 pub struct SkyLayers {
     pub sun: SkyDisc,
     pub moon: SkyDisc,
+    /// The moon's phase (M6 V11), which the zone's day keys: full by default, drawing the face as it always did.
+    pub moon_phase: crate::MoonPhase,
     /// Star brightness: 0 by day, 1 for a full night sky. It also lights the Milky Way.
     pub stars: f32,
     /// The nebula's colors (M1 X1 part 2e): black by day.

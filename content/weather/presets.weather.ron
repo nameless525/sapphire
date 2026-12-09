@@ -1,4 +1,4 @@
-// Sapphire's ten weather states (M6 W8a), compiled into `sapphire_world` (`weather::default_weather`); a
+// Sapphire's twelve weather states (M6 W8a; `veil` and `aurora` M6 V11), compiled into `sapphire_world` (`weather::default_weather`); a
 // zone's weather plan names this file, or a document of its own, as its `states`.
 //
 // - Each state but `clear` keys a partial day: the sky, ambient, fog, clouds, stars and grade at
@@ -8,18 +8,19 @@
 // - The rest is the weather frame's: precipitation (density, size and speed against the kind's
 //   own), wind over the zone's (strength as a multiple), lightning a minute, the five wet shares'
 //   targets and the seconds each takes to rise to its target, temperature, the sea's share, the
-//   audio parameters, the environment's groups (frost, rings, aurora, fog density) and the storm's
+//   audio parameters, the environment's groups (frost, rings, aurora, the halo, fog density) and the storm's
 //   sky (M6 Y4: its deck's cover, base over the camera in metres, darkness and drift with the wind,
 //   which the sky paints as a low lid of cloud with storm cells on the horizon). The shares'
 //   targets, rises and temperature drive the accumulated shares (M6 Y2); a share above its target
 //   dries at its own rate, so a target of 0's rise is never read. The rest are data only until the
 //   packages reading them land (N's precipitation, U's audio, V's environment); the rain states'
-//   `rings` ring the puddles while their rain falls (M6 W7).
+//   `rings` ring the puddles while their rain falls (M6 W7); the sky draws the aurora and the halo
+//   (M6 V11), and a rainbow wherever the streets are still wet under a low sun.
 // - Transitions take 30 seconds of world time, the storms' longer: weather never cuts.
 // - Every number is a starting point for art direction, not a measurement.
 (
     type: "sapphire::world::WeatherDocument",
-    version: 2,
+    version: 3,
     data: (
         states: [
             (
@@ -665,6 +666,22 @@
                 sea: 0.1,
                 audio: (precipitation: 0.0, wind: 0.1, thunder: 0.0),
                 environment: (frost: 0.1, rings: 0.0, aurora: 0.0, fog_density: 2.0),
+            ),
+            (
+                // High thin cloud (M6 V11): the day as it is under a veil of cirrostratus too thin to
+                // paint, ringing the sun, or the moon at night, with a 22° halo; everything drying.
+                name: "veil",
+                accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
+                temperature: Mild,
+                environment: (frost: 0.0, rings: 0.0, aurora: 0.0, halo: 0.8, fog_density: 1.0),
+            ),
+            (
+                // A clear, cold night under the aurora (M6 V11): the day as it is, its curtains hanging
+                // toward the sky's bearing 0 from dusk to dawn and lighting nothing; a little frost.
+                name: "aurora",
+                accumulation: (wetness: (target: 0.0, rise: 600.0), puddles: (target: 0.0, rise: 1800.0), snow: (target: 0.0, rise: 3600.0), sand: (target: 0.0, rise: 1800.0), ice: (target: 0.0, rise: 1800.0)),
+                temperature: Cold,
+                environment: (frost: 0.2, rings: 0.0, aurora: 1.0, halo: 0.0, fog_density: 1.0),
             ),
         ],
         transitions: (
